@@ -270,6 +270,7 @@ def create_session_mimi_encode_executor(
     *,
     max_open_sessions: int,
     max_concurrency: int = 1,
+    overlaps_units: bool = False,
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
@@ -277,7 +278,7 @@ def create_session_mimi_encode_executor(
     units encode at once."""
     codec, device = load_codec(model_path, device=device, gpu_id=gpu_id, mode="encode")
     return SessionScheduler(
-        MimiEncodeHooks(codec, device),
+        MimiEncodeHooks(codec, device, overlaps_units=overlaps_units),
         max_open_sessions=max_open_sessions,
         max_concurrency=max_concurrency,
     )

@@ -67,26 +67,33 @@ func buildSettingsShortcutsViewState(translator *i18n.Translator, input settings
 		ReturnFinishes:         input.Features.ReturnFinishes,
 		Preset:                 buildShortcutPresetPickerViewState(translator, input.Features, input.AccessibilityInstalled, false),
 	}
-	for _, feature := range append(append([]string{}, hotkey.Features...), hotkey.Note, hotkey.Meeting, hotkey.Task, hotkey.SGLive, hotkey.PasteLast, hotkey.CancelID) {
+	for _, feature := range append(append([]string{}, hotkey.Features...), hotkey.Note, hotkey.Meeting, hotkey.Task, hotkey.SGLive, hotkey.SGLiveStop, hotkey.PasteLast, hotkey.CancelID) {
 		if feature == hotkey.Note && input.Features.IsHidden(settings.HideNotes) || feature == hotkey.Meeting && input.Features.IsHidden(settings.HideMeetings) ||
-			feature == hotkey.Task && !input.Features.TasksOn || feature == hotkey.SGLive && !input.Features.SGLive.On {
+			feature == hotkey.Task && !input.Features.TasksOn || (feature == hotkey.SGLive || feature == hotkey.SGLiveStop) && !input.Features.SGLive.On {
 			continue
 		}
-		bindings := hotkey.HotkeysOf(input.Features, feature)
-		problems := uitext.HotkeyProblemsFor(translator, input.Features, feature)
-		if len(bindings) == 0 {
-			state.Rows = append(state.Rows, buildSettingsShortcutRow(translator, feature, 0, nil, nil, input.Recording))
-			continue
-		}
-		for index := range bindings {
-			state.Rows = append(state.Rows, buildSettingsShortcutRow(translator, feature, index, &bindings[index], problems[index], input.Recording))
-		}
+		state.Rows = append(state.Rows, buildSettingsShortcutRows(translator, input.Features, feature, input.Recording)...)
 	}
 	for _, feature := range hotkey.Features {
 		id := hotkey.ID(feature, len(hotkey.HotkeysOf(input.Features, feature))) + "/new"
 		state.Added[feature] = buildKeyButtonViewState(translator, input.Recording, id, uitext.FeatureTitleFor(translator, feature), "")
 	}
 	return state
+}
+
+// buildSettingsShortcutRows is one feature's rows in both places its
+// shortcuts are changed: Settings → Shortcuts and its own page.
+func buildSettingsShortcutRows(translator *i18n.Translator, features settings.Features, feature string, recording keyRecording) []settingsShortcutRowViewState {
+	bindings := hotkey.HotkeysOf(features, feature)
+	if len(bindings) == 0 {
+		return []settingsShortcutRowViewState{buildSettingsShortcutRow(translator, feature, 0, nil, nil, recording)}
+	}
+	problems := uitext.HotkeyProblemsFor(translator, features, feature)
+	rows := make([]settingsShortcutRowViewState, 0, len(bindings))
+	for index := range bindings {
+		rows = append(rows, buildSettingsShortcutRow(translator, feature, index, &bindings[index], problems[index], recording))
+	}
+	return rows
 }
 
 func buildSettingsShortcutRow(translator *i18n.Translator, feature string, index int, binding *settings.Hotkey, problems []string, recording keyRecording) settingsShortcutRowViewState {
@@ -98,7 +105,7 @@ func buildSettingsShortcutRow(translator *i18n.Translator, feature string, index
 		icon = "rewrite"
 	case hotkey.PasteLast:
 		icon = "paste"
-	case hotkey.CancelID:
+	case hotkey.CancelID, hotkey.SGLiveStop:
 		icon = "cancel"
 	case hotkey.Note:
 		icon = "note"
@@ -113,13 +120,13 @@ func buildSettingsShortcutRow(translator *i18n.Translator, feature string, index
 		row.Title = translator.T("Save a note")
 	case hotkey.Meeting:
 		row.Title = translator.T("Start or end a meeting")
-	case hotkey.Task:
-		row.Title = translator.T("Speak a task")
 	case hotkey.CancelID:
 		row.Title = translator.T("Cancel")
 	}
 	if binding != nil {
 		row.KeyText = uitext.HotkeyTextFor(translator, binding.Keys)
+	} else if feature == hotkey.SGLiveStop {
+		row.KeyText = uitext.HotkeyTextFor(translator, settings.DefaultCancel)
 	}
 	id := hotkey.ID(feature, index)
 	row.Key = buildKeyButtonViewState(translator, recording, id, row.Title, row.KeyText)

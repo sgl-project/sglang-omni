@@ -49,7 +49,8 @@ type taskPanel struct {
 	opened         map[string]bool // requests that opened their card once
 	question       int             // the question the number keys answer
 	blurredSession string          // The user left this voice draft before recognition finished.
-	micSession     string          // A click in the card keeps the original insertion target.
+	micSession     string          // Recording in the card keeps the original insertion target.
+	micFeature     string          // The shortcut that stops this recording in strict mode.
 	micHome        proto.App       // the app that the user was in at that click
 	win            taskPanelWindow
 	result         taskResultNotice
@@ -114,7 +115,7 @@ func (a *app) panelDrop(id string) {
 // panelNeeds is the oldest task that asks the user something.
 func (a *app) panelNeeds() *taskItem {
 	for _, item := range a.panelTasks() {
-		if item.snap.State == harness.Asking {
+		if item.visibleSnapshot().State == harness.Asking {
 			return item
 		}
 	}
@@ -165,7 +166,7 @@ func (a *app) syncCapsule() {
 	for _, item := range a.panelTasks() {
 		rank := 0
 		switch {
-		case item.snap.State == harness.Asking:
+		case item.visibleSnapshot().State == harness.Asking:
 			rank = 4
 		case item.unseen && item.snap.State == harness.Failed:
 			rank = 3
@@ -222,6 +223,9 @@ func (a *app) panelFold() {
 			a.win.Invalidate()
 		}
 	}
+	if a.tasks.newDraft != nil && !a.tasks.sending && a.tasks.to == "" && a.tasksUI.draft == "" {
+		a.reviewNewTask()
+	}
 	p.fromList = false
 	p.selected, p.open, p.keyed, p.hover = false, false, false, false
 	if p.draft {
@@ -231,7 +235,7 @@ func (a *app) panelFold() {
 			a.tasks.to = ""
 		} else {
 			a.leaveTaskDraft()
-			a.showNotice(sessionNotice{text: i18n.T("Draft kept in Tasks"), info: true, hold: 2 * time.Second})
+			a.showNotice(sessionNotice{text: i18n.T("Draft kept in Vocode"), info: true, hold: 2 * time.Second})
 		}
 	}
 	a.overlaySync()
@@ -310,7 +314,7 @@ func (a *app) panelRemind(item *taskItem, ask string) {
 		return slices.ContainsFunc(item.snap.Asks, func(other harness.Ask) bool { return other.ID == ask })
 	}
 	switch {
-	case !open() || a.quitting:
+	case !open() || a.quitting || !item.needsTaskReply(ask):
 	case a.panelRecording(): // a notice would take the recording's place
 		a.later(time.Second, func() { a.panelRemind(item, ask) })
 	default:
@@ -328,7 +332,7 @@ func (a *app) panelTaskKey() bool {
 	if next == nil || !a.panelVisible() {
 		next = a.panelNeeds()
 	}
-	if next == nil || next.snap.State != harness.Asking || p.keyed && p.open && p.current == next.id && a.panelVisible() {
+	if next == nil || next.visibleSnapshot().State != harness.Asking || p.keyed && p.open && p.current == next.id && a.panelVisible() {
 		return false
 	}
 	p.current, p.open, p.keyed, p.selected = next.id, true, true, true
@@ -402,7 +406,7 @@ func (a *app) panelListen() {
 	}
 	if to != "" {
 		item := a.task(to)
-		if item == nil || len(item.snap.Asks) > 0 || !a.switchTaskDraft(to) {
+		if item == nil || item.visibleSnapshot().State == harness.Asking || !a.switchTaskDraft(to) {
 			return
 		}
 		a.panel.include(to)
@@ -421,6 +425,21 @@ func (a *app) taskVoiceOnCard() bool {
 		!a.tasksWatched() && (a.taskInFront() || !a.box.open && !a.answer.open)
 }
 
+// Only the selected card with keyboard focus can take dictation.
+func (a *app) focusedTaskSpeech() bool {
+	if !a.panel.keyed || !a.taskInFront() || !a.panelVisible() || a.tasks.sending || a.renaming || a.answer.inserting || a.sess.State.Live() {
+		return false
+	}
+	item := a.task(a.panel.current)
+	if item == nil || item.inserting || item.sending || len(item.snap.Asks) > 0 || item.snap.State == harness.Asking || item.snap.State == harness.Stopping {
+		return false
+	}
+	if edit := item.currentMail(); edit != nil && edit.editing {
+		return false
+	}
+	return a.tasks.to == item.id || a.tasks.to == "" && a.tasksUI.draft == ""
+}
+
 func (a *app) taskMicrophone() {
 	if a.taskVoiceOnCard() {
 		a.stopSession()
@@ -429,6 +448,10 @@ func (a *app) taskMicrophone() {
 	if !a.panelVisible() || a.tasks.sending || a.sess.State.Live() {
 		return
 	}
+	a.recordTaskCard(hotkey.Task, "")
+}
+
+func (a *app) recordTaskCard(feature, hold string) {
 	if !a.panel.draft {
 		a.talkToTask(a.panel.current)
 	}
@@ -437,9 +460,9 @@ func (a *app) taskMicrophone() {
 	}
 	// No target: clicking the microphone shouldn't read another app's selection.
 	a.tasks.heardFor = a.tasks.to
-	if id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Task: true}); id != "" {
+	if id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Task: true, HoldBinding: hold}); id != "" {
 		a.panel.selected = true // Speaking on an auto-opened card selects it, just like typing.
-		a.panel.micSession, a.panel.micHome = id, a.previewApp()
+		a.panel.micSession, a.panel.micHome, a.panel.micFeature = id, a.previewApp(), feature
 	}
 }
 

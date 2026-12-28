@@ -335,7 +335,7 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 				}
 			}
 		}
-		return i18n.T("AI services")
+		return i18n.T("LLM")
 	case "remote-cards":
 		for _, group := range state.RemoteCards.Groups {
 			for _, card := range group.Cards {

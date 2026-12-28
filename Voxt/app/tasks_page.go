@@ -44,6 +44,7 @@ type tasksActions interface {
 	replyTask(id, ask string, allow bool)
 	allowTaskFile(id, ask string, folder bool)
 	allowTaskReads(id, ask string)
+	allowTaskSite(id, ask string)
 	chooseTaskOption(id, ask, question, label string)
 	sendTaskAnswers(id, ask string)
 	declineTask(id, ask string)
@@ -66,6 +67,7 @@ type tasksActions interface {
 
 // tasksLocalUI is the drawing's own state, the page's and the panel's.
 type tasksLocalUI struct {
+	sessionMoreOpen                     bool
 	renameTaskID, taskName, renamePress string
 	taskNameFocused                     bool
 	draft                               string
@@ -99,6 +101,12 @@ type tasksLocalUI struct {
 	panelAt                              taskPanelAt
 }
 
+// Scroll again when the active task, approval or turn changes.
+type taskPanelAt struct {
+	task, tone, ask string
+	now             float32
+}
+
 // typedFor is the text typed as the answer of key, to bind a field to.
 func (l *tasksLocalUI) typedFor(key string) *string {
 	if l.typed == nil {
@@ -112,7 +120,7 @@ func (l *tasksLocalUI) typedFor(key string) *string {
 
 func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local *tasksLocalUI) {
 	t := c.Theme()
-	topBar(c, i18n.T("Tasks"), i18n.T("Speak a task, and Voxt works on it in a folder on this Mac"), func() {
+	topBar(c, i18n.T("Vocode"), i18n.T("Speak a task, and Voxt works on it in a folder on this Mac"), func() {
 		if state.Total > 0 || local.query != "" {
 			if searchField(c, "tasks-search", &local.query, i18n.T("Search"), px(t, 240)).Label(i18n.T("Search tasks")).Changed() {
 				local.sent = nil
@@ -120,7 +128,7 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 			}
 		}
 		ui.Box(c.Key("task-settings-wrap")).Shrink(0).Children(func() {
-			button := iconButton(c.Key("tasks-settings-open"), icons.Tuning2, i18n.T("Task settings")).Shrink(0)
+			button := iconButton(c.Key("tasks-settings-open"), icons.Tuning2, i18n.T("Vocode settings")).Shrink(0)
 			if state.PermissionHint {
 				button.Tooltip(i18n.T("Set up Mac app control"))
 				size := px(t, 7)
@@ -289,9 +297,14 @@ func tasksExamples(c *ui.Context, state *tasksViewState, actions tasksActions) {
 	t := c.Theme()
 	ui.Column(c.Key("tasks-examples")).Gap(px(t, sp2)).Children(func() {
 		ui.Text(c, i18n.T("Try one")).FontWeight(600)
-		ui.Row(c).Gap(px(t, sp2)).Wrap().Children(func() {
+		ui.Column(c).Gap(px(t, 2)).AlignItems(ui.Start).Children(func() {
 			for _, example := range state.Examples {
-				if ui.Button(c.Key(example), example).Clicked() {
+				b := ghostBase(c.Key(example)).Label(example).MaxWidthPercent(100).Padding(px(t, 6), px(t, 8)).Gap(px(t, sp2)).AlignItems(ui.Center)
+				b.Children(func() {
+					ui.Icon(c, icons.ArrowToDownLeft.Linear).Size(px(t, 14), px(t, 14)).TextColor(tok(t).Text2).Shrink(0)
+					ui.Text(c, example).MinWidth(0).Shrink(1)
+				})
+				if b.Clicked() {
 					actions.chooseTaskExample(example)
 				}
 			}

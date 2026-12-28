@@ -9,7 +9,7 @@
       {
         "id": "models",
         "title": "模型",
-        "english": "Speech models AI services download delete install recognition"
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
@@ -58,13 +58,13 @@
       },
       {
         "id": "language-models",
-        "title": "AI 服务",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
         "title": "转录",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -88,8 +88,8 @@
       },
       {
         "id": "tasks",
-        "title": "任务",
-        "english": "Tasks model folder backup capsule agent"
+        "title": "Vocode",
+        "english": "Vocode model folder backup capsule agent"
       },
       {
         "id": "how-it-works",
@@ -153,7 +153,7 @@
         }
       ],
       "check": {
-        "text": "Anthropic 没有 claude-opus-5-5 这个模型，请到“设置 › SGLive”换一个",
+        "text": "Anthropic 不提供模型 claude-opus-5-5，请在“设置 › SGLive”中选择其他模型",
         "detail": "llm.model_not_found",
         "retry": true
       },
@@ -163,6 +163,14 @@
         "text": "未设置"
       },
       "problems": null,
+      "steps": 25,
+      "keys_do": "打开 SGLive 并开启麦克风；SGLive 已打开时，用于开关麦克风",
+      "stop_key": {
+        "id": "sglive-stop/0",
+        "label": "停止 SGLive",
+        "text": "Esc"
+      },
+      "stop_keys": "Esc",
       "status": "SGLive 未打开",
       "next": "请先选择模型"
     }

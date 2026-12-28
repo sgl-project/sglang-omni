@@ -78,30 +78,6 @@ type General struct {
 	CopyResult bool `json:"copyResult,omitempty"`
 }
 
-// Appearance: the main window's visual settings.
-type Appearance struct {
-	Theme              string  `json:"theme"`              // "system" | "light" | "dark" | "transparent"
-	Palette            string  `json:"palette"`            // user-selected color as #rrggbb
-	WindowTransparency int     `json:"windowTransparency"` // percent, used in transparent mode
-	Scale              float64 `json:"scale"`              // UI scale, 0.9–1.25 (1 = 100 %)
-	Font               string  `json:"font,omitempty"`     // "serif" (fresh default) | "" (sans) | "mono"
-	ReduceMotion       bool    `json:"reduceMotion"`       // in addition to the system setting
-	// Opening plays Voxt's mark at each start of the app (on by default),
-	// in OpeningMillis: one of OpeningLengths.
-	Opening       bool `json:"opening"`
-	OpeningMillis int  `json:"openingMillis"`
-	// Rail shows the sidebar as icons only. Without it the sidebar is
-	// automatic (icons only in a narrow window) unless RailChosen: the
-	// user chose names and icons. SidebarWidth is its width in DIPs at
-	// 100 % (0 = the default).
-	Rail               bool    `json:"rail,omitempty"`
-	RailChosen         bool    `json:"railChosen,omitempty"`
-	SidebarWidth       float64 `json:"sidebarWidth,omitempty"`
-	HistoryDetailWidth float64 `json:"historyDetailWidth,omitempty"` // DIPs at 100 %, 0 = default
-	// HomeHidden are the features Home no longer suggests ("meetings").
-	HomeHidden []string `json:"homeHidden,omitempty"`
-}
-
 // Privacy: what VoxtNew keeps on this Mac and what it logs.
 type Privacy struct {
 	// KeepHistory saves each result in the history; KeepAudio also saves
@@ -116,17 +92,14 @@ type Privacy struct {
 	// what they and Export text get.
 	HistoryAccess    bool `json:"historyAccess,omitempty"`
 	HistorySelection bool `json:"historySelection,omitempty"`
-	// SendWindow sends a picture of the window the user speaks into to
-	// the language model, with the text (session/window.go); off by
-	// default.
+	// Deprecated: no feature captures a window automatically. This field
+	// remains only so older settings documents still decode; it has no effect.
+	// A composer paste or drop is the only way to attach an image.
 	SendWindow bool `json:"sendWindow,omitempty"`
-	// SendClipboardImage sends the picture on the clipboard with
-	// Rewrite's text to the language model (session/window.go); off by
-	// default.
-	SendClipboardImage bool `json:"sendClipboardImage,omitempty"`
-	// SendClipboardImageWithSelection deliberately includes that picture
-	// with selected text too; off unless the user turns it on, in fresh
-	// installs and in documents migrated from before version 5 alike.
+	// Deprecated: no feature reads the clipboard or attaches a selection's
+	// image automatically. These fields remain only so older settings
+	// documents still decode; nothing reads them anymore.
+	SendClipboardImage              bool `json:"sendClipboardImage,omitempty"`
 	SendClipboardImageWithSelection bool `json:"sendClipboardImageWithSelection,omitempty"`
 }
 

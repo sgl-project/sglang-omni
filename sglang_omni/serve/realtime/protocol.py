@@ -36,6 +36,7 @@ from sglang_omni.serve.realtime.schema import (
     AudioAppendEvent,
     ConversationItemCreateEvent,
     ConversationItemTruncateEvent,
+    FunctionCallOutputItem,
     ImageAppendEvent,
     SayEvent,
     SessionUpdateEvent,
@@ -136,6 +137,7 @@ class SharedRealtimeSession:
                         ),
                     }
                 )
+                del unit
             else:
                 pass
             self.runtime.output_buffer.before_send(envelope)
@@ -145,6 +147,7 @@ class SharedRealtimeSession:
             else:
                 pass
             self.runtime.output_buffer.sent(envelope)
+            del envelope, server_event
         close_reason = self.runtime.close_reason
         assert close_reason is not None
         if close_reason in (CLOSE_REASON_CLIENT_CLOSED, CLOSE_REASON_DISCONNECT):
@@ -193,7 +196,10 @@ class SharedRealtimeSession:
                     event_id = client_event_id
                 else:
                     pass
-                await self.dispatch(raw_event)
+                try:
+                    await self.dispatch(raw_event)
+                finally:
+                    del raw_event, client_event_id
             except ProtocolError as exc:
                 try:
                     self.runtime.notify(
@@ -212,6 +218,7 @@ class SharedRealtimeSession:
                 )
                 self.runtime.fail(str(exc), code, event_id=event_id)
                 return False
+            del message
         return False
 
     async def dispatch(self, raw_event: object) -> None:
@@ -272,7 +279,13 @@ class SharedRealtimeSession:
         elif isinstance(event, ConversationItemTruncateEvent):
             await self.runtime.truncate(event.item_id, event.audio_end_ms)
         elif isinstance(event, ConversationItemCreateEvent):
-            await self.runtime.answer_call(event.item.call_id, event.item.output)
+            if isinstance(event.item, FunctionCallOutputItem):
+                await self.runtime.answer_call(event.item.call_id, event.item.output)
+            else:
+                text = "\n".join(part.text for part in event.item.content)
+                await self.runtime.create_item(
+                    event.item.role, text, wait=False, event_id=event.event_id
+                )
         elif isinstance(event, SayEvent):
             await self.runtime.say(event.text)
         elif event.type == "sglang.input_audio.end":

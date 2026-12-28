@@ -97,6 +97,7 @@ var sharedHTTPClient = &http.Client{
 }
 
 type activeStream struct {
+	provider string
 	stream   asr.Stream
 	fe       *dsp.AdaptiveFrontEnd
 	feMu     sync.Mutex
@@ -276,10 +277,11 @@ func (c *Calls) streamStart(ctx context.Context, req StreamStartRequest) (Stream
 	}
 	id := "s" + strconv.FormatUint(nextStreamSeq.Add(1), 10)
 	as := &activeStream{
-		stream: s,
-		fe:     dsp.NewAdaptiveFrontEnd(asr.SampleRate, dsp.AdaptiveDefaults()),
-		cancel: streamCancel,
-		done:   make(chan struct{}),
+		provider: cmp.Or(strings.TrimSpace(req.Preset), openai.ID),
+		stream:   s,
+		fe:       dsp.NewAdaptiveFrontEnd(asr.SampleRate, dsp.AdaptiveDefaults()),
+		cancel:   streamCancel,
+		done:     make(chan struct{}),
 	}
 	go as.readLoop()
 
@@ -317,6 +319,23 @@ func (c *Calls) streamPush(req StreamPushRequest) (StreamPushResult, error) {
 	return StreamPushResult{BytesSent: len(pcm), Partial: partial, Segments: segs}, nil
 }
 
+func (a *activeStream) close(ctx context.Context) {
+	a.cancel()
+	a.stream.Close()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-a.done:
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	a.feMu.Lock()
+	if a.fe != nil {
+		a.fe.Close()
+	}
+	a.feMu.Unlock()
+}
+
 func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (SpeechResult, error) {
 	c.mu.Lock()
 	as := c.streams[req.StreamID]
@@ -325,15 +344,7 @@ func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (Spee
 	if as == nil {
 		return SpeechResult{}, &Error{Code: CodeSpeech, Message: fmt.Sprintf("unknown stream %q", req.StreamID)}
 	}
-	defer func() {
-		as.stream.Close()
-		as.cancel()
-		as.feMu.Lock()
-		if as.fe != nil {
-			as.fe.Close()
-		}
-		as.feMu.Unlock()
-	}()
+	defer as.close(context.Background())
 	start := time.Now()
 	as.feMu.Lock()
 	var tail []byte
@@ -347,11 +358,20 @@ func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (Spee
 		_ = as.stream.Send(tail)
 	}
 	finishErr := as.stream.Finish()
+	wait := asr.FinalTimeout
+	if finishErr != nil {
+		// Give the reader a chance to report a more specific provider error.
+		wait = 500 * time.Millisecond
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	select {
 	case <-as.done:
+	case <-timer.C:
+		if finishErr == nil {
+			finishErr = &asr.Error{Kind: asr.KindNetwork, Provider: as.provider, Detail: "no final result in time", Retryable: true}
+		}
 	case <-ctx.Done():
-		as.stream.Close()
-		as.cancel()
 		return SpeechResult{}, ctx.Err()
 	}
 
@@ -397,19 +417,6 @@ func (c *Calls) streamCancel(ctx context.Context, req StreamCancelRequest) Strea
 	if as == nil {
 		return StreamCancelResult{Closed: false}
 	}
-	as.stream.Close()
-	as.cancel()
-	timer := time.NewTimer(3 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-as.done:
-	case <-ctx.Done():
-	case <-timer.C:
-	}
-	as.feMu.Lock()
-	if as.fe != nil {
-		as.fe.Close()
-	}
-	as.feMu.Unlock()
+	as.close(ctx)
 	return StreamCancelResult{Closed: true}
 }

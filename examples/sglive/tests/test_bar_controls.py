@@ -12,14 +12,16 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from gateway.bar import state as bar
 from gateway.bar.state import MAX_TEXT_CHARACTERS, BarProcess
-from gateway.executor.executor import Executor
+from gateway.executor.executor import ActionPermission, Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
 from gateway.session.progress import TaskProgress
+from gateway.supervised import SupervisedServer
 from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
 
 if sys.platform == "darwin":
+    from gateway.bar import fonts
     from gateway.bar import macos as bar_macos
     from gateway.desktop import macos, macos_input
 
@@ -96,6 +98,27 @@ def test_status_click_opens_input_but_drag_only_moves_window(
     assert window.performWindowDragWithEvent_.call_count == expected_drags
     if expected_drags:
         window.performWindowDragWithEvent_.assert_called_once_with(down)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS controls")
+@pytest.mark.parametrize("scale", [1, 1.25])
+def test_flow_bar_text_follows_the_reading_font_setting(
+    monkeypatch: pytest.MonkeyPatch, scale: float
+) -> None:
+    """The flow bar and the captions resolve one font, including after a switch."""
+    monkeypatch.setattr(fonts, "BAR_SCALE", scale)
+    monkeypatch.setattr(bar_macos, "BAR_SCALE", scale)
+    control = bar_macos.ControlButton.alloc().initWithFrame_(((0, 0), (200, 28)))
+    control.setWantsLayer_(True)
+    for name in ("system", "serif", "mono"):
+        monkeypatch.setattr(fonts, "FONT_NAME", name)
+        bar_macos.style_button(control, "Thinking", None, 12 * scale)
+        shown, _ = control.attributedTitle().attribute_atIndex_effectiveRange_(
+            bar_macos.AppKit.NSFontAttributeName, 0, None
+        )
+        expected = fonts.bar_font(12, True)
+        assert shown.fontName() == expected.fontName(), name
+        assert shown.pointSize() == expected.pointSize(), name
 
 
 def controller(command: Mock) -> BarProcess:
@@ -240,13 +263,13 @@ def test_muting_discards_only_unfinished_speech_without_canceling_active_task(
         gateway.pending = pending
         gateway.utterance_final = final
         gateway.task = active
-        gateway.executor = Mock(may_act=asyncio.Event())
+        gateway.executor = Mock(may_act=ActionPermission())
         try:
             await gateway.receive_mic_state({"active": False, "pending": False})
             assert pending.cancelled() == (not finished)
             assert gateway.pending is (pending if finished else None)
             assert panel.view().command == "Press Enter"
-            assert panel.view().interruption == ("how far" if finished else "")
+            assert panel.view().brief == ("how far" if finished else "Thinking")
             assert panel.view().phase is bar.Phase.WORKING
             assert not active.done()
             assert not gateway.speech and not gateway.preroll
@@ -358,6 +381,65 @@ def test_child_exit_restores_web_controls(monkeypatch: pytest.MonkeyPatch) -> No
     asyncio.run(run())
 
 
+def test_the_stop_shortcut_reaches_the_monitor_and_the_bar() -> None:
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.set_stop_keys("F6")
+        monitor = SimpleNamespace(escape_stops=True)
+        gateway.tabs = Mock(page=SimpleNamespace(monitor=monitor))
+        gateway.bar = Mock()
+        view = bar.Bar()
+        for keys in ("F6", ""):
+            gateway.set_stop_keys(keys)
+            assert monitor.escape_stops is (keys == "")
+            event = gateway.bar.send.call_args.args[0]
+            assert view.apply(event).stop_keys == keys
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "work", ["", "pending", "dictating", "question", "confirmation", "task"]
+)
+def test_one_shortcut_stops_what_runs_or_sets_the_microphone(
+    monkeypatch: pytest.MonkeyPatch, work: str
+) -> None:
+    """The microphone stays as it is when the shortcut stops something."""
+
+    async def run() -> None:
+        gateway = Gateway()
+        waits = asyncio.get_running_loop().create_future()
+        monkeypatch.setattr(gateway, "on_input", Mock())
+        if work == "pending":
+            gateway.pending = "open notes"
+        elif work == "dictating":
+            gateway.dictating = True
+        elif work == "question":
+            gateway.pending_question = waits
+        elif work == "confirmation":
+            gateway.pending_confirm = waits
+        elif work == "task":
+            gateway.task = waits
+        else:
+            gateway.task = asyncio.get_running_loop().create_future()
+            gateway.task.set_result(None)
+        server = SimpleNamespace(
+            gateway=gateway, commands=asyncio.Queue(), report_mic=Mock()
+        )
+        SupervisedServer.stop_or_set_mic(server, True)
+        if work:
+            gateway.on_input.assert_called_once_with(True)
+            server.report_mic.assert_called_once_with(False)
+            assert server.commands.empty()
+        else:
+            gateway.on_input.assert_not_called()
+            assert server.commands.get_nowait().mic is True
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
 def test_native_typed_commands_and_control_clicks_preserve_pending_confirmation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -367,7 +449,7 @@ def test_native_typed_commands_and_control_clicks_preserve_pending_confirmation(
         gateway = Gateway()
         gateway.desktop_connected = True
         gateway.clients.add(AsyncMock())
-        gateway.executor = Mock(may_act=asyncio.Event())
+        gateway.executor = Mock(may_act=ActionPermission())
         gateway.executor.may_act.set()
         gateway.task = asyncio.create_task(asyncio.Event().wait())
         gateway.pending_confirm = asyncio.get_running_loop().create_future()
@@ -706,18 +788,18 @@ def test_escape_in_macos_input_field_cancels_editing_and_sends_stop(
         lambda command: events.append(f"command:{command}"),
     )
     try:
-        field = bar_macos.AppKit.NSTextField.alloc().initWithFrame_(
-            ((0.0, 0.0), (300.0, 24.0))
-        )
         controls = bar_macos.BarControls.alloc().init()
         controls.cancel_editing = lambda: events.append("cancel_editing")
-        field.setDelegate_(controls)
-        panel.contentView().addSubview_(field)
+        controls.finish_editing = lambda: events.append("finish_editing")
+        font = bar_macos.AppKit.NSFont.systemFontOfSize_(14)
+        ink = bar_macos.AppKit.NSColor.blackColor()
+        text_input = bar_macos.TextInput(font, ink, controls, lambda: None)
+        editor = text_input.view
+        text_input.open("")
+        panel.contentView().addSubview_(text_input.scroll_view)
         panel.editing = True
         panel.makeKeyWindow()
-        panel.makeFirstResponder_(field)
-        editor = field.currentEditor()
-        assert editor is not None
+        assert panel.makeFirstResponder_(editor)
 
         editor.doCommandBySelector_("cancelOperation:")
         assert events == ["command:stop", "cancel_editing"]
@@ -726,10 +808,7 @@ def test_escape_in_macos_input_field_cancels_editing_and_sends_stop(
         assert events == ["command:stop", "cancel_editing"]
 
         assert (
-            controls.control_textView_doCommandBySelector_(
-                field, editor, b"cancelOperation:"
-            )
-            is True
+            controls.textView_doCommandBySelector_(editor, b"cancelOperation:") is True
         )
         assert events == [
             "command:stop",
@@ -737,6 +816,15 @@ def test_escape_in_macos_input_field_cancels_editing_and_sends_stop(
             "command:stop",
             "cancel_editing",
         ]
+
+        controls.escape_stops = False
+        editor.doCommandBySelector_("cancelOperation:")
+        assert events[4:] == ["cancel_editing"]
+
+        # Return sends the text and adds no line to it.
+        editor.doCommandBySelector_("insertNewline:")
+        assert events[5:] == ["finish_editing"]
+        assert editor.string() == ""
     finally:
         panel.close()
 
@@ -875,7 +963,7 @@ def test_rejected_bar_submissions_release_composing_and_executor_gate(
         gateway = Gateway()
         gateway.desktop_connected = True
         gateway.clients.add(AsyncMock())
-        gateway.executor = Mock(may_act=asyncio.Event())
+        gateway.executor = Mock(may_act=ActionPermission())
         gateway.executor.may_act.set()
         monitor = SimpleNamespace(composing=False)
         gateway.tabs = Tabs([SimpleNamespace(monitor=monitor)])

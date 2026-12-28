@@ -1,21 +1,48 @@
 package main
 
 import (
+	"crypto/sha256"
+	"net/url"
 	"path/filepath"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
+type refusedAction struct {
+	tool, consent, origin, page, act, signIn string
+	mailRead, read, signedIn, again          bool
+	input                                    [sha256.Size]byte
+}
+
+// Send reviews include a live draft outside Step.Input. Keep those separate.
+// Match exact arguments without retaining another copy of typed text.
+func controlAction(ask harness.Ask) (refusedAction, bool) {
+	if ask.Mail != nil || ask.Step.Input == "" {
+		return refusedAction{}, false
+	}
+	switch ask.Step.Tool {
+	case "voxt_browser", "voxt_computer", "cua_run_code":
+		return refusedAction{
+			tool: ask.Step.Tool, consent: ask.ComputerConsent, origin: ask.BrowserOrigin, page: ask.BrowserPage,
+			act: ask.BrowserAct, signIn: ask.SignIn, mailRead: ask.MailRead, read: ask.BrowserRead, signedIn: ask.SignedIn, again: ask.SignInAgain,
+			input: sha256.Sum256([]byte(ask.Step.Input)),
+		}, true
+	}
+	return refusedAction{}, false
+}
+
 // One taskItem owns this state from the start of a turn until it rests.
 // Keep refusals even if the file check was still in flight.
 type taskPermissions struct {
-	mode            string
-	browser         string
-	page            string
-	browserAnswered string
-	grants          map[documentGrant]bool
-	denied          map[string]bool
+	mode         string
+	mailCall     string
+	browser      string
+	page         string
+	readAnswered string
+	grants       map[documentGrant]bool
+	refused      map[refusedAction]bool
+	denied       map[string]bool
 }
 
 // Explicitly distinguish a grant for a file from one for its immediate
@@ -77,23 +104,52 @@ func (a *app) allowTaskFile(id, ask string, folder bool) {
 	a.panelAnswered()
 }
 
-// The browser plugin serializes actions. Never carry a read grant through
-// a handoff, a different origin, or an ambiguous set of pending actions.
-func (item *taskItem) checkBrowserRead() {
+// Reuse only a single pending read within its approved scope.
+func (item *taskItem) checkTaskRead() {
+	item.reuseTaskRead()
+	// The run reports the answer a moment later. Until then the card would
+	// flash a question that is already settled.
+	if s := &item.snap; s.State == harness.Asking && len(s.Asks) == 1 && item.permissions.readAnswered != "" && s.Asks[0].ID == item.permissions.readAnswered {
+		s.State, s.Asks = harness.Working, nil
+	}
+}
+
+func (item *taskItem) reuseTaskRead() {
 	p := &item.permissions
 	s := item.snap
 	if s.State != harness.Asking || item.run == nil || item.sglive {
 		return
 	}
 	if len(s.Asks) != 1 {
-		p.browser, p.page = "", ""
+		p.browser, p.page, p.mailCall = "", "", ""
 		return
 	}
 	ask := s.Asks[0]
-	if ask.Step.Tool != "voxt_browser" {
+	if p.readAnswered == ask.ID {
 		return
 	}
-	if p.browserAnswered == ask.ID {
+	if len(p.refused) != 0 {
+		if key, ok := controlAction(ask); ok && p.refused[key] {
+			if item.run.Allow(ask.ID, false) == nil {
+				p.readAnswered = ask.ID
+			}
+			return
+		}
+	}
+	if p.mailCall != "" {
+		if ask.MailRead {
+			if item.run.Allow(ask.ID, true) == nil {
+				p.readAnswered, p.mailCall = ask.ID, ask.Step.ID
+			}
+			return
+		}
+		// The helper can ask for session consent after an approved read.
+		// Always show that prompt, even for the same call.
+		if ask.Step.Tool != "voxt_computer" || ask.Step.ID != p.mailCall || ask.ComputerConsent == "" || ask.ComputerConsent == "voxt-action" {
+			p.mailCall = ""
+		}
+	}
+	if ask.Step.Tool != "voxt_browser" {
 		return
 	}
 	if p.page != "" {
@@ -102,30 +158,62 @@ func (item *taskItem) checkBrowserRead() {
 			return
 		}
 		if item.run.Allow(ask.ID, true) == nil {
-			p.browserAnswered = ask.ID
+			p.readAnswered = ask.ID
 		}
 		return
 	}
-	if ask.BrowserOrigin == "" || ask.BrowserOrigin != p.browser {
-		p.browser, p.page = "", ""
+	if p.browser == "" {
 		return
 	}
-	if item.run.Allow(ask.ID, true) == nil {
-		p.browserAnswered = ask.ID
+	args := stepArgs(ask.Step)
+	switch {
+	case ask.BrowserOrigin == p.browser || ask.BrowserAct == p.browser || ask.BrowserPage != "" && siteOf(ask.BrowserPage) == p.browser:
+		if item.run.Allow(ask.ID, true) == nil {
+			p.readAnswered = ask.ID
+		}
+	case ask.Matched && ask.Mail == nil && siteOf(args.URL) == p.browser && (args.Action == "open" || args.Action == "click" || args.Action == "fill"):
+		// This one asks. Allowing it does not end the site's grant, refusing it does.
+	default:
+		p.browser = ""
 	}
 }
 
-func (a *app) allowTaskReads(id, ask string) {
+// siteOf is a page's origin as the plugin reports it for a read.
+func siteOf(page string) string {
+	u, err := url.Parse(page)
+	if err != nil {
+		return ""
+	}
+	return harness.BrowserOrigin(u)
+}
+
+func (a *app) allowTaskReads(id, ask string) { a.allowTaskPages(id, ask, false) }
+
+// allowTaskSite covers opening and reading ordinary pages of one origin
+// until the turn ends, the task leaves the site or the user refuses something.
+func (a *app) allowTaskSite(id, ask string) { a.allowTaskPages(id, ask, true) }
+
+func (a *app) allowTaskPages(id, ask string, site bool) {
 	item := a.task(id)
 	if item == nil || item.run == nil || item.sglive || item.snap.State != harness.Asking || len(item.snap.Asks) != 1 {
 		return
 	}
 	pending := item.snap.Asks[0]
-	if pending.ID != ask || pending.Step.Tool != "voxt_browser" || (pending.BrowserOrigin == "" && pending.BrowserPage == "") || item.permissions.browserAnswered == ask || item.run.Allow(ask, true) != nil {
+	browser := pending.Step.Tool == "voxt_browser" && (pending.BrowserOrigin != "" || pending.BrowserPage != "" || pending.BrowserAct != "")
+	if pending.ID != ask || (!browser && !pending.MailRead) || (pending.BrowserAct != "" && !site) || item.permissions.readAnswered == ask || item.run.Allow(ask, true) != nil {
 		return
 	}
-	item.permissions.browser, item.permissions.page = pending.BrowserOrigin, pending.BrowserPage
-	item.permissions.browserAnswered = ask
+	switch {
+	case pending.MailRead:
+		item.permissions.mailCall = pending.Step.ID
+	case site && pending.BrowserPage != "":
+		item.permissions.browser, item.permissions.page = siteOf(pending.BrowserPage), ""
+	case pending.BrowserAct != "":
+		item.permissions.browser, item.permissions.page = pending.BrowserAct, ""
+	default:
+		item.permissions.browser, item.permissions.page = pending.BrowserOrigin, pending.BrowserPage
+	}
+	item.permissions.readAnswered = ask
 	a.panelAnswered()
 }
 
@@ -134,7 +222,20 @@ func (a *app) allowTaskReads(id, ask string) {
 func (a *app) replyTask(id, ask string, allow bool) {
 	if item := a.task(id); item != nil && item.run != nil && (!allow || item.needsTaskReply(ask)) && item.run.Allow(ask, allow) == nil {
 		if !allow {
-			item.permissions.browser, item.permissions.page = "", ""
+			p := &item.permissions
+			for _, pending := range item.snap.Asks {
+				if pending.ID != ask {
+					continue
+				}
+				if key, ok := controlAction(pending); ok {
+					if p.refused == nil {
+						p.refused = make(map[refusedAction]bool)
+					}
+					p.refused[key] = true
+				}
+				break
+			}
+			p.browser, p.page, p.mailCall = "", "", ""
 		}
 		if check := item.pathChecks[ask]; check != nil {
 			check.answered = true

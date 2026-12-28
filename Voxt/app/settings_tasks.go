@@ -15,6 +15,7 @@ type settingsTasksLocalUI struct {
 }
 
 func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settingsTasksActions, local *settingsTasksLocalUI) {
+	featureShortcutRows(c, state.Shortcuts, actions)
 	settingRowNoteTip(c, "tasks-folder-row", i18n.T("Task folder"), i18n.T("Where tasks work and put their files."), state.Folder, func() {
 		if ghostButton(c.Key("tasks-folder"), i18n.T("Choose…")).Clicked() {
 			actions.chooseTasksFolder()
@@ -56,21 +57,25 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 	}
 
 	computer := i18n.T("Control Mac apps and browsers")
-	settingRowNote(c, "tasks-computer", computer, i18n.T("An exact HTTPS link you ask to open can launch directly in separate, muted Chrome. You can allow repeated reads of one site for this turn. Other links, clicks, typing and Mac app actions still ask first. Page or app contents may go to your task model."), func() {
+	settingRowNote(c, "tasks-computer", computer, i18n.T("Mac app actions need approval. You can allow repeated Apple Mail reads for one turn. App or page contents may go to the task model."), func() {
 		if ui.Switch(c.Key("computer"), &state.Computer).Label(computer).Disabled(state.Busy).Changed() && !state.Busy {
 			actions.setTaskComputer(state.Computer)
 		}
 	})
 	if state.Computer {
 		ext := i18n.T("Read pages in my Chrome (extension)")
-		settingRowNote(c, "tasks-extension", ext, i18n.T("Requires the extension and native host. Approve opening and sharing one page with the task model in Chrome. Use the extension to pause or stop."), func() {
+		note := i18n.T("Isolated Chrome opens exact HTTPS links you request. You can allow opening, reading, typing and ordinary clicks on a site for this turn. Sending, buying, deleting and signing in always ask.")
+		if state.Extension {
+			note = i18n.T("Personal Chrome is read-only. Voxt opens one approved tab and stops if the extension is unavailable or access is denied.")
+		}
+		settingRowNoteTip(c, "tasks-extension", ext, i18n.T("Off by default. Use the Voxt extension and native host to read one new tab in your signed-in Chrome. Approve each task in Chrome."), note, func() {
 			if ui.Switch(c.Key("extension"), &state.Extension).Label(ext).Disabled(state.Busy).Changed() && !state.Busy {
 				actions.setTaskExtension(state.Extension)
 			}
 		})
 		if !state.Extension {
-			remember := i18n.T("Remember mailbox sign-in")
-			settingRowNote(c, "tasks-remember-mail", remember, i18n.T("Keep sign-in data for Gmail or Outlook in a separate Chrome profile on this Mac. Each task still asks for access. Turning this off stops reuse without deleting saved data."), func() {
+			remember := i18n.T("Remember sign-ins")
+			settingRowNote(c, "tasks-remember-mail", remember, i18n.T("Keep the sign-ins you make in the task browser in separate Chrome profiles on this Mac, one for each site. Each task still asks for access. Turning this off stops reuse without deleting saved data."), func() {
 				if ui.Switch(c.Key("remember-mail"), &state.RememberMail).Label(remember).Disabled(state.Busy).Changed() && !state.Busy {
 					actions.setTaskRememberMail(state.RememberMail)
 				}

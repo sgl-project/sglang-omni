@@ -13,6 +13,7 @@ from sglang_omni.admission import REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_K
 from sglang_omni.config.resolver import ConfigResolver
 from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.config.sources import patches_from_stages_mapping
+from sglang_omni.models.personaplex import config as personaplex_config
 from sglang_omni.models.personaplex import stages
 from sglang_omni.models.personaplex.architecture import SAMPLES_PER_FRAME
 from sglang_omni.models.personaplex.components.mimi import MimiCodec
@@ -21,13 +22,18 @@ from sglang_omni.models.personaplex.config import (
     PersonaPlexSessionPipelineConfig,
     PersonaPlexSessionSampling,
 )
-from sglang_omni.models.personaplex.payload_types import PersonaPlexState
+from sglang_omni.models.personaplex.payload_types import (
+    INPUT_END_FORMAT,
+    UNIT_FORMAT,
+    PersonaPlexState,
+)
 from sglang_omni.models.personaplex.prompts import (
     DEFAULT_TEXT_PROMPT,
     DEFAULT_VOICE,
     VoicePrompt,
     tokenize_text_prompt,
 )
+from sglang_omni.models.personaplex.session_hooks import PERSONAPLEX_REPLY
 from sglang_omni.models.personaplex.timeline import REFERENCE_CACHE_POSITIONS
 from sglang_omni.preprocessing import resource_connector
 from sglang_omni.proto import StagePayload
@@ -311,11 +317,34 @@ def test_realtime_session_stages_hold_max_sessions_calls_and_run_codecs_serially
     assert loaded_modes == ["encode", "decode"]
 
 
-def test_a_call_follows_the_realtime_stages_and_streams_nothing():
+def test_a_call_follows_the_realtime_stages_and_streams_nothing(monkeypatch):
+    monkeypatch.setattr(personaplex_config.current_platform, "is_cpu", lambda: False)
     config = PersonaPlexSessionPipelineConfig(model_path="personaplex")
     assert config.session_route() == ["preprocessing", "mimi_encode", "lm", "code2wav"]
     assert config.session_graph() is None
     assert not any(stage.stream_to for stage in config.stages)
+
+
+def test_a_cpu_call_overlaps_its_units_across_one_node_per_model_stage(monkeypatch):
+    monkeypatch.setattr(personaplex_config.current_platform, "is_cpu", lambda: True)
+    config = PersonaPlexSessionPipelineConfig(model_path="personaplex", max_sessions=3)
+    graph = config.session_graph()
+
+    assert {name: node.stages for name, node in graph.nodes.items()} == {
+        "mimi_encode": ("preprocessing", "mimi_encode"),
+        "lm": ("lm",),
+        "code2wav": ("code2wav",),
+    }
+    assert graph.nodes["lm"].inputs == (f"mimi_encode:{UNIT_FORMAT}",)
+    assert graph.nodes["code2wav"].inputs == (
+        f"lm:{UNIT_FORMAT}",
+        f"mimi_encode:{INPUT_END_FORMAT}",
+    )
+    assert graph.publish == {"code2wav": (PERSONAPLEX_REPLY,)}
+    assert config.stage_factory_kwargs("mimi_encode") == {
+        "max_open_sessions": 3,
+        "overlaps_units": True,
+    }
 
 
 def test_realtime_factories_get_no_offline_factory_fields_after_an_override():
@@ -333,7 +362,8 @@ def test_realtime_factories_get_no_offline_factory_fields_after_an_override():
     assert "chunk_ramp_frames" not in code2wav_args
 
 
-def test_every_realtime_stage_holds_max_sessions_calls():
+def test_every_realtime_stage_holds_max_sessions_calls(monkeypatch):
+    monkeypatch.setattr(personaplex_config.current_platform, "is_cpu", lambda: False)
     assert PersonaPlexSessionPipelineConfig(model_path="personaplex").max_sessions == 1
     config = PersonaPlexSessionPipelineConfig(
         model_path="personaplex",

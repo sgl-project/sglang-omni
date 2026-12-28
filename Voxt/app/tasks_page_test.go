@@ -33,6 +33,7 @@ type fakeTask struct {
 	changes chan struct{}
 	said    []fakeWords
 	sayErr  error
+	resume  harness.ResumeFrom
 
 	services         []harness.Service
 	stopErr, listErr error
@@ -64,9 +65,10 @@ func (f *fakeTask) StopService(service harness.Service) error {
 	f.services = slices.Delete(f.services, i, i+1)
 	return nil
 }
-func (f *fakeTask) SayWithBackup(words, context, backupDir string) error {
+func (f *fakeTask) SayWithBackup(words, context, backupDir string, resume harness.ResumeFrom) error {
 	f.mu.Lock()
 	f.cfg.BackupDir = backupDir
+	f.resume = resume
 	defer f.mu.Unlock()
 	if f.sayErr != nil {
 		return f.sayErr
@@ -324,7 +326,7 @@ func TestTasksPageBackup(t *testing.T) {
 	if a.prefs.Features.TaskBackup {
 		t.Fatal("backups enabled without asking")
 	}
-	click(t, tt, "Task settings")
+	click(t, tt, "Vocode settings")
 	if err := tt.ClickControl("Back up the folder before each turn"); err != nil {
 		t.Fatal(err)
 	}
@@ -341,9 +343,9 @@ func TestTasksPageBackup(t *testing.T) {
 // request is shown whole and answered once.
 func TestTasksPageAsksFirst(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
-	click(t, tt, "Task settings")
+	click(t, tt, "Vocode settings")
 	if a.shownPath() != tasksSettingsPath || a.prefs.Features.TaskPermission != settings.TaskAutomatic || !has(tt, "~/Voxt Tasks") {
-		t.Fatalf("Task settings shows %s, %q", a.shownPath(), tt.Texts())
+		t.Fatalf("Vocode settings shows %s, %q", a.shownPath(), tt.Texts())
 	}
 	checkTaskPresets(t, a, tt)
 	a.navigate(tasksPath)

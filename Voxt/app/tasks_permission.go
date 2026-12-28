@@ -297,7 +297,7 @@ func (v *taskAskViewState) describeComputer(translator *i18n.Translator, ask har
 	}
 	if ask.ComputerConsent != "voxt-action" {
 		v.Sentence = translator.T("Allow app access for this task session?")
-		v.Where = translator.T("The helper can view and control the app below until this session ends. Voxt will still ask before each action.")
+		v.Where = translator.T("The helper can view and control the app below until this session ends. Actions still need approval unless covered by a read grant.")
 		first, _, _ := strings.Cut(ask.ComputerConsent, "\n")
 		name := strings.TrimSuffix(strings.TrimPrefix(first, "Allow computer use to launch if needed, read, capture, and control "), "?")
 		v.Impact = translator.T("App to control: %s", plainText(name))
@@ -355,19 +355,22 @@ func (v *taskAskViewState) describeBrowser(translator *i18n.Translator, step har
 }
 
 func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask harness.Ask) {
-	if ask.MailProvider != "" {
-		v.MailLogin = true
-		v.Sentence = translator.T("Sign in to %s", ask.MailProvider)
-		v.Where = translator.T("Open a separate Chrome window to sign in. Your usual browser stays separate.")
-		v.Impact = translator.T("If “Remember mailbox sign-in” is on, Voxt saves the sign-in on this Mac.")
+	if ask.SignIn != "" {
+		v.SignIn = true
+		v.Sentence = translator.T("Sign in to %s", plainText(ask.SignIn))
+		v.Where = v.Where + "\n" + translator.T("Open a separate Chrome window to sign in. Your usual browser stays separate.")
+		v.Impact = translator.T("If “Remember sign-ins” is on, Voxt saves the sign-in on this Mac.")
 		v.Confirm = translator.T("Sign in")
-		if ask.MailResume {
+		if ask.SignedIn {
 			v.Impact = ""
 			v.Where = translator.T("Sign in using Chrome, then come back here. Do not put passwords or verification codes in the chat.")
 			v.Confirm = translator.T("I’ve signed in")
+			if ask.SignInAgain {
+				v.Warning = translator.T("The page still asks to sign in. Finish it in the Chrome window, then try again.")
+			}
 		}
 	} else if m := ask.Mail; m != nil {
-		v.Mail = &taskMailDraft{To: plainText(m.To), CC: plainText(m.CC), BCC: plainText(m.BCC), Subject: plainText(m.Subject), Body: plainText(m.Body)}
+		v.Mail = &taskMailDraft{From: m.From, To: plainText(m.To), CC: plainText(m.CC), BCC: plainText(m.BCC), Subject: plainText(m.Subject), Body: plainText(m.Body)}
 		v.Sentence = translator.T("Send this email?")
 		v.Warning = ""
 		v.Impact = ""

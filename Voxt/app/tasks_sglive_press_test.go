@@ -88,7 +88,7 @@ func TestSGLiveClicksHere(t *testing.T) {
 				if len(card.Asks) != 1 || card.Asks[0].Command != tc.ask {
 					t.Fatalf("asks %+v", card.Asks)
 				}
-				if err := item.run.SayWithBackup("yes", "", ""); !errors.Is(err, errSGLiveConfirming) {
+				if err := item.run.SayWithBackup("yes", "", "", ""); !errors.Is(err, errSGLiveConfirming) {
 					t.Fatalf("words during the question: %v", err)
 				}
 				a.replyTask(item.id, card.Asks[0].ID, tc.yes)
@@ -252,13 +252,33 @@ func TestSGLiveStopsAClick(t *testing.T) {
 	}
 }
 
-// Without the permission, the gateway hears which one is missing.
-func TestSGLiveLooksWithoutPermission(t *testing.T) {
-	lines := append(lookAndCall(t, 2)[:5], `> {"type":"call_result","call_id":"c1","output":{"error":"Voxt has no Screen Recording permission."}}`,
-		`< {"request": "r1", "type": "error", "code": "screen", "message": "Voxt has no Screen Recording permission."}`, `< {"type": "ended", "request": "r1"}`)
+// Without Screen Recording, macOS asks for it before the gateway hears of the
+// task, and until the user allows it the card says where.
+func TestSGLiveNeedsScreenRecording(t *testing.T) {
+	lines := append(lookAndCall(t, 2)[:2], `< {"type": "screen_upload", "id": 1, "state": "start"}`) // its last word
+	a, item := speakToSGLive(t, sglivetest.Serve(t, lines), sendThe, "deny-screen")
+	a.pump("the end", func() bool { return !item.snap.State.Busy() && a.sgliveSends(item.run) })
+	if item.snap.State != harness.Failed || item.snap.Reason != reasonSGLiveUnseen {
+		t.Fatalf("state %s, reason %s", item.snap.State, item.snap.Reason)
+	}
+	if problem := sgliveCard(a, item).Problem; problem == nil || problem.Action != taskFixContinue || !strings.Contains(problem.Text, "System Settings") {
+		t.Errorf("the card says %+v", problem)
+	}
+}
+
+// The user can take the permission away during a task: the gateway hears which.
+func TestSGLiveSaysWhichPermissionIsMissing(t *testing.T) {
+	denied := &proto.Error{Code: proto.CodePermissionDenied, Data: mustJSON(map[string]string{"permission": proto.PermissionScreenRecording})}
+	if got := screenError(denied).Error(); got != "Voxt has no Screen Recording permission." {
+		t.Error(got)
+	}
+}
+
+func TestSGLiveGoesOnOnceTheScreenIsAllowed(t *testing.T) {
+	lines := append(lookAndCall(t, 2), cameTo(`{"result":"done"}`)...)
 	a, item := speakToSGLive(t, sglivetest.Serve(t, lines), sendThe, "no-screen")
 	a.pump("the end", func() bool { return !item.snap.State.Busy() })
-	if item.snap.State != harness.Failed || item.snap.Reason != reasonSGLiveScreen {
+	if item.snap.State != harness.Waiting {
 		t.Fatalf("state %s, reason %s", item.snap.State, item.snap.Reason)
 	}
 }

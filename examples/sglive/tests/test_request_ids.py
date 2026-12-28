@@ -16,7 +16,11 @@ import websockets
 from gateway import server
 from gateway.config import Settings
 from gateway.executor.executor import IGNORED, Executor, Ignored
+from gateway.executor.prefill import FramePrefill
+from gateway.executor.requests import model_call, start_turn
 from gateway.executor.tabs import Tabs
+from gateway.session import first_words
+from gateway.session.front import REQUEST_ID
 from gateway.session.gateway import Gateway
 from patching import judge_by, patch_all
 from playwright.async_api import Error as PlaywrightError
@@ -200,10 +204,16 @@ def test_events_name_their_request(
 ) -> None:
     async def run() -> None:
         async with connected(monkeypatch, tmp_path, speculate) as (session, socket):
+            diagnostics = []
+            session.gateway.observer = diagnostics.append
             for request in ("a", "b"):
                 socket.send(text("open the form", request))
                 await until(lambda: request in socket.ended())
             types = ["user_text", "phase", "task", "phase", "done", "ended"]
+            timings = [
+                event for event in diagnostics if event["type"] == "routing_timing"
+            ]
+            assert [event.get("request") for event in timings] == ["a", "b"]
             assert [(event["type"], event.get("request")) for event in socket.events] == [
                 ("ready", None),
                 *((kind, request) for request in ("a", "b") for kind in types),
@@ -452,6 +462,25 @@ def test_on_a_mac_the_client_window_may_answer_a_question(
             await until(lambda: "a" in socket.ended())
             assert monitor.client_process_id is None
             assert socket.of("done")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("invalid_id", [True, 1.0])
+def test_only_an_integer_id_can_confirm_an_action(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, invalid_id: bool | float
+) -> None:
+    """A JSON boolean or float used to approve the first action before its real reply."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("send", "a"))
+            await until(lambda: socket.of("confirm_request"))
+            socket.send({"type": "confirm", "id": invalid_id, "ok": True})
+            socket.send({"type": "confirm", "id": 1, "ok": False})
+            await until(lambda: "a" in socket.ended())
+            assert session.acted == []
+            assert socket.of("declined")
 
     asyncio.run(run())
 
@@ -868,6 +897,7 @@ def test_unconfirmed_change_pauses_until_explicit_resume(
                 if event["kind"] == "question"
             ][-1]
             assert question["request"] == "original"
+            assert question["resume"] is True
             assert "Would you like to resume" in question["text"]
             assert gateway.task is old_task and gateway.executor is old_executor
             assert gateway.memory.lines() == memory
@@ -1163,6 +1193,7 @@ def test_recovery_question_reply_is_bound_to_the_original_request(
                 e for e in socket.of("assistant_message") if e["kind"] == "question"
             ][-1]
             assert question["request"] == "original"
+            assert question["resume"] is True
             judge = AsyncMock(return_value="resume" if resume else "stop")
             patch_all(monkeypatch, "session", "judge_for_task", judge)
             session.steps.release()
@@ -1277,9 +1308,11 @@ def test_contextual_resume_waits_for_a_clear_reply(
 
 
 @pytest.mark.parametrize("verdict", ["resume", "change", "stop"])
-def test_a_late_resume_verdict_cannot_act_on_a_finished_task(
+def test_a_finished_task_reports_its_end_only_after_the_reply_is_judged(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, verdict: str
 ) -> None:
+    """A change said over the last step came after the end and was taken for a new task."""
+
     async def run() -> None:
         async with connected(monkeypatch, tmp_path) as (session, socket):
             gateway = session.gateway
@@ -1298,11 +1331,13 @@ def test_a_late_resume_verdict_cannot_act_on_a_finished_task(
             socket.send(text("yeah", "reply"))
             await asyncio.wait_for(session.route_started.wait(), 2)
             session.finish_original.set()
-            await until(lambda: "original" in socket.ended())
+            await asyncio.sleep(0.05)
+            assert "original" not in socket.ended()
             session.resume_route.set()
-            await until(lambda: "reply" in socket.ended())
-            assert not socket.of("question_answered") and not socket.of("stopped")
-            assert not session.acted and gateway.pending_question is None
+            await until(lambda: {"reply", "original"} <= set(socket.ended()))
+            assert session.acted == (["yeah"] if verdict == "change" else [])
+            assert bool(socket.of("stopped")) == (verdict != "resume")
+            assert gateway.pending_question is None and not gateway.paused_change
 
     asyncio.run(run())
 
@@ -1321,6 +1356,7 @@ def test_original_completion_dismisses_recovery_question(
                 e for e in socket.of("assistant_message") if e["kind"] == "question"
             ][-1]
             assert question["request"] == "original"
+            assert question["resume"] is True
             session.finish_original.set()
             await until(lambda: "original" in socket.ended())
             assert gateway.pending_question is None
@@ -1330,6 +1366,29 @@ def test_original_completion_dismisses_recovery_question(
             socket.send(text("open", "next"))
             await until(lambda: "next" in socket.ended())
             assert session.acted == ["open"]
+
+    asyncio.run(run())
+
+
+def test_side_talk_does_not_restart_a_task_whose_change_is_planned(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            socket.send(text("work", "original"))
+            await until(lambda: socket.of("task"))
+            owner = gateway.executor
+            socket.send(text("slowchange", "change"))
+            await asyncio.wait_for(session.candidate_started.wait(), 2)
+            candidate = gateway.pending_executor
+            gateway.hold(source="speech", is_sound=True)
+            judge = AsyncMock(return_value="ignore")
+            monkeypatch.setattr(first_words, "judge_for_task", judge)
+            await gateway.first_words.seam.hear("你晚上吃什么", False)
+            assert not owner.may_act.is_set() and not candidate.may_act.is_set()
+            gateway.release()
+            assert not owner.may_act.is_set() and candidate.may_act.is_set()
 
     asyncio.run(run())
 
@@ -1483,12 +1542,12 @@ def test_typed_remark_cannot_release_a_task_after_an_unjudged_instruction_is_los
             await asyncio.wait_for(session.route_started.wait(), 2)
             if lost_input == "original done":
                 session.finish_original.set()
-                await until(lambda: "original" in socket.ended())
             else:
                 pass
             socket.send(text("chat", "remark"))
             await until(lambda: "remark" in socket.ended())
             if lost_input == "original done":
+                await until(lambda: "original" in socket.ended())
                 session.candidate_gate.set()
                 await until(lambda: "change" in socket.ended())
                 assert not session.acted and not gateway.resume_question
@@ -1500,6 +1559,7 @@ def test_typed_remark_cannot_release_a_task_after_an_unjudged_instruction_is_los
                 e for e in socket.of("assistant_message") if e["kind"] == "question"
             ][-1]
             assert question["request"] == "original"
+            assert question["resume"] is True
             session.steps.release()
             session.candidate_gate.set()
             socket.send(
@@ -2067,6 +2127,40 @@ def chunk(level: int) -> bytes:
     return array("h", [level] * 2048).tobytes()
 
 
+def test_a_cancelled_draft_keeps_its_turn_after_ended(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with model_servers(monkeypatch, tmp_path) as (gateway, listener, _):
+            started = asyncio.Event()
+
+            async def handle(request: httpx.Request) -> httpx.Response:
+                started.set()
+                await asyncio.Event().wait()
+
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handle)
+            ) as client:
+                REQUEST_ID.set("a")
+                start_turn(gateway.broadcast, "a")
+                prefill = FramePrefill("http://localhost/v1", client, gateway.broadcast)
+                prefill.busy = AsyncMock(return_value=False)
+                prefill.warm({"model": "local", "messages": []})
+                writer = next(iter(prefill.inflight.values()))
+                await asyncio.wait_for(started.wait(), timeout=2)
+                await gateway.broadcast({"type": "ended", "request": "a"})
+                REQUEST_ID.set("b")
+                start_turn(gateway.broadcast, "b")
+                prefill.close()
+                await asyncio.wait_for(asyncio.wait([writer]), timeout=2)
+            assert writer.cancelled()
+            [call] = listener.calls().values()
+            assert (call["turn"], call["kind"]) == ("a", "draft")
+            assert "request" not in call
+
+    asyncio.run(run())
+
+
 def test_each_model_request_carries_the_id_of_its_record(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2122,3 +2216,58 @@ def test_a_typed_request_names_its_model_calls_after_its_id(
             )
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("body", "outcome"),
+    [
+        ("return", "returned"),
+        ("raise", "raised"),
+        ("cancel", "cancelled"),
+        ("leave", "cancelled"),
+    ],
+)
+def test_a_model_call_records_how_it_ended(body: str, outcome: str) -> None:
+    """Only a call that returned was answered, so only its times bound the server's work."""
+    events: list[dict] = []
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    async def call() -> None:
+        start_turn(emit, "turn-a")
+        async with model_call("asr"):
+            if body == "raise":
+                raise httpx.ConnectError("refused")
+            elif body == "cancel":
+                await asyncio.Event().wait()
+            else:
+                pass
+
+    async def actions() -> AsyncIterator[str]:
+        """A step streams its actions from inside its call."""
+        start_turn(emit, "turn-a")
+        async with model_call("step"):
+            yield "unreadable"
+            yield "click"
+
+    async def run() -> None:
+        if body == "leave":
+            # The gateway stops reading after an action it cannot use.
+            stream = actions()
+            await anext(stream)
+            await stream.aclose()
+            return
+        else:
+            pass
+        task = asyncio.create_task(call())
+        await asyncio.sleep(0)
+        if body == "cancel":
+            task.cancel()
+        else:
+            pass
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+    [event] = events
+    assert event["outcome"] == outcome

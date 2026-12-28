@@ -9,7 +9,7 @@
       {
         "id": "models",
         "title": "模型",
-        "english": "Speech models AI services download delete install recognition"
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
@@ -58,13 +58,13 @@
       },
       {
         "id": "language-models",
-        "title": "AI 服务",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
         "title": "转录",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -83,8 +83,8 @@
       },
       {
         "id": "tasks",
-        "title": "任务",
-        "english": "Tasks model folder backup capsule agent"
+        "title": "Vocode",
+        "english": "Vocode model folder backup capsule agent"
       },
       {
         "id": "how-it-works",
@@ -173,8 +173,90 @@
         "mono"
       ],
       "reduce_motion": false,
-      "notes": true,
-      "meetings": true,
+      "features": [
+        {
+          "id": "notes",
+          "title": "笔记",
+          "on": true
+        },
+        {
+          "id": "transcribe",
+          "title": "转录",
+          "on": true
+        },
+        {
+          "id": "translate",
+          "title": "翻译",
+          "on": true
+        },
+        {
+          "id": "rewrite",
+          "title": "改写",
+          "on": true
+        },
+        {
+          "id": "meetings",
+          "title": "会议",
+          "on": true
+        },
+        {
+          "id": "tasks",
+          "title": "Vocode",
+          "on": true
+        },
+        {
+          "id": "sglive",
+          "title": "SGLive",
+          "on": false
+        }
+      ],
+      "sidebar": [
+        {
+          "path": "/notes",
+          "title": "笔记",
+          "visible": true
+        },
+        {
+          "path": "/transcribe",
+          "title": "转录",
+          "visible": true
+        },
+        {
+          "path": "/translate",
+          "title": "翻译",
+          "visible": true
+        },
+        {
+          "path": "/rewrite",
+          "title": "改写",
+          "visible": true
+        },
+        {
+          "path": "/meetings",
+          "title": "会议",
+          "visible": true
+        },
+        {
+          "path": "/tasks",
+          "title": "Vocode",
+          "visible": true
+        },
+        {
+          "path": "/sglive",
+          "title": "SGLive",
+          "visible": true
+        },
+        {
+          "path": "/dictionary",
+          "title": "词典",
+          "visible": true
+        },
+        {
+          "path": "/snippets",
+          "title": "片段",
+          "visible": true
+        }
+      ],
       "palette": "#0d9384",
       "default_palette": "#0d9384"
     }
