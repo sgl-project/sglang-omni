@@ -1,0 +1,32 @@
+# Haru-122B-A10B-Preview realtime sessions on eight 64 GB Ascend NPUs.
+# The 247 GB bfloat16 checkpoint needs tensor parallelism: each rank holds about
+# 31 GB of backbone weights plus the replicated codec, MeanFlow head, and audio
+# projectors. A cold load can exceed the default 600 s startup timeout, so launch
+# with SGLANG_OMNI_STARTUP_TIMEOUT=1800 in the serving environment.
+#
+# NPU decode and breakable prefill graphs are enabled. CANN 9.2.0 corrupts the
+# host heap when a TP=8 graph captures HCCL allreduce with PER_STREAM_QUEUE=1,
+# so this multi-rank config leaves per-stream Host queues off (the single-rank
+# Haru-4B NPU config keeps PER_STREAM_QUEUE=1). Disabling Dynamo avoids a
+# torch_npu 2.14 duplicate-object assertion raised by unrelated torch.compile
+# imports.
+config_cls: HaruPipelineConfig
+model_path: higurashi-ai/Haru-122B-A10B-Preview
+
+env_defaults:
+  PER_STREAM_QUEUE: "0"
+  TORCHDYNAMO_DISABLE: "1"
+
+stages:
+  haru:
+    gpu: [0, 1, 2, 3, 4, 5, 6, 7]
+    tp_size: 8
+    engine:
+      attention_backend: ascend
+      disable_cuda_graph: false
+      cuda_graph_backend_prefill: breakable
+      disable_overlap_schedule: true
+      enable_torch_compile: false
+      mem_fraction_static: 0.85
+      page_size: 16
+      sampling_backend: pytorch
