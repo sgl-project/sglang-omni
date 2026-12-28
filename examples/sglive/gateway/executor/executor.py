@@ -1397,9 +1397,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 continue
                         elif (
                             action["action"] == "type"
-                            and "inserted" not in action
                             and calls
-                            and calls[-1].startswith(("type ", "type_json "))
+                            and calls[-1].startswith(
+                                ("type ", "type_json ", "append ", "append_json ")
+                            )
                             and STYLE == "line"
                             and not DESKTOP
                         ):
