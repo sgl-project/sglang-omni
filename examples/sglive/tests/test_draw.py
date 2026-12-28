@@ -25,6 +25,7 @@ from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
 from patching import patch_all
 from PIL import Image, ImageDraw
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 PAGE = """<body style="margin:0"><canvas id=c width=1280 height=700 style="display:block;touch-action:none"></canvas>
@@ -588,11 +589,57 @@ def test_the_bar_names_the_action() -> None:
     assert describe(parse_action("hold 5 5 800 Rec"), chinese=True) == "长按 Rec"
 
 
+def with_bar(gateway) -> list[tuple[float, float]]:
+    points = []
+    gateway.executor.show_pen, gateway.executor.page_top = points.append, 80
+    return points
+
+
 def started_points(gateway) -> list[object]:
     events = [call.args[0] for call in gateway.executor.emit.call_args_list]
     return [
         event["desktop_point"] for event in events if event["type"] == "action_started"
     ]
+
+
+def test_the_bar_follows_the_pen_on_the_screen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The browser's own pointer does not move, so without this nothing on the screen shows where it draws."""
+    script(monkeypatch, "draw 500 450 a line\n", "Line\nM 100 100 L 900 100", "done")
+
+    async def check(page, gateway) -> None:
+        await page.evaluate(
+            "for (const [name, value] of Object.entries({screenX: 40, screenY: 30}))"
+            " Object.defineProperty(window, name, {value, configurable: true})"
+        )
+        points = with_bar(gateway)
+        await gateway.executor.run("Draw a line")
+        assert 140 <= points[0][0] < 200 and points[-1] == (940, 210)
+        assert started_points(gateway) == [(680, 470)]
+
+    on_page(check)
+
+
+def test_a_page_that_does_not_tell_its_place_is_drawn_on_without_the_pointer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script(monkeypatch, "draw 500 450 a line\n", "Line\nM 100 100 L 900 100", "done")
+
+    async def check(page, gateway) -> None:
+        points = with_bar(gateway)
+        evaluate = page.evaluate
+
+        async def without_answer(script, *arguments):
+            if "screenX" in script:
+                await asyncio.sleep(60)
+            else:
+                return await evaluate(script, *arguments)
+
+        monkeypatch.setattr(page, "evaluate", without_answer)
+        await asyncio.wait_for(gateway.executor.run("Draw a line"), timeout=20)
+        assert len(await evaluate("strokes")) == 1
+        assert points == [] and started_points(gateway) == [None]
+
+    on_page(check)
 
 
 def test_the_pen_waits_while_the_user_speaks(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -856,6 +903,13 @@ def test_a_pen_that_leaves_no_line_stops_the_drawing(
     on_page(check)
 
 
+def test_the_height_above_the_page_is_read_from_a_move_of_the_pointer() -> None:
+    async def check(page, gateway) -> None:
+        assert await executor_browser.height_above_page(page) is not None
+
+    on_page(check)
+
+
 def test_a_line_that_shows_a_little_later_is_seen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -916,3 +970,23 @@ def test_a_middle_outside_the_screen_is_not_told(
         assert await page.evaluate("strokes.length") == 1
 
     on_page(check)
+
+
+def test_the_height_is_read_again_when_the_start_page_leads_to_another() -> None:
+    answers = [PlaywrightError("Execution context was destroyed"), None, 80]
+    page = SimpleNamespace(
+        evaluate=AsyncMock(side_effect=answers),
+        mouse=SimpleNamespace(move=AsyncMock()),
+        wait_for_load_state=AsyncMock(),
+    )
+    assert asyncio.run(executor_browser.height_above_page(page)) == 80
+
+
+def test_a_page_that_never_answers_only_costs_the_pointer() -> None:
+    async def hangs(*arguments) -> None:
+        await asyncio.sleep(60)
+
+    page = SimpleNamespace(evaluate=hangs, wait_for_load_state=hangs)
+    began = time.monotonic()
+    assert asyncio.run(executor_browser.height_above_page(page)) is None
+    assert time.monotonic() - began < 6

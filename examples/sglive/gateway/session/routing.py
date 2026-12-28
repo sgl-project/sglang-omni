@@ -544,6 +544,10 @@ class Routing:
             reasoning=VISION_REASONING if vision else EXECUTOR_REASONING,
             screen=self.screen if vision else None,
         )
+        if self.native_controls_active and self.page_top is not None:
+            executor.show_pen, executor.page_top = self.show_pen, self.page_top
+        else:
+            pass
         return executor
 
     def start_connecting(self) -> None:

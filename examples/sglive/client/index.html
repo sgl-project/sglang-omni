@@ -867,7 +867,7 @@ ws.onmessage = (message) => {
       if ($("heard").textContent === "…") showText($("heard"), () => "—");
     }
   }
-  if (e.type === "mic_control" && nativeControls) return setMicActive(e.active === true);
+  if (e.type === "mic_control") return setMicActive(e.active === true);
   if (e.type === "session_end") { disconnect(); ws.close(); return; }
   if (e.type === "frame") {
     if (!previewEnabled) return;

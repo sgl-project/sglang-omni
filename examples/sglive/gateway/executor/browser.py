@@ -149,6 +149,7 @@ RELEASE_NUMBER_JS = """async(e,[wheel,ms])=>{
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
+PEN_SHOWN_EVERY_S = 1 / 30
 # note (Songyi Li): Allow a frame or a short timer to advance focus without a long pause on a standalone field.
 AUTO_ADVANCE_TIMEOUT_MS = 60
 # A page that has changed, waits for no answer and looks the same here as at the last early frame gets no more time. Of 245 clicks on 24 public sites, 73 ended here, and one of them showed something else at 0.4 s.
@@ -535,6 +536,27 @@ class TextTooLong(PlaywrightError):
 
 class SecondClickSkipped(PlaywrightError):
     """The first click went through and may already have had an effect."""
+
+
+async def height_above_page(page: Page) -> float | None:
+    """The height of the browser's own bars. None when the page does not tell it."""
+    # Note (Jiaxin Deng): outerHeight - innerHeight is wrong, as Playwright keeps the size of the page whatever the window's is.
+    for _ in range(2):
+        try:
+            async with asyncio.timeout(2):
+                await page.evaluate(
+                    "addEventListener('mousemove',e=>window.sgliveAbove=e.screenY-e.clientY-screenY,{capture:true,once:true})"
+                )
+                await page.mouse.move(1, 1)
+                return await page.evaluate("window.sgliveAbove")
+        except PlaywrightError:
+            # A start page can send the browser on to another one.
+            with suppress(PlaywrightError, TimeoutError):
+                async with asyncio.timeout(2):
+                    await page.wait_for_load_state()
+        except TimeoutError:
+            return None
+    return None
 
 
 class BrowserActions:
@@ -1105,11 +1127,20 @@ class BrowserActions:
                 pass
         else:
             pass
+        corner = await self.on_screen((0, 0))
+        shown_at = 0.0
         for start, *points in strokes:
             await self.page.mouse.move(*start)
             async with self.button_down():
-                for point in points:
-                    await self.page.mouse.move(*point)
+                for x, y in points:
+                    await self.page.mouse.move(x, y)
+                    now = time.monotonic()
+                    if corner is not None and now - shown_at >= PEN_SHOWN_EVERY_S:
+                        shown_at = now
+                        self.show_pen((corner[0] + x, corner[1] + y))
+        if corner is not None and strokes:
+            x, y = strokes[-1][-1]
+            self.show_pen((corner[0] + x, corner[1] + y))
         if is_first and not await self.shows_line(strokes):
             raise PlaywrightError(
                 "there is no line where the pen went, so the drawing was stopped; "
@@ -1125,6 +1156,20 @@ class BrowserActions:
             # Some pages show a stroke only a moment after the button is released.
             await asyncio.sleep(0.3)
             return left_line(self.before_drawing, await self.screenshot(), strokes)
+
+    async def on_screen(self, pixel: tuple[int, int]) -> tuple[float, float] | None:
+        """Where a point of the page is on the screen, only for the pointer that the floating bar shows."""
+        if self.show_pen is None:
+            return None
+        else:
+            try:
+                left, top = await self.answered(
+                    self.page.evaluate("[screenX, screenY]")
+                )
+            except PlaywrightError:
+                return None
+            else:
+                return left + pixel[0], top + self.page_top + pixel[1]
 
     async def execute(self, action: dict) -> None:
         kind = action["action"]

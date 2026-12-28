@@ -300,6 +300,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     metrics: list[StepMetric] = field(default_factory=list)
     # The controls of the window in front at the last screenshot; "click #N" refers to this list.
     table: list[dict] = field(default_factory=list)
+    # In browser mode with the floating bar: shows it where the pen is on the screen.
+    show_pen: Callable[[tuple[float, float]], None] | None = field(
+        default=None, init=False
+    )
+    page_top: float = field(default=0, init=False)
     # These buttons survive the next screenshot, until the task ends.
     send_buttons: list[tuple[dict, JSHandle, str]] = field(
         default_factory=list, init=False
@@ -1973,7 +1978,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         elif DESKTOP and not CLIENT:
                             desktop_point = self.page.mouse.point(*pixel)
                         else:
-                            desktop_point = None
+                            desktop_point = await self.on_screen(pixel)
                         pixel_end = None
                         desktop_end_point = None
                         if action["action"] == "drag":
@@ -1992,7 +1997,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             elif DESKTOP and not CLIENT:
                                 desktop_end_point = self.page.mouse.point(*pixel_end)
                             else:
-                                pass
+                                desktop_end_point = await self.on_screen(pixel_end)
                         else:
                             pass
                         if MACOS:
