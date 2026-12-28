@@ -90,7 +90,7 @@ func (a *app) notesPageModel(now time.Time) notesViewState {
 	if key != a.nv.viewKey {
 		a.nv.view = buildNotesViewState(i18n.CurrentTranslator(), notesViewStateInput{
 			Notes: a.nv.list, Read: a.nv.read, Loading: a.nv.loading, Error: a.nv.err,
-			Features: a.prefs.Features, ReadingFont: font, Now: now, Recording: key.recording, Edit: key.edit,
+			Features: a.prefs.Features, HotkeysInstalled: a.hotkeys.Installed, ReadingFont: font, Now: now, Recording: key.recording, Edit: key.edit,
 		})
 		a.nv.viewKey = key
 	}
