@@ -163,6 +163,7 @@ func (a *app) retryAnswer(lang string) {
 		return
 	}
 	in := card.input
+	in.ReadOnly = card.readOnly
 	req := session.StartRequest{Kind: card.kind, Target: card.target, Text: &in, TargetLanguage: lang, Thinking: card.think}
 	if card.kind == store.KindRewrite && card.attach == "box" {
 		// The box's pictures go with its answer again (another thinking
@@ -385,7 +386,7 @@ var selectionGone = []deliver.Reason{deliver.ReasonSelectionChanged, deliver.Rea
 func (a *app) insertAnswer() {
 	a.closeLangMenu()
 	card := a.answer
-	if !card.open || card.inserting || card.text == "" || a.cardSessionLive() {
+	if !card.open || card.readOnly || card.inserting || card.text == "" || a.cardSessionLive() {
 		return
 	}
 	a.answer.inserting, a.answer.msg = true, ""

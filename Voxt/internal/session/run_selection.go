@@ -84,11 +84,11 @@ func (r *run) readSelectionIn(source proto.App, settleMS int, listened <-chan st
 		ModifierWaitMS: intp(selectionModifierWaitMS),
 		PID:            source.PID,
 	}
-	if r.kindNow() == store.KindRewrite || r.req.Task {
+	if kind := r.kindNow(); kind == store.KindRewrite || r.req.Task {
 		// A Rewrite answer can also be handed to a task.
 		params.BindTaskField = r.req.Task || r.settings.Features.TasksOn
 		timeout, params.CopyTimeoutMS = cfg.RewriteReadTimeout, rewriteCopyMS
-	} else if r.req.Kind == store.KindTranslate && source.PID > 0 && !r.req.SelectionWithoutCopy {
+	} else if kind == store.KindTranslate && source.PID > 0 && !r.req.SelectionWithoutCopy {
 		params.TerminalCopy = terminalCopy(source.BundleID)
 	}
 	read := func() (proto.SelectionResult, error) {
@@ -133,7 +133,10 @@ func (r *run) readSelectionIn(source proto.App, settleMS int, listened <-chan st
 		return ""
 	}
 	r.logf("info", "selection: %s via %s in %.0f ms", r.logText(text), res.Via, res.MS)
-	r.m.update(r, func(s *Snapshot) { s.Selection, s.SelectionVia = text, res.Via })
+	r.m.update(r, func(s *Snapshot) {
+		s.Selection, s.SelectionVia = text, res.Via
+		r.terminalOutput = res.TerminalOutput
+	})
 	return text
 }
 

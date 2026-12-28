@@ -118,8 +118,40 @@ func TestTranslateCopySelection(t *testing.T) {
 	ev := script(t, hotkeyLine(0, "translate/0", proto.PhaseTrigger))
 	a := newSessionApp(t, helpertest.Opt("copy-selection", "Good night")+","+ev, set, keys)
 	a.pump("the end", func() bool { return a.sess.State.Ended() })
-	if a.sess.Result != "晚安" || a.sess.SelectionVia != proto.ViaCopy {
+	if a.sess.Result != "晚安" || a.sess.SelectionVia != proto.ViaCopy || !a.answer.replace || a.answer.readOnly {
 		t.Errorf("end %+v", a.sess)
+	}
+}
+
+// An embedded terminal shares its app with editable fields. Only the
+// helper knows whether Copy read terminal output or an editable selection.
+func TestTranslateTerminalCopyOnly(t *testing.T) {
+	for name, status := range map[string]int{"success": 0, "retry": 500} {
+		t.Run(name, func(t *testing.T) {
+			chat := &fakeChat{status: status, text: "构建失败"}
+			set, keys, tr := fileSetup(t, "unused", chat)
+			ev := script(t, hotkeyLine(0, "translate/0", proto.PhaseTrigger))
+			a := newSessionApp(t, helpertest.Opt("copy-selection", "build failed\n")+",terminal=xterm,"+ev, set, keys)
+			a.pump("the end", func() bool { return a.sess.State.Ended() })
+			if status == 500 {
+				if a.sess.State != session.Failed || !a.answer.readOnly {
+					t.Fatalf("failed translation %+v", a.sess)
+				}
+				chat.set("构建失败", 0)
+				first := a.sess.ID
+				a.retryAnswer("")
+				a.pump("the retry", func() bool { return a.sess.ID != first && a.sess.State.Ended() })
+			}
+			a.front = a.answer.target
+			key, _, enabled, _ := cardMain(a.cachedCardRef())
+			if a.sess.Result != "构建失败" || !a.answer.open || a.answer.replace || a.cardAwaitsReturn() || key != "ov-card-copy" || !enabled {
+				t.Fatalf("action %q, enabled %v, card %+v", key, enabled, a.answer)
+			}
+			a.insertAnswer() // Even a stale Insert action must not paste into the prompt.
+			if a.answer.inserting || len(a.pasted()) != 0 || tr.count() != 0 {
+				t.Errorf("inserting %v, pastes %v, uploads %d", a.answer.inserting, a.pasted(), tr.count())
+			}
+		})
 	}
 }
 

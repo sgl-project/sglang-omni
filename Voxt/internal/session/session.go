@@ -525,6 +525,8 @@ type StartRequest struct {
 
 // TextInput is a session's input given at Start.
 type TextInput struct {
+	// ReadOnly keeps a translation retry from writing to the source.
+	ReadOnly bool
 	// Raw is what was said (Translate's speech, Rewrite's instruction).
 	Raw string
 	// Selection is the selected text ("" for none).

@@ -65,12 +65,13 @@ type SelectionParams struct {
 // is the JPEG from the image the copy fallback captured before restoring
 // the old clipboard, so a selected image is not an earlier copied one.
 type SelectionResult struct {
-	TaskField string   `json:"taskField,omitempty"` // Opaque, valid only in this helper process.
-	Text      string   `json:"text,omitempty"`
-	Image     []byte   `json:"image,omitempty"`
-	Via       string   `json:"via"` // Via*
-	MS        float64  `json:"ms"`
-	Steps     []string `json:"steps,omitempty"` // what was tried, for the log
+	TerminalOutput bool     `json:"terminalOutput,omitempty"` // Copy found terminal output, not replaceable input.
+	TaskField      string   `json:"taskField,omitempty"`      // Opaque, valid only in this helper process.
+	Text           string   `json:"text,omitempty"`
+	Image          []byte   `json:"image,omitempty"`
+	Via            string   `json:"via"` // Via*
+	MS             float64  `json:"ms"`
+	Steps          []string `json:"steps,omitempty"` // what was tried, for the log
 }
 
 // How a selection was read.

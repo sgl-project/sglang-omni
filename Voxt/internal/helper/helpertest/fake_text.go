@@ -196,6 +196,7 @@ func (f *fake) textio(m proto.Message) {
 			}
 			if cp := f.opts["copy-selection"]; cp != "" && allow {
 				res.Text, res.Via, res.Steps = cp, proto.ViaCopy, append(res.Steps, "copy: changed")
+				res.TerminalOutput = f.opts["terminal"] != ""
 				if f.has("copy-selection-image") {
 					res.Image = Shot(812)
 				}

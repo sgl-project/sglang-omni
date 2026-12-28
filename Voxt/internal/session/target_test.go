@@ -136,6 +136,7 @@ func TestTranslateTerminalSelection(t *testing.T) {
 			h := newHarness(t, &fakeFile{text: "hello"}, &fakeLLM{text: "翻译结果"}, func(c *Config, _ *settings.Settings) { c.Select = sel })
 			if !tc.speak {
 				h.asr = nil // translating a selection must work without a speech model
+				h.text.focus.Selection = &proto.TextRange{Location: 959}
 			}
 			target := proto.App{PID: 812, BundleID: tc.bundle}
 			id, err := h.m.Start(StartRequest{Kind: store.KindTranslate, Target: target, SelectionWithoutCopy: tc.withoutCopy})
@@ -156,6 +157,9 @@ func TestTranslateTerminalSelection(t *testing.T) {
 			// user selected output. Never write the translation to the prompt.
 			if !tc.speak && (end.Inserted || !end.Card || len(h.text.pastes()) != 0) {
 				t.Errorf("card %v, inserted %v, pastes %q", end.Card, end.Inserted, h.text.pastes())
+			}
+			if !tc.speak && (end.Replace || !end.ReadOnly || end.OverAt != nil) {
+				t.Errorf("replace %v, readOnly %v, overAt %v", end.Replace, end.ReadOnly, end.OverAt)
 			}
 			if p := sel.params(); len(p) != 1 || p[0].PID != target.PID ||
 				(tc.withoutCopy && p[0].TerminalCopy != "") || (tc.bundle == vscode.BundleID && p[0].AllowCopy) {

@@ -179,6 +179,11 @@ func (r *run) write(raw, selection string) {
 	// in the card, where its conversation is.
 	r.m.mu.Lock()
 	o := finishOpts{replace: selection != "" || r.overSelection, over: cmp.Or(selection, r.over)}
+	// A terminal's editable prompt is not the output that Copy read.
+	// Keep the card copy-only even after a Switch or a retry.
+	if kind == store.KindTranslate && (r.terminalOutput || r.req.Text != nil && r.req.Text.ReadOnly) {
+		o.replace, o.readOnly, o.card = false, true, deliver.ReasonCard
+	}
 	r.m.mu.Unlock()
 	if o.replace {
 		o.overAt = r.startRange()
@@ -201,6 +206,7 @@ func (r *run) write(raw, selection string) {
 		s.Typed = r.typed
 		if kind == store.KindTranslate {
 			s.TargetLanguage = r.target
+			s.ReadOnly = o.readOnly
 		}
 	})
 

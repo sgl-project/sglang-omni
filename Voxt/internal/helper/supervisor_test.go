@@ -488,7 +488,7 @@ func TestTextIO(t *testing.T) {
 	term.ready(t)
 	for pid, want := range map[int]string{812: "output", 1024: ""} {
 		got, err := request[proto.SelectionResult](t, term, proto.MethodTextSelection, proto.SelectionParams{PID: pid, TerminalCopy: "xterm"})
-		if err != nil || got.Text != want {
+		if err != nil || got.Text != want || got.TerminalOutput != (want != "") {
 			t.Errorf("terminal selection in pid %d: %+v %v", pid, got, err)
 		}
 	}

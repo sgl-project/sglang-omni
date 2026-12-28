@@ -190,6 +190,7 @@ final class CaretSettleTests: XCTestCase {
             let f = Fake([field, field])
             let r = try await TextIO.selection(p, world: f.world(), copyWorld: copyWorld(copied))
             XCTAssertEqual(r.text, want)
+            XCTAssertNil(r.terminalOutput)
             XCTAssertEqual(f.reads, 1, "no settle before the ⌘C")
         }
         // A modifier held turns ⌘C into another shortcut: wait as for any caret.
@@ -215,6 +216,7 @@ final class CaretSettleTests: XCTestCase {
                 let f = Fake(Array(repeating: field, count: 11))
                 let result = try await TextIO.selection(p, world: f.world(), copyWorld: copyWorld(text))
                 XCTAssertEqual(result.via, SelectionVia.copy)
+                XCTAssertEqual(result.terminalOutput, true)
                 XCTAssertEqual(result.text, text)
                 XCTAssertEqual(f.reads, 1)
             }

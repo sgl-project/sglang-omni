@@ -232,8 +232,12 @@ final class TextIO: @unchecked Sendable {
             steps.append("a whole line")
             return done(nil, SelectionVia.none)
         }
-        return SelectionResult(text: copied.text, image: copied.image, via: copied.text != nil ? SelectionVia.copy : SelectionVia.none,
-                               ms: round1(world.now() - t0), steps: steps)
+        var result = SelectionResult(text: copied.text, image: copied.image, via: copied.text != nil ? SelectionVia.copy : SelectionVia.none,
+                                     ms: round1(world.now() - t0), steps: steps)
+        if terminalFocused != nil && result.text != nil {
+            result.terminalOutput = true
+        }
+        return result
     }
 
     /// The focused element's facts for one selection reading; nil when

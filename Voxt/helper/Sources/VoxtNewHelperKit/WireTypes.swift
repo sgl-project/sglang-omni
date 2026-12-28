@@ -438,6 +438,8 @@ public enum SelectionVia {
 
 public struct SelectionResult: Codable, Sendable {
     public var taskField: String?
+    /// Copy found terminal output behind a caret, not replaceable input.
+    public var terminalOutput: Bool?
     public var text: String?
     /// The JPEG from the image the copy fallback captured before restoring the old clipboard.
     public var image: Data?
