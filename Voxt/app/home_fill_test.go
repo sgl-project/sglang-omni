@@ -112,7 +112,6 @@ func TestHomeActivityStatsSingleRow(t *testing.T) {
 	}
 }
 
-// Recent transcripts precede the activity header and the single share card.
 func TestHomeFillSectionOrder(t *testing.T) {
 	host, err := loadMeetingDemoHost("testdata/meeting")
 	if err != nil {
@@ -127,20 +126,13 @@ func TestHomeFillSectionOrder(t *testing.T) {
 		button, okButton := tt.Find("Share")
 		recent, okRecent := tt.Find("Recent transcripts")
 		row, okRow := tt.Find("The design review moves to Thursday.")
-		share, okShare := tt.Find("Me and Voxt, lately")
-		if !okActivity || !okButton || !okRecent || !okRow || !okShare {
-			t.Fatalf("width %d: missing Home sections: activity=%v button=%v recent=%v row=%v share=%v; texts %q",
-				width, okActivity, okButton, okRecent, okRow, okShare, tt.Texts())
+		legend, okLegend := tt.Find("Less often")
+		stats, okStats := tt.Find("120")
+		if !okActivity || !okButton || !okRecent || !okRow || !okLegend || !okStats || hasExact(tt, "Me and Voxt, lately") {
+			t.Fatalf("width %d: unexpected Home content: %q", width, tt.Texts())
 		}
-		if !(recent.Y < row.Y && row.Y < activity.Y && activity.Y < share.Y && button.Y < share.Y && button.Y > row.Y) {
-			t.Errorf("width %d: wrong section order: activity y=%.1f, button y=%.1f, recent y=%.1f, row y=%.1f, share y=%.1f",
-				width, activity.Y, button.Y, recent.Y, row.Y, share.Y)
-		}
-		left, right := share.X-insightsPad, share.X+share.W+insightsPad
-		recentLeft, _ := homeShareCardRun(tt.Image(), int(row.Y+row.H/2), int(recent.X)+2)
-		_, recentRight := homeShareCardRun(tt.Image(), int(row.Y+row.H/2), int(right)-10)
-		if absFloat(recentLeft-left) > 2 || absFloat(recentRight-right) > 2 {
-			t.Errorf("width %d: recent edges %.1f…%.1f, share edges %.1f…%.1f", width, recentLeft, recentRight, left, right)
+		if !(activity.Y < legend.Y && button.Y < legend.Y && legend.Y < stats.Y && stats.Y < recent.Y && recent.Y < row.Y) {
+			t.Errorf("width %d: expected Activity and Share above calendar, stats and recent transcripts", width)
 		}
 	}
 }

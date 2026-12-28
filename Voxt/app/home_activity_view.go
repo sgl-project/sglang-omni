@@ -30,7 +30,8 @@ const (
 
 func homeActivitySection(c *ui.Context, state *homeViewState, actions homeActions) {
 	t := c.Theme()
-	if state.Insights == nil {
+	act := state.Activity
+	if act == nil {
 		return // the log is on its way
 	}
 	ui.Row(c.Key("activity-title")).AlignItems(ui.Center).Children(func() {
@@ -44,22 +45,13 @@ func homeActivitySection(c *ui.Context, state *homeViewState, actions homeAction
 		caption(c, i18n.T("History is off, so nothing is counted."))
 		return
 	}
-	// Keep the header in view when scrolled to the bottom of a short window.
-	_, height := c.Size()
-	available := height - titleBarHeight - px(t, 40+sp4+44)
-	if available >= insightsCardH || height <= 0 {
-		homeInsights(c, state)
-		return
-	}
-	scale := max(float32(.5), available/insightsCardH)
-	slot := ui.Box(c.Key("overview-fit")).FillWidth().Shrink(0).Height(insightsCardH * scale)
-	width := slot.Bounds().W
-	if width <= 0 {
-		width = insightsCardW
-	}
-	slot.Children(func() {
-		ui.Box(c.Key("overview-face")).Absolute().Left(0).Top(0).Size(width/scale, insightsCardH).
-			TransformOrigin(0, 0).Scale(scale, scale).Children(func() { homeInsights(c, state) })
+	fillCard(c.Key("home-activity")).Children(func() {
+		ui.Column(c.Key("activity-body")).Gap(px(t, sp3)).Children(func() {
+			ui.Column(c.Key("activity-calendar")).Gap(px(t, activityGap)).MinWidth(0).Children(func() {
+				homeActivityCalendar(c, act, actions)
+			})
+			homeActivityNumbers(c, act.Stats, actions)
+		})
 	})
 }
 
