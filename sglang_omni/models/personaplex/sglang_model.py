@@ -15,10 +15,10 @@ from collections.abc import Iterable, Iterator
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
+from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.models.llama import LlamaForCausalLM
 from sglang.srt.runtime_context import get_schedule
-from sglang.srt.utils import add_prefix
 from torch import nn
 from transformers import PretrainedConfig
 

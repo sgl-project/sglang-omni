@@ -19,11 +19,6 @@
  },
  "devices": {
   "Apple M5": {
-   "metrics": {
-    "wer_en": 0.02932,
-    "cer_zh": 0.06706,
-    "mer_mixed": 0.16624
-   },
    "clips": {
     "0000_en_short": {
      "text": "Socrates begins the Timaeus with a summary of the Republic.",
@@ -2380,11 +2375,6 @@
    }
   },
   "Apple M4 Pro": {
-   "metrics": {
-    "wer_en": 0.02967,
-    "cer_zh": 0.07078,
-    "mer_mixed": 0.15767
-   },
    "clips": {
     "0000_en_short": {
      "text": "Socrates begins the Timaeus with a summary of the Republic.",

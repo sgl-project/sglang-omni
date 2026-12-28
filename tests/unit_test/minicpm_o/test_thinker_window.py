@@ -10,6 +10,7 @@ import pytest
 import torch
 from pydantic import ValidationError
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
+from sglang.srt.managers.schedule_batch import ReqKvInfo
 from sglang.srt.mem_cache.memory_pool import (
     MHATokenToKVPool,
     NoOpMHATokenToKVPool,
@@ -47,7 +48,7 @@ def make_adapter(window: MiniCPMODuplexWindow) -> ThinkerAdapter:
     tokenizer = Mock(unk_token_id=0, bad_token_ids=[])
     tokenizer.convert_tokens_to_ids.side_effect = dict(
         zip(REQUIRED_SPECIAL_TOKENS, range(1, len(REQUIRED_SPECIAL_TOKENS) + 1))
-    ).__getitem__
+    ).get
     # note (0xtoward): SGLang's RotaryEmbedding imports a vLLM kernel when no GPU is visible, so the tests build its cos_sin_cache rows.
     angles = torch.outer(
         torch.arange(8192, dtype=torch.float32),
@@ -57,6 +58,7 @@ def make_adapter(window: MiniCPMODuplexWindow) -> ThinkerAdapter:
     adapter = ThinkerAdapter(
         tokenizer,
         64,
+        random_seed=0,
         window=window,
         rotary_embedding=SimpleNamespace(
             head_size=HEAD_DIM,
@@ -64,6 +66,7 @@ def make_adapter(window: MiniCPMODuplexWindow) -> ThinkerAdapter:
             is_neox_style=True,
             cos_sin_cache=torch.cat((angles.cos(), angles.sin()), dim=-1),
         ),
+        is_draft_enabled=True,
     )
     adapter.states[IDENTITY] = MiniCPMOThinkerSessionState(
         sampling=MiniCPMODuplexSampling(), speech_detector=Mock(spec=StatelessVAD)
@@ -112,7 +115,7 @@ def test_window_keeps_the_units_the_checkpoint_window_keeps(seed: int) -> None:
         )
         cut = adapter.plan_history_cut(
             IDENTITY,
-            SimpleNamespace(unit_token_index=unit_token_index),
+            SimpleNamespace(unit_token_index=unit_token_index, draft_token_ids=[]),
             history_length,
             history_capacity=4096,
         )
@@ -142,7 +145,7 @@ def test_window_keeps_the_units_the_checkpoint_window_keeps(seed: int) -> None:
 def test_window_cuts_early_when_the_next_unit_would_not_fit() -> None:
     adapter = make_adapter(MiniCPMODuplexWindow())
     adapter.states[IDENTITY].unit_starts = [10, 110, 210, 310]
-    request = SimpleNamespace(unit_token_index=1)
+    request = SimpleNamespace(unit_token_index=1, draft_token_ids=[])
 
     assert adapter.plan_history_cut(IDENTITY, request, 409, 500) is None
     cut = adapter.plan_history_cut(IDENTITY, request, 409, 250)
@@ -273,7 +276,7 @@ def test_cut_moves_the_kept_kv_down_the_session_row(
         )
         for layer in range(2)
     ]
-    kv = SimpleNamespace(
+    kv = ReqKvInfo(
         req_pool_idx=0,
         cache_protected_len=0,
         kv_committed_len=100,

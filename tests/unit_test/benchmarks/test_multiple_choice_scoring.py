@@ -57,6 +57,66 @@ def test_unparseable_answer_names_no_option() -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "option_texts", "expected_choice"),
+    [
+        ("B. Black.", ["Red.", "Black.", "White.", "Blue."], "B"),
+        (
+            "B. A coconut tree.",
+            ["A flower.", "A coconut tree.", "A flying bird.", "None of the above."],
+            "B",
+        ),
+        ("C. Both A and B.", ["Pine.", "Oak.", "Both A and B.", "Neither."], "C"),
+        (
+            "The final image shows a green clover.\n\n"
+            "Therefore, the correct answer is:\n\nD. Shamrock.",
+            ["Turkey.", "Moose.", "Moon cake.", "Shamrock."],
+            "D",
+        ),
+    ],
+)
+def test_quoted_option_names_its_letter(
+    text: str, option_texts: list[str], expected_choice: str
+) -> None:
+    """An answer such as "B. Black." was unparseable, and "B. A coconut tree." was read as A."""
+    options = dict(zip(CHOICES, option_texts))
+    assert parse_multi_choice_response(text, CHOICES, options) == (
+        expected_choice,
+        False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_choice"),
+    [
+        ("The leaves settle it, so the answer is:\n\nD.", "D"),
+        ("A. pine\nThe leaves are too wide for that.\nC. maple", "C"),
+        ("A. pine has needles. So the answer is C.", "C"),
+        ("C. maple\nAnswer: B", "B"),
+        ("The answer is (B).\nC. maple has wider leaves.", "B"),
+    ],
+)
+def test_quoted_option_keeps_the_priority_order(
+    text: str, expected_choice: str
+) -> None:
+    """A quoted option yields to Answer: X and (X), and to a letter named after it."""
+    assert parse_multi_choice_response(text, CHOICES, OPTIONS) == (
+        expected_choice,
+        False,
+    )
+
+
+@pytest.mark.parametrize(
+    "conclusion", ["The answer is B.", "The tree in this clip is the oak.", "B. oak"]
+)
+def test_restated_option_list_is_not_an_answer(conclusion: str) -> None:
+    """A reply that restates every option before it concludes is scored on its conclusion."""
+    text = (
+        f"Looking at the options:\nA. pine\nB. oak\nC. maple\nD. birch\n\n{conclusion}"
+    )
+    assert parse_multi_choice_response(text, CHOICES, OPTIONS) == ("B", False)
+
+
+@pytest.mark.parametrize(
     ("text", "expected_choice"),
     [
         ("the last tree in the clip\nAnswer: d", "D"),

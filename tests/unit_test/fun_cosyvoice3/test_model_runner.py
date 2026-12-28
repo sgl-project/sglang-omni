@@ -47,8 +47,8 @@ def test_cosyvoice3_runner_collects_speech_tokens_and_skips_eos() -> None:
     runner.collect_tokens(result, None, None, requests)
 
     assert requests[0].data.output_codes == []
-    assert [code.item() for code in requests[1].data.output_codes] == [13]
-    assert requests[1].data.output_codes[0].dtype == torch.long
+    assert requests[1].data.output_codes == [13]
+    assert isinstance(requests[1].data.output_codes[0], int)
     assert runner.resolve_host_token_ids(result).tolist() == [EOS_ID, 13]
 
 
@@ -531,9 +531,12 @@ def test_cosyvoice3_runner_builds_prefill_embedding_slice_after_prefix() -> None
 @pytest.mark.accelerator
 def test_cuda_prefill_graphs_replay_the_composed_rows_as_the_eager_forward(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     require_cuda()
     output_path = tmp_path / "prefills.pt"
+    parent_store = torch.distributed.TCPStore("127.0.0.1", 0, 1, True)
+    monkeypatch.setenv("MASTER_PORT", str(parent_store.port))
     engine = subprocess.run(
         [
             sys.executable,

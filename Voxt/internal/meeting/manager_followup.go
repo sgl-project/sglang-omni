@@ -7,7 +7,7 @@ import (
 )
 
 // AnswerMeetingFollowUp runs one follow-up turn and persists Q&A on the meeting row.
-func (m *Manager) AnswerMeetingFollowUp(ctx context.Context, meetingID, question string) error {
+func (m *Manager) AnswerMeetingFollowUp(ctx context.Context, meetingID, question string, onDelta func(string)) error {
 	if meetingID == "" {
 		return fmt.Errorf("meeting: missing id")
 	}
@@ -27,10 +27,7 @@ func (m *Manager) AnswerMeetingFollowUp(ctx context.Context, meetingID, question
 		return err
 	}
 	names := speakerNames(mt.Speakers)
-	live := make([]Segment, 0, len(segs))
-	for _, row := range segs {
-		live = append(live, storeSegmentToMeeting(row))
-	}
+	live := chronologicalTranscript(segs)
 	record := TranscriptRecord(live, names)
 	if strings.TrimSpace(record) == "" {
 		return fmt.Errorf("meeting: no transcript")
@@ -43,8 +40,8 @@ func (m *Manager) AnswerMeetingFollowUp(ctx context.Context, meetingID, question
 	if s, ok := ParseStoredSummary(mt.Summary); ok {
 		sumPtr = &s
 	}
-	mainLang := m.mainLanguage()
-	answer, err := AnswerFollowUp(ctx, chat, mainLang, record, sumPtr, history, question)
+	mainLang := m.mainLanguage(live)
+	answer, err := AnswerFollowUp(ctx, chat, mainLang, record, sumPtr, history, question, onDelta)
 	if err != nil {
 		return err
 	}

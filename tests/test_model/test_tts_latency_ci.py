@@ -2,11 +2,11 @@
 """Streaming first-audio latency for the Qwen3-TTS CI arms.
 
 One TTS worker behind the router takes open-loop Poisson arrivals at each point
-of the preset's ``latency`` table, and the stage gates the median first
-playable latency against the calibrated references in ``tts_ci_config.py``.
+of the preset's latency table, and the stage gates the median first
+playable latency against the calibrated references in tts_ci_config.py.
 
 It is a module of its own so that its worker is the only server on the GPU:
-the stages in ``test_tts_ci.py`` keep a two-worker router alive for the whole
+the stages in test_tts_ci.py keep a two-worker router alive for the whole
 of their module.
 """
 
@@ -75,7 +75,7 @@ def single_worker_router_server(tmp_path_factory: pytest.TempPathFactory):
 
 
 def worker_admission_cap() -> int:
-    """The worker's ``max_running_requests``, which bounds the client's slot cap."""
+    """The worker's max_running_requests, which bounds the client's slot cap."""
     match = re.search(
         r"--tts_engine\.engine\.max_running_requests (\d+)",
         f"{TTS_WORKER_EXTRA_ARGS} {PRESET.worker_extra_args}",

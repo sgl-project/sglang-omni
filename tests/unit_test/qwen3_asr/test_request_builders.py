@@ -22,6 +22,7 @@ from sglang_omni.models.qwen3_asr.mrope_fast_path import all_degenerate
 from sglang_omni.models.qwen3_asr.request_builders import (
     Qwen3ASRRequestData,
     make_qwen3_asr_scheduler_adapters,
+    refresh_window_spans,
 )
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.types import DeferredAdmission
@@ -847,6 +848,73 @@ def test_qwen3_asr_embedding_cache_miss_extracts_and_encodes(monkeypatch) -> Non
     assert data.req.multimodal_inputs.mm_items[0].feature is None
 
 
+def test_qwen3_asr_cache_hit_keeps_the_placeholder_ids_of_the_miss(monkeypatch) -> None:
+    """The second send of an audio missed the prefix cache.
+
+    Its item is built without features on an encoder cache hit, and the placeholder ids
+    were derived from the features, so they differed from the ids of the first send.
+    """
+
+    class FeatureExtractor:
+        hop_length = 160
+
+        def __call__(self, *args, **kwargs):
+            return SimpleNamespace(
+                input_features=torch.zeros((1, 128, 100)),
+                attention_mask=torch.ones((1, 100), dtype=torch.long),
+            )
+
+    class EncoderService:
+        def __init__(self) -> None:
+            self.embedding: torch.Tensor | None = None
+
+        def lookup_cached_embedding(
+            self, audio_fingerprint: str, expected_tokens: int
+        ) -> torch.Tensor | None:
+            return self.embedding
+
+        def attach_embedding(self, item, embedding: torch.Tensor) -> None:
+            item.precomputed_embeddings = embedding
+            item.feature = None
+
+        def submit_item(self, item):
+            self.embedding = torch.zeros((item.num_audio_tokens, 4))
+            self.attach_embedding(item, self.embedding)
+            future: concurrent.futures.Future[torch.Tensor] = (
+                concurrent.futures.Future()
+            )
+            future.set_result(self.embedding)
+            return future
+
+    monkeypatch.setattr(
+        transcription,
+        "load_audio",
+        lambda source, **kwargs: np.zeros(16000, dtype=np.float32),
+    )
+    request_builder, _ = make_qwen3_asr_scheduler_adapters(
+        tokenizer=FakeTokenizer(),
+        max_new_tokens=32,
+        feature_extractor=FeatureExtractor(),
+        audio_encoder_service=EncoderService(),
+    )
+
+    def build(request_id: str) -> Qwen3ASRRequestData:
+        payload = StagePayload(
+            request_id=request_id,
+            request=OmniRequest(inputs={"audio_bytes": b"wav"}),
+            data={},
+        )
+        return unwrap_built(request_builder(payload))
+
+    first_send = build("req-first-send")
+    second_send = build("req-second-send")
+
+    assert second_send.req.multimodal_inputs.mm_items[0].precomputed_embeddings is (
+        first_send.req.multimodal_inputs.mm_items[0].precomputed_embeddings
+    )
+    assert second_send.prompt_token_ids == first_send.prompt_token_ids
+
+
 def test_qwen3_asr_cache_miss_waits_in_builder_when_asked(monkeypatch) -> None:
     class FeatureExtractor:
         hop_length = 160
@@ -1023,3 +1091,152 @@ def test_qwen3_asr_request_builder_encodes_after_offsets_are_final(
     assert observed["audio_fingerprint"] == data.req.extra_key
     assert item.feature is None
     assert item.precomputed_embeddings.shape[0] == num_audio_tokens
+
+
+def test_refresh_window_spans_hold_back_the_last_window_until_it_completes() -> None:
+    assert refresh_window_spans(804) == [(0, 804)]
+    assert refresh_window_spans(805) == [(0, 800), (800, 805)]
+    assert refresh_window_spans(1750) == [(0, 800), (800, 1600), (1600, 1750)]
+
+
+def realtime_audio(seconds: float) -> np.ndarray:
+    # A loud first second pins the clip-wide log-mel floor, so longer refreshes of the
+    # same speech keep the earlier windows byte-identical.
+    rng = np.random.default_rng(3)
+    audio = rng.normal(0, 0.01, int(16000 * 40)).astype(np.float32)
+    audio[:16000] *= 50
+    return audio[: int(16000 * seconds)]
+
+
+def build_refresh(
+    monkeypatch, seconds: float, *, streaming: bool = True, split: bool = True
+):
+    feature_extractor = WhisperFeatureExtractor(
+        feature_size=128,
+        sampling_rate=16000,
+        hop_length=160,
+        chunk_length=30,
+        n_fft=400,
+    )
+    monkeypatch.setattr(
+        transcription, "load_audio", lambda source, **kwargs: realtime_audio(seconds)
+    )
+    request_builder, _ = make_qwen3_asr_scheduler_adapters(
+        tokenizer=FakeTokenizer(),
+        max_new_tokens=32,
+        feature_extractor=feature_extractor,
+        context_length=1024,
+        split_refresh_windows=split,
+    )
+    params = {"_asr_streaming": True} if streaming else {}
+    payload = StagePayload(
+        request_id=f"req-refresh-{seconds}",
+        request=OmniRequest(inputs={"audio_bytes": b"wav"}, params=params),
+        data={},
+    )
+    return request_builder(payload)
+
+
+def test_qwen3_asr_realtime_refresh_splits_completed_windows(monkeypatch) -> None:
+    data = build_refresh(monkeypatch, 17.5)
+
+    items = data.req.multimodal_inputs.mm_items
+    assert [item.num_audio_tokens for item in items] == [
+        104,
+        104,
+        qwen3_asr_num_audio_tokens(150),
+    ]
+    assert data.req.extra_key is None
+    ids = data.prompt_token_ids
+    for item in items:
+        begin, end = item.offsets[0]
+        assert set(ids[begin : end + 1]) <= set(item.padding_values())
+    assert [item.offsets[0][0] for item in items[1:]] == [
+        item.offsets[0][1] + 1 for item in items[:-1]
+    ]
+    assert sum(item.num_audio_tokens for item in items) == qwen3_asr_num_audio_tokens(
+        1750
+    )
+
+
+def test_qwen3_asr_completed_windows_keep_their_tokens_across_refreshes(
+    monkeypatch,
+) -> None:
+    first = build_refresh(monkeypatch, 17.5)
+    second = build_refresh(monkeypatch, 19.0)
+
+    shared = first.req.multimodal_inputs.mm_items[1].offsets[0][1] + 1
+    assert first.prompt_token_ids[:shared] == second.prompt_token_ids[:shared]
+    assert (
+        first.req.multimodal_inputs.mm_items[-1].padding_values()
+        != second.req.multimodal_inputs.mm_items[-1].padding_values()
+    )
+
+
+def test_qwen3_asr_offline_request_keeps_one_audio_item(monkeypatch) -> None:
+    data = build_refresh(monkeypatch, 17.5, streaming=False)
+
+    assert len(data.req.multimodal_inputs.mm_items) == 1
+    assert data.req.extra_key is not None
+
+
+def test_qwen3_asr_refresh_keeps_one_audio_item_when_split_is_off(
+    monkeypatch,
+) -> None:
+    data = build_refresh(monkeypatch, 17.5, split=False)
+
+    assert len(data.req.multimodal_inputs.mm_items) == 1
+    assert data.req.extra_key is not None
+
+
+def test_qwen3_asr_refresh_admits_after_every_window_is_encoded(monkeypatch) -> None:
+    class EncoderService:
+        def __init__(self) -> None:
+            self.futures: list[concurrent.futures.Future[torch.Tensor]] = []
+
+        def lookup_cached_embedding(self, audio_fingerprint, expected_tokens) -> None:
+            return None
+
+        def submit_item(self, item):
+            future: concurrent.futures.Future[torch.Tensor] = (
+                concurrent.futures.Future()
+            )
+            self.futures.append(future)
+            return future
+
+    feature_extractor = WhisperFeatureExtractor(
+        feature_size=128,
+        sampling_rate=16000,
+        hop_length=160,
+        chunk_length=30,
+        n_fft=400,
+    )
+    monkeypatch.setattr(
+        transcription, "load_audio", lambda source, **kwargs: realtime_audio(17.5)
+    )
+    encoder_service = EncoderService()
+    request_builder, _ = make_qwen3_asr_scheduler_adapters(
+        tokenizer=FakeTokenizer(),
+        max_new_tokens=32,
+        feature_extractor=feature_extractor,
+        audio_encoder_service=encoder_service,
+    )
+    payload = StagePayload(
+        request_id="req-refresh-encode",
+        request=OmniRequest(
+            inputs={"audio_bytes": b"wav"}, params={"_asr_streaming": True}
+        ),
+        data={},
+    )
+
+    result = request_builder(payload)
+
+    assert isinstance(result, DeferredAdmission)
+    assert len(encoder_service.futures) == 3
+    for future in encoder_service.futures[:2]:
+        future.set_result(torch.zeros(1))
+    assert not result.ready.done()
+    encoder_service.futures[2].set_exception(RuntimeError("encode failed"))
+    assert result.ready.done()
+    with pytest.raises(RuntimeError, match="encode failed"):
+        result.ready.result()

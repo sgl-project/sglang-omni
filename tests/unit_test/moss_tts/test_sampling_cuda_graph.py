@@ -778,6 +778,38 @@ def test_text_draw_rows_skips_only_the_forced_countdown() -> None:
     assert rows.tolist() == [1]
 
 
+def test_mixed_text_mask_respects_audio_and_step_boundaries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only audio rows may delay, and the end token stays masked through step n_vq."""
+    monkeypatch.setattr(
+        "sglang_omni.models.moss_tts.sampler.multinomial_with_seed",
+        lambda scores, seeds, positions: scores.argmax(dim=-1),
+    )
+    config = make_config()
+    sampler = MossTTSDelayMixedGraphSampler(config)
+    batch = DelayGraphBatch(
+        delay_state=torch.tensor([[0, INT64_MAX, audio] for audio in (1, 1, 0, 0)]),
+        seeds=torch.arange(4),
+        generation_steps=torch.tensor([0, 1, config.n_vq, config.n_vq + 1]),
+    )
+    text_logits = torch.zeros(4, config.vocab_size_list[0])
+    text_logits[:, 1] = 1
+    text_logits[:, config.audio_assistant_gen_slot_token_id] = 2
+    text_logits[:, config.audio_assistant_delay_slot_token_id] = 3
+    text_logits[:, config.im_end_token_id] = 4
+    text_logits[:, config.pad_token_id] = 5
+    audio_logits = torch.zeros(4, config.n_vq, config.vocab_size_list[1])
+
+    result = sampler(text_logits, audio_logits, batch)
+    assert result.rows[:, 0].tolist() == [
+        config.audio_assistant_gen_slot_token_id,
+        config.audio_assistant_delay_slot_token_id,
+        1,
+        config.im_end_token_id,
+    ]
+
+
 @pytest.mark.accelerator
 def test_compacted_text_draw_matches_full_draw(
     graph_device: torch.device,

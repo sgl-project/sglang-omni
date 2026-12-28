@@ -11,6 +11,8 @@ from sglang_omni.models.personaplex.architecture import SAMPLES_PER_FRAME
 from sglang_omni.models.personaplex.mimi_decode_graph import MimiDecodeSlots
 from sglang_omni.models.personaplex.payload_types import PersonaPlexState
 from sglang_omni.models.personaplex.session_hooks import (
+    AGENT_FRAMES,
+    PERSONAPLEX_REPLY,
     Code2WavHooks,
     MimiEncodeHooks,
     PreprocessingHooks,
@@ -106,6 +108,28 @@ def test_streaming_encode_matches_the_whole_recording(random_codec):
     assert torch.equal(torch.cat(streamed), whole)
 
 
+def test_a_moshi_call_encodes_from_its_second_frame(random_codec) -> None:
+    """Moshi skips a call's first frame and matches whole-waveform encoding from frame 1."""
+    frames = 3
+    waveform = torch.randn(frames * SAMPLES_PER_FRAME) * 0.3
+    after_first = random_codec.encode(waveform[SAMPLES_PER_FRAME:].view(1, 1, -1))
+    hooks = open_hooks(MimiEncodeHooks(random_codec, torch.device("cpu")))
+
+    streamed = []
+    for index in range(frames):
+        start = index * SAMPLES_PER_FRAME
+        state = PersonaPlexState(
+            waveform=waveform[start : start + SAMPLES_PER_FRAME], moshi=index == 0
+        )
+        unit_payload = payload(state)
+        hooks.append(unit(index), unit_payload, context([]))
+        streamed.append(PersonaPlexState.from_dict(unit_payload.data).user_codes)
+    hooks.close(CALL)
+
+    assert streamed[0].shape == (0, 8)
+    assert torch.equal(torch.cat(streamed), after_first[0].T)
+
+
 def decode_slots(codec, num_slots: int) -> MimiDecodeSlots:
     return MimiDecodeSlots(
         codec,
@@ -166,6 +190,43 @@ def test_code2wav_decodes_sessions_together_and_emits_each_unit_once(random_code
             widths[0],
             sum(widths[:2]),
         ]
+
+
+def test_relayed_agent_frames_carry_each_frames_tokens_and_audio_energy(random_codec):
+    hooks = open_hooks(
+        Code2WavHooks(decode_slots(random_codec, 1), relays_agent_frames=True)
+    )
+    codes = torch.randint(0, 2048, (3, 8))
+    emitted: list[TimedChunk] = []
+    for index, (start, end) in enumerate([(0, 2), (2, 3)]):
+        state = PersonaPlexState(
+            codes=codes[start:end], text_ids=list(range(start, end)), text="w"
+        )
+        hooks.append_batch(
+            [
+                SessionAppend(
+                    chunk=unit(index), payload=payload(state), context=context(emitted)
+                )
+            ]
+        )
+
+    relayed = [chunk for chunk in emitted if chunk.format == AGENT_FRAMES]
+    assert [chunk.format for chunk in emitted] == [
+        PERSONAPLEX_REPLY,
+        AGENT_FRAMES,
+    ] * 2
+    assert [(chunk.t_start_ms, chunk.duration_ms) for chunk in relayed] == [
+        (0.0, 160.0),
+        (160.0, 80.0),
+    ]
+    assert [chunk.payload["text_ids"] for chunk in relayed] == [[0, 1], [2]]
+    assert [chunk.payload["audio_codes"] for chunk in relayed] == [
+        codes[:2].tolist(),
+        codes[2:].tolist(),
+    ]
+    whole = random_codec.decode(codes.T[None])[0, 0].view(3, SAMPLES_PER_FRAME)
+    energies = [energy for chunk in relayed for energy in chunk.payload["audio_energy"]]
+    assert np.allclose(energies, (whole**2).sum(dim=1).tolist(), rtol=1e-3)
 
 
 def test_an_empty_end_of_input_emits_only_the_end(random_codec):

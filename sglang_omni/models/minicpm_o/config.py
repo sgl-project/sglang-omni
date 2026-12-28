@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import ClassVar, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from sglang_omni.config import (
     EngineStageConfig,
@@ -24,6 +24,10 @@ PKG = "sglang_omni.models.minicpm_o"
 THINKER_STAGE = "thinker"
 # PyTorch gives a smaller value higher priority, so this runs ahead of the default stream.
 CODE2WAV_DECODE_STREAM_PRIORITY = -1
+# note (ericligit05): the speech thinker and talker load in two processes on one GPU. Without a budget each
+# sizes its KV pool from the memory free when it wins the GPU startup lock, so the start order decides the split.
+SPEECH_THINKER_GPU_MEMORY_FRACTION = 0.68
+SPEECH_TALKER_GPU_MEMORY_FRACTION = 0.15
 
 
 def preprocessing_stage(*, gpu: int, process: str) -> StageConfig:
@@ -71,11 +75,16 @@ def audio_encoder_stage(*, gpu: int, process: str) -> StageConfig:
 
 
 def thinker_stage(
-    *, gpu: int, process: str, speech_enabled: bool = False
+    *,
+    gpu: int,
+    process: str,
+    speech_enabled: bool = False,
+    gpu_memory_fraction: float | None = None,
 ) -> StageConfig:
     return EngineStageConfig(
         name="thinker",
         process=process,
+        gpu_memory_fraction=gpu_memory_fraction,
         factory_path=f"{PKG}.stages.create_sglang_thinker_executor_from_config",
         factory=FactoryArgs(max_seq_len=8192, enable_async_decode=True),
         gpu=gpu,
@@ -108,10 +117,13 @@ def decode_stage(*, process: str) -> StageConfig:
     )
 
 
-def talker_stage(*, gpu: int, process: str) -> StageConfig:
+def talker_stage(
+    *, gpu: int, process: str, gpu_memory_fraction: float | None = None
+) -> StageConfig:
     return EngineStageConfig(
         name="talker",
         process=process,
+        gpu_memory_fraction=gpu_memory_fraction,
         factory_path=f"{PKG}.stages.create_sglang_talker_executor_from_config",
         factory=FactoryArgs(max_seq_len=4096),
         gpu=gpu,
@@ -172,6 +184,9 @@ def code2wav_stage(*, gpu: int, process: str) -> MiniCPMOCode2WavStageConfig:
         # As SGLang Omni Runtime moves better, we shall probably wait several
         # ms for grouping the batchs, but right now, set it to 0.0.
         gpu=gpu,
+        wait_for=["talker", "reference"],
+        wait_for_fn=f"{PKG}.routing.resolve_code2wav_wait_sources",
+        merge_fn=f"{PKG}.merge.merge_for_code2wav",
         terminal=True,
     )
 
@@ -188,17 +203,42 @@ def text_stages() -> list[StageConfig]:
 
 
 def speech_stages() -> list[StageConfig]:
+    preprocessing = preprocessing_stage(gpu=0, process="pipeline")
+    preprocessing.next.append("reference")
+    preprocessing.route_fn = f"{PKG}.routing.resolve_speech_preprocessing_next_stages"
+    preprocessing.project_payload["reference"] = (
+        f"{PKG}.routing.project_preprocessing_to_reference"
+    )
     return [
-        preprocessing_stage(gpu=0, process="pipeline"),
+        preprocessing,
+        StageConfig(
+            name="reference",
+            process="pipeline",
+            factory_path=f"{PKG}.stages.create_reference_executor",
+            factory=FactoryArgs(
+                max_concurrency=8, cache_entries=32, cache_bytes=64 * 1024**2
+            ),
+            next="code2wav",
+        ),
         # note (MayDomine): the thinker initializes the TP group reused by encoders.
-        thinker_stage(gpu=0, process="pipeline", speech_enabled=True),
+        thinker_stage(
+            gpu=0,
+            process="pipeline",
+            speech_enabled=True,
+            gpu_memory_fraction=SPEECH_THINKER_GPU_MEMORY_FRACTION,
+        ),
         image_encoder_stage(process="pipeline", gpu=0),
         audio_encoder_stage(process="pipeline", gpu=0),
         decode_stage(process="pipeline"),
         # note (MayDomine): each engine requires a separate process-global TP group.
-        talker_stage(gpu=0, process="talker"),
+        talker_stage(
+            gpu=0,
+            process="talker",
+            gpu_memory_fraction=SPEECH_TALKER_GPU_MEMORY_FRACTION,
+        ),
         # note (zhaochenyang20): sharing a CUDA context lets the stage streams overlap.
-        code2wav_stage(gpu=0, process="talker"),
+        # note (0xtoward): under MPS, its own process keeps vocoding off the talker's GIL.
+        code2wav_stage(gpu=0, process="code2wav"),
     ]
 
 
@@ -235,6 +275,31 @@ class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
 
     terminal_stages_fn: str | None = f"{PKG}.routing.resolve_terminal_stages"
     stages: list[StageConfig] = Field(default_factory=speech_stages)
+    mps: Literal["off", "on", "auto"] = "auto"
+
+    @model_validator(mode="after")
+    def keep_written_engine_memory(self) -> MiniCPMOSpeechPipelineConfig:
+        # note (ericligit05): as in the duplex config, a memory size the deployment writes for an engine wins over
+        # the default budget, so its mem_fraction_static, max_total_tokens or kv_cache_bytes keeps its old meaning.
+        defaults = {
+            THINKER_STAGE: SPEECH_THINKER_GPU_MEMORY_FRACTION,
+            "talker": SPEECH_TALKER_GPU_MEMORY_FRACTION,
+        }
+        for stage in self.stages:
+            if (
+                stage.name in defaults
+                and stage.gpu_memory_fraction == defaults[stage.name]
+                and stage.engine is not None
+                and (
+                    stage.engine.mem_fraction_static is not None
+                    or stage.engine.max_total_tokens is not None
+                    or stage.engine.kv_cache_bytes is not None
+                )
+            ):
+                stage.gpu_memory_fraction = None
+            else:
+                pass
+        return self
 
     def stage_factory_kwargs(self, stage_name: str) -> dict[str, bool]:
         if stage_name in (THINKER_STAGE, "preprocessing"):
@@ -242,6 +307,18 @@ class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
         else:
             pass
         return {}
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        # note (ratish): this module loads without the serving stack; the platform comes with it.
+        from sglang_omni.platforms import current_platform
+
+        env_defaults = super().resolved_stage_env_defaults(stage_name)
+        if stage_name == "talker" and current_platform.is_cuda():
+            # note (ratish): a graph load whose batch and token count are not padded skips the reset pass over its input slots, and its dense integer inputs copy in one launch.
+            env_defaults.setdefault("SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH", "1")
+        else:
+            pass
+        return env_defaults
 
 
 EntryClass = MiniCPMOSpeechPipelineConfig

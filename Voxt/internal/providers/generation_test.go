@@ -92,6 +92,12 @@ func TestAPIFormat(t *testing.T) {
 	if cfg.API != llm.APIMessages || !cfg.Generation.PromptCache {
 		t.Errorf("Anthropic: API %q, prompt cache %v", cfg.API, cfg.Generation.PromptCache)
 	}
+	if g := Config(settings.Provider{ID: "openai", Generation: settings.Generation{OutputCapRatio: 2, WarmUp: true}}).Generation; g.OutputPerInput != 2 || !g.WarmUp {
+		t.Errorf("cap and warm-up: %+v", g)
+	}
+	if g := Config(settings.Provider{ID: "openai", Generation: settings.Generation{OutputCapRatio: -1}}).Generation; g.OutputPerInput != 0 {
+		t.Errorf("a cap below zero: %v", g.OutputPerInput)
+	}
 	if api := Config(settings.Provider{ID: "openai", APIFormat: llm.APIResponses}).API; api != llm.APIResponses {
 		t.Errorf("API %q", api)
 	}

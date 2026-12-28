@@ -30,7 +30,7 @@ SAMPLE_RATE = 16000
 BYTES_PER_SAMPLE = 2
 TERMINAL_EVENT = "transcription.completed"
 DEFAULT_TURN_DETECTION: dict[str, Any] = {"type": "server_vad"}
-"""Server default; pass ``turn_detection=None`` to disable VAD (manual mode)."""
+"""Server default; pass turn_detection=None to disable VAD (manual mode)."""
 
 
 @dataclass(slots=True)
@@ -129,7 +129,7 @@ async def _recv_event(websocket: Any) -> dict[str, Any]:
 
 
 async def _wait_for(trace: SessionTrace, websocket: Any, event_type: str) -> dict:
-    """Receive until ``event_type``; records every event on the way."""
+    """Receive until event_type; records every event on the way."""
     while True:
         event = await _recv_event(websocket)
         trace.received.append(ReceivedEvent(recv_s=time.perf_counter(), event=event))

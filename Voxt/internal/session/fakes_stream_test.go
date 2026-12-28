@@ -16,6 +16,7 @@ type fakeStreamer struct {
 	errAfter          int             // the stream fails after this many sends
 	hang              bool            // no final after Finish
 	openWait          time.Duration   // Open takes this long
+	start             time.Duration   // Caps.Start
 	openGate          chan struct{}   // Open waits for it to close (nil: no wait)
 	finishGate        <-chan struct{} // Finish waits for it to close (nil: no wait)
 	finishStarted     chan struct{}   // signalled once Finish begins
@@ -51,6 +52,7 @@ type fakeStreamer struct {
 	// liveResult is the last stream's StreamRequest.LiveResult.
 	liveResult            bool
 	earlyPieces           bool
+	keepSilence           bool
 	supportsEarlyPieces   bool
 	closeLeavesEventsOpen bool
 }
@@ -75,7 +77,7 @@ func (f *fakeStreamer) ensureSignals() {
 	}
 }
 
-func (f *fakeStreamer) Caps() asr.Caps { return asr.Caps{Stream: true, Hints: true} }
+func (f *fakeStreamer) Caps() asr.Caps { return asr.Caps{Stream: true, Hints: true, Start: f.start} }
 
 func (f *fakeStreamer) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, error) {
 	f.ensureSignals()
@@ -106,7 +108,7 @@ func (f *fakeStreamer) Open(ctx context.Context, req asr.StreamRequest) (asr.Str
 	}
 	f.mu.Lock()
 	f.streams = append(f.streams, s)
-	f.hints, f.prompt, f.liveResult, f.earlyPieces = req.Hints, req.Prompt, req.LiveResult, req.EarlyPieces
+	f.hints, f.prompt, f.liveResult, f.earlyPieces, f.keepSilence = req.Hints, req.Prompt, req.LiveResult, req.EarlyPieces, req.KeepSilence
 	f.mu.Unlock()
 	return s, nil
 }

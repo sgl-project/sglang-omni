@@ -18,8 +18,14 @@ from sglang_omni.proto.session import (
     SessionLimits,
     TimedChunk,
 )
+from sglang_omni.proto.streams import PCM16_STEREO, PluginPort
 from sglang_omni.serve.realtime.constants import CLOSE_REASON_INTERNAL
-from sglang_omni.serve.realtime.output import OutputEvent, TurnFailure
+from sglang_omni.serve.realtime.output import (
+    AudioDelta,
+    OutputEvent,
+    PluginChunk,
+    TurnFailure,
+)
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.task_cleanup import cancel_local_tasks
 from sglang_omni.serve.realtime.types import (
@@ -59,7 +65,7 @@ class OutputConverter(Protocol):
 
 
 class CoordinatorAdapter(InteractionAdapter):
-    """Publish output after unit success."""
+    """Publish unit output after success, or stream audio/EOS outputs as they arrive when enabled."""
 
     def __init__(
         self,
@@ -69,7 +75,10 @@ class CoordinatorAdapter(InteractionAdapter):
         output_converter: OutputConverter,
         input_sample_rate_hz: int | None = None,
         atomic_consumption: bool = False,
+        deliver_partial_audio: bool = False,
+        defer_output_conversion: bool = False,
         limits: SessionLimits | None = None,
+        plugin_output_ports: tuple[PluginPort, ...] = (),
     ) -> None:
         if not atomic_consumption:
             raise ValueError("a producer atomic-consumption contract is required")
@@ -78,15 +87,25 @@ class CoordinatorAdapter(InteractionAdapter):
         self.client = client
         self.request_builder = request_builder
         self.output_converter = output_converter
+        self.plugin_outputs = {
+            (port.modality, port.format) for port in plugin_output_ports
+        }
         self.input_sample_rate_hz = input_sample_rate_hz
+        self.input_channels = 1
         self.limits = limits or SessionLimits()
         self.cleanup_timeout_s = self.limits.operation_timeout_s
         self.session_identity: SessionIdentity | None = None
         self.output_reader_task: asyncio.Task[None] | None = None
         self.active_unit: Unit | None = None
-        self.unit_completion: asyncio.Future[int] | None = None
+        self.active_input_sequence: int | None = None
+        self.unit_completion: asyncio.Future[None] | None = None
         self.unit_output_events: list[OutputEvent] = []
         self.unit_output_bytes = 0
+        self.unit_output_count = 0
+        self.deliver_partial_audio = deliver_partial_audio
+        self.defer_output_conversion = defer_output_conversion
+        self.deferred_outputs: list[OutputChunk] = []
+        self.deferred_output_bytes = 0
         self.output_sink: OutputSink | None = None
         self.reader_error: Exception | None = None
         self.is_closing = False
@@ -94,6 +113,9 @@ class CoordinatorAdapter(InteractionAdapter):
     def set_limits(self, runtime_limits: RuntimeLimits) -> None:
         self.cleanup_timeout_s = runtime_limits.cleanup_timeout_s
         self.limits = pipeline_limits_with_idle_backup(self.limits, runtime_limits)
+
+    async def build_open_request(self, config: SessionConfiguration) -> OmniRequest:
+        return self.request_builder(config)
 
     async def open(
         self, session_id: str, config: SessionConfiguration, emit: OutputSink
@@ -109,9 +131,10 @@ class CoordinatorAdapter(InteractionAdapter):
             )
         else:
             self.input_sample_rate_hz = negotiated_sample_rate_hz
+        self.input_channels = config["audio"]["input"]["format"].get("channels", 1)
         self.output_sink = emit
         self.session_identity = await self.client.open_session(
-            self.request_builder(config),
+            await self.build_open_request(config),
             limits=self.limits,
             session_id=session_id,
         )
@@ -120,17 +143,49 @@ class CoordinatorAdapter(InteractionAdapter):
     def reset_unit_outputs(self) -> None:
         self.unit_output_events.clear()
         self.unit_output_bytes = 0
+        self.unit_output_count = 0
+        self.deferred_outputs.clear()
+        self.deferred_output_bytes = 0
+
+    def queue_output_events(self, output: OutputChunk) -> int:
+        audio_prefix_count = 0
+        for event in self.output_converter(output):
+            event_size_bytes = len(repr(event).encode())
+            if (
+                self.unit_output_count >= self.limits.max_output_chunks
+                or self.unit_output_bytes + event_size_bytes
+                > self.limits.max_output_bytes
+            ):
+                raise OutputBudgetError("native unit output budget exhausted")
+            else:
+                pass
+            self.unit_output_events.append(event)
+            self.unit_output_bytes += event_size_bytes
+            self.unit_output_count += 1
+            if self.deliver_partial_audio and isinstance(event, AudioDelta):
+                audio_prefix_count = len(self.unit_output_events)
+            else:
+                pass
+        return audio_prefix_count
 
     async def read_session_outputs(self) -> None:
         assert self.session_identity is not None and self.output_sink is not None
         try:
             async for output in self.client.session_outputs(self.session_identity):
                 if (
-                    self.active_unit is None
-                    or output.input_seq != self.active_unit.index
+                    output.kind == "data"
+                    and (output.modality, output.format) in self.plugin_outputs
                 ):
+                    # Note (Junnan Li): A node downstream of the input node publishes after the unit's input_done under a later seq, so its chunks bypass the reply. An empty eos chunk only ends its stream, which sglang.output_chunk cannot carry.
+                    if output.payload or not output.eos:
+                        await self.output_sink(PluginChunk.from_output(output, None))
+                    else:
+                        pass
+                elif output.input_seq != self.active_input_sequence:
                     continue
                 elif output.kind == "input_done":
+                    for deferred_output in self.deferred_outputs:
+                        self.queue_output_events(deferred_output)
                     for event in self.unit_output_events:
                         await self.output_sink(event, self.active_unit)
                     self.reset_unit_outputs()
@@ -138,25 +193,31 @@ class CoordinatorAdapter(InteractionAdapter):
                         self.unit_completion is not None
                         and not self.unit_completion.done()
                     ):
-                        self.unit_completion.set_result(self.active_unit.real_samples)
+                        self.unit_completion.set_result(None)
                     else:
                         pass
+                elif self.defer_output_conversion:
+                    # note (GitWJW): A buffered chunked unit is not committed to the reply until input_done.
+                    output_size_bytes = len(repr(output.payload).encode())
+                    if (
+                        len(self.deferred_outputs) >= self.limits.max_output_chunks
+                        or self.deferred_output_bytes + output_size_bytes
+                        > self.limits.max_output_bytes
+                    ):
+                        raise OutputBudgetError("native unit output budget exhausted")
+                    else:
+                        pass
+                    self.deferred_outputs.append(output)
+                    self.deferred_output_bytes += output_size_bytes
                 else:
-                    for event in self.output_converter(output):
-                        event_size_bytes = len(repr(event).encode())
-                        if (
-                            len(self.unit_output_events)
-                            >= self.limits.max_output_chunks
-                            or self.unit_output_bytes + event_size_bytes
-                            > self.limits.max_output_bytes
-                        ):
-                            raise OutputBudgetError(
-                                "native unit output budget exhausted"
-                            )
-                        else:
-                            pass
-                        self.unit_output_events.append(event)
-                        self.unit_output_bytes += event_size_bytes
+                    audio_prefix_count = self.queue_output_events(output)
+                    if audio_prefix_count:
+                        audio_prefix = self.unit_output_events[:audio_prefix_count]
+                        del self.unit_output_events[:audio_prefix_count]
+                        for event in audio_prefix:
+                            await self.output_sink(event, self.active_unit)
+                    else:
+                        pass
             if not self.is_closing:
                 raise RuntimeError("session output stream closed")
             else:
@@ -179,30 +240,41 @@ class CoordinatorAdapter(InteractionAdapter):
                 await self.output_sink(TurnFailure("server_error", code, str(exc)))
 
     async def process(self, unit: Unit) -> int:
-        assert (
-            self.session_identity is not None and self.input_sample_rate_hz is not None
+        assert self.input_sample_rate_hz is not None
+        start_ms = samples_to_ms(unit.start_sample, self.input_sample_rate_hz)
+        end_ms = samples_to_ms(
+            unit.start_sample + unit.real_samples, self.input_sample_rate_hz
         )
-        if self.reader_error is not None:
-            raise self.reader_error
-        else:
-            pass
-        self.active_unit = unit
-        self.unit_completion = asyncio.get_running_loop().create_future()
         timed_chunk = TimedChunk(
             "audio",
-            samples_to_ms(unit.start_sample, self.input_sample_rate_hz),
-            samples_to_ms(unit.real_samples, self.input_sample_rate_hz),
-            unit.index,
+            start_ms,
+            end_ms - start_ms,
+            unit.pipeline_sequence,
             (
                 unit.pcm
                 if not unit.images
                 else {"pcm": unit.pcm, "images": list(unit.images)}
             ),
-            format="pcm16",
+            format="pcm16" if self.input_channels == 1 else PCM16_STEREO,
             eos=unit.eos,
         )
+        await self.process_chunk(timed_chunk, unit)
+        return unit.real_samples
+
+    async def process_chunk(
+        self, timed_chunk: TimedChunk, unit: Unit | None = None
+    ) -> None:
+        """Wait for input_done even when publishing EOS audio incrementally."""
+        assert self.session_identity is not None
+        if self.reader_error is not None:
+            raise self.reader_error
+        else:
+            pass
+        self.active_input_sequence = timed_chunk.seq
+        self.active_unit = unit
+        self.unit_completion = asyncio.get_running_loop().create_future()
         try:
-            ready_observation = unit.ready_observation
+            ready_observation = unit.ready_observation if unit is not None else None
             await self.client.append_session(
                 self.session_identity,
                 timed_chunk,
@@ -215,14 +287,19 @@ class CoordinatorAdapter(InteractionAdapter):
                     ready_observation.run_id if ready_observation is not None else None
                 ),
             )
-            return await self.unit_completion
+            await self.unit_completion
         finally:
+            self.active_input_sequence = None
             self.active_unit = None
             self.unit_completion = None
             self.reset_unit_outputs()
 
     async def close(self) -> None:
         self.is_closing = True
+        if self.unit_completion is not None:
+            self.unit_completion.cancel()
+        else:
+            pass
         try:
             if self.session_identity is not None:
                 await self.client.close_session(self.session_identity)

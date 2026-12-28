@@ -43,11 +43,7 @@ func FamilyName(family string) string {
 	return family
 }
 
-// ModelLanguages says which languages model id knows ("" for none).
-func ModelLanguages(id string) string {
-	return ModelLanguagesFor(i18n.CurrentTranslator(), id)
-}
-
+// ModelLanguagesFor says which languages model id knows ("" for none).
 func ModelLanguagesFor(translator *i18n.Translator, id string) string {
 	switch id {
 	case models.ASRAccurate, models.ASRFast, models.ASRQwen6bit:
@@ -58,7 +54,7 @@ func ModelLanguagesFor(translator *i18n.Translator, id string) string {
 		return translator.T("25 European languages, including English, German, French, Spanish and Russian")
 	case models.ASRSenseVoice:
 		return translator.T("Chinese, Cantonese, English, Japanese and Korean")
-	case models.ASRCohere:
+	case models.ASRCohere, models.ANECohereNano, models.ANECohere2B:
 		return translator.T("14 languages, including Chinese, English, Japanese and Korean")
 	case models.ASRNemotron:
 		return translator.T("28 languages, including Chinese, English, Japanese and Korean")

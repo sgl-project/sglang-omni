@@ -2,12 +2,12 @@
   "name": "home-helper-reason-handshake",
   "kind": "home",
   "home": {
+    "outfit": "new-year",
     "keep_history": true,
     "slogan": {
       "before": "Press ",
       "keys": "Right ⌥",
-      "after": " to start",
-      "model": "fixture-speech"
+      "after": " to start"
     },
     "missing": [
       {
@@ -22,26 +22,6 @@
       }
     ],
     "ready": [
-      {
-        "key": "home-asr",
-        "title": "Speech recognition",
-        "ok": true,
-        "warn": false,
-        "text": "Fixture speech model",
-        "kind": "",
-        "action": "",
-        "fix": ""
-      },
-      {
-        "key": "home-llm",
-        "title": "Language model",
-        "ok": true,
-        "warn": false,
-        "text": "Fixture language model",
-        "kind": "",
-        "action": "",
-        "fix": ""
-      },
       {
         "key": "home-mic",
         "title": "Microphone",
@@ -88,7 +68,7 @@
           "label": "Per minute"
         },
         {
-          "value": "2.0 s",
+          "value": "—",
           "label": "Latency"
         }
       ],
@@ -947,6 +927,11 @@
       "can_forward": false
     },
     "insights": {
+      "kind": "highlights",
+      "theme": 0,
+      "title": "Me and Voxt, lately",
+      "move": 0,
+      "date": "Jan 2, 2026",
       "stats": [
         {
           "parts": [
@@ -1149,6 +1134,21 @@
         ""
       ]
     },
-    "outfit": "new-year"
+    "models": [
+      {
+        "id": "home-asr",
+        "role": "Hears your voice",
+        "name": "Fixture speech model",
+        "state": "Ready",
+        "status": "success"
+      },
+      {
+        "id": "home-llm",
+        "role": "Polishes, translates and writes",
+        "name": "Fixture language model",
+        "state": "Ready",
+        "status": "success"
+      }
+    ]
   }
 }

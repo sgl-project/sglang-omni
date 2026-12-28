@@ -7,15 +7,20 @@ from collections import deque
 from collections.abc import Iterator
 from queue import Queue
 from threading import RLock, get_ident
+from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.schedule_batch import NextBatchPlan, Req, ScheduleBatch
-from sglang.srt.managers.schedule_policy import (
-    AddReqResult,
-    PrefillAdder,
-    SchedulePolicy,
+from sglang.srt.managers.schedule_policy import AddReqResult, SchedulePolicy
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    KeyedReqList,
+    ListKind,
+    move,
 )
+from sglang.srt.managers.scheduler_components.request_retirer import RequestRetirer
 from sglang.srt.mem_cache.allocator.paged import PagedTokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
@@ -114,7 +119,17 @@ def scheduler(
         model_scheduler.result_queue = deque()
         model_scheduler.enable_priority_scheduling = False
         model_scheduler.max_queued_requests = None
-        model_scheduler.waiting_queue = []
+        model_scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
+        model_scheduler.prefill_launched_reqs = KeyedReqList(ListKind.PREFILL_LAUNCHED)
+        model_scheduler.disaggregation_mode = DisaggregationMode.NULL
+        model_scheduler.request_retirer = RequestRetirer(
+            tree_cache=model_scheduler.tree_cache,
+            beam_coordinator=SimpleNamespace(retire_group=lambda req: None),
+            hisparse_coordinator=None,
+            uocr_runtime=None,
+            send_abort_output=lambda abort_req, req: None,
+            stream_output=lambda reqs, return_logprob: None,
+        )
         monkeypatch.setattr(
             model_scheduler, "get_num_allocatable_reqs", lambda count: 32
         )
@@ -138,8 +153,12 @@ def admit_prefill(
     scheduler: MiniMaxMusic3Scheduler, running_batch: ScheduleBatch
 ) -> NextBatchPlan:
     """Run real ordering and admission without model execution or device batches."""
-    scheduler.policy.calc_priority(scheduler.waiting_queue, running_batch)
-    adder = PrefillAdder(
+    scheduler.waiting_queue.reorder(
+        scheduler.policy.calc_priority(
+            scheduler.waiting_queue, running_batch, bootstrap_queue=[]
+        )
+    )
+    adder = scheduler.get_prefill_adder_class()(
         scheduler.page_size,
         scheduler.tree_cache,
         scheduler.token_to_kv_pool_allocator,
@@ -150,6 +169,12 @@ def admit_prefill(
         prefill_max_requests=get_schedule().prefill_max_requests,
     )
     for request in scheduler.waiting_queue:
+        if adder.budget_state() == AddReqResult.OTHER or len(
+            adder.can_run_list
+        ) >= scheduler.get_num_allocatable_reqs(len(running_batch.reqs)):
+            break
+        else:
+            pass
         scheduler.normalize_req_token_arrays(request)
         request.init_next_round_input(scheduler.tree_cache)
         verdict = adder.add_one_req(
@@ -159,11 +184,7 @@ def admit_prefill(
             break
         else:
             pass
-    scheduler.waiting_queue = [
-        request
-        for request in scheduler.waiting_queue
-        if request not in adder.can_run_list
-    ]
+    move(adder.can_run_list, scheduler.prefill_launched_reqs)
     return NextBatchPlan(
         batch_to_run=(
             ScheduleBatch(reqs=adder.can_run_list, batch_is_full=False)

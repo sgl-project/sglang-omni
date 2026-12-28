@@ -2,7 +2,7 @@
 """VoiceChat events on the shared realtime protocol, with one continuous response."""
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from functools import partial
 
 from sglang_omni.client.client import Client
@@ -15,7 +15,7 @@ from sglang_omni.models.nemotron_voicechat.payload_types import (
 )
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import OutputChunk, SessionIdentity, SessionLimits
-from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
+from sglang_omni.serve.realtime.adapters import CoordinatorAdapter, OutputConverter
 from sglang_omni.serve.realtime.control import Closed, Drained, Failure
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
@@ -32,7 +32,7 @@ from sglang_omni.serve.realtime.output import (
 )
 from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.schema import SessionConfiguration
-from sglang_omni.serve.realtime.types import Capabilities, RuntimeLimits
+from sglang_omni.serve.realtime.types import Capabilities, OutputSink, RuntimeLimits
 
 
 class VoiceChatOutput:
@@ -88,8 +88,45 @@ class VoiceChatOutput:
             pass
 
 
+class OverlappedFramesAdapter(CoordinatorAdapter):
+    """Speak each output as it arrives: a frame that overlaps later ones is spoken after its input is confirmed, where the shared adapter no longer takes its output."""
+
+    async def open(
+        self, session_id: str, config: SessionConfiguration, emit: OutputSink
+    ) -> None:
+        self.client = LateOutputClient(self.client, self.output_converter, emit)
+        await super().open(session_id, config, emit)
+
+
+class LateOutputClient:
+    """The client of one adapter: it hands the outputs on itself and yields only the input confirmations."""
+
+    def __init__(
+        self, client: Client, convert: OutputConverter, emit: OutputSink
+    ) -> None:
+        self.convert = convert
+        self.emit = emit
+        self.client = client
+        self.open_session = client.open_session
+        self.append_session = client.append_session
+        self.close_session = client.close_session
+
+    async def session_outputs(
+        self, session_identity: SessionIdentity
+    ) -> AsyncIterator[OutputChunk]:
+        async for output in self.client.session_outputs(session_identity):
+            if output.kind == "input_done":
+                yield output
+            else:
+                for event in self.convert(output):
+                    await self.emit(event)
+
+
 def make_adapter(
-    client: Client, limits: SessionLimits | None = None
+    client: Client,
+    limits: SessionLimits | None = None,
+    *,
+    overlaps_frames: bool = False,
 ) -> CoordinatorAdapter:
     def request(config: SessionConfiguration) -> OmniRequest:
         if config.get("instructions"):
@@ -97,7 +134,8 @@ def make_adapter(
         else:
             return OmniRequest(inputs=None)
 
-    return CoordinatorAdapter(
+    adapter_class = OverlappedFramesAdapter if overlaps_frames else CoordinatorAdapter
+    return adapter_class(
         client,
         request_builder=request,
         output_converter=VoiceChatOutput(),
@@ -123,7 +161,9 @@ def deployment(
             native_unit_ms=80,
             tail_policy="pad",
         ),
-        lambda: make_adapter(client, limits),
+        lambda: make_adapter(
+            client, limits, overlaps_frames=pipeline_config.overlaps_frames()
+        ),
         limits=runtime_limits_for_pipeline(
             pipeline_config,
             RuntimeLimits(cleanup_timeout_s=limits.operation_timeout_s),
