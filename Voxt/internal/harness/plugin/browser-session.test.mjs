@@ -59,10 +59,15 @@ function fixture(visible = false) {
             case 'Target.attachToTarget': result.sessionId = 'task'; break;
             case 'Page.addScriptToEvaluateOnNewDocument': state.script = params.source; break;
             case 'Page.navigate':
-                state.navigate(params.url);
+                state.navigate(state.redirect ?? params.url);
                 if (state.script) runInContext(state.script, world);
                 break;
-            case 'Page.getFrameTree': result.frameTree = { frame: { id: 'main', url: world.location.href } }; break;
+            case 'Page.getFrameTree': {
+                // Chrome reports the fragment apart from the address.
+                const { href, hash } = world.location;
+                result.frameTree = { frame: { id: 'main', url: href.slice(0, href.length - hash.length), urlFragment: hash } };
+                break;
+            }
             case 'Page.createIsolatedWorld': result.executionContextId = 1; break;
             case 'Browser.getWindowForTarget': result = { windowId: 1, bounds: { windowState: state.windowState } }; break;
             case 'Browser.setWindowBounds': state.windowState = params.bounds.windowState; break;
@@ -157,19 +162,77 @@ test('only verified same-origin reads offer site approval, and crossing away and
     assert.equal(s.script, undefined);
 });
 
-test('login signals, wrong origin, stale URL and failed checks fall back to ordinary approval', async () => {
-    for (const situation of ['login', 'redirect', 'hash', 'error', 'signin']) {
+test('login signals and failed checks fall back to ordinary approval', async () => {
+    for (const situation of ['login', 'error', 'signin']) {
         const s = fixture(), tool = toolFor(s);
         const target = situation === 'signin' ? origin + '/signin' : url;
         await tool.run({ action: 'open', url: target });
         if (situation === 'login') s.document.login = true;
-        if (situation === 'redirect') s.world.location = new URL('https://outside.example/');
-        if (situation === 'hash') s.world.location.hash = 'changed';
         if (situation === 'error') s.fail = 'Page.getFrameTree';
         s.approve = () => 'rejected';
         await assert.rejects(tool.run({ action: 'read', url: target }), /declined/);
         assert.equal(tool.reasons.at(-1), 'voxt-browser-action', situation);
     }
+});
+
+test('a redirect names the final address and only that address is offered for approval', async () => {
+    for (const to of ['https://www.mail.example/mail/', origin + '/mail/en', url + '/1']) {
+        const s = fixture(), tool = toolFor(s);
+        s.redirect = to;
+        s.document.title = s.document.body.innerText = 'Unapproved text';
+        const opened = await tool.run({ action: 'open', url });
+        assert.ok(opened.includes(' ' + to + ' '), opened);
+        for (const args of [{ action: 'read', url }, click]) {
+            await assert.rejects(tool.run(args), error => error.message.includes(' ' + to + ' ') && !/Unapproved/.test(error.message));
+        }
+        assert.equal(tool.reasons.length, 1, 'a stale address must not cost an approval');
+        assert.ok(!s.calls.includes('Page.createIsolatedWorld'), 'nothing on the page was inspected');
+        // The new address still needs its own decision, and site consent stays with the origin first opened.
+        s.approve = () => 'rejected';
+        await assert.rejects(tool.run({ action: 'read', url: to }), /declined/);
+        s.approve = undefined;
+        assert.equal(tool.reasons.at(-1), new URL(to).origin === origin ? 'voxt-browser-read:' + origin : 'voxt-browser-action');
+        assert.equal(tool.reasons.length, 2);
+    }
+});
+
+test('a redirect to a sign-in page or an unusable address is not offered for reading', async () => {
+    for (const [to, says, from = url] of [
+        ['https://id.example/login?state=private', /sign-in page at https:\/\/id\.example\. Do not read/],
+        ['https://user:private@mail.example/', /cannot be used/],
+        ['data:text/plain,private', /cannot be used/],
+        [origin + '/private' + 'x'.repeat(2048), /cannot be used/],
+        ['https://id.example/oauth2/start?state=private', /sign-in page at https:\/\/id\.example\. Do not read/, origin + '/login'],
+        [origin + '/login/start?state=private', /sign-in page/, origin + '/login'],
+    ]) {
+        const s = fixture(), tool = toolFor(s);
+        s.redirect = to;
+        const opened = await tool.run({ action: 'open', url: from });
+        assert.match(opened, says);
+        assert.doesNotMatch(opened, /private/);
+        await assert.rejects(tool.run({ action: 'read', url: from }), says);
+        assert.equal(tool.reasons.length, 1);
+    }
+});
+
+test('the address of a mailbox window is not reported while the user holds it or outside the mailbox', async () => {
+    const s = await ready();
+    s.navigate(origin + '/mail/#inbox/1', true);
+    assert.match(await s.browser.moved(new URL(url), fresh()), /#inbox\/1 /);
+    s.navigate(origin + '/mail/#inbox?compose=new', true);
+    assert.match(await s.browser.moved(new URL(url), fresh()), /compose=new /);
+    s.windowState = 'normal';
+    assert.equal(await s.browser.moved(new URL(url), fresh()), undefined);
+    s.windowState = 'minimized';
+    // Where the user left the window can hold what they searched for.
+    for (const view of ['/mail/#search/private', '/mail/#label/private', '/mail/?q=private', '/mail/private']) {
+        s.navigate(origin + view, true);
+        const said = await s.browser.moved(new URL(url), fresh());
+        assert.match(said, /another view/);
+        assert.doesNotMatch(said, /private/);
+    }
+    s.navigate('https://outside.example/private');
+    assert.doesNotMatch(await s.browser.moved(new URL(url), fresh()), /outside|private/);
 });
 
 test('cancel or dispose frees busy even when the approval provider ignores abort', async () => {

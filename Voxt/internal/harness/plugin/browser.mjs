@@ -13,6 +13,16 @@ export async function launch(visible = false, labels, approvedOrigin) {
     return taskBrowser(child, profile.release, visible, labels, profile.origin);
 }
 
+// Chrome reports the fragment apart from the address.
+const frameURL = (frame) => new URL(frame.url + (frame.urlFragment ?? ''));
+
+// A folder or a message in one. The user may leave the window on a search or a
+// label, whose address holds their own words.
+const mailView = (url) =>
+    !url.search &&
+    /^\/(?:mail|owa)(?:\/u)?(?:\/\d+)?(?:\/(?:inbox|sentitems|drafts|archive)(?:\/id\/[\w%-]+)?)?\/?$/.test(url.pathname) &&
+    /^(?:#(?:inbox|sent|drafts|starred|snoozed|important|all|spam|trash)(?:\/[\w-]+)?(?:\?compose=[\w%,-]+)?)?$/.test(url.hash);
+
 export function taskBrowser(child, releaseProfile, visible, labels, profileOrigin) {
     let sessionId, mainFrame, navigation = 0, initialOrigin, reusable = !visible;
     const { request, close } = connectPipe(child, releaseProfile, (href, frame, sameDocument) => {
@@ -69,6 +79,42 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
         }
         reusable = false;
     }
+    // The browser's own record of the address, with its fragment. Tell the model
+    // where a page went, never what the page there says.
+    async function movedFrom(url) {
+        if (visible) {
+            const { bounds } = await request('Browser.getWindowForTarget');
+            if (!resumed || bounds.windowState !== 'minimized') return;
+        }
+        // Not Page.getNavigationHistory: Chrome refuses it for a moment after a site change.
+        const { frameTree: { frame } } = await request('Page.getFrameTree');
+        const current = frameURL(frame);
+        if (current.href === url.href || mailLogin(url, current.href, !visible)) return;
+        if (
+            !['https:', 'http:'].includes(current.protocol) || current.username || current.password ||
+            current.href.length > 2048 || (visible && current.origin !== approvedOrigin)
+        )
+            return 'The page moved to an address that cannot be used. Stop and tell the user.';
+        if (visible && !mailView(current))
+            return 'The mailbox shows another view. Ask the user for a clean mailbox URL before reading.';
+        if (loginURL(current) && (!loginURL(url) || current.origin !== url.origin || current.search !== url.search))
+            return 'The page moved to a sign-in page at ' + current.origin + '. Do not read it. Stop and tell the user.';
+        return 'The page is now at ' + current.href + ' . Use that exact URL to read it.';
+    }
+    // Refuse a stale address before asking the user to approve it.
+    async function moved(url, signal) {
+        const timer = setTimeout(close, 25000);
+        signal.addEventListener('abort', close, { once: true });
+        try {
+            signal.throwIfAborted();
+            return await movedFrom(url);
+        } catch {
+            // Unknown state must use ordinary approval.
+        } finally {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', close);
+        }
+    }
     async function run(args, signal, review = null, proof) {
         const url = new URL(args.url);
         const timer = setTimeout(close, 25000);
@@ -99,7 +145,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                 }
                 const result = await request('Page.navigate', { url: url.href });
                 if (result.errorText) throw Error('Navigation failed: ' + result.errorText);
-                return 'Navigation started. Read the requested URL separately. If redirected, ask the user for the destination before reading.';
+                return 'Navigation started. ' + (await movedFrom(url).catch(() => undefined) ?? 'Read the requested URL separately.');
             }
             if (visible && (!resumed || url.origin !== approvedOrigin)) throw Error('Outside the approved mailbox session');
             if (args.action === 'read') {
@@ -290,7 +336,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
     async function resume(origin) {
         if (!visible || origin !== approvedOrigin || resumed) return false;
         const { frameTree } = await request('Page.getFrameTree');
-        const url = new URL(frameTree.frame.url);
+        const url = frameURL(frameTree.frame);
         if (url.origin !== origin || url.username || url.password || !/^\/(?:mail|owa)(?:\/|$)/.test(url.pathname))
             return false;
         const { executionContextId } = await request('Page.createIsolatedWorld', {
@@ -326,7 +372,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
         }
         throw Error('Task browser paused. Stop and ask the user to check the task window.');
     }
-    return { run, close, preview, resume, verify };
+    return { run, close, moved, preview, resume, verify };
 }
 
 export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = launch, labels, turn = {}) {
@@ -416,6 +462,9 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                     const send = /^(?:send(?: mail| email| message| now| and archive)?|schedule send|发送(?:邮件)?|寄出|傳送|送信|enviar)(?:\s*[(（].*)?$/i.test(args.label?.trim());
                     const previous = lastRead;
                     lastRead = undefined;
+                    const moved = args.action !== 'open' && await browser?.moved?.(url, signal);
+                    check();
+                    if (moved) throw Error(moved);
                     if (args.action === 'click' && (mailbox || send)) {
                         const timer = setTimeout(close, 25000);
                         try {
