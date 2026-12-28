@@ -681,6 +681,43 @@ def test_event_loops_run_without_autograd(loop_name: str) -> None:
     assert torch.is_grad_enabled()
 
 
+@pytest.mark.parametrize("loop_name", ["event_loop_normal", "event_loop_async_decode"])
+def test_event_loops_release_synchronous_result_before_idle(loop_name: str) -> None:
+    """The last synchronous step kept its reporting tokens alive while the scheduler waited."""
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.running = True
+    scheduler.pause_state = PauseState()
+    scheduler.enable_overlap = False
+    scheduler.async_pending = None
+    scheduler.async_prefill = False
+    scheduler.model_runner = None
+    scheduler.process_admin_requests = lambda: None
+    scheduler.drain_ready_requests = lambda: None
+    scheduler.self_check_during_idle = lambda: None
+    scheduler.self_check_during_busy = lambda: None
+    request = multimodal_prefill_request("release", [1])
+    prefill = ScheduleBatch(reqs=[request], forward_mode=ForwardMode.EXTEND)
+    scheduler.get_next_batch_to_run = iter([prefill, None]).__next__
+    scheduler.run_batch = lambda batch: scheduler.make_batch_result(
+        ModelRunnerOutput(outputs={}, next_token_ids=torch.tensor([7]))
+    )
+    consumed_tokens: list[weakref.ReferenceType[torch.Tensor]] = []
+
+    def consume(batch: ScheduleBatch, result: GenerationBatchResult) -> None:
+        assert batch is prefill
+        assert result.next_token_ids.item() == 7
+        consumed_tokens.append(weakref.ref(result.next_token_ids))
+
+    def idle() -> None:
+        assert len(consumed_tokens) == 1
+        assert consumed_tokens[0]() is None
+        scheduler.running = False
+
+    scheduler.process_batch_result = consume
+    scheduler.sleep_during_idle = idle
+    getattr(scheduler, loop_name)()
+
+
 def test_normal_event_loop_uses_request_build_aware_idle_sleep(monkeypatch) -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.running = True
