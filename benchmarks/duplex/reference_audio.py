@@ -179,6 +179,7 @@ def analyze_variant(
         pass
     sample_count = len(samples)
     window_s = sample_count / input_sample_rate
+    output_sample_count = round(window_s * RATE)
     packet = round(input_sample_rate * PACKET_S)
     expected_appends = -(-sample_count // packet)
     first_append_s = window_end_s = None
@@ -586,19 +587,19 @@ def analyze_variant(
         native = playout if playout is not None else np.zeros(0, "<i2")
         rate = out_rate if playout is not None else RATE
         if playout is None:
-            out = np.zeros(sample_count, "<i2")
+            out = np.zeros(output_sample_count, "<i2")
             clipped = 0
         elif rate == RATE:
-            out = native[:sample_count].copy()
+            out = native[:output_sample_count].copy()
             clipped = 0
         else:
             g = math.gcd(RATE, rate)
             resampled = resample_poly(native.astype(np.float64), RATE // g, rate // g)
-            if len(resampled) < sample_count:
+            if len(resampled) < output_sample_count:
                 raise AssertionError("resampled timeline shorter than input")
             else:
                 pass
-            scaled = np.round(resampled[:sample_count])
+            scaled = np.round(resampled[:output_sample_count])
             clipped = int(np.count_nonzero((scaled < -32768) | (scaled > 32767)))
             out = np.clip(scaled, -32768, 32767).astype("<i2")
         crop_at = window_s * rate

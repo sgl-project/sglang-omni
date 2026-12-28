@@ -133,6 +133,20 @@ class InputSampleRate(AudioFixture):
         self.assertEqual(record["input"]["duration_s"], 1.0)
         self.assertTrue(record["window"]["valid"], record["window"]["reasons"])
 
+    def test_native_rate_is_resampled_to_the_window_length(self) -> None:
+        pcm = make_input_pcm(24000)
+        trace = make_session_trace(
+            pcm,
+            audio_deltas=[(0.0, make_constant_pcm(0.6, 24000))],
+            output_sample_rate=24000,
+            input_sample_rate=24000,
+        )
+        record, _, out = self.analyze(pcm, trace, input_sample_rate=24000)
+        self.assertTrue(record["window"]["valid"], record["window"]["reasons"])
+        self.assertEqual(record["output"]["native_rate"], 24000)
+        self.assertEqual(record["output"]["samples"], 16000)
+        self.assertEqual(len(out), 16000)
+
 
 class WindowEligibility(AudioFixture):
     pcm = make_input_pcm(8000)
