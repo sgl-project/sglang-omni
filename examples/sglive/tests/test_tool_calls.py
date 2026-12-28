@@ -347,13 +347,19 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 )
 
     async def test_normal_stop_keeps_the_last_command(self) -> None:
-        stream = event({"content": "type hello\n"}) + event(
-            {"content": "enter"}, "stop"
+        stream = (
+            event({"reasoning_content": "thinking"})
+            + event({"content": "type hello\n"})
+            + event({"content": "enter"}, "stop")
         )
-        self.assertEqual(
-            [action async for action in self.line_actions(stream)],
-            [{"action": "type", "text": "hello"}, {"action": "enter"}],
-        )
+        timing = MagicMock()
+        with patch.object(executor_model, "MODEL_TIMING") as current:
+            current.get.return_value = timing
+            self.assertEqual(
+                [action async for action in self.line_actions(stream)],
+                [{"action": "type", "text": "hello"}, {"action": "enter"}],
+            )
+        self.assertEqual(timing.text_received.call_count, 2)
 
     async def test_claude_token_limit_rejects_a_cut_click(self) -> None:
         """Claude could execute a truncated click after reaching max_tokens."""

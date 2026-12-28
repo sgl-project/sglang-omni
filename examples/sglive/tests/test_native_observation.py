@@ -750,15 +750,11 @@ def test_stream_qualification_compares_images_from_the_same_source(monkeypatch):
 
     clock = [0.0]
     frames = iter(
-        [
-            ("stream", "a"),
-            ("one_shot", "x"),
-            ("stream", "a"),
-            ("one_shot", "y"),
-            ("stream", "b"),
-            ("one_shot", "y"),
-        ]
+        [("one_shot", "x"), ("stream", "a"), ("stream", "a"), ("stream", "b")]
+        + [("stream", "b")] * 5
+        + [("one_shot", "y"), ("one_shot", "z")]
     )
+    references = []
     page = Mock()
     page.foreground.return_value = SimpleNamespace(pid=123)
     page.screen_stream = SimpleNamespace(
@@ -775,7 +771,11 @@ def test_stream_qualification_compares_images_from_the_same_source(monkeypatch):
     def screenshot(*args, **kwargs):
         source, content = next(frames)
         kwargs["timings"]["capture_source"] = source
-        return Sample(content)
+        if len(references) == 9:
+            assert references[0]() is None
+        sample = Sample(content)
+        references.append(weakref.ref(sample))
+        return sample
 
     async def to_thread(function, *args, **kwargs):
         return function(*args, **kwargs)
@@ -795,7 +795,7 @@ def test_stream_qualification_compares_images_from_the_same_source(monkeypatch):
         "time",
         SimpleNamespace(monotonic=lambda: clock[0], process_time=lambda: 0),
     )
-    result = asyncio.run(qualify_stream.measure(0.55))
+    result = asyncio.run(qualify_stream.measure(1.05))
     assert result["stream_content_changes"] == 1
     assert result["one_shot_content_changes"] == 1
     assert result["content_changes"] == 2

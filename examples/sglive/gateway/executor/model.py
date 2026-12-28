@@ -1079,7 +1079,7 @@ class ModelCalls:
                     ):
                         async for delta in stream.text_stream:
                             timing = MODEL_TIMING.get()
-                            if timing is not None:
+                            if delta and timing is not None:
                                 timing.text_received()
                             started = True
                             yield delta
@@ -1141,7 +1141,7 @@ class ModelCalls:
             async for raw in sse_lines(reply):
                 for content in self.read_chunk(raw):
                     timing = MODEL_TIMING.get()
-                    if timing is not None:
+                    if content and timing is not None:
                         timing.text_received()
                     yield content
 
