@@ -71,6 +71,8 @@ compile -b "$(cygpath -w "$packages/anthropic")"
 (cd "$packages" && "$stage/python.exe" -I -B -m zipfile -c "$(cygpath -w "$stage/python312.zip")" anthropic)
 rm -rf "$packages/anthropic"
 compile "$(cygpath -w "$library")"
+# Its licence lets the user replace the source files, so Python has to notice a changed one.
+compile -f --invalidation-mode checked-hash "$(cygpath -w "$packages/pynput")"
 
 hidden="$(find "$stage" -mindepth 1 -name '.*')"
 [[ -z "$hidden" ]] || { echo "mygo would leave out: $hidden" >&2; exit 1; }

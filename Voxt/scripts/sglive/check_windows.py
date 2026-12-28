@@ -30,13 +30,13 @@ import sys
 from gateway import config, supervised
 config.settings = config.from_command_line()
 from gateway import server
-class Monitor:
-    def __init__(self, callback): pass
+class Listener:
     def stop(self): pass
 class Page:
     def __init__(self, *arguments): pass
     def initial_pointer(self): return {}
-server.InputMonitor, server.DesktopPage = Monitor, Page
+server.on_physical_input = lambda callback: (Listener(),)
+server.DesktopPage = Page
 sys.exit(supervised.run())
 """
 
