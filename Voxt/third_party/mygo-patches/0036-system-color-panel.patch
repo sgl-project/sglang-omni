@@ -1,0 +1,142 @@
+MyGo patch 0036 (Voxt): Application.ShowColorPanel opens the macOS system color panel.
+
+The accent setting uses the native NSColorPanel instead of drawing its own picker. Backends without a native panel report false so callers can keep their existing fallback.
+
+---
+diff --git a/app.go b/app.go
+index e4c311422a..6a86b65d0f 100644
+--- a/app.go
++++ b/app.go
+@@ -400,6 +400,31 @@ func (a *Application) SetBadgeCount(n int) {
+ 	a.Dock.SetBadge(label)
+ }
+ 
++// Color is an 8-bit RGBA color.
++type Color = platform.Color
++
++// ColorPanelOptions configures a system color panel. Changed runs on the
++// main thread whenever the user changes the color. Alpha is ignored: the
++// panel chooses an opaque color.
++type ColorPanelOptions struct {
++	Color   Color
++	Changed func(Color)
++}
++
++// ShowColorPanel opens the system's color panel (macOS) with Color as its
++// initial color. It reports false on platforms without a native panel, so
++// callers can keep their fallback. The panel is not modal.
++func (a *Application) ShowColorPanel(o ColorPanelOptions) bool {
++	needsApp("App.ShowColorPanel")
++	return onMainValue(func() bool {
++		panel, ok := backend().App().(platform.ColorPanelController)
++		if !ok {
++			return false
++		}
++		return panel.ShowColorPanel(platform.ColorPanelOptions(o))
++	})
++}
++
+ // AboutPanelOptions customizes the standard about panel.
+ type AboutPanelOptions struct {
+ 	ApplicationName    string
+diff --git a/internal/platform/platform.go b/internal/platform/platform.go
+index c189edf191..a96261fc84 100644
+--- a/internal/platform/platform.go
++++ b/internal/platform/platform.go
+@@ -47,6 +47,20 @@ type TitleBar struct{ Height, Left, Right int }
+ // Color is an 8-bit RGBA color.
+ type Color struct{ R, G, B, A uint8 }
+ 
++// ColorPanelOptions configures a system color panel. Changed runs on the
++// main thread whenever the user changes the color. Alpha is ignored: the
++// panel chooses an opaque color.
++type ColorPanelOptions struct {
++	Color   Color
++	Changed func(Color)
++}
++
++// ColorPanelController is implemented by backends with a native color
++// panel. ShowColorPanel returns false when the backend has none.
++type ColorPanelController interface {
++	ShowColorPanel(ColorPanelOptions) bool
++}
++
+ // VibrancyStyle shapes a window's material: insets from the edges of its
+ // content, in DIPs, a corner radius, and the dark or the light appearance
+ // whatever the app's.
+diff --git a/internal/darwin/colorpanel.go b/internal/darwin/colorpanel.go
+new file mode 100644
+index 0000000000..b19eed8fd1
+--- /dev/null
++++ b/internal/darwin/colorpanel.go
+@@ -0,0 +1,70 @@
++//go:build darwin
++
++package darwin
++
++import (
++	"math"
++	"sync"
++
++	"github.com/ebitengine/purego/objc"
++
++	"github.com/egoist/mygo/internal/platform"
++)
++
++// NSColorPanel has one shared panel and one target/action pair. Keep the
++// target alive for the life of the process; its callback reads the current
++// options, so reopening the panel never installs another callback.
++var colorPanelState struct {
++	once    sync.Once
++	target  id
++	changed func(platform.Color)
++}
++
++func colorPanelTarget() id {
++	colorPanelState.once.Do(func() {
++		classDef("MyGoColorPanelTarget", "NSObject", nil, []objc.MethodDef{
++			method("colorChanged:", func(_ id, _ objc.SEL, panel id) {
++				withPool(func() {
++					if colorPanelState.changed != nil {
++						colorPanelState.changed(colorPanelColor(panel))
++					}
++				})
++			}),
++		})
++		colorPanelState.target = alloc("MyGoColorPanelTarget")
++	})
++	return colorPanelState.target
++}
++
++func colorPanelColor(panel id) platform.Color {
++	color := send(panel, "color")
++	if color == 0 {
++		return platform.Color{A: 255}
++	}
++	color = send(color, "colorUsingColorSpace:", uintptr(send(class("NSColorSpace"), "sRGBColorSpace")))
++	if color == 0 {
++		return platform.Color{A: 255}
++	}
++	component := func(name string) uint8 {
++		v := msgFloat(color, sel(name))
++		return uint8(math.Round(max(0, min(1, v)) * 255))
++	}
++	return platform.Color{R: component("redComponent"), G: component("greenComponent"), B: component("blueComponent"), A: 255}
++}
++
++func (a appController) ShowColorPanel(o platform.ColorPanelOptions) bool {
++	withPool(func() {
++		colorPanelState.changed = o.Changed
++		panel := send(class("NSColorPanel"), "sharedColorPanel")
++		o.Color.A = 255
++		send(panel, "setColor:", uintptr(nsColor(o.Color)))
++		send(panel, "setShowsAlpha:", 0)
++		if respondsTo(panel, "setContinuous:") {
++			send(panel, "setContinuous:", 1)
++		}
++		send(panel, "setTarget:", uintptr(colorPanelTarget()))
++		send(panel, "setAction:", uintptr(sel("colorChanged:")))
++		send(panel, "orderFront:", 0)
++	})
++	return true
++}

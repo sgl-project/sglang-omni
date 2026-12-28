@@ -5,7 +5,9 @@ package main
 
 import (
 	"fmt"
+	"runtime"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
@@ -20,9 +22,25 @@ type settingsAppearanceLocalUI struct {
 	sidebarOpen     bool
 	featureControls bool
 
-	colorPalette    ui.Color // the picker's colour
-	colorPaletteOf  string   // the saved palette colorPalette was last set from
-	colorEditorOpen bool
+	colorPalette     ui.Color // the picker's colour
+	colorPaletteOf   string   // the saved palette colorPalette was last set from
+	colorEditorOpen  bool
+	colorPanelNative bool   // the system panel, rather than the fallback picker, is in use
+	colorPanelColor  string // the colour last sent to the system panel
+}
+
+// showSystemColorPanel opens the system panel and reports whether this
+// platform has one. Tests replace it; other platforms keep the picker.
+var showSystemColorPanel = func(color ui.Color, changed func(ui.Color)) bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	return mygo.App.ShowColorPanel(mygo.ColorPanelOptions{
+		Color: mygo.Color{R: color.R, G: color.G, B: color.B, A: 255},
+		Changed: func(next mygo.Color) {
+			changed(ui.RGB(next.R, next.G, next.B))
+		},
+	})
 }
 
 func appearanceSettings(c *ui.Context, state settingsAppearanceViewState, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
@@ -140,16 +158,33 @@ func fontRow(c *ui.Context, state settingsAppearanceViewState, actions settingsA
 	})
 }
 
-// paletteSettings is the Color row: Default or Custom unfolds the picker,
-// with previews of the palette in light and dark.
+// paletteSettings is the Color row: Default or Custom opens the system
+// color panel on macOS, or the fallback picker elsewhere, with previews of
+// the palette in light and dark.
 func paletteSettings(c *ui.Context, state settingsAppearanceViewState, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
 	title := i18n.T("Accent colour")
 	if !settingsSearchShows(title, "Color palette") {
 		return
 	}
+	choose := func(color ui.Color) {
+		color.A = 255
+		local.colorPalette = color
+		local.colorPaletteOf = fmt.Sprintf("#%02x%02x%02x", color.R, color.G, color.B)
+		actions.setPaletteColor(local.colorPaletteOf)
+		c.Invalidate()
+	}
+	openPanel := func() {
+		local.colorPanelNative = showSystemColorPanel(local.colorPalette, choose)
+		if local.colorPanelNative {
+			local.colorPanelColor = local.colorPaletteOf
+		}
+	}
 	if local.colorPaletteOf != state.Palette {
 		// Reset color, a failed save or another window changed it.
 		local.colorPalette, local.colorPaletteOf = ui.Hex(state.Palette), state.Palette
+	}
+	if local.colorPanelNative && local.colorEditorOpen && local.colorPanelColor != local.colorPaletteOf {
+		openPanel()
 	}
 	t := c.Theme()
 	k := tok(t)
@@ -169,18 +204,27 @@ func paletteSettings(c *ui.Context, state settingsAppearanceViewState, actions s
 			ui.Text(c, value).TextColor(k.Text2).SingleLine().Shrink(0)
 			ui.DisclosureArrow(c, 90*parts.Progress())
 		})
-		trigger.Changed()
+		if parts.Trigger.Changed() {
+			if local.colorEditorOpen {
+				openPanel()
+			} else {
+				local.colorPanelNative, local.colorPanelColor = false, ""
+			}
+		}
 		panel := parts.Panel(func() {
 			ui.Row(c).Wrap().Gap(px(t, sp4)).AlignItems(ui.Start).Children(func() {
-				picker := ui.OpaqueColorPicker(c.Key("theme-color"), &local.colorPalette, func() {
+				reset := func() {
 					if quietButton(c.Key("palette-reset"), icons.Refresh, i18n.T("Reset color")).Disabled(state.Palette == state.DefaultPalette).Clicked() {
 						actions.setPaletteColor(state.DefaultPalette)
 					}
-				}).Width(px(t, 246)).Label(title)
-				if picker.Changed() {
-					color := local.colorPalette
-					local.colorPaletteOf = fmt.Sprintf("#%02x%02x%02x", color.R, color.G, color.B)
-					actions.setPaletteColor(local.colorPaletteOf)
+				}
+				if local.colorPanelNative {
+					reset()
+				} else {
+					picker := ui.OpaqueColorPicker(c.Key("theme-color"), &local.colorPalette, reset).Width(px(t, 246)).Label(title)
+					if picker.Changed() {
+						choose(local.colorPalette)
+					}
 				}
 				ui.Column(c).Basis(px(t, 158)).Grow(1).Gap(px(t, sp2)).Label(i18n.T("Preview")).Children(func() {
 					palettePreview(c, state.Palette, false, i18n.T("Light"))

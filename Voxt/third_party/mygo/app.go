@@ -400,6 +400,31 @@ func (a *Application) SetBadgeCount(n int) {
 	a.Dock.SetBadge(label)
 }
 
+// Color is an 8-bit RGBA color.
+type Color = platform.Color
+
+// ColorPanelOptions configures a system color panel. Changed runs on the
+// main thread whenever the user changes the color. Alpha is ignored: the
+// panel chooses an opaque color.
+type ColorPanelOptions struct {
+	Color   Color
+	Changed func(Color)
+}
+
+// ShowColorPanel opens the system's color panel (macOS) with Color as its
+// initial color. It reports false on platforms without a native panel, so
+// callers can keep their fallback. The panel is not modal.
+func (a *Application) ShowColorPanel(o ColorPanelOptions) bool {
+	needsApp("App.ShowColorPanel")
+	return onMainValue(func() bool {
+		panel, ok := backend().App().(platform.ColorPanelController)
+		if !ok {
+			return false
+		}
+		return panel.ShowColorPanel(platform.ColorPanelOptions(o))
+	})
+}
+
 // AboutPanelOptions customizes the standard about panel.
 type AboutPanelOptions struct {
 	ApplicationName    string
