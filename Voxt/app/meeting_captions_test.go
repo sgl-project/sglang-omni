@@ -187,6 +187,72 @@ func TestModeMenuSwitchesTheMeetingsView(t *testing.T) {
 	s.pump("the meeting to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
 }
 
+// meetingSteps is an app with mode and lines saved before it started. do takes
+// a step and runs all that the app posted, so that the next step meets no older
+// state. toMeeting switches the card to Meeting, whose lines then go into want.
+func meetingSteps(t *testing.T, mode meeting.Mode, lines bool) (s *sessionApp, do func(step func()), toMeeting func(want string)) {
+	t.Helper()
+	s = newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
+		m := &p.Features.Meeting
+		m.Mode, m.TranslateLines, m.TranslateTarget = string(mode), lines, "zh-Hans"
+		m.NoFinalPass, m.NoAutoSummary = true, true
+	}, withChat(&fakeLocal{ASRP: fakeStreamer{partial: "hello", final: "hello"}}, &fakeChat{text: "你好"}))
+	do = func(step func()) {
+		step()
+		ran := false
+		s.post(func() { ran = true })
+		s.pump("what the step posted", func() bool { return ran })
+	}
+	toMeeting = func(want string) {
+		t.Helper()
+		do(func() { s.meetingSetModeID("meeting") })
+		if got, saved := s.meetSnap, s.prefs.Features.Meeting.TranslateLines; got.Mode != meeting.ModeMeeting || got.Translate != want || saved != (want != "") {
+			t.Fatalf("mode %q is translated into %q, saved as %v; want Meeting into %q", got.Mode, got.Translate, saved, want)
+		}
+	}
+	return s, do, toMeeting
+}
+
+// Meeting's lines are translated as last chosen for it, not as the card shows
+// before. The switch turned a saved choice off after a restart, and after a
+// call went by the choice before it.
+func TestMeetingIsTranslatedAsLastChosen(t *testing.T) {
+	for _, before := range []meeting.Mode{meeting.ModeRecording, meeting.ModeCaptions} {
+		t.Run(string(before), func(t *testing.T) {
+			s, do, toMeeting := meetingSteps(t, before, true)
+			thenMeeting := func(want string) {
+				t.Helper()
+				do(s.startMeeting)
+				if want != "" { // subtitles before it are always the opposite
+					do(func() { s.meetingSetTargetID("") })
+				}
+				toMeeting(want)
+				do(func() { s.meetingSetModeID(string(before)) })
+				do(s.meetingDiscard)
+			}
+			thenMeeting("zh-Hans") // as saved before Voxt started
+			for _, target := range []string{"", "ja"} {
+				do(func() { s.startMeetingFor("us.zoom.xos") }) // a call: a Meeting, whatever the last mode
+				do(func() { s.meetingSetTargetID(target) })
+				do(s.meetingDiscard)
+				thenMeeting(target)
+			}
+		})
+	}
+}
+
+// A switch is no choice: a voice memo that became a Meeting, not translated,
+// does not turn off the translation of subtitles that become one later.
+func TestMeetingKeepsTheSubtitlesTranslationWithNoneChosen(t *testing.T) {
+	s, do, toMeeting := meetingSteps(t, meeting.ModeRecording, false)
+	do(s.startMeeting)
+	toMeeting("")
+	do(s.meetingDiscard)
+	do(s.startOfferedCaptions)
+	toMeeting("zh-Hans")
+	do(s.meetingDiscard)
+}
+
 // Review, 12-16: with no meeting model, switching Recording to Subtitles
 // showed the setup error but still added system audio. The switch checks
 // the model first: on failure the meeting records as it did.

@@ -36,7 +36,7 @@ type meetingOverlayState struct {
 	// meetOvThrough: clicks go through it; meetOvFollows: the pointer is looked for.
 	meetOvStrip, meetOvThrough, meetOvFollows bool
 	// meetTranslated is whether Meeting's lines were translated when the
-	// card last left that mode; nil: not known.
+	// card last left that mode, or as chosen since; nil: not known.
 	meetTranslated *bool
 }
 
