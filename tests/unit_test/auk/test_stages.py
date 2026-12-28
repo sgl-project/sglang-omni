@@ -344,13 +344,17 @@ def test_the_warmup_covers_a_request_that_carries_no_reference(
     ]
     assert lone and lone[0].ref_latent is None
     # The other guards dynamo separates: a reference, and a padded batch with and without one.
-    assert {(len(items), bool(items[0].ref_length)) for items in batches} == {
-        (1, False),
-        (1, True),
-        (2, True),
-        (2, False),
-    }
-    assert all(items[0].target_frames % 8 for items in batches)
+    for divides_by_8 in (True, False):
+        assert {
+            (len(items), bool(items[0].ref_length))
+            for items in batches
+            if (items[0].target_frames % 8 == 0) is divides_by_8
+        } == {
+            (1, False),
+            (1, True),
+            (2, True),
+            (2, False),
+        }
 
 
 def test_a_step_graph_leaves_the_text_only_batch_to_its_captures() -> None:
