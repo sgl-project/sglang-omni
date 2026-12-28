@@ -1,6 +1,24 @@
 {
   "changed": [
     {
+      "page": "basic_usage/asr.html",
+      "title": "ASR Model Usage",
+      "added": 12,
+      "removed": 3
+    },
+    {
+      "page": "basic_usage/audio_translations.html",
+      "title": "Audio Translations",
+      "added": 2,
+      "removed": 0
+    },
+    {
+      "page": "basic_usage/tts.html",
+      "title": "TTS Model Usage",
+      "added": 13,
+      "removed": 1
+    },
+    {
       "page": "cookbook/arkasr.html",
       "title": "ARK-ASR-3B",
       "added": 84,
@@ -37,6 +55,12 @@
       "removed": 1
     },
     {
+      "page": "cookbook/fun_asr.html",
+      "title": "Fun-ASR-Nano",
+      "added": 6,
+      "removed": 1
+    },
+    {
       "page": "cookbook/fun_cosyvoice3.html",
       "title": "Fun-CosyVoice3",
       "added": 10,
@@ -45,8 +69,14 @@
     {
       "page": "cookbook/haru.html",
       "title": "Haru",
-      "added": 12,
+      "added": 15,
       "removed": 3
+    },
+    {
+      "page": "cookbook/higgs_tts.html",
+      "title": "Higgs TTS",
+      "added": 5,
+      "removed": 0
     },
     {
       "page": "cookbook/ming_omni.html",
@@ -85,6 +115,12 @@
       "removed": 0
     },
     {
+      "page": "cookbook/nemotron_voicechat.html",
+      "title": "NemotronLabs VoiceChat",
+      "added": 29,
+      "removed": 1
+    },
+    {
       "page": "cookbook/personaplex.html",
       "title": "PersonaPlex",
       "added": 4,
@@ -99,7 +135,7 @@
     {
       "page": "cookbook/sglive.html",
       "title": "SGLive: Voice Computer Use",
-      "added": 8,
+      "added": 45,
       "removed": 8
     },
     {
@@ -133,10 +169,16 @@
       "removed": 3
     },
     {
+      "page": "developer_reference/config.html",
+      "title": "Config",
+      "added": 3,
+      "removed": 2
+    },
+    {
       "page": "developer_reference/full_duplex_guide.html",
       "title": "Full-Duplex Guide",
-      "added": 28,
-      "removed": 12
+      "added": 29,
+      "removed": 13
     },
     {
       "page": "developer_reference/mlx/index.html",
@@ -159,7 +201,7 @@
     {
       "page": "other_platforms/installation_xpu.html",
       "title": "Installation \u2014 Intel XPU",
-      "added": 55,
+      "added": 56,
       "removed": 7
     }
   ],

@@ -52,7 +52,7 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 .mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mk[data-partner] { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5509 at commit d69c23c731df. Nothing here is an approval.</div><div class="toolbar"><div><h1>other_platforms/installation_xpu.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../other_platforms/installation_xpu.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>38 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>7 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-installation-intel-xpu">
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5509 at commit 9917a1fd17bb. Nothing here is an approval.</div><div class="toolbar"><div><h1>other_platforms/installation_xpu.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../other_platforms/installation_xpu.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>39 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>7 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-installation-intel-xpu">
 <span id="b-installation--intel-xpu"></span><h1 data-eq="1">Installation — Intel XPU</h1>
 <p data-eq="2">Install SGLang-Omni on Intel GPUs (XPU). For the upstream runtime, see the
 <a class="reference external" href="https://docs.sglang.io/docs/hardware-platforms/xpu">SGLang Intel XPU guide</a>.
@@ -2626,6 +2626,7 @@ python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span cla
 </table>
 </div>
 <p data-eq="360">One card serves one conversation at a time in real time; the remaining 0.6 s falls in the first second of a reply, while the first three chunks arrive. For concurrent conversations use two cards. The vocoder decodes eagerly, as for Qwen3-TTS on XPU: with <code class="docutils literal notranslate"><span class="pre">--vocoder.factory.async_decode</span> <span class="pre">true</span></code> its graphs capture, but the first reply never completes.</p>
+<p class="mk mk-add" data-mk="h-163659">Sophon-Realtime v2 (29B) needs five cards; its launch and measurements are in the <a class="reference internal" href="../../../cookbook/sophon_realtime_v2.html#intel-xpu"><span class="std std-ref">v2 cookbook</span></a>.</p>
 </section>
 <section id="h-nemotron-voicechat-speech-to-speech-two-xpus">
 <h3 data-eq="361">Nemotron VoiceChat (speech-to-speech, two XPUs)</h3>
@@ -2644,22 +2645,22 @@ needs two free XPUs:</p>
 </pre></div>
 </div>
 <p data-eq="365"><strong>Expected result:</strong> Play <code class="docutils literal notranslate"><span class="pre">reply.wav</span></code> to hear the model’s spoken reply.</p>
-<p class="mk mk-add" data-mk="h-165505"><strong>Full-duplex sessions over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code></strong></p>
-<p class="mk mk-add" data-mk="h-165643">The <code class="docutils literal notranslate"><span class="pre">session</span></code> variant of the <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#native-full-duplex-nemotron-voicechat"><span class="std std-ref">Full-Duplex Guide</span></a> uses the same two cards. Run perception and the codec in the talker’s process, so the three stages sharing the first card do not time-slice it between processes:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-166153"><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<p class="mk mk-add" data-mk="h-165727"><strong>Full-duplex sessions over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code></strong></p>
+<p class="mk mk-add" data-mk="h-165865">The <code class="docutils literal notranslate"><span class="pre">session</span></code> variant of the <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#native-full-duplex-nemotron-voicechat"><span class="std std-ref">Full-Duplex Guide</span></a> uses the same two cards. Run perception and the codec in the talker’s process, so the three stages sharing the first card do not time-slice it between processes:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-166375"><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>/path/to/NVIDIA-NemotronLabs-VoiceChat-11B<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--thinker.gpu<span class="w"> </span><span class="m">1</span><span class="w"> </span>--thinker.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.90<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--perception.process<span class="w"> </span>talker<span class="w"> </span>--code2wav.process<span class="w"> </span>talker
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-167126"><strong>Expected result:</strong> <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">--fail</span> <span class="pre">http://localhost:8000/v1/realtime/capabilities</span></code> returns <code class="docutils literal notranslate"><span class="pre">&quot;native_full_duplex&quot;:true</span></code>. The thinker and talker decode steps, the talker’s code sampler, the codec and perception’s encoder replay XPU graphs; perception’s STFT runs eagerly before its graph, because XPU graphs cannot hold that FFT. On two Arc Pro B60 cards each 80 ms unit took about 125 ms against about 200 ms with the graphs off, so a conversation runs at about 0.64x real time: replies are complete, but they fall further behind the caller, about 4 s early in a 45 s call and 21 s by its end. A unit passes all four stages before the next one starts, and the thinker’s step alone takes about 43 ms of it. With <code class="docutils literal notranslate"><span class="pre">--max_sessions</span> <span class="pre">2</span></code>, two conversations each took about 112 ms per unit. That needs the two co-location flags above: with default processes the two conversations took about 290 ms per unit, slower than the 248 ms with the graphs off.</p>
+<p class="mk mk-add" data-mk="h-167348"><strong>Expected result:</strong> <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">--fail</span> <span class="pre">http://localhost:8000/v1/realtime/capabilities</span></code> returns <code class="docutils literal notranslate"><span class="pre">&quot;native_full_duplex&quot;:true</span></code>. The thinker and talker decode steps, the talker’s code sampler, the codec and perception’s encoder replay XPU graphs; perception’s STFT runs eagerly before its graph, because XPU graphs cannot hold that FFT. On two Arc Pro B60 cards each 80 ms unit took about 125 ms against about 200 ms with the graphs off, so a conversation runs at about 0.64x real time: replies are complete, but they fall further behind the caller, about 4 s early in a 45 s call and 21 s by its end. A unit passes all four stages before the next one starts, and the thinker’s step alone takes about 43 ms of it. With <code class="docutils literal notranslate"><span class="pre">--max_sessions</span> <span class="pre">2</span></code>, two conversations each took about 112 ms per unit. That needs the two co-location flags above: with default processes the two conversations took about 290 ms per unit, slower than the 248 ms with the graphs off.</p>
 </section>
 <section id="h-amphionlive-1-0-native-full-duplex-speech-to-speech-two-xpus">
-<span id="h-amphionlive-10-native-full-duplex-speech-to-speech-two-xpus"></span><h3 class="mk mk-add" data-mk="h-168556">AmphionLive-1.0 (native full-duplex speech-to-speech, two XPUs)</h3>
-<p class="mk mk-add" data-mk="h-168629">Export a serving bundle as in the <a class="reference internal" href="../../../cookbook/amphionlive.html#installation-and-model-bundle-export"><span class="std std-ref">AmphionLive cookbook</span></a>, with <code class="docutils literal notranslate"><span class="pre">--voices-dir</span></code> for the packaged voices. The XPU installation includes the <code class="docutils literal notranslate"><span class="pre">dots.tts</span></code> and Silero VAD packages it needs. Only the 1.7B checkpoint is validated, on two 24 GB Intel Arc Pro B60 cards. Perception and the Thinker share the first card and one process, and the Talker and vocoder use the second:</p>
-<p class="mk mk-add" data-mk="h-169287"><strong>Launch</strong></p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-169381"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span id="h-amphionlive-10-native-full-duplex-speech-to-speech-two-xpus"></span><h3 class="mk mk-add" data-mk="h-168778">AmphionLive-1.0 (native full-duplex speech-to-speech, two XPUs)</h3>
+<p class="mk mk-add" data-mk="h-168851">Export a serving bundle as in the <a class="reference internal" href="../../../cookbook/amphionlive.html#installation-and-model-bundle-export"><span class="std std-ref">AmphionLive cookbook</span></a>, with <code class="docutils literal notranslate"><span class="pre">--voices-dir</span></code> for the packaged voices. The XPU installation includes the <code class="docutils literal notranslate"><span class="pre">dots.tts</span></code> and Silero VAD packages it needs. Only the 1.7B checkpoint is validated, on two 24 GB Intel Arc Pro B60 cards. Perception and the Thinker share the first card and one process, and the Talker and vocoder use the second:</p>
+<p class="mk mk-add" data-mk="h-169509"><strong>Launch</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-169603"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>examples/configs/amphionlive_1_7b.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>/path/to/exported-amphionlive-1.7b<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable-realtime<span class="w"> </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span><span class="w"> </span><span class="se">\</span>
@@ -2668,13 +2669,13 @@ needs two free XPUs:</p>
 <span class="w">  </span>--dit_patch_capacity<span class="w"> </span><span class="m">500</span>
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-170670"><strong>Request</strong></p>
-<p class="mk mk-add" data-mk="h-170702">Check readiness and stream audio over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> as in the <a class="reference internal" href="../../../cookbook/amphionlive.html#connect-over-v1-realtime"><span class="std std-ref">cookbook</span></a>.</p>
-<p class="mk mk-add" data-mk="h-170983"><strong>Expected result:</strong> <code class="docutils literal notranslate"><span class="pre">/v1/realtime/capabilities</span></code> reports <code class="docutils literal notranslate"><span class="pre">&quot;native_full_duplex&quot;:true</span></code> and 48 kHz output. Asked “What is the capital of Australia?”, the model answers “The capital of Australia is Canberra.” in streamed speech.</p>
-<p class="mk mk-add" data-mk="h-171384">The <code class="docutils literal notranslate"><span class="pre">benchmark_duplex_serving</span> <span class="pre">sweep</span></code> with Full-Duplex-Bench v1.5, profile <code class="docutils literal notranslate"><span class="pre">amphionlive-v1</span></code>, four pairs per subset (32 sessions, 5,176 units) and one session gave the following means over two fresh servers:</p>
+<p class="mk mk-add" data-mk="h-170892"><strong>Request</strong></p>
+<p class="mk mk-add" data-mk="h-170924">Check readiness and stream audio over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> as in the <a class="reference internal" href="../../../cookbook/amphionlive.html#connect-over-v1-realtime"><span class="std std-ref">cookbook</span></a>.</p>
+<p class="mk mk-add" data-mk="h-171205"><strong>Expected result:</strong> <code class="docutils literal notranslate"><span class="pre">/v1/realtime/capabilities</span></code> reports <code class="docutils literal notranslate"><span class="pre">&quot;native_full_duplex&quot;:true</span></code> and 48 kHz output. Asked “What is the capital of Australia?”, the model answers “The capital of Australia is Canberra.” in streamed speech.</p>
+<p class="mk mk-add" data-mk="h-171606">The <code class="docutils literal notranslate"><span class="pre">benchmark_duplex_serving</span> <span class="pre">sweep</span></code> with Full-Duplex-Bench v1.5, profile <code class="docutils literal notranslate"><span class="pre">amphionlive-v1</span></code>, four pairs per subset (32 sessions, 5,176 units) and one session gave the following means over two fresh servers:</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="mk mk-add row-odd" data-mk="h-171842"><th class="head text-right"><p>Unit miss</p></th>
+<tr class="mk mk-add row-odd" data-mk="h-172064"><th class="head text-right"><p>Unit miss</p></th>
 <th class="head text-right"><p>Unit lag p50 / p90 / p99 (ms)</p></th>
 <th class="head text-right"><p>First audio p50 / p90 (ms)</p></th>
 <th class="head text-right"><p>Buffer needed p50 / p90 (ms)</p></th>
@@ -2683,7 +2684,7 @@ needs two free XPUs:</p>
 </tr>
 </thead>
 <tbody>
-<tr class="mk mk-add row-even" data-mk="h-172268"><td class="text-right"><p>0.53%</p></td>
+<tr class="mk mk-add row-even" data-mk="h-172490"><td class="text-right"><p>0.53%</p></td>
 <td class="text-right"><p>55 / 64 / 76</p></td>
 <td class="text-right"><p>410 / 496</p></td>
 <td class="text-right"><p>155 / 178</p></td>
@@ -2693,9 +2694,9 @@ needs two free XPUs:</p>
 </tbody>
 </table>
 </div>
-<p class="mk mk-add" data-mk="h-172583">The unit miss rate was 0.66% and 0.41% on the two servers, under the 1% target. A player that buffers 200 ms of each reply played all 88 replies without a gap. Replies take longer to start than on an A100, where first audio is about 50 ms.</p>
-<p class="mk mk-add" data-mk="h-172830"><code class="docutils literal notranslate"><span class="pre">--dit_patch_capacity</span> <span class="pre">500</span></code> caches the Talker’s DiT history for the longest reply. At the default of 128 patches, a reply longer than about 13 seconds recomputes the history at every step, which takes 520 to 590 ms per patch on Arc Pro B60, and its speech falls behind playback. The larger cache adds 4.7 GiB to the peak memory of the second card.</p>
-<p class="mk mk-add" data-mk="h-173282">On one card, the server answers correctly, but units lag 2.2 to 2.7 s at the median. Perception, the Thinker and the Talker run in separate processes, and processes that share an XPU run their kernels in turn.</p>
+<p class="mk mk-add" data-mk="h-172805">The unit miss rate was 0.66% and 0.41% on the two servers, under the 1% target. A player that buffers 200 ms of each reply played all 88 replies without a gap. Replies take longer to start than on an A100, where first audio is about 50 ms.</p>
+<p class="mk mk-add" data-mk="h-173052"><code class="docutils literal notranslate"><span class="pre">--dit_patch_capacity</span> <span class="pre">500</span></code> caches the Talker’s DiT history for the longest reply. At the default of 128 patches, a reply longer than about 13 seconds recomputes the history at every step, which takes 520 to 590 ms per patch on Arc Pro B60, and its speech falls behind playback. The larger cache adds 4.7 GiB to the peak memory of the second card.</p>
+<p class="mk mk-add" data-mk="h-173504">On one card, the server answers correctly, but units lag 2.2 to 2.7 s at the median. Perception, the Thinker and the Talker run in separate processes, and processes that share an XPU run their kernels in turn.</p>
 </section>
 <section id="h-audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu">
 <h3 data-eq="366">Audar-TTS-V1 Turbo (Arabic TTS with voice cloning, single XPU)</h3>
@@ -2866,12 +2867,12 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span c
 </section>
 <section id="h-minicpm-o-4-5-omni-chat-and-speech-single-xpu">
 <span id="h-minicpm-o-45-omni-chat-and-speech-single-xpu"></span><h3 data-eq="416">MiniCPM-o 4.5 (omni chat and speech, single XPU)</h3>
-<p class="mk mk-chg" data-mk="h-198149">On a 24 GB card the defaults need three changes. The thinker’s weights take about 15 GB and
+<p class="mk mk-chg" data-mk="h-198371">On a 24 GB card the defaults need three changes. The thinker’s weights take about 15 GB and
 its default memory fraction leaves the KV cache no room, so raise it. The talker reserves
 KV for 131072 tokens (7.5 GB) unless capped. And Code2Wav’s <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> is validated on
 CUDA only and refuses to start on XPU:</p>
 <p data-eq="417"><strong>Launch</strong></p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-chg" data-mk="h-198636"><span></span><span class="nv">ZE_AFFINITY_MASK</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span><span class="se">\</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-chg" data-mk="h-198858"><span></span><span class="nv">ZE_AFFINITY_MASK</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--thinker.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.80<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--talker.engine.max_total_tokens<span class="w"> </span><span class="m">8192</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--code2wav.factory.enable_dit_torch_compile<span class="w"> </span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
@@ -2916,9 +2917,9 @@ audio input, and voice cloning.</p>
 </pre></div>
 </div>
 <p data-eq="428"><strong>Expected result:</strong> Play <code class="docutils literal notranslate"><span class="pre">rock_1.wav</span></code> to hear the generated music.</p>
-<p class="mk mk-add" data-mk="h-203732"><strong>One XPU with serial offload</strong></p>
-<p class="mk mk-add" data-mk="h-203784">The AR backbone (17.2 GiB) and DIT/DAV (9.4 GiB) do not fit on one 24 GB card together. <code class="docutils literal notranslate"><span class="pre">--stage-offload-components</span> <span class="pre">ar,dit</span></code> keeps one of them on the card and swaps the other through host memory. It needs <code class="docutils literal notranslate"><span class="pre">torch_memory_saver</span></code> built for XPU; the Docker image ships it, and an existing environment builds it with <code class="docutils literal notranslate"><span class="pre">icpx</span></code> on <code class="docutils literal notranslate"><span class="pre">PATH</span></code>:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-204499"><span></span><span class="nv">TMS_PLATFORM</span><span class="o">=</span>xpu<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-build-isolation<span class="w"> </span>--no-deps<span class="w"> </span><span class="se">\</span>
+<p class="mk mk-add" data-mk="h-203954"><strong>One XPU with serial offload</strong></p>
+<p class="mk mk-add" data-mk="h-204006">The AR backbone (17.2 GiB) and DIT/DAV (9.4 GiB) do not fit on one 24 GB card together. <code class="docutils literal notranslate"><span class="pre">--stage-offload-components</span> <span class="pre">ar,dit</span></code> keeps one of them on the card and swaps the other through host memory. It needs <code class="docutils literal notranslate"><span class="pre">torch_memory_saver</span></code> built for XPU; the Docker image ships it, and an existing environment builds it with <code class="docutils literal notranslate"><span class="pre">icpx</span></code> on <code class="docutils literal notranslate"><span class="pre">PATH</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-204721"><span></span><span class="nv">TMS_PLATFORM</span><span class="o">=</span>xpu<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-build-isolation<span class="w"> </span>--no-deps<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>git+https://github.com/fzyzcjy/torch_memory_saver.git@v0.0.10
 <span class="nv">ZE_AFFINITY_MASK</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>MiniMaxAI/MiniMax-Music3<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--stage-offload-components<span class="w"> </span>ar,dit<span class="w"> </span><span class="se">\</span>
@@ -2927,11 +2928,11 @@ audio input, and voice cloning.</p>
 </pre></div>
 </div>
 <ul class="simple">
-<li><p class="mk mk-add" data-mk="h-205685">Keep the KV budget at 1 GiB. A 750-frame request needs about 200 MB, and a 4 GiB budget leaves no device memory for the driver once AR is back, so requests fail with <code class="docutils literal notranslate"><span class="pre">UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY</span></code>.</p></li>
-<li><p class="mk mk-add" data-mk="h-205980">The first launch writes a 27 GB runtime weight cache to the cache directory; later launches reuse it.</p></li>
-<li><p class="mk mk-add" data-mk="h-206098">AR decodes eagerly under offload on XPU: the Level Zero driver faults replaying a graph whose weights were swapped out and back.</p></li>
-<li><p class="mk mk-add" data-mk="h-206243">Each request brings DIT/DAV back in about 1.5 s and AR in about 2.7 s on an Arc Pro B60.</p></li>
-<li><p class="mk mk-add" data-mk="h-206348">With deterministic inference on (the default), DIT/DAV shares the AR’s process and SGLang’s batch-invariant matmuls, which run about 7x slower on XPU. A 100-frame request takes about 128 s on one card against about 90 s on two. With <code class="docutils literal notranslate"><span class="pre">--minimax_music3_ar.engine.enable_deterministic_inference</span> <span class="pre">false</span></code> it takes about 20 s on one card against about 17 s on two, at the cost of batch invariance.</p></li>
+<li><p class="mk mk-add" data-mk="h-205907">Keep the KV budget at 1 GiB. A 750-frame request needs about 200 MB, and a 4 GiB budget leaves no device memory for the driver once AR is back, so requests fail with <code class="docutils literal notranslate"><span class="pre">UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY</span></code>.</p></li>
+<li><p class="mk mk-add" data-mk="h-206202">The first launch writes a 27 GB runtime weight cache to the cache directory; later launches reuse it.</p></li>
+<li><p class="mk mk-add" data-mk="h-206320">AR decodes eagerly under offload on XPU: the Level Zero driver faults replaying a graph whose weights were swapped out and back.</p></li>
+<li><p class="mk mk-add" data-mk="h-206465">Each request brings DIT/DAV back in about 1.5 s and AR in about 2.7 s on an Arc Pro B60.</p></li>
+<li><p class="mk mk-add" data-mk="h-206570">With deterministic inference on (the default), DIT/DAV shares the AR’s process and SGLang’s batch-invariant matmuls, which run about 7x slower on XPU. A 100-frame request takes about 128 s on one card against about 90 s on two. With <code class="docutils literal notranslate"><span class="pre">--minimax_music3_ar.engine.enable_deterministic_inference</span> <span class="pre">false</span></code> it takes about 20 s on one card against about 17 s on two, at the cost of batch invariance.</p></li>
 </ul>
 </section>
 <section id="h-yue2-text-to-music-single-xpu">
@@ -2995,7 +2996,7 @@ can take longer than the default 600 s startup timeout.
 </pre></div>
 </div>
 <p data-eq="451"><strong>Expected result:</strong> Check <code class="docutils literal notranslate"><span class="pre">choices[0].message.content</span></code> for a text reply to the chat request.</p>
-<p class="mk mk-chg" data-mk="h-216541">The published checkpoint ships no <code class="docutils literal notranslate"><span class="pre">talker/data</span></code>, so speech uses SGLang-Omni’s bundled <code class="docutils literal notranslate"><span class="pre">DB30</span></code> preset by default. To use your own voice instead, register a short
+<p class="mk mk-chg" data-mk="h-216763">The published checkpoint ships no <code class="docutils literal notranslate"><span class="pre">talker/data</span></code>, so speech uses SGLang-Omni’s bundled <code class="docutils literal notranslate"><span class="pre">DB30</span></code> preset by default. To use your own voice instead, register a short
 reference recording and its transcript in the downloaded checkpoint, then select it with
 <code class="docutils literal notranslate"><span class="pre">--talker.factory.voice</span></code>; the talker takes a second card:
 <strong>Launch</strong></p>
@@ -3090,7 +3091,7 @@ in a graph.</p>
 — those CUDA-only transfer backends are omitted; tensors move through the <code class="docutils literal notranslate"><span class="pre">shm</span></code> relay instead.</p>
 </div></blockquote>
 <blockquote>
-<div><p class="mk mk-chg" data-mk="h-230965">Support status: <strong>Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3, Voxtral TTS,
+<div><p class="mk mk-chg" data-mk="h-231187">Support status: <strong>Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3, Voxtral TTS,
 Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, VoxCPM2, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU</strong>
 (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, VoxCPM2, MiniCPM-o, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
 Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
@@ -3186,7 +3187,7 @@ Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker acr
 <p data-eq="501">The table lists every draft run on XPU. One draft is refused there: Whisper’s STANDALONE draft. The other registered drafts have not been run on XPU: the Qwen3-Omni thinker’s SpeechSpec DFlash and EAGLE3 drafts, the MiniCPM-o talker’s DSpark draft, Ming-3.0-audio-flash’s DFlash draft, the older <code class="docutils literal notranslate"><span class="pre">yuekai/cosyvoice3_llm_dspark</span></code> Fun-CosyVoice3 draft, and the NEXTN drafts of Ming-3.0-asr-tiny and Ming-3.0-audio-flash.</p>
 </section>
 </section>
-</section></div></div></section></div><script type="application/json" id="partners">[["h-87719", "b-86171"], ["h-88091", "b-86567"], ["h-131443", "b-124859"], ["h-198149", "b-182437"], ["h-198636", "b-183171"], ["h-216541", "b-198117"], ["h-230965", "b-212407"]]</script><script>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-87719", "b-86171"], ["h-88091", "b-86567"], ["h-131443", "b-124859"], ["h-198371", "b-182437"], ["h-198858", "b-183171"], ["h-216763", "b-198117"], ["h-231187", "b-212407"]]</script><script>
 (function () {
   var left = document.getElementById('left'), right = document.getElementById('right');
   var partners = {}, byKey = {};
