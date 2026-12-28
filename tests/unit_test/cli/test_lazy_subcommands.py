@@ -65,6 +65,7 @@ def test_the_listed_summary_is_the_one_the_subcommand_declares(name: str) -> Non
         (["check-gpu", "--help"], "--strict"),
         (["serve", "-h"], "--model-path"),
         (["config", "--help"], "resolve"),
+        (["config", "explain", "--help"], "Arguments"),
         (["config", "resolve", "--help"], "--variant"),
     ],
 )
