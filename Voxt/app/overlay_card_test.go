@@ -327,7 +327,7 @@ func TestAnswerCardInk(t *testing.T) {
 		v := a.cachedCard()
 		want := cardInkWant(ink.Want{W: a.ov.w, H: a.ov.h}, &v)
 		if width, ok := a.cardPreviewWidth(&v); ok {
-			want.CardWidth = width
+			want.CardFill = width
 		}
 		k, bad := ink.Check(img, 2, want)
 		for _, b := range bad {

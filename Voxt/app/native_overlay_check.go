@@ -348,7 +348,8 @@ func (a *app) overlayInkWant() ink.Want {
 		a.refreshSessionOverlay(time.Now())
 		want := cardInkWant(w, a.ov.projection.view.Card)
 		if width, ok := a.cardPreviewWidth(a.ov.projection.view.Card); ok {
-			want.CardWidth = width
+			// The preview owns a dynamic width, not a fixed card-size width.
+			want.CardFill = width
 		}
 		return want
 	}
