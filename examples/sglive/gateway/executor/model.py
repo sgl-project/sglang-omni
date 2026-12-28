@@ -358,6 +358,10 @@ class ModelCalls:
     def pixel_coordinates(self) -> bool:
         return model_profile(self.model).pixel_coordinates
 
+    @property
+    def coordinate_range(self) -> tuple[int, int]:
+        return self.image_size if self.pixel_coordinates else (1000, 1000)
+
     def line_system_prompt(self) -> str:
         prompt = SYSTEM_PROMPT.replace("\nselect X", f"\n{self.draw_help}select X", 1)
         prompt += self.hold_help
@@ -435,7 +439,7 @@ class ModelCalls:
                 "content": [
                     {
                         "type": "text",
-                        "text": f"<observation>\n{await self.tabs.describe_for_executor()}\n",
+                        "text": f"<observation>\n{await self.tabs.describe_for_executor(self.coordinate_range)}\n",
                     },
                     {"type": "image_url", "image_url": {"url": image}},
                     {"type": "text", "text": "\n</observation>"},
@@ -1047,7 +1051,7 @@ class ModelCalls:
         shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]
         shown += history[-1:]
         return (
-            f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor()}\n{controls and 'Controls:' + chr(10) + controls}"
+            f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor(self.coordinate_range)}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
             + ("\n".join(shown[-12:]) or "none")
         )
