@@ -9802,6 +9802,89 @@ def test_safari_does_not_queue_a_click_on_a_hung_page(
     assert events.count("down") == (2 if kind == "double_click" else 1)
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_safari_cancels_listed_press_and_drag_on_hung_page(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page, target, events = quartz_page
+    monkeypatch.setattr(macos, "bundle_id", lambda pid: "com.apple.Safari")
+    press_control = Mock(return_value=True)
+    monkeypatch.setattr(ax, "press_control", press_control)
+    control: ax.Control = {
+        "element": "btn",
+        "role": "button",
+        "name": "Next",
+        "rect": (10.0, 10.0, 30.0, 30.0),
+    }
+
+    hit = Mock(side_effect=[(ax.AX.kAXErrorCannotComplete, None), (0, 1)])
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyElementAtPosition", hit)
+    with pytest.raises(PlaywrightError, match="Safari did not answer"):
+        asyncio.run(
+            page.act(target, {"action": "click", "x": 200, "y": 200}, control=control)
+        )
+    press_control.assert_not_called()
+    assert (
+        asyncio.run(
+            page.act(target, {"action": "click", "x": 200, "y": 200}, control=control)
+        )["execution_method"]
+        == "accessibility"
+    )
+
+    drag_hit = Mock(
+        side_effect=[(0, 1), (ax.AX.kAXErrorCannotComplete, None), (0, 1), (0, 2)]
+    )
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyElementAtPosition", drag_hit)
+    drag_action = {"action": "drag", "x": 150, "y": 150, "to_x": 600, "to_y": 600}
+    with pytest.raises(PlaywrightError, match="Safari did not answer.*dragged"):
+        asyncio.run(page.act(target, drag_action))
+    assert "down" not in events
+    asyncio.run(page.act(target, drag_action))
+    assert events.count("down") == 1 and "drag" in events
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "action,verb",
+    [
+        ({"action": "enter"}, "pressed"),
+        ({"action": "key", "key": "Space"}, "pressed"),
+        ({"action": "hold", "key": "Space", "ms": 50}, "pressed"),
+        ({"action": "type", "text": "hello"}, "typed"),
+    ],
+)
+def test_safari_cancels_keyboard_action_on_hung_page(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    action: dict,
+    verb: str,
+) -> None:
+    page, target, events = quartz_page
+    monkeypatch.setattr(macos, "bundle_id", lambda pid: "com.apple.Safari")
+    responses = iter([(ax.AX.kAXErrorCannotComplete, None), (0, None)])
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyAttributeValue",
+        lambda element, name, out: (
+            next(responses)
+            if name == "AXFocusedUIElement"
+            else (ax.AX.kAXErrorAttributeUnsupported, None)
+        ),
+    )
+    type_text = AsyncMock(return_value=False)
+    monkeypatch.setattr(page, "type_text", type_text)
+    with pytest.raises(PlaywrightError, match=f"Safari did not answer.*{verb}"):
+        asyncio.run(page.act(target, action))
+    assert "key" not in events
+    type_text.assert_not_called()
+    asyncio.run(page.act(target, action))
+    if action["action"] == "type":
+        type_text.assert_called_once()
+    else:
+        assert "key" in events
+
+
 def test_desktop_recaptures_when_focus_moves_during_elements(
     monkeypatch: pytest.MonkeyPatch, desktop: Desktop
 ) -> None:

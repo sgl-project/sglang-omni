@@ -299,14 +299,143 @@ def test_select_off_a_dropdown_is_a_failed_step(
     assert failed[:2] == [True, False]
 
 
+def test_select_cannot_change_another_dropdown_behind_the_open_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Selecting a month by the option's position changed the other date."""
+    page_html = (
+        "<style>select{position:absolute;left:100px;width:200px;height:40px}</style>"
+        '<select style="top:100px"><option>January<option>February<option>March<option>April<option>May<option>June<option>July</select>'
+        '<select style="top:280px" onchange="document.title=value"><option>January<option>July</select>'
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str, texts: list[str]
+    ) -> None:
+        assert await page.locator("select").first.input_value() == "July"
+        assert await page.locator("select").last.input_value() == "January"
+        assert await page.title() == ""
+
+    run_script(
+        monkeypatch,
+        ["click 156 150 Month", "select 156 375 July", "select 156 150 July", "done"],
+        check,
+        page_html,
+    )
+
+
+def test_submit_skipped_by_a_dropdown_does_not_count_as_a_previous_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a picker interrupted confirmation, the first actual send was marked as a repeat."""
+    repeated: list[bool] = []
+
+    def on_request(runner: Executor, number: int) -> None:
+        async def approve(action: dict) -> bool:
+            if not repeated:
+                await runner.page.locator("select").click()
+            else:
+                pass
+            repeated.append(bool(action.get("again")))
+            return True
+
+        runner.confirm = approve
+
+    async def check(
+        page: Page, runner: Executor, answer: str, texts: list[str]
+    ) -> None:
+        assert await page.title() == "x"
+        assert repeated == [False, False]
+
+    submit = "click 156 375 Submit order"
+    run_script(
+        monkeypatch,
+        [submit, "key Escape", submit, "done"],
+        check,
+        "<select><option>January<option>July</select>"
+        '<button style="position:absolute;left:100px;top:280px;width:200px;height:40px" '
+        "onclick=\"document.title+='x'\">Submit order</button>",
+        on_request=on_request,
+    )
+
+
+def test_double_click_that_opens_a_picker_stops_after_the_first_press(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When opening a dropdown moved it aside, a second press reached the row underneath."""
+    page_html = (
+        "<style>div,select{position:absolute;left:100px;top:100px;width:200px;height:40px}</style>"
+        '<div id=row>Preview</div><script>row.addEventListener("click",()=>document.title="Preview")</script>'
+        "<select onclick=\"this.style.left='450px'\"><option>January<option>July</select>"
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str, texts: list[str]
+    ) -> None:
+        assert await page.title() == ""
+        assert await page.locator("select").evaluate("e=>e.matches(':open')")
+
+    run_script(monkeypatch, ["double 156 150 Month", "done"], check, page_html)
+
+
+@pytest.mark.parametrize(
+    "dialog,another", [(True, False), (True, True), (False, False)]
+)
+def test_dropdown_help_for_a_new_dialog_or_another_choice(
+    monkeypatch: pytest.MonkeyPatch, dialog: bool, another: bool
+) -> None:
+    """After opening a form the model clicked the focused dropdown and pressed the page behind its options."""
+    form = "dialog open" if dialog else "div"
+    content = (
+        f'<{form} style="position:fixed;inset:0;width:800px;height:400px;border:0;padding:0;margin:0">'
+        '<button style="position:absolute;left:10px;top:5px;width:80px;height:30px" '
+        'onclick="month.focus()">Edit</button>'
+        '<select id=month style="position:absolute;left:100px;top:100px;width:200px;height:40px">'
+        "<option>January<option>July</select>"
+        f"<select style='position:absolute;left:400px;top:100px' {'' if another else 'hidden'}><option>Monday<option>Friday</select>"
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str, texts: list[str]
+    ) -> None:
+        help_text = "For a dropdown use select"
+        assert [help_text in text for text in texts] == [False, dialog, another]
+        assert await page.locator("#month").input_value() == "July"
+
+    run_script(
+        monkeypatch, ["click 40 24 Edit", "select 156 150 July", "done"], check, content
+    )
+
+
+def test_a_page_can_define_its_own_css_constant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Checking for an open picker stopped clicks on a page that defined CSS."""
+    content = (
+        "<script>const CSS = {button:'primary'}</script>"
+        '<button style="position:absolute;left:100px;top:280px;width:200px;height:40px" '
+        'onclick="document.title=1">Continue</button>'
+        "<canvas width=440 height=220></canvas><p>Press and hold</p>"
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str, texts: list[str]
+    ) -> None:
+        assert await page.title() == "1"
+        assert runner.draw_help and runner.hold_help
+
+    run_script(monkeypatch, ["click 156 375 Continue", "done"], check, content)
+
+
 SIZES = "<body style='margin:0'><select style='position:absolute;left:30px;top:40px;width:100px;height:30px' onchange='top.postMessage(value,`*`)'><option>Small<option>Large</select>"
 
 
+@pytest.mark.parametrize("opened", [False, True])
 @pytest.mark.parametrize(
     "where", ["frame", "frame of another site", "shadow root in a frame"]
 )
 def test_select_reaches_a_dropdown_in_a_frame_or_a_shadow_root(
-    monkeypatch: pytest.MonkeyPatch, where: str
+    monkeypatch: pytest.MonkeyPatch, where: str, opened: bool
 ) -> None:
     content = SIZES
     if where == "shadow root in a frame":
@@ -317,11 +446,89 @@ def test_select_reaches_a_dropdown_in_a_frame_or_a_shadow_root(
 <iframe {sandbox} style="position:absolute;left:300px;top:200px;border:5px solid;width:400px;height:200px" srcdoc="{html.escape(content)}"></iframe>"""
 
     async def check(page, runner, answer, texts) -> None:
-        assert "no dropdown" not in texts[1]
+        if opened:
+            assert "select X Y OPTION" in texts[1]
+        else:
+            pass
+        assert "no dropdown" not in texts[-1]
+        assert "A dropdown is open" not in texts[-1]
         await page.wait_for_function("document.title === 'Large'", timeout=2000)
 
     # The dropdown is at 335..435, 245..275 on the page.
-    run_script(monkeypatch, ["select 297 325 Large\n", "done"], check, page)
+    clicks = ["click 297 325 Size"] if opened else []
+    run_script(monkeypatch, [*clicks, "select 297 325 Large\n", "done"], check, page)
+
+
+@pytest.mark.parametrize(
+    "opening,together",
+    [
+        ("click 156 150 Month", False),
+        ("click 156 150 Month", True),
+        ("click 40 24 Open", False),
+    ],
+)
+def test_click_on_a_dropdown_option_cannot_press_the_button_behind_it(
+    monkeypatch: pytest.MonkeyPatch, opening: str, together: bool
+) -> None:
+    """A click meant for July pressed Archive through the open dropdown."""
+    page_html = (
+        "<script>document.onkeyup=e=>{if(e.key==='Escape'&&!month.selectedIndex)month.remove()}</script>"
+        '<button style="position:absolute;left:10px;top:5px;width:80px;height:30px" onclick="month.showPicker()" onblur="if(!month.selectedIndex)month.remove()">Open</button>'
+        '<select id=month style="position:absolute;left:100px;top:100px;width:200px;height:40px">'
+        "<option>January<option>February<option>March<option>April<option>May<option>June<option>July</select>"
+        '<button style="position:absolute;left:100px;top:280px;width:200px;height:40px" '
+        'onclick="document.title+=month.value">Archive</button>'
+    )
+    clicks = [opening, "click 156 375 July"]
+    replies = ["\n".join(clicks)] if together else clicks
+    events: list[dict] = []
+
+    async def check(
+        page: Page, runner: Executor, answer: str, texts: list[str]
+    ) -> None:
+        assert await page.title() == "July"
+        assert await page.locator("select").input_value() == "July"
+        assert "select 156 150 OPTION" in texts[1]
+        assert "SKIPPED: click July" in texts[len(replies)]
+        assert "A dropdown is open" not in texts[len(replies) + 1]
+        skipped = [event for event in events if event.get("status") == "skipped"]
+        assert len(skipped) == 1
+        assert "A dropdown was open" in skipped[0]["message"]
+
+    run_script(
+        monkeypatch,
+        [*replies, "select 156 150 July", "click 156 375 Archive", "done"],
+        check,
+        page_html,
+        events=events,
+    )
+
+
+@pytest.mark.parametrize("opening", ["click 156 150 Month", "click 40 24 Open"])
+def test_a_highlight_cannot_override_the_requested_option(
+    monkeypatch: pytest.MonkeyPatch, opening: str
+) -> None:
+    """Dismissing the picker after choosing July put February back, or Escape cancelled the editor."""
+    content = (
+        '<button style="position:absolute;left:10px;top:5px;width:80px;height:30px" '
+        'onclick="month.showPicker()">Open</button>'
+        '<select id=month style="position:absolute;left:100px;top:100px;width:200px;height:40px">'
+        "<option>January<option>February<option>July</select>"
+        "<script>document.onkeyup=e=>{if(e.key==='Escape')month.selectedIndex=0}</script>"
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str, texts: list[str]
+    ) -> None:
+        assert await page.locator("select").input_value() == "July"
+        assert not await page.locator("select").evaluate("e=>e.matches(':open')")
+
+    run_script(
+        monkeypatch,
+        [opening, "key ArrowDown", "select 156 150 July", "done"],
+        check,
+        content,
+    )
 
 
 @pytest.mark.parametrize(
