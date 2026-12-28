@@ -36,7 +36,7 @@ func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalog
 		{"rewrite", translator.T("Rewrite"), "Rewrite shortcut review before inserting instructions rules test"},
 		{"meetings", translator.T("Meetings"), "Meetings speakers summary captions translation detect recording instructions correction template test"},
 		{"sglive", "SGLive", "SGLive voice control screen mouse keyboard microphone model shortcut"},
-		{labTasks, translator.T("Tasks"), "Tasks model folder backup capsule agent"},
+		{labTasks, translator.T("Vocode"), "Vocode model folder backup capsule agent"},
 		{"how-it-works", translator.T("How it works"), "How it works Lab changes defaults dictionary about the speech"},
 		{"app-enhancement", translator.T("App rules"), "App rules enhancement instructions websites browsers"},
 		{"experiments", translator.T("Experiments"), "Experiments Lab sessions early"},

@@ -269,7 +269,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 					}
 					a.tasks.problem = &taskFixViewState{Text: msg, Warn: true, Progress: -1}
 				} else if browserProblem != "" {
-					a.tasks.problem = &taskFixViewState{Text: taskBrowserHint(browserProblem), Button: i18n.T("Task settings"), Action: taskFixBrowser, Warn: true, Progress: -1}
+					a.tasks.problem = &taskFixViewState{Text: taskBrowserHint(browserProblem), Button: i18n.T("Vocode settings"), Action: taskFixBrowser, Warn: true, Progress: -1}
 				} else if !errors.Is(err, errTaskBlocked) {
 					a.tasks.problem = taskNotStarted(err)
 				}
@@ -505,9 +505,9 @@ func taskBrowserHint(problem string) string {
 	var msg string
 	switch problem {
 	case "disabled":
-		return i18n.T("Turn on “Control Mac apps and browsers” in Task settings, then resend.")
+		return i18n.T("Turn on “Control Mac apps and browsers” in Vocode settings, then resend.")
 	case "isolated":
-		msg = i18n.T("Isolated Chrome cannot use your tabs. For one read-only page, enable the Chrome extension in Task settings.")
+		msg = i18n.T("Isolated Chrome cannot use your tabs. For one read-only page, enable the Chrome extension in Vocode settings.")
 	case "missing":
 		msg = i18n.T("Chrome bridge unavailable. Connect the Voxt extension and native host, or turn off extension mode for isolated Chrome.")
 	case "readonly":
