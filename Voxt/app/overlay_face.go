@@ -160,12 +160,21 @@ func pillUseTranscript(c *ui.Context, pill *sessionPillViewState, actions sessio
 // name, time, words or thin line.
 func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pillLook, actions sessionOverlayActions) {
 	pill := &state.Pill
+	centered := pill.Kind == "transcribe" || pill.Kind == "translate"
+	rightPad := float32(layout.WorkEndPad)
+	if centered && !pill.Slow {
+		rightPad = layout.WorkPadX
+	}
 	row := ui.Row(c.Key("ov-working")).Fill().AlignItems(ui.Center).Gap(layout.WorkGap).
-		Padding(0, layout.WorkEndPad-layout.Border, 0, layout.WorkPadX-layout.Border)
+		Padding(0, rightPad-layout.Border, 0, layout.WorkPadX-layout.Border)
+	if centered {
+		row.Justify(ui.Center)
+	}
 	row.Children(func() {
+		cancel := pill.Slow && actions != nil
 		glowWords(c, "ov-glow", pill.WorkingLabel, layout.WorkSize, 500, c.Now().Add(-secondsDuration(look.phase)), look.motion)
 		pillUseTranscript(c, pill, actions)
-		if !pill.Slow || actions == nil {
+		if !cancel {
 			return
 		}
 		// Only once the window has grown to it: a frame before, it ran
