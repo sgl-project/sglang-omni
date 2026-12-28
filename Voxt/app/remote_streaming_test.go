@@ -59,6 +59,13 @@ func TestRemoteSpeechStreamingSwitchSavesSharedOption(t *testing.T) {
 		t.Fatalf("switch off saved %+v, present %v", p, ok)
 	}
 
+	a.openProviderDialog(local.ASR, "soniox")
+	if state := a.remoteDialogModel(); state.Subtitle != "Online speech recognition once you stop" {
+		t.Errorf("Soniox with streaming off: %q", state.Subtitle)
+	}
+	a.provDlg = providerDialog{}
+	frames(tt)
+
 	clickControl(t, tt, "Streaming for Soniox")
 	p, ok = providers.SpeechSetup(a.prefs, "soniox")
 	if !ok || p.Stream == nil || !*p.Stream {
@@ -72,5 +79,22 @@ func TestRemoteSpeechStreamingSwitchSavesSharedOption(t *testing.T) {
 	p, ok = providers.SpeechSetup(a.prefs, "soniox")
 	if !ok || p.Stream == nil || !*p.Stream {
 		t.Fatalf("dialog save discarded streaming choice: %+v, present %v", p, ok)
+	}
+}
+
+func TestRemoteSpeechOpenAIDialog(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.openProviderDialog(local.ASR, "openai")
+	state := a.remoteDialogModel()
+	if state.Subtitle != "Online speech recognition while you speak" {
+		t.Errorf("default OpenAI: %q", state.Subtitle)
+	}
+	if state.Endpoint.Placeholder != "https://api.openai.com/v1/audio/transcriptions" ||
+		state.Endpoint.Info != platformText("Leave it empty for the service's own. Only https://, or http:// to this Mac.") {
+		t.Errorf("OpenAI address: %+v", state.Endpoint)
+	}
+	a.provDlg.endpoint = "http://127.0.0.1:8000/v1"
+	if state := a.remoteDialogModel(); state.Subtitle != "Online speech recognition once you stop" {
+		t.Errorf("upload-only endpoint: %q", state.Subtitle)
 	}
 }
