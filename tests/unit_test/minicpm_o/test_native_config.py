@@ -929,3 +929,52 @@ def test_npu_chunk_graph_width_rejects_unsupported_limits(
             model_path="unused",
             speech={"chunk_npu_graph_max_streams": max_graph_streams},
         )
+
+
+@pytest.mark.parametrize(
+    "graphs,chip,error",
+    [
+        (False, "Ascend910_9382", "enable_chunk_npu_graph"),
+        (True, "other", "Ascend910_9382"),
+        (True, "Ascend910_9382", None),
+    ],
+)
+def test_npu_dit_fusion_requires_supported_graphs(
+    graphs: bool,
+    chip: str,
+    error: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stub_stage_models: None,
+) -> None:
+    manager = ConfigManager(MiniCPMODuplexPipelineConfig(model_path="unused"))
+    assert not manager.config.speech.enable_npu_dit_fusion
+    config = manager.merge_config(
+        manager.parse_extra_args(
+            [
+                "--speech.enable_npu_dit_fusion",
+                "true",
+                "--speech.enable_chunk_npu_graph",
+                str(graphs).lower(),
+            ]
+        )
+    )
+    monkeypatch.setattr(
+        native_stages, "resolve_concrete_device", lambda *_: Mock(type="npu")
+    )
+    monkeypatch.setattr(native_stages, "validate_npu_graph_environment", Mock())
+    npu = Mock()
+    npu.get_device_name.return_value = chip
+    monkeypatch.setattr(native_stages.torch, "npu", npu, raising=False)
+    reference = tmp_path / "reference.wav"
+    reference.write_bytes(b"voice")
+    codec = native_stages.MiniCPMOCode2Wav.return_value
+    codec.default_prompt_wav = str(reference)
+    kwargs = config.stage_factory_kwargs("speech")
+    if error is not None:
+        with pytest.raises(ValueError, match=error):
+            native_stages.create_speech_scheduler(config.model_path, **kwargs)
+        native_stages.MiniCPMOCode2Wav.assert_not_called()
+    else:
+        native_stages.create_speech_scheduler(config.model_path, **kwargs)
+        assert codec.token2wav.flow.decoder.enable_npu_dit_fusion is True

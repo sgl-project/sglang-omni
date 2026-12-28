@@ -35,7 +35,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.conformer import (
 from sglang_omni.models.minicpm_o.components.token2wav.conformer_state import (
     ConformerState,
 )
-from sglang_omni.models.minicpm_o.components.token2wav.dit import DiT, DiTState
+from sglang_omni.models.minicpm_o.components.token2wav.dit import DiT, DiTState, npu_dit
 from sglang_omni.models.minicpm_o.components.token2wav.fixed_packed import (
     FixedPackedLayout,
     build_fixed_packed_layout,
@@ -114,6 +114,7 @@ class CausalConditionalCFM(torch.nn.Module):
         )
         # note (Junnan Li): Sorted by stream count, then chunk length, so the first that fits a forward is the smallest.
         self.chunk_graphs: list[ChunkGraph] = []
+        self.enable_npu_dit_fusion = False
 
     def solve_euler(
         self,
@@ -354,6 +355,25 @@ class CausalConditionalCFM(torch.nn.Module):
             dtype=activation_dtype,
             device=device,
         )
+        fuse_npu_dit = (
+            self.enable_npu_dit_fusion
+            and device.type == "npu"
+            and activation_dtype == convolution_cache.dtype == torch.float32
+            and (convolution_channels, convolution_history) == (1024, 2)
+        )
+        if fuse_npu_dit:
+            logger.info("Capturing Ascend Flow fused DiT transforms")
+            if (
+                npu_dit is not None
+                and any(count in (1, 2, 4) for count in stream_counts)
+                and any(count in (50, 54) for count in frame_counts)
+            ):
+                with device_module.device(device):
+                    npu_dit.warm_up_chunk_kernels(convolution_channels // 2)
+            else:
+                pass
+        else:
+            pass
         pool = backend.graph_pool_handle()
         for stream_count in sorted(stream_counts, reverse=True):
             for frame_count in sorted(frame_counts, reverse=True):
@@ -414,6 +434,9 @@ class CausalConditionalCFM(torch.nn.Module):
                         attention=attention_window[step],
                         attention_mask=attention_mask,
                         valid_frame_counts=valid_frame_counts,
+                        fuse_npu_dit=fuse_npu_dit
+                        and guided_rows in (2, 4, 8)
+                        and frame_count in (50, 54),
                     )
                     for step in range(steps)
                 ]

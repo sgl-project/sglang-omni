@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from importlib.util import find_spec
 
 import torch
 import torch.nn as nn
@@ -29,10 +30,16 @@ from sglang_omni.models.minicpm_o.components.token2wav.packed_dit_cuda_graph imp
     CapturedPackedDiTGraph,
     PackedDiTCudaGraphRunner,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.utils.channels_last_conv import (
     channels_last_conv1d,
     channels_last_weight,
 )
+
+if current_platform.is_npu() and find_spec("triton") is not None:
+    from sglang_omni.models.minicpm_o.components.token2wav import npu_dit
+else:
+    npu_dit = None
 
 TIMESTEP_MAX_PERIOD = 10000
 MIN_PACKED_BATCH_SIZE = 3
@@ -266,6 +273,7 @@ class Transpose(torch.nn.Module):
 class ConvBlockState:
     first: ConvState = field(default_factory=ConvState)
     second: ConvState = field(default_factory=ConvState)
+    fuse_npu_dit: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -276,6 +284,7 @@ class DiTState:
     attention: torch.Tensor | None = None
     attention_mask: torch.Tensor | None = None
     valid_frame_counts: torch.Tensor | None = None
+    fuse_npu_dit: bool = False
 
 
 class CausalConvBlock(nn.Module):
@@ -309,6 +318,33 @@ class CausalConvBlock(nn.Module):
                 pass
             convolution.weight.data = channels_last_weight(convolution)
         self.is_channels_last = True
+
+    def forward_npu(
+        self,
+        x: torch.Tensor,
+        state: ConvBlockState,
+        scale: torch.Tensor,
+        shift: torch.Tensor,
+    ) -> tuple[torch.Tensor, ConvBlockState]:
+        """Pack the causal context for each native convolution and advance its history."""
+        assert npu_dit is not None
+        assert state.first.history is not None and state.second.history is not None
+        lengths = state.first.valid_frame_counts
+        assert lengths is not None and lengths is state.second.valid_frame_counts
+        first, second = self.block[1], self.block[6]
+        context, first_history = npu_dit.prepare_convolution(
+            x, state.first.history, lengths, scale, shift, modulate=True
+        )
+        hidden = F.conv1d(context, first.weight, first.bias)
+        hidden = self.block[4](self.block[3](hidden.transpose(1, 2)))
+        context, second_history = npu_dit.prepare_convolution(
+            hidden, state.second.history, lengths, scale, shift, modulate=False
+        )
+        output = F.conv1d(context, second.weight, second.bias)
+        return output.transpose(1, 2), ConvBlockState(
+            first=ConvState(history=first_history),
+            second=ConvState(history=second_history),
+        )
 
     def channels_last_convolution(
         self,
@@ -490,6 +526,42 @@ class DiTBlock(nn.Module):
             scale_conv,
             gate_conv,
         ) = self.adaLN_modulation(timestep_embedding).chunk(9, dim=-1)
+        if (
+            convolution_state is not None
+            and convolution_state.fuse_npu_dit
+            and x.device.type == "npu"
+            and x.dtype == torch.float32
+            and x.is_contiguous()
+            and x.shape[0] in (2, 4, 8)
+            and x.shape[1] in (50, 54)
+            and x.shape[2] == 512
+            and shift_msa.shape == (x.shape[0], 1, x.shape[2])
+            and shift_msa.stride() == (9 * x.shape[2], 9 * x.shape[2], 1)
+            and self.conv.kernel_size == 3
+            and not self.conv.is_channels_last
+        ):
+            if npu_dit is None:
+                raise RuntimeError("Ascend Speech DiT fusion requires triton-ascend")
+            else:
+                pass
+            normalized = npu_dit.transform(
+                self.norm1(x), scale_msa, shift_msa, residual=False
+            )
+            attention, next_attention_state = self.attn(
+                normalized, attn_mask, attention_state, attention_window
+            )
+            x = npu_dit.transform(attention, gate_msa, x, residual=True)
+            convolution, next_convolution_state = self.conv.forward_npu(
+                self.norm3(x), convolution_state, scale_conv, shift_conv
+            )
+            x = npu_dit.transform(convolution, gate_conv, x, residual=True)
+            normalized = npu_dit.transform(
+                self.norm2(x), scale_mlp, shift_mlp, residual=False
+            )
+            x = npu_dit.transform(self.mlp(normalized), gate_mlp, x, residual=True)
+            return x, next_convolution_state, next_attention_state
+        else:
+            pass
         attention, next_attention_state = self.attn(
             modulate(self.norm1(x), shift_msa, scale_msa),
             attn_mask,
@@ -714,6 +786,7 @@ class DiT(nn.Module):
                     (block.conv.in_channels, block.conv.out_channels), dim=1
                 )
                 convolution_state = ConvBlockState(
+                    fuse_npu_dit=state.fuse_npu_dit,
                     first=ConvState(
                         history=first, valid_frame_counts=state.valid_frame_counts
                     ),
