@@ -74,6 +74,13 @@ func sameTop(f, g mygo.Rectangle) bool {
 	return f.Y == g.Y && d >= -1 && d <= 1
 }
 
+// sameBottom is sameTop for the bottom edges, which stay where a panel near
+// the bottom of the screen opens up.
+func sameBottom(f, g mygo.Rectangle) bool {
+	f.Y, g.Y = f.Y+f.Height, g.Y+g.Height
+	return sameTop(f, g)
+}
+
 // TestOverlaySessionsStartSmall: the overlay's state machine, step by
 // step, the window's frame at each: a session starts as the pill
 // (150×48) with no text, grows with live text about its anchor (the
@@ -278,6 +285,9 @@ func TestOverlayCheckSteps(t *testing.T) {
 		if st.name != "card-gone" {
 			want[st.name] = ovAnswer
 		}
+		if st.name == "draft" {
+			want[st.name] = ovAnswer // selected-text Translate streams into the card
+		}
 	}
 	var first mygo.Rectangle
 	for _, lang := range []string{"en", "zh-Hans"} {
@@ -295,8 +305,8 @@ func TestOverlayCheckSteps(t *testing.T) {
 				anchored(t, lang+"/"+st.name, a.prefs.Overlay, a.ov.frame)
 			}
 			switch st.name {
-			case "pill", "pill-again": // Lines, the default: wide before any text, its row alone
-				if a.ov.w != layout.LinesW || a.ov.h != layout.PillH {
+			case "pill", "pill-again": // Reserve the first line before any words arrive.
+				if a.ov.w != layout.LinesW || a.ov.h != layout.LiveH {
 					t.Errorf("%s/%s: %d×%d", lang, st.name, a.ov.w, a.ov.h)
 				}
 			case "live-long": // Lines, the default: wide, a second line

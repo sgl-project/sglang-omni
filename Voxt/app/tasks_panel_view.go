@@ -19,6 +19,8 @@ import (
 type taskPanelActions interface {
 	sessionRowActions
 	tasksActions // the page's: both show the same cards
+	panelFold()
+	reopenTaskPanel()
 	toggleTaskPanelAfterFrame()
 	closeTaskTab(id string)
 	dismissTaskCapsule()
@@ -78,6 +80,8 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 		}
 		var face ui.Element
 		if !state.Open {
+			// The tab strip is gone. Reveal the current tab once when it returns.
+			local.sessions.sessionShown = 0
 			face = panelCapsule(c, &state.Capsule, k, look, func() {
 				if state.Ticking || state.Draft.Sending {
 					return
@@ -99,7 +103,7 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 				Padding(0, 18, 14, 18).Gap(10)
 			face.Children(func() {
 				panelCard(c, state, actions, local, k, handle)
-				cardResizeEdges(c, actions.resizeTaskCard, actions.endTaskResize, &local.resizing)
+				cardResizeEdges(c, cardEdgesAll, actions.resizeTaskCard, actions.endTaskResize, &local.resizing)
 			})
 		}
 		if state.Open {
@@ -116,13 +120,6 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 	})
 }
 
-// taskPanelAt is what brings the panel to the turn of now: another task,
-// another state of it, or another place (now) where that turn begins.
-type taskPanelAt struct {
-	task, tone string
-	now        float32
-}
-
 // panelCard is the open panel: its head, the tabs, and the draft of a new
 // task or a task's card, whose middle scrolls when it is long.
 func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, k *tokens, handle func(ui.Element) bool) {
@@ -130,6 +127,9 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	editing := local.renameTaskID != ""
 	ui.Row(c.Key("head")).Height(48).Margin(0, -6, 0, 0).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Icon(c, tasksIcon.Linear).Size(24, 24).TextColor(ovInk(c, 0.88)).Label(i18n.T("Task")).Shrink(0)
+		if len(state.Sessions) != 0 {
+			cardTitle(c, "Voxt").SingleLine().Shrink(0)
+		}
 		panelTabs(c, state, actions, local, k, recording, handle)
 		if cardIconButton(c.Key("open-main"), i18n.T("Open in Voxt"), i18n.T("Open in Voxt"), icons.SquareArrowRightUp, !recording) {
 			actions.panelOpenMain()
@@ -170,8 +170,11 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	var tools func()
 	if inline && task.Give != "" {
 		tools = func() {
-			if task.CanInsert && cardIconButton(c.Key("insert"), i18n.T("Insert"), i18n.T("Insert"), icons.LineInsert, true) {
+			if task.CanInsert && cardIconButton(c.Key("insert"), i18n.T("Insert"), i18n.T("Insert"), icons.Import, true) {
 				actions.insertTaskAnswer(task.ID)
+			}
+			if task.Result != nil && task.Result.Mail != nil {
+				return // The draft already has a copy button for each field.
 			}
 			label, icon := i18n.T("Copy"), icons.Copy
 			if local.copied == task.ID {
@@ -188,20 +191,27 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	body.Children(func() {
 		content := ui.Column(c.Key("panel-content")).Gap(taskCardGap)
 		content.Children(func() {
-			// The turn of now is in sight as it begins, asks and ends, for
-			// Insert to take what the user sees; from there they scroll.
-			uiTitle := panelRequest(c, task.Title, k)
+			request := panelRequest(c, task.Title, k).Bounds().H + taskCardGap
 			now := taskTurns(c, task, actions)
 			if len(task.Turns) > 0 {
-				now += uiTitle.Bounds().H + taskCardGap
+				now += request
+				request = 0
 			}
-			at := taskPanelAt{task.ID, task.Tone, now}
+			for _, said := range task.Words {
+				request += panelRequest(c, said, k).Bounds().H + taskCardGap
+			}
+			// Keep short instructions in context. Scroll past long ones so
+			// approval details and the answer remain above the fixed footer.
+			at := taskPanelAt{task: task.ID, tone: task.Tone, now: now}
+			if len(task.Asks) > 0 {
+				at.ask = task.Asks[0].ID
+			}
+			if request > body.Bounds().H/2 {
+				at.now += request
+			}
 			if at != local.panelAt {
 				local.panelAt, local.panelScroll.Y = at, at.now
 				c.Invalidate()
-			}
-			for _, said := range task.Words {
-				panelRequest(c, said, k)
 			}
 			taskCardBody(c, task, actions, local, !editing && state.Focused && !state.Drafting, state.Question, tools)
 		})
@@ -211,6 +221,11 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		panelDraftDivider(c, local, body.Bounds().H)
 		taskDraftField(c, &state.Draft, i18n.T("Say or type it"), actions, local, func() {
 			taskFollowUpControls(c, &state.Draft, actions, local.draft)
+			d := &state.Draft
+			if task.CanContinue && task.Tone == toneStop && !task.HasDraft && !d.Sending && !d.Recognizing &&
+				(d.Voice == nil || !d.Voice.Recording) && local.draft == "" && ui.Button(c.Key("resume"), i18n.T("Resume task")).Clicked() {
+				actions.continueTask(task.ID)
+			}
 		})
 		return
 	}
@@ -527,6 +542,9 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		actions.newSession()
 	}
 	ui.Spacer(c)
+	if state.Card != nil && state.Card.Result != nil && state.Card.Result.edit != nil && state.Card.Result.edit.editing {
+		return
+	}
 	if local.renameTaskID != "" || len(state.Sessions) > 0 || !state.Focused || locked || state.Drafting {
 		return
 	}

@@ -51,7 +51,7 @@ func (f *ovFlow) sample() {
 	}
 	switch a.ov.mode {
 	case ovRecording, ovWorking:
-		line := liveLineText(a.sess)
+		line := a.ov.projection.view.Pill.LiveText
 		switch {
 		case line == "":
 		case strings.TrimSpace(a.sess.Draft) != "" && line == strings.Join(strings.Fields(a.sess.Draft), " "):
@@ -239,25 +239,22 @@ func flowSettings(st *settings.Settings) {
 }
 
 // TestOverlayFlows: every flow from its shortcut to its result, each step
-// of the overlay recorded (10-15, third round): the anchor never moves;
-// before the result, every flow shows the same pill (the mini pill, or
-// one line of text under its row: as wide as the text up to 300); the
-// card comes only with the result, at its one width, and never goes back
-// to the pill; a follow-up stays in its card.
+// of the overlay recorded (10-15, third round): the anchor never moves.
+// Translate and Rewrite stream into the answer card, while Transcribe still
+// ends on its working capsule. No flow goes back to a pill after its card.
+// A follow-up stays in its card.
 func TestOverlayFlows(t *testing.T) {
 	want := map[string]string{
 		"transcribe":                    "recording working",
 		"transcribe-not-inserted":       "recording working answer",
-		"translate-speech":              "recording working",
-		"translate-speech-not-inserted": "recording working answer",
-		"translate-selection":           "recording working answer", // the card's Replace
-		"translate-selection-readonly":  "recording working answer",
-		// Rewrite's input card shows the recording and the work: no pill
-		// (wall 122).
-		"rewrite":           "answer",
-		"rewrite-selection": "answer",
-		"rewrite-no-card":   "",
-		"follow-up":         "answer",
+		"translate-speech":              "recording",
+		"translate-speech-not-inserted": "recording answer",
+		"translate-selection":           "recording answer", // the card's Replace
+		"translate-selection-readonly":  "recording answer",
+		"rewrite":                       "answer",
+		"rewrite-selection":             "answer",
+		"rewrite-no-card":               "",
+		"follow-up":                     "answer",
 	}
 	for _, fl := range overlayFlows() {
 		t.Run(fl.name, func(t *testing.T) {
@@ -265,6 +262,7 @@ func TestOverlayFlows(t *testing.T) {
 			var modes []string
 			var anchor *ovFlowStep
 			card := false
+			previewW := 0
 			for i, s := range f.steps {
 				if s.mode == ovHidden {
 					continue
@@ -274,14 +272,15 @@ func TestOverlayFlows(t *testing.T) {
 				}
 				if anchor == nil {
 					anchor = &f.steps[i]
-				} else if s.bottom-s.h != anchor.bottom-anchor.h || abs(s.centre-anchor.centre) > 1 { // an odd width: half a point
-					t.Errorf("step %v: the anchor moved: top %d (was %d), centre %d (was %d)", s, s.bottom-s.h, anchor.bottom-anchor.h, s.centre/2, anchor.centre/2)
+				} else if s.bottom != anchor.bottom || abs(s.centre-anchor.centre) > 1 { // an odd width: half a point
+					t.Errorf("step %v: the anchor moved: bottom %d (was %d), centre %d (was %d)", s, s.bottom, anchor.bottom, s.centre/2, anchor.centre/2)
 				}
 				switch s.mode {
 				case ovAnswer:
 					card = true
-					if s.w != layout.AnswerW && s.w != layout.CardLongW {
-						t.Errorf("step %v: the card is %d wide, not %d or %d", s, s.w, layout.AnswerW, layout.CardLongW)
+					fromPreview := previewW > 0
+					if s.w != layout.AnswerW && s.w != layout.CardLongW && (!fromPreview || s.w != previewW) {
+						t.Errorf("step %v: the card is %d wide, not %d, %d, or its preview's width %d", s, s.w, layout.AnswerW, layout.CardLongW, previewW)
 					}
 					// Translate's and Rewrite's answers write into the card
 					// (#3644); every other result comes in the card when it
@@ -299,6 +298,7 @@ func TestOverlayFlows(t *testing.T) {
 						t.Errorf("step %v: the working capsule is %d×%d, want %d high and small", s, s.w, s.h, layout.WorkH)
 					}
 				case ovRecording:
+					previewW = s.w
 					if card {
 						t.Errorf("step %v: back to the pill after the card", s)
 					}

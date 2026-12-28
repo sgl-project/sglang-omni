@@ -324,11 +324,12 @@ func TestOlderServer(t *testing.T) {
 	}
 }
 
-// TestFinalChunks: a recording longer than a chunk is several requests
-// sharing one budget, each detecting its own language (Qwen3-ASR). Their
-// texts are joined as the live pieces are: a space between two words or
-// sentences of a spaced script, none in Chinese. The Final used to put
-// them end to end ("the Republic.Socrates begins").
+// TestFinalChunks: a recording longer than a chunk is several requests,
+// each with a budget of its own and detecting its own language (Qwen3-ASR).
+// Their texts are joined as the live pieces are: a space between two words
+// or sentences of a spaced script, none in Chinese. The Final used to put
+// them end to end ("the Republic.Socrates begins"), and to leave out the
+// end of a long recording, whose chunks shared one request's budget.
 func TestFinalChunks(t *testing.T) {
 	for _, tc := range []struct{ text, want string }{
 		{"片段", "片段片段片段"},
@@ -339,6 +340,7 @@ func TestFinalChunks(t *testing.T) {
 			f := newFake(t, omnitest.Opts{Text: tc.text}, nil)
 			a := f.asr(t, ASRFast)
 			a.spec.ASR.ChunkSeconds, a.spec.ASR.CutSearch = 2, 100*time.Millisecond
+			a.spec.ASR.MaxTokens = 15 // each request writes 10
 			res, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: tone(5*time.Second, 0.3), Format: "pcm"})
 			if err != nil {
 				t.Fatal(err)
@@ -351,6 +353,7 @@ func TestFinalChunks(t *testing.T) {
 	f := newFake(t, omnitest.Opts{Text: "片段"}, nil)
 	a := f.asr(t, ASRFast)
 	a.spec.ASR.ChunkSeconds, a.spec.ASR.CutSearch = 2, 100*time.Millisecond
+	a.spec.ASR.MinTokens = 0 // so short a chunk shows its own budget
 	res, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: tone(5*time.Second, 0.3), Format: "pcm"})
 	if err != nil {
 		t.Fatal(err)
@@ -358,7 +361,7 @@ func TestFinalChunks(t *testing.T) {
 	finals := f.records("final")
 	// wall 179: no hint, so every chunk detects its own language; the first
 	// chunk's is no hint for the next (Qwen3-ASR would translate into it).
-	for i, want := range []struct{ lang, tokens string }{{"", "256"}, {"", "246"}, {"", "236"}} {
+	for i, want := range []struct{ lang, tokens string }{{"", "119"}, {"", "119"}, {"", "95"}} {
 		if got := finals[i].Fields; got["language"] != want.lang || got["max_new_tokens"] != want.tokens {
 			t.Errorf("request %d: language %q budget %q, want %q %q", i, got["language"], got["max_new_tokens"], want.lang, want.tokens)
 		}

@@ -285,7 +285,7 @@ func buildAppEnhancementGroupDetail(translator *i18n.Translator, group appctx.Gr
 		Features: []appEnhancementFeatureOption{
 			{ID: appctx.Transcribe, Label: translator.T("Transcribe"), Checked: group.Features.Transcribe},
 			{ID: appctx.Translate, Label: translator.T("Translate"), Checked: group.Features.Translate},
-			{ID: appctx.Rewrite, Label: translator.X("voice feature", "Ask"), Checked: group.Features.Rewrite},
+			{ID: appctx.Rewrite, Label: translator.T("Rewrite"), Checked: group.Features.Rewrite},
 		},
 		URLInput: input.URLInput, URLError: input.URLError,
 		Apps: make([]appEnhancementAppRow, len(group.Apps)), URLs: make([]appEnhancementURLRow, len(group.URLs)),
@@ -330,11 +330,11 @@ func appEnhancementFacts(translator *i18n.Translator, detail appEnhancementGroup
 	facts := []appEnhancementFact{{translator.T("Instruction"), appEnhancementQuoted(translator, detail.Prompt)}, {translator.T("Use for"), detail.Use}}
 	switch detail.TranscribeCleanup {
 	case "default":
-		facts = append(facts, appEnhancementFact{translator.T("AI polish"), translator.T("Same as Transcribe")})
+		facts = append(facts, appEnhancementFact{translator.T("LLM polish"), translator.T("Same as Transcribe")})
 	case "on":
-		facts = append(facts, appEnhancementFact{translator.T("AI polish"), translator.T("Always")})
+		facts = append(facts, appEnhancementFact{translator.T("LLM polish"), translator.T("Always")})
 	case "off":
-		facts = append(facts, appEnhancementFact{translator.T("AI polish"), translator.T("Never")})
+		facts = append(facts, appEnhancementFact{translator.T("LLM polish"), translator.T("Never")})
 	}
 	rule := translator.T("On")
 	if !detail.Enabled {

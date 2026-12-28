@@ -16,7 +16,7 @@ func newSGLiveSettingsApp(t *testing.T) (*app, *ui.Tester) {
 	fakeTasks(t, a)
 	a.tasks.sglive = true
 	a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = false })
-	a.navigate(labExperimentsPath)
+	a.navigate("/settings/experiments")
 	frames(tt)
 	return a, tt
 }

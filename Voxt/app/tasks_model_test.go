@@ -26,7 +26,7 @@ func TestTaskModelSelection(t *testing.T) {
 	}
 	a.tasksUI.draft = "read the document"
 	tt.SetSize(windowWidth, 1600)
-	a.navigate("/settings/general")
+	a.navigate(tasksSettingsPath)
 	frames(tt)
 	if err := tt.ClickControl("Model for tasks"); err != nil {
 		t.Fatal(err)
@@ -250,7 +250,7 @@ func TestTaskModelAddFromDraft(t *testing.T) {
 	const endpoint = "https://api.openai.com/v1"
 	d.key = "new-key"
 	click(t, tt, "Save")
-	clickControl(t, tt, "Back to Tasks")
+	clickControl(t, tt, "Back to Vocode")
 	if a.shownPath() != tasksPath || a.prefs.Features.TaskModel.Provider != "" || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
 		t.Fatal("saving a service changed the task or lost its draft")
 	}
@@ -288,8 +288,10 @@ func TestTaskModelSwitchFromDraft(t *testing.T) {
 	if !has(tt, setupName(local.LLM, first)) || !has(tt, setupName(local.LLM, second)) || !has(tt, "Add another model…") {
 		t.Fatalf("missing models: %q", tt.Texts())
 	}
-	click(t, tt, setupName(local.LLM, second))
-	if a.prefs.Features.TaskModel.Provider != second.ID || a.tasksPageModel(a.now()).ModelLabel != setupName(local.LLM, second) || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
+	secondModel, _ := taskModelOf(second)
+	secondLabel := a.taskModelDisplayLabel(secondModel)
+	click(t, tt, secondLabel)
+	if a.prefs.Features.TaskModel.Provider != second.ID || a.tasksPageModel(a.now()).ModelLabel != secondLabel || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
 		t.Fatal("same-named models must preserve the selected service and draft")
 	}
 	clickControl(t, tt, "Choose task model")

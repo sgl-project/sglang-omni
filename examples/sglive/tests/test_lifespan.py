@@ -94,7 +94,9 @@ def stub_desktop(
         "Foundation": Mock(
             NSLocale=Mock(preferredLanguages=Mock(return_value=["en-US"]))
         ),
-        "DesktopPage": maybe_fail(stage == "desktop_page", "page", Mock()),
+        "DesktopPage": maybe_fail(
+            stage == "desktop_page", "page", Mock(stop_capture=AsyncMock())
+        ),
         "InputMonitor": maybe_fail(stage == "input_monitor", "mon", listeners[0]),
         "on_physical_input": maybe_fail(stage == "physical_input", "hook", listeners),
     }
@@ -113,7 +115,7 @@ def stub_playwright(
     headed: bool = False,
     profile: bool = False,
 ) -> None:
-    pages = [AsyncMock(), AsyncMock()]
+    pages = [AsyncMock(on=Mock()), AsyncMock(on=Mock())]
     if fail == "goto_second_tab":
         pages[1].goto = AsyncMock(side_effect=RuntimeError("goto"))
 

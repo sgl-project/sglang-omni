@@ -50,7 +50,7 @@ func TestOverlayStyleSettings(t *testing.T) {
 	}
 	scrollSettingsToText(tt, "Position")
 	click(t, tt, "Top")
-	if o := a.settings.Get().Overlay; o.Position != "top" || o.Opacity != settings.DefaultOpacity || o.Margin != 152 || o.ShowTime {
+	if o := a.settings.Get().Overlay; o.Position != "top" || o.Opacity != settings.DefaultOpacity || o.Margin != 96 || o.ShowTime {
 		t.Fatalf("top: %+v", o)
 	}
 	// A slider's change goes to the overlay and the settings.
@@ -76,7 +76,7 @@ func TestOverlayStyleSettings(t *testing.T) {
 func TestShortcutsSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/shortcuts")
-	for _, s := range []string{"Transcribe", "Translate", "Ask", "Paste the last result", "Right ⌥ ⇧", "⌃⌥V"} {
+	for _, s := range []string{"Transcribe", "Translate", "Rewrite", "Paste the last result", "Right ⌥ ⇧", "⌃⌥V"} {
 		if !has(tt, s) {
 			t.Errorf("no %q: %q", s, firstTexts(tt))
 		}
@@ -95,7 +95,7 @@ func TestShortcutsSettings(t *testing.T) {
 }
 
 // TestReturnFinishesSetting: that Return finishes a recording has no switch in
-// the window; Lab lists one turned off in the settings file, and puts it back.
+// the window; How it works lists one turned off in the settings file, and puts it back.
 func TestReturnFinishesSetting(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	if !a.settings.Get().Features.ReturnFinishes {
@@ -107,7 +107,7 @@ func TestReturnFinishesSetting(t *testing.T) {
 		t.Fatalf("the retired switch shows: %q", firstTexts(tt))
 	}
 	tt.SetSize(windowWidth, 1600)
-	a.navigate("/lab")
+	a.navigate("/settings/how-it-works")
 	a.lab.ui.changes = true
 	clickControl(t, tt, "Put back: Return finishes recording: Off")
 	if !a.settings.Get().Features.ReturnFinishes {
@@ -115,7 +115,7 @@ func TestReturnFinishesSetting(t *testing.T) {
 	}
 }
 
-// TestStrictShortcutsSetting: Strict shortcuts is in the settings file only; Lab lists it once on, and puts it back.
+// TestStrictShortcutsSetting: Strict shortcuts is in the settings file only; How it works lists it once on, and puts it back.
 func TestStrictShortcutsSetting(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.updateSettings(func(s *settings.Settings) { s.Features.StrictShortcuts = true })
@@ -124,7 +124,7 @@ func TestStrictShortcutsSetting(t *testing.T) {
 		t.Fatalf("the retired switch shows: %q", firstTexts(tt))
 	}
 	tt.SetSize(windowWidth, 1600)
-	a.navigate("/lab")
+	a.navigate("/settings/how-it-works")
 	a.lab.ui.changes = true
 	clickControl(t, tt, "Put back: Strict shortcuts: On")
 	if a.settings.Get().Features.StrictShortcuts {
@@ -340,12 +340,12 @@ func TestShortcutsOmitSessions(t *testing.T) {
 	}
 }
 
-// TestExperimentalSessionsSettings: Lab → Experiments has the session
+// TestExperimentalSessionsSettings: Settings → Experiments has the session
 // switch (#4005), off by default; Next session's keys are in the settings
 // file only.
 func TestExperimentalSessionsSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	a.navigate(labExperimentsPath)
+	a.navigate("/settings/experiments")
 	frames(tt)
 	if !has(tt, "Keep each card’s conversation in the menu bar and Dock") {
 		t.Errorf("no feature description: %q", firstTexts(tt))

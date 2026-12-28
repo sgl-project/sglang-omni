@@ -213,6 +213,6 @@ func notesFixtureInput() notesViewStateInput {
 			{ID: "note-2", Text: "call Ana", CreatedAt: meetingFixtureNow.Add(-time.Hour), AppName: "Slack"},
 			{ID: "note-1", Text: "buy milk", CreatedAt: meetingFixtureNow.Add(-2 * time.Hour)},
 		},
-		Read: true, Features: settings.Defaults().Features, Now: meetingFixtureNow,
+		Read: true, Features: settings.Defaults().Features, HotkeysInstalled: true, Now: meetingFixtureNow,
 	}
 }

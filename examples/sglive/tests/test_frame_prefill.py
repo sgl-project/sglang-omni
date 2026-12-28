@@ -37,9 +37,154 @@ def reply(text: str) -> httpx.Response:
 
 
 class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
+    async def test_claim_does_not_cancel_a_running_prefix(self) -> None:
+        started, release = asyncio.Event(), asyncio.Event()
+        events = AsyncMock()
+
+        async def respond(request):
+            started.set()
+            await release.wait()
+            return reply("x")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            owner = executor.ScreenPrefill("http://localhost/v1", client, events)
+            owner.busy = AsyncMock(return_value=False)
+            frame = body(10)
+            owner.warm(frame, origin="listen_prefill")
+            await started.wait()
+            claim = asyncio.create_task(owner.claim(frame))
+            await asyncio.sleep(0)
+            release.set()
+            self.assertTrue(await claim)
+            await asyncio.sleep(0)
+            states = [
+                call.args[0]["state"]
+                for call in events.await_args_list
+                if call.args[0]["type"] == "draft_timing"
+            ]
+            self.assertEqual(states, ["scheduled", "sent", "completed"])
+
+    async def test_only_the_full_draft_has_a_call_id(self) -> None:
+        sent = []
+        record = AsyncMock()
+        executor_requests.start_turn(record, "phone-3")
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            sent.append(json.loads(request.content))
+            chunk = {
+                "choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]
+            }
+            return httpx.Response(
+                200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            for kind in (executor.ScreenPrefill, FramePrefill):
+                prefill = kind("http://localhost/v1", client, AsyncMock())
+                prefill.busy = AsyncMock(return_value=False)
+                frame = body(10)
+                prefill.warm(frame)
+                self.assertTrue(await prefill.claim(frame))
+                self.assertEqual(prefill.take(frame) is not None, kind is FramePrefill)
+                self.assertNotIn("rid", frame)
+        screen, draft = sent
+        self.assertEqual(screen["max_tokens"], 1)
+        self.assertNotIn("rid", screen)
+        record.assert_awaited_once()
+        call = record.await_args.args[0]
+        self.assertEqual(
+            (call["kind"], call["turn"], call["id"]), ("draft", "phone-3", draft["rid"])
+        )
+
+    async def test_busy_admission_rechecks_only_for_confirmed_idle(self) -> None:
+        busy = httpx.Response(200, json={"loads": [{"num_running_reqs": 1}]})
+        idle = httpx.Response(
+            200,
+            json={
+                "loads": [
+                    {
+                        "num_running_reqs": 0,
+                        "num_waiting_reqs": 0,
+                        "num_total_tokens": 0,
+                    }
+                ]
+            },
+        )
+        for outcome in ("idle", "busy", "unknown", "timeout", "no_budget"):
+            with self.subTest(outcome=outcome):
+                methods: list[str] = []
+
+                async def handle(request: httpx.Request) -> httpx.Response:
+                    methods.append(request.method)
+                    if request.method == "POST":
+                        chunk = {
+                            "choices": [
+                                {"delta": {"content": "x"}, "finish_reason": "stop"}
+                            ]
+                        }
+                        return httpx.Response(
+                            200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
+                        )
+                    if len(methods) == 1:
+                        return busy
+                    if outcome == "timeout":
+                        await asyncio.Event().wait()
+                    if outcome == "idle":
+                        return idle
+                    if outcome == "busy":
+                        return busy
+                    return httpx.Response(200, json={"loads": [{}]})
+
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(handle)
+                ) as client:
+                    prefill = FramePrefill(
+                        "https://example.org/v1", client, AsyncMock()
+                    )
+                    frame = body(10)
+                    deadline = asyncio.get_running_loop().time() + (
+                        0.01 if outcome == "no_budget" else 1
+                    )
+                    prefill.warm(frame, retry_until=deadline)
+                    self.assertEqual(await prefill.claim(frame), outcome == "idle")
+                    if outcome == "idle":
+                        self.assertIsNotNone(prefill.take(frame))
+                    else:
+                        await client.post("https://example.org/v1/chat/completions")
+                    self.assertEqual(
+                        methods,
+                        ["GET"] * (1 if outcome == "no_budget" else 2) + ["POST"],
+                    )
+                    self.assertEqual(prefill.sent, int(outcome == "idle"))
+                    prefill.close()
+
+    async def test_cancel_during_admission_recheck(self) -> None:
+        checking = asyncio.Event()
+        methods: list[str] = []
+
+        async def handle(request: httpx.Request) -> httpx.Response:
+            methods.append(request.method)
+            if len(methods) == 1:
+                return httpx.Response(200, json={"loads": [{"num_running_reqs": 1}]})
+            checking.set()
+            await asyncio.Event().wait()
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            prefill = FramePrefill("https://example.org/v1", client, AsyncMock())
+            prefill.warm(body(10), retry_until=asyncio.get_running_loop().time() + 1)
+            writing = next(iter(prefill.inflight.values()))
+            await checking.wait()
+            prefill.close()
+            await asyncio.wait([writing])
+            self.assertTrue(writing.cancelled())
+            self.assertEqual(prefill.inflight, {})
+            self.assertEqual(prefill.replies, {})
+            self.assertEqual(methods, ["GET", "GET"])
+
     async def run_task(
         self,
         *,
+        event_driven: bool = False,
         loads: httpx.Response = httpx.Response(404),
         shots: Iterator[bytes] | None = None,
         **fields: str,
@@ -68,11 +213,14 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             if request.method == "GET":
                 self.assertEqual(request.url.path, "/v1/loads")
                 return loads
+            # A step's request has an id of its own; the rest of an early request is the step's.
+            body = json.loads(request.content)
+            body.pop("rid", None)
             # The executor counts an early request before it sends it.
             if agent.prefill.sent > len(early):
-                early.append(json.loads(request.content))
+                early.append(body)
                 return reply("x")
-            steps.append(json.loads(request.content))
+            steps.append(body)
             return reply(next(replies))
 
         transport = httpx.MockTransport(handle)
@@ -88,6 +236,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         agent.may_act.set()
         with (
             patch.object(browser, "DRAFT_STEPS", True),
+            patch.object(executor, "EVENT_DRIVEN", event_driven),
             patch.dict("os.environ", {"EXECUTOR_API_KEY": "key"}),
             patch.object(
                 executor.httpx,
@@ -99,13 +248,23 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         return early, steps, agent.metrics
 
     async def test_settle_prefills_the_next_step(self) -> None:
-        early, steps, metrics = await self.run_task()
-        self.assertEqual(self.bearers, ["Bearer key"] * 7)
-        # One early request a settle, since the page shows the same frame all through it.
-        self.assertEqual(early, steps[1:])
-        self.assertEqual(len(steps), 3)
-        self.assertIn("NO EFFECT", steps[1]["messages"][1]["content"][1]["text"])
-        self.assertEqual([metric.prefilled for metric in metrics], [False, True])
+        for event_driven in (False, True):
+            with self.subTest(event_driven=event_driven):
+                early, steps, metrics = await self.run_task(event_driven=event_driven)
+                self.assertEqual(self.bearers, ["Bearer key"] * 7)
+                # One early request a settle, since the page shows the same frame all through it.
+                self.assertEqual(early, steps[1:])
+                self.assertEqual(len(steps), 3)
+                self.assertIn(
+                    "NO EFFECT", steps[1]["messages"][1]["content"][1]["text"]
+                )
+                self.assertEqual(
+                    [metric.prefilled for metric in metrics], [False, True]
+                )
+                system = steps[0]["messages"][0]
+                self.assertEqual(system["content"].count(executor.WAIT_INSTRUCTION), 1)
+                for request in steps[1:]:
+                    self.assertEqual(request["messages"][0], system)
 
     async def test_prefill_uses_the_vision_key_and_reasoning_body(self) -> None:
         with patch.dict(
@@ -125,12 +284,12 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual([metric.prefilled for metric in metrics], [False, True])
 
-    async def test_moving_screen_costs_two_prefills_a_settle(self) -> None:
+    async def test_moving_screen_cancels_without_replacement(self) -> None:
         # Each screen is seen by the step and again right before its click; the three early frames between two are of neither.
         shades = (0, 0, 25, 50, 75, 100, 100, 125, 150, 175, 200)
         shots = iter([jpeg(shade) for shade in shades])
         early, steps, metrics = await self.run_task(shots=shots)
-        self.assertEqual((len(early), len(steps)), (4, 3))
+        self.assertEqual((len(early), len(steps)), (2, 3))
         self.assertEqual([metric.prefilled for metric in metrics], [False, False])
 
     async def test_busy_server_gets_no_prefill(self) -> None:
@@ -201,6 +360,35 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             prefill.close()
             await asyncio.sleep(0.01)
             self.assertTrue(task.cancelled())
+
+    async def test_replaced_frame_cannot_hand_out_a_cancelled_draft(self) -> None:
+        """Returning to an earlier frame could leave the step reading a draft whose writer never started."""
+        client = AsyncMock(spec=httpx.AsyncClient)
+        prefill = FramePrefill("https://example.org/v1", client, AsyncMock())
+        first = body(10)
+        prefill.warm(first)
+        prefill.warm(body(20))
+        self.assertFalse(await prefill.claim(first))
+        self.assertIsNone(prefill.take(first))
+
+    async def test_close_before_send_releases_a_waiting_step(self) -> None:
+        """A step waiting for the first text could hang if the writer was cancelled before its first turn."""
+        client = AsyncMock(spec=httpx.AsyncClient)
+        prefill = FramePrefill("https://example.org/v1", client, AsyncMock())
+        frame = body(10)
+        step = asyncio.create_task(prefill.claim(frame))
+        asyncio.get_running_loop().call_soon(prefill.close)
+        prefill.warm(frame)
+        writer = next(iter(prefill.inflight.values()))
+        await asyncio.wait([writer])
+        self.assertTrue(writer.cancelled())
+        self.assertTrue(step.done())
+        self.assertFalse(step.result())
+        prefill.warm(frame)
+        writer = next(iter(prefill.inflight.values()))
+        self.assertFalse(await prefill.claim(frame, wait_for_text=False))
+        await asyncio.wait([writer])
+        self.assertTrue(writer.cancelled())
 
     async def test_a_step_cancels_a_prefill_of_another_frame(self) -> None:
         gate = asyncio.Event()
@@ -299,7 +487,13 @@ class SettleTest(unittest.IsolatedAsyncioTestCase):
         page.evaluate = AsyncMock(return_value=None)
         tabs = Tabs([page])
         agent = Executor("", "test", tabs, AsyncMock(), AsyncMock())
-        agent.prefill = MagicMock()
+        agent.prefill = MagicMock(
+            frames_at_s=executor_prefill.PREFILL_AT_S,
+            waits_for_still_page=False,
+            drafts=True,
+        )
+        self.warm = agent.prefill.warm
+        self.close = agent.prefill.close
         for request, _ in requests:
             tabs.expect(request)
         with patch.object(browser, "SETTLE_S", 0.4):
@@ -307,6 +501,8 @@ class SettleTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_page_that_has_answered_gets_no_more_time(self) -> None:
         self.assertEqual(await self.settle([50, 100, 100]), jpeg(100))
+        self.warm.assert_called_once()
+        self.close.assert_called_once()
 
     async def test_a_page_that_has_not_answered_gets_the_whole_time(self) -> None:
         request = MagicMock()
@@ -323,3 +519,11 @@ class SettleTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(tabs_module, "ANSWER_S", 0):
             shot = await self.settle([50, 50, 50], [(MagicMock(), 0)])
         self.assertEqual(shot, jpeg(50))
+        self.assertEqual(self.warm.call_count, 2)
+        self.close.assert_not_called()
+        self.assertEqual(
+            self.warm.call_args.args[0]["messages"][1]["content"][0]["image_url"][
+                "url"
+            ],
+            executor_requests.data_url(jpeg(50)),
+        )

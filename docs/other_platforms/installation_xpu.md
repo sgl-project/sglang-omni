@@ -1291,6 +1291,8 @@ With a second free XPU, `--tts_engine.gpu 1 --vocoder.gpu 1` gives the talker an
 
 One card serves one conversation at a time in real time; the remaining 0.6 s falls in the first second of a reply, while the first three chunks arrive. For concurrent conversations use two cards. The vocoder decodes eagerly, as for Qwen3-TTS on XPU: with `--vocoder.factory.async_decode true` its graphs capture, but the first reply never completes.
 
+Sophon-Realtime v2 (29B) needs five cards; its launch and measurements are in the [v2 cookbook](../cookbook/sophon_realtime_v2.md#intel-xpu).
+
 ### Nemotron VoiceChat (speech-to-speech, two XPUs)
 
 Follow the [Nemotron VoiceChat prerequisites](../cookbook/nemotron_voicechat.md#prerequisites)

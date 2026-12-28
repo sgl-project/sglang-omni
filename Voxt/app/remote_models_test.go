@@ -13,6 +13,29 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
+// TestLLMServicesOnlineBeforeThisMac: online services are the first LLM
+// card section, with this Mac's servers kept below them.
+func TestLLMServicesOnlineBeforeThisMac(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 1600)
+	a.navigate(remotePath)
+	frames(tt)
+	texts := tt.Texts()
+	online := slices.Index(texts, "Online services")
+	here := slices.Index(texts, platformText("On this Mac"))
+	if online < 0 || here < 0 {
+		t.Fatalf("missing LLM sections: online %d, this Mac %d: %q", online, here, texts)
+	}
+	if online > here {
+		t.Errorf("online services are after this Mac's servers: %q", texts)
+	}
+	for _, name := range []string{"Ollama", "oMLX", "LM Studio"} {
+		if !has(tt, name) {
+			t.Errorf("local service %q is missing: %q", name, texts)
+		}
+	}
+}
+
 // ollamaServer is Ollama with qwen3:8b and llama3.2:3b pulled: its
 // OpenAI-compatible API under /v1 only, a model it lacks answered with
 // its 404, any other path with Go's plain 404.

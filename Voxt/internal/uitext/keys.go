@@ -176,7 +176,7 @@ func HotkeyProblemTextFor(translator *i18n.Translator, p hotkey.Problem) string 
 	case hotkey.ProblemSystem:
 		return translator.T("%s uses these keys for %s.", SystemName(), systemShortcutNameFor(translator, p.System))
 	case hotkey.ProblemBareKey:
-		return translator.T("A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn.")
+		return i18n.PlatformFor(translator, "A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn.", "A single key would be taken from every app. Add Ctrl, Alt, Shift or Win.")
 	}
 	return ""
 }
@@ -237,7 +237,7 @@ func FeatureTitleFor(translator *i18n.Translator, feature string) string {
 	case hotkey.Translate:
 		return translator.T("Translate")
 	case hotkey.Rewrite:
-		return translator.X("voice feature", "Ask")
+		return translator.T("Rewrite")
 	case hotkey.PasteLast:
 		return translator.T("Paste the last result")
 	case hotkey.CancelID:
@@ -245,9 +245,11 @@ func FeatureTitleFor(translator *i18n.Translator, feature string) string {
 	case hotkey.Note:
 		return translator.T("Notes")
 	case hotkey.Task:
-		return translator.T("Tasks")
+		return translator.T("Vocode")
 	case hotkey.SGLive:
 		return "SGLive"
+	case hotkey.SGLiveStop:
+		return translator.T("Stop SGLive")
 	case hotkey.Meeting:
 		return translator.T("Meetings")
 	}

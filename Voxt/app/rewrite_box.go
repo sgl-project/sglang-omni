@@ -118,7 +118,6 @@ type rewriteBox struct {
 	ui       rewriteBoxLocalUI
 	resize   cardResize // a resize from the card's edges in progress
 	fitH     int        // the face's height its content asks for; 0 until it is drawn
-	wide     bool       // it held a long answer: layout.CardLongW wide until it closes
 	last     *boxLast   // what win shows while it closes
 }
 
@@ -167,6 +166,7 @@ type rewriteBoxViewState struct {
 
 // rewriteBoxActions are the input box's user intents.
 type rewriteBoxActions struct {
+	current      func() bool
 	viewState    func() rewriteBoxViewState
 	close        func()
 	escape       func()
@@ -253,7 +253,7 @@ func (a *app) showBox(target proto.App, id string) {
 	a.box.target, a.box.session = target, id
 	a.box.sending, a.box.instruction, a.box.selection = "", "", ""
 	a.box.selectionSuppressed, a.box.automaticImageSuppressed = false, false
-	a.box.typedFollowUp, a.box.wide, a.box.ui.face = false, false, sheetFace{}
+	a.box.typedFollowUp, a.box.ui.face = false, sheetFace{}
 	a.box.focusText = true
 	a.box.source, a.box.looked = proto.App{}, ""
 	a.boxSync()
@@ -333,7 +333,7 @@ func (a *app) boxKeep() {
 	win, winShown, panel, style, area, frame, ui := a.box.win, a.box.winShown, a.box.panel, a.box.style, a.box.area, a.box.frame, a.box.ui
 	target, front, looked := a.box.target, a.box.front, a.box.looked
 	ui.segmentText = nil // Segment IDs restart with the emptied input.
-	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true, win: win, winShown: winShown, panel: panel, style: style, area: area, frame: frame, front: front, looked: looked, ui: ui, wide: a.box.wide, last: a.box.last}
+	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true, win: win, winShown: winShown, panel: panel, style: style, area: area, frame: frame, front: front, looked: looked, ui: ui, last: a.box.last}
 	if keepText {
 		a.box.text, a.box.textSegments, a.box.nextTextID = text, textSegments, nextTextID
 		a.box.textSegmentsDirty = true

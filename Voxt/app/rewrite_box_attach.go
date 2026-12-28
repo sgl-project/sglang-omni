@@ -97,7 +97,7 @@ func (a *app) boxDrop(files []string) {
 			a.post(func() {
 				errText := ""
 				if err != nil {
-					errText, jpeg = i18n.T("This image could not be read; paste it (⌘V) instead."), nil
+					errText, jpeg = i18n.T("This image could not be read; paste it (%s) instead.", i18n.Keys("⌘V")), nil
 				}
 				a.boxConverted(gen, seq, jpeg, errText, filepath.Base(f))
 			})
