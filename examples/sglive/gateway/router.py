@@ -317,7 +317,14 @@ def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
                 {"index": {"type": "integer", "description": "Tab number"}},
             ),
         )
-    if desktop and not macos and sys.platform == "win32":
+    if (
+        desktop
+        and not CLIENT
+        and (
+            (not macos and sys.platform == "win32")
+            or (macos and sys.platform == "darwin")
+        )
+    ):
         tools.append(SYSTEM_VOLUME_TOOL)
     else:
         pass
