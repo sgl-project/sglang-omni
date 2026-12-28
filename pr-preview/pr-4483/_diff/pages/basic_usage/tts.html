@@ -52,7 +52,7 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 .mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mk[data-partner] { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4483 at commit 01a92772a5b2. Nothing here is an approval.</div><div class="toolbar"><div><h1>basic_usage/tts.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../basic_usage/tts.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>2 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>1 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-tts-model-usage">
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4483 at commit 1651bdebd390. Nothing here is an approval.</div><div class="toolbar"><div><h1>basic_usage/tts.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../basic_usage/tts.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>6 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>1 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>1 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-tts-model-usage">
 <h1 data-eq="1">TTS Model Usage</h1>
 <p data-eq="2">Use the OpenAI-compatible <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> interface to synthesize text. This
 page covers common part in TTS cookbook inlcluding: model setup, required inputs, and
@@ -139,41 +139,41 @@ model you are serving.</p>
 <td><p>Yes</p></td>
 <td><p>Reference cloning and model-specific chunk configuration</p></td>
 </tr>
-<tr class="row-even" data-eq="23"><td><p><a class="reference internal" href="../../../cookbook/zonos3.html"><span class="std std-doc">Zonos3</span></a></p></td>
+<tr class="mk mk-chg row-even" data-mk="b-6549"><td><p><a class="reference internal" href="../../../cookbook/zonos3.html"><span class="std std-doc">Zonos3</span></a></p></td>
 <td><p>Yes</p></td>
 <td><p>Optional reference clip; no transcript needed</p></td>
 </tr>
-<tr class="row-odd" data-eq="24"><td><p><a class="reference internal" href="../../../cookbook/auk.html"><span class="std std-doc">AuK</span></a></p></td>
+<tr class="row-odd" data-eq="23"><td><p><a class="reference internal" href="../../../cookbook/auk.html"><span class="std std-doc">AuK</span></a></p></td>
 <td><p>No</p></td>
 <td><p>Serial, non-streaming engine; <code class="docutils literal notranslate"><span class="pre">stage_params.auk_engine.gen_seconds</span></code> is required for speech</p></td>
 </tr>
 </tbody>
 </table>
 </div>
-<p data-eq="25">Ming-Omni-TTS sets its first and steady chunk cadence through the
+<p data-eq="24">Ming-Omni-TTS sets its first and steady chunk cadence through the
 <code class="docutils literal notranslate"><span class="pre">audio_decode.factory.initial_chunk_patches</span></code> and <code class="docutils literal notranslate"><span class="pre">steady_chunk_patches</span></code> server
 settings; it does not accept <code class="docutils literal notranslate"><span class="pre">initial_codec_chunk_frames</span></code> in a request.</p>
 <p><a id="b-launch-the-server"></a></p>
 </section>
 <section id="b-start-a-tts-server">
-<h2 data-eq="26">Start a TTS Server</h2>
-<p data-eq="27">Choose a checkpoint and the matching configuration from its cookbook. For
+<h2 data-eq="25">Start a TTS Server</h2>
+<p data-eq="26">Choose a checkpoint and the matching configuration from its cookbook. For
 example, after installing the <a class="reference internal" href="../../../cookbook/qwen3_tts.html#prerequisites"><span class="std std-ref">Qwen3-TTS dependencies</span></a>:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="28"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="27"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>examples/configs/qwen3_tts_1_7b_customvoice.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p data-eq="29">The server reads references on the server host. Bare local paths are allowed by default; <code class="docutils literal notranslate"><span class="pre">file://</span></code> URLs require <code class="docutils literal notranslate"><span class="pre">--allowed-local-media-path</span></code>, which also restricts bare paths to the configured directory. Public HTTP(S) references are allowed by default; use <code class="docutils literal notranslate"><span class="pre">--allowed-media-domain</span></code> to restrict them, including redirect hosts. See the <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">installation guide</span></a> and your model cookbook for setup, and <a class="reference internal" href="../../../basic_usage/tts_process_topology.html"><span class="std std-doc">TTS Process Topology</span></a> for stage placement.</p>
+<p data-eq="28">The server reads references on the server host. Bare local paths are allowed by default; <code class="docutils literal notranslate"><span class="pre">file://</span></code> URLs require <code class="docutils literal notranslate"><span class="pre">--allowed-local-media-path</span></code>, which also restricts bare paths to the configured directory. Public HTTP(S) references are allowed by default; use <code class="docutils literal notranslate"><span class="pre">--allowed-media-domain</span></code> to restrict them, including redirect hosts. See the <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">installation guide</span></a> and your model cookbook for setup, and <a class="reference internal" href="../../../basic_usage/tts_process_topology.html"><span class="std std-doc">TTS Process Topology</span></a> for stage placement.</p>
 <p><a id="b-use-curl"></a></p>
 </section>
 <section id="b-non-streaming-speech">
-<h2 data-eq="30">Non-streaming Speech</h2>
-<p data-eq="31">The default response is a complete WAV file. This CustomVoice example selects a built-in speaker and sends no reference audio. Base checkpoints require a reference clip.</p>
+<h2 data-eq="29">Non-streaming Speech</h2>
+<p data-eq="30">The default response is a complete WAV file. This CustomVoice example selects a built-in speaker and sends no reference audio. Base checkpoints require a reference clip.</p>
 <section id="b-curl">
-<h3 data-eq="32">cURL</h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="33"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="31">cURL</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="32"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",</span>
@@ -188,8 +188,8 @@ example, after installing the <a class="reference internal" href="../../../cookb
 <a id="b-basic-tts"></a></p>
 </section>
 <section id="b-python">
-<h3 data-eq="34">Python</h3>
-<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="35"><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+<h3 data-eq="33">Python</h3>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="34"><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">requests</span>
 
@@ -209,8 +209,8 @@ example, after installing the <a class="reference internal" href="../../../cookb
 </div>
 </section>
 <section id="b-openai-python-sdk">
-<h3 data-eq="36">OpenAI Python SDK</h3>
-<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="37"><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">openai</span><span class="w"> </span><span class="kn">import</span> <span class="n">OpenAI</span>
+<h3 data-eq="35">OpenAI Python SDK</h3>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="36"><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">openai</span><span class="w"> </span><span class="kn">import</span> <span class="n">OpenAI</span>
 
 <span class="n">client</span> <span class="o">=</span> <span class="n">OpenAI</span><span class="p">(</span><span class="n">base_url</span><span class="o">=</span><span class="s2">"http://localhost:8000/v1"</span><span class="p">,</span> <span class="n">api_key</span><span class="o">=</span><span class="s2">"EMPTY"</span><span class="p">)</span>
 <span class="n">response</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">audio</span><span class="o">.</span><span class="n">speech</span><span class="o">.</span><span class="n">create</span><span class="p">(</span>
@@ -225,14 +225,14 @@ example, after installing the <a class="reference internal" href="../../../cookb
 </section>
 </section>
 <section id="b-streaming">
-<h2 data-eq="38">Streaming</h2>
-<p data-eq="39">Streaming requires a model and backend that produce incremental audio. Use
+<h2 data-eq="37">Streaming</h2>
+<p data-eq="38">Streaming requires a model and backend that produce incremental audio. Use
 <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> for raw HTTP audio, or <code class="docutils literal notranslate"><span class="pre">stream_format=&quot;sse&quot;</span></code> for SSE. The latter
 enables streaming even if <code class="docutils literal notranslate"><span class="pre">stream</span></code> is omitted. Raw WAV and SSE WAV are the
 default; set <code class="docutils literal notranslate"><span class="pre">response_format=&quot;pcm&quot;</span></code> for headerless PCM.</p>
 <section id="b-raw-wav-and-pcm">
-<h3 data-eq="40">Raw WAV and PCM</h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="41"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>-N<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="39">Raw WAV and PCM</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="40"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>-N<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",</span>
@@ -245,14 +245,14 @@ default; set <code class="docutils literal notranslate"><span class="pre">respon
 <span class="w">  </span>--output<span class="w"> </span>streaming.wav
 </pre></div>
 </div>
-<p data-eq="42">Raw WAV has one streaming WAV header followed by mono 16-bit PCM. Its header
+<p data-eq="41">Raw WAV has one streaming WAV header followed by mono 16-bit PCM. Its header
 uses placeholder length fields because the final size is not yet known. Some
 file-oriented tools require a finalized WAV header; use the PCM-to-WAV client
 below when saving for those tools. With <code class="docutils literal notranslate"><span class="pre">response_format=&quot;pcm&quot;</span></code>, the body is
 headerless signed 16-bit little-endian PCM (<code class="docutils literal notranslate"><span class="pre">audio/pcm</span></code>). Both responses provide
 <code class="docutils literal notranslate"><span class="pre">X-Sample-Rate</span></code>, <code class="docutils literal notranslate"><span class="pre">X-Channels</span></code>, and <code class="docutils literal notranslate"><span class="pre">X-Bit-Depth</span></code> headers. Read the sample rate
 from the response instead of assuming it is the same for every model.</p>
-<p data-eq="43">Raw streams contain no in-band completion or error event. Once a stream ends,
+<p data-eq="42">Raw streams contain no in-band completion or error event. Once a stream ends,
 look up its <code class="docutils literal notranslate"><span class="pre">X-SGLang-Omni-Speech-Id</span></code> at
 <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/v1/audio/speech/{request_id}</span></code> for <code class="docutils literal notranslate"><span class="pre">finish_reason</span></code> and <code class="docutils literal notranslate"><span class="pre">usage</span></code>. The speech
 ID is distinct from the <code class="docutils literal notranslate"><span class="pre">X-Request-Id</span></code> correlation header. Behind a router, echo
@@ -260,11 +260,11 @@ ID is distinct from the <code class="docutils literal notranslate"><span class="
 recent outcomes are retained; a missing outcome does not prove completion.</p>
 </section>
 <section id="b-python-streaming-client">
-<h3 data-eq="44">Python Streaming Client</h3>
-<p data-eq="45">This client writes the PCM stream incrementally and finalizes the WAV header
+<h3 data-eq="43">Python Streaming Client</h3>
+<p data-eq="44">This client writes the PCM stream incrementally and finalizes the WAV header
 when it closes. It reads the format from response headers so it works with
 models at different sample rates. Install <code class="docutils literal notranslate"><span class="pre">requests</span></code> first.</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="46"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">wave</span>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="45"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">wave</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">requests</span>
 
@@ -298,8 +298,8 @@ models at different sample rates. Install <code class="docutils literal notransl
 </div>
 </section>
 <section id="b-server-sent-events-sse">
-<h3 data-eq="47">Server-Sent Events (SSE)</h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="48"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>-N<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="46">Server-Sent Events (SSE)</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="47"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>-N<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",</span>
@@ -311,7 +311,7 @@ models at different sample rates. Install <code class="docutils literal notransl
 <span class="s1">  }'</span>
 </pre></div>
 </div>
-<p data-eq="49">Each <code class="docutils literal notranslate"><span class="pre">speech.audio.delta</span></code> carries base64-encoded audio and its
+<p data-eq="48">Each <code class="docutils literal notranslate"><span class="pre">speech.audio.delta</span></code> carries base64-encoded audio and its
 <code class="docutils literal notranslate"><span class="pre">response_format</span></code>; WAV starts with one header delta. A successful stream ends
 with <code class="docutils literal notranslate"><span class="pre">speech.audio.done</span></code>, containing <code class="docutils literal notranslate"><span class="pre">finish_reason</span></code>, duration in seconds, and
 <code class="docutils literal notranslate"><span class="pre">usage</span></code> (which may be <code class="docutils literal notranslate"><span class="pre">null</span></code>). There is no <code class="docutils literal notranslate"><span class="pre">[DONE]</span></code> sentinel. The response
@@ -320,32 +320,32 @@ Errors after streaming begins use SSE events; see
 <a class="reference internal" href="#b-error-handling"><span class="std std-ref">Error Handling</span></a>.</p>
 </section>
 <section id="b-sse-event-framing">
-<h3 data-eq="50">SSE Event Framing</h3>
-<p data-eq="51">SSE responses use data-only frames by default to preserve clients that listen for the default <code class="docutils literal notranslate"><span class="pre">message</span></code> event. The client reads the JSON <code class="docutils literal notranslate"><span class="pre">type</span></code> to distinguish audio chunks, completion, and errors.</p>
-<p data-eq="52">To enable named events, add <code class="docutils literal notranslate"><span class="pre">--enable-speech-sse-named-events</span></code> when starting the server:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="53"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="49">SSE Event Framing</h3>
+<p data-eq="50">SSE responses use data-only frames by default to preserve clients that listen for the default <code class="docutils literal notranslate"><span class="pre">message</span></code> event. The client reads the JSON <code class="docutils literal notranslate"><span class="pre">type</span></code> to distinguish audio chunks, completion, and errors.</p>
+<p data-eq="51">To enable named events, add <code class="docutils literal notranslate"><span class="pre">--enable-speech-sse-named-events</span></code> when starting the server:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="52"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>examples/configs/qwen3_tts_1_7b_customvoice.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable-speech-sse-named-events<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p data-eq="54">This is a server startup flag, rather than a JSON request field. It applies to every SSE speech response from that server. Requests still select SSE with <code class="docutils literal notranslate"><span class="pre">&quot;stream_format&quot;:</span> <span class="pre">&quot;sse&quot;</span></code>; <code class="docutils literal notranslate"><span class="pre">response_format</span></code> independently selects WAV or PCM. Requests using the raw <code class="docutils literal notranslate"><span class="pre">audio</span></code> transport keep their binary response format.</p>
+<p data-eq="53">This is a server startup flag, rather than a JSON request field. It applies to every SSE speech response from that server. Requests still select SSE with <code class="docutils literal notranslate"><span class="pre">&quot;stream_format&quot;:</span> <span class="pre">&quot;sse&quot;</span></code>; <code class="docutils literal notranslate"><span class="pre">response_format</span></code> independently selects WAV or PCM. Requests using the raw <code class="docutils literal notranslate"><span class="pre">audio</span></code> transport keep their binary response format.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="55"><th class="head"><p>Server startup option</p></th>
+<tr class="row-odd" data-eq="54"><th class="head"><p>Server startup option</p></th>
 <th class="head"><p>SSE framing</p></th>
 <th class="head"><p>Client event listener</p></th>
 <th class="head"><p>JSON error <code class="docutils literal notranslate"><span class="pre">type</span></code> after streaming starts</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="56"><td><p>Flag omitted (default)</p></td>
+<tr class="row-even" data-eq="55"><td><p>Flag omitted (default)</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">data:</span></code> only</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">message</span></code>; dispatch using JSON <code class="docutils literal notranslate"><span class="pre">type</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">error</span></code></p></td>
 </tr>
-<tr class="row-odd" data-eq="57"><td><p><code class="docutils literal notranslate"><span class="pre">--enable-speech-sse-named-events</span></code></p></td>
+<tr class="row-odd" data-eq="56"><td><p><code class="docutils literal notranslate"><span class="pre">--enable-speech-sse-named-events</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">event:</span></code> followed by <code class="docutils literal notranslate"><span class="pre">data:</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">speech.audio.delta</span></code>, <code class="docutils literal notranslate"><span class="pre">speech.audio.done</span></code>, and <code class="docutils literal notranslate"><span class="pre">speech.audio.error</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">speech.audio.error</span></code></p></td>
@@ -353,34 +353,34 @@ Errors after streaming begins use SSE events; see
 </tbody>
 </table>
 </div>
-<p data-eq="58">For the same request with <code class="docutils literal notranslate"><span class="pre">&quot;stream_format&quot;:</span> <span class="pre">&quot;sse&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;response_format&quot;:</span> <span class="pre">&quot;pcm&quot;</span></code>, a successful response without the flag has this form. Audio is abbreviated and duration is illustrative; generation may produce multiple audio delta frames:</p>
-<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="59"><span></span>data: {"type":"speech.audio.delta","audio":"&lt;base64 PCM&gt;","response_format":"pcm"}
+<p data-eq="57">For the same request with <code class="docutils literal notranslate"><span class="pre">&quot;stream_format&quot;:</span> <span class="pre">&quot;sse&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;response_format&quot;:</span> <span class="pre">&quot;pcm&quot;</span></code>, a successful response without the flag has this form. Audio is abbreviated and duration is illustrative; generation may produce multiple audio delta frames:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="58"><span></span>data: {"type":"speech.audio.delta","audio":"&lt;base64 PCM&gt;","response_format":"pcm"}
 
 data: {"type":"speech.audio.done","duration":0.2,"usage":null,"finish_reason":"stop"}
 </pre></div>
 </div>
-<p data-eq="60">With the flag enabled, the same events include explicit SSE event names:</p>
-<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="61"><span></span>event: speech.audio.delta
+<p data-eq="59">With the flag enabled, the same events include explicit SSE event names:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="60"><span></span>event: speech.audio.delta
 data: {"type":"speech.audio.delta","audio":"&lt;base64 PCM&gt;","response_format":"pcm"}
 
 event: speech.audio.done
 data: {"type":"speech.audio.done","duration":0.2,"usage":null,"finish_reason":"stop"}
 </pre></div>
 </div>
-<p data-eq="62">The <code class="docutils literal notranslate"><span class="pre">event:</span></code> line controls SSE event dispatch; it is separate from the <code class="docutils literal notranslate"><span class="pre">type</span></code> field inside JSON. A client that subscribes only to <code class="docutils literal notranslate"><span class="pre">message</span></code> will not receive these named events. Enable the flag when clients subscribe to the named events or their parser handles both framing styles.</p>
+<p data-eq="61">The <code class="docutils literal notranslate"><span class="pre">event:</span></code> line controls SSE event dispatch; it is separate from the <code class="docutils literal notranslate"><span class="pre">type</span></code> field inside JSON. A client that subscribes only to <code class="docutils literal notranslate"><span class="pre">message</span></code> will not receive these named events. Enable the flag when clients subscribe to the named events or their parser handles both framing styles.</p>
 </section>
 <section id="b-websocket-speech-streaming">
-<h3 data-eq="63">WebSocket Speech Streaming</h3>
-<p data-eq="64">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech/stream</span></code> for stateful text input over a persistent
+<h3 data-eq="62">WebSocket Speech Streaming</h3>
+<p data-eq="63">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech/stream</span></code> for stateful text input over a persistent
 WebSocket. The first message must be <code class="docutils literal notranslate"><span class="pre">session.config</span></code>. Then send <code class="docutils literal notranslate"><span class="pre">input.text</span></code>
 messages. Send <code class="docutils literal notranslate"><span class="pre">input.commit</span></code> to flush the current text segment while keeping
 the WebSocket open, or finish the session with <code class="docutils literal notranslate"><span class="pre">input.done</span></code>. The server
 acknowledges the initial configuration with <code class="docutils literal notranslate"><span class="pre">session.configured</span></code>.</p>
-<p data-eq="65"><code class="docutils literal notranslate"><span class="pre">stream_audio</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">false</span></code>. With the default, each completed text
+<p data-eq="64"><code class="docutils literal notranslate"><span class="pre">stream_audio</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">false</span></code>. With the default, each completed text
 segment returns one binary audio frame between <code class="docutils literal notranslate"><span class="pre">audio.start</span></code> and <code class="docutils literal notranslate"><span class="pre">audio.done</span></code>.
 For <code class="docutils literal notranslate"><span class="pre">stream_audio=true</span></code>, <code class="docutils literal notranslate"><span class="pre">response_format</span></code> must be <code class="docutils literal notranslate"><span class="pre">pcm</span></code>, and the server sends
 incremental binary PCM frames between <code class="docutils literal notranslate"><span class="pre">audio.start</span></code> and <code class="docutils literal notranslate"><span class="pre">audio.done</span></code>.</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="66"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="65"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">websockets</span>
@@ -441,28 +441,28 @@ incremental binary PCM frames between <code class="docutils literal notranslate"
 <span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span>
 </pre></div>
 </div>
-<p data-eq="67">Each <code class="docutils literal notranslate"><span class="pre">input.commit</span></code> forces a flush of any remaining buffered text (including text that does not end at the configured sentence
+<p data-eq="66">Each <code class="docutils literal notranslate"><span class="pre">input.commit</span></code> forces a flush of any remaining buffered text (including text that does not end at the configured sentence
 or clause boundary). After all audio for that segment, the server emits
 <code class="docutils literal notranslate"><span class="pre">input.committed</span></code> with <code class="docutils literal notranslate"><span class="pre">segment_index</span></code>, <code class="docutils literal notranslate"><span class="pre">segment_sentences</span></code>, and cumulative
 <code class="docutils literal notranslate"><span class="pre">total_sentences</span></code>, then accepts more input on the same connection. An empty
 commit is valid: it flushes nothing and reports <code class="docutils literal notranslate"><span class="pre">segment_sentences:</span> <span class="pre">0</span></code>.
 <code class="docutils literal notranslate"><span class="pre">input.done</span></code> performs the same final buffer flush, emits <code class="docutils literal notranslate"><span class="pre">session.done</span></code>, and
 closes the WebSocket.</p>
-<p data-eq="68"><code class="docutils literal notranslate"><span class="pre">split_granularity</span></code> can be <code class="docutils literal notranslate"><span class="pre">sentence</span></code> or <code class="docutils literal notranslate"><span class="pre">clause</span></code>. Unknown message types and
+<p data-eq="67"><code class="docutils literal notranslate"><span class="pre">split_granularity</span></code> can be <code class="docutils literal notranslate"><span class="pre">sentence</span></code> or <code class="docutils literal notranslate"><span class="pre">clause</span></code>. Unknown message types and
 malformed JSON return a WebSocket <code class="docutils literal notranslate"><span class="pre">error</span></code> event. Missing or invalid initial
 configuration returns an error and closes the session.</p>
 </section>
 </section>
 <section id="b-voice-cloning">
-<h2 data-eq="69">Voice Cloning</h2>
-<p data-eq="70">Models that accept reference audio can use <code class="docutils literal notranslate"><span class="pre">references</span></code>, with an <code class="docutils literal notranslate"><span class="pre">audio_path</span></code>
+<h2 data-eq="68">Voice Cloning</h2>
+<p data-eq="69">Models that accept reference audio can use <code class="docutils literal notranslate"><span class="pre">references</span></code>, with an <code class="docutils literal notranslate"><span class="pre">audio_path</span></code>
 and optionally the reference transcript as <code class="docutils literal notranslate"><span class="pre">text</span></code>. <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> and <code class="docutils literal notranslate"><span class="pre">ref_text</span></code>
 are shorthand for the first reference on models supporting these fields.
 Requirements vary: some require a transcript, others use it only for a particular task. Consult the model cookbook. A reference can be a server-local path, data URL, or HTTP URL allowed by the server’s media policy.</p>
 <section id="b-qwen3-tts-base-voice-cloning">
-<h3 data-eq="71">Qwen3-TTS Base Voice Cloning</h3>
-<p data-eq="72">CustomVoice rejects reference audio. Start the Base checkpoint for this request, instead of the CustomVoice server above. The clip below is from <a class="reference external" href="https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini"><code class="docutils literal notranslate"><span class="pre">seed-tts-eval-mini</span></code></a>. <code class="docutils literal notranslate"><span class="pre">references</span></code> accepts <code class="docutils literal notranslate"><span class="pre">audio_path</span></code> (a local path, file URL, data URL, or HTTP URL) and <code class="docutils literal notranslate"><span class="pre">text</span></code> (transcript of that audio). Supplying the transcript selects in-context cloning.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="73"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="70">Qwen3-TTS Base Voice Cloning</h3>
+<p data-eq="71">CustomVoice rejects reference audio. Start the Base checkpoint for this request, instead of the CustomVoice server above. The clip below is from <a class="reference external" href="https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini"><code class="docutils literal notranslate"><span class="pre">seed-tts-eval-mini</span></code></a>. <code class="docutils literal notranslate"><span class="pre">references</span></code> accepts <code class="docutils literal notranslate"><span class="pre">audio_path</span></code> (a local path, file URL, data URL, or HTTP URL) and <code class="docutils literal notranslate"><span class="pre">text</span></code> (transcript of that audio). Supplying the transcript selects in-context cloning.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="72"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-1.7B-Base<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>examples/configs/qwen3_tts_1_7b.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--allowed-media-domain<span class="w"> </span>huggingface.co<span class="w"> </span><span class="se">\</span>
@@ -470,7 +470,7 @@ Requirements vary: some require a transcript, others use it only for a particula
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="74"><span></span>curl<span class="w"> </span>--fail-with-body<span class="w"> </span>-sS<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="73"><span></span>curl<span class="w"> </span>--fail-with-body<span class="w"> </span>-sS<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",</span>
@@ -484,24 +484,24 @@ Requirements vary: some require a transcript, others use it only for a particula
 <span class="w">  </span>--output<span class="w"> </span>output.wav
 </pre></div>
 </div>
-<p data-eq="75">To stream the same reference, add <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> and use the <a class="reference internal" href="#b-streaming"><span class="std std-ref">streaming examples</span></a>. The example allows <code class="docutils literal notranslate"><span class="pre">us.aws.cdn.hf.co</span></code>, the redirect host observed for this clip; if the download redirects to a different host, allow that host too.</p>
+<p data-eq="74">To stream the same reference, add <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> and use the <a class="reference internal" href="#b-streaming"><span class="std std-ref">streaming examples</span></a>. The example allows <code class="docutils literal notranslate"><span class="pre">us.aws.cdn.hf.co</span></code>, the redirect host observed for this clip; if the download redirects to a different host, allow that host too.</p>
 </section>
 </section>
 <section id="b-voice-design">
-<h2 data-eq="76">Voice Design</h2>
-<p data-eq="77">Voice design generates a voice from a text description without reference audio. Support and required fields vary by model. Describing a voice is different from controlling the speaking style of a preset or reference voice.</p>
+<h2 data-eq="75">Voice Design</h2>
+<p data-eq="76">Voice design generates a voice from a text description without reference audio. Support and required fields vary by model. Describing a voice is different from controlling the speaking style of a preset or reference voice.</p>
 <section id="b-qwen3-tts-voicedesign">
-<h3 data-eq="78">Qwen3-TTS VoiceDesign</h3>
-<p data-eq="79">This example requires the 1.7B VoiceDesign checkpoint, not CustomVoice or Base. The <code class="docutils literal notranslate"><span class="pre">task_type:</span> <span class="pre">&quot;VoiceDesign&quot;</span></code> setting is specific to Qwen3-TTS.</p>
-<p data-eq="80">Launch VoiceDesign:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="81"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="77">Qwen3-TTS VoiceDesign</h3>
+<p data-eq="78">This example requires the 1.7B VoiceDesign checkpoint, not CustomVoice or Base. The <code class="docutils literal notranslate"><span class="pre">task_type:</span> <span class="pre">&quot;VoiceDesign&quot;</span></code> setting is specific to Qwen3-TTS.</p>
+<p data-eq="79">Launch VoiceDesign:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="80"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>examples/configs/qwen3_tts_1_7b_voicedesign.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p data-eq="82">After <code class="docutils literal notranslate"><span class="pre">/health</span></code> returns HTTP 200, provide the text to speak in <code class="docutils literal notranslate"><span class="pre">input</span></code> and a non-empty voice description in <code class="docutils literal notranslate"><span class="pre">instructions</span></code>. Omit <code class="docutils literal notranslate"><span class="pre">voice</span></code> and reference-audio fields.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="83"><span></span>curl<span class="w"> </span>--fail-with-body<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<p data-eq="81">After <code class="docutils literal notranslate"><span class="pre">/health</span></code> returns HTTP 200, provide the text to speak in <code class="docutils literal notranslate"><span class="pre">input</span></code> and a non-empty voice description in <code class="docutils literal notranslate"><span class="pre">instructions</span></code>. Omit <code class="docutils literal notranslate"><span class="pre">voice</span></code> and reference-audio fields.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="82"><span></span>curl<span class="w"> </span>--fail-with-body<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",</span>
@@ -512,21 +512,21 @@ Requirements vary: some require a transcript, others use it only for a particula
 <span class="w">  </span>--output<span class="w"> </span>designed-voice.wav
 </pre></div>
 </div>
-<p data-eq="84">To stream the generated speech, add <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> and use the <a class="reference internal" href="#b-streaming"><span class="std std-ref">streaming examples</span></a>. See the <a class="reference internal" href="../../../cookbook/qwen3_tts.html#voicedesign"><span class="std std-ref">Qwen3-TTS cookbook</span></a> for model selection and configuration details.</p>
+<p data-eq="83">To stream the generated speech, add <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> and use the <a class="reference internal" href="#b-streaming"><span class="std std-ref">streaming examples</span></a>. See the <a class="reference internal" href="../../../cookbook/qwen3_tts.html#voicedesign"><span class="std std-ref">Qwen3-TTS cookbook</span></a> for model selection and configuration details.</p>
 </section>
 </section>
 <section id="b-batch-speech">
-<h2 data-eq="85">Batch Speech</h2>
-<p data-eq="86">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech/batch</span></code> when one request should synthesize several
+<h2 data-eq="84">Batch Speech</h2>
+<p data-eq="85">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech/batch</span></code> when one request should synthesize several
 independent utterances. Batch defaults are merged with each item. Item fields
 override the defaults, and each item runs through the normal <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code>
 path.</p>
-<p data-eq="87">Batch speech does not support streaming, including <code class="docutils literal notranslate"><span class="pre">stream_format=&quot;sse&quot;</span></code>.
+<p data-eq="86">Batch speech does not support streaming, including <code class="docutils literal notranslate"><span class="pre">stream_format=&quot;sse&quot;</span></code>.
 It returns a single JSON response containing the completed results. For streaming
 output, use <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code>. The server accepts up to 32 items by default;
 set <code class="docutils literal notranslate"><span class="pre">--tts-batch-max-items</span></code> at startup to change the envelope limit.</p>
-<p data-eq="88">CustomVoice rejects <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> on a batch item. A Base server accepts it, using the same reference fields as <a class="reference internal" href="#b-qwen3-tts-base-voice-cloning"><span class="std std-ref">Qwen3-TTS Base voice cloning</span></a>.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="89"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech/batch<span class="w"> </span><span class="se">\</span>
+<p data-eq="87">CustomVoice rejects <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> on a batch item. A Base server accepts it, using the same reference fields as <a class="reference internal" href="#b-qwen3-tts-base-voice-cloning"><span class="std std-ref">Qwen3-TTS Base voice cloning</span></a>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="88"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech/batch<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",</span>
@@ -541,21 +541,21 @@ set <code class="docutils literal notranslate"><span class="pre">--tts-batch-max
 <span class="s1">  }'</span>
 </pre></div>
 </div>
-<p data-eq="90">The response preserves item order. Successful items contain base64-encoded
+<p data-eq="89">The response preserves item order. Successful items contain base64-encoded
 audio bytes and the selected media type. Failed items contain an OpenAI-style
 error object at the item level. Invalid batch envelopes, such as too many
 items, fail the HTTP request.</p>
 </section>
 <section id="b-uploaded-voices">
-<h2 data-eq="91">Uploaded Voices</h2>
-<p data-eq="92">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/voices</span></code> to register reference clips once and reuse them by name
+<h2 data-eq="90">Uploaded Voices</h2>
+<p data-eq="91">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/voices</span></code> to register reference clips once and reuse them by name
 in later <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> requests. Uploaded samples are stored as
 <code class="docutils literal notranslate"><span class="pre">.safetensors</span></code> files under <code class="docutils literal notranslate"><span class="pre">SPEAKER_SAMPLES_DIR</span></code> and are restored when the
 server restarts. If <code class="docutils literal notranslate"><span class="pre">SPEAKER_SAMPLES_DIR</span></code> is not set, the server uses
 <code class="docutils literal notranslate"><span class="pre">~/.cache/sglang-omni/speakers</span></code>. <code class="docutils literal notranslate"><span class="pre">SPEAKER_MAX_UPLOADED</span></code> limits the number of
 stored voices and defaults to <code class="docutils literal notranslate"><span class="pre">1000</span></code>.</p>
-<p data-eq="93">Upload a voice sample:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="94"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/voices<span class="w"> </span><span class="se">\</span>
+<p data-eq="92">Upload a voice sample:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="93"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/voices<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-F<span class="w"> </span><span class="s2">"name=narrator"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-F<span class="w"> </span><span class="s2">"consent=consent-recording-id"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-F<span class="w"> </span><span class="s2">"ref_text=Transcript of the uploaded reference clip."</span><span class="w"> </span><span class="se">\</span>
@@ -563,12 +563,12 @@ stored voices and defaults to <code class="docutils literal notranslate"><span c
 <span class="w">  </span>-F<span class="w"> </span><span class="s2">"audio_sample=@reference.wav;type=audio/wav"</span>
 </pre></div>
 </div>
-<p data-eq="95">List preset and uploaded voices:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="96"><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/voices
+<p data-eq="94">List preset and uploaded voices:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="95"><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/voices
 </pre></div>
 </div>
-<p data-eq="97">For CustomVoice, the response’s <code class="docutils literal notranslate"><span class="pre">voices</span></code> list contains <code class="docutils literal notranslate"><span class="pre">default</span></code> and the served checkpoint’s built-in speakers. Uploaded reference voices are not used for CustomVoice synthesis. Reuse an uploaded voice from a Base server:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="98"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<p data-eq="96">For CustomVoice, the response’s <code class="docutils literal notranslate"><span class="pre">voices</span></code> list contains <code class="docutils literal notranslate"><span class="pre">default</span></code> and the served checkpoint’s built-in speakers. Uploaded reference voices are not used for CustomVoice synthesis. Reuse an uploaded voice from a Base server:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="97"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",</span>
@@ -579,169 +579,169 @@ stored voices and defaults to <code class="docutils literal notranslate"><span c
 <span class="w">  </span>--output<span class="w"> </span>narrator.wav
 </pre></div>
 </div>
-<p data-eq="99">Delete an uploaded voice:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="100"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span>http://localhost:8000/v1/audio/voices/narrator
+<p data-eq="98">Delete an uploaded voice:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="99"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span>http://localhost:8000/v1/audio/voices/narrator
 </pre></div>
 </div>
-<p data-eq="101">Accepted upload formats are WAV, MP3, FLAC, OGG, AAC, WebM, and MP4. Each file
+<p data-eq="100">Accepted upload formats are WAV, MP3, FLAC, OGG, AAC, WebM, and MP4. Each file
 must be at most 10 MiB and contain 1-30 seconds of non-silent reference audio.
 Uploading the same <code class="docutils literal notranslate"><span class="pre">name</span></code> overwrites the previous sample. Deleting a voice
 removes the persisted sample. The list response includes API-process
 <code class="docutils literal notranslate"><span class="pre">cache_stats</span></code> for uploaded-voice reference lookup observability.</p>
 </section>
 <section id="b-request-parameters">
-<h2 data-eq="102">Request Parameters</h2>
-<p data-eq="103">These fields are accepted by the shared speech endpoint. Model support and defaults vary; consult the relevant cookbook before relying on a model-specific field.</p>
+<h2 data-eq="101">Request Parameters</h2>
+<p data-eq="102">These fields are accepted by the shared speech endpoint. Model support and defaults vary; consult the relevant cookbook before relying on a model-specific field.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="104"><th class="head"><p>Parameter</p></th>
+<tr class="row-odd" data-eq="103"><th class="head"><p>Parameter</p></th>
 <th class="head"><p>Type</p></th>
 <th class="head"><p>Default</p></th>
 <th class="head"><p>Description</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="105"><td><p><code class="docutils literal notranslate"><span class="pre">model</span></code></p></td>
+<tr class="row-even" data-eq="104"><td><p><code class="docutils literal notranslate"><span class="pre">model</span></code></p></td>
 <td><p>string</p></td>
 <td><p>served model</p></td>
 <td><p>Served model identifier</p></td>
 </tr>
-<tr class="row-odd" data-eq="106"><td><p><code class="docutils literal notranslate"><span class="pre">input</span></code></p></td>
+<tr class="row-odd" data-eq="105"><td><p><code class="docutils literal notranslate"><span class="pre">input</span></code></p></td>
 <td><p>string</p></td>
 <td><p>(required)</p></td>
 <td><p>Text to synthesize</p></td>
 </tr>
-<tr class="row-even" data-eq="107"><td><p><code class="docutils literal notranslate"><span class="pre">voice</span></code></p></td>
+<tr class="row-even" data-eq="106"><td><p><code class="docutils literal notranslate"><span class="pre">voice</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">&quot;default&quot;</span></code></p></td>
 <td><p>Preset or uploaded voice identifier</p></td>
 </tr>
-<tr class="row-odd" data-eq="108"><td><p><code class="docutils literal notranslate"><span class="pre">response_format</span></code></p></td>
+<tr class="row-odd" data-eq="107"><td><p><code class="docutils literal notranslate"><span class="pre">response_format</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">&quot;wav&quot;</span></code></p></td>
 <td><p>Output audio format: <code class="docutils literal notranslate"><span class="pre">wav</span></code>, <code class="docutils literal notranslate"><span class="pre">mp3</span></code>, <code class="docutils literal notranslate"><span class="pre">flac</span></code>, <code class="docutils literal notranslate"><span class="pre">pcm</span></code>, <code class="docutils literal notranslate"><span class="pre">aac</span></code>, or <code class="docutils literal notranslate"><span class="pre">opus</span></code>. Explicit values override the default in every mode. HTTP streaming accepts only <code class="docutils literal notranslate"><span class="pre">wav</span></code> or <code class="docutils literal notranslate"><span class="pre">pcm</span></code></p></td>
 </tr>
-<tr class="row-even" data-eq="109"><td><p><code class="docutils literal notranslate"><span class="pre">sample_rate</span></code></p></td>
+<tr class="row-even" data-eq="108"><td><p><code class="docutils literal notranslate"><span class="pre">sample_rate</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Requested output rate in Hz for the Python server, from <code class="docutils literal notranslate"><span class="pre">7350</span></code> to <code class="docutils literal notranslate"><span class="pre">192000</span></code> subject to the format’s encoder limits. For example, pass <code class="docutils literal notranslate"><span class="pre">8000</span></code> for 8 kHz</p></td>
 </tr>
-<tr class="row-odd" data-eq="110"><td><p><code class="docutils literal notranslate"><span class="pre">speed</span></code></p></td>
+<tr class="row-odd" data-eq="109"><td><p><code class="docutils literal notranslate"><span class="pre">speed</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
 <td><p>Playback speed multiplier from <code class="docutils literal notranslate"><span class="pre">0.25</span></code> to <code class="docutils literal notranslate"><span class="pre">4.0</span></code></p></td>
 </tr>
-<tr class="row-even" data-eq="111"><td><p><code class="docutils literal notranslate"><span class="pre">stream</span></code></p></td>
+<tr class="row-even" data-eq="110"><td><p><code class="docutils literal notranslate"><span class="pre">stream</span></code></p></td>
 <td><p>bool</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p>Enable raw WAV streaming by default. Set <code class="docutils literal notranslate"><span class="pre">response_format=&quot;pcm&quot;</span></code> for raw PCM, or <code class="docutils literal notranslate"><span class="pre">stream_format=&quot;sse&quot;</span></code> for SSE events</p></td>
 </tr>
-<tr class="row-odd" data-eq="112"><td><p><code class="docutils literal notranslate"><span class="pre">stream_format</span></code></p></td>
+<tr class="row-odd" data-eq="111"><td><p><code class="docutils literal notranslate"><span class="pre">stream_format</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">&quot;audio&quot;</span></code></p></td>
 <td><p>Streaming transport: <code class="docutils literal notranslate"><span class="pre">audio</span></code> returns raw WAV or PCM bytes when streaming is enabled; <code class="docutils literal notranslate"><span class="pre">sse</span></code> enables SSE even when <code class="docutils literal notranslate"><span class="pre">stream</span></code> is omitted or false. SSE uses data-only <code class="docutils literal notranslate"><span class="pre">message</span></code> events by default. The server startup flag <code class="docutils literal notranslate"><span class="pre">--enable-speech-sse-named-events</span></code> selects the framing and error type shown in the <a class="reference internal" href="#b-sse-event-framing"><span class="std std-ref">SSE Event Framing table</span></a></p></td>
 </tr>
-<tr class="row-even" data-eq="113"><td><p><code class="docutils literal notranslate"><span class="pre">initial_codec_chunk_frames</span></code></p></td>
+<tr class="row-even" data-eq="112"><td><p><code class="docutils literal notranslate"><span class="pre">initial_codec_chunk_frames</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific first streaming chunk override. Qwen3-TTS, Higgs, MOSS-TTS Local, and Zonos2 document support; <code class="docutils literal notranslate"><span class="pre">0</span></code> selects their steady chunk size. Ming-Omni-TTS rejects this field</p></td>
 </tr>
-<tr class="row-odd" data-eq="114"><td><p><code class="docutils literal notranslate"><span class="pre">stream_codec_output</span></code></p></td>
+<tr class="row-odd" data-eq="113"><td><p><code class="docutils literal notranslate"><span class="pre">stream_codec_output</span></code></p></td>
 <td><p>bool</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
 <td><p>Qwen3-TTS only. Forward codec frames to the vocoder as they are generated. Set <code class="docutils literal notranslate"><span class="pre">false</span></code> to restore whole-utterance decoding for CustomVoice / VoiceDesign</p></td>
 </tr>
-<tr class="row-even" data-eq="115"><td><p><code class="docutils literal notranslate"><span class="pre">suppress_bootstrap_silence</span></code></p></td>
+<tr class="row-even" data-eq="114"><td><p><code class="docutils literal notranslate"><span class="pre">suppress_bootstrap_silence</span></code></p></td>
 <td><p>bool</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
 <td><p>Qwen3-TTS only. Withhold the silent bootstrap codec frame’s audio from streamed CustomVoice output on validated voice/language pairs; an audible first frame is always emitted unchanged. Set <code class="docutils literal notranslate"><span class="pre">false</span></code> to keep the leading silence</p></td>
 </tr>
-<tr class="row-odd" data-eq="116"><td><p><code class="docutils literal notranslate"><span class="pre">references</span></code></p></td>
+<tr class="row-odd" data-eq="115"><td><p><code class="docutils literal notranslate"><span class="pre">references</span></code></p></td>
 <td><p>list</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Reference audio for voice cloning. Each item has <code class="docutils literal notranslate"><span class="pre">audio_path</span></code> (local path / file URL / data URL / remote URL) and <code class="docutils literal notranslate"><span class="pre">text</span></code>. For Qwen3-TTS Base, the only item may instead carry <code class="docutils literal notranslate"><span class="pre">speaker_embedding</span></code>: the x-vector the same checkpoint’s speaker encoder computes from the clip, 1024 numbers for 0.6B and 2048 for 1.7B, each finite in the model’s dtype, which implies x-vector-only mode</p></td>
 </tr>
-<tr class="row-even" data-eq="117"><td><p><code class="docutils literal notranslate"><span class="pre">ref_audio</span></code></p></td>
+<tr class="row-even" data-eq="116"><td><p><code class="docutils literal notranslate"><span class="pre">ref_audio</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Reference audio path / URL / base64 string. Equivalent to <code class="docutils literal notranslate"><span class="pre">references[0].audio_path</span></code></p></td>
 </tr>
-<tr class="row-odd" data-eq="118"><td><p><code class="docutils literal notranslate"><span class="pre">ref_text</span></code></p></td>
+<tr class="row-odd" data-eq="117"><td><p><code class="docutils literal notranslate"><span class="pre">ref_text</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Transcript for <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code>. Equivalent to <code class="docutils literal notranslate"><span class="pre">references[0].text</span></code></p></td>
 </tr>
-<tr class="row-even" data-eq="119"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
+<tr class="row-even" data-eq="118"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific language hint; supported values vary by model</p></td>
 </tr>
-<tr class="row-odd" data-eq="120"><td><p><code class="docutils literal notranslate"><span class="pre">task_type</span></code></p></td>
+<tr class="row-odd" data-eq="119"><td><p><code class="docutils literal notranslate"><span class="pre">task_type</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific task selector; Qwen3-TTS supports <code class="docutils literal notranslate"><span class="pre">Base</span></code>, <code class="docutils literal notranslate"><span class="pre">CustomVoice</span></code>, and <code class="docutils literal notranslate"><span class="pre">VoiceDesign</span></code></p></td>
 </tr>
-<tr class="row-even" data-eq="121"><td><p><code class="docutils literal notranslate"><span class="pre">instructions</span></code></p></td>
+<tr class="row-even" data-eq="120"><td><p><code class="docutils literal notranslate"><span class="pre">instructions</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific style or voice instructions</p></td>
 </tr>
-<tr class="row-odd" data-eq="122"><td><p><code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code></p></td>
+<tr class="row-odd" data-eq="121"><td><p><code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Maximum number of generated tokens</p></td>
 </tr>
-<tr class="row-even" data-eq="123"><td><p><code class="docutils literal notranslate"><span class="pre">token_count</span></code></p></td>
+<tr class="row-even" data-eq="122"><td><p><code class="docutils literal notranslate"><span class="pre">token_count</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific duration token target</p></td>
 </tr>
-<tr class="row-odd" data-eq="124"><td><p><code class="docutils literal notranslate"><span class="pre">duration_tokens</span></code></p></td>
+<tr class="row-odd" data-eq="123"><td><p><code class="docutils literal notranslate"><span class="pre">duration_tokens</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Alias-style duration token target for models that expose duration control</p></td>
 </tr>
-<tr class="row-even" data-eq="125"><td><p><code class="docutils literal notranslate"><span class="pre">x_vector_only_mode</span></code></p></td>
+<tr class="row-even" data-eq="124"><td><p><code class="docutils literal notranslate"><span class="pre">x_vector_only_mode</span></code></p></td>
 <td><p>bool</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Qwen3-TTS Base speaker-embedding mode</p></td>
 </tr>
-<tr class="row-odd" data-eq="126"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
+<tr class="row-odd" data-eq="125"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Sampling temperature</p></td>
 </tr>
-<tr class="row-even" data-eq="127"><td><p><code class="docutils literal notranslate"><span class="pre">top_p</span></code></p></td>
+<tr class="row-even" data-eq="126"><td><p><code class="docutils literal notranslate"><span class="pre">top_p</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Top-p sampling</p></td>
 </tr>
-<tr class="row-odd" data-eq="128"><td><p><code class="docutils literal notranslate"><span class="pre">top_k</span></code></p></td>
+<tr class="row-odd" data-eq="127"><td><p><code class="docutils literal notranslate"><span class="pre">top_k</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Top-k sampling</p></td>
 </tr>
-<tr class="row-even" data-eq="129"><td><p><code class="docutils literal notranslate"><span class="pre">epsilon_cutoff</span></code></p></td>
+<tr class="row-even" data-eq="128"><td><p><code class="docutils literal notranslate"><span class="pre">epsilon_cutoff</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific sampling cutoff</p></td>
 </tr>
-<tr class="row-odd" data-eq="130"><td><p><code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code></p></td>
+<tr class="row-odd" data-eq="129"><td><p><code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Repetition penalty</p></td>
 </tr>
-<tr class="row-even" data-eq="131"><td><p><code class="docutils literal notranslate"><span class="pre">seed</span></code></p></td>
+<tr class="row-even" data-eq="130"><td><p><code class="docutils literal notranslate"><span class="pre">seed</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific. Qwen3-TTS Base accepts request-scoped seed, Voxtral TTS currently rejects seed</p></td>
 </tr>
-<tr class="row-odd" data-eq="132"><td><p><code class="docutils literal notranslate"><span class="pre">stage_params</span></code></p></td>
+<tr class="row-odd" data-eq="131"><td><p><code class="docutils literal notranslate"><span class="pre">stage_params</span></code></p></td>
 <td><p>object</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific stage overrides; see the model cookbook</p></td>
 </tr>
-<tr class="row-even" data-eq="133"><td><p><code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details</span></code></p></td>
+<tr class="row-even" data-eq="132"><td><p><code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details</span></code></p></td>
 <td><p>bool</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p>With a speculative draft, return this request’s acceptance statistics: <code class="docutils literal notranslate"><span class="pre">X-SGLang-Omni-Spec-*</span></code> headers on buffered audio, <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code> on <code class="docutils literal notranslate"><span class="pre">speech.audio.done</span></code> and on the raw audio outcome</p></td>
@@ -749,13 +749,13 @@ removes the persisted sample. The list response includes API-process
 </tbody>
 </table>
 </div>
-<p data-eq="134">The Python server also accepts <code class="docutils literal notranslate"><span class="pre">sample_rate</span></code> in batch defaults, batch items, and WebSocket session configuration. WAV and PCM accept any rate in the supported range. FLAC rates above <code class="docutils literal notranslate"><span class="pre">65535</span></code> Hz must be divisible by 10. AAC and MP3 accept rates supported by their encoders, and explicit Opus output uses <code class="docutils literal notranslate"><span class="pre">48000</span></code> Hz. The server rejects unsupported explicit rates before synthesis.</p>
-<p data-eq="135">Omitting <code class="docutils literal notranslate"><span class="pre">sample_rate</span></code> uses the model’s native rate where the encoder supports it. Compressed encoders may adapt that rate, such as Opus playback at 48 kHz. WAV headers, HTTP <code class="docutils literal notranslate"><span class="pre">X-Sample-Rate</span></code>, batch result <code class="docutils literal notranslate"><span class="pre">sample_rate</span></code>, and WebSocket <code class="docutils literal notranslate"><span class="pre">audio.start.sample_rate</span></code> report the delivered rate.</p>
+<p data-eq="133">The Python server also accepts <code class="docutils literal notranslate"><span class="pre">sample_rate</span></code> in batch defaults, batch items, and WebSocket session configuration. WAV and PCM accept any rate in the supported range. FLAC rates above <code class="docutils literal notranslate"><span class="pre">65535</span></code> Hz must be divisible by 10. AAC and MP3 accept rates supported by their encoders, and explicit Opus output uses <code class="docutils literal notranslate"><span class="pre">48000</span></code> Hz. The server rejects unsupported explicit rates before synthesis.</p>
+<p data-eq="134">Omitting <code class="docutils literal notranslate"><span class="pre">sample_rate</span></code> uses the model’s native rate where the encoder supports it. Compressed encoders may adapt that rate, such as Opus playback at 48 kHz. WAV headers, HTTP <code class="docutils literal notranslate"><span class="pre">X-Sample-Rate</span></code>, batch result <code class="docutils literal notranslate"><span class="pre">sample_rate</span></code>, and WebSocket <code class="docutils literal notranslate"><span class="pre">audio.start.sample_rate</span></code> report the delivered rate.</p>
 </section>
 <section id="b-error-handling">
-<h2 data-eq="136">Error Handling</h2>
-<p data-eq="137">Invalid speech requests return an OpenAI-style error envelope. For example, streaming with <code class="docutils literal notranslate"><span class="pre">response_format=&quot;mp3&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;flac&quot;</span></code> returns HTTP 400:</p>
-<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="138"><span></span><span class="p">{</span>
+<h2 data-eq="135">Error Handling</h2>
+<p data-eq="136">Invalid speech requests return an OpenAI-style error envelope. For example, streaming with <code class="docutils literal notranslate"><span class="pre">response_format=&quot;mp3&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;flac&quot;</span></code> returns HTTP 400:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="137"><span></span><span class="p">{</span>
 <span class="w">  </span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"message"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Streaming requires response_format='pcm' or 'wav'"</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"BadRequestError"</span><span class="p">,</span>
@@ -765,33 +765,33 @@ removes the persisted sample. The list response includes API-process
 <span class="p">}</span>
 </pre></div>
 </div>
-<p data-eq="139">Validation and generation failures before the first chunk return HTTP errors.
+<p data-eq="138">Validation and generation failures before the first chunk return HTTP errors.
 After an SSE response has started, failures arrive as an <code class="docutils literal notranslate"><span class="pre">error</span></code> or
 <code class="docutils literal notranslate"><span class="pre">speech.audio.error</span></code> event, depending on the framing mode, instead of a done
 event. If audio was already emitted, the event includes <code class="docutils literal notranslate"><span class="pre">partial_audio:</span> <span class="pre">true</span></code>
 and <code class="docutils literal notranslate"><span class="pre">action:</span> <span class="pre">&quot;discard&quot;</span></code>. A raw audio stream has no in-band error message; use
 the outcome lookup described above and treat a missing outcome as unknown.</p>
 <p><a id="b-h200-seedtts-benchmark-commands"></a></p>
-<p data-eq="140">For SeedTTS benchmarking, see the <a class="reference internal" href="../../../developer_reference/tts_bench.html"><span class="std std-doc">TTS benchmark reference</span></a>
+<p data-eq="139">For SeedTTS benchmarking, see the <a class="reference internal" href="../../../developer_reference/tts_bench.html"><span class="std std-doc">TTS benchmark reference</span></a>
 and the model-specific cookbook. Results depend on the checkpoint, hardware,
 reference inputs, and workload.</p>
 </section>
 <section id="b-interactive-playground">
-<h2 data-eq="141">Interactive Playground</h2>
-<p data-eq="142">SGLang-Omni ships with a Gradio-based playground for interactive TTS experimentation:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="143"><span></span>./playground/s2pro/start.sh
+<h2 data-eq="140">Interactive Playground</h2>
+<p data-eq="141">SGLang-Omni ships with a Gradio-based playground for interactive TTS experimentation:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="142"><span></span>./playground/s2pro/start.sh
 </pre></div>
 </div>
-<p data-eq="144">The playground now exposes two demo modes against the same S2 Pro backend:</p>
+<p data-eq="143">The playground now exposes two demo modes against the same S2 Pro backend:</p>
 <ul class="simple">
-<li><p data-eq="145"><code class="docutils literal notranslate"><span class="pre">Non-Streaming</span></code> starts a standard request and shows the final WAV after generation finishes.</p></li>
-<li><p data-eq="146"><code class="docutils literal notranslate"><span class="pre">Streaming</span></code> consumes the <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> raw PCM stream, converts incremental chunks for playback, and also writes a final combined WAV artifact for inspection.</p></li>
+<li><p data-eq="144"><code class="docutils literal notranslate"><span class="pre">Non-Streaming</span></code> starts a standard request and shows the final WAV after generation finishes.</p></li>
+<li><p data-eq="145"><code class="docutils literal notranslate"><span class="pre">Streaming</span></code> consumes the <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> raw PCM stream, converts incremental chunks for playback, and also writes a final combined WAV artifact for inspection.</p></li>
 </ul>
-<p data-eq="147">The launcher starts the backend first, waits for <code class="docutils literal notranslate"><span class="pre">/health</span></code>, then starts the Gradio UI with:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="148"><span></span>python<span class="w"> </span>-m<span class="w"> </span>playground.s2pro.app<span class="w"> </span>--api-base<span class="w"> </span>http://localhost:8000
+<p data-eq="146">The launcher starts the backend first, waits for <code class="docutils literal notranslate"><span class="pre">/health</span></code>, then starts the Gradio UI with:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="147"><span></span>python<span class="w"> </span>-m<span class="w"> </span>playground.s2pro.app<span class="w"> </span>--api-base<span class="w"> </span>http://localhost:8000
 </pre></div>
 </div>
-<p data-eq="149">A demo play video is available <a class="reference external" href="https://x.com/lmsysorg/status/2031412267213008984/video/1">here</a>. We highly recommend using playground since audio data is hard to interact with by CLI.</p>
+<p data-eq="148">A demo play video is available <a class="reference external" href="https://x.com/lmsysorg/status/2031412267213008984/video/1">here</a>. We highly recommend using playground since audio data is hard to interact with by CLI.</p>
 </section>
 </section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-tts-model-usage">
 <h1 data-eq="1">TTS Model Usage</h1>
@@ -844,6 +844,14 @@ model you are serving.</p>
 <td><p>Yes</p></td>
 <td><p>One reference clip; cloning, cross-lingual and instruction modes</p></td>
 </tr>
+<tr class="mk mk-add row-odd" data-mk="h-4107"><td><p><a class="reference internal" href="../../../cookbook/gpt_sovits.html"><span class="std std-doc">GPT-SoVITS</span></a></p></td>
+<td><p>Yes</p></td>
+<td><p>One 3 to 10 second reference clip and its transcript are required; Chinese, English or mixed text; 32 kHz for v2, v2Pro and v2ProPlus, 48 kHz for V5</p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-4447"><td><p><a class="reference internal" href="../../../cookbook/voxcpm.html"><span class="std std-doc">VoxCPM</span></a></p></td>
+<td><p>Yes</p></td>
+<td><p>VoxCPM 1.0, 1.5 and 2, each with its own config; optional reference; only VoxCPM2 clones without a transcript</p></td>
+</tr>
 <tr class="row-odd" data-eq="13"><td><p><a class="reference internal" href="../../../cookbook/moss_tts.html"><span class="std std-doc">MOSS-TTS</span></a></p></td>
 <td><p>Yes</p></td>
 <td><p>Optional reference and model-specific duration control</p></td>
@@ -884,45 +892,53 @@ model you are serving.</p>
 <td><p>Yes</p></td>
 <td><p>Reference cloning and model-specific chunk configuration</p></td>
 </tr>
-<tr class="row-odd" data-eq="23"><td><p><a class="reference internal" href="../../../cookbook/zonos3.html"><span class="std std-doc">Zonos3</span></a></p></td>
+<tr class="mk mk-chg row-odd" data-mk="h-7515"><td><p><a class="reference internal" href="../../../cookbook/zonos3.html"><span class="std std-doc">Zonos3</span></a></p></td>
 <td><p>Yes</p></td>
-<td><p>Optional reference clip; no transcript needed</p></td>
+<td><p>ZONOS3-Mini and ZONOS3-Small; optional reference audio, no transcript needed</p></td>
 </tr>
-<tr class="mk mk-add row-even" data-mk="h-7110"><td><p><a class="reference internal" href="../../../cookbook/irodori_tts.html"><span class="std std-doc">Irodori-TTS</span></a></p></td>
+<tr class="mk mk-add row-even" data-mk="h-7775"><td><p><a class="reference internal" href="../../../cookbook/irodori_tts.html"><span class="std std-doc">Irodori-TTS</span></a></p></td>
 <td><p>No</p></td>
 <td><p>Japanese; optional reference clip without transcript, or a Voice caption; <code class="docutils literal notranslate"><span class="pre">instructions</span></code> is the Style caption</p></td>
 </tr>
-<tr class="row-odd" data-eq="24"><td><p><a class="reference internal" href="../../../cookbook/auk.html"><span class="std std-doc">AuK</span></a></p></td>
+<tr class="mk mk-add row-odd" data-mk="h-8151"><td><p><a class="reference external" href="https://github.com/sgl-project/sglang-omni/blob/main/sglang_omni/models/audar_tts/README.md">Audar-TTS-V1 Turbo</a></p></td>
+<td><p>No</p></td>
+<td><p>Arabic and English; one 5 to 15 second reference clip and its transcript; launch with <code class="docutils literal notranslate"><span class="pre">examples/configs/audar_tts_turbo.yaml</span></code></p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-8579"><td><p><a class="reference internal" href="../../../cookbook/minicpm_o.html#text-to-speech"><span class="std std-ref">MiniCPM-o</span></a></p></td>
+<td><p>No</p></td>
+<td><p>Omni model with a default voice; optional <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> as a base64 data URI</p></td>
+</tr>
+<tr class="row-odd" data-eq="23"><td><p><a class="reference internal" href="../../../cookbook/auk.html"><span class="std std-doc">AuK</span></a></p></td>
 <td><p>No</p></td>
 <td><p>Serial, non-streaming engine; <code class="docutils literal notranslate"><span class="pre">stage_params.auk_engine.gen_seconds</span></code> is required for speech</p></td>
 </tr>
 </tbody>
 </table>
 </div>
-<p data-eq="25">Ming-Omni-TTS sets its first and steady chunk cadence through the
+<p data-eq="24">Ming-Omni-TTS sets its first and steady chunk cadence through the
 <code class="docutils literal notranslate"><span class="pre">audio_decode.factory.initial_chunk_patches</span></code> and <code class="docutils literal notranslate"><span class="pre">steady_chunk_patches</span></code> server
 settings; it does not accept <code class="docutils literal notranslate"><span class="pre">initial_codec_chunk_frames</span></code> in a request.</p>
 <p><a id="h-launch-the-server"></a></p>
 </section>
 <section id="h-start-a-tts-server">
-<h2 data-eq="26">Start a TTS Server</h2>
-<p data-eq="27">Choose a checkpoint and the matching configuration from its cookbook. For
+<h2 data-eq="25">Start a TTS Server</h2>
+<p data-eq="26">Choose a checkpoint and the matching configuration from its cookbook. For
 example, after installing the <a class="reference internal" href="../../../cookbook/qwen3_tts.html#prerequisites"><span class="std std-ref">Qwen3-TTS dependencies</span></a>:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="28"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="27"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>examples/configs/qwen3_tts_1_7b_customvoice.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p data-eq="29">The server reads references on the server host. Bare local paths are allowed by default; <code class="docutils literal notranslate"><span class="pre">file://</span></code> URLs require <code class="docutils literal notranslate"><span class="pre">--allowed-local-media-path</span></code>, which also restricts bare paths to the configured directory. Public HTTP(S) references are allowed by default; use <code class="docutils literal notranslate"><span class="pre">--allowed-media-domain</span></code> to restrict them, including redirect hosts. See the <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">installation guide</span></a> and your model cookbook for setup, and <a class="reference internal" href="../../../basic_usage/tts_process_topology.html"><span class="std std-doc">TTS Process Topology</span></a> for stage placement.</p>
+<p data-eq="28">The server reads references on the server host. Bare local paths are allowed by default; <code class="docutils literal notranslate"><span class="pre">file://</span></code> URLs require <code class="docutils literal notranslate"><span class="pre">--allowed-local-media-path</span></code>, which also restricts bare paths to the configured directory. Public HTTP(S) references are allowed by default; use <code class="docutils literal notranslate"><span class="pre">--allowed-media-domain</span></code> to restrict them, including redirect hosts. See the <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">installation guide</span></a> and your model cookbook for setup, and <a class="reference internal" href="../../../basic_usage/tts_process_topology.html"><span class="std std-doc">TTS Process Topology</span></a> for stage placement.</p>
 <p><a id="h-use-curl"></a></p>
 </section>
 <section id="h-non-streaming-speech">
-<h2 data-eq="30">Non-streaming Speech</h2>
-<p data-eq="31">The default response is a complete WAV file. This CustomVoice example selects a built-in speaker and sends no reference audio. Base checkpoints require a reference clip.</p>
+<h2 data-eq="29">Non-streaming Speech</h2>
+<p data-eq="30">The default response is a complete WAV file. This CustomVoice example selects a built-in speaker and sends no reference audio. Base checkpoints require a reference clip.</p>
 <section id="h-curl">
-<h3 data-eq="32">cURL</h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="33"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="31">cURL</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="32"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",</span>
@@ -937,8 +953,8 @@ example, after installing the <a class="reference internal" href="../../../cookb
 <a id="h-basic-tts"></a></p>
 </section>
 <section id="h-python">
-<h3 data-eq="34">Python</h3>
-<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="35"><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+<h3 data-eq="33">Python</h3>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="34"><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">requests</span>
 
@@ -958,8 +974,8 @@ example, after installing the <a class="reference internal" href="../../../cookb
 </div>
 </section>
 <section id="h-openai-python-sdk">
-<h3 data-eq="36">OpenAI Python SDK</h3>
-<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="37"><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">openai</span><span class="w"> </span><span class="kn">import</span> <span class="n">OpenAI</span>
+<h3 data-eq="35">OpenAI Python SDK</h3>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="36"><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">openai</span><span class="w"> </span><span class="kn">import</span> <span class="n">OpenAI</span>
 
 <span class="n">client</span> <span class="o">=</span> <span class="n">OpenAI</span><span class="p">(</span><span class="n">base_url</span><span class="o">=</span><span class="s2">"http://localhost:8000/v1"</span><span class="p">,</span> <span class="n">api_key</span><span class="o">=</span><span class="s2">"EMPTY"</span><span class="p">)</span>
 <span class="n">response</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">audio</span><span class="o">.</span><span class="n">speech</span><span class="o">.</span><span class="n">create</span><span class="p">(</span>
@@ -974,14 +990,14 @@ example, after installing the <a class="reference internal" href="../../../cookb
 </section>
 </section>
 <section id="h-streaming">
-<h2 data-eq="38">Streaming</h2>
-<p data-eq="39">Streaming requires a model and backend that produce incremental audio. Use
+<h2 data-eq="37">Streaming</h2>
+<p data-eq="38">Streaming requires a model and backend that produce incremental audio. Use
 <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> for raw HTTP audio, or <code class="docutils literal notranslate"><span class="pre">stream_format=&quot;sse&quot;</span></code> for SSE. The latter
 enables streaming even if <code class="docutils literal notranslate"><span class="pre">stream</span></code> is omitted. Raw WAV and SSE WAV are the
 default; set <code class="docutils literal notranslate"><span class="pre">response_format=&quot;pcm&quot;</span></code> for headerless PCM.</p>
 <section id="h-raw-wav-and-pcm">
-<h3 data-eq="40">Raw WAV and PCM</h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="41"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>-N<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="39">Raw WAV and PCM</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="40"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>-N<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",</span>
@@ -994,14 +1010,14 @@ default; set <code class="docutils literal notranslate"><span class="pre">respon
 <span class="w">  </span>--output<span class="w"> </span>streaming.wav
 </pre></div>
 </div>
-<p data-eq="42">Raw WAV has one streaming WAV header followed by mono 16-bit PCM. Its header
+<p data-eq="41">Raw WAV has one streaming WAV header followed by mono 16-bit PCM. Its header
 uses placeholder length fields because the final size is not yet known. Some
 file-oriented tools require a finalized WAV header; use the PCM-to-WAV client
 below when saving for those tools. With <code class="docutils literal notranslate"><span class="pre">response_format=&quot;pcm&quot;</span></code>, the body is
 headerless signed 16-bit little-endian PCM (<code class="docutils literal notranslate"><span class="pre">audio/pcm</span></code>). Both responses provide
 <code class="docutils literal notranslate"><span class="pre">X-Sample-Rate</span></code>, <code class="docutils literal notranslate"><span class="pre">X-Channels</span></code>, and <code class="docutils literal notranslate"><span class="pre">X-Bit-Depth</span></code> headers. Read the sample rate
 from the response instead of assuming it is the same for every model.</p>
-<p data-eq="43">Raw streams contain no in-band completion or error event. Once a stream ends,
+<p data-eq="42">Raw streams contain no in-band completion or error event. Once a stream ends,
 look up its <code class="docutils literal notranslate"><span class="pre">X-SGLang-Omni-Speech-Id</span></code> at
 <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/v1/audio/speech/{request_id}</span></code> for <code class="docutils literal notranslate"><span class="pre">finish_reason</span></code> and <code class="docutils literal notranslate"><span class="pre">usage</span></code>. The speech
 ID is distinct from the <code class="docutils literal notranslate"><span class="pre">X-Request-Id</span></code> correlation header. Behind a router, echo
@@ -1009,11 +1025,11 @@ ID is distinct from the <code class="docutils literal notranslate"><span class="
 recent outcomes are retained; a missing outcome does not prove completion.</p>
 </section>
 <section id="h-python-streaming-client">
-<h3 data-eq="44">Python Streaming Client</h3>
-<p data-eq="45">This client writes the PCM stream incrementally and finalizes the WAV header
+<h3 data-eq="43">Python Streaming Client</h3>
+<p data-eq="44">This client writes the PCM stream incrementally and finalizes the WAV header
 when it closes. It reads the format from response headers so it works with
 models at different sample rates. Install <code class="docutils literal notranslate"><span class="pre">requests</span></code> first.</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="46"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">wave</span>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="45"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">wave</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">requests</span>
 
@@ -1047,8 +1063,8 @@ models at different sample rates. Install <code class="docutils literal notransl
 </div>
 </section>
 <section id="h-server-sent-events-sse">
-<h3 data-eq="47">Server-Sent Events (SSE)</h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="48"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>-N<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="46">Server-Sent Events (SSE)</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="47"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>-N<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",</span>
@@ -1060,7 +1076,7 @@ models at different sample rates. Install <code class="docutils literal notransl
 <span class="s1">  }'</span>
 </pre></div>
 </div>
-<p data-eq="49">Each <code class="docutils literal notranslate"><span class="pre">speech.audio.delta</span></code> carries base64-encoded audio and its
+<p data-eq="48">Each <code class="docutils literal notranslate"><span class="pre">speech.audio.delta</span></code> carries base64-encoded audio and its
 <code class="docutils literal notranslate"><span class="pre">response_format</span></code>; WAV starts with one header delta. A successful stream ends
 with <code class="docutils literal notranslate"><span class="pre">speech.audio.done</span></code>, containing <code class="docutils literal notranslate"><span class="pre">finish_reason</span></code>, duration in seconds, and
 <code class="docutils literal notranslate"><span class="pre">usage</span></code> (which may be <code class="docutils literal notranslate"><span class="pre">null</span></code>). There is no <code class="docutils literal notranslate"><span class="pre">[DONE]</span></code> sentinel. The response
@@ -1069,32 +1085,32 @@ Errors after streaming begins use SSE events; see
 <a class="reference internal" href="#h-error-handling"><span class="std std-ref">Error Handling</span></a>.</p>
 </section>
 <section id="h-sse-event-framing">
-<h3 data-eq="50">SSE Event Framing</h3>
-<p data-eq="51">SSE responses use data-only frames by default to preserve clients that listen for the default <code class="docutils literal notranslate"><span class="pre">message</span></code> event. The client reads the JSON <code class="docutils literal notranslate"><span class="pre">type</span></code> to distinguish audio chunks, completion, and errors.</p>
-<p data-eq="52">To enable named events, add <code class="docutils literal notranslate"><span class="pre">--enable-speech-sse-named-events</span></code> when starting the server:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="53"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="49">SSE Event Framing</h3>
+<p data-eq="50">SSE responses use data-only frames by default to preserve clients that listen for the default <code class="docutils literal notranslate"><span class="pre">message</span></code> event. The client reads the JSON <code class="docutils literal notranslate"><span class="pre">type</span></code> to distinguish audio chunks, completion, and errors.</p>
+<p data-eq="51">To enable named events, add <code class="docutils literal notranslate"><span class="pre">--enable-speech-sse-named-events</span></code> when starting the server:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="52"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>examples/configs/qwen3_tts_1_7b_customvoice.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable-speech-sse-named-events<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p data-eq="54">This is a server startup flag, rather than a JSON request field. It applies to every SSE speech response from that server. Requests still select SSE with <code class="docutils literal notranslate"><span class="pre">&quot;stream_format&quot;:</span> <span class="pre">&quot;sse&quot;</span></code>; <code class="docutils literal notranslate"><span class="pre">response_format</span></code> independently selects WAV or PCM. Requests using the raw <code class="docutils literal notranslate"><span class="pre">audio</span></code> transport keep their binary response format.</p>
+<p data-eq="53">This is a server startup flag, rather than a JSON request field. It applies to every SSE speech response from that server. Requests still select SSE with <code class="docutils literal notranslate"><span class="pre">&quot;stream_format&quot;:</span> <span class="pre">&quot;sse&quot;</span></code>; <code class="docutils literal notranslate"><span class="pre">response_format</span></code> independently selects WAV or PCM. Requests using the raw <code class="docutils literal notranslate"><span class="pre">audio</span></code> transport keep their binary response format.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="55"><th class="head"><p>Server startup option</p></th>
+<tr class="row-odd" data-eq="54"><th class="head"><p>Server startup option</p></th>
 <th class="head"><p>SSE framing</p></th>
 <th class="head"><p>Client event listener</p></th>
 <th class="head"><p>JSON error <code class="docutils literal notranslate"><span class="pre">type</span></code> after streaming starts</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="56"><td><p>Flag omitted (default)</p></td>
+<tr class="row-even" data-eq="55"><td><p>Flag omitted (default)</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">data:</span></code> only</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">message</span></code>; dispatch using JSON <code class="docutils literal notranslate"><span class="pre">type</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">error</span></code></p></td>
 </tr>
-<tr class="row-odd" data-eq="57"><td><p><code class="docutils literal notranslate"><span class="pre">--enable-speech-sse-named-events</span></code></p></td>
+<tr class="row-odd" data-eq="56"><td><p><code class="docutils literal notranslate"><span class="pre">--enable-speech-sse-named-events</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">event:</span></code> followed by <code class="docutils literal notranslate"><span class="pre">data:</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">speech.audio.delta</span></code>, <code class="docutils literal notranslate"><span class="pre">speech.audio.done</span></code>, and <code class="docutils literal notranslate"><span class="pre">speech.audio.error</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">speech.audio.error</span></code></p></td>
@@ -1102,34 +1118,34 @@ Errors after streaming begins use SSE events; see
 </tbody>
 </table>
 </div>
-<p data-eq="58">For the same request with <code class="docutils literal notranslate"><span class="pre">&quot;stream_format&quot;:</span> <span class="pre">&quot;sse&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;response_format&quot;:</span> <span class="pre">&quot;pcm&quot;</span></code>, a successful response without the flag has this form. Audio is abbreviated and duration is illustrative; generation may produce multiple audio delta frames:</p>
-<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="59"><span></span>data: {"type":"speech.audio.delta","audio":"&lt;base64 PCM&gt;","response_format":"pcm"}
+<p data-eq="57">For the same request with <code class="docutils literal notranslate"><span class="pre">&quot;stream_format&quot;:</span> <span class="pre">&quot;sse&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;response_format&quot;:</span> <span class="pre">&quot;pcm&quot;</span></code>, a successful response without the flag has this form. Audio is abbreviated and duration is illustrative; generation may produce multiple audio delta frames:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="58"><span></span>data: {"type":"speech.audio.delta","audio":"&lt;base64 PCM&gt;","response_format":"pcm"}
 
 data: {"type":"speech.audio.done","duration":0.2,"usage":null,"finish_reason":"stop"}
 </pre></div>
 </div>
-<p data-eq="60">With the flag enabled, the same events include explicit SSE event names:</p>
-<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="61"><span></span>event: speech.audio.delta
+<p data-eq="59">With the flag enabled, the same events include explicit SSE event names:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="60"><span></span>event: speech.audio.delta
 data: {"type":"speech.audio.delta","audio":"&lt;base64 PCM&gt;","response_format":"pcm"}
 
 event: speech.audio.done
 data: {"type":"speech.audio.done","duration":0.2,"usage":null,"finish_reason":"stop"}
 </pre></div>
 </div>
-<p data-eq="62">The <code class="docutils literal notranslate"><span class="pre">event:</span></code> line controls SSE event dispatch; it is separate from the <code class="docutils literal notranslate"><span class="pre">type</span></code> field inside JSON. A client that subscribes only to <code class="docutils literal notranslate"><span class="pre">message</span></code> will not receive these named events. Enable the flag when clients subscribe to the named events or their parser handles both framing styles.</p>
+<p data-eq="61">The <code class="docutils literal notranslate"><span class="pre">event:</span></code> line controls SSE event dispatch; it is separate from the <code class="docutils literal notranslate"><span class="pre">type</span></code> field inside JSON. A client that subscribes only to <code class="docutils literal notranslate"><span class="pre">message</span></code> will not receive these named events. Enable the flag when clients subscribe to the named events or their parser handles both framing styles.</p>
 </section>
 <section id="h-websocket-speech-streaming">
-<h3 data-eq="63">WebSocket Speech Streaming</h3>
-<p data-eq="64">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech/stream</span></code> for stateful text input over a persistent
+<h3 data-eq="62">WebSocket Speech Streaming</h3>
+<p data-eq="63">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech/stream</span></code> for stateful text input over a persistent
 WebSocket. The first message must be <code class="docutils literal notranslate"><span class="pre">session.config</span></code>. Then send <code class="docutils literal notranslate"><span class="pre">input.text</span></code>
 messages. Send <code class="docutils literal notranslate"><span class="pre">input.commit</span></code> to flush the current text segment while keeping
 the WebSocket open, or finish the session with <code class="docutils literal notranslate"><span class="pre">input.done</span></code>. The server
 acknowledges the initial configuration with <code class="docutils literal notranslate"><span class="pre">session.configured</span></code>.</p>
-<p data-eq="65"><code class="docutils literal notranslate"><span class="pre">stream_audio</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">false</span></code>. With the default, each completed text
+<p data-eq="64"><code class="docutils literal notranslate"><span class="pre">stream_audio</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">false</span></code>. With the default, each completed text
 segment returns one binary audio frame between <code class="docutils literal notranslate"><span class="pre">audio.start</span></code> and <code class="docutils literal notranslate"><span class="pre">audio.done</span></code>.
 For <code class="docutils literal notranslate"><span class="pre">stream_audio=true</span></code>, <code class="docutils literal notranslate"><span class="pre">response_format</span></code> must be <code class="docutils literal notranslate"><span class="pre">pcm</span></code>, and the server sends
 incremental binary PCM frames between <code class="docutils literal notranslate"><span class="pre">audio.start</span></code> and <code class="docutils literal notranslate"><span class="pre">audio.done</span></code>.</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="66"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="65"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">websockets</span>
@@ -1190,28 +1206,28 @@ incremental binary PCM frames between <code class="docutils literal notranslate"
 <span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span>
 </pre></div>
 </div>
-<p data-eq="67">Each <code class="docutils literal notranslate"><span class="pre">input.commit</span></code> forces a flush of any remaining buffered text (including text that does not end at the configured sentence
+<p data-eq="66">Each <code class="docutils literal notranslate"><span class="pre">input.commit</span></code> forces a flush of any remaining buffered text (including text that does not end at the configured sentence
 or clause boundary). After all audio for that segment, the server emits
 <code class="docutils literal notranslate"><span class="pre">input.committed</span></code> with <code class="docutils literal notranslate"><span class="pre">segment_index</span></code>, <code class="docutils literal notranslate"><span class="pre">segment_sentences</span></code>, and cumulative
 <code class="docutils literal notranslate"><span class="pre">total_sentences</span></code>, then accepts more input on the same connection. An empty
 commit is valid: it flushes nothing and reports <code class="docutils literal notranslate"><span class="pre">segment_sentences:</span> <span class="pre">0</span></code>.
 <code class="docutils literal notranslate"><span class="pre">input.done</span></code> performs the same final buffer flush, emits <code class="docutils literal notranslate"><span class="pre">session.done</span></code>, and
 closes the WebSocket.</p>
-<p data-eq="68"><code class="docutils literal notranslate"><span class="pre">split_granularity</span></code> can be <code class="docutils literal notranslate"><span class="pre">sentence</span></code> or <code class="docutils literal notranslate"><span class="pre">clause</span></code>. Unknown message types and
+<p data-eq="67"><code class="docutils literal notranslate"><span class="pre">split_granularity</span></code> can be <code class="docutils literal notranslate"><span class="pre">sentence</span></code> or <code class="docutils literal notranslate"><span class="pre">clause</span></code>. Unknown message types and
 malformed JSON return a WebSocket <code class="docutils literal notranslate"><span class="pre">error</span></code> event. Missing or invalid initial
 configuration returns an error and closes the session.</p>
 </section>
 </section>
 <section id="h-voice-cloning">
-<h2 data-eq="69">Voice Cloning</h2>
-<p data-eq="70">Models that accept reference audio can use <code class="docutils literal notranslate"><span class="pre">references</span></code>, with an <code class="docutils literal notranslate"><span class="pre">audio_path</span></code>
+<h2 data-eq="68">Voice Cloning</h2>
+<p data-eq="69">Models that accept reference audio can use <code class="docutils literal notranslate"><span class="pre">references</span></code>, with an <code class="docutils literal notranslate"><span class="pre">audio_path</span></code>
 and optionally the reference transcript as <code class="docutils literal notranslate"><span class="pre">text</span></code>. <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> and <code class="docutils literal notranslate"><span class="pre">ref_text</span></code>
 are shorthand for the first reference on models supporting these fields.
 Requirements vary: some require a transcript, others use it only for a particular task. Consult the model cookbook. A reference can be a server-local path, data URL, or HTTP URL allowed by the server’s media policy.</p>
 <section id="h-qwen3-tts-base-voice-cloning">
-<h3 data-eq="71">Qwen3-TTS Base Voice Cloning</h3>
-<p data-eq="72">CustomVoice rejects reference audio. Start the Base checkpoint for this request, instead of the CustomVoice server above. The clip below is from <a class="reference external" href="https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini"><code class="docutils literal notranslate"><span class="pre">seed-tts-eval-mini</span></code></a>. <code class="docutils literal notranslate"><span class="pre">references</span></code> accepts <code class="docutils literal notranslate"><span class="pre">audio_path</span></code> (a local path, file URL, data URL, or HTTP URL) and <code class="docutils literal notranslate"><span class="pre">text</span></code> (transcript of that audio). Supplying the transcript selects in-context cloning.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="73"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="70">Qwen3-TTS Base Voice Cloning</h3>
+<p data-eq="71">CustomVoice rejects reference audio. Start the Base checkpoint for this request, instead of the CustomVoice server above. The clip below is from <a class="reference external" href="https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini"><code class="docutils literal notranslate"><span class="pre">seed-tts-eval-mini</span></code></a>. <code class="docutils literal notranslate"><span class="pre">references</span></code> accepts <code class="docutils literal notranslate"><span class="pre">audio_path</span></code> (a local path, file URL, data URL, or HTTP URL) and <code class="docutils literal notranslate"><span class="pre">text</span></code> (transcript of that audio). Supplying the transcript selects in-context cloning.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="72"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-1.7B-Base<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>examples/configs/qwen3_tts_1_7b.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--allowed-media-domain<span class="w"> </span>huggingface.co<span class="w"> </span><span class="se">\</span>
@@ -1219,7 +1235,7 @@ Requirements vary: some require a transcript, others use it only for a particula
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="74"><span></span>curl<span class="w"> </span>--fail-with-body<span class="w"> </span>-sS<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="73"><span></span>curl<span class="w"> </span>--fail-with-body<span class="w"> </span>-sS<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",</span>
@@ -1233,24 +1249,24 @@ Requirements vary: some require a transcript, others use it only for a particula
 <span class="w">  </span>--output<span class="w"> </span>output.wav
 </pre></div>
 </div>
-<p data-eq="75">To stream the same reference, add <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> and use the <a class="reference internal" href="#h-streaming"><span class="std std-ref">streaming examples</span></a>. The example allows <code class="docutils literal notranslate"><span class="pre">us.aws.cdn.hf.co</span></code>, the redirect host observed for this clip; if the download redirects to a different host, allow that host too.</p>
+<p data-eq="74">To stream the same reference, add <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> and use the <a class="reference internal" href="#h-streaming"><span class="std std-ref">streaming examples</span></a>. The example allows <code class="docutils literal notranslate"><span class="pre">us.aws.cdn.hf.co</span></code>, the redirect host observed for this clip; if the download redirects to a different host, allow that host too.</p>
 </section>
 </section>
 <section id="h-voice-design">
-<h2 data-eq="76">Voice Design</h2>
-<p data-eq="77">Voice design generates a voice from a text description without reference audio. Support and required fields vary by model. Describing a voice is different from controlling the speaking style of a preset or reference voice.</p>
+<h2 data-eq="75">Voice Design</h2>
+<p data-eq="76">Voice design generates a voice from a text description without reference audio. Support and required fields vary by model. Describing a voice is different from controlling the speaking style of a preset or reference voice.</p>
 <section id="h-qwen3-tts-voicedesign">
-<h3 data-eq="78">Qwen3-TTS VoiceDesign</h3>
-<p data-eq="79">This example requires the 1.7B VoiceDesign checkpoint, not CustomVoice or Base. The <code class="docutils literal notranslate"><span class="pre">task_type:</span> <span class="pre">&quot;VoiceDesign&quot;</span></code> setting is specific to Qwen3-TTS.</p>
-<p data-eq="80">Launch VoiceDesign:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="81"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="77">Qwen3-TTS VoiceDesign</h3>
+<p data-eq="78">This example requires the 1.7B VoiceDesign checkpoint, not CustomVoice or Base. The <code class="docutils literal notranslate"><span class="pre">task_type:</span> <span class="pre">&quot;VoiceDesign&quot;</span></code> setting is specific to Qwen3-TTS.</p>
+<p data-eq="79">Launch VoiceDesign:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="80"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>examples/configs/qwen3_tts_1_7b_voicedesign.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p data-eq="82">After <code class="docutils literal notranslate"><span class="pre">/health</span></code> returns HTTP 200, provide the text to speak in <code class="docutils literal notranslate"><span class="pre">input</span></code> and a non-empty voice description in <code class="docutils literal notranslate"><span class="pre">instructions</span></code>. Omit <code class="docutils literal notranslate"><span class="pre">voice</span></code> and reference-audio fields.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="83"><span></span>curl<span class="w"> </span>--fail-with-body<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<p data-eq="81">After <code class="docutils literal notranslate"><span class="pre">/health</span></code> returns HTTP 200, provide the text to speak in <code class="docutils literal notranslate"><span class="pre">input</span></code> and a non-empty voice description in <code class="docutils literal notranslate"><span class="pre">instructions</span></code>. Omit <code class="docutils literal notranslate"><span class="pre">voice</span></code> and reference-audio fields.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="82"><span></span>curl<span class="w"> </span>--fail-with-body<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",</span>
@@ -1261,21 +1277,21 @@ Requirements vary: some require a transcript, others use it only for a particula
 <span class="w">  </span>--output<span class="w"> </span>designed-voice.wav
 </pre></div>
 </div>
-<p data-eq="84">To stream the generated speech, add <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> and use the <a class="reference internal" href="#h-streaming"><span class="std std-ref">streaming examples</span></a>. See the <a class="reference internal" href="../../../cookbook/qwen3_tts.html#voicedesign"><span class="std std-ref">Qwen3-TTS cookbook</span></a> for model selection and configuration details.</p>
+<p data-eq="83">To stream the generated speech, add <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> and use the <a class="reference internal" href="#h-streaming"><span class="std std-ref">streaming examples</span></a>. See the <a class="reference internal" href="../../../cookbook/qwen3_tts.html#voicedesign"><span class="std std-ref">Qwen3-TTS cookbook</span></a> for model selection and configuration details.</p>
 </section>
 </section>
 <section id="h-batch-speech">
-<h2 data-eq="85">Batch Speech</h2>
-<p data-eq="86">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech/batch</span></code> when one request should synthesize several
+<h2 data-eq="84">Batch Speech</h2>
+<p data-eq="85">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech/batch</span></code> when one request should synthesize several
 independent utterances. Batch defaults are merged with each item. Item fields
 override the defaults, and each item runs through the normal <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code>
 path.</p>
-<p data-eq="87">Batch speech does not support streaming, including <code class="docutils literal notranslate"><span class="pre">stream_format=&quot;sse&quot;</span></code>.
+<p data-eq="86">Batch speech does not support streaming, including <code class="docutils literal notranslate"><span class="pre">stream_format=&quot;sse&quot;</span></code>.
 It returns a single JSON response containing the completed results. For streaming
 output, use <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code>. The server accepts up to 32 items by default;
 set <code class="docutils literal notranslate"><span class="pre">--tts-batch-max-items</span></code> at startup to change the envelope limit.</p>
-<p data-eq="88">CustomVoice rejects <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> on a batch item. A Base server accepts it, using the same reference fields as <a class="reference internal" href="#h-qwen3-tts-base-voice-cloning"><span class="std std-ref">Qwen3-TTS Base voice cloning</span></a>.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="89"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech/batch<span class="w"> </span><span class="se">\</span>
+<p data-eq="87">CustomVoice rejects <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> on a batch item. A Base server accepts it, using the same reference fields as <a class="reference internal" href="#h-qwen3-tts-base-voice-cloning"><span class="std std-ref">Qwen3-TTS Base voice cloning</span></a>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="88"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech/batch<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",</span>
@@ -1290,21 +1306,21 @@ set <code class="docutils literal notranslate"><span class="pre">--tts-batch-max
 <span class="s1">  }'</span>
 </pre></div>
 </div>
-<p data-eq="90">The response preserves item order. Successful items contain base64-encoded
+<p data-eq="89">The response preserves item order. Successful items contain base64-encoded
 audio bytes and the selected media type. Failed items contain an OpenAI-style
 error object at the item level. Invalid batch envelopes, such as too many
 items, fail the HTTP request.</p>
 </section>
 <section id="h-uploaded-voices">
-<h2 data-eq="91">Uploaded Voices</h2>
-<p data-eq="92">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/voices</span></code> to register reference clips once and reuse them by name
+<h2 data-eq="90">Uploaded Voices</h2>
+<p data-eq="91">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/voices</span></code> to register reference clips once and reuse them by name
 in later <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> requests. Uploaded samples are stored as
 <code class="docutils literal notranslate"><span class="pre">.safetensors</span></code> files under <code class="docutils literal notranslate"><span class="pre">SPEAKER_SAMPLES_DIR</span></code> and are restored when the
 server restarts. If <code class="docutils literal notranslate"><span class="pre">SPEAKER_SAMPLES_DIR</span></code> is not set, the server uses
 <code class="docutils literal notranslate"><span class="pre">~/.cache/sglang-omni/speakers</span></code>. <code class="docutils literal notranslate"><span class="pre">SPEAKER_MAX_UPLOADED</span></code> limits the number of
 stored voices and defaults to <code class="docutils literal notranslate"><span class="pre">1000</span></code>.</p>
-<p data-eq="93">Upload a voice sample:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="94"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/voices<span class="w"> </span><span class="se">\</span>
+<p data-eq="92">Upload a voice sample:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="93"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/voices<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-F<span class="w"> </span><span class="s2">"name=narrator"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-F<span class="w"> </span><span class="s2">"consent=consent-recording-id"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-F<span class="w"> </span><span class="s2">"ref_text=Transcript of the uploaded reference clip."</span><span class="w"> </span><span class="se">\</span>
@@ -1312,12 +1328,12 @@ stored voices and defaults to <code class="docutils literal notranslate"><span c
 <span class="w">  </span>-F<span class="w"> </span><span class="s2">"audio_sample=@reference.wav;type=audio/wav"</span>
 </pre></div>
 </div>
-<p data-eq="95">List preset and uploaded voices:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="96"><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/voices
+<p data-eq="94">List preset and uploaded voices:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="95"><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/voices
 </pre></div>
 </div>
-<p data-eq="97">For CustomVoice, the response’s <code class="docutils literal notranslate"><span class="pre">voices</span></code> list contains <code class="docutils literal notranslate"><span class="pre">default</span></code> and the served checkpoint’s built-in speakers. Uploaded reference voices are not used for CustomVoice synthesis. Reuse an uploaded voice from a Base server:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="98"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<p data-eq="96">For CustomVoice, the response’s <code class="docutils literal notranslate"><span class="pre">voices</span></code> list contains <code class="docutils literal notranslate"><span class="pre">default</span></code> and the served checkpoint’s built-in speakers. Uploaded reference voices are not used for CustomVoice synthesis. Reuse an uploaded voice from a Base server:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="97"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",</span>
@@ -1328,169 +1344,169 @@ stored voices and defaults to <code class="docutils literal notranslate"><span c
 <span class="w">  </span>--output<span class="w"> </span>narrator.wav
 </pre></div>
 </div>
-<p data-eq="99">Delete an uploaded voice:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="100"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span>http://localhost:8000/v1/audio/voices/narrator
+<p data-eq="98">Delete an uploaded voice:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="99"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span>http://localhost:8000/v1/audio/voices/narrator
 </pre></div>
 </div>
-<p data-eq="101">Accepted upload formats are WAV, MP3, FLAC, OGG, AAC, WebM, and MP4. Each file
+<p data-eq="100">Accepted upload formats are WAV, MP3, FLAC, OGG, AAC, WebM, and MP4. Each file
 must be at most 10 MiB and contain 1-30 seconds of non-silent reference audio.
 Uploading the same <code class="docutils literal notranslate"><span class="pre">name</span></code> overwrites the previous sample. Deleting a voice
 removes the persisted sample. The list response includes API-process
 <code class="docutils literal notranslate"><span class="pre">cache_stats</span></code> for uploaded-voice reference lookup observability.</p>
 </section>
 <section id="h-request-parameters">
-<h2 data-eq="102">Request Parameters</h2>
-<p data-eq="103">These fields are accepted by the shared speech endpoint. Model support and defaults vary; consult the relevant cookbook before relying on a model-specific field.</p>
+<h2 data-eq="101">Request Parameters</h2>
+<p data-eq="102">These fields are accepted by the shared speech endpoint. Model support and defaults vary; consult the relevant cookbook before relying on a model-specific field.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="104"><th class="head"><p>Parameter</p></th>
+<tr class="row-odd" data-eq="103"><th class="head"><p>Parameter</p></th>
 <th class="head"><p>Type</p></th>
 <th class="head"><p>Default</p></th>
 <th class="head"><p>Description</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="105"><td><p><code class="docutils literal notranslate"><span class="pre">model</span></code></p></td>
+<tr class="row-even" data-eq="104"><td><p><code class="docutils literal notranslate"><span class="pre">model</span></code></p></td>
 <td><p>string</p></td>
 <td><p>served model</p></td>
 <td><p>Served model identifier</p></td>
 </tr>
-<tr class="row-odd" data-eq="106"><td><p><code class="docutils literal notranslate"><span class="pre">input</span></code></p></td>
+<tr class="row-odd" data-eq="105"><td><p><code class="docutils literal notranslate"><span class="pre">input</span></code></p></td>
 <td><p>string</p></td>
 <td><p>(required)</p></td>
 <td><p>Text to synthesize</p></td>
 </tr>
-<tr class="row-even" data-eq="107"><td><p><code class="docutils literal notranslate"><span class="pre">voice</span></code></p></td>
+<tr class="row-even" data-eq="106"><td><p><code class="docutils literal notranslate"><span class="pre">voice</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">&quot;default&quot;</span></code></p></td>
 <td><p>Preset or uploaded voice identifier</p></td>
 </tr>
-<tr class="row-odd" data-eq="108"><td><p><code class="docutils literal notranslate"><span class="pre">response_format</span></code></p></td>
+<tr class="row-odd" data-eq="107"><td><p><code class="docutils literal notranslate"><span class="pre">response_format</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">&quot;wav&quot;</span></code></p></td>
 <td><p>Output audio format: <code class="docutils literal notranslate"><span class="pre">wav</span></code>, <code class="docutils literal notranslate"><span class="pre">mp3</span></code>, <code class="docutils literal notranslate"><span class="pre">flac</span></code>, <code class="docutils literal notranslate"><span class="pre">pcm</span></code>, <code class="docutils literal notranslate"><span class="pre">aac</span></code>, or <code class="docutils literal notranslate"><span class="pre">opus</span></code>. Explicit values override the default in every mode. HTTP streaming accepts only <code class="docutils literal notranslate"><span class="pre">wav</span></code> or <code class="docutils literal notranslate"><span class="pre">pcm</span></code></p></td>
 </tr>
-<tr class="row-even" data-eq="109"><td><p><code class="docutils literal notranslate"><span class="pre">sample_rate</span></code></p></td>
+<tr class="row-even" data-eq="108"><td><p><code class="docutils literal notranslate"><span class="pre">sample_rate</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Requested output rate in Hz for the Python server, from <code class="docutils literal notranslate"><span class="pre">7350</span></code> to <code class="docutils literal notranslate"><span class="pre">192000</span></code> subject to the format’s encoder limits. For example, pass <code class="docutils literal notranslate"><span class="pre">8000</span></code> for 8 kHz</p></td>
 </tr>
-<tr class="row-odd" data-eq="110"><td><p><code class="docutils literal notranslate"><span class="pre">speed</span></code></p></td>
+<tr class="row-odd" data-eq="109"><td><p><code class="docutils literal notranslate"><span class="pre">speed</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
 <td><p>Playback speed multiplier from <code class="docutils literal notranslate"><span class="pre">0.25</span></code> to <code class="docutils literal notranslate"><span class="pre">4.0</span></code></p></td>
 </tr>
-<tr class="row-even" data-eq="111"><td><p><code class="docutils literal notranslate"><span class="pre">stream</span></code></p></td>
+<tr class="row-even" data-eq="110"><td><p><code class="docutils literal notranslate"><span class="pre">stream</span></code></p></td>
 <td><p>bool</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p>Enable raw WAV streaming by default. Set <code class="docutils literal notranslate"><span class="pre">response_format=&quot;pcm&quot;</span></code> for raw PCM, or <code class="docutils literal notranslate"><span class="pre">stream_format=&quot;sse&quot;</span></code> for SSE events</p></td>
 </tr>
-<tr class="row-odd" data-eq="112"><td><p><code class="docutils literal notranslate"><span class="pre">stream_format</span></code></p></td>
+<tr class="row-odd" data-eq="111"><td><p><code class="docutils literal notranslate"><span class="pre">stream_format</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">&quot;audio&quot;</span></code></p></td>
 <td><p>Streaming transport: <code class="docutils literal notranslate"><span class="pre">audio</span></code> returns raw WAV or PCM bytes when streaming is enabled; <code class="docutils literal notranslate"><span class="pre">sse</span></code> enables SSE even when <code class="docutils literal notranslate"><span class="pre">stream</span></code> is omitted or false. SSE uses data-only <code class="docutils literal notranslate"><span class="pre">message</span></code> events by default. The server startup flag <code class="docutils literal notranslate"><span class="pre">--enable-speech-sse-named-events</span></code> selects the framing and error type shown in the <a class="reference internal" href="#h-sse-event-framing"><span class="std std-ref">SSE Event Framing table</span></a></p></td>
 </tr>
-<tr class="row-even" data-eq="113"><td><p><code class="docutils literal notranslate"><span class="pre">initial_codec_chunk_frames</span></code></p></td>
+<tr class="row-even" data-eq="112"><td><p><code class="docutils literal notranslate"><span class="pre">initial_codec_chunk_frames</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific first streaming chunk override. Qwen3-TTS, Higgs, MOSS-TTS Local, and Zonos2 document support; <code class="docutils literal notranslate"><span class="pre">0</span></code> selects their steady chunk size. Ming-Omni-TTS rejects this field</p></td>
 </tr>
-<tr class="row-odd" data-eq="114"><td><p><code class="docutils literal notranslate"><span class="pre">stream_codec_output</span></code></p></td>
+<tr class="row-odd" data-eq="113"><td><p><code class="docutils literal notranslate"><span class="pre">stream_codec_output</span></code></p></td>
 <td><p>bool</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
 <td><p>Qwen3-TTS only. Forward codec frames to the vocoder as they are generated. Set <code class="docutils literal notranslate"><span class="pre">false</span></code> to restore whole-utterance decoding for CustomVoice / VoiceDesign</p></td>
 </tr>
-<tr class="row-even" data-eq="115"><td><p><code class="docutils literal notranslate"><span class="pre">suppress_bootstrap_silence</span></code></p></td>
+<tr class="row-even" data-eq="114"><td><p><code class="docutils literal notranslate"><span class="pre">suppress_bootstrap_silence</span></code></p></td>
 <td><p>bool</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
 <td><p>Qwen3-TTS only. Withhold the silent bootstrap codec frame’s audio from streamed CustomVoice output on validated voice/language pairs; an audible first frame is always emitted unchanged. Set <code class="docutils literal notranslate"><span class="pre">false</span></code> to keep the leading silence</p></td>
 </tr>
-<tr class="row-odd" data-eq="116"><td><p><code class="docutils literal notranslate"><span class="pre">references</span></code></p></td>
+<tr class="row-odd" data-eq="115"><td><p><code class="docutils literal notranslate"><span class="pre">references</span></code></p></td>
 <td><p>list</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Reference audio for voice cloning. Each item has <code class="docutils literal notranslate"><span class="pre">audio_path</span></code> (local path / file URL / data URL / remote URL) and <code class="docutils literal notranslate"><span class="pre">text</span></code>. For Qwen3-TTS Base, the only item may instead carry <code class="docutils literal notranslate"><span class="pre">speaker_embedding</span></code>: the x-vector the same checkpoint’s speaker encoder computes from the clip, 1024 numbers for 0.6B and 2048 for 1.7B, each finite in the model’s dtype, which implies x-vector-only mode</p></td>
 </tr>
-<tr class="row-even" data-eq="117"><td><p><code class="docutils literal notranslate"><span class="pre">ref_audio</span></code></p></td>
+<tr class="row-even" data-eq="116"><td><p><code class="docutils literal notranslate"><span class="pre">ref_audio</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Reference audio path / URL / base64 string. Equivalent to <code class="docutils literal notranslate"><span class="pre">references[0].audio_path</span></code></p></td>
 </tr>
-<tr class="row-odd" data-eq="118"><td><p><code class="docutils literal notranslate"><span class="pre">ref_text</span></code></p></td>
+<tr class="row-odd" data-eq="117"><td><p><code class="docutils literal notranslate"><span class="pre">ref_text</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Transcript for <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code>. Equivalent to <code class="docutils literal notranslate"><span class="pre">references[0].text</span></code></p></td>
 </tr>
-<tr class="row-even" data-eq="119"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
+<tr class="row-even" data-eq="118"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific language hint; supported values vary by model</p></td>
 </tr>
-<tr class="row-odd" data-eq="120"><td><p><code class="docutils literal notranslate"><span class="pre">task_type</span></code></p></td>
+<tr class="row-odd" data-eq="119"><td><p><code class="docutils literal notranslate"><span class="pre">task_type</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific task selector; Qwen3-TTS supports <code class="docutils literal notranslate"><span class="pre">Base</span></code>, <code class="docutils literal notranslate"><span class="pre">CustomVoice</span></code>, and <code class="docutils literal notranslate"><span class="pre">VoiceDesign</span></code></p></td>
 </tr>
-<tr class="row-even" data-eq="121"><td><p><code class="docutils literal notranslate"><span class="pre">instructions</span></code></p></td>
+<tr class="row-even" data-eq="120"><td><p><code class="docutils literal notranslate"><span class="pre">instructions</span></code></p></td>
 <td><p>string</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific style or voice instructions</p></td>
 </tr>
-<tr class="row-odd" data-eq="122"><td><p><code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code></p></td>
+<tr class="row-odd" data-eq="121"><td><p><code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Maximum number of generated tokens</p></td>
 </tr>
-<tr class="row-even" data-eq="123"><td><p><code class="docutils literal notranslate"><span class="pre">token_count</span></code></p></td>
+<tr class="row-even" data-eq="122"><td><p><code class="docutils literal notranslate"><span class="pre">token_count</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific duration token target</p></td>
 </tr>
-<tr class="row-odd" data-eq="124"><td><p><code class="docutils literal notranslate"><span class="pre">duration_tokens</span></code></p></td>
+<tr class="row-odd" data-eq="123"><td><p><code class="docutils literal notranslate"><span class="pre">duration_tokens</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Alias-style duration token target for models that expose duration control</p></td>
 </tr>
-<tr class="row-even" data-eq="125"><td><p><code class="docutils literal notranslate"><span class="pre">x_vector_only_mode</span></code></p></td>
+<tr class="row-even" data-eq="124"><td><p><code class="docutils literal notranslate"><span class="pre">x_vector_only_mode</span></code></p></td>
 <td><p>bool</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Qwen3-TTS Base speaker-embedding mode</p></td>
 </tr>
-<tr class="row-odd" data-eq="126"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
+<tr class="row-odd" data-eq="125"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Sampling temperature</p></td>
 </tr>
-<tr class="row-even" data-eq="127"><td><p><code class="docutils literal notranslate"><span class="pre">top_p</span></code></p></td>
+<tr class="row-even" data-eq="126"><td><p><code class="docutils literal notranslate"><span class="pre">top_p</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Top-p sampling</p></td>
 </tr>
-<tr class="row-odd" data-eq="128"><td><p><code class="docutils literal notranslate"><span class="pre">top_k</span></code></p></td>
+<tr class="row-odd" data-eq="127"><td><p><code class="docutils literal notranslate"><span class="pre">top_k</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Top-k sampling</p></td>
 </tr>
-<tr class="row-even" data-eq="129"><td><p><code class="docutils literal notranslate"><span class="pre">epsilon_cutoff</span></code></p></td>
+<tr class="row-even" data-eq="128"><td><p><code class="docutils literal notranslate"><span class="pre">epsilon_cutoff</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific sampling cutoff</p></td>
 </tr>
-<tr class="row-odd" data-eq="130"><td><p><code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code></p></td>
+<tr class="row-odd" data-eq="129"><td><p><code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code></p></td>
 <td><p>float</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Repetition penalty</p></td>
 </tr>
-<tr class="row-even" data-eq="131"><td><p><code class="docutils literal notranslate"><span class="pre">seed</span></code></p></td>
+<tr class="row-even" data-eq="130"><td><p><code class="docutils literal notranslate"><span class="pre">seed</span></code></p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific. Qwen3-TTS Base accepts request-scoped seed, Voxtral TTS currently rejects seed</p></td>
 </tr>
-<tr class="row-odd" data-eq="132"><td><p><code class="docutils literal notranslate"><span class="pre">stage_params</span></code></p></td>
+<tr class="row-odd" data-eq="131"><td><p><code class="docutils literal notranslate"><span class="pre">stage_params</span></code></p></td>
 <td><p>object</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Model-specific stage overrides; see the model cookbook</p></td>
 </tr>
-<tr class="row-even" data-eq="133"><td><p><code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details</span></code></p></td>
+<tr class="row-even" data-eq="132"><td><p><code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details</span></code></p></td>
 <td><p>bool</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p>With a speculative draft, return this request’s acceptance statistics: <code class="docutils literal notranslate"><span class="pre">X-SGLang-Omni-Spec-*</span></code> headers on buffered audio, <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code> on <code class="docutils literal notranslate"><span class="pre">speech.audio.done</span></code> and on the raw audio outcome</p></td>
@@ -1498,13 +1514,13 @@ removes the persisted sample. The list response includes API-process
 </tbody>
 </table>
 </div>
-<p data-eq="134">The Python server also accepts <code class="docutils literal notranslate"><span class="pre">sample_rate</span></code> in batch defaults, batch items, and WebSocket session configuration. WAV and PCM accept any rate in the supported range. FLAC rates above <code class="docutils literal notranslate"><span class="pre">65535</span></code> Hz must be divisible by 10. AAC and MP3 accept rates supported by their encoders, and explicit Opus output uses <code class="docutils literal notranslate"><span class="pre">48000</span></code> Hz. The server rejects unsupported explicit rates before synthesis.</p>
-<p data-eq="135">Omitting <code class="docutils literal notranslate"><span class="pre">sample_rate</span></code> uses the model’s native rate where the encoder supports it. Compressed encoders may adapt that rate, such as Opus playback at 48 kHz. WAV headers, HTTP <code class="docutils literal notranslate"><span class="pre">X-Sample-Rate</span></code>, batch result <code class="docutils literal notranslate"><span class="pre">sample_rate</span></code>, and WebSocket <code class="docutils literal notranslate"><span class="pre">audio.start.sample_rate</span></code> report the delivered rate.</p>
+<p data-eq="133">The Python server also accepts <code class="docutils literal notranslate"><span class="pre">sample_rate</span></code> in batch defaults, batch items, and WebSocket session configuration. WAV and PCM accept any rate in the supported range. FLAC rates above <code class="docutils literal notranslate"><span class="pre">65535</span></code> Hz must be divisible by 10. AAC and MP3 accept rates supported by their encoders, and explicit Opus output uses <code class="docutils literal notranslate"><span class="pre">48000</span></code> Hz. The server rejects unsupported explicit rates before synthesis.</p>
+<p data-eq="134">Omitting <code class="docutils literal notranslate"><span class="pre">sample_rate</span></code> uses the model’s native rate where the encoder supports it. Compressed encoders may adapt that rate, such as Opus playback at 48 kHz. WAV headers, HTTP <code class="docutils literal notranslate"><span class="pre">X-Sample-Rate</span></code>, batch result <code class="docutils literal notranslate"><span class="pre">sample_rate</span></code>, and WebSocket <code class="docutils literal notranslate"><span class="pre">audio.start.sample_rate</span></code> report the delivered rate.</p>
 </section>
 <section id="h-error-handling">
-<h2 data-eq="136">Error Handling</h2>
-<p data-eq="137">Invalid speech requests return an OpenAI-style error envelope. For example, streaming with <code class="docutils literal notranslate"><span class="pre">response_format=&quot;mp3&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;flac&quot;</span></code> returns HTTP 400:</p>
-<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="138"><span></span><span class="p">{</span>
+<h2 data-eq="135">Error Handling</h2>
+<p data-eq="136">Invalid speech requests return an OpenAI-style error envelope. For example, streaming with <code class="docutils literal notranslate"><span class="pre">response_format=&quot;mp3&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;flac&quot;</span></code> returns HTTP 400:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="137"><span></span><span class="p">{</span>
 <span class="w">  </span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"message"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Streaming requires response_format='pcm' or 'wav'"</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"BadRequestError"</span><span class="p">,</span>
@@ -1514,35 +1530,35 @@ removes the persisted sample. The list response includes API-process
 <span class="p">}</span>
 </pre></div>
 </div>
-<p data-eq="139">Validation and generation failures before the first chunk return HTTP errors.
+<p data-eq="138">Validation and generation failures before the first chunk return HTTP errors.
 After an SSE response has started, failures arrive as an <code class="docutils literal notranslate"><span class="pre">error</span></code> or
 <code class="docutils literal notranslate"><span class="pre">speech.audio.error</span></code> event, depending on the framing mode, instead of a done
 event. If audio was already emitted, the event includes <code class="docutils literal notranslate"><span class="pre">partial_audio:</span> <span class="pre">true</span></code>
 and <code class="docutils literal notranslate"><span class="pre">action:</span> <span class="pre">&quot;discard&quot;</span></code>. A raw audio stream has no in-band error message; use
 the outcome lookup described above and treat a missing outcome as unknown.</p>
 <p><a id="h-h200-seedtts-benchmark-commands"></a></p>
-<p data-eq="140">For SeedTTS benchmarking, see the <a class="reference internal" href="../../../developer_reference/tts_bench.html"><span class="std std-doc">TTS benchmark reference</span></a>
+<p data-eq="139">For SeedTTS benchmarking, see the <a class="reference internal" href="../../../developer_reference/tts_bench.html"><span class="std std-doc">TTS benchmark reference</span></a>
 and the model-specific cookbook. Results depend on the checkpoint, hardware,
 reference inputs, and workload.</p>
 </section>
 <section id="h-interactive-playground">
-<h2 data-eq="141">Interactive Playground</h2>
-<p data-eq="142">SGLang-Omni ships with a Gradio-based playground for interactive TTS experimentation:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="143"><span></span>./playground/s2pro/start.sh
+<h2 data-eq="140">Interactive Playground</h2>
+<p data-eq="141">SGLang-Omni ships with a Gradio-based playground for interactive TTS experimentation:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="142"><span></span>./playground/s2pro/start.sh
 </pre></div>
 </div>
-<p data-eq="144">The playground now exposes two demo modes against the same S2 Pro backend:</p>
+<p data-eq="143">The playground now exposes two demo modes against the same S2 Pro backend:</p>
 <ul class="simple">
-<li><p data-eq="145"><code class="docutils literal notranslate"><span class="pre">Non-Streaming</span></code> starts a standard request and shows the final WAV after generation finishes.</p></li>
-<li><p data-eq="146"><code class="docutils literal notranslate"><span class="pre">Streaming</span></code> consumes the <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> raw PCM stream, converts incremental chunks for playback, and also writes a final combined WAV artifact for inspection.</p></li>
+<li><p data-eq="144"><code class="docutils literal notranslate"><span class="pre">Non-Streaming</span></code> starts a standard request and shows the final WAV after generation finishes.</p></li>
+<li><p data-eq="145"><code class="docutils literal notranslate"><span class="pre">Streaming</span></code> consumes the <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> raw PCM stream, converts incremental chunks for playback, and also writes a final combined WAV artifact for inspection.</p></li>
 </ul>
-<p data-eq="147">The launcher starts the backend first, waits for <code class="docutils literal notranslate"><span class="pre">/health</span></code>, then starts the Gradio UI with:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="148"><span></span>python<span class="w"> </span>-m<span class="w"> </span>playground.s2pro.app<span class="w"> </span>--api-base<span class="w"> </span>http://localhost:8000
+<p data-eq="146">The launcher starts the backend first, waits for <code class="docutils literal notranslate"><span class="pre">/health</span></code>, then starts the Gradio UI with:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="147"><span></span>python<span class="w"> </span>-m<span class="w"> </span>playground.s2pro.app<span class="w"> </span>--api-base<span class="w"> </span>http://localhost:8000
 </pre></div>
 </div>
-<p data-eq="149">A demo play video is available <a class="reference external" href="https://x.com/lmsysorg/status/2031412267213008984/video/1">here</a>. We highly recommend using playground since audio data is hard to interact with by CLI.</p>
+<p data-eq="148">A demo play video is available <a class="reference external" href="https://x.com/lmsysorg/status/2031412267213008984/video/1">here</a>. We highly recommend using playground since audio data is hard to interact with by CLI.</p>
 </section>
-</section></div></div></section></div><script type="application/json" id="partners">[["h-1433", "b-1757"]]</script><script>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-1433", "b-1757"], ["h-7515", "b-6549"]]</script><script>
 (function () {
   var left = document.getElementById('left'), right = document.getElementById('right');
   var partners = {}, byKey = {};

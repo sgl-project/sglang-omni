@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 27, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 28, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4483 at commit 01a92772a5b2. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4483 at commit 1651bdebd390. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -703,11 +703,13 @@
 <p>This guide uses <a class="reference internal" href="../cookbook/qwen3_asr.html"><span class="std std-doc">Qwen3-ASR</span></a> as the example. The same
 <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code> endpoint also serves Whisper ASR, Fun-ASR-Nano,
 ARK-ASR-3B, Nemotron 3.5 ASR, Nemotron Transcribe, MOSS-Transcribe-Diarize,
-Ming-3.0-ASR, and Cohere Transcribe 2 Nano. Every ASR pipeline accepts one
-uploaded audio file per request and returns text.</p>
+Ming-3.0-ASR, and Cohere Transcribe 2 Nano. Three multi-task models transcribe
+through it too: Index-Translate Omni, Ming-3.0-audio-flash, and ZONOS3-Small.
+Every pipeline accepts one uploaded audio file per request and returns text.</p>
 <p>Speech translation is a separate route. <code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code> is served only
-by pipelines that declare audio-translation capability: Whisper ASR translates
-source speech to English, and Hy-SimulMT translates Chinese to English. The
+by pipelines that declare audio-translation capability: Whisper ASR and
+ZONOS3-Small translate source speech to English, Hy-SimulMT translates Chinese
+to English, and Index-Translate Omni translates between Chinese and English. The
 other ASR models return HTTP 400 instead of silently transcribing. See
 <a class="reference internal" href="audio_translations.html"><span class="std std-doc">Audio Translations</span></a> for the support matrix and the
 response formats.</p>
@@ -773,6 +775,18 @@ packages a pipeline imports beyond the base installation.</p>
 <tr class="row-even"><td><p><a class="reference internal" href="../cookbook/cohere_asr_v2.html"><span class="std std-doc">Cohere Transcribe 2 Nano</span></a></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">--model-path</span></code> only</p></td>
 <td><p>Verbatim transcription in 14 languages with language detection; splits uploads longer than 30 s; <code class="docutils literal notranslate"><span class="pre">srt</span></code> and <code class="docutils literal notranslate"><span class="pre">vtt</span></code> rejected</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/index_translate.html"><span class="std std-doc">Index-Translate Omni</span></a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">--model-path</span></code> only</p></td>
+<td><p>Chinese and English; set <code class="docutils literal notranslate"><span class="pre">language</span></code> to the spoken language, which defaults to Chinese; uploads up to 300 s by default; <code class="docutils literal notranslate"><span class="pre">srt</span></code> and <code class="docutils literal notranslate"><span class="pre">vtt</span></code> rejected</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/ming3_audio.html"><span class="std std-doc">Ming-3.0-audio-flash</span></a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">--model-path</span></code> with <code class="docutils literal notranslate"><span class="pre">--thinker.tp_size</span> <span class="pre">2</span></code></p></td>
+<td><p>Audio model that also answers questions and synthesizes speech; needs two GPUs; ignores <code class="docutils literal notranslate"><span class="pre">language</span></code>; <code class="docutils literal notranslate"><span class="pre">srt</span></code> and <code class="docutils literal notranslate"><span class="pre">vtt</span></code> rejected</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/zonos3.html#zonos3-small"><span class="std std-ref">ZONOS3-Small</span></a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">--model-path</span></code> only</p></td>
+<td><p>Speech model that also translates and chats; needs two H100s or one H200; ignores <code class="docutils literal notranslate"><span class="pre">language</span></code>; <code class="docutils literal notranslate"><span class="pre">srt</span></code> and <code class="docutils literal notranslate"><span class="pre">vtt</span></code> rejected</p></td>
 </tr>
 </tbody>
 </table>
@@ -990,7 +1004,8 @@ The field is model-specific in both its values and its effect: Qwen3-ASR takes
 Cohere Transcribe 2 Nano takes its 14 checkpoint languages,
 Fun-ASR-Nano uses it to select the output language, ARK-ASR records it without
 changing its fixed prompt, Nemotron 3.5 ASR takes <code class="docutils literal notranslate"><span class="pre">auto</span></code> or a checkpoint locale,
-and Nemotron Transcribe exposes no language field at all. Unsupported values
+Index-Translate Omni takes <code class="docutils literal notranslate"><span class="pre">en</span></code> and <code class="docutils literal notranslate"><span class="pre">zh</span></code>, Ming-3.0-audio-flash and ZONOS3-Small
+ignore it, and Nemotron Transcribe exposes no language field at all. Unsupported values
 fail the request rather than falling back to English.</p>
 </section>
 </section>
@@ -1188,7 +1203,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 27, 2026.
+  Last updated on Dec 28, 2026.
   <br/>
 </p>
   </div>

@@ -9,13 +9,13 @@
     {
       "page": "basic_usage/asr.html",
       "title": "ASR Model Usage",
-      "added": 7,
-      "removed": 4
+      "added": 17,
+      "removed": 5
     },
     {
       "page": "basic_usage/audio_translations.html",
       "title": "Audio Translations",
-      "added": 9,
+      "added": 11,
       "removed": 4
     },
     {
@@ -39,8 +39,8 @@
     {
       "page": "basic_usage/tts.html",
       "title": "TTS Model Usage",
-      "added": 9,
-      "removed": 3
+      "added": 22,
+      "removed": 4
     },
     {
       "page": "cookbook/arkasr.html",
@@ -153,8 +153,8 @@
     {
       "page": "cookbook/fun_asr.html",
       "title": "Fun-ASR-Nano",
-      "added": 14,
-      "removed": 4
+      "added": 20,
+      "removed": 5
     },
     {
       "page": "cookbook/fun_cosyvoice3.html",

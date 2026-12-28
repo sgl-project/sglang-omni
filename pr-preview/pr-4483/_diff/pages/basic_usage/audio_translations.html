@@ -52,7 +52,7 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 .mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mk[data-partner] { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4483 at commit 01a92772a5b2. Nothing here is an approval.</div><div class="toolbar"><div><h1>basic_usage/audio_translations.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../basic_usage/audio_translations.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>3 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>4 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-audio-translations">
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4483 at commit 1651bdebd390. Nothing here is an approval.</div><div class="toolbar"><div><h1>basic_usage/audio_translations.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../basic_usage/audio_translations.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>4 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>4 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-audio-translations">
 <h1 data-eq="1">Audio Translations</h1>
 <p class="mk mk-chg" data-mk="b-100">This guide uses <a class="reference internal" href="../../../cookbook/whisper_asr.html"><span class="std std-doc">Whisper ASR</span></a> as an example model
 with the OpenAI-compatible <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/audio/translations</span></code> endpoint, which
@@ -218,19 +218,22 @@ Whisper translation target is English in both APIs.</p>
 <tr class="mk mk-add row-odd" data-mk="h-4229"><td><p><a class="reference internal" href="../../../cookbook/index_translate.html#bilingual-subtitles"><span class="std std-ref">Index-Echo S2TT</span></a></p></td>
 <td><p>Bilingual subtitles, Chinese to English by default</p></td>
 </tr>
-<tr class="row-even" data-eq="14"><td><p><a class="reference internal" href="../../../cookbook/qwen3_asr.html"><span class="std std-doc">Qwen3-ASR</span></a></p></td>
+<tr class="mk mk-add row-even" data-mk="h-4481"><td><p><a class="reference internal" href="../../../cookbook/zonos3.html#zonos3-small"><span class="std std-ref">ZONOS3-Small</span></a></p></td>
+<td><p>Source speech to English</p></td>
+</tr>
+<tr class="row-odd" data-eq="14"><td><p><a class="reference internal" href="../../../cookbook/qwen3_asr.html"><span class="std std-doc">Qwen3-ASR</span></a></p></td>
 <td><p>HTTP 400</p></td>
 </tr>
-<tr class="row-odd" data-eq="15"><td><p><a class="reference internal" href="../../../cookbook/fun_asr.html"><span class="std std-doc">Fun-ASR</span></a></p></td>
+<tr class="row-even" data-eq="15"><td><p><a class="reference internal" href="../../../cookbook/fun_asr.html"><span class="std std-doc">Fun-ASR</span></a></p></td>
 <td><p>HTTP 400</p></td>
 </tr>
-<tr class="row-even" data-eq="16"><td><p><a class="reference internal" href="../../../cookbook/arkasr.html"><span class="std std-doc">ARK-ASR</span></a></p></td>
+<tr class="row-odd" data-eq="16"><td><p><a class="reference internal" href="../../../cookbook/arkasr.html"><span class="std std-doc">ARK-ASR</span></a></p></td>
 <td><p>HTTP 400</p></td>
 </tr>
-<tr class="row-odd" data-eq="17"><td><p><a class="reference internal" href="../../../cookbook/nemotron3_5_asr.html"><span class="std std-doc">Nemotron 3.5 ASR</span></a></p></td>
+<tr class="row-even" data-eq="17"><td><p><a class="reference internal" href="../../../cookbook/nemotron3_5_asr.html"><span class="std std-doc">Nemotron 3.5 ASR</span></a></p></td>
 <td><p>HTTP 400</p></td>
 </tr>
-<tr class="row-even" data-eq="18"><td><p><a class="reference internal" href="../../../cookbook/moss_transcribe_diarize.html"><span class="std std-doc">MOSS-Transcribe-Diarize</span></a></p></td>
+<tr class="row-odd" data-eq="18"><td><p><a class="reference internal" href="../../../cookbook/moss_transcribe_diarize.html"><span class="std std-doc">MOSS-Transcribe-Diarize</span></a></p></td>
 <td><p>HTTP 400</p></td>
 </tr>
 </tbody>
@@ -256,22 +259,22 @@ Whisper translation target is English in both APIs.</p>
 <tr class="row-even" data-eq="24"><td><p><code class="docutils literal notranslate"><span class="pre">text</span></code></p></td>
 <td><p>Raw translated text with <code class="docutils literal notranslate"><span class="pre">text/plain</span></code> content type</p></td>
 </tr>
-<tr class="mk mk-chg row-odd" data-mk="h-6633"><td><p><code class="docutils literal notranslate"><span class="pre">srt</span></code>, <code class="docutils literal notranslate"><span class="pre">vtt</span></code></p></td>
+<tr class="mk mk-chg row-odd" data-mk="h-6840"><td><p><code class="docutils literal notranslate"><span class="pre">srt</span></code>, <code class="docutils literal notranslate"><span class="pre">vtt</span></code></p></td>
 <td><p>Whisper or Index-Echo S2TT subtitles with model-derived segment timestamps</p></td>
 </tr>
 </tbody>
 </table>
 </div>
-<p class="mk mk-chg" data-mk="h-6950">For Whisper, <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> returns a single segment spanning the audio duration, matching
+<p class="mk mk-chg" data-mk="h-7157">For Whisper, <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> returns a single segment spanning the audio duration, matching
 <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code>. Subtitle formats require a model adapter with real
 segment timestamps; unsupported models return HTTP 400 before inference.</p>
 <p data-eq="25">Streaming is available with <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> for <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">text</span></code>, using the same
 SSE lifecycle as transcriptions: <code class="docutils literal notranslate"><span class="pre">transcript.text.delta</span></code> events, one
 <code class="docutils literal notranslate"><span class="pre">transcript.text.done</span></code> event, then <code class="docutils literal notranslate"><span class="pre">data:</span> <span class="pre">[DONE]</span></code>.</p>
 <p data-eq="26">Set the form field <code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details=true</span></code> to include speculative decoding statistics in <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code> when the backend reports them. Buffered <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> responses include the field in the response body. Streams include it in the <code class="docutils literal notranslate"><span class="pre">transcript.text.done</span></code> event.</p>
-<p class="mk mk-add" data-mk="h-8688">Set <code class="docutils literal notranslate"><span class="pre">return_no_speech_prob=true</span></code> and <code class="docutils literal notranslate"><span class="pre">return_language_probability=true</span></code> to include <code class="docutils literal notranslate"><span class="pre">sglext.no_speech_prob</span></code>, <code class="docutils literal notranslate"><span class="pre">sglext.language_probability</span></code>, and <code class="docutils literal notranslate"><span class="pre">sglext.language</span></code> when the backend reports them, on buffered <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> responses and on the streamed <code class="docutils literal notranslate"><span class="pre">transcript.text.done</span></code> event.</p>
+<p class="mk mk-add" data-mk="h-8895">Set <code class="docutils literal notranslate"><span class="pre">return_no_speech_prob=true</span></code> and <code class="docutils literal notranslate"><span class="pre">return_language_probability=true</span></code> to include <code class="docutils literal notranslate"><span class="pre">sglext.no_speech_prob</span></code>, <code class="docutils literal notranslate"><span class="pre">sglext.language_probability</span></code>, and <code class="docutils literal notranslate"><span class="pre">sglext.language</span></code> when the backend reports them, on buffered <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> responses and on the streamed <code class="docutils literal notranslate"><span class="pre">transcript.text.done</span></code> event.</p>
 </section>
-</section></div></div></section></div><script type="application/json" id="partners">[["h-100", "b-100"], ["h-3004", "b-2991"], ["h-6633", "b-6131"], ["h-6950", "b-6429"]]</script><script>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-100", "b-100"], ["h-3004", "b-2991"], ["h-6840", "b-6131"], ["h-7157", "b-6429"]]</script><script>
 (function () {
   var left = document.getElementById('left'), right = document.getElementById('right');
   var partners = {}, byKey = {};
