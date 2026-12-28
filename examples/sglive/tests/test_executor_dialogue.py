@@ -1000,6 +1000,30 @@ def test_repeated_unopenable_website_does_not_reach_step_cap(
     asyncio.run(run())
 
 
+def test_failed_navigation_restarts_count_on_a_changed_screen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second navigation changes the screen even though all three raise the same error."""
+
+    async def run() -> None:
+        agent, prompts, _ = fake_browser_executor(
+            monkeypatch, ["goto http://127.0.0.1:1/\n"] * 3 + ["done Finished\n"]
+        )
+        agent.execute = AsyncMock(
+            side_effect=PlaywrightError("net::ERR_CONNECTION_REFUSED")
+        )
+        image = io.BytesIO()
+        Image.new("RGB", (16, 10), "white").save(image, "PNG")
+        first = agent.screenshot.return_value
+        agent.screenshot = AsyncMock(
+            side_effect=lambda: first if len(prompts) < 2 else image.getvalue()
+        )
+        agent.may_act.set()
+        assert await agent.run("Open the website") == "Finished"
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("with_progress", [False, True])
 @pytest.mark.parametrize("style", ["line", "xml", "native"])
 def test_done_after_copy_does_not_claim_the_click_had_no_effect(
