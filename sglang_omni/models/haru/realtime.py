@@ -192,6 +192,7 @@ class HaruRealtimeAdapter(CoordinatorAdapter):
         self.publish_first_frame = pipeline_config.sampling.speak_first
         self.initial_events: list[OutputEvent] = []
         self.response_lock = asyncio.Lock()
+        self.input_sequence_offset = 1
         super().__init__(
             client,
             request_builder=partial(build_session_request, pipeline_config),
@@ -215,8 +216,18 @@ class HaruRealtimeAdapter(CoordinatorAdapter):
             .get("speak_first", self.publish_first_frame)
         )
         await super().open(session_id, config, collect_initial_output)
+        self.input_sequence_offset = 1
         # Note (wbn): Frame zero comes from prompt prefill, before any caller samples.
         await super().process(Unit(index=0, start_sample=0, pcm=b"", real_samples=0))
+        if not self.initial_events:
+            # Note: On a paged backend the prompt may have been split at its last
+            # full page to snapshot recurrent state; finish the remaining chunk.
+            self.input_sequence_offset = 2
+            await super().process(
+                Unit(index=1, start_sample=0, pcm=b"", real_samples=0)
+            )
+        else:
+            pass
         self.output_sink = emit
 
     def startup_output(self) -> tuple[OutputEvent, ...]:
@@ -234,7 +245,10 @@ class HaruRealtimeAdapter(CoordinatorAdapter):
                 await self.output_sink(event, unit)
             self.initial_events.clear()
             consumed_samples = await super().process(
-                replace(unit, input_sequence=unit.pipeline_sequence + 1)
+                replace(
+                    unit,
+                    input_sequence=unit.pipeline_sequence + self.input_sequence_offset,
+                )
             )
             if unit.eos:
                 for event in self.haru_output.finish("completed", "stop"):

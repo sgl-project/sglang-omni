@@ -32,11 +32,15 @@ FRAME_PCM = bytes(2 * INPUT_FRAME_SAMPLES)
 
 class HaruSessionClient(FakeSessionClient):
     def __init__(
-        self, delayed_sequence: int | None = None, first_frame_text: str = "hello"
+        self,
+        delayed_sequence: int | None = None,
+        first_frame_text: str = "hello",
+        first_output_sequence: int = 0,
     ) -> None:
         super().__init__(auto_done=False)
         self.delayed_sequence = delayed_sequence
         self.first_frame_text = first_frame_text
+        self.first_output_sequence = first_output_sequence
         self.delayed_output = asyncio.Event()
 
     async def append_session(
@@ -56,13 +60,19 @@ class HaruSessionClient(FakeSessionClient):
         return sequence
 
     def answer(self, chunk: TimedChunk) -> None:
-        if chunk.payload or not chunk.eos:
+        if chunk.seq < self.first_output_sequence:
+            pass
+        elif chunk.payload or not chunk.eos:
             self.emit(
                 "audio",
                 "haru",
                 {
                     "pcm": FRAME_PCM,
-                    "text": self.first_frame_text if chunk.seq == 0 else "",
+                    "text": (
+                        self.first_frame_text
+                        if chunk.seq == self.first_output_sequence
+                        else ""
+                    ),
                 },
                 input_seq=chunk.seq,
             )
@@ -108,6 +118,44 @@ async def test_prompt_is_prefilled_before_session_updated(speak_first: bool) -> 
             else:
                 assert coordinator.appended[1].seq == 1
                 assert coordinator.appended[1].payload == FRAME_PCM
+    finally:
+        await runtime.close("test_finished")
+
+
+@pytest.mark.asyncio
+async def test_opening_prompt_continuation_keeps_following_frames_in_order() -> None:
+    coordinator = HaruSessionClient(first_output_sequence=1)
+    deployment = create_realtime_deployment(
+        Client(coordinator), HaruPipelineConfig(model_path="Haru-4B")
+    )
+    runtime = SessionRuntime(
+        "Haru-4B",
+        deployment.capabilities,
+        deployment.adapter_factory,
+        deployment.limits,
+    )
+    try:
+        async with asyncio.timeout(5), aclosing(runtime.outputs()) as outputs:
+            await runtime.update(
+                {"sglang": {"sampling": {"speak_first": True}}}, "initial_update"
+            )
+            assert isinstance((await anext(outputs)).event, Updated)
+            assert isinstance((await anext(outputs)).event, ResponseStarted)
+            assert isinstance((await anext(outputs)).event, AudioDelta)
+            transcript = (await anext(outputs)).event
+            assert isinstance(transcript, TextDelta) and transcript.text == "hello"
+            assert [chunk.seq for chunk in coordinator.appended] == [0, 1]
+
+            await runtime.append(FRAME_PCM, 0, None, "first_input")
+            assert isinstance((await anext(outputs)).event, Accepted)
+            event = (await anext(outputs)).event
+            if isinstance(event, ResponseStarted):
+                event = (await anext(outputs)).event
+            else:
+                pass
+            assert isinstance(event, AudioDelta)
+            assert [chunk.seq for chunk in coordinator.appended] == [0, 1, 2]
+            assert coordinator.appended[2].payload == FRAME_PCM
     finally:
         await runtime.close("test_finished")
 
