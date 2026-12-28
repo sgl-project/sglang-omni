@@ -30,6 +30,7 @@ type meetingDetail struct {
 	loading      bool
 	loadPending  bool
 	correcting   bool
+	filling      bool
 	err          string
 	playback     meetingDetailPlayback
 	audioReady   bool
@@ -198,9 +199,11 @@ func (a *app) rebuildMeetingDetail() {
 	if a.mv.translator == nil || a.mv.locale != i18n.Locale() {
 		a.mv.translator = i18n.NewTranslator(i18n.Locale())
 	}
+	a.mv.detailVoice = a.voiceModel.Load() != nil
 	a.mv.detailMTD, a.mv.detailActive, a.mv.detailFinishing = a.meetingMTDInstalled(), a.meetingActive(), a.meetingFinishingSince(detail.id)
 	a.mv.detailPercent = a.meetingFinishingPercent(detail.id)
 	a.mv.detailView = buildMeetingDetailViewState(a.mv.translator, meetingDetailStateInput{
+		VoiceMatching: a.mv.detailVoice, Filling: detail.filling,
 		Meeting: detail.meeting, Segments: detail.segments, Chat: detail.chat, Now: time.Now(),
 		Loading: detail.loading, Answering: a.mv.followUps[detail.id] != nil, Correcting: detail.correcting,
 		Error: detail.err, CanUseLLM: len(a.installed(local.LLM)) > 0,

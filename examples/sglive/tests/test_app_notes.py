@@ -23,7 +23,7 @@ def system_prompt(monkeypatch: pytest.MonkeyPatch, title: str) -> str:
     monkeypatch.setattr(model, "DESKTOP", True)
     monkeypatch.setattr("gateway.executor.tabs.DESKTOP", True)
     executor = Executor("http://model", "test", Tabs([Window(title)]), ignore, ignore)
-    executor.draw_help, executor.hold_help = asyncio.run(executor.offers("play"))
+    executor.draw_help, executor.hold_help, _ = asyncio.run(executor.offers("play"))
     return executor.line_system_prompt()
 
 

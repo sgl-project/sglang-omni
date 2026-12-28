@@ -2,6 +2,7 @@
   "name": "home-loading",
   "kind": "home",
   "home": {
+    "outfit": "new-year",
     "keep_history": true,
     "slogan": {
       "before": "Press ",
@@ -61,7 +62,7 @@
       {
         "id": "ai",
         "title": "Set up AI polish",
-        "text": "Removes ums and repeats. Translate and Ask need it too",
+        "text": "Removes ums and repeats. Translate and Rewrite need it too",
         "action": "Set up…",
         "done": true
       },

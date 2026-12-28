@@ -112,9 +112,9 @@ func cardActionLabelFor(translator *i18n.Translator, link string) string {
 	case linkRelaunch:
 		return translator.T("Restart Voxt")
 	case modelsPath:
-		return translator.T("Open AI and speech")
+		return translator.T("Open Models")
 	case remotePath:
-		return translator.T("Open AI and speech")
+		return translator.T("Open Models")
 	case linkImportLegacy:
 		return translator.T("Import") // the card's title says from where
 	case linkAnnouncement:

@@ -72,7 +72,8 @@ public final class Diarization {
         let from = scored - firstEmbed
         let input = cache.embeds + embeds[from..<(from + chunk + ahead)]
         let t0 = Date()
-        let lg = try step.logits(input)
+        // The process has no run loop, so without a pool Core ML's outputs would stay until it exits.
+        let lg = try autoreleasepool { try step.logits(input) }
         busy += Date().timeIntervalSince(t0)
         let sig = lg.map { $0.map { 1 / (1 + exp(-$0)) } }
         let pooled = (0..<input.count).map { f -> [Float] in

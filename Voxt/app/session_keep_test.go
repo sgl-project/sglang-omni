@@ -311,14 +311,14 @@ func TestSessionPillMark(t *testing.T) {
 	}
 }
 
-// TestSessionHistoryHints: Lab warns that sessions end at quit
+// TestSessionHistoryHints: Experiments warns that sessions end at quit
 // while history is off, with a way to Privacy, whose Keep a history
 // row then says what it covers.
 func TestSessionHistoryHints(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	const warn = "History is off, so sessions end when Voxt quits. Turn on Keep a history in History and storage to keep them."
 	const covers = "When off, the menu bar and Dock menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay."
-	a.navigate(labExperimentsPath)
+	a.navigate("/settings/experiments")
 	a.updateSettings(func(s *settings.Settings) { s.Features.SessionsOn = true })
 	if has(tt, warn) {
 		t.Fatal("warned with history on")

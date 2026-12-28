@@ -18,10 +18,9 @@ import (
 func openInstructions(t *testing.T, a *app, tt *ui.Tester) string {
 	t.Helper()
 	if a.settingsOpen {
-		a.navigate("/lab-" + strings.TrimPrefix(a.shownPath(), "/settings/"))
 	}
 	frames(tt)
-	title := i18n.T("Rules for %s", pageTitle("/"+strings.TrimPrefix(a.router.Path(), "/lab-")))
+	title := i18n.T("Rules for %s", pageTitle("/"+strings.TrimPrefix(a.shownPath(), "/settings/")))
 	clickControl(t, tt, title)
 	return title
 }
@@ -71,7 +70,7 @@ func TestRulesSheet(t *testing.T) {
 		a.undos[len(a.undos)-1].Undo()
 		return a.labOwnText(id)
 	}
-	for _, id := range []string{labRulesPrefix + hotkey.Transcribe, labRulesPrefix + hotkey.Rewrite, labCorrection, labSummary, labNotes, labAbout} {
+	for _, id := range []string{labRulesPrefix + hotkey.Transcribe, labRulesPrefix + hotkey.Rewrite, labCorrection, labSummary, labAbout} {
 		if got := undo(id, "AFTER"); got != "BEFORE" {
 			t.Errorf("%s after Undo: %q", id, got)
 		}
@@ -83,7 +82,7 @@ func TestRulesSheet(t *testing.T) {
 
 // TestSheetEscCancels: Escape and a click outside leave the text as it was.
 func TestSheetEscCancels(t *testing.T) {
-	a, tt := pageTester(t, "/lab-transcribe")
+	a, tt := pageTester(t, "/settings/transcribe")
 	for _, leave := range []func(){func() { tt.Key(0, ui.KeyEscape) }, func() { tt.Press(5, windowHeight-5); tt.Release(5, windowHeight-5) }} {
 		openInstructions(t, a, tt)
 		a.lab.ui.sheet.text = "NOT SAVED"
@@ -98,7 +97,7 @@ func TestSheetEscCancels(t *testing.T) {
 // TestBuiltinRulesKeepVariables: Voxt's rules show their variables in braces,
 // as the user may write them, and a request has them filled in.
 func TestBuiltinRulesKeepVariables(t *testing.T) {
-	a, _ := pageTester(t, "/lab-transcribe")
+	a, _ := pageTester(t, "/settings/transcribe")
 	a.updateSettings(func(s *settings.Settings) { s.General.OtherLanguages = nil })
 	if got := a.promptBuiltin(hotkey.Transcribe); !strings.Contains(got, "{{USER_MAIN_LANGUAGE}}") || strings.Contains(got, "{{USER_OTHER_LANGUAGES}}") {
 		t.Fatalf("built-in rules %q", got)
@@ -207,7 +206,7 @@ func TestTranscribeCustomPromptOverridesBasicCleanup(t *testing.T) {
 	}
 }
 
-// TestPreviewIsTheWholePrompt: the request built for Lab's test is the one
+// TestPreviewIsTheWholePrompt: the request built for the test is the one
 // a session sends, the personal dictionary and the glossary in it (issue #4032).
 func TestPreviewIsTheWholePrompt(t *testing.T) {
 	for _, feature := range []string{hotkey.Transcribe, hotkey.Translate, hotkey.Rewrite} {

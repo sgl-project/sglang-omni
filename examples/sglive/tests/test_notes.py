@@ -7,6 +7,7 @@ import itertools
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import pytest
 from gateway.executor import executor, tabs
 from patching import patch_all, patched, patched_all
 from test_executor_lines import run_script
@@ -59,6 +60,27 @@ def test_switch_without_a_note_is_held_once():
     runner, prompts = run_replies(["tab 2\n", "tab 2\n", "done ok\n"])
     assert "HELD ONCE" in prompts[1] and "Form (active)" not in prompts[1]
     assert "Form (active)" in prompts[2]
+    assert "Notes:\nnone" in prompts[1]
+    assert "tab 2   HELD ONCE: you have no note" in prompts[1]
+
+
+@pytest.mark.parametrize(
+    "first_reply, feedback",
+    [
+        ("tab 1", "tab 1"),
+        ("tab 0", "FAILED: no tab 0"),
+        ("tab 3", "FAILED: no tab 3"),
+        ("note   \ntab 2", "note   FAILED"),
+    ],
+)
+def test_first_real_tab_switch_still_asks_for_a_note(
+    first_reply: str, feedback: str
+) -> None:
+    """A switch to the current or a missing tab, or an empty note, used up the reminder."""
+    _, prompts = run_replies([first_reply, "tab 2", "note 42\ntab 2", "done"])
+    assert feedback in prompts[1] and "HELD ONCE" not in prompts[1]
+    assert "Rules (active)" in prompts[2] and "tab 2   HELD ONCE" in prompts[2]
+    assert "Form (active)" in prompts[3] and "[tab 1: Rules] 42" in prompts[3]
 
 
 def test_note_does_not_mark_the_action_before_it_as_without_effect():
@@ -249,8 +271,11 @@ def test_desktop_tab_click_waits_once_for_a_note() -> None:
     ):
         desktop, prompts = run_desktop(["click #1\n", "click #1\n", "done\n"])
         assert desktop.log == ["click"]
-        assert "HELD ONCE" in prompts[1] and "Active window: Rules" in prompts[1]
+        assert "HELD ONCE: this action did not run." in prompts[1]
+        assert "Active window: Rules" in prompts[1]
+        assert "Notes:\nThis is your last look" in prompts[1]
         assert "Active window: Form" in prompts[2]
+        assert "Notes:\nnone" in prompts[2] and "HELD ONCE" not in prompts[2]
 
         desktop, prompts = run_desktop(["note 17 + 25 = 42\nclick #1\n", "done\n"])
         assert desktop.log == ["click"]
@@ -269,3 +294,13 @@ def test_desktop_tab_click_waits_once_for_a_note() -> None:
         assert desktop.log == ["click"]
         assert "[Rules] 42" in prompts[2]
         assert "NOT NOTED" not in prompts[2]
+
+        desktop, prompts = run_desktop(["click #1", "note 42", "click #1", "done"])
+        assert desktop.log == ["click"]
+        assert ["This is your last look" in text for text in prompts] == [
+            False,
+            True,
+            False,
+            False,
+        ]
+        assert "[Rules] 42" in prompts[3] and "HELD ONCE" not in prompts[3]

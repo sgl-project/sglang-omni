@@ -5,7 +5,7 @@
     "status": "SGLive 已停止",
     "problem": "Fixture: the service refused the key.",
     "fix": {
-      "label": "打开 AI 与语音",
+      "label": "打开模型",
       "action": "language"
     },
     "key": {
@@ -13,6 +13,13 @@
       "label": "SGLive",
       "text": "⌃⌥S"
     },
+    "keys_do": "打开 SGLive 并打开麦克风；SGLive 已打开时，用来开关麦克风",
+    "stop_key": {
+      "id": "sglive-stop/0",
+      "label": "停止 SGLive",
+      "text": "Esc"
+    },
+    "stop_keys": "Esc",
     "model": "OpenAI · gpt-4.1",
     "examples": [
       "“打开 Safari，查一下杭州的天气”",

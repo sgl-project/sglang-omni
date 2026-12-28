@@ -54,7 +54,7 @@
       "before": null,
       "after": null,
       "asr_label": "转录使用的语音识别模型",
-      "llm_label": "转录用的 AI 服务",
+      "llm_label": "转录用的 LLM 服务",
       "asr": {
         "value": "自动（现在用：Fixture speech model）",
         "options": [
@@ -124,7 +124,6 @@
         "show": false,
         "size": 0
       }
-    },
-    "lab_note": "你说的话，输入到光标处"
+    }
   }
 }

@@ -43,7 +43,7 @@ const (
 // taskRun is a task's conversation: a *harness.Session, or a test's.
 type taskRun interface {
 	Start()
-	SayWithBackup(words, context, backupDir string) error
+	SayWithBackup(words, context, backupDir string, resume harness.ResumeFrom) error
 	Answer(ask string, answers map[string]string) error
 	Allow(ask string, yes bool) error
 	Stop()
@@ -58,6 +58,7 @@ type taskRun interface {
 // taskItem is a task of the page: a conversation, with what it does now
 // or did last (snap) and its earlier turns.
 type taskItem struct {
+	mailEdit      *taskMailEdit
 	id, dir, name string
 	model         settings.TaskModel
 	turns         []taskTurn
@@ -77,24 +78,25 @@ type taskItem struct {
 	inserting, sending bool       // Insert is on its way, or the user's words are
 	sendStopped        bool       // Stop took precedence before the words reached the runtime.
 	resumeStarted      time.Time  // first words of this turn are a generated resume request
+	resumeTurn         int        // one-based index in turns of the original request, zero for a new task turn
 	waitingDraft       *waitingTaskDraft
 	unseen             bool            // a result or failure the panel hasn't shown yet
 	sleeping           <-chan struct{} // closes after idle cleanup releases this run
 	// run is nil for a task of an earlier run of Voxt, until it is said
-	// something; asks tells whether it runs with Ask me first, and gone
-	// ends its watchTask.
-	run        taskRun
-	asks       bool
-	keyVersion uint64
-	gone       chan struct{}
-	pathChecks map[string]*taskPathCheck
+	// something. Closing gone ends its watchTask.
+	run         taskRun
+	permissions taskPermissions
+	keyVersion  uint64
+	gone        chan struct{}
+	pathChecks  map[string]*taskPathCheck
 	// before is the folder as the last turn began, nil when it was not
 	// looked at, and files what that turn changed there (tasks_files.go).
-	noDiff   bool // a completed comparison found no changes for this turn
-	before   *taskFolderScan
-	files    []foldersnap.Change
-	undo     taskUndo
-	services *taskServices
+	noDiff     bool // a completed comparison found no changes for this turn
+	before     *taskFolderScan
+	files      []foldersnap.Change
+	finderOnly map[string]bool
+	undo       taskUndo
+	services   *taskServices
 }
 
 // taskTurn is an earlier turn: what the user said, and the answer.
@@ -105,9 +107,12 @@ type taskTurn struct {
 }
 
 type tasksState struct {
-	tasks   tasksModel
-	tasksUI tasksLocalUI
-	panel   taskPanel // tasks_panel.go
+	localCovers   map[taskLocalCoverKey]taskCover
+	covers        map[string]taskCover
+	computerSetup taskComputerSetup
+	tasks         tasksModel
+	tasksUI       tasksLocalUI
+	panel         taskPanel // tasks_panel.go
 	// findHarness and newTaskRun replace internal/harness in tests.
 	findHarness func() (string, error)
 	newTaskRun  func(harness.Config) taskRun
@@ -134,7 +139,7 @@ type tasksModel struct {
 	looked                 time.Time
 	setup                  taskSetup // the download of DeepSeek Harness
 	// An empty destination starts a new task. Insert uses the last spoken target.
-	newDraft  *waitingTaskDraft // New-task speech that arrived while editing a follow-up.
+	newDraft  *waitingTaskDraft // Unsent new task, including late speech.
 	to        string
 	selection taskSelection
 	target    proto.App
@@ -271,7 +276,7 @@ func (a *app) insertTaskAnswer(id string) {
 	item.inserting, a.panel.keyed = true, false // rule 4
 	a.syncTaskPanel()
 	ended := item.snap.Ended
-	text, target, field, io := taskAnswer(item.snap.Result).Give, item.target, item.field, a.textIO()
+	text, target, field, io := item.currentAnswer().pasteText(), item.target, item.field, a.textIO()
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -348,6 +353,15 @@ func (a *app) taskChanged(item *taskItem, snap harness.Snapshot) {
 	if a.quitting {
 		return
 	}
+	if !snap.Started.Equal(old.Started) || !snap.State.Busy() {
+		item.permissions = taskPermissions{mode: settings.TaskMode(a.prefs.Features.TaskPermission)}
+		item.pathChecks = nil
+	} else if old.ID != "" && snap.ID != old.ID {
+		// A replacement session must not restore a revoked preset mid-turn.
+		item.permissions = taskPermissions{}
+		item.pathChecks = nil
+	}
+	item.checkTaskRead()
 	a.checkTaskPaths(item)
 	a.panelChanged(item, old)
 	if snap.State.Busy() || !old.State.Busy() {
@@ -356,6 +370,7 @@ func (a *app) taskChanged(item *taskItem, snap harness.Snapshot) {
 		}
 		return
 	}
+	a.prefetchTaskCover(item, snap)
 	// What was typed for its requests goes with them.
 	for key := range a.tasksUI.typed {
 		if strings.HasPrefix(key, item.id+"/") {
@@ -378,15 +393,8 @@ func (a *app) stopTask(id string) {
 		if item.sending {
 			item.sendStopped = true
 		}
+		item.permissions = taskPermissions{}
 		item.run.Stop()
-	}
-}
-
-// replyTask answers the request ask of task id, once. An error is a
-// request gone, which its snapshot tells.
-func (a *app) replyTask(id, ask string, allow bool) {
-	if item := a.task(id); item != nil && item.run != nil && (!allow || item.pathReady(ask)) && item.run.Allow(ask, allow) == nil {
-		a.panelAnswered()
 	}
 }
 
@@ -491,31 +499,6 @@ func (a *app) removeTask(id string) {
 	a.saveTasks()
 }
 
-// copyTaskAnswer copies what a task's answer gives.
-func (a *app) copyTaskAnswer(id string) {
-	item := a.task(id)
-	if item == nil {
-		return
-	}
-	if text := taskAnswer(item.snap.Result).Give; text != "" {
-		a.copyFeatureText(text)
-		a.tasksUI.copied = id
-		a.later(1500*time.Millisecond, func() {
-			if a.tasksUI.copied == id {
-				a.tasksUI.copied = ""
-				a.syncTaskPanel()
-			}
-		})
-	}
-}
-
-// showTaskFolder shows the folder a task works in, where its files are.
-func (a *app) showTaskFolder(id string) {
-	if item := a.task(id); item != nil {
-		revealInFinder(item.dir)
-	}
-}
-
 // tasksAsking is how many tasks ask the user something.
 func (a *app) tasksAsking() int {
 	n := 0
@@ -533,7 +516,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.request(), Name: item.name, Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Sends: a.sgliveSends != nil && a.sgliveSends(item.run), Paused: a.taskPaused(item), NoRepeat: a.sgliveNoRepeat(item), Reports: item.reports(), Now: now}
+	return taskStateInput{mailEdit: item.currentMail(), CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.request(), Name: item.name, Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, FinderOnly: item.finderOnly, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Sends: a.sgliveSends != nil && a.sgliveSends(item.run), Paused: a.taskPaused(item), NoRepeat: a.sgliveNoRepeat(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {
@@ -541,10 +524,11 @@ func (a *app) tasksPageModel(now time.Time) tasksViewState {
 	translator := i18n.CurrentTranslator()
 	f := a.prefs.Features
 	input := tasksViewStateInput{
-		Query: a.tasksUI.query, Limit: a.tasksUI.shown, Sent: a.tasksUI.sent, InPanel: a.panel.overList(),
+		PermissionHint: !f.TaskComputer || !a.computerSetup.Access,
+		Query:          a.tasksUI.query, Limit: a.tasksUI.shown, Sent: a.tasksUI.sent, InPanel: a.panel.overList(),
 		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, SGLive: a.tasks.sglive, Setup: a.tasks.setup,
 		Sending: a.tasks.sending, Problem: a.tasks.problem, Now: now,
-		Dir: a.tasksDir(), Home: a.homeDir, Ask: f.TaskAsk, Keys: f.Task.Keys, Trigger: f.Task.Trigger, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
+		Dir: a.tasksDir(), Home: a.homeDir, Ask: settings.TaskMode(f.TaskPermission) == settings.TaskAutomatic, Keys: f.Task.Keys, Trigger: f.Task.Trigger, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
 		Draft: a.tasksUI.draft, To: a.tasks.to, NewDraft: a.tasks.newDraft != nil, Selection: a.tasks.selection,
 	}
 	a.taskModelInput(&input)

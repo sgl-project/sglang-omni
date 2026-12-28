@@ -96,9 +96,9 @@
       "state": "failure",
       "code": "llm.address",
       "text": "Failed",
-      "long_text": "Nothing answers at the remote model's address. Check the address in Settings › AI and speech.",
-      "tooltip": "Nothing answers at the remote model's address. Check the address in Settings › AI and speech.\n\nredacted fixture detail",
-      "long_tooltip": "Nothing answers at the remote model's address. Check the address in Settings › AI and speech.\n\nredacted fixture detail"
+      "long_text": "Nothing answers at the remote model's address. Check the address in Settings › Models.",
+      "tooltip": "Nothing answers at the remote model's address. Check the address in Settings › Models.\n\nredacted fixture detail",
+      "long_tooltip": "Nothing answers at the remote model's address. Check the address in Settings › Models.\n\nredacted fixture detail"
     },
     "show_remove": true,
     "saving": false,

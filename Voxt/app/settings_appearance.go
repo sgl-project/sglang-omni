@@ -55,10 +55,37 @@ func textAndWindowSettings(c *ui.Context, state settingsAppearanceViewState, fon
 	})
 }
 
+// sidebarSettings turns off the features that are pages of the sidebar.
+// One data-driven list covers every feature, without a second explanation row.
+func sidebarSettings(c *ui.Context, state settingsAppearanceViewState, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
+	settingGroup(c, i18n.T("Features in the sidebar"), func() {
+		for _, feature := range state.Features {
+			on := feature.On
+			key := "feature-" + feature.ID
+			settingRow(c, key, feature.Title, "", func() {
+				if toggle(c.Key(key+"-switch"), &on).Label(i18n.T("Features in the sidebar") + ": " + feature.Title).Changed() {
+					switch feature.ID {
+					case "notes":
+						actions.setNotesOn(on)
+					case "meetings":
+						actions.setMeetingsOn(on)
+					case "tasks":
+						actions.setTasksFeatureOn(on)
+					case "sglive":
+						actions.setSGLiveOn(on)
+					default:
+						actions.setFeatureOn(feature.ID, on)
+					}
+				}
+			})
+		}
+	})
+}
+
 // fontRow chooses the reading font preset for content surfaces.
 func fontRow(c *ui.Context, state settingsAppearanceViewState, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
 	title := i18n.T("Reading font")
-	settingRow(c, "font", title, i18n.T("Live text, cards, History, Notes and captions"), func() {
+	settingRow(c, "font", title, i18n.T("Main window, live text, cards, History, Notes and captions"), func() {
 		if segmented(c.Key("font-seg"), &local.font, state.FontOptions...).Label(title).Changed() {
 			if local.font >= 0 && local.font < len(state.FontValues) {
 				actions.setFont(state.FontValues[local.font])

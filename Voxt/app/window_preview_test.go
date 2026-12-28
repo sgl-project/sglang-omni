@@ -24,7 +24,7 @@ func TestWindowPreview(t *testing.T) {
 	if dir == "" {
 		t.Skip("set VOXTNEW_WINDOW_SHOTS to a folder")
 	}
-	pages := []string{"/home", "/history", "/transcribe", "/translate", "/rewrite", "/notes", "/meetings", "/meetings#m-0", "/meetings#m-1", "/tasks", "/dictionary", "/snippets", "/lab", "/lab-transcribe", "/lab-rewrite", "/lab-meetings", "/app-enhancement"}
+	pages := []string{"/home", "/history", "/transcribe", "/translate", "/rewrite", "/notes", "/meetings", "/meetings#m-0", "/meetings#m-1", "/tasks", "/dictionary", "/snippets"}
 	for _, section := range settingsSections(settings.Features{}) {
 		pages = append(pages, "/settings/"+section.id)
 	}

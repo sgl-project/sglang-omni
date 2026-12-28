@@ -54,7 +54,7 @@
       "before": null,
       "after": null,
       "asr_label": "Speech model for Transcribe",
-      "llm_label": "AI service for Transcribe",
+      "llm_label": "LLM service for Transcribe",
       "asr": {
         "value": "Automatic (now: Fixture speech model)",
         "options": [
@@ -135,7 +135,6 @@
         "show": false,
         "size": 0
       }
-    },
-    "lab_note": "Your voice, typed where your cursor is"
+    }
   }
 }

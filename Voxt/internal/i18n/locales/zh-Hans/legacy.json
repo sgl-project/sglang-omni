@@ -19,7 +19,7 @@
   "Check %s: its address or model may not work as it did in the previous Voxt.": "检查 %s：地址或模型可能没法照旧使用",
   "Click Import to bring over its dictionary, history and settings. The previous Voxt keeps all its data.": "点“导入”把它的词典、历史记录和设置带过来，旧版 Voxt 的数据保持不变",
   "Codex (used by %s): sign in to ChatGPT (Codex) or choose another language model": "Codex（%s 用过）：登录 ChatGPT (Codex)，或另选语言模型",
-  "Codex setup: sign in to ChatGPT (Codex) in Settings › AI and speech": "Codex 设置：在“设置 › AI 与语音”里登录 ChatGPT (Codex)",
+  "Codex setup: sign in to ChatGPT (Codex) in Settings › Models": "Codex 设置：在“设置 › 模型”里登录 ChatGPT (Codex)",
   "Dictionary: %d new, %d updated": "词典：新增 %d 个，更新 %d 个",
   "History: %d entries": "历史记录：%d 条",
   "History: %d entry": "历史记录：%d 条",
