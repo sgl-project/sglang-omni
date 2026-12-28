@@ -1037,6 +1037,26 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             release.set()
             await sender.stop()
 
+    async def test_confirmation_answered_while_stopping_previous_speech(self) -> None:
+        """The gateway spoke a declined prompt after it finished stopping the previous reply."""
+        await self.synthesizer.speak("Checking", "progress")
+        await self.finish_stream()
+
+        def decline_during_stop(text: str) -> None:
+            self.receive_text(text)
+            if self.events[-1]["type"] == "tts_stop":
+                assert self.gateway.pending_confirm is not None
+                self.gateway.pending_confirm.set_result(False)
+            else:
+                pass
+
+        self.socket.send_text.side_effect = decline_during_stop
+        confirmation = self.gateway.ask_confirm({"action": "click", "target": "Send"})
+        assert not await asyncio.wait_for(confirmation, timeout=5)
+        await asyncio.sleep(0)
+        assert len(self.requests) == 1
+        assert self.synthesizer.active_task is None
+
     async def test_last_browser_disconnect_closes_the_stream(self) -> None:
         stream = PcmStream(b"\x00\x01", pause=True)
         self.response = httpx.Response(200, stream=stream)

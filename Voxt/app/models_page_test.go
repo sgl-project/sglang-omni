@@ -129,6 +129,56 @@ func TestModelsPage(t *testing.T) {
 	}
 }
 
+// TestModelEntryPointsShareModelsPage: every way into speech or language
+// model settings opens the same settings state and card page. The renderer
+// itself is kept single by TestUnifiedModelPageRequirement.
+func TestModelEntryPointsShareModelsPage(t *testing.T) {
+	command := func(id string) func(*app) {
+		return func(a *app) {
+			for _, candidate := range a.commands() {
+				if candidate.id == id {
+					candidate.run()
+					return
+				}
+			}
+			t.Errorf("command %q is not registered", id)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		open func(*app)
+		want string
+	}{
+		{"settings models", func(a *app) { a.navigate(modelsPath) }, modelsPath},
+		{"settings language models", func(a *app) { a.navigate(remotePath) }, remotePath},
+		{"legacy speech models route", func(a *app) { a.navigate("/models") }, modelsPath},
+		{"legacy language models route", func(a *app) { a.navigate("/language-models") }, remotePath},
+		{"speech models deep link", func(a *app) { a.openURL("voxtnew://models") }, modelsPath},
+		{"language models deep link", func(a *app) { a.openURL("voxtnew://language-models") }, remotePath},
+		{"home speech models", func(a *app) { a.fixHomeReadiness(homeFixSpeechModels) }, modelsPath},
+		{"home language models", func(a *app) { a.fixHomeReadiness(homeFixLanguageModels) }, remotePath},
+		{"feature speech models", (*app).openFeatureSpeechModels, modelsPath},
+		{"feature language models", (*app).openFeatureLanguageModels, remotePath},
+		{"onboarding speech models", func(a *app) { a.openOnboarding(); a.obLeave(modelsPath) }, modelsPath},
+		{"onboarding language models", func(a *app) { a.openOnboarding(); a.obLeave(remotePath) }, remotePath},
+		{"menu speech models", command("go/models"), modelsPath},
+		{"menu language models", command("go/language-models"), remotePath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, tt := newTestApp(t)
+			tc.open(a)
+			frames(tt)
+			if got := a.shownPath(); got != tc.want {
+				t.Fatalf("opened %s, want the shared models page at %s", got, tc.want)
+			}
+			state := a.settingsDialogModel(time.Now())
+			if !state.Open || state.Models == nil {
+				t.Fatalf("entry did not build the shared Models state: %+v", state)
+			}
+		})
+	}
+}
+
 // TestModelsPageDraftAlone: a draft on disk without its speech model
 // (the model deleted first) keeps its row, so it can be deleted too; so
 // does a draft still downloading.
