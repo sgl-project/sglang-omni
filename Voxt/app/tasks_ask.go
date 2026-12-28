@@ -205,7 +205,7 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 		view.Reusable = true
 		view.ForFolder = filepath.Dir(in.PathChecks[ask.ID].file.Path) != in.Home
 		if view.ForFolder {
-			view.Impact += " " + translator.T("Folder access allows this operation on other text documents in this folder for this turn, including overwrites. Subfolders are excluded.")
+			view.Impact += "\n" + translator.T("Folder access allows this operation on other text documents in this folder for this turn, including overwrites. Subfolders are excluded.")
 		}
 	case in.PathChecks[ask.ID].runs:
 		view.Warning = translator.T("This file may run automatically or control other programs. Changes could affect your account.")

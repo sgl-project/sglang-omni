@@ -32,6 +32,8 @@ test('a command that changes, empties or deletes files leaves their originals', 
   rmSync(at('sub'), { recursive: true });
   writeFileSync(at('new.txt'), 'new');
   kept.after();
+  const now = new Date();
+  assert.match(readdirSync(at('.trash'))[0], new RegExp(`^${now.getFullYear()}-\\d\\d-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}-`)); // the user's clock
   const first = [['a.txt', 'a'], ['sub/b.txt', 'b']];
   assert.deepEqual(trash(), first);
   // What the task made or changed itself is no original.

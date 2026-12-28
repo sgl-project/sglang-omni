@@ -57,6 +57,13 @@ function place(root, copy, stamp, name) {
 // A large file with a new date counts as changed: another copy costs less than reading it.
 const equal = (path, info, copy) => info?.size === stat(copy)?.size && info.size < 64 * 1024 * 1024 && readFileSync(path).equals(readFileSync(copy));
 
+// The user looks for the folder by the time on their clock.
+function local(date) {
+  const two = number => String(number).padStart(2, '0');
+  return [date.getFullYear(), two(date.getMonth() + 1), two(date.getDate())].join('-') + ' ' +
+    [date.getHours(), date.getMinutes(), date.getSeconds()].map(two).join('-');
+}
+
 export function originals(cwd, home, { entries = 5000, bytes = 256 * 1024 * 1024 } = {}) {
   const root = realpathSync(cwd);
   let kept, seen, store, stamp, round, scanned, copied, failed;
@@ -78,7 +85,7 @@ export function originals(cwd, home, { entries = 5000, bytes = 256 * 1024 * 1024
     if (!store) {
       mkdirSync(home, { recursive: true, mode: 0o700 });
       store = mkdtempSync(join(home, 'task-'));
-      stamp = new Date().toISOString().slice(0, 19).replace('T', ' ').replaceAll(':', '-') + ' ' + store.slice(-6);
+      stamp = local(new Date()) + ' ' + store.slice(-6);
       writeFileSync(join(store, 'task.json'), JSON.stringify({ root, pid: process.pid, stamp }));
     }
     // A file can have several originals, when the user saves it between tools.
