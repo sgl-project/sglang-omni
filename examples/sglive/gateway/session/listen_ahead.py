@@ -346,6 +346,8 @@ class ListenAhead:
         if await executor.is_risky(dict(action)):
             return "risky target"
         try:
+            if await executor.dropdown_blocks(action):
+                return "dropdown open"
             state = await self.read_page(executor, action)
         except PlaywrightError:
             return "page changed"

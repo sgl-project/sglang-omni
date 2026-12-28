@@ -806,7 +806,9 @@ class BrowserActions:
         # note (Songyi Li): Review order can put Pay under the pointer before the second press.
         second = {"action": "click", "x": action["x"], "y": action["y"]}
         try:
-            risky = await self.answered(self.risky_press(second, first_click=action))
+            risky = await self.dropdown_blocks(second) or await self.answered(
+                self.risky_press(second, first_click=action)
+            )
         except PlaywrightError:
             risky = True
         if (
@@ -1030,17 +1032,20 @@ class BrowserActions:
                     f"no dropdown at ({shown_x}, {shown_y}); use the position of the dropdown itself"
                 )
             # Note (Yuanfan Chen): Chromium can leave the native picker over the next controls even after select_option.
-            labels, greyed, picker_open = await select.evaluate(
+            labels, greyed, picker_open, option_focused = await select.evaluate(
                 "e=>[[...e.options].map(o=>o.label),"
                 # As Playwright judges it, which waits for a greyed dropdown or option until its timeout.
                 "[e,...e.options].map(n=>n.matches(':disabled')"
                 "||n.closest('[aria-disabled]')?.ariaDisabled.toLowerCase()==='true'),"
-                "CSS.supports('selector(:open)')&&e.matches(':focus:open')]"
+                "e.matches(':is(:open)'),!!e.querySelector('option:focus')]"
             )
-            # On macOS the picker stays open after Escape, and closes when the dropdown loses focus. A popup may close on that too, so the option is chosen first.
+            # On macOS a picker may stay open until blur, which can also close the editor.
             close_picker = "e=>{if(e.matches(':focus:open')){e.blur();e.focus()}}"
             if picker_open:
-                await select.press("Escape")
+                # Escape on keyup can cancel the editor. Close first so a highlighted option cannot override the choice.
+                await self.page.keyboard.press(
+                    "Tab" if option_focused else "Alt+ArrowUp"
+                )
             else:
                 pass
             if greyed[0]:
