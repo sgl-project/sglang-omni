@@ -27,14 +27,14 @@
         {
           "key": "tr-no-llm",
           "text": "Your words are typed as heard",
-          "note": "Connect an AI service to remove ums and false starts",
+          "note": "Connect an LLM service to remove ums and false starts",
           "warning": false,
           "action": "language",
           "action_label": "Set up…"
         }
       ],
       "asr_label": "Speech model for Transcribe",
-      "llm_label": "AI service for Transcribe",
+      "llm_label": "LLM service for Transcribe",
       "asr": {
         "value": "Automatic",
         "options": [

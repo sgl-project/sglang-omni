@@ -53,7 +53,7 @@ func allowAll(a *app) {
 func TestHomeReadiness(t *testing.T) {
 	a, tt := homeTester(t)
 	for _, s := range []string{
-		"No speech model yet", "No AI service yet", "2 steps to go",
+		"No speech model yet", "No LLM service yet", "2 steps to go",
 		platformText("Without Accessibility access, results are copied for you to paste, and shortcuts such as Right ⌥ do not work."),
 	} {
 		if !has(tt, s) {
@@ -71,7 +71,7 @@ func TestHomeReadiness(t *testing.T) {
 	}
 	a.perms.access = false
 	// The Models card has the way to each: speech models are local,
-	// AI services are set up on their page.
+	// LLM services are set up on their page.
 	if _, ok := tt.Find("Hears your voice: Download (" + a.obDownloadLeft() + ")"); !ok {
 		t.Fatalf("no download on the speech line: %q", tt.Texts())
 	}
@@ -83,7 +83,7 @@ func TestHomeReadiness(t *testing.T) {
 
 	// A speech model only: the language model is missing.
 	a.local = &fakeLocal{ASRP: &fakeTranscriptions{}}
-	if !has(tt, "No AI service yet") || !has(tt, fakeASRModel.Name) {
+	if !has(tt, "No LLM service yet") || !has(tt, fakeASRModel.Name) {
 		t.Errorf("no language model: %q", tt.Texts())
 	}
 
@@ -136,7 +136,7 @@ func TestHomeReadinessLive(t *testing.T) {
 	}
 	// The language model removed.
 	a.local.(*fakeLocal).Chat = nil
-	if !has(tt, "No AI service yet") {
+	if !has(tt, "No LLM service yet") {
 		t.Errorf("model deleted: %q", tt.Texts())
 	}
 	readyModels(a)
@@ -224,7 +224,7 @@ func TestReadHomeUsage(t *testing.T) {
 	h, now := a.lib.store.History(), time.Now()
 	put := func(id string, kind store.Kind, status store.Status, result string) {
 		t.Helper()
-		if err := h.Put(context.Background(), store.Entry{ID: id, Kind: kind, CreatedAt: now, Status: status, Result: result}); err != nil {
+		if err := h.Put(context.Background(), store.Entry{ID: id, Kind: kind, CreatedAt: now, Status: status, Result: result, ASRMS: 320}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -232,14 +232,14 @@ func TestReadHomeUsage(t *testing.T) {
 	put("blank", store.KindRewrite, store.StatusDone, "  ")
 	put("spoken", store.KindTranscribe, store.StatusDone, "Hello.")
 	put("translated", store.KindTranslate, store.StatusDone, "Bonjour.")
-	usage, err := readHomeUsage(context.Background(), h)
-	if err != nil || usage.count != 2 || !usage.used["transcribe"] || !usage.used["translate"] || usage.used["rewrite"] {
+	usage, err := readHomeUsage(context.Background(), h, now)
+	if err != nil || usage.count != 2 || usage.asrCount != 2 || usage.asrMS != 640 || !usage.used["transcribe"] || !usage.used["translate"] || usage.used["rewrite"] {
 		t.Fatalf("usage %+v, %v", usage, err)
 	}
 	for index := range homeNewResults {
 		put(fmt.Sprintf("more-%d", index), store.KindTranscribe, store.StatusDone, "More.")
 	}
-	if usage, err = readHomeUsage(context.Background(), h); err != nil || usage.count < homeNewResults {
+	if usage, err = readHomeUsage(context.Background(), h, now); err != nil || usage.count < homeNewResults {
 		t.Fatalf("a user with many results counts %d, %v", usage.count, err)
 	}
 	if groupDigits(1234567) != "1,234,567" || groupDigits(999) != "999" {

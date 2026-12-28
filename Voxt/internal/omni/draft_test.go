@@ -22,7 +22,7 @@ func TestDraft(t *testing.T) {
 		draftFlags []string
 	}{
 		{ASRFast, []string{"--draft-bits", "8"}},
-		{ASRMoss, nil},
+		{ASRMoss, []string{"--draft-bits", "8"}},
 		{ASRWhisperLarge, nil},
 	} {
 		t.Run(model.id, func(t *testing.T) {

@@ -6,8 +6,9 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections.abc import AsyncIterator
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, suppress
 
 import anthropic
 import httpx
@@ -18,6 +19,7 @@ from gateway.executor.actions import (
     TOOL_CALL,
     ActionText,
     after_thinking,
+    extract_kimi_tool_lines,
     first_tag,
     is_command,
     parse_action,
@@ -45,7 +47,9 @@ from gateway.executor.prompts import (
 from gateway.executor.requests import (
     LINE_MAX_TOKENS,
     LOG_PREFIX,
+    MODEL_TIMING,
     REASONING_TOKENS,
+    TURN,
     LineImages,
     data_url,
     executor_headers,
@@ -274,6 +278,7 @@ class ModelCalls:
     retry_rows: tuple[str, ...] = ()
     speculation: Speculation | None = None
     speculative_usage: Usage | None = None
+    first_prefill = None
 
     @asynccontextmanager
     async def visual_request(self):
@@ -301,6 +306,9 @@ class ModelCalls:
                 run.finish(usage, result)
 
     def observe_usage(self, data: dict) -> None:
+        timing = MODEL_TIMING.get()
+        if timing is not None and data.get("usage"):
+            timing.usage = data["usage"]
         self.usage = data.get("usage") or self.usage
         if self.speculative_usage is not None:
             self.speculative_usage.observe(data)
@@ -549,6 +557,40 @@ class ModelCalls:
         note: str = "",
         in_parts: bool = False,
     ):
+        started = time.monotonic()
+        first_action = True
+        async with aclosing(
+            self.model_actions(
+                client, task, history, outcome, shot, review, note, in_parts
+            )
+        ) as actions:
+            async for action, call in actions:
+                if first_action and action["action"] != "unreadable":
+                    first_action = False
+                    turn = TURN.get()
+                    if turn is not None:
+                        await turn.emit(
+                            {
+                                "type": "decision_timing",
+                                "turn": turn.id,
+                                "source": ("draft" if self.used_draft else "request"),
+                                "first_action_ms": (time.monotonic() - started) * 1000,
+                                "actionable_ns": time.monotonic_ns(),
+                            }
+                        )
+                yield action, call
+
+    async def model_actions(
+        self,
+        client: httpx.AsyncClient,
+        task: str,
+        history: list[str],
+        outcome: str,
+        shot: bytes,
+        review: ClickReview | None = None,
+        note: str = "",
+        in_parts: bool = False,
+    ):
         """in_parts: a long text comes as several actions, each with the text typed before it, while it is written."""
         image = data_url(shot)
         if STYLE == "tools":
@@ -771,8 +813,22 @@ class ModelCalls:
             yield {"action": "done", "answer": answer}, (
                 done.strip() + "\n" + pending
             ).strip()
+        # A cut coordinate can still parse as a click. Keep answers and resumable text, including validated JSON strings.
+        elif self.cut_off and not pending.strip(" \t\r`").startswith(
+            ("type ", "append ", "type_json ", "append_json ", "done ")
+        ):
+            return
         elif is_command(pending) and yielded < MAX_LINES:
             yield last_part(typed, *self.read_line(pending))
+        elif not yielded and not self.cut_off:
+            for kimi_line in extract_kimi_tool_lines(self.last_reply):
+                if yielded >= MAX_LINES:
+                    break
+                else:
+                    yielded += 1
+                    yield self.read_line(kimi_line)
+        else:
+            pass
 
     def log_no_command(self, attempt: str) -> None:
         """Record what the model wrote instead of a command."""
@@ -892,33 +948,36 @@ class ModelCalls:
                 "wrong format": "was a function call, which does not work here",
             }.get(fault, "was empty")
 
-    async def offers(self, task: str) -> tuple[str, str]:
-        """The help on draw and on holding the mouse button, each only where the page or the request calls for it; on the desktop, the notes on the application in front."""
+    async def offers(self, task: str, last: str = "") -> tuple[str, str, str]:
+        """Help with drawing, holding and choosing from a dropdown, or the front application on the desktop."""
         if CLIENT:
-            return "", ""
+            return "", "", ""
         elif DESKTOP:
-            return "", app_note(await self.tabs.describe())
+            return "", app_note(await self.tabs.describe()), ""
         else:
             pass
+        flags = [HOLD_WORDS, last.startswith("click "), last.startswith("select ")]
         try:
             offered = str(
                 await asyncio.wait_for(
-                    self.page.evaluate(OFFERS_JS, HOLD_WORDS), timeout=0.5
+                    self.page.evaluate(OFFERS_JS, flags), timeout=0.5
                 )
             )
         except (PlaywrightError, asyncio.TimeoutError, IndexError):
             # An IndexError is the warm-up, which has no page yet.
-            return "", ""
+            return "", "", ""
         holds = "hold" in offered or re.search(HOLD_WORDS, task, re.IGNORECASE)
         return (
             DRAW_LINE_HELP if "draw" in offered else "",
             MOUSE_HOLD_HELP if holds else "",
+            offered,
         )
 
-    async def step_text(self, task: str, history: list[str]) -> str:
+    async def step_text(self, task: str, history: list[str], *, controls=None) -> str:
+        table = self.table if controls is None else controls
         controls = "".join(
             f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
-            for number, entry in enumerate(self.table, 1)
+            for number, entry in enumerate(table, 1)
         )
         notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
         if self.unnoted:
@@ -935,7 +994,24 @@ class ModelCalls:
                 "This is your last look at the current screen. Write a note with what you see here "
                 "that the next step needs, before leaving. Skip the note if the user already gave you the answer.\n"
             )
-        self.draw_help, self.hold_help = await self.offers(task)
+        self.draw_help, self.hold_help, offered = await self.offers(
+            task, history[-1] if history else ""
+        )
+        if "picker" in offered:
+            with suppress(PlaywrightError, IndexError):
+                if position := await self.open_dropdown_position():
+                    controls += (
+                        f"A dropdown is open. Use select {position} OPTION with the exact option label, "
+                        "or key Escape to close it.\n"
+                    )
+                else:
+                    pass
+        elif "menu" in offered:
+            controls += (
+                "For a dropdown use select X Y OPTION directly without clicking it.\n"
+            )
+        else:
+            pass
         # With the SKIPPED line of a save still in sight after the save was done, the model saved and typed again.
         shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]
         shown += history[-1:]
@@ -945,9 +1021,15 @@ class ModelCalls:
             + ("\n".join(shown[-12:]) or "none")
         )
 
-    async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
+    async def step_request(
+        self, task: str, history: list[str], shot: bytes, *, controls=None
+    ) -> dict:
         """The body a line-style step sends; prefill and claim use it, so they follow any change of layout."""
-        text = await self.step_text(task, history)
+        text = (
+            await self.step_text(task, history)
+            if controls is None
+            else await self.step_text(task, history, controls=controls)
+        )
         return self.request(
             line_body(self.model, data_url(shot), text, self.line_system_prompt())
         )
@@ -1000,6 +1082,9 @@ class ModelCalls:
                         self.claude.messages.stream(**params) as stream,
                     ):
                         async for delta in stream.text_stream:
+                            timing = MODEL_TIMING.get()
+                            if delta and timing is not None:
+                                timing.text_received()
                             started = True
                             yield delta
                         final = await stream.get_final_message()
@@ -1027,14 +1112,22 @@ class ModelCalls:
                         raise
                     await asyncio.sleep(0.5)
         body = self.request(line_body(self.model, image, text, system, max_tokens))
-        if self.prefill:
-            draft = self.prefill.take(body)
+        owner = self.first_prefill or self.prefill
+        if owner:
+            first = self.first_prefill is owner
+            draft = owner.take(body)
+            if first:
+                self.first_prefill = None
             self.used_draft = draft is not None
             if draft is not None:
-                async with aclosing(draft.read()) as lines:
-                    async for raw in lines:
-                        for content in self.read_chunk(raw):
-                            yield content
+                try:
+                    async with aclosing(draft.read()) as lines:
+                        async for raw in lines:
+                            for content in self.read_chunk(raw):
+                                yield content
+                finally:
+                    if first:
+                        owner.close()
                 return
             else:
                 pass
@@ -1051,6 +1144,9 @@ class ModelCalls:
             reply.raise_for_status()
             async for raw in sse_lines(reply):
                 for content in self.read_chunk(raw):
+                    timing = MODEL_TIMING.get()
+                    if content and timing is not None:
+                        timing.text_received()
                     yield content
 
     async def drawing_path(

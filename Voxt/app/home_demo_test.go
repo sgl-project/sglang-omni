@@ -12,6 +12,10 @@ func TestHomeDemoActionControls(t *testing.T) {
 		steps   []historyDemoStep
 		want    []string
 	}{
+		{name: "share stats", fixture: "en/home-normal", steps: historySteps("Share"), want: []string{"openInsightsShare"}},
+		{name: "stats range", fixture: "en/home-normal", steps: []historyDemoStep{{label: "30 days"}, {label: "All time", menu: true}}, want: []string{"setHomeStatsRange all"}},
+		{name: "recent copy", fixture: "en/home-recent", steps: historySteps("Copy: Transcribe in Slack, 2 minutes ago"), want: []string{`copyHistoryText "The design review moves to Thursday."`}},
+		{name: "recent open", fixture: "en/home-recent", steps: []historyDemoStep{{label: "The design review moves to Thursday.", click: true}}, want: []string{"navigate /history", "openHistoryDetail slack"}},
 		{name: "add shortcut", fixture: "en/home-shortcut-missing", steps: historySteps("Add a shortcut to start"), want: []string{"addHomeShortcut"}},
 		{name: "first step", fixture: "en/home-normal", steps: historySteps("Add names you use: Open Dictionary"), want: []string{"startHomeStep dictionary"}},
 		{name: "hide the suggestion", fixture: "en/home-next", steps: historySteps("Not now"), want: []string{"hideHomeNext meetings"}},
@@ -35,6 +39,10 @@ func TestHomeDemoActionControls(t *testing.T) {
 			tester := newMeetingDemoTester(t, host)
 			for _, step := range test.steps {
 				step.label = platformText(step.label)
+				if r, ok := tester.Find(step.label); ok && r.Y > 600 {
+					scrollToText(tester, step.label)
+					frames(tester)
+				}
 				var err error
 				switch {
 				case step.context:
@@ -49,6 +57,7 @@ func TestHomeDemoActionControls(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v (controls %q)", step.label, err, tester.AccessLabels())
 				}
+				tester.Advance(shareSparkleLength)
 				frames(tester)
 			}
 			if !slices.Equal(host.calls, test.want) {
@@ -65,12 +74,12 @@ func TestHomeDemoUsage(t *testing.T) {
 	}
 	selectMeetingDemoFixture(t, host, "en/home-normal")
 	tester := newMeetingDemoTester(t, host)
-	for _, text := range []string{"Last 30 days", "characters spoken", "100", "Fixture speech model", "Get the most out of Voxt", "1 of 5 done"} {
+	for _, text := range []string{"Activity", "30 days", "Latency", "150", "Fixture speech model", "Get the most out of Voxt", "1 of 5 done"} {
 		if !tester.HasText(text) {
 			t.Errorf("no %q in %q", text, tester.Texts())
 		}
 	}
-	for _, text := range []string{"Recent results", "Try it", "By feature", "Looking back", "Latency"} {
+	for _, text := range []string{"Recent results", "Try it", "By feature", "Last 30 days", "Looking back"} {
 		if tester.HasText(text) {
 			t.Errorf("removed Home section %q is still visible", text)
 		}

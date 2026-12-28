@@ -5,7 +5,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -20,10 +19,6 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 	}
 	a.trimBubblePreviews(previewCount)
 	overlay := a.prefs.Overlay
-	if state.Mode == ovRecording && state.State == string(session.Reading) {
-		// Reading a selection has no live text to reserve a preview for.
-		overlay.HideLiveText = true
-	}
 	if a.measure == nil {
 		a.measure = a.ovText
 	}
@@ -42,6 +37,7 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 		PreviewHeights: a.sessionOverlayPreviewHeights(state),
 		Reveal:         a.ov.reveal,
 		Resizing:       a.ov.resize.edges != 0 && a.ov.resize.key == recordingSizeKey,
+		StablePreview:  usesRecordingPreview(a.sess),
 	})
 	a.ov.live = liveFace{id: model.LiveID, w: model.LiveWidth, h: model.LiveHeight, faceW: model.LiveFaceW}
 	a.ov.stream.h = model.StreamHeight

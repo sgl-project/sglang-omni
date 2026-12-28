@@ -61,7 +61,7 @@ func TestModelsPage(t *testing.T) {
 			t.Errorf("no %s: %q", model, texts)
 		}
 	}
-	for _, s := range []string{"Qwen3-ASR 1.7B (8bit)", "Qwen3-ASR 0.6B (4bit)", "2.5 GB download"} {
+	for _, s := range []string{"LLM", "Qwen3-ASR 1.7B (8bit)", "Qwen3-ASR 0.6B (4bit)", "2.5 GB download"} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, tt.Texts())
 		}
@@ -103,7 +103,7 @@ func TestModelsPage(t *testing.T) {
 		t.Errorf("translate uses a retired model: %+v", m)
 	}
 	a.navigate("/settings/translate")
-	if !has(tt, "Translate needs an AI service") || has(tt, "Automatic (now: Hy-MT2 1.8B (Q4_K_M))") {
+	if !has(tt, "Translate needs an LLM service") || has(tt, "Automatic (now: Hy-MT2 1.8B (Q4_K_M))") {
 		t.Errorf("translate: %q", tt.Texts())
 	}
 
@@ -126,6 +126,56 @@ func TestModelsPage(t *testing.T) {
 	}
 	if len(a.installed(local.ASR)) != 0 || a.notes == nil {
 		t.Error("installed list")
+	}
+}
+
+// TestModelEntryPointsShareModelsPage: every way into speech or language
+// model settings opens the same settings state and card page. The renderer
+// itself is kept single by TestUnifiedModelPageRequirement.
+func TestModelEntryPointsShareModelsPage(t *testing.T) {
+	command := func(id string) func(*app) {
+		return func(a *app) {
+			for _, candidate := range a.commands() {
+				if candidate.id == id {
+					candidate.run()
+					return
+				}
+			}
+			t.Errorf("command %q is not registered", id)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		open func(*app)
+		want string
+	}{
+		{"settings models", func(a *app) { a.navigate(modelsPath) }, modelsPath},
+		{"settings language models", func(a *app) { a.navigate(remotePath) }, remotePath},
+		{"legacy speech models route", func(a *app) { a.navigate("/models") }, modelsPath},
+		{"legacy language models route", func(a *app) { a.navigate("/language-models") }, remotePath},
+		{"speech models deep link", func(a *app) { a.openURL("voxtnew://models") }, modelsPath},
+		{"language models deep link", func(a *app) { a.openURL("voxtnew://language-models") }, remotePath},
+		{"home speech models", func(a *app) { a.fixHomeReadiness(homeFixSpeechModels) }, modelsPath},
+		{"home language models", func(a *app) { a.fixHomeReadiness(homeFixLanguageModels) }, remotePath},
+		{"feature speech models", (*app).openFeatureSpeechModels, modelsPath},
+		{"feature language models", (*app).openFeatureLanguageModels, remotePath},
+		{"onboarding speech models", func(a *app) { a.openOnboarding(); a.obLeave(modelsPath) }, modelsPath},
+		{"onboarding language models", func(a *app) { a.openOnboarding(); a.obLeave(remotePath) }, remotePath},
+		{"menu speech models", command("go/models"), modelsPath},
+		{"menu language models", command("go/language-models"), remotePath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, tt := newTestApp(t)
+			tc.open(a)
+			frames(tt)
+			if got := a.shownPath(); got != tc.want {
+				t.Fatalf("opened %s, want the shared models page at %s", got, tc.want)
+			}
+			state := a.settingsDialogModel(time.Now())
+			if !state.Open || state.Models == nil {
+				t.Fatalf("entry did not build the shared Models state: %+v", state)
+			}
+		})
 	}
 }
 

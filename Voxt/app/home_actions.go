@@ -12,13 +12,17 @@ const (
 )
 
 type homeActions interface {
+	activityBack()
+	activityForward()
 	navigate(path string)
 	copyHistoryText(text string)
+	openHistoryDetail(id string)
 	openMeetingDetail(id string)
 	startHomeStep(id string)
+	setHomeStatsRange(period string)
 	hideHomeNext(id string)
 	addHomeShortcut()
 	fixHomeReadiness(fix string)
-	// openInsightsShare opens the cards to share (insights_picker.go).
+	// openInsightsShare opens the cards to share (insights_deck.go).
 	openInsightsShare()
 }

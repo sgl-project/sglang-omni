@@ -83,9 +83,9 @@ func (a *app) modelsChanged() {
 		speech = speech || m.Kind == models.ASR || m.Kind == models.Draft || m.Kind == models.VAD
 	}
 	if speech && omniWarmOnInstall && !a.meetingActive() && !a.sess.State.Live() {
-		// A first load compiles the GPU kernels (minutes with CUDA, Windows
-		// only): it starts when the download ends, but does not retire the
-		// model of a meeting or session going on.
+		// A first load compiles the GPU kernels (minutes with CUDA): it
+		// starts when the download ends, but does not retire the model of a
+		// meeting or session going on.
 		a.warmSpeech()
 	}
 	a.meetingSpeakersInstalled()
@@ -144,6 +144,12 @@ func chooseFeatureModel(prefs settings.Settings, installed []local.Model, kind l
 		ready = automaticSpeech(prefs, ready)
 	}
 	selected, ok := local.Choose(ready, want)
+	// A named speech model that is not installed is not stood in for by a
+	// remote speech service (local.Choose falls back to the first in the
+	// list): the audio would leave the computer. As in Services.ASR.
+	if _, remote := providers.LookupSpeech(selected.ID); kind == local.ASR && ok && want != "" && selected.ID != want && remote {
+		return local.Model{}, false
+	}
 	if kind != local.LLM || !ok || want == "" || selected.ID == want {
 		return selected, ok
 	}

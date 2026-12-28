@@ -99,6 +99,10 @@ type Permissions struct{ Accessibility, ScreenRecording, InputMonitoring bool }
 // Permissions has the gateway read its permissions, without asking for any. What
 // it does not say is an error, not a no.
 func (g Gateway) Permissions(ctx context.Context) (Permissions, error) {
+	started := time.Now()
+	if g.Log != nil {
+		defer func() { g.Log("debug", fmt.Sprintf("SGLive permission probe: %s", time.Since(started))) }()
+	}
 	ctx, done := context.WithTimeout(ctx, permissionsWait)
 	defer done()
 	out, err := g.command(ctx, "--permissions").Output()
@@ -150,6 +154,7 @@ func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, erro
 	if g.Style.Accent != "" {
 		args = append(args, "--bar-color", g.Style.Accent)
 	}
+	started := time.Now()
 	r, err := g.spawn(args, startLine{Token: rand.Text() + rand.Text(), Key: model.Key, Request: model.Request, ASRBaseURL: asr})
 	if err != nil {
 		return nil, fmt.Errorf("sglive: start SGLive: %w", err)
@@ -157,6 +162,9 @@ func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, erro
 	if err := r.waitReady(ctx, cmp.Or(g.ReadyWait, gatewayReadyWait)); err != nil {
 		r.kill()
 		return nil, err
+	}
+	if g.Log != nil {
+		g.Log("debug", fmt.Sprintf("SGLive spawn to ready: %s", time.Since(started)))
 	}
 	return r, nil
 }

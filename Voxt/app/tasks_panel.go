@@ -235,7 +235,7 @@ func (a *app) panelFold() {
 			a.tasks.to = ""
 		} else {
 			a.leaveTaskDraft()
-			a.showNotice(sessionNotice{text: i18n.T("Draft kept in Tasks"), info: true, hold: 2 * time.Second})
+			a.showNotice(sessionNotice{text: i18n.T("Draft kept in Vocode"), info: true, hold: 2 * time.Second})
 		}
 	}
 	a.overlaySync()
