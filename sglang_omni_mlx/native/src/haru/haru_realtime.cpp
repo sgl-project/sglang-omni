@@ -260,9 +260,10 @@ double HaruRealtimeSession::PaddingMs() const {
   return std::ceil(accepted_ms / kNativeUnitMs) * kNativeUnitMs - accepted_ms;
 }
 
-void HaruRealtimeSession::StepFrame(bool is_padding,
+void HaruRealtimeSession::StepFrame(const std::vector<float> &frame,
+                                    bool is_padding,
                                     std::vector<Frame> &frames) {
-  frames.push_back(session_->Step());
+  frames.push_back(session_->Step(frame));
   finished_ = frames.back().done;
   ++stepped_frames_;
   if (!is_padding && stepped_frames_ % kNativeUnitFrames == 0) {
@@ -293,18 +294,19 @@ nlohmann::json HaruRealtimeSession::FrameMediaTime(const Frame &frame) const {
   // Frame 0 is generated before any input, so it opens unit 0.
   const int64_t unit_index =
       frame.index == 0 ? 0 : (frame.index - 1) / kNativeUnitFrames;
-  double duration_ms = static_cast<double>(kNativeUnitMs);
-  const int64_t offset = unit_index - unit_count_;
-  if (offset >= 0 && offset < static_cast<int64_t>(pending_units_.size())) {
-    duration_ms = pending_units_[offset];
-  } else {
-  }
+  const int64_t pending_index = unit_index - unit_count_;
+  const bool is_complete =
+      pending_index >= 0 &&
+      pending_index < static_cast<int64_t>(pending_units_.size());
+  const double duration_ms = is_complete ? pending_units_[pending_index]
+                                         : static_cast<double>(kNativeUnitMs);
   return {{"media_time",
            {{"t_start_ms", static_cast<double>(unit_index) * kNativeUnitMs},
             {"duration_ms", duration_ms}}}};
 }
 
 void HaruRealtimeSession::EmitFrame(const Frame &frame) {
+  const nlohmann::json media_time = FrameMediaTime(frame);
   if (!response_open_) {
     response_open_ = true;
     SendEvent("response.created",
@@ -313,7 +315,7 @@ void HaruRealtimeSession::EmitFrame(const Frame &frame) {
                  {"object", "realtime.response"},
                  {"status", "in_progress"},
                  {"output", nlohmann::json::array()}}},
-               {"sglang", FrameMediaTime(frame)}});
+               {"sglang", media_time}});
   } else {
   }
   const nlohmann::json position = {
@@ -324,13 +326,13 @@ void HaruRealtimeSession::EmitFrame(const Frame &frame) {
   nlohmann::json audio_event = position;
   audio_event["delta"] =
       omni_server::EncodeBase64(omni_common::Pcm16Bytes(frame.audio));
-  audio_event["sglang"] = FrameMediaTime(frame);
+  audio_event["sglang"] = media_time;
   SendEvent("response.output_audio.delta", audio_event);
   if (!frame.text.empty()) {
     transcript_ += frame.text;
     nlohmann::json text_event = position;
     text_event["delta"] = frame.text;
-    text_event["sglang"] = FrameMediaTime(frame);
+    text_event["sglang"] = media_time;
     SendEvent("response.output_audio_transcript.delta", text_event);
   } else {
   }
@@ -502,14 +504,13 @@ bool HaruRealtimeSession::Handle(const nlohmann::json &message) {
       } else {
       }
       const std::vector<float> resampled = resampler_.Process(*samples);
-      // Preserve the client's sample boundaries for the chunk-size-dependent
-      // encoder front.
-      session_->Feed(resampled);
       pending_.insert(pending_.end(), resampled.begin(), resampled.end());
       while (!finished_ &&
              pending_.size() >= static_cast<size_t>(frame_samples_)) {
+        std::vector<float> frame(pending_.begin(),
+                                 pending_.begin() + frame_samples_);
         pending_.erase(pending_.begin(), pending_.begin() + frame_samples_);
-        StepFrame(false, frames);
+        StepFrame(frame, false, frames);
       }
     });
     for (const Frame &frame : frames) {
@@ -534,7 +535,6 @@ bool HaruRealtimeSession::Handle(const nlohmann::json &message) {
         } else {
         }
         const std::vector<float> tail = resampler_.Flush();
-        session_->Feed(tail);
         pending_.insert(pending_.end(), tail.begin(), tail.end());
         while (!finished_ && !pending_.empty()) {
           std::vector<float> frame(
@@ -545,21 +545,11 @@ bool HaruRealtimeSession::Handle(const nlohmann::json &message) {
                          pending_.begin() + static_cast<int64_t>(frame.size()));
           const bool is_padding =
               static_cast<int>(frame.size()) < frame_samples_;
-          const int padding_samples =
-              frame_samples_ - static_cast<int>(frame.size());
           frame.resize(frame_samples_, 0.0f);
-          if (padding_samples > 0) {
-            session_->Feed(
-                std::vector<float>(static_cast<size_t>(padding_samples), 0.0f));
-          } else {
-          }
-          StepFrame(is_padding, frames);
+          StepFrame(frame, is_padding, frames);
         }
         while (!finished_ && stepped_frames_ % kNativeUnitFrames != 0) {
-          const std::vector<float> padding(static_cast<size_t>(frame_samples_),
-                                           0.0f);
-          session_->Feed(padding);
-          StepFrame(true, frames);
+          StepFrame(std::vector<float>(frame_samples_, 0.0f), true, frames);
         }
         // The last unit may cover less than 400 ms of real input.
         const double completed_ms =

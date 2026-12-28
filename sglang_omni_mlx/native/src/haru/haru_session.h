@@ -3,7 +3,6 @@
 // frame out.
 #pragma once
 
-#include <functional>
 #include <string>
 #include <vector>
 
@@ -44,12 +43,7 @@ public:
   // Runs the prompt (system card + voice reference) and returns model frame 0.
   Frame Start(const std::string &system_prompt,
               const std::vector<float> &reference);
-  // Feeds input at the client's arrival boundaries; a complete frame must be
-  // fed before Step() runs.
-  void Feed(const std::vector<float> &user_audio);
-  // Runs the next model frame from the audio fed so far.
-  Frame Step();
-  // Feeds one user frame (3200 samples) and returns the next model frame.
+  // Consumes one user frame (3200 samples) and returns the next model frame.
   Frame Step(const std::vector<float> &user_frame);
 
 private:
@@ -71,16 +65,10 @@ private:
   mx::array silent_ids_; // [pad, eop]
 
   std::vector<LayerCache> caches_;
-  VibeVoiceCodec::State encoder_front_state_;
-  VibeVoiceCodec::State encoder_back_state_;
-  std::vector<float> encoder_pending_samples_;
-  std::vector<mx::array> encoder_front_outputs_;
-  int encoder_front_rows_ = 0;
+  VibeVoiceCodec::State encoder_state_;
   VibeVoiceCodec::State decoder_state_;
   mx::array token_, latent_;
   mx::array key_;
-  std::function<std::vector<mx::array>(const std::vector<mx::array> &)>
-      head_step_; // compiled MeanFlow sampler
   int index_ = 0;
   int force_text_ = 0;
   std::vector<int> history_;     // DRY text-stream history
