@@ -81,7 +81,7 @@ TYPED_STOP_WAIT_SECONDS = 2
 # After this long, words said in dictation mode are typed without the router's answer.
 DICTATION_ROUTE_TIMEOUT_S = 3
 # A request that is not polished by then is done as it was heard.
-POLISH_TIMEOUT_S = 3
+POLISH_TIMEOUT_S = 5
 # The page chooses its title, and a very long one would slow every routing call.
 MAX_TITLE_LENGTH = 200
 # A yes long after the question was probably said to somebody else.
@@ -1315,11 +1315,13 @@ class Routing:
                 memory = deepcopy(self.memory)
                 planned = self.look_task(text, alone=may_stand_alone)
 
-                async def speculate() -> object:
+                async def speculate(heard: str = text) -> object:
                     if polishing:
                         words = await polishing
                         return await executor.run(
-                            self.look_task(words, alone=may_stand_alone, memory=memory)
+                            self.look_task(
+                                words, alone=may_stand_alone, memory=memory, heard=heard
+                            )
                         )
                     else:
                         return await executor.run(planned)
@@ -1403,6 +1405,7 @@ class Routing:
                     pass
                 # A request that came before warm-up ended is the first that the router answers.
                 await self.model_answered("router")
+                heard = text
                 # Dictation mode polishes the words that it types itself.
                 if polishing and route["action"] not in (
                     "stop",
@@ -1411,7 +1414,7 @@ class Routing:
                     "resume",
                     "start_dictation_mode",
                 ):
-                    heard, text = text, await polishing
+                    text = await polishing
                     partial = partial or text != heard
                     if route["action"] == "type_text" and text != heard:
                         # The router took the text to type out of the words as heard.
@@ -1722,7 +1725,7 @@ class Routing:
                     else:
                         pass
                     if not staged and (not run or draft is not None):
-                        task = self.look_task(text, earlier, alone=alone)
+                        task = self.look_task(text, earlier, alone=alone, heard=heard)
                     else:
                         pass
                     previous_memory = deepcopy(self.memory) if look else None
@@ -1763,7 +1766,7 @@ class Routing:
                     executor.accept_request = activate
                     executor.click_count = route.get("click_count")
                     executor.screen = None
-                    task = self.look_task(text, earlier, superseding=True)
+                    task = self.look_task(text, earlier, superseding=True, heard=heard)
                     # Note (rickymao-apple): the executor can still reject the new words as a remark.
                     self.judging = None
                     change = self.pending_change = TaskChange(
@@ -1926,8 +1929,10 @@ class Routing:
         alone: bool = False,
         superseding: bool = False,
         memory: SessionMemory | None = None,
+        heard: str | None = None,
     ) -> str:
         """alone: the words need no earlier request, so the prompt is that of a first request.
+        heard: the words before they were polished.
 
         In a session of 36 unrelated tasks, Qwen3.8-27B finished 29% of them with the earlier requests in the prompt and
         47% without. Shorter or reworded earlier requests were not shown to help.
@@ -1953,12 +1958,12 @@ class Routing:
         names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
         # The session also holds what the executor typed, and a name it got wrong must not count as heard.
         said = [entry for entry in entries if entry.startswith("User")]
-        heard = [name for name in names if name in "\n".join([*said, text])]
+        known = [name for name in names if name in "\n".join([*said, text])]
         examples = VOCABULARY
-        if heard:
+        if known:
             # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
-            others = [name for name in names if name not in heard]
-            examples = f"{', '.join(heard + others)}; already spelled right: {', '.join(heard)}"
+            others = [name for name in names if name not in known]
+            examples = f"{', '.join(known + others)}; already spelled right: {', '.join(known)}"
         if earlier:
             note = self.change_note(earlier)
         elif (
@@ -1973,6 +1978,13 @@ class Routing:
             )
         else:
             note = self.revision_note(context)
+        if heard is not None and heard != text:
+            # Note (Jiaxin Deng): "send it, no, don't" was sometimes polished to "Send it.", so the words as heard say what
+            # to do, and the polished ones how it is spelled.
+            note = f'{note} The same words, cleaned up: "{text}". Take names and any text to type from there.'.strip()
+            text = heard
+        else:
+            pass
         return f'{self.look_head(context)}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {note})'
 
     async def polish(self, text: str) -> str:

@@ -95,8 +95,9 @@ def test_the_screen_model_gets_the_polished_request(speculate: bool) -> None:
         assert session.routed == [SAID] and session.planned == []
         session.may_answer.set()
         await request
-        assert f'says: "{CLEAN}"' in session.planned[0]
-        assert SAID not in session.planned[0]
+        # The words as heard say what to do, in case the clean-up lost a "no, don't".
+        assert f'says: "{SAID}"' in session.planned[0]
+        assert f'cleaned up: "{CLEAN}"' in session.planned[0]
         assert SAID not in str(session.gateway.memory.lines())
         assert CLEAN in str(session.gateway.memory.lines())
         assert [event["text"] for event in session.events("user_text")] == [SAID, CLEAN]
@@ -130,9 +131,9 @@ def test_polishing_keeps_the_history_of_the_adopted_request(
         assert session.routed == [SAID]
         plan = session.planned[-1]
         assert ("Previous step" in plan) == with_history
-        assert "Late update" not in plan and SAID not in plan
+        assert "Late update" not in plan and plan.count(SAID) == 1
         assert plan.count("The user now says:") == 1
-        assert f'The user now says: "{CLEAN}"' in plan
+        assert f'The user now says: "{SAID}"' in plan and plan.count(CLEAN) == 1
         assert [line for line in memory.lines() if line.startswith("User:")][-1] == (
             f'User: "{CLEAN}"'
         )
@@ -232,7 +233,7 @@ def test_without_an_answer_the_words_as_heard_are_used(answer) -> None:
     async def check(session: Session) -> None:
         if answer is not None:
             session.may_answer.set()
-        with patch.object(routing, "POLISH_TIMEOUT_S", 0.05 if answer is None else 3):
+        with patch.object(routing, "POLISH_TIMEOUT_S", 0.05 if answer is None else 5):
             await (await session.say(SAID.encode()))
         assert SAID in session.planned[0]
 
