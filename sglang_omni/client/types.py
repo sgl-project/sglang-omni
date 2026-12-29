@@ -84,7 +84,7 @@ class UsageInfo:
     speech_output_tokens: int | None = None
 
     @classmethod
-    def combined(cls, usages: list["UsageInfo | None"]) -> "UsageInfo | None":
+    def combined(cls, usages: list[UsageInfo | None]) -> UsageInfo | None:
         """The usage of several generations that make up one result; a count no generation reports stays None."""
         reported_usages = [asdict(usage) for usage in usages if usage is not None]
         if not reported_usages:
