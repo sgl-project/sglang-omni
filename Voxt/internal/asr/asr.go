@@ -37,6 +37,9 @@ type Caps struct {
 	// File: FileTranscriber (the whole recording after it stops).
 	Stream bool
 	File   bool
+	// StreamRetry accepts a saved recording over a stream on History Retry
+	// when the model has no file endpoint.
+	StreamRetry bool
 	// Prompt: it takes a free-text prompt (context, spelling, style),
 	// FileRequest.Prompt / StreamRequest.Prompt. Hints: it takes a list
 	// of words to favour (hot words), the dictionary's terms.

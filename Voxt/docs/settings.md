@@ -449,6 +449,8 @@ to Pat. The saved name stays in the meeting.
 
 For [OpenAI live dictation](https://developers.openai.com/api/docs/guides/realtime-transcription), open **Settings → Speech models → OpenAI Transcribe**. Use the default address, enter your OpenAI API key and choose `gpt-live-transcribe`. **Streaming** stays on for this model. Voxt sends audio as you speak, along with the main and additional speech languages, any recognition prompt and enabled dictionary hints. Stop to commit the recording. Cancel discards the result but cannot recall audio already sent. Other OpenAI models keep their existing streaming and upload options.
 
+With this model selected, choosing **History → Retry** on Mac streams the saved recording to OpenAI using your current language hints, enabled dictionary terms and speech context. Voxt updates the original entry without pasting the text. If the stream fails, the recording stays available for another retry.
+
 For [Meta Muse Voice](https://dev.meta.ai/docs/speech-to-text), open **Settings → Speech models → Meta Muse Voice**, enter a Meta Model API key and keep the default address and model (`muse-voice-transcribe-1.0`). Click **Test connection**, then **Save**. Voxt streams live dictation and uploads saved recordings as WAV files. If dictionary hints are enabled, Voxt sends those terms to Meta with the audio. Muse ignores free-text recognition prompts.
 
 A provider is an object. Set the key on the page. Services that require a key fail their connection test without one.

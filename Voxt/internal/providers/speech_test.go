@@ -52,6 +52,9 @@ func TestSpeechPresets(t *testing.T) {
 			if file != caps.File {
 				t.Errorf("%s %s: want File=%t, got caps %+v", pr.ID, model, file, caps)
 			}
+			if caps.StreamRetry != (pr.ID == "openai" && model == "gpt-live-transcribe") {
+				t.Errorf("%s %s: unexpected StreamRetry=%t", pr.ID, model, caps.StreamRetry)
+			}
 			bad := "http://example.com/x"
 			if pr.Streams(model) {
 				bad = "ws://example.com/x"

@@ -113,20 +113,11 @@ func (r *run) listen() (string, bool) {
 		latePartials := r.prepareHeadInputs(word != "")
 		heard = r.heard
 		ch := make(chan openResult)
-		request := asr.StreamRequest{
-			SampleRate:   asr.SampleRate,
-			Lang:         r.speechLang(),
-			Hints:        append([]string(nil), r.hints()...),
-			Prompt:       r.speechContext(),
-			LiveResult:   r.settings.Audio.LiveResult,
-			EarlyPieces:  r.earlyPieces(),
-			LatePartials: latePartials,
-			KeepSilence:  r.settings.Audio.VAD.Off,
-			PieceTuning:  PieceTuning(r.settings.Tuning.ASR),
-		}
-		if r.svc.ASR.Caps().LanguageHints {
-			request.LanguageHints = append([]string(nil), r.settings.General.OtherLanguages...)
-		}
+		request := r.streamRequest()
+		request.LiveResult = r.settings.Audio.LiveResult
+		request.EarlyPieces = r.earlyPieces()
+		request.LatePartials = latePartials
+		request.PieceTuning = PieceTuning(r.settings.Tuning.ASR)
 		go func() {
 			s, err := st.Open(r.ctx, request)
 			if r.ctx.Err() != nil {

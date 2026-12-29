@@ -143,13 +143,14 @@ func isChatAudioModel(model string) bool {
 		strings.Contains(m, "qwen-audio") || strings.Contains(m, "audio-preview")
 }
 
-// Caps: an upload of at most 25 MB with a prompt, plus live Realtime
-// Transcription WebSocket streaming when targeting OpenAI's own host.
+// Caps allows up to 25 MB per upload. The live model accepts both fresh
+// and saved speech only over OpenAI's Realtime WebSocket.
 func (c *Client) Caps() asr.Caps {
+	stream := c.supportsRealtime()
 	if c.model == LiveModel {
-		return asr.Caps{Stream: c.supportsRealtime(), Prompt: true, Hints: true, LanguageHints: true}
+		return asr.Caps{Stream: stream, StreamRetry: stream, Prompt: true, Hints: true, LanguageHints: true}
 	}
-	return asr.Caps{File: true, Stream: c.supportsRealtime(), Prompt: true, MaxBytes: MaxBytes}
+	return asr.Caps{File: true, Stream: stream, Prompt: true, MaxBytes: MaxBytes}
 }
 
 // Model is the model the client asks for.

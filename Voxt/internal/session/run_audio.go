@@ -63,6 +63,22 @@ func SpeechContext(s settings.Settings, locale, id string, hints []string) strin
 	return asr.BuildSpeechPrompt(strings.TrimSpace(s.Dictionary.SpeechContext), tpl, MainLanguage(s, locale), s.General.OtherLanguages, hints)
 }
 
+// streamRequest carries the same recognition settings for live audio and
+// History Retry. Only the live session asks for partial results.
+func (r *run) streamRequest() asr.StreamRequest {
+	req := asr.StreamRequest{
+		SampleRate:  asr.SampleRate,
+		Lang:        r.speechLang(),
+		Hints:       append([]string(nil), r.hints()...),
+		Prompt:      r.speechContext(),
+		KeepSilence: r.settings.Audio.VAD.Off,
+	}
+	if r.svc.ASR.Caps().LanguageHints {
+		req.LanguageHints = append([]string(nil), r.settings.General.OtherLanguages...)
+	}
+	return req
+}
+
 // fileRequest asks the speech model for the text of prepared audio (prepare).
 func (r *run) fileRequest(upload []byte) asr.FileRequest {
 	return asr.FileRequest{Audio: upload, Format: "pcm", SampleRate: asr.SampleRate, Lang: r.speechLang(), Hints: r.hints(), Prompt: r.speechContext(), MaxBytes: r.settings.Audio.UploadMB << 20, KeepSilence: r.settings.Audio.VAD.Off}
