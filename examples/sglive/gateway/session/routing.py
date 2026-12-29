@@ -2174,7 +2174,7 @@ class Routing:
         before_end = await self.before_dictation_end(words)
         leaving = before_end is not None
         words = (before_end if leaving else words).strip()
-        key = editing_key(words)
+        key = editing_key(words.rstrip(",， ") if leaving else words)
         if POLISH and not from_text and words and key is None:
             heard, said = text, words
             words = await self.polish(said)
