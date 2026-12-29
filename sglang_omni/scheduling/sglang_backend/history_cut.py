@@ -242,6 +242,39 @@ def kv_layer_ids(kv_cache: LayerKVCache) -> list[int] | range:
         return sorted(mapping)
 
 
+def is_npu_mha_kv_pool(kv_cache: LayerKVCache | HybridLinearKVPool) -> bool:
+    """Return True for SGLang's NPUMHATokenToKVPool without importing torch_npu."""
+    return (
+        type(kv_cache).__name__ == "NPUMHATokenToKVPool"
+        and type(kv_cache).__module__
+        == "sglang.srt.hardware_backend.npu.memory_pool_npu"
+    )
+
+
+def token_row_view(buffer: torch.Tensor, kv_cache: LayerKVCache) -> torch.Tensor:
+    """Expose one contiguous [slot, head, dim] view over flat 3D or paged 4D NHD KV storage."""
+    if buffer.ndim == 4:
+        # NPUMHATokenToKVPool stores (pages, page_size, H, D) or FIA (pages*page_size, 1, H, D).
+        assert buffer.shape[1] in (
+            1,
+            kv_cache.page_size,
+        ), "history cut needs NHD paged KV layout"
+        slot_count = buffer.shape[0] * buffer.shape[1]
+        assert (
+            slot_count >= kv_cache.size + 1 and slot_count % kv_cache.page_size == 0
+        ), "history cut needs whole contiguous pages covering all token slots"
+        assert (
+            buffer.is_contiguous()
+        ), "history cut needs contiguous paged NHD KV storage for zero-copy row moves"
+        return buffer.view(slot_count, buffer.shape[2], buffer.shape[3])
+    else:
+        assert buffer.ndim == 3, "history cut needs 3D NHD or 4D paged NHD KV storage"
+        assert (
+            buffer.shape[0] == kv_cache.size + kv_cache.page_size
+        ), "history cut needs one KV row per token slot"
+        return buffer
+
+
 def move_retained_kv(
     kv_cache: LayerKVCache | HybridLinearKVPool,
     source_slots: torch.Tensor,
@@ -252,11 +285,13 @@ def move_retained_kv(
     """Move one model's retained keys and values without releasing shared slots."""
     kv_cache = attention_kv_cache(kv_cache)
     for layer_id in kv_layer_ids(kv_cache):
-        key_buffer = kv_cache.get_key_buffer(layer_id)
-        value_buffer = kv_cache.get_value_buffer(layer_id)
+        raw_key_buffer = kv_cache.get_key_buffer(layer_id)
+        raw_value_buffer = kv_cache.get_value_buffer(layer_id)
         assert (
-            key_buffer.shape[0] == kv_cache.size + kv_cache.page_size
-        ), "history cut needs one KV row per token slot"
+            raw_key_buffer.shape == raw_value_buffer.shape
+        ), "history cut needs matching key and value KV buffer shapes"
+        key_buffer = token_row_view(raw_key_buffer, kv_cache)
+        value_buffer = token_row_view(raw_value_buffer, kv_cache)
         # note (0xtoward): An FP8 cache is uint8 storage behind float8 views, and index_copy_ has no float8 kernel, so its rows move as bytes.
         key_rows, value_rows = (
             (key_buffer.view(torch.uint8), value_buffer.view(torch.uint8))

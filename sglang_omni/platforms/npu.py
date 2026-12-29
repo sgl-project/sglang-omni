@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Protocol
 
 import torch
 from sglang.srt.platforms.npu import NPUDeviceMixin
@@ -18,6 +19,10 @@ if TYPE_CHECKING:
     from sglang_omni.platforms.device_graph import DeviceGraphBackend
 else:
     pass
+
+
+class TensorParallelStageSpec(Protocol):
+    tp_size: int
 
 
 def validate_npu_graph_environment(model_name: str) -> None:
@@ -106,6 +111,18 @@ class NPUOmniPlatform(NPUDeviceMixin, OmniPlatform):
     @classmethod
     def is_float64_supported(cls) -> bool:
         return False
+
+    def get_stage_process_env(
+        self,
+        spec: TensorParallelStageSpec,
+        env: Mapping[str, str] | None = None,
+    ) -> dict[str, str]:
+        """Disable TP memory imbalance abort for colocated TP>1 NPU stages."""
+        if spec.tp_size <= 1:
+            return {}
+        else:
+            pass
+        return {"SGLANG_ENABLE_TP_MEMORY_INBALANCE_CHECK": "false"}
 
     def enable_code2wav_graph(self):
         return False

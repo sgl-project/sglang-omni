@@ -10,6 +10,7 @@ import pytest
 import torch
 
 from sglang_omni.config.manager import ConfigManager
+from sglang_omni.models.minicpm_o.components import preprocessor as preprocessor_module
 from sglang_omni.models.minicpm_o.components.canvas_vision import (
     CanvasPatchMerger,
     DownsampleMLP,
@@ -23,6 +24,7 @@ from sglang_omni.models.minicpm_o.config import (
     MiniCPMOPipelineConfig,
     MiniCPMOSpeechPipelineConfig,
 )
+from sglang_omni.models.minicpm_o.native_config import MiniCPMODuplexPipelineConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -71,8 +73,10 @@ def test_canvas_path_rejects_a_non_two_by_two_window_kernel() -> None:
     [
         ("minicpm_o5_5_chat.yaml", MiniCPMOPipelineConfig, 1),
         ("minicpm_o5_5_chat_tp2.yaml", MiniCPMOPipelineConfig, 2),
+        ("minicpm_o5_5_chat_tp2_npu.yaml", MiniCPMOPipelineConfig, 2),
         ("minicpm_o5_5_speech.yaml", MiniCPMOSpeechPipelineConfig, 1),
         ("minicpm_o5_5_speech_tp2.yaml", MiniCPMOSpeechPipelineConfig, 2),
+        ("minicpm_o5_5_speech_tp2_npu.yaml", MiniCPMOSpeechPipelineConfig, 2),
     ],
 )
 def test_o5_5_simplex_example_configs_select_4x_and_tp2(
@@ -107,3 +111,93 @@ def test_pipeline_config_defaults_to_16x_and_reaches_both_stages() -> None:
 
     with pytest.raises(ValueError):
         MiniCPMOPipelineConfig(model_path="checkpoint", downsample_mode="8x")
+
+
+@pytest.mark.parametrize(
+    ("config_name", "expected_config_cls"),
+    [
+        ("minicpm_o5_5_chat_tp2_npu.yaml", MiniCPMOPipelineConfig),
+        ("minicpm_o5_5_speech_tp2_npu.yaml", MiniCPMOSpeechPipelineConfig),
+        ("minicpm_o5_5_session_tp2_npu.yaml", MiniCPMODuplexPipelineConfig),
+        ("minicpm_o5_5_duplex_fc_tp2_npu.yaml", MiniCPMODuplexPipelineConfig),
+    ],
+)
+def test_o5_5_npu_example_configs_match_ascend_constraints(
+    config_name: str,
+    expected_config_cls: type[
+        MiniCPMOPipelineConfig
+        | MiniCPMOSpeechPipelineConfig
+        | MiniCPMODuplexPipelineConfig
+    ],
+) -> None:
+    config = ConfigManager.from_file(
+        str(REPO_ROOT / "examples" / "configs" / config_name)
+    ).config
+    assert type(config) is expected_config_cls
+    thinker = config.stage_named("thinker")
+    assert thinker.tp_size == 2
+    assert thinker.gpu == [0, 1]
+    assert thinker.engine is not None
+    assert thinker.engine.attention_backend == "ascend"
+    assert thinker.engine.sampling_backend == "pytorch"
+    assert thinker.engine.enable_torch_compile is False
+    assert thinker.engine.mamba_ssm_dtype == "bfloat16"
+    assert thinker.engine.disable_radix_cache is True
+    assert thinker.engine.quantization is None
+    if expected_config_cls is MiniCPMODuplexPipelineConfig:
+        assert config.mps == "off"
+        assert config.window.cut_strategy == "kv_only"
+        assert config.speech.dtype == "float32"
+        assert config.speech.enable_chunk_cuda_graph is False
+        assert config.speech.enable_chunk_npu_graph is True
+        assert config.stage_named("speech").env.get("PER_STREAM_QUEUE") == "1"
+        assert "PER_STREAM_QUEUE" not in config.stage_named("thinker").env
+        assert "PER_STREAM_QUEUE" not in config.stage_named("talker").env
+        talker = config.stage_named("talker")
+        assert talker.engine.attention_backend == "ascend"
+        assert talker.engine.sampling_backend == "pytorch"
+        assert talker.engine.enable_torch_compile is False
+        assert talker.engine.disable_radix_cache is True
+    elif expected_config_cls is MiniCPMOSpeechPipelineConfig:
+        talker = config.stage_named("talker")
+        assert talker.engine.attention_backend == "ascend"
+        assert talker.engine.sampling_backend == "pytorch"
+        assert talker.engine.enable_torch_compile is False
+        assert talker.engine.disable_radix_cache is True
+        code2wav = config.stage_named("code2wav")
+        assert code2wav.factory.enable_dit_torch_compile is False
+        assert code2wav.factory.enable_hift_torch_compile is False
+        assert code2wav.factory.enable_flow_cuda_graph is False
+    else:
+        pass
+
+
+def test_non_cuda_processor_propagates_served_downsample_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_processor = SimpleNamespace(
+        image_processor=SimpleNamespace(downsample_mode="16x")
+    )
+    monkeypatch.setattr(
+        preprocessor_module,
+        "resolve_model_path",
+        lambda path: path,
+    )
+    monkeypatch.setattr(
+        preprocessor_module.AutoProcessor,
+        "from_pretrained",
+        lambda *args, **kwargs: fake_processor,
+    )
+    monkeypatch.setattr(
+        preprocessor_module.AutoTokenizer,
+        "from_pretrained",
+        lambda *args, **kwargs: SimpleNamespace(),
+    )
+    preprocessor = preprocessor_module.MiniCPMOPreprocessor(
+        "unused",
+        device=torch.device("cpu"),
+        video_decode_threads=1,
+        downsample_mode="4x",
+    )
+    loaded = preprocessor.processor
+    assert loaded.image_processor.downsample_mode == "4x"

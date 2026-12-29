@@ -15,7 +15,6 @@ from typing import TypedDict
 import numpy as np
 import onnxruntime
 import torch
-import torchaudio
 import torchaudio.compliance.kaldi as kaldi
 import whisper
 import yaml
@@ -45,7 +44,7 @@ from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeHook,
     ReferenceEncodeKey,
 )
-from sglang_omni.utils.audio import load_with_torchaudio
+from sglang_omni.utils.audio import load_with_torchaudio, resample_audio
 
 # note (Junnan Li): stepaudio2 Token2wav keeps the prompt plus this many frames so positions stay in range.
 FLOW_CACHE_TAIL_FRAMES = 100
@@ -231,7 +230,7 @@ class SpeakerReferenceEncoder(
             source, source_name="speaker reference"
         )
         if sample_rate != 16000:
-            speech = torchaudio.transforms.Resample(sample_rate, 16000)(audio)
+            speech = torch.from_numpy(resample_audio(audio, sample_rate, 16000))
         else:
             speech = audio
         # note (MayDomine): tokenizer/voice embedding use channel zero; mel uses mono.
@@ -253,7 +252,7 @@ class SpeakerReferenceEncoder(
         )
         audio = audio.mean(dim=0, keepdim=True)
         if sample_rate != 24000:
-            audio = torchaudio.transforms.Resample(sample_rate, 24000)(audio)
+            audio = torch.from_numpy(resample_audio(audio, sample_rate, 24000))
         else:
             pass
         return SpeakerReferenceFeatures(
@@ -431,7 +430,7 @@ class Token2Wav(torch.nn.Module):
             dtype=prompt_speech_tokens.dtype,
         )
         with torch.amp.autocast(
-            "cuda", dtype=self.dtype, enabled=self.dtype != torch.float32
+            self.device.type, dtype=self.dtype, enabled=self.dtype != torch.float32
         ):
             flow_cache = self.flow.setup_cache(
                 torch.cat([prompt_speech_tokens, right_pad_speech_tokens], dim=1),
@@ -576,7 +575,7 @@ class Token2Wav(torch.nn.Module):
     ) -> list[tuple[bytes, StreamCaches]]:
         """Decode one token chunk of each of several streams; each caller owns its caches and receives new ones."""
         with torch.amp.autocast(
-            "cuda", dtype=self.dtype, enabled=self.dtype != torch.float32
+            self.device.type, dtype=self.dtype, enabled=self.dtype != torch.float32
         ):
             decoded = self.flow.inference_chunks(
                 token_ids=[

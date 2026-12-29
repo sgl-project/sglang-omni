@@ -13,6 +13,8 @@ MiniCPM-o 5.5 uses the example configurations under `examples/configs/minicpm_o5
 | Native full duplex | `examples/configs/minicpm_o5_5_session.yaml` |
 | Full-duplex Agent (FC) | `examples/configs/minicpm_o5_5_duplex_fc.yaml` or `examples/configs/minicpm_o5_5_duplex_fc_tp2.yaml` |
 
+For 2x 64 GB Ascend 910_9382 NPU deployments, see the `examples/configs/minicpm_o5_5_*_tp2_npu.yaml` configs and the [Ascend NPU installation guide](../other_platforms/installation_npu.md#minicpm-o-55).
+
 ## Full-duplex Agent (FC)
 
 In the continuous-stream full-duplex protocol in the [MiniCPM-o 4.5 cookbook](minicpm_o_4_5.md#full-duplex), the model listens and speaks in one-second units, and on Realtime-Venus checkpoints it can hand a task to the client with the built-in `delegate` call. MiniCPM-o 5.5 Omni Agent checkpoints add a tool-calling loop to the same endpoint with the FC slot protocol. In each one-second unit the thinker writes a spoken slot and a non-spoken slot; a tool call written in the non-spoken slot is executed by the client, and its output is fed into a later unit.
