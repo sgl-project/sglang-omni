@@ -1661,10 +1661,29 @@ def test_enter_in_a_field_of_a_checkout_page_asks_first(
     on_shop({url: content}, check)
 
 
-def test_checkout_key_rejects_a_focus_change_before_the_question(
+@pytest.mark.parametrize(
+    "markup,change",
+    [
+        (
+            "<button id=first>Pay $20</button><button id=second>Pay $200</button>",
+            "document.querySelector('#second').focus()",
+        ),
+        (
+            "<button id=first>Pay for the full order including shipping and applicable sales tax: $20</button>",
+            "document.querySelector('#first').textContent += '0'",
+        ),
+        (
+            "<form><input id=first><button disabled>Send</button></form>",
+            "document.querySelector('button').disabled = false",
+        ),
+    ],
+)
+def test_checkout_key_rejects_a_target_change_before_the_question(
     monkeypatch: pytest.MonkeyPatch,
+    markup: str,
+    change: str,
 ) -> None:
-    """A checkout asked about the first button but let Enter press the second."""
+    """Enter could activate a different button, a new amount or a newly enabled Send."""
 
     async def check(page: Page) -> None:
         await page.focus("#first")
@@ -1673,22 +1692,19 @@ def test_checkout_key_rejects_a_focus_change_before_the_question(
         runner.may_act.set()
         presses_checkout = runner.presses_checkout
 
-        async def move_focus(action: dict[str, str], activates: bool) -> bool:
+        async def change_target(action: dict[str, str], activates: bool) -> bool:
             checkout = await presses_checkout(action, activates)
-            await page.focus("#second")
+            await page.evaluate(change)
             return checkout
 
-        monkeypatch.setattr(runner, "presses_checkout", move_focus)
+        monkeypatch.setattr(runner, "presses_checkout", change_target)
         async with runner.reading():
             with pytest.raises(PlaywrightError, match="confirmation target changed"):
                 await runner.allowed({"action": "key", "key": "Enter"}, None)
         confirm.assert_not_awaited()
         assert not runner.handles
 
-    on_shop(
-        {SHOP: "<button id=first>Pay $20</button><button id=second>Pay $200</button>"},
-        check,
-    )
+    on_shop({SHOP: markup}, check)
 
 
 def test_the_next_step_of_a_checkout_is_not_called_a_repeat() -> None:
