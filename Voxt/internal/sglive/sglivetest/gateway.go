@@ -93,7 +93,14 @@ func (g *Gateway) Probes(t *testing.T) int {
 
 func (g *Gateway) write(t *testing.T, name, text string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(g.dir, name), []byte(text), 0o600); err != nil {
+	// Probes read these files while the test changes the answer. Rename a
+	// complete temporary file so a probe never reads a truncated JSON answer.
+	path := filepath.Join(g.dir, name)
+	temporary := path + ".tmp"
+	if err := os.WriteFile(temporary, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(temporary, path); err != nil {
 		t.Fatal(err)
 	}
 }

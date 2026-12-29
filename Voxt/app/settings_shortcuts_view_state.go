@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime"
 	"slices"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
@@ -177,6 +178,17 @@ func presetAboutFor(translator *i18n.Translator, preset string) string {
 	return ""
 }
 
+// offeredPresets are the presets the pickers offer on goos, and current
+// when it is one goos cannot run (settings brought from a Mac), so the
+// picker still names what the shortcuts are.
+func offeredPresets(goos, current string) []string {
+	offered := settings.PresetsOn(goos)
+	if current != "" && !slices.Contains(offered, current) {
+		offered = append(slices.Clone(offered), current)
+	}
+	return offered
+}
+
 func buildShortcutPresetPickerViewState(translator *i18n.Translator, features settings.Features, accessibilityInstalled, onboarding bool) shortcutPresetPickerViewState {
 	current := settings.PresetOf(features)
 	state := shortcutPresetPickerViewState{
@@ -186,7 +198,7 @@ func buildShortcutPresetPickerViewState(translator *i18n.Translator, features se
 	if onboarding {
 		state.About = translator.T("You can change them later in Settings › Shortcuts.")
 	}
-	for _, preset := range settings.Presets {
+	for _, preset := range offeredPresets(runtime.GOOS, current) {
 		state.Options = append(state.Options, shortcutPresetOptionViewState{
 			ID: preset, Title: presetTitleFor(translator, preset), About: presetAboutFor(translator, preset),
 		})
@@ -196,6 +208,9 @@ func buildShortcutPresetPickerViewState(translator *i18n.Translator, features se
 	}
 	switch current {
 	case settings.PresetFn:
+		if runtime.GOOS == "windows" {
+			break // the shortcut rows say fn never fires
+		}
 		state.Warnings = append(state.Warnings,
 			translator.T("Auralink uses fn too, so while it runs, both apps react to these keys."),
 			translator.T("macOS may react to fn too (the Globe key). If it gets in the way, set it to Do Nothing in System Settings → Keyboard."))

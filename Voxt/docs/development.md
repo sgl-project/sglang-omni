@@ -90,13 +90,13 @@ VOXTNEW_TEST_SIGNED_HARNESS=1 go test -count=1 -timeout=8m -run '^TestSignedHarn
 ```
 
 The route test checks file tools and browser selection on three consecutive turns, verifies that previous routing instructions disappear and denies
-Mac app access before it can reach a browser. After refusal, the model no longer sees either control tool. A fourth turn reads a file and writes a report with the regular SDK tools. A final resume checks that the original Firefox restriction returns without replaying the old URL. To exercise a signed-in
+Mac app access before it can reach a browser. After a refusal, the model gets the reason and the same call again does not reach the user. A fourth turn reads a file and writes a report with the regular SDK tools. A final resume checks that the original Firefox restriction returns without replaying the old URL. To exercise a signed-in
 fixture account on a Mac with Chrome installed, run the following before
 releasing browser changes. The test uses a loopback server, temporary
 profiles and a mock keychain.
 
 ```sh
-HOME="$(mktemp -d)" VOXT_TEST_CHROME=1 node --test internal/harness/plugin/mail.test.mjs
+HOME="$(mktemp -d)" VOXT_TEST_CHROME=1 node --test internal/harness/plugin/mail.test.mjs internal/harness/plugin/browser-signin.test.mjs internal/harness/plugin/browser-world.test.mjs internal/harness/plugin/chrome-extension.test.mjs
 ```
 
 ## Environment variables
@@ -198,6 +198,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_W0_RESOURCES` | `1` runs the resource baseline measurement (`scripts/benchmarks.sh`). | Unset: the test skips |
 | `VOXTNEW_W0_STREAM_LENGTHS` | File where the real stream path test writes the answer stream lengths. | Unset: not written |
 | `VOXTNEW_W0_STREAM_PATH` | `1` runs the test of the real answer stream path. | Unset: the test skips |
+| `VOXTNEW_WPS_LIVE` | Any value runs `TestWPSWriterSelectionLive` in `helper-windows` against a real WPS Writer: run it from a shell while nobody types, and put the document it opens in front if Writer does not come forward by itself (it waits a minute). It opens a new document with three paragraphs and a table, starting Writer if needed; reads a paragraph three times as Rewrite's card does and checks that the selection does not move; pastes over the paragraph and over a whole table cell and checks the paragraph break, the cell's last letter and the table's cells; undoes each paste; and closes its document without saving. Run it by hand on Windows after changing the WPS selection read (`textio_wps_windows.go`). | Unset: the test skips |
 
 ## Change fixture-backed view state and actions
 

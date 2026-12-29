@@ -58,7 +58,8 @@ export async function startChrome(visible, origin) {
                 '--disable-component-update',
                 ...(visible ? [] : ['--headless=new']),
                 '--mute-audio',
-                ...(profile.origin ? [] : ['--incognito']),
+                // A profile that is thrown away has nothing for the keychain.
+                ...(profile.origin ? [] : ['--incognito', '--use-mock-keychain', '--password-store=basic']),
                 '--window-size=820,640',
                 'about:blank',
             ],

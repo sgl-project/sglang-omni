@@ -253,6 +253,24 @@ def test_the_client_sees_the_opener_once_the_window_closed(
     asyncio.run(scenario())
 
 
+def test_a_new_tab_can_replace_the_last_closed_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, run):
+            context = tabs.page.context
+            for page in context.pages:
+                await page.close()
+            replacement = await context.new_page()
+            async with asyncio.timeout(5):
+                while replacement not in tabs.opened:
+                    await asyncio.sleep(0)
+            tabs.follow()
+            assert tabs.page is replacement
+
+    asyncio.run(scenario())
+
+
 def test_a_window_goes_back_to_the_page_that_opened_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

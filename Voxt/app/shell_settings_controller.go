@@ -65,6 +65,7 @@ func (a *app) savingSettings(change func(*settings.Settings)) func() {
 	a.settingsRevision++
 	a.featureRevision++
 	fn(&a.prefs)
+	resolveTasks(&a.prefs)
 	st := a.settings
 	return func() {
 		if err := st.Update(context.Background(), fn); err != nil {
@@ -104,6 +105,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	new.Appearance.HistoryDetailWidth = a.prefs.Appearance.HistoryDetailWidth
 	new.Panel = a.prefs.Panel               // as the width: a drag or a reset on the main thread
 	new.Overlay.Dark = a.prefs.Overlay.Dark // resolved, not stored: resolveOverlayFace compares
+	resolveTasks(&new)                      // tasks_platform.go
 	a.prefs = new
 	a.resolveOverlayFace()
 	a.familySettingsChanged(old, new) // family.go: the shared settings, the manifest

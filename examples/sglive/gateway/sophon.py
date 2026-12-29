@@ -458,6 +458,7 @@ class SophonFront(FrontHooks):
             False  # the executor ended the running task as failed or stuck
         )
         self.response_id: str | None = None
+        self.caption_sources: dict[tuple[str, int], str] = {}
         # What Sophon said, as (time, text) pieces: an outcome that only repeats it (or the request) is not said again.
         self.voice_log: collections.deque[tuple[float, str]] = collections.deque(
             maxlen=400
@@ -500,6 +501,7 @@ class SophonFront(FrontHooks):
             return True
         if kind == "response.created":
             self.response_id = (event.get("response") or {}).get("id")
+            self.caption_sources.clear()
         elif kind.startswith("response.output") and (
             (event.get("response_id") or self.response_id)
             in self.gateway.cancelled_response_ids
@@ -527,6 +529,20 @@ class SophonFront(FrontHooks):
             "response.output_audio_transcript.delta",
             "response.output_text.delta",
         ):
+            # Note (Xin Zhao): Hosted Sophon can send the same caption as both a transcript and text.
+            item_id = event.get("item_id")
+            content_index = event.get("content_index", 0)
+            part = (item_id, content_index)
+            if not event["delta"]:
+                return True
+            elif (
+                isinstance(item_id, str)
+                and isinstance(content_index, int)
+                and self.caption_sources.setdefault(part, kind) != kind
+            ):
+                return True
+            else:
+                pass
             self.voice_log.append((time.perf_counter(), event["delta"]))
             if kind == "response.output_text.delta":
                 await self.gateway.broadcast(
@@ -555,6 +571,7 @@ class SophonFront(FrontHooks):
         # What the lost session had queued is not played on: the new session would only queue behind it.
         self.audio.clear()
         self.response_id = None
+        self.caption_sources.clear()
         if self.brain and gateway.executor and self.running():
             # Only the voice hears "stop" in this mode: the task waits until it is back. Words not yet decided on were
             # heard by the lost session only.
@@ -891,7 +908,24 @@ class SophonFront(FrontHooks):
             self.task_instruction,
             self.said_since(self.task_said_from),
         )
-        return prefix[self.task_lang] + outcome, spoken or SAY_DONE[self.task_lang]
+        if voice_connection is not gateway.front:
+            return prefix[self.task_lang] + outcome, None
+        elif response_id in gateway.cancelled_response_ids:
+            # end_task handed the outcome solely to outcome_waiter, so cancelling the approval reply must not drop it.
+            await self.send(
+                self.notes.add(
+                    f"执行器已完成：{outcome}"
+                    if finished
+                    else f"执行器停下了，任务没有完成：{outcome}"
+                )
+            )
+            if voice_connection is gateway.front:
+                await self.send(say(spoken or SAY_DONE[self.task_lang]))
+            else:
+                pass
+            return prefix[self.task_lang] + outcome, None
+        else:
+            return prefix[self.task_lang] + outcome, spoken or SAY_DONE[self.task_lang]
 
     async def run_task(self, call_id: str, instruction: str) -> None:
         """The call is answered at once (handed off), so Sophon stays free to hear "确认", "停" or a change of plan; the

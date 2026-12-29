@@ -410,7 +410,7 @@ func TestModelFamilyText(t *testing.T) {
 		{asr, models.Status{DeletedBy: dictaID}, "Deleted in Dicta"},
 		{asr, models.Status{Installed: true, OnDisk: true, DeletedBy: dictaID}, ""},
 		{qwen, models.Status{OnDisk: true, Users: []string{"Dicta"}}, "Installed by Dicta"},
-		{qwen, models.Status{OnDisk: true}, "Already on this Mac"},
+		{qwen, models.Status{OnDisk: true}, i18n.Platform("Already on this Mac", "Already on this PC")},
 		{qwen, models.Status{OnDisk: true, Installed: true, Mine: true, Users: []string{"Dicta"}}, "Shared with Dicta"},
 	} {
 		if got := modelFamilyTextFor(i18n.CurrentTranslator(), c.m, c.st); got != c.want {

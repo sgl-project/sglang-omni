@@ -266,6 +266,13 @@ INNERMOST_JS = (
     "([x,y])=>{const find=root=>x===undefined?root.activeElement:root.elementFromPoint(x,y);let e=find(document);"
     "for(let h;e?.shadowRoot&&(h=find(e.shadowRoot))&&h!==e;)e=h;return e}"
 )
+# Translate a viewport point into an iframe's inner viewport, accounting for scale, border, and CSS padding.
+FRAME_POINT_JS = (
+    "(frame,[x,y])=>{const rect=frame.getBoundingClientRect(),style=getComputedStyle(frame);"
+    "if(!rect.width||!rect.height||!frame.offsetWidth||!frame.offsetHeight)return null;"
+    "return [(x-rect.left)*frame.offsetWidth/rect.width-frame.clientLeft-(parseFloat(style.paddingLeft)||0),"
+    "(y-rect.top)*frame.offsetHeight/rect.height-frame.clientTop-(parseFloat(style.paddingTop)||0)]}"
+)
 # Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
 BUTTONS = "button,a,input[type=submit],input[type=button],input[type=image],input[type=reset],[role=button]"
 # Note (shichangs): Clicking a label activates its control, but clicking a link inside the label does not.
@@ -335,7 +342,10 @@ PAGE_LINES_JS = (
 )
 # The kind of control that a click gave the focus to, and where a slider stands, as numbers only: a page must not write into the prompt.
 CLICKED_CONTROL_JS = (
-    "point=>{const e=document.activeElement,hit=document.elementFromPoint(...point);if(!e?.contains(hit))return null;"
+    "point=>{let root=document,e=document.activeElement,hit=document.elementFromPoint(...point);const roots=[];"
+    "while(e&&e===hit&&e.shadowRoot){const next=e.shadowRoot.activeElement,over=e.shadowRoot.elementFromPoint(...point);"
+    "if(!next||!over)break;root=e.shadowRoot;roots.push(root);e=next;hit=over}"
+    "if(!e?.contains(hit))return null;"
     "const slider=(now,low,high)=>['slider',`${+now} (${+(low||0)} to ${+(high||100)})`];"
     "if(e.matches('input[type=range]'))return slider(e.value,e.min,e.max);"
     "if(e.matches('[role=slider][aria-valuenow]'))return slider(e.ariaValueNow,e.ariaValueMin,e.ariaValueMax);"
@@ -344,7 +354,8 @@ CLICKED_CONTROL_JS = (
     "getComputedStyle(hit).webkitUserModify!=='read-only'&&"
     "hit.checkVisibility({opacityProperty:true,visibilityProperty:true})&&"
     f"!hit.closest('{CONTROLS},summary,[role=link],[role=slider],[aria-readonly=true i],[aria-disabled=true i]')){{"
-    "const caret=document.caretPositionFromPoint?.(...point),selection=getSelection();"
+    "const caret=roots.length?document.caretPositionFromPoint?.(...point,{shadowRoots:roots}):document.caretPositionFromPoint?.(...point);"
+    "const selection=root.getSelection?.()||getSelection();"
     "if(caret&&selection?.isCollapsed&&e.contains(caret.offsetNode)&&"
     "selection.focusNode===caret.offsetNode&&selection.focusOffset===caret.offset)return ['editor','']}"
     "return null}"
@@ -376,6 +387,12 @@ ON_AREA_JS = (
 OPEN_SELECT_JS = (
     "e=>{for(let root=e?.getRootNode()||document;root;root=root.host?.getRootNode()){"
     "const field=root.querySelector('select:is(:open)');if(field||root===document)return field}}"
+)
+ANY_OPEN_SELECT_JS = (
+    "()=>{const find=root=>{const found=root.querySelector('select:is(:open)');"
+    "if(found)return found;for(const element of root.querySelectorAll('*')){"
+    "if(element.shadowRoot){const nested=find(element.shadowRoot);if(nested)return nested}}"
+    "return null};return find(document)}"
 )
 # The document and where all such areas under a point are. The page may have moved if the first one is not among them later.
 # Note (Jiaxin Deng): whiteboards change the address and add a layer with each stroke, so neither means that the page moved.

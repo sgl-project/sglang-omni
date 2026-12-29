@@ -106,6 +106,7 @@ func (a *app) openShell(lib *library) {
 	a.bus = lib.bus
 	a.settings = lib.settings
 	a.prefs = lib.settings.Get()
+	resolveTasks(&a.prefs)           // tasks_platform.go
 	hotkey.Settle(&a.prefs.Features) // saved with the next change
 	a.prefs.Overlay.Dark = settings.OverlayDark(a.prefs, a.systemDark)
 	notes, err := notify.Open(context.Background(), lib.store.Documents(), a.bus)
