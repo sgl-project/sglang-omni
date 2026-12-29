@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive/sglivetest"
 )
@@ -76,6 +77,8 @@ func TestSGLiveStartFailureClearsFeedback(t *testing.T) {
 }
 
 func TestSGLiveStartTimeoutClearsFeedback(t *testing.T) {
+	locale := i18n.Locale()
+	t.Cleanup(func() { i18n.SetLocale(locale) })
 	b := newBarApp(t, sglivetest.ModeSilent)
 	previous := gatewayInApp
 	gatewayInApp = func() (sglive.Gateway, bool) {
@@ -90,7 +93,56 @@ func TestSGLiveStartTimeoutClearsFeedback(t *testing.T) {
 	if b.notice == nil || b.notice.text != "SGLive took too long to start. Try again." {
 		t.Fatalf("timeout: notice %+v", b.notice)
 	}
+	b.setAppLanguage("zh-Hans")
+	b.pump("Chinese", func() bool { return i18n.Locale() == "zh-Hans" })
+	if n := b.notice; n == nil || n.text != "SGLive 启动时间过长，请重试" || b.sglivePageModel().Problem != n.text {
+		t.Fatalf("timeout after changing language: %+v", n)
+	}
 	b.noneLeft()
+}
+
+func TestSGLiveLanguageChange(t *testing.T) {
+	previous := i18n.Locale()
+	t.Cleanup(func() { i18n.SetLocale(previous) })
+	english := func(s *settings.Settings) { s.General.Language = "en" }
+	t.Run("starting", func(t *testing.T) {
+		b := newBarApp(t, sglivetest.ModeSilent, english)
+		b.openSGLive(false)
+		seq := b.noticeSeq
+		b.setAppLanguage("zh-Hans")
+		b.pump("Chinese", func() bool { return i18n.Locale() == "zh-Hans" })
+		if n := b.ov.projection.view.Notice; n == nil || n.Text != "SGLive 正在启动…" || b.noticeSeq != seq {
+			t.Fatalf("starting notice after changing language: %+v", n)
+		}
+		b.showNotice(sessionNotice{text: "Draft saved", info: true})
+		b.setAppLanguage("en")
+		b.pump("English", func() bool { return i18n.Locale() == "en" })
+		b.closeSGLive()
+		if n := b.notice; n == nil || n.text != "Draft saved" {
+			t.Fatalf("replaced another notice: %+v", n)
+		}
+	})
+	t.Run("stopped", func(t *testing.T) {
+		b := newBarApp(t, "", english)
+		b.openSGLive(false)
+		b.phase(sgliveOpen)
+		timers := new(fakeTimers).install(b.app)
+		b.gateway.Crash(t, b.run(1))
+		b.phase(sgliveFailed)
+		timers.advance(noticeTime)
+		b.setAppLanguage("zh-Hans")
+		b.pump("Chinese", func() bool { return i18n.Locale() == "zh-Hans" })
+		want := i18n.T("SGLive ended unexpectedly. What it was doing may be half done.")
+		if n := b.ov.projection.view.Notice; n == nil || n.Text != want || b.sgliveSettingsModel().Problem != want || b.sglivePageModel().Problem != want {
+			t.Fatalf("notice %+v, problem %q, want %q", n, b.sgliveNow().Problem, want)
+		}
+		timers.advance(noticeTime)
+		b.setAppLanguage("en")
+		b.pump("English", func() bool { return i18n.Locale() == "en" })
+		if b.notice != nil || !strings.Contains(b.sglivePageModel().Problem, "ended unexpectedly") {
+			t.Fatalf("after expiry: notice %+v, problem %q", b.notice, b.sgliveNow().Problem)
+		}
+	})
 }
 
 func TestSGLiveStartFeedbackBilingual(t *testing.T) {
