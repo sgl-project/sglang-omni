@@ -49,6 +49,8 @@ public:
   // Appends [batch, kv_heads, 1, head_dim] and returns everything filled.
   std::pair<mlx::core::array, mlx::core::array>
   Append(const mlx::core::array &keys, const mlx::core::array &values);
+  // Keep increasing row indices and remove only padding shared by those rows.
+  void KeepRows(const mlx::core::array &rows, int trim_left_tokens = 0);
   int length() const { return end_; }
   int capacity() const { return keys_.shape(2); }
 
@@ -125,12 +127,13 @@ public:
   void DecodeGreedyBatch(std::vector<PrefilledSequence> &sequences,
                          const std::function<bool(size_t, int)> &accept) const;
   // One decode step for a batch, embeddings [batch, 1, hidden]. offsets is
-  // each row's true position, int32 [batch]; pads is each row's count of
-  // left-padding cache slots, int32 [batch, 1]. Returns logits [batch, vocab].
-  mlx::core::array DecodeBatch(const mlx::core::array &embeddings,
-                               std::vector<BatchedKVCache> &caches,
-                               const mlx::core::array &offsets,
-                               const mlx::core::array &pads) const;
+  // each row's true position, int32 [batch]. For padded batches, pads holds
+  // the left pad counts, int32 [batch, 1]. Returns logits [batch, vocab].
+  mlx::core::array
+  DecodeBatch(const mlx::core::array &embeddings,
+              std::vector<BatchedKVCache> &caches,
+              const mlx::core::array &offsets,
+              const std::optional<mlx::core::array> &pads) const;
 
 private:
   std::string Name(const std::string &suffix) const;
@@ -160,10 +163,10 @@ private:
   mlx::core::array AttentionOutputAndMlp(const mlx::core::array &x,
                                          const mlx::core::array &attended,
                                          const std::string &prefix) const;
-  mlx::core::array BatchLayer(const mlx::core::array &x, int layer,
-                              BatchedKVCache &cache,
-                              const mlx::core::array &offsets,
-                              const mlx::core::array &mask) const;
+  mlx::core::array
+  BatchLayer(const mlx::core::array &x, int layer, BatchedKVCache &cache,
+             const mlx::core::array &offsets,
+             const std::optional<mlx::core::array> &mask) const;
   // Rotates heads [batch, heads, length, head_dim] at the cache's next
   // positions.
   mlx::core::array Rotated(const mlx::core::array &heads,
