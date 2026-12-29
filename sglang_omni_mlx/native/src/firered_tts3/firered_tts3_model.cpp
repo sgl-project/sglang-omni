@@ -26,10 +26,8 @@ namespace {
 constexpr const char *kBackbonePrefix = "backbone_llm";
 constexpr const char *kChatMlLatentInPad = "<|image_pad|>";
 constexpr const char *kChatMlLatentOutPad = "<|video_pad|>";
-// Quantize backbone Qwen3, DiT block projections (including unfolded Conv1d),
-// PatchEncoder blocks, and RedAE Qwen3 layers to 8-bit at load while keeping
-// embeddings, AdaLN, stop/conditioning heads, and RedAE spectral heads
-// unquantized.
+// The backbone's, DiT's and PatchEncoder's layers are quantized to 8 bits at
+// load; embeddings, AdaLN, the heads and RedAE stay as prepared.
 constexpr int kLayerQuantizationBits = 8;
 constexpr int kQuantizationGroupSize = 64;
 constexpr int kCamPlusSampleRate = 16000;
@@ -53,15 +51,6 @@ int RootLayerBits(const std::string &name) {
     return kLayerQuantizationBits;
   } else if (name.starts_with("dit.blocks.") &&
              name.find(".adaLN_modulation.") == std::string::npos) {
-    return kLayerQuantizationBits;
-  } else {
-    return 0;
-  }
-}
-
-int RedAELayerBits(const std::string &name) {
-  if (name.starts_with("encoder.model.layers.") ||
-      name.starts_with("decoder.model.layers.")) {
     return kLayerQuantizationBits;
   } else {
     return 0;
@@ -498,10 +487,10 @@ FireRedTTS3Model::LoadBundle(const std::filesystem::path &model_directory) {
   omni_common::Checkpoint root_ckpt =
       omni_common::QuantizedCheckpoint(std::move(root_weights), raw_config,
                                        kQuantizationGroupSize, RootLayerBits);
-  omni_common::Checkpoint redae_ckpt = omni_common::QuantizedCheckpoint(
+  omni_common::Checkpoint redae_ckpt(
       PrepareRedAEWeights(
           omni_common::LoadSafetensors(model_directory / "redae"), dtype),
-      nlohmann::json::object(), kQuantizationGroupSize, RedAELayerBits);
+      nlohmann::json::object());
   std::optional<omni_common::WeightMap> campp_weights;
   if (cfg.side_path.spk_in_dim.has_value()) {
     const std::filesystem::path campp_path =

@@ -1,5 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Convert FireRedTTS3-Base's CAM++ speaker encoder to native MLX names and layout."""
+"""Convert FireRedTTS3-Base's CAM++ speaker encoder to native MLX names and layout.
+
+Writes campp/model.safetensors beside the checkpoint's campplus_voxceleb.bin:
+
+    uv run --with torch --with safetensors --with numpy \\
+        python ci/convert_firered_tts3_campp.py MODEL_DIRECTORY
+"""
 
 import argparse
 import re

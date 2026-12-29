@@ -134,8 +134,8 @@ struct InstructTokens {
 
 class FireRedTTS3Model {
 public:
-  // Computes in bfloat16 with 8-bit layers, or in float32 as stored without
-  // omni_common::LoadTimeQuantization.
+  // Computes in bfloat16, with 8-bit layers but for RedAE, or in float32
+  // without omni_common::LoadTimeQuantization.
   explicit FireRedTTS3Model(const std::filesystem::path &model_directory);
 
   FireRedTTS3Model(const FireRedTTS3Model &) = delete;
