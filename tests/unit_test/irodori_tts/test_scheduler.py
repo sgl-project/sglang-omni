@@ -111,6 +111,52 @@ def test_a_whole_text_runs_in_one_pass_only_when_its_estimate_fits(
     assert [clip.latents.shape[0] for clip in speech.clips] == clip_frames
 
 
+def test_admission_failure_releases_partial_batch_and_preserves_running_speech(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed modulation allocation used to stop generation and strand partially admitted chunks."""
+    model = tiny_model("meanflow")
+    batcher = FlowBatcher(
+        model=model, max_requests=3, device=CPU, graph_max_row_frames=0
+    )
+    scheduler = IrodoriGenerationScheduler(
+        generator_for(model), batcher, CPU, max_admit_requests=2
+    )
+    clip = request([1, 20, 21], seconds=0.6, seed=5, num_steps=2)
+    admit_chunks(scheduler, "running", [clip])
+    scheduler.step()
+    scheduler.generator.reference_cache["voice"] = torch.randn(
+        8, model.config.latent_dim
+    )
+    chunk = dataclasses.replace(
+        clip, reference_waveforms=[torch.zeros(16000)], reference_fingerprints=["voice"]
+    )
+
+    def fail_modulations(
+        flow_times: torch.Tensor, interval_lengths: torch.Tensor | None
+    ) -> torch.Tensor:
+        raise torch.OutOfMemoryError("modulation allocation failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(model, "step_modulations", fail_modulations)
+        admit_chunks(
+            scheduler, "story", [chunk, dataclasses.replace(chunk, num_steps=3)]
+        )
+    failure = scheduler.outbox.get_nowait()
+    assert failure.request_id == "story" and failure.type == "error"
+    assert isinstance(failure.data, torch.OutOfMemoryError)
+    assert scheduler.outbox.empty()
+    admit_chunks(scheduler, "next", [chunk, chunk])
+    assert not scheduler.waiting
+    scheduler.step()
+    scheduler.step()
+    for request_id in ("running", "next"):
+        result = scheduler.outbox.get_nowait()
+        assert result.request_id == request_id and result.type == "result"
+    assert not scheduler.utterances and not batcher.active
+    assert batcher.allocate_condition(batcher.condition_capacity - 1) is not None
+
+
 def test_failed_first_chunk_reports_the_error_and_releases_the_utterance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

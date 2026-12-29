@@ -183,6 +183,13 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
                 [job.flow_id for job in jobs],
                 while_waiting=self.advance_running if overlap else None,
             )
+            # note (XXXXRT666): a failed update can retire an utterance with another chunk in this admission
+            pending = [
+                (job, item)
+                for job, item in zip(jobs, prepared, strict=True)
+                if job.request_id in self.utterances
+            ]
+            self.batcher.admit([item.flow for _, item in pending if item is not None])
         except (RuntimeError, ValueError) as error:
             logger.exception("Irodori-TTS admission failed")
             failed = {
@@ -192,13 +199,6 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
                 self.emit_error(request_id, error, self.outbox)
             self.forget(failed)
             return
-        # note (XXXXRT666): a failed update can retire an utterance with another chunk in this admission
-        pending = [
-            (job, item)
-            for job, item in zip(jobs, prepared, strict=True)
-            if job.request_id in self.utterances
-        ]
-        self.batcher.admit([item.flow for _, item in pending if item is not None])
         for job, item in pending:
             if item is None:
                 self.run_chunks(job.request_id)

@@ -307,6 +307,11 @@ class FlowBatcher:
         new_value = torch.empty_like(new_key)
         new_key[0].zero_()
         new_value[0].zero_()
+        new_layer_offsets = (
+            torch.arange(layers, device=self.device, dtype=torch.int32)[:, None, None]
+            * new_condition
+        )
+        relocated: list[tuple[FlowRequest, int]] = []
         cursor = 1
         if self.key_pool is not None and self.value_pool is not None:
             old_frames_start = layers * self.condition_capacity
@@ -333,12 +338,14 @@ class FlowBatcher:
                     new_value_bank[:, cursor : cursor + token_count].copy_(
                         old_value_bank[:, old_start : old_start + token_count]
                     )
-                    request.condition_start = cursor
+                    relocated.append((request, cursor))
                     cursor += token_count
                 else:
                     pass
         else:
             pass
+        for request, condition_start in relocated:
+            request.condition_start = condition_start
         self.key_pool = new_key
         self.value_pool = new_value
         self.condition_capacity = new_condition
@@ -346,10 +353,7 @@ class FlowBatcher:
         self.free_spans = (
             [(cursor, new_condition - cursor)] if cursor < new_condition else []
         )
-        self.layer_offsets = (
-            torch.arange(layers, device=self.device, dtype=torch.int32)[:, None, None]
-            * new_condition
-        )
+        self.layer_offsets = new_layer_offsets
         self.clear_captures()
 
     def allocate_condition(self, token_count: int) -> int | None:
@@ -407,41 +411,48 @@ class FlowBatcher:
         layers = config.num_layers
         heads = config.num_heads
         head_dim = config.model_dim // heads
-        for request in requests:
-            token_count = int(request.segments.shape[0])
-            pool_dtype = (
-                request.keys.dtype
-                if token_count > 0
-                else self.model.in_proj.weight.dtype
-            )
-            if self.key_pool is None:
-                self.grow_pool(pool_dtype, token_count + 1, request.frames)
-            else:
-                pass
-            start = self.allocate_condition(token_count)
-            if start is None:
-                used = sum(int(item.segments.shape[0]) for item in self.active)
-                self.grow_pool(pool_dtype, used + token_count + 1, self.frame_capacity)
+        try:
+            for request in requests:
+                self.table_offset(request.num_steps)
+                token_count = int(request.segments.shape[0])
+                pool_dtype = (
+                    request.keys.dtype
+                    if token_count > 0
+                    else self.model.in_proj.weight.dtype
+                )
+                if self.key_pool is None:
+                    self.grow_pool(pool_dtype, token_count + 1, request.frames)
+                else:
+                    pass
                 start = self.allocate_condition(token_count)
-                assert start is not None
-            else:
-                pass
-            if token_count > 0:
-                assert self.key_pool is not None and self.value_pool is not None
-                frames_start = layers * self.condition_capacity
-                self.key_pool[:frames_start].view(
-                    layers, self.condition_capacity, heads, head_dim
-                )[:, start : start + token_count].copy_(request.keys)
-                self.value_pool[:frames_start].view(
-                    layers, self.condition_capacity, heads, head_dim
-                )[:, start : start + token_count].copy_(request.values)
-            else:
-                pass
-            request.condition_start = start
-            request.slot = self.free_slots.pop()
-            self.slots[request.slot, : request.frames] = request.noise
-            self.table_offset(request.num_steps)
-            self.active.append(request)
+                if start is None:
+                    used = sum(int(item.segments.shape[0]) for item in self.active)
+                    self.grow_pool(
+                        pool_dtype, used + token_count + 1, self.frame_capacity
+                    )
+                    start = self.allocate_condition(token_count)
+                    assert start is not None
+                else:
+                    pass
+                # note (shichangs): make the slot and condition span removable if a device copy fails.
+                request.condition_start = start
+                request.slot = self.free_slots.pop()
+                self.active.append(request)
+                if token_count > 0:
+                    assert self.key_pool is not None and self.value_pool is not None
+                    frames_start = layers * self.condition_capacity
+                    self.key_pool[:frames_start].view(
+                        layers, self.condition_capacity, heads, head_dim
+                    )[:, start : start + token_count].copy_(request.keys)
+                    self.value_pool[:frames_start].view(
+                        layers, self.condition_capacity, heads, head_dim
+                    )[:, start : start + token_count].copy_(request.values)
+                else:
+                    pass
+                self.slots[request.slot, : request.frames] = request.noise
+        except (RuntimeError, ValueError):
+            self.remove({request.request_id for request in requests})
+            raise
         self.layout_key = None
 
     def remove(self, request_ids: set[str]) -> list[FlowRequest]:
