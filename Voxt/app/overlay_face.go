@@ -37,7 +37,17 @@ func faceStyle(c *ui.Context, e ui.Element, radius, alpha float32) ui.Element {
 	if c.Preferences().ReduceTransparency {
 		alpha = 1
 	}
-	return overlaySurface(e.Fill(), tok(c.Theme()), radius, alpha)
+	k := tok(c.Theme())
+	face := overlaySurface(e.Fill(), k, radius, alpha)
+	if c.Vibrancy() && k.Bg == ui.Hex("#000000") {
+		// The native HUD's ordinary dark vibrancy is gray, not pure black.
+		// Back the translucent face with black, as the Settings preview does,
+		// instead of letting that gray through the card's 20% translucency.
+		face = face.Background(ui.Hex("#000000")).Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(r, popAt(k, alpha), radius)
+		})
+	}
+	return face
 }
 
 // Fade the top highlight into the original fill before the transcript starts.
