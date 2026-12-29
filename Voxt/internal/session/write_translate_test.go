@@ -144,20 +144,22 @@ func TestTranslateDirection(t *testing.T) {
 // that share a script, which TranslateInto cannot tell apart (#4024). A
 // language picked on the card stays. English text with Spanish as the
 // main language TranslateInto tells apart by its common words: it goes
-// into Spanish with no switch line.
+// into Spanish with no switch line. Spanish text goes into English, also
+// when its common words are English ones too ("me", "a").
 func TestTranslateBack(t *testing.T) {
 	for _, tc := range []struct {
-		name, main, override string
-		want                 bool
+		name, main, text, override, target string
+		want                               bool
 	}{
-		{"Spanish main, English text", "es", "", false},
-		{"picked on the card", "es", "en", false},
-		{"main is the target", "en", "zh-Hans", false},
+		{"Spanish main, English text", "es", "Good morning, team.", "", "es", false},
+		{"Spanish main, Spanish text", "es", "Me voy a casa.", "", "en", true},
+		{"picked on the card", "es", "Good morning, team.", "en", "en", false},
+		{"main is the target", "en", "Good morning, team.", "zh-Hans", "zh-Hans", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := &fakeLLM{text: "x"}
 			h := newHarness(t, &fakeFile{text: "x"}, model, func(c *Config, s *settings.Settings) {
-				c.Select = &fakeSelector{text: "Good morning, team."}
+				c.Select = &fakeSelector{text: tc.text}
 				s.General.MainLanguage = tc.main
 			})
 			if _, err := h.m.Start(StartRequest{Kind: store.KindTranslate, Target: slack, TargetLanguage: tc.override}); err != nil {
@@ -171,8 +173,8 @@ func TestTranslateBack(t *testing.T) {
 			if got := strings.Contains(reqs[0].Messages[0].Content, "translate it into Spanish instead"); got != tc.want {
 				t.Errorf("switch line %v, want %v:\n%s", got, tc.want, reqs[0].Messages[0].Content)
 			}
-			if es := h.hist.all(); tc.main == "es" && tc.override == "" && (len(es) != 1 || es[0].TargetLang != "es") {
-				t.Errorf("entries %+v, want the target Spanish", es)
+			if es := h.hist.all(); len(es) != 1 || es[0].TargetLang != tc.target {
+				t.Errorf("entries %+v, want the target %s", es, tc.target)
 			}
 		})
 	}

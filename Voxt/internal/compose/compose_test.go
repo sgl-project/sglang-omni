@@ -516,6 +516,13 @@ func TestTranslateInto(t *testing.T) {
 		{"fr", "en", "Bonjour, je suis en retard ce matin.", "en"},
 		{"en", "es", "Where is the meeting this afternoon?", "es"},
 		{"en", "es", "Hola, gracias por el trabajo.", "en"},
+		{"en", "es", "Me voy a casa.", "en"}, // "me" and "a" are English too
+		{"en", "es", "Call me later.", "es"},
+		{"en", "de", "Was gibt es Neues?", "en"},
+		{"en", "de", "I was in a meeting.", "de"},
+		{"en", "pt", "A reunião começou.", "en"},
+		{"en", "pt", "Give me a minute.", "pt"},
+		{"en", "pt", "O check-in abre às três.", "en"},
 		{"fr", "en", "Voxt", "fr"},
 		{"en", "", "Good morning", "en"},
 	} {

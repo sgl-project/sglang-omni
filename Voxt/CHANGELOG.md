@@ -119,6 +119,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Translation sessions** keep their switch and delete controls when you turn off the translation card and return to an earlier result.
 - **Library upgrades** (#5302) now include the latest saved changes in the pre-upgrade backup even if another connection has the library open. Full export uses the same backup API. Restore checks the staged file again on restart and keeps local device, privacy and provider preferences.
 - **Translate each line**: switching a voice memo or subtitles to Meeting no longer turns it off.
+- **Translate between languages that share words**: with Spanish, German, Portuguese, Italian, French or Vietnamese as the main language, short sentences such as “Me voy a casa.”, “Was gibt es Neues?” and “A reunião começou.” were taken for English, as “me”, “was” and “a” are English words too. Voxt then asked for a translation into the language they were already in and failed with “The language model did not translate the text. Try again.” Such sentences now go into your target language.
 - **Continue processing**: Clicking again while Voxt is finishing a meeting no longer starts a second transcription.
 - **Retranscribing meetings with speaker labels**: Voxt keeps both original tracks if transcription fails or you change a speaker name or edit the text while it runs.
 - **Live meeting details**: Newly confirmed speakers appear in the transcript and the rename list without reopening the meeting.
@@ -249,6 +250,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **翻译会话**。关闭翻译卡片设置后，切回之前的翻译会话仍能切换和删除会话。
 - **资料库升级**（#5302）时，即使还有其他连接打开资料库，升级前的备份也能保留最近保存的更改。整库导出使用相同的备份机制，恢复时会在重启后重新校验文件，并保留本机的设备、隐私和服务配置。
 - **逐句翻译**：把语音备忘或字幕切换成会议时，不再把它关掉。
+- **在有共用单词的语言之间翻译**：主要语言是西班牙语、德语、葡萄牙语、意大利语、法语或越南语时，“Me voy a casa.”、“Was gibt es Neues?”、“A reunião começou.”这类短句会被当成英语，因为“me”、“was”、“a”也是英语单词。Voxt 于是要求把它们译成本来就是的那种语言，然后报错“语言模型没有翻译这段文字，请重试。”。现在这类句子会译成你的目标语言。
 - **继续处理**：会议还在转录时，再点“继续处理”不会重复转录同一场会议。
 - **重新转录已标注说话人的会议**：如果转录失败，或你在转录期间改了姓名或正文，Voxt 会保留两条音轨原有的转录稿和你的修改。
 - **会议详情**：录制时，转录稿和改名列表会实时显示新确认的说话人，不用再关掉详情页重新打开。
