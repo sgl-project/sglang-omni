@@ -11017,6 +11017,91 @@ def test_named_click_rejects_another_control(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "wanted,hit,miss",
+    [
+        ("general", "name", "design"),
+        ("general", "icon", "design"),
+        ("general", "badge", "design"),
+        ("general", "inner", "design"),
+        ("general", "dots", "More"),
+        ("design", "name", None),
+        ("design", "icon", None),
+        ("design", "badge", None),
+        ("general", "cell", None),
+        ("general", "heading", None),
+        ("general", "unreadable", None),
+        ("general", "unnamed", None),
+    ],
+)
+def test_named_channel_click_checks_the_row_around_the_hit(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    wanted: str,
+    hit: str,
+    miss: str | None,
+) -> None:
+    """A click naming one channel used to land on the text or icon of another."""
+    page, target, posted = quartz_page
+    tree = {
+        "window": {"AXRole": "AXWindow", "AXChildren": ["page"]},
+        "page": {"AXRole": "AXWebArea", "AXChildren": ["general", "design", "table"]},
+        "general": {"AXRole": "AXRow", "AXTitle": "general", "rect": (0, 20, 100, 40)},
+        "design": {
+            "AXRole": "AXRow",
+            "AXTitle": "design",
+            "AXChildren": ["inner", "more"],
+            "rect": (0, 40, 100, 60),
+        },
+        "inner": {"AXRole": "AXGroup", "AXChildren": ["icon", "name", "badge"]},
+        "icon": {"AXRole": "AXImage"},
+        "name": {"AXRole": "AXStaticText", "AXValue": "design"},
+        "badge": {"AXRole": "AXStaticText", "AXValue": "3"},
+        "more": {"AXRole": "AXButton", "AXTitle": "More", "AXChildren": ["dots"]},
+        "dots": {"AXRole": "AXImage"},
+        "table": {
+            "AXRole": "AXTable",
+            "AXChildren": ["plain", "header", "unreadable", "unnamed"],
+        },
+        "unreadable": {"AXRole": "AXRow", "AXTitle": "Week"},
+        "unnamed": {"AXRole": "AXRow", "AXChildren": ["date"]},
+        "date": {"AXRole": "AXStaticText", "AXValue": "Tuesday"},
+        "plain": {"AXRole": "AXRow", "AXChildren": ["cell"]},
+        "cell": {"AXRole": "AXStaticText", "AXValue": "Monday"},
+        "header": {"AXRole": "AXRow", "AXTitle": "Week", "AXChildren": ["heading"]},
+        "heading": {"AXRole": "AXStaticText", "AXValue": "Week"},
+    }
+    show_tree(monkeypatch, tree)
+    monkeypatch.setattr(macos, "bundle_id", lambda pid: None)
+    monkeypatch.setattr(ax, "hit", lambda x, y: hit)
+    pressable = {"general", "design", "inner", "more", "unnamed"}
+
+    def actions(element: str, out: None) -> tuple[int, list[str]]:
+        if element == "unreadable":
+            return ax.AX.kAXErrorCannotComplete, []
+        else:
+            return 0, ["AXPress"] if element in pressable else []
+
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyActionNames", actions)
+    in_table = hit in ("cell", "heading", "unreadable", "unnamed")
+    action = {
+        "action": "click",
+        "element": wanted,
+        "x": 500,
+        "y": 800 if in_table else 500,
+    }
+    controls = ax.controls(target.pid, target.display)
+    operation = page.act(target, action, listed_controls=controls)
+    if miss:
+        with pytest.raises(PlaywrightError, match=f"hits '{miss}'"):
+            asyncio.run(operation)
+        assert "down" not in posted
+    else:
+        assert asyncio.run(operation)["execution_method"] == "pointer"
+        assert posted.count("down") == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize("kind", ["click", "double_click"])
 @pytest.mark.parametrize("name", ["Green", "Green button"])
 @pytest.mark.parametrize(

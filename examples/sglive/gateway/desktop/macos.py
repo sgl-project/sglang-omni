@@ -2172,6 +2172,7 @@ class DesktopPage:
                                 pass
                         else:
                             pass
+                        targeting_row = any(entry["role"] == "row" for entry in matches)
                         wrong_control = ""
                         for _ in range(ax.MAX_DEPTH):
                             if element is None:
@@ -2179,7 +2180,16 @@ class DesktopPage:
                                 break
                             else:
                                 role = ax.attribute(element, "AXRole")
-                            if role in (
+                            if targeting_row and role == "AXRow":
+                                error, actions = AX.AXUIElementCopyActionNames(
+                                    element, None
+                                )
+                                pressable_row = not error and "AXPress" in (
+                                    actions or ()
+                                )
+                            else:
+                                pressable_row = False
+                            if pressable_row or role in (
                                 *ax.PRESSED_ROLES,
                                 "AXCheckBox",
                                 "AXRadioButton",
@@ -2189,7 +2199,7 @@ class DesktopPage:
                             ):
                                 hit_name = (
                                     ax.explicit_label(element)
-                                    if role in ax.UNNAMED
+                                    if pressable_row or role in ax.UNNAMED
                                     else ax.label(element)
                                 )
                                 label = " ".join(hit_name.split()).casefold()
@@ -2210,7 +2220,11 @@ class DesktopPage:
                                 )
                                 if error or "AXPress" in (actions or ()):
                                     background = False
-                                    break
+                                    # A channel can handle the click in a group inside its row.
+                                    if not targeting_row or error:
+                                        break
+                                    else:
+                                        pass
                                 else:
                                     pass
                             else:
