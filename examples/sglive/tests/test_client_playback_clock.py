@@ -1592,6 +1592,36 @@ console.log(JSON.stringify([listening, getElement("voiceState").textContent,
             ["正在听你说话…", "正在识别语音…", [True, False, False]],
         )
 
+    def test_draft_stays_with_the_dictation_it_was_written_for(self) -> None:
+        """A second page could turn an unsent command into dictated text or a note into a command."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const dictate = on => activeWs.onmessage({ data: JSON.stringify({ type: "dictation", on }) });
+const field = getElement("text");
+const edit = text => { field.value = text; field.oninput(); };
+const submit = () => getElement("textform").onsubmit({ preventDefault() {} });
+const check = (draft, transitions, replacement) => {
+  edit(draft);
+  transitions.forEach(dictate);
+  const before = sent.length;
+  submit();
+  assert.equal(sent.length, before);
+  assert.equal(field.value, draft);
+  edit(replacement);
+  submit();
+  assert.deepEqual(sent.pop(), { type: "text", text: replacement });
+};
+check("Read the clock", [true], "Meeting at noon.");
+check("Prior note", [false, true], "New note");
+check("Friday", [false], "Show Friday");
+console.log(JSON.stringify({ passed: true }));
+"""
+            ),
+            {"passed": True},
+        )
+
     def test_next_waiting_request_replaces_the_declined_one(self) -> None:
         """The subtitle still asked to start the first request when yes would start the second."""
         self.assertEqual(

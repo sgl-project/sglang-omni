@@ -177,6 +177,7 @@ const TEXTS = {
     notACommand: "未识别为操作指令",
     dictating: "听写中 · 说「结束听写」退出",
     dictationEnded: "听写已结束",
+    dictationChanged: "听写状态已变化，输入已保留，请编辑后重新发送",
     answerReceived: "回答已收到",
     questionEnded: "问题已结束，输入已保留，请编辑后重新发送",
     questionChanged: "问题已更新，输入已保留，请检查问题并编辑后发送",
@@ -304,6 +305,7 @@ const TEXTS = {
     notACommand: "Not taken as a command",
     dictating: "Dictating · Say “stop dictation” to finish",
     dictationEnded: "Dictation ended",
+    dictationChanged: "Dictation changed. Your text was kept. Edit it before sending again.",
     answerReceived: "Answer received",
     questionEnded: "The question is closed. Your text is kept: edit it and send it again.",
     questionChanged: "The question has changed. Your text is kept: check the question, then edit and send it.",
@@ -394,6 +396,7 @@ let hasSpeechText = false;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
 let confirmationId = null, draftTarget = null;
+let dictationId = 0;
 let browserSession = false, nativeControls = false;
 // note (Haoling Pu): a working microphone picks up some noise even in a quiet room, so samples that are all exactly zero mean a muted or virtual device.
 const SILENT_AFTER_SECONDS = 3;
@@ -971,6 +974,7 @@ ws.onmessage = (message) => {
   }
   if (e.type === "task") startTask(e);
   if (e.type === "dictation") {
+    if (e.on && !dictating) dictationId++;
     dictating = Boolean(e.on);
     if (!e.new_speech) pendingSpeech = false;
     if (e.on) {
@@ -1109,7 +1113,8 @@ $("stop").onclick = stopAll;
 addEventListener("keydown", (e) => { if (e.key === "Escape") stopAll(); });
 function inputTarget() {
   if ($("confirm").style.display === "block") return `confirm:${confirmationId}`;
-  return pendingQuestionId === null ? "command" : `question:${pendingQuestionId}`;
+  if (pendingQuestionId !== null) return `question:${pendingQuestionId}`;
+  return dictating ? `dictation:${dictationId}` : "command";
 }
 $("text").oninput = () => {
   draftTarget = $("text").value.trim() ? inputTarget() : null;
@@ -1120,7 +1125,8 @@ $("textform").onsubmit = (e) => {
   if (!text || !connected()) return;
   const target = inputTarget();
   if (draftTarget !== null && draftTarget !== target) {
-    showText($("voiceState"), () => target === "command" ? texts.questionEnded : texts.questionChanged);
+    const changedDictation = target.startsWith("dictation:") || draftTarget.startsWith("dictation:");
+    showText($("voiceState"), () => changedDictation ? texts.dictationChanged : target === "command" ? texts.questionEnded : texts.questionChanged);
     return;
   } else {
     send(pendingQuestionId === null ? { type: "text", text } : { type: "question_response", id: pendingQuestionId, text });
