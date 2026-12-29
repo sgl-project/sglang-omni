@@ -87,7 +87,9 @@ The results do not depend on the order the pages are named in, and a UTF-8
 byte order mark is ignored.
 
 Not checked: prose; a parameter renamed in its name cell, which shows as a
-removed row next to an added one; a block whose language changed and nothing
+removed row next to an added one; values swapped between two tables whose
+rows share names and columns, since rows are paired by name and columns and
+not by the table they sit in; a block whose language changed and nothing
 else; fences indented four or more spaces and tables or fences inside block
 quotes; table body lines without a pipe, which the renderer still treats as
 rows; label uses other than {ref} roles on one line, such as {numref}, {any} or
@@ -990,6 +992,21 @@ def renamed_columns(row: Row, other: Row) -> dict[str, str]:
     }
 
 
+def row_distance(row: Row, other: Row) -> tuple[int, int, int]:
+    """Rank a head row as the partner of a base row, lowest first.
+
+    A changed value and a value column the head row lacks count alike, then
+    columns whose title only one row has (a rename counts once), then changed descriptions.
+    """
+    before, after = column_names(row), column_names(other)
+    renamed = renamed_columns(row, other)
+    lost = [name for name in before if name not in after and name not in renamed]
+    gained = [n for n in after if n not in before and n not in renamed.values()]
+    values, prose, _ = cell_changes(row, other)
+    hidden = sum(1 for name in lost if not is_prose(name))
+    return len(values) + hidden, len(lost) + len(gained) + len(renamed), len(prose)
+
+
 def cell_changes(row: Row, other: Row) -> tuple[list[str], list[str], list[str]]:
     """Return the changed value, description and layout-only cells of two rows."""
     before, after = columns(row), columns(other)
@@ -1074,14 +1091,25 @@ def compare_rows(base: Page, head_pages: list[Page], report: Report) -> None:
                 unmatched.append(row)
             else:
                 kept.remove(same)
-        for row in unmatched:
-            if not kept:
+        # Pair the closest rows first over the whole group, so neither the
+        # order of the tables nor of the pages decides which rows pair.
+        ranked = sorted(
+            (row_distance(row, other), i, j)
+            for i, row in enumerate(unmatched)
+            for j, other in enumerate(kept)
+        )
+        partners: dict[int, int] = {}
+        for _, i, j in ranked:
+            if i not in partners and j not in partners.values():
+                partners[i] = j
+            else:
+                pass
+        for i, row in enumerate(unmatched):
+            if i not in partners:
                 report.warn(f"table row removed: {row.text}")
                 continue
-            other = min(
-                kept, key=lambda candidate: len(cell_changes(row, candidate)[0])
-            )
-            kept.remove(other)
+            else:
+                other = kept[partners[i]]
             before, after = columns(row), columns(other)
             pairs = renamed_columns(row, other)
             old_titles, new_titles = column_titles(row), column_titles(other)
@@ -1113,6 +1141,8 @@ def compare_rows(base: Page, head_pages: list[Page], report: Report) -> None:
                     f"table row {key}: only punctuation, spacing or markup changed in "
                     f"{', '.join(layout)}"
                 )
+        for j in sorted(partners.values(), reverse=True):
+            del kept[j]
     report_columns(dropped, added, renamed, report)
     # Every head row still listed was not matched to a base row.
     for rows in head_rows.values():

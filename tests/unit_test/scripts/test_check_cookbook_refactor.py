@@ -396,6 +396,116 @@ def test_compare_rows_compares_a_renamed_value_column_under_its_new_title() -> N
     assert report.failures == [] and report.warnings == [] and report.notes == []
 
 
+DEFAULT_TABLE = (
+    "| Parameter | {title} | Description |\n|---|---|---|\n"
+    "| `temperature` | `{default}` | Sampling temperature |\n"
+)
+NOTES_TABLE = "| Parameter | Description |\n|---|---|\n| `temperature` | {note} |\n"
+
+
+def table_pages(*sources: str) -> list[checker.Page]:
+    return [
+        checker.parse_page(path, f"# P\n\n{source}")
+        for path, source in zip(("p.md", "p/sub.md"), sources)
+    ]
+
+
+def test_a_changed_default_is_not_hidden_by_a_same_named_row_of_another_table() -> None:
+    """A row of a table without the Default column used to pair with the row whose default changed, which exited 0."""
+    base = table_pages(
+        DEFAULT_TABLE.format(title="Default", default="0")
+        + "\n"
+        + NOTES_TABLE.format(note="Applies to the decoder")
+    )[0]
+    changed = DEFAULT_TABLE.format(title="Default", default="0.7")
+    reworded = NOTES_TABLE.format(note="Applies to the decoder only")
+    # A new table that repeats the row name without the Default column must
+    # not take the row either.
+    summary = "| Parameter | Description |\n|---|---|\n| `temperature` | Sampling |\n"
+    for head in (
+        table_pages(f"{changed}\n{reworded}"),
+        table_pages(changed, reworded),
+        table_pages(f"{changed}\n{reworded}", summary),
+    ):
+        report = checker.Report()
+        checker.compare_rows(base, head, report)
+        assert len(report.failures) == 1, report
+        assert "`temperature` (default: `0` -> `0.7`)" in report.failures[0]
+        assert not [m for m in report.warnings + report.notes if "column" in m]
+    # Controls: the second table moved to a subpage unchanged, and the first
+    # table's Default column renamed in place, still pair within their tables.
+    kept = DEFAULT_TABLE.format(title="Default", default="0")
+    unchanged = NOTES_TABLE.format(note="Applies to the decoder")
+    report = checker.Report()
+    checker.compare_rows(base, table_pages(kept, unchanged), report)
+    assert quiet(report), report
+    renamed = DEFAULT_TABLE.format(title="Value", default="0")
+    report = checker.Report()
+    checker.compare_rows(base, table_pages(f"{renamed}\n{unchanged}"), report)
+    assert report.failures == [] and report.notes == [], report
+    assert [w.split(" in the table")[0] for w in report.warnings] == [
+        "table column Default renamed to Value"
+    ]
+
+
+def test_a_row_pairs_with_its_own_table_over_a_new_table_of_the_same_width() -> None:
+    """A row of a table that gained a column pairs with its own table, not with a new table of the old width whose titles all differ."""
+    base = checker.parse_page(
+        "p.md",
+        "# P\n\n| Slice | RTF | Latency |\n|---|---|---|\n| text | 0.2 | 1.0 |\n",
+    )
+    head = checker.parse_page(
+        "p.md",
+        "# P\n\n| Slice | RTF | Latency | First audio |\n|---|---|---|---|\n"
+        "| text | 0.1 | 0.5 | 0.3 |\n\n| Slice | P95 | C50 |\n|---|---|---|\n| text | 0 | 4 |\n",
+    )
+    report = checker.Report()
+    checker.compare_rows(base, [head], report)
+    assert len(report.failures) == 1, report
+    assert "(rtf: 0.2 -> 0.1; latency: 1.0 -> 0.5)" in report.failures[0]
+    assert not [w for w in report.warnings if "renamed" in w], report
+
+
+def test_columns_added_to_two_tables_with_the_same_row_name_pass_in_any_order() -> None:
+    """Adding a column to two tables that share a row name passes whatever order the tables and pages come in."""
+    wide = "| Parameter | Default | Type |\n|---|---|---|\n| --x | 2 | int |\n"
+    narrow = "| Parameter | Default |\n|---|---|\n| --x | 1 |\n"
+    wider = wide.replace("| Type |", "| Type | Description |").replace(
+        "|---|---|---|", "|---|---|---|---|"
+    )
+    wider = wider.replace("| int |", "| int | d |")
+    typed = "| Parameter | Default | Type |\n|---|---|---|\n| --x | 1 | int |\n"
+    for first, second, new_first, new_second in (
+        (wide, narrow, wider, typed),
+        (narrow, wide, typed, wider),
+    ):
+        base = checker.parse_page("p.md", f"# P\n\n{first}\n{second}")
+        for head in (
+            table_pages(f"{new_first}\n{new_second}"),
+            table_pages(new_first, new_second),
+            table_pages(new_second, new_first),
+        ):
+            report = checker.Report()
+            checker.compare_rows(base, head, report)
+            assert report.failures == [] and report.warnings == [], report
+            assert len(report.notes) == 2, report
+
+
+def test_rows_pair_by_the_closest_match_over_every_table_with_the_name() -> None:
+    """Rows pair by the closest match over every table with the name, so a row whose partner only gained markup keeps it."""
+    narrow = "| Parameter | Default |\n|---|---|\n| --x | 1 |\n"
+    typed = "| Parameter | Default | Type |\n|---|---|---|\n| --x | 1 | int |\n"
+    widened = (
+        "| Parameter | Default | Type | Description |\n|---|---|---|---|\n"
+        "| --x | 1 | float | d |\n"
+    )
+    marked = typed.replace("| 1 | int |", "| `1` | int |")
+    base = checker.parse_page("p.md", f"# P\n\n{narrow}\n{typed}")
+    report = checker.Report()
+    checker.compare_rows(base, table_pages(f"{widened}\n{marked}"), report)
+    assert report.failures == [] and report.warnings == [], report
+
+
 def test_compare_rows_ignores_markup_in_keys_and_values() -> None:
     base = checker.parse_page("p.md", TYPED_TABLE)
     for head_source, failed in (
