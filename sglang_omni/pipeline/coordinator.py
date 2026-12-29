@@ -116,8 +116,9 @@ def stream_message_payload_bytes(msg: CompleteMessage | StreamMessage) -> int:
 
 @dataclass(kw_only=True)
 class StreamBacklog:
-    """Payload bytes queued for one stream reader that it has not taken yet."""
+    """Unread payload bytes and the terminal stages expected by one stream reader."""
 
+    expected_terminal_stages: set[str]
     undelivered_bytes: int
     # note (Haoling Pu): time of the last read, or when the backlog became non-empty.
     reader_idle_since_s: float
@@ -1013,7 +1014,6 @@ class Coordinator(SessionGraphRunner):
         self.reject_session_metadata(request)
         try:
             await self.submit_request(request_id, request, stream_queue=queue)
-            expected_terminal_stages = self.expected_terminal_stages(request_id)
 
             completed_stages: set[str] = set()
             while True:
@@ -1033,8 +1033,8 @@ class Coordinator(SessionGraphRunner):
                         self.replica_topology.logical_name(msg.from_stage)
                     )
                     if (
-                        not expected_terminal_stages
-                        or completed_stages >= expected_terminal_stages
+                        not backlog.expected_terminal_stages
+                        or completed_stages >= backlog.expected_terminal_stages
                     ):
                         return
                     else:
@@ -1166,8 +1166,11 @@ class Coordinator(SessionGraphRunner):
         self.completion_futures[request_id] = future
         if stream_queue is not None:
             self.stream_queues[request_id] = stream_queue
+            # note (shichangs): A fast completion can retire the request before the entry send returns.
             self.stream_backlogs[request_id] = StreamBacklog(
-                undelivered_bytes=0, reader_idle_since_s=time.monotonic()
+                expected_terminal_stages=self.expected_terminal_stages(request_id),
+                undelivered_bytes=0,
+                reader_idle_since_s=time.monotonic(),
             )
         else:
             pass
@@ -1221,9 +1224,9 @@ class Coordinator(SessionGraphRunner):
             await self.release_submission(request_id, future)
             raise
 
-        # Update state
+        # note (shichangs): A stage can already have failed while the send was pending and still need an abort retry.
         info = self.requests.get(request_id)
-        if info is not None:
+        if info is not None and info.state == RequestState.PENDING:
             info.state = RequestState.RUNNING
         else:
             pass

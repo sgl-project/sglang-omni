@@ -837,6 +837,7 @@ class CoordinatorSessions:
         stages: list[str] | None = None,
         should_preempt: bool = False,
         is_ordered: bool = True,
+        is_returned_turn_end: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
     ) -> None:
         """Deliver a control event to the named logical stages, or to every stage of the route.
@@ -847,6 +848,8 @@ class CoordinatorSessions:
         still in flight. A control that is not ordered goes out at once and
         only holds the appends after it. A graph orders the client's
         controls and sends its node control edges' events at once.
+        Only the coordinator's acknowledgement of a delivered turn.done
+        bypasses admission, even if a client sends the same event.
         """
         if control_type(event) in (YIELD_OUTPUT, RESUME_OUTPUT):
             raise ValueError("yield and resume are internal output controls")
@@ -907,6 +910,7 @@ class CoordinatorSessions:
                     "control",
                     owner=owner,
                     chunk=event,
+                    is_returned_turn_end=is_returned_turn_end,
                     should_preempt=should_preempt,
                     preempted_request_ids=preempted_request_ids,
                 )
@@ -929,6 +933,7 @@ class CoordinatorSessions:
         owner: str | None = None,
         chunk: TimedChunk | None = None,
         request_id: str | None = None,
+        is_returned_turn_end: bool = False,
         should_preempt: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
     ) -> None:
@@ -938,6 +943,7 @@ class CoordinatorSessions:
             owner=owner,
             chunk=chunk,
             request_id=request_id,
+            is_returned_turn_end=is_returned_turn_end,
             should_preempt=should_preempt,
             preempted_request_ids=preempted_request_ids,
         )
@@ -951,6 +957,7 @@ class CoordinatorSessions:
         owner: str | None = None,
         chunk: TimedChunk | None = None,
         request_id: str | None = None,
+        is_returned_turn_end: bool = False,
         should_preempt: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
     ) -> str:
@@ -1007,8 +1014,8 @@ class CoordinatorSessions:
                     else {self.replica_topology.logical_name(session.stages[-1])}
                 ),
                 replica_bindings=session.bindings,
-                should_bypass_admission=operation
-                in ("close", "read", "reply_admission"),
+                should_bypass_admission=is_returned_turn_end
+                or operation in ("close", "read", "reply_admission"),
             )
         except BaseException:
             self.session_stream_handlers.pop(request_id, None)
@@ -1237,7 +1244,10 @@ class CoordinatorSessions:
         if control_type(output) == TURN_DONE:
             self.owned_session_task(
                 self.control_session(
-                    session_identity, output_chunk(output), is_ordered=False
+                    session_identity,
+                    output_chunk(output),
+                    is_ordered=False,
+                    is_returned_turn_end=True,
                 )
             )
         else:

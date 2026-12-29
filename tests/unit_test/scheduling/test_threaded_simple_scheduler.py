@@ -7,6 +7,7 @@ import queue
 import sys
 import threading
 import time
+import weakref
 from concurrent.futures import Future
 from concurrent.futures.thread import BrokenThreadPool
 from contextlib import contextmanager
@@ -373,6 +374,37 @@ def test_dispatch_fn_owns_admission_and_cancellation() -> None:
         with pytest.raises(queue.Empty):
             scheduler.outbox.get(timeout=0.1)
     assert not scheduler.has_tombstone("r5")
+
+
+def test_idle_scheduler_releases_input_and_result() -> None:
+    """An idle scheduler must release the last payload and its consumed result without another request."""
+    input_released = threading.Event()
+    result_released = threading.Event()
+
+    class Payload(str):
+        pass
+
+    def compute(payload: Payload) -> Payload:
+        result = Payload(payload.upper())
+        weakref.finalize(payload, input_released.set)
+        weakref.finalize(result, result_released.set)
+        return result
+
+    scheduler = ThreadedSimpleScheduler(compute, max_concurrency=1)
+    with running(scheduler):
+        scheduler.enqueue(request("first", Payload("hello")))
+        assert scheduler.outbox.get(timeout=2.0).data == "HELLO"
+        assert input_released.wait(timeout=2.0)
+        assert result_released.wait(timeout=2.0)
+
+        cancelled_released = threading.Event()
+        cancelled = Payload("cancelled")
+        weakref.finalize(cancelled, cancelled_released.set)
+        scheduler.abort("cancelled")
+        scheduler.enqueue(request("cancelled", cancelled))
+        del cancelled
+        assert cancelled_released.wait(timeout=2.0)
+        assert scheduler.outbox.empty()
 
 
 def test_compute_pool_threads_carry_the_compute_pool_name() -> None:
