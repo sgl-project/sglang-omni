@@ -1,4 +1,4 @@
-// The gateway WebSocket: connects, reconnects with a growing pause, and stays closed when the user or the gateway says so.
+// A WebSocket of the gateway: connects, reconnects with a growing pause, and stays closed when the user or the gateway says so.
 
 const FIRST_PAUSE_MS = 500;
 const LONGEST_PAUSE_MS = 8000;
@@ -31,7 +31,8 @@ export class Connection {
       this.pauseMs = FIRST_PAUSE_MS;
       this.onState("online");
     };
-    socket.onmessage = (message) => this.onEvent(JSON.parse(message.data));
+    // Only the screen socket carries pictures, as binary messages.
+    socket.onmessage = ({ data }) => this.onEvent(typeof data === "string" ? JSON.parse(data) : data);
     socket.onclose = (event) => {
       if (socket !== this.socket) return;
       this.socket = null;

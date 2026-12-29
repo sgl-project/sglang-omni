@@ -2,6 +2,10 @@
 
 export const MICROPHONE_RATE = 16000;
 const LONGEST_RECORDING_S = 30;
+// The front speaks one piece of up to a second every second. A reply that begins with a short piece waits for the
+// next one, because a pause before the first word is not heard and one inside it is.
+const PIECE_PERIOD_S = 1.1;
+const SHORTEST_WAIT_S = 0.25;
 
 export function level(pcm) {
   const samples = new Int16Array(pcm);
@@ -43,6 +47,13 @@ export async function recordingToWav(file) {
   source.connect(mono.destination);
   source.start();
   return encodeWav((await mono.startRendering()).getChannelData(0), MICROPHONE_RATE);
+}
+
+// The front puts a space before every piece of its words or before none, also inside a word such as I' + ll.
+export function joinWords(text, piece) {
+  const next = piece.trimStart();
+  const glued = !text || !next || /['’\s]$/.test(text) || /^[\s.,!?;:'’。，！？、]/.test(next) || /[\u3040-\u9fff]$/.test(text);
+  return text + (glued ? "" : " ") + next;
 }
 
 export class Microphone {
@@ -102,7 +113,8 @@ export class Player {
     const source = this.context.createBufferSource();
     source.buffer = buffer;
     source.connect(this.context.destination);
-    this.endsAt = Math.max(this.endsAt, this.context.currentTime);
+    const now = this.context.currentTime;
+    if (this.endsAt < now) this.endsAt = now + Math.max(SHORTEST_WAIT_S, PIECE_PERIOD_S - buffer.duration);
     source.start(this.endsAt);
     this.endsAt += buffer.duration;
   }

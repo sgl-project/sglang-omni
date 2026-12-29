@@ -1,8 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" translate="no">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SGLive on Intel XPU</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="css/client.css">
 <header>
   <h1>SGLive <small>Intel XPU</small></h1>
@@ -10,43 +11,68 @@
   <button id="connect">Disconnect</button>
   <span class="pill" id="backend" title="Reported by the router's SGLang server">Backend: checking</span>
   <span class="pill" id="front">Voice replies: checking</span>
+  <span id="models"></span>
 </header>
 <main>
-  <section id="screenPanel">
-    <div id="tabs"></div>
-    <p id="screenPlaceholder">Waiting for the screen</p>
-    <img id="screen" alt="The screen the agent operates" hidden>
-    <button id="preview">Pause preview</button>
+  <section id="work">
+    <form id="addressForm" class="row">
+      <button type="button" id="back" title="Back" aria-label="Back">←</button>
+      <button type="button" id="forward" title="Forward" aria-label="Forward">→</button>
+      <button type="button" id="reload" title="Reload" aria-label="Reload">⟳</button>
+      <input id="address" autocomplete="off" spellcheck="false" aria-label="Website" placeholder="Any website, for example en.wikipedia.org, or words to search for">
+      <button id="go">Go</button>
+    </form>
+    <div id="sites" class="chips"></div>
+    <div id="tabs" class="chips"></div>
+    <div id="viewport">
+      <div id="stage">
+        <canvas id="screen" width="1280" height="800"></canvas>
+        <canvas id="overlay" width="1280" height="800"></canvas>
+        <textarea id="input" aria-label="The browser screen: click and type here" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+        <select id="list" size="6" aria-label="Options" hidden></select>
+      </div>
+      <p id="screenPlaceholder">Waiting for the screen</p>
+    </div>
+    <p id="screenNote" class="note">Click and type on the screen yourself at any time. A running task stops when you do.</p>
   </section>
   <aside>
     <section>
-      <h2>Talk</h2>
-      <div class="row"><button id="microphone">Start talking</button><button id="stop">Stop</button><meter id="level" max="0.3"></meter></div>
+      <h2>Assistant</h2>
+      <div id="state">Idle</div>
+      <p id="stateDetail" class="note"></p>
+      <div id="meter"></div>
       <p id="microphoneState" class="note">The microphone is off.</p>
+      <button id="useVoice" hidden>Use the voice in this window</button>
       <label><input type="checkbox" id="liveSubtitles"> Live subtitles while speaking</label>
-      <form id="textForm" class="row"><input id="text" autocomplete="off" placeholder="Or type a request"><button>Send</button></form>
-    </section>
-    <section id="confirmPanel" hidden>
-      <h2>Confirm</h2>
-      <p id="confirmText"></p>
-      <div class="row"><button id="yes">Confirm</button><button id="no">Cancel</button></div>
-    </section>
-    <section>
-      <h2>Voice</h2>
-      <div class="row"><select id="voice" aria-label="Voice of the replies"></select><label class="button">Use a recording<input type="file" id="recording" accept="audio/*" hidden></label></div>
+      <div class="row">
+        <select id="voice" aria-label="Voice of the replies"></select>
+        <button id="sample" title="Play the recording this voice imitates">Play</button>
+        <label class="button">Use a recording<input type="file" id="recording" accept="audio/*" hidden></label>
+      </div>
       <p id="voiceState" class="note"></p>
     </section>
-    <section>
-      <h2>Conversation</h2>
+    <section id="conversation">
+      <h2>Conversation <button id="clear">Clear session</button></h2>
       <div id="captions" aria-live="polite"></div>
+      <div id="confirmPanel" hidden>
+        <p id="confirmText"></p>
+        <div class="row"><button id="yes">Confirm</button><button id="no">Cancel</button></div>
+      </div>
     </section>
-    <section>
+    <section id="task">
       <h2>Task <span class="pill" id="taskState" data-state="">Idle</span></h2>
       <ol id="actions"></ol>
-      <table id="timing"></table>
-      <p class="note">Seconds after the gateway detected the end of speech, which takes 0.6 s of silence, or after a typed request was sent.</p>
+      <table id="timing" title="Seconds after the gateway detected the end of speech, or after a typed request was sent"></table>
     </section>
   </aside>
 </main>
+<footer>
+  <button id="microphone">Start talking</button>
+  <div id="ask">
+    <form id="textForm" class="row"><input id="text" autocomplete="off" aria-label="Request" placeholder="Say it, or type what the assistant should do on this page"><button>Send</button></form>
+    <div id="suggestions" class="chips" aria-label="Suggestions"></div>
+  </div>
+  <button id="stop" title="Also the Esc key">■ Stop</button>
+</footer>
 <script type="module" src="js/app.js"></script>
 </html>

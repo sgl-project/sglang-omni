@@ -10,6 +10,12 @@ async function request(path, options) {
 export const loadConfig = () => request("config");
 export const selectVoice = (voice) => request(`voice?voice=${encodeURIComponent(voice)}`, { method: "POST" });
 export const uploadRecording = (name, wav) => request(`recording?name=${encodeURIComponent(name)}`, { method: "POST", body: wav });
+export const loadSample = async (voice) => {
+  const reply = await fetch(`sample?voice=${encodeURIComponent(voice)}`);
+  if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
+  return reply.blob();
+};
+export const clearSession = () => request("clear", { method: "POST" });
 export const captionSpeech = (pcm) => request("caption", { method: "POST", body: pcm });
 
 // The router's SGLang server is the only one that reports its device; nothing is guessed for the others.

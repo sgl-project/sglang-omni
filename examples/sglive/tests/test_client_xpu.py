@@ -68,7 +68,7 @@ def test_every_asset_loads(client: TestClient) -> None:
         folder = "js/" if path.startswith("js/") else ""
         for name in re.findall(r'(?:src|href|from|URL\() ?=? ?"([^"]+)"', reply.text):
             asset = folder + name.removeprefix("./")
-            if not name.startswith("/") and asset not in loaded:
+            if not name.startswith(("/", "data:")) and asset not in loaded:
                 pending.append(asset)
     assert loaded == {
         path.relative_to(CLIENT).as_posix()
@@ -115,7 +115,21 @@ def test_voice_is_selected_and_uploaded(client: TestClient, hooks: VoiceFront) -
     ).json()
     assert uploaded["voice"] == "me (uploaded)"
     assert hooks.recordings["me (uploaded)"] == recording(seconds=2)
+    sample = client.get("/xpu/sample", params={"voice": "bajie"})
+    assert sample.content == hooks.recordings["bajie"]
+    assert client.get("/xpu/sample", params={"voice": "nobody"}).status_code == 404
     assert client.post("/xpu/voice").json()["voice"] == ""
+
+
+def test_clear_forgets_the_session(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = Mock(stop=AsyncMock(), close_front=AsyncMock())
+    names = ("stop", "forget_conversations", "close_front", "start_front")
+    for name in names:
+        monkeypatch.setattr(server.gateway, name, getattr(calls, name))
+    assert client.post("/xpu/clear").status_code == 200
+    assert [call[0] for call in calls.mock_calls] == list(names)
 
 
 def test_unusable_voice_changes_nothing(client: TestClient, hooks: VoiceFront) -> None:
@@ -145,7 +159,8 @@ def test_caption_is_only_returned(
     model_server.return_value = httpx.Response(200, json={"text": "Fill in"})
     reply = client.post("/xpu/caption", content=bytes(3200))
     assert reply.json() == {"text": "Fill in"}
-    server.gateway.broadcast.assert_not_called()
+    told = [call.args[0] for call in server.gateway.broadcast.await_args_list]
+    assert [(e["type"], e["stage"]) for e in told] == [("asr_timing", "partial")]
     assert server.gateway.samples["asr_ms"] == []
     model_server.return_value = httpx.Response(400)
     assert client.post("/xpu/caption", content=bytes(3200)).status_code == 502
@@ -157,6 +172,8 @@ def test_caption_is_only_returned(
     ("method", "path"),
     [
         ("GET", "/xpu/config"),
+        ("GET", "/xpu/sample?voice=bajie"),
+        ("POST", "/xpu/clear"),
         ("POST", "/xpu/voice"),
         ("POST", "/xpu/recording?name=me"),
         ("POST", "/xpu/caption"),
@@ -260,7 +277,23 @@ def test_audio_conversion(tmp_path: Path) -> None:
         tmp_path,
         """
 import { writeFileSync } from "node:fs";
-import { decodePcm, encodeWav, level } from "./js/audio.js";
+import { Player, decodePcm, encodeWav, joinWords, level } from "./js/audio.js";
+assert.equal([" Sure, I'", " ll fill", " it in", "."].reduce(joinWords, ""), "Sure, I'll fill it in.");
+assert.equal(["Okay, I'll fill", "in the form now.", "The", "name"].reduce(joinWords, ""), "Okay, I'll fill in the form now. The name");
+assert.equal(["好的", "，正在", "搜索"].reduce(joinWords, ""), "好的，正在搜索");
+const starts = [];
+globalThis.AudioContext = class {
+  sampleRate = 24000; currentTime = 10; destination = null;
+  createBuffer(channels, samples, rate) { return { duration: samples / rate, copyToChannel() {} }; }
+  createBufferSource() { return { connect() {}, start: (at) => starts.push(Number(at.toFixed(2))) }; }
+  close() {}
+};
+const player = new Player();
+const silence = (seconds) => Buffer.alloc(seconds * 48000).toString("base64");
+player.play(silence(0.1), 24000); player.play(silence(1), 24000); player.play(silence(1), 24000);
+assert.deepEqual(starts, [11, 11.1, 12.1]);
+player.context.currentTime = 20; player.play(silence(1), 24000);
+assert.equal(starts.at(-1), 20.25);
 const pcm = new Int16Array([0, 16384, -32768]);
 assert.deepEqual([...decodePcm(Buffer.from(pcm.buffer).toString("base64"))], [0, 0.5, -1]);
 assert.equal(level(new Int16Array([16384, -16384]).buffer), 0.5);
@@ -286,6 +319,29 @@ for (let block = 0; block < 33; block++) processor.process([[new Float32Array(12
 assert.equal(processor.process([[]]), true);
 assert.deepEqual(frames.map((frame) => frame.length), [2048, 2048]);
 assert.deepEqual([frames[0][0], frames[0][2047], frames[1][0]], [16383, 16383, -32767]);
+""",
+    )
+
+
+@needs_node
+def test_keys_and_suggestions(tmp_path: Path) -> None:
+    run_module(
+        tmp_path,
+        """
+import { keyMessage } from "./js/screen.js";
+import { suggestionsFor } from "./js/suggestions.js";
+const press = (key, more = {}) => keyMessage({ key, code: "", keyCode: 0, ...more }, true);
+assert.equal(press("a").text, "a");
+assert.equal(press("Enter").text, "\\r");
+assert.deepEqual([press("A", { shiftKey: true }).text, press("A", { shiftKey: true }).modifiers], ["A", 8]);
+assert.deepEqual([press("a", { ctrlKey: true }).text, press("a", { ctrlKey: true }).modifiers], ["", 2]);
+const altGr = press("@", { ctrlKey: true, altKey: true, getModifierState: () => true });
+assert.deepEqual([altGr.text, altGr.modifiers], ["@", 0]);
+assert.equal(keyMessage({ key: "a", code: "", keyCode: 0 }, false).text, "");
+assert.match(suggestionsFor({ url: "file:///form.html", home: true })[0], /Fill in the form/);
+assert.match(suggestionsFor({ url: "https://en.wikipedia.org/wiki/A", home: false })[0], /Search for/);
+assert.equal(suggestionsFor({ url: "https://notwikipedia.org", home: false })[0], "Summarize this page");
+assert.equal(suggestionsFor({ url: "", home: false }).length, 4);
 """,
     )
 
@@ -328,7 +384,15 @@ assert.deepEqual(timing.rows(), [["Transcript", "0.2 s"], ["First reply audio", 
     )
 
 
-async def serve_page(page: Page, client: TestClient, sockets: list) -> list[str]:
+# A white picture of 2 x 1 pixels.
+PICTURE = base64.b64decode(
+    "R0lGODlhAgABAIAAAP///wAAACH5BAAAAAAALAAAAAACAAEAAAICBAoAOw=="
+)
+
+
+async def serve_page(
+    page: Page, client: TestClient, sockets: list, screens: list[dict]
+) -> list[str]:
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
 
@@ -350,7 +414,15 @@ async def serve_page(page: Page, client: TestClient, sockets: list) -> list[str]
         sockets.append((socket, received))
 
     await page.route(f"{ORIGIN}/**", answer)
+
+    def show(socket: WebSocketRoute) -> None:
+        socket.on_message(lambda data: screens.append(json.loads(data)))
+        page_state = {"url": "", "tabs": ["Form"], "active": 0, "home": True}
+        socket.send(json.dumps({"type": "page", **page_state}))
+        socket.send(PICTURE)
+
     await page.route_web_socket(re.compile("/ws$"), accept)
+    await page.route_web_socket(re.compile("/xpu/screen$"), show)
     await page.goto(f"{ORIGIN}/xpu/")
     return errors
 
@@ -370,7 +442,8 @@ async def drive_page(client: TestClient, hooks: VoiceFront) -> None:
         page.set_default_timeout(10000)
         sockets: list[tuple[WebSocketRoute, list[str | bytes]]] = []
         await page.add_init_script(STUB_WORKLET)
-        errors = await serve_page(page, client, sockets)
+        screens: list[dict] = []
+        errors = await serve_page(page, client, sockets, screens)
 
         async def shows(selector: str, text: str) -> None:
             await page.locator(selector, has_text=text).first.wait_for()
@@ -382,11 +455,33 @@ async def drive_page(client: TestClient, hooks: VoiceFront) -> None:
         def tell(**event: object) -> None:
             socket.send(json.dumps(event))
 
+        async def sent(**event: object) -> None:
+            async with asyncio.timeout(10):
+                while event not in screens:
+                    await asyncio.sleep(0.02)
+
+        await page.locator("#screenPlaceholder").wait_for(state="hidden")
+        await page.locator("#suggestions button").first.click()
+        assert (await page.input_value("#text")).startswith("Fill in the form")
+        await page.fill("#address", "en.wikipedia.org")
+        await page.click("#go")
+        await sent(type="open", url="en.wikipedia.org")
+        await page.click("#input")
+        await page.keyboard.press("k")
+        async with asyncio.timeout(10):
+            while not {"move", "down", "up", "key"} <= {e["type"] for e in screens}:
+                await asyncio.sleep(0.02)
+        pressed = next(event for event in screens if event["type"] == "down")
+        assert (round(pressed["x"]), round(pressed["y"])) == (640, 400)
+        assert [e["text"] for e in screens if e["type"] == "key"][0] == "k"
+
         tell(type="front_ready", delegate=False)
         await shows("#front", "ready")
         await page.click("#microphone")
         await shows("#microphoneState", "Listening")
-        await page.wait_for_function("document.getElementById('level').value > 0")
+        await page.wait_for_function(
+            "parseFloat(document.getElementById('meter').lastChild.style.height) > 3"
+        )
         assert any(isinstance(data, bytes) and len(data) == 4096 for data in received)
         assert {"type": "mic_state", "active": True, "pending": False} in [
             json.loads(data) for data in received if isinstance(data, str)
@@ -394,7 +489,10 @@ async def drive_page(client: TestClient, hooks: VoiceFront) -> None:
 
         tell(type="speech_started")
         tell(type="speech_stopped")
-        tell(type="user_text", text="Submit the form", partial=False)
+        tell(type="user_text", text="Submit", partial=False, caption_id=0)
+        tell(type="speech_started")
+        tell(type="speech_stopped")
+        tell(type="user_text", text="Submit the form", partial=False, caption_id=0)
         tell(type="task", text="Submit the form", route="look")
         pcm = base64.b64encode(bytes(4800)).decode()
         tell(type="front_audio", pcm=pcm)
@@ -405,8 +503,10 @@ async def drive_page(client: TestClient, hooks: VoiceFront) -> None:
             desktop=False,
             action={"action": "click", "element": "Submit"},
         )
-        await shows("#captions", "You: Submit the form")
-        await shows("#captions", "SGLive: On it.")
+        await shows("#captions .you", "Submit the form")
+        assert await page.locator("#captions .you").count() == 1
+        await shows("#captions", "On it.")
+        await shows("#state", "Waiting for confirmation")
         await shows("#timing", "First reply audio")
         await shows("#confirmText", "click Submit?")
         await page.click("#yes")
@@ -444,6 +544,16 @@ async def drive_page(client: TestClient, hooks: VoiceFront) -> None:
         ]
         tell(type="front_ready", delegate=False)
         await shows("#front", "ready")
+        tell(type="voice_page", page="another window")
+        await shows("#microphoneState", "another window uses the voice")
+        await page.click("#useVoice")
+        await page.locator("#useVoice").wait_for(state="hidden")
+        await page.click("#microphone")
+        await shows("#microphoneState", "Listening")
+        tell(type="mic_control", active=False, reason="microphone_in_use")
+        await shows("#microphoneState", "in use in another window")
+        await page.click("#microphone")
+        await shows("#microphoneState", "Listening")
         tell(type="task", text="Submit the form", route="look")
         await shows("#taskState", "Working")
         await socket.close(code=1011)
