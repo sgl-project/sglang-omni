@@ -434,11 +434,13 @@ PRESS_TARGET_JS = (
     f".find(control=>control.form===form):up(e,'{BUTTONS}')||made(e);"
     "return {target,form}};"
 )
-# The email addresses in the text fields next to a button: those in the smallest part of the page that has the button and a field.
 ADDRESSES_JS = (
-    f"e=>{{const s='{TEXT_INPUTS}:not([type=submit]):not([type=password])';"
-    "let n=e;while(n&&!n.querySelector(s))n=n.parentElement;"
-    "return [...n?.querySelectorAll(s)||[]].filter(f=>f.checkVisibility())"
+    f"e=>{{{ANCESTOR_JS}{BUTTON_LABEL_JS}const s='{TEXT_INPUTS}:not([type=submit]):not([type=password])';"
+    f"const control=buttonLabel(e)?.control||up(e,'{BUTTONS},input,textarea,select');"
+    "const form=control?.form;let fields;"
+    "if(form)fields=[...Reflect.get(HTMLFormElement.prototype,'elements',form)].filter(f=>f.matches(s));"
+    "else{let n=e;while(n&&!n.querySelector(s))n=n.parentElement;fields=[...n?.querySelectorAll(s)||[]]}"
+    "return fields.filter(f=>f.checkVisibility())"
     '.flatMap(f=>f.value.match(/[^\\s,;<>"]+@[^\\s,;<>"]+/g)||[])}'
 )
 

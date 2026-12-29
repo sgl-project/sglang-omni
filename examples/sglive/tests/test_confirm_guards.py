@@ -273,6 +273,36 @@ def test_the_question_before_send_shows_the_address(fields: str, asked: str) -> 
     )
 
 
+@pytest.mark.parametrize("enter", [False, True])
+def test_send_asks_about_the_recipient_of_its_form(enter: bool) -> None:
+    """Send showed a search address while the actual recipient changed."""
+
+    async def check(page: Page) -> None:
+        async def confirm(question: dict[str, str]) -> bool:
+            assert question["target"] == "Send (nora@example.org)"
+            await page.fill("#to", "other@example.org")
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        if enter:
+            await page.focus("#subject")
+            action = {"action": "enter", "ask": True}
+        else:
+            action = {"action": "click", "x": 40, "y": 40, "ask": True}
+        with pytest.raises(PlaywrightError, match="confirmation target changed"):
+            await runner.allowed(action, None)
+
+    run_on_page(
+        "<input id=to type=email form=mail value=nora@example.org>"
+        "<form id=mail><input id=subject value=Plans><input name=elements>"
+        "<div><input form=search value=find@example.org>"
+        f'<button style="{PLACE}">Send</button></div></form>'
+        "<form id=search></form>",
+        check,
+    )
+
+
 @pytest.mark.parametrize("recipient", ["a@b.c", ""])
 def test_send_rechecks_the_address_after_confirmation(recipient: str) -> None:
     """A recipient added or replaced during confirmation could receive the message."""
