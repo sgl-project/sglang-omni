@@ -61,8 +61,6 @@ def apply_change(memory: Memory, checked: CheckedChange) -> tuple[Memory, dict]:
         return memory, fields
     if change.action == "add" and new:
         return memory.add(new), fields
-    if change.action == "modify" and new and old:
-        return memory.modify(old.rule_id, new), fields
     if change.action == "delete" and old:
         return memory.delete(old.rule_id), fields
     raise ValueError(f"cannot apply {change.action} for {change.rule_id}")
@@ -82,6 +80,7 @@ def trace_lines(
         "pull_requests": [pr.number for pr in collected.pull_requests],
         "merged_count": collected.merged_count,
         "documentation_count": collected.documentation_count,
+        "not_approved": list(collected.not_approved),
         "excluded_count": collected.excluded_count,
         "applied": sum(change["status"] == "applied" for change in changes),
         "rejected": sum(change["status"] == "rejected" for change in changes),

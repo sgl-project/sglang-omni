@@ -37,7 +37,7 @@ EVIDENCE_SCHEMA = {
 CHANGE_SCHEMA = {
     "type": "object",
     "properties": {
-        "action": {"type": "string", "enum": ["add", "modify", "delete"]},
+        "action": {"type": "string", "enum": ["add", "delete"]},
         "reason": {
             "type": "string",
             "enum": ["new_convention", "convention_changed", "covered_by_tool"],

@@ -30,7 +30,7 @@ def node(number: int = 1, **changes) -> dict:
         "author": {"login": "ann"},
         "files": {"totalCount": 2, "nodes": [{"path": "docs/a.md"}, {"path": "a.py"}]},
         "comments": {"nodes": [said("bob", "general")]},
-        "reviews": {"nodes": [said("bob", "")]},
+        "reviews": {"nodes": [said("bob", "", state="APPROVED")]},
         "reviewThreads": {
             "nodes": [
                 {"path": "docs/a.md", "comments": {"nodes": [said("bob", "on docs")]}},
@@ -39,6 +39,10 @@ def node(number: int = 1, **changes) -> dict:
         },
     }
     return {**values, **changes}
+
+
+def review(login: str, **changes) -> dict:
+    return {"reviews": {"nodes": [said(login, "", **{"state": "APPROVED", **changes})]}}
 
 
 @pytest.fixture
@@ -79,6 +83,24 @@ def test_only_comments_by_another_maintainer_count(github, comment, kept):
     assert len(run().pull_requests) == int(kept)
 
 
+@pytest.mark.parametrize(
+    ("reviews", "approved"),
+    [
+        (review("bob"), True),
+        (review("ann"), False),
+        (review("bob", state="COMMENTED"), False),
+        (review("bob", state="DISMISSED"), False),
+        (review("bob", authorAssociation="CONTRIBUTOR"), False),
+        (review("github-actions"), False),
+    ],
+)
+def test_only_an_approval_by_another_maintainer_counts(github, reviews, approved):
+    github(node(**reviews))
+    found = run()
+    assert [pr.number for pr in found.pull_requests] == ([1] if approved else [])
+    assert found.not_approved == (() if approved else (1,))
+
+
 def test_a_mixed_pull_request_keeps_comments_on_documentation_lines_only(github):
     github(node())
     (pr,) = run().pull_requests
@@ -109,6 +131,9 @@ def test_an_included_pull_request_keeps_all_files_but_must_be_merged(github):
     assert "+a.py" in pr.diff and "on code" in [c.body for c in pr.comments]
     github(node(1, mergedAt=None))
     with pytest.raises(collect.CollectError, match="not merged"):
+        run(included=[1])
+    github(node(1, **review("ann")))
+    with pytest.raises(collect.CollectError, match="approved"):
         run(included=[1])
 
 

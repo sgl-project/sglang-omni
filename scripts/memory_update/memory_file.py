@@ -36,12 +36,6 @@ class Memory:
     def add(self, rule: Rule) -> Memory:
         return replace(self, rules=(*self.rules, rule))
 
-    def modify(self, rule_id: str, rule: Rule) -> Memory:
-        return replace(
-            self,
-            rules=tuple(rule if old.rule_id == rule_id else old for old in self.rules),
-        )
-
     def delete(self, rule_id: str) -> Memory:
         return replace(
             self, rules=tuple(rule for rule in self.rules if rule.rule_id != rule_id)

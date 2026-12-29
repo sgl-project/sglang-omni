@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 
-from scripts.memory_update.memory_file import Memory, slug
+from scripts.memory_update.memory_file import Memory, make_rule, slug
 from scripts.memory_update.models import (
     CheckedChange,
     Evidence,
@@ -14,8 +14,9 @@ from scripts.memory_update.models import (
 )
 
 MAX_ADDED_RULES = 3
-MIN_PULL_REQUESTS = 2
+# A rule needs this many maintainers, or one maintainer on this many pull requests.
 MIN_MAINTAINERS = 2
+MIN_PULL_REQUESTS_BY_ONE = 3
 MIN_QUOTE_CHARACTERS = 12
 MAX_TITLE_CHARACTERS = 120
 MAX_BODY_CHARACTERS = 800
@@ -23,7 +24,6 @@ TOOL_PATHS = ("scripts/", ".github/", ".pre-commit-config.yaml")
 MARKUP_IN_RULE = re.compile(r"\*\*|<!--|^\s*(#|\d+\. )", re.MULTILINE)
 REASONS = {
     "add": {"new_convention"},
-    "modify": {"convention_changed"},
     "delete": {"convention_changed", "covered_by_tool", "agent_already_catches"},
 }
 
@@ -71,22 +71,26 @@ def evidence_problem(
     comments = [item for item in evidence if item.kind == "comment"]
     if change.reason == "convention_changed":
         return None if comments else "needs a maintainer comment"
-    numbers = {item.pull_request for item in comments}
-    people = {
-        name for item in comments for name in commenters(item, prs[item.pull_request])
-    }
-    if len(numbers) >= MIN_PULL_REQUESTS and len(people) >= MIN_MAINTAINERS:
+    pull_requests_by_person: dict[str, set[int]] = {}
+    for item in comments:
+        for name in commenters(item, prs[item.pull_request]):
+            earlier = pull_requests_by_person.get(name, set())
+            pull_requests_by_person[name] = {*earlier, item.pull_request}
+    most = max(map(len, pull_requests_by_person.values()), default=0)
+    if (
+        len(pull_requests_by_person) >= MIN_MAINTAINERS
+        or most >= MIN_PULL_REQUESTS_BY_ONE
+    ):
         return None
-    return "needs comments from 2 maintainers on 2 pull requests"
+    return "needs comments from 2 maintainers, or from 1 on 3 pull requests"
 
 
 def shape_problem(change: ProposedChange, memory: Memory) -> str | None:
     if change.reason not in REASONS[change.action]:
         return f"reason {change.reason} is not allowed for {change.action}"
-    if change.action != "add" and memory.find(change.rule_id or "") is None:
-        return f"unknown rule {change.rule_id}"
     if change.action == "delete":
-        return None
+        known = memory.find(change.rule_id or "") is not None
+        return None if known else f"unknown rule {change.rule_id}"
     title, body = (change.title or "").strip(), (change.body or "").strip()
     if not title or not body:
         return "title and body are required"
@@ -94,8 +98,7 @@ def shape_problem(change: ProposedChange, memory: Memory) -> str | None:
         return "title or body is too long"
     if "\n" in title or MARKUP_IN_RULE.search(title) or MARKUP_IN_RULE.search(body):
         return "title or body contains structural Markdown"
-    existing = memory.find(slug(title))
-    if existing is not None and existing.rule_id != change.rule_id:
+    if memory.find(slug(title)) is not None:
         return "a rule with this title already exists"
     return None
 
@@ -106,25 +109,25 @@ def check_changes(
     pull_requests: tuple[PullRequest, ...],
     ablated_rules: frozenset[str] = frozenset(),
 ) -> tuple[CheckedChange, ...]:
+    """Check deletions first, so an added rule can take the place of a deleted one."""
     prs = {pr.number: pr for pr in pull_requests}
     checked: tuple[CheckedChange, ...] = ()
-    for change in changes:
+    added = 0
+    for change in sorted(changes, key=lambda change: change.action == "add"):
         evidence = tuple(item for item in change.evidence if is_verified(item, prs))
-        accepted = [c.change for c in checked if c.rejected_because is None]
-        added = [c for c in accepted if c.action == "add"]
         problem = shape_problem(change, memory) or evidence_problem(
             change, evidence, prs, ablated_rules
         )
-        if problem is None and change.action == "add" and len(added) >= MAX_ADDED_RULES:
+        if problem is None and change.action == "add" and added >= MAX_ADDED_RULES:
             problem = f"already adding {MAX_ADDED_RULES} rules in this run"
-        targets = {c.rule_id for c in accepted if c.rule_id}
-        titles = {slug(c.title) for c in accepted if c.title}
-        if problem is None and (
-            change.rule_id in targets or (change.title and slug(change.title) in titles)
-        ):
-            problem = "another change in this run touches the same rule"
-        checked = (
-            *checked,
-            CheckedChange(change=change, evidence=evidence, rejected_because=problem),
-        )
+        item = CheckedChange(change=change, evidence=evidence, rejected_because=problem)
+        checked = (*checked, item)
+        if problem is None and change.action == "add":
+            added += 1
+            sources = [e.pull_request for e in evidence]
+            memory = memory.add(
+                make_rule(change.title or "", change.body or "", sources)
+            )
+        elif problem is None:
+            memory = memory.delete(change.rule_id or "")
     return checked

@@ -143,7 +143,7 @@ def test_two_changes_cannot_touch_one_rule():
 
 def fake_collect(repository, since, until, included, excluded) -> Collected:
     kept = tuple(pull_request(n) for n in (1, 2, 3) if n not in excluded)
-    return Collected(kept, 9, 4, 3 - len(kept))
+    return Collected(kept, 9, 4, (8,), 3 - len(kept))
 
 
 class FakeSender:
@@ -214,7 +214,7 @@ def test_an_update_writes_memory_and_a_complete_trace(run_cli, tmp_path):
     assert code == 0
     assert "**New rule.**" in memory and "Second" not in memory
     assert "merged before 2026-12-28" in memory
-    run, added, removed = trace
+    run, removed, added = trace
     assert run["pull_requests"] == [1, 2, 3] and run["applied"] == 2
     for line in trace:
         assert line["model"] == "fake-model"
@@ -279,15 +279,28 @@ def test_the_default_period_is_the_last_30_days():
     assert str(arguments.since) == "2026-11-28"
 
 
-def test_add_needs_comments_from_two_maintainers_on_two_pull_requests():
-    needs = "2 maintainers on 2 pull requests"
+def test_add_needs_two_maintainers_or_one_on_three_pull_requests():
+    needs = "2 maintainers, or from 1 on 3"
     assert problem(add(evidence=(comment(1), comment(2)))) is None
     assert needs in problem(add(evidence=(comment(1),)))
     assert needs in problem(add(evidence=(diff(1), diff(2), diff(3))))
     assert needs in problem(add(evidence=(comment(1), diff(2), diff(3))))
     same = (Comment(author="r", path=None, body=QUOTE),)
     prs = tuple(pull_request(n, comments=same) for n in (1, 2, 3))
-    assert needs in problem(add(), prs=prs)
+    assert problem(add(), prs=prs) is None
+    assert needs in problem(add(evidence=(comment(1), comment(2))), prs=prs)
+    repeated = (comment(1), comment(1), comment(1))
+    assert needs in problem(add(evidence=repeated), prs=prs)
+
+
+def test_an_added_rule_can_replace_a_deleted_one_in_any_order():
+    replacement = add("First rule", body="New practice.")
+    changes = (replacement, delete("convention_changed", comment(1)))
+    checked = check_changes(changes, parse_memory(MEMORY), PRS)
+    assert [c.change.action for c in checked] == ["delete", "add"]
+    assert all(c.rejected_because is None for c in checked)
+    memory, _ = cli.apply_all(parse_memory(MEMORY), checked, "2026-12-28")
+    assert "New practice." in memory.render() and "and more" not in memory.render()
 
 
 def test_delete_reasons():

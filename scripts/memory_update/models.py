@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-Action = Literal["add", "modify", "delete"]
+Action = Literal["add", "delete"]
 Reason = Literal[
     "new_convention", "convention_changed", "covered_by_tool", "agent_already_catches"
 ]

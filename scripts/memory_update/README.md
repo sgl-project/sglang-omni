@@ -29,14 +29,15 @@ environment:
 
 ## What is accepted
 
-- **Add**: comments from 2 maintainers on 2 pull requests. At most 3 per run.
-- **Modify**: a maintainer's comment.
-- **Delete**: the convention changed, a merged check covers it (`--include-pr` adds that pull request),
+Rules are only added or deleted. A changed convention is a deletion plus an addition.
+
+- **Add**: comments from 2 maintainers, or from 1 maintainer on 3 pull requests. At most 3 per run.
+- **Delete**: a maintainer's comment says the convention changed, a merged check covers it (`--include-pr` adds that pull request),
   or the agent finds the problem without it. The last needs an ablation run, whose rule ids are given
   with `--ablation-file`.
 
-Only merged pull requests that change `docs/` are read, and only comments by maintainers other than
-the author. In a pull request that also changes code, only comments on documentation lines count. A
+Only merged pull requests that change `docs/` and that a maintainer other than the author approved
+are read, and only comments by maintainers other than the author. In a pull request that also changes code, only comments on documentation lines count. A
 diff cannot support a rule alone, because its author may have followed this memory.
 
 Each quote must exist in the pull request it names. `--exclude-file` leaves out

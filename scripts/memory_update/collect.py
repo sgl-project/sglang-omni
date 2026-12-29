@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Read what maintainers said about documentation in merged pull requests. Read-only."""
+"""Read what maintainers said about documentation in approved, merged pull requests. Read-only."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ PULL_REQUEST_FIELDS = f"""
 number title mergedAt author{{login}}
 files(first:100){{totalCount nodes{{path}}}}
 comments(first:50){{nodes{{{SAID}}}}}
-reviews(first:50){{nodes{{{SAID}}}}}
+reviews(first:50){{nodes{{state {SAID}}}}}
 reviewThreads(first:50){{nodes{{path comments(first:10){{nodes{{{SAID}}}}}}}}}
 """
 SEARCH_QUERY = f"""query($search:String!,$after:String){{
@@ -43,9 +43,10 @@ class CollectError(RuntimeError):
 @dataclass(frozen=True)
 class Collected:
     pull_requests: tuple[PullRequest, ...]
-    """Merged pull requests in which a maintainer commented on documentation."""
+    """Approved pull requests in which a maintainer commented on documentation."""
     merged_count: int
     documentation_count: int
+    not_approved: tuple[int, ...]
     excluded_count: int
 
 
@@ -121,6 +122,13 @@ def is_reviewer(item: dict, pull_request: dict) -> bool:
     )
 
 
+def is_approved(pull_request: dict) -> bool:
+    return any(
+        review["state"] == "APPROVED" and is_reviewer(review, pull_request)
+        for review in pull_request["reviews"]["nodes"]
+    )
+
+
 def documentation_comments(node: dict, every_comment: bool) -> tuple[Comment, ...]:
     """Reviewer comments on documentation lines, and general ones when every_comment is set."""
     inline = [
@@ -170,8 +178,8 @@ def fetch_one(repository: str, number: int) -> PullRequest:
     owner, name = repository.split("/")
     found = query(ONE_QUERY, owner=owner, name=name, number=number)
     node = found["repository"]["pullRequest"]
-    if not node["mergedAt"]:
-        raise CollectError(f"#{number} is not merged")
+    if not node["mergedAt"] or not is_approved(node):
+        raise CollectError(f"#{number} is not merged and approved by a maintainer")
     return make_pull_request(repository, node, every_file=True)
 
 
@@ -191,7 +199,9 @@ def collect(
         commented = [
             n
             for n in allowed
-            if n["number"] not in included and documentation_comments(n, True)
+            if n["number"] not in included
+            and is_approved(n)
+            and documentation_comments(n, True)
         ]
         read = list(
             pool.map(lambda n: make_pull_request(repository, n, False), commented)
@@ -202,5 +212,6 @@ def collect(
         pull_requests=tuple(sorted([*useful, *extra], key=lambda pr: pr.number)),
         merged_count=len(merged),
         documentation_count=len(candidates),
+        not_approved=tuple(sorted(n["number"] for n in allowed if not is_approved(n))),
         excluded_count=len(candidates) - len(allowed),
     )
