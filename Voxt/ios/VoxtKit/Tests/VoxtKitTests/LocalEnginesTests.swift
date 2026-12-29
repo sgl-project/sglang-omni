@@ -1815,7 +1815,10 @@ extension LocalEnginesTests {
 
         LocalInstall.register(models: models)
         LocalEngines.preloadCleanupOnly(.qwen3_4B, busy: false)
-        await waitUntil(seconds: 3) { LocalEngines.readiness.loadedCleanup == .qwen3_4B }
+        await waitUntil(seconds: 3) {
+            let state = LocalEngines.readiness
+            return state.loadedCleanup == .qwen3_4B && state.cleanup != .loading
+        }
 
         let state = LocalEngines.readiness
         var isExplicitFailure = false
