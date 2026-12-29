@@ -54,11 +54,13 @@ func (a *app) syncLangMenu() {
 		return
 	}
 	state, down := a.ov.projection.view.Menu, a.voiceOpensDown(a.ov.area)
-	frame := langMenuFrame(a.ov.frame, down)
+	scale := a.prefs.Appearance.Scale
+	frame := langMenuFrame(scaledCardFrame(a.ov.frame, scale), down)
 	if a.answer.ui.pillMenu {
-		pill := a.ov.frame
+		pill := scaledCardFrame(a.ov.frame, scale)
 		if !a.answer.ui.thinkMenu {
 			pill, _, _ = a.recordingPill()
+			pill = scaledCardFrame(pill, scale)
 		}
 		frame = pillMenuFrame(pill, down, len(state.Options))
 	} else if a.answer.ui.thinkMenu || a.answer.ui.resultMenu {

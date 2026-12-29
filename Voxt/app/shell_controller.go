@@ -185,7 +185,8 @@ func (a *app) navigate(path string) {
 	if path == "/settings/" {
 		path = settingsPath
 	}
-	if !a.prefs.Features.TasksOn && (path == tasksPath || path == tasksSettingsPath) || path == sglivePath && a.pageHidden(path) {
+	// Vocode's Settings page reopens it, even while its top-level page is off.
+	if !a.prefs.Features.TasksOn && path == tasksPath || path == sglivePath && a.pageHidden(path) {
 		path = "/home"
 	}
 	if rest, ok := strings.CutPrefix(path, "/settings/"); ok && rest != "" {

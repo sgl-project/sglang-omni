@@ -29,6 +29,7 @@ type taskPanelWindow struct {
 	shown, key            bool
 	fullscreenPanel       bool
 	frame, area           mygo.Rectangle
+	scale                 float64
 	resize                cardResize
 	drag                  *taskPanelDrag
 	capsuleW, capsuleH    int
@@ -63,6 +64,8 @@ func (a *app) newTaskPanelWindow(fullscreen bool) {
 		return a.taskPanelModel(time.Now()), true
 	}, a, &a.tasksUI, a.taskPanelLook)
 	options := taskPanelWindowOptions(content, fullscreen)
+	scaled := scaledCardFrame(mygo.Rectangle{Width: options.Width, Height: options.Height}, a.prefs.Appearance.Scale)
+	options.Width, options.Height = scaled.Width, scaled.Height
 	// The capsule accepts clicks and drags without taking the editor's keyboard.
 	options.NonActivating = !pw.card
 	w = mygo.NewWindow(options)
@@ -147,9 +150,10 @@ func (a *app) syncTaskPanel() {
 		pw.w.SetVibrancyStyle(style)
 	}
 	// SetContentBounds can draw synchronously with the new corner radius.
-	if fresh || frame != pw.frame {
-		pw.frame = frame
-		pw.w.SetContentBounds(frame)
+	scale := a.prefs.Appearance.Scale
+	if fresh || frame != pw.frame || scale != pw.scale {
+		pw.frame, pw.scale = frame, scale
+		pw.w.SetContentBounds(scaledCardFrame(frame, scale))
 	}
 	pw.w.Invalidate()
 	if !pw.shown {
@@ -158,7 +162,7 @@ func (a *app) syncTaskPanel() {
 			pw.w.Destroy()
 			a.newTaskPanelWindow(true)
 			pw.w.SetVibrancyStyle(pw.style)
-			pw.w.SetContentBounds(frame)
+			pw.w.SetContentBounds(scaledCardFrame(frame, a.prefs.Appearance.Scale))
 			showFloating(pw.w, frame.X, frame.Y)
 		}
 		pw.shown = true
@@ -181,7 +185,7 @@ func (a *app) syncTaskPanel() {
 
 func (a *app) taskPanelLook() taskPanelLook {
 	return taskPanelLook{Palette: a.prefs.Appearance.Palette, CardTint: a.prefs.Appearance.CardTint, Background: a.prefs.Appearance.Background, Dark: a.prefs.Overlay.Dark, Black: a.prefs.Appearance.Theme == settings.ThemeBlack, Radius: faceRadius(a.prefs.Overlay, ovAnswer, panelCardH),
-		Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Motion: a.overlayMotion()}
+		Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Motion: a.overlayMotion(), scale: a.prefs.Appearance.Scale}
 }
 
 func (a *app) panelFace() (int, int) {

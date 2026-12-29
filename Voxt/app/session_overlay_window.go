@@ -26,6 +26,7 @@ type overlayState struct {
 		mode       overlayMode
 		w, h       int
 		frame      mygo.Rectangle
+		scale      float64
 		live       liveFace
 		// resultLeft keeps a compact preview's left edge when its result grows
 		// to fit the controls. It belongs to one session and ends on a drag.
@@ -150,7 +151,8 @@ func (a *app) newOverlayWin(frame mygo.Rectangle, panel bool) *mygo.Window {
 		a.postSessionOverlayMeasurements,
 		func() { a.ov.reveal = false; a.post(a.revealOverlay) },
 	)
-	opts := sessionOverlayWindowOptions(frame, hudContent(drawnThen(content, a.syncOverlayMaterial))) // it follows a card's face on its way to its size
+	opts := sessionOverlayWindowOptions(scaledCardFrame(frame, a.prefs.Appearance.Scale), hudContent(scaledSessionOverlayContent(
+		func() float64 { return a.prefs.Appearance.Scale }, drawnThen(content, a.syncOverlayMaterial)))) // it follows a card's face on its way to its size
 	opts.Panel = panel
 	win := mygo.NewWindow(opts)
 	win.OnMove(func() { a.post(a.overlayDragged) })
@@ -254,8 +256,10 @@ func (a *app) overlaySync() {
 		}
 		return
 	}
-	moved := frame != a.ov.frame
+	scale := a.prefs.Appearance.Scale
+	moved := frame != a.ov.frame || scale != a.ov.scale
 	a.ov.mode, a.ov.w, a.ov.h, a.ov.frame = mode, width, height, frame
+	a.ov.scale = scale
 	a.ov.shown, a.ov.ui.face.foldAt = true, time.Time{}
 	a.ov.fade++
 	a.ov.visible = true
@@ -286,7 +290,7 @@ func (a *app) overlaySync() {
 		})
 	}
 	if moved {
-		a.ov.win.SetContentBounds(frame)
+		a.ov.win.SetContentBounds(scaledCardFrame(frame, a.prefs.Appearance.Scale))
 	}
 	a.syncOverlayMaterial()
 	a.ov.win.Invalidate()
@@ -473,15 +477,17 @@ func (a *app) overlayRestyle() {
 	a.refreshSessionOverlay(time.Now())
 	width, height := a.overlayFace(a.ov.mode)
 	frame := a.overlayFrame(a.ov.mode, width, height)
-	moved := frame != a.ov.frame
+	scale := a.prefs.Appearance.Scale
+	moved := frame != a.ov.frame || scale != a.ov.scale
 	a.ov.w, a.ov.h, a.ov.frame = width, height, frame
+	a.ov.scale = scale
 	a.syncLangMenu()
 	a.syncPassThrough()
 	if a.ov.win == nil {
 		return
 	}
 	if moved {
-		a.ov.win.SetContentBounds(frame)
+		a.ov.win.SetContentBounds(scaledCardFrame(frame, a.prefs.Appearance.Scale))
 	}
 	a.syncOverlayMaterial()
 	a.ov.win.Invalidate()
@@ -499,6 +505,10 @@ func (a *app) overlayStyleChanged() {
 	}
 	if a.ask.shown {
 		a.syncMeetingAsk()
+	}
+	a.syncTaskPanel()
+	if len(a.panel.result.rows) > 0 {
+		a.drawTaskResults()
 	}
 }
 
