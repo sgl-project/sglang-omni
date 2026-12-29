@@ -32,7 +32,9 @@ enum class TaskType { kTts, kVoiceDesign, kSemanticEdit, kAcousticEdit };
 
 std::string VariantName(Variant variant);
 std::string TaskTypeName(TaskType task_type);
-TaskType ParseTaskType(std::string_view value, bool allow_tts_alias = true);
+TaskType ParseTaskType(std::string_view value);
+// Whether the task changes a recording rather than speaking new text.
+bool IsEdit(TaskType task_type);
 float DefaultGuidanceScale(Variant variant, TaskType task_type, float fallback);
 bool IsSupportedLanguage(std::string_view language);
 
@@ -80,6 +82,11 @@ struct GenerationOptions {
   // When true, uses (1, 2, 4) patch ramp for incremental RedAE decoding.
   bool stream_ramp = true;
 };
+
+// Throws std::invalid_argument unless variant can serve options, with or
+// without reference audio. Text fields count as given when not blank.
+void ValidateOptions(Variant variant, const GenerationOptions &options,
+                     bool has_reference_audio);
 
 struct ReferenceConditioning {
   // Working-domain latents [1, frames, redae_dim] scaled by redae_scale, fp32.

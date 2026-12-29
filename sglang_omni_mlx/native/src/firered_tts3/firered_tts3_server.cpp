@@ -110,17 +110,15 @@ ParsedSpeechRequest ParseRequest(const Json &body,
 
   const Json task_field = FieldOr(body, "task_type", Json());
   if (task_field.is_string()) {
-    request.options.task_type = firered_tts3::ParseTaskType(
-        task_field.get<std::string>(), /*allow_tts_alias=*/false);
+    request.options.task_type =
+        firered_tts3::ParseTaskType(task_field.get<std::string>());
   } else if (!task_field.is_null()) {
     throw std::invalid_argument("task_type must be a string");
   } else {
   }
 
   const bool allow_empty_input =
-      cfg.variant == firered_tts3::Variant::kInstruct &&
-      (request.options.task_type == firered_tts3::TaskType::kSemanticEdit ||
-       request.options.task_type == firered_tts3::TaskType::kAcousticEdit);
+      firered_tts3::IsEdit(request.options.task_type);
   const Json input_field = FieldOr(body, "input", Json());
   if (allow_empty_input &&
       (input_field.is_null() ||
@@ -262,73 +260,10 @@ ParsedSpeechRequest ParseRequest(const Json &body,
   request.options.text_sampling.top_k =
       NonNegativeIntField(body, "top_k", default_sampling.top_k);
 
-  // Validate variant/task requirements before admitting the request into the
-  // worker queue so invalid inputs fail immediately with HTTP 400.
-  const bool has_ref_audio = request.reference_source.has_value();
-  const bool has_ref_text =
-      request.options.reference_text.has_value() &&
-      !omni_common::StripUnicodeWhitespace(*request.options.reference_text)
-           .empty();
-  const bool has_instructions =
-      request.options.instructions.has_value() &&
-      !omni_common::StripUnicodeWhitespace(*request.options.instructions)
-           .empty();
-  if (cfg.variant == firered_tts3::Variant::kBase) {
-    if (request.options.task_type != firered_tts3::TaskType::kTts) {
-      throw std::invalid_argument(
-          "FireRedTTS3-Base supports only task_type=Base");
-    } else if (!has_ref_audio) {
-      throw std::invalid_argument("FireRedTTS3-Base requires reference audio");
-    } else if (!has_ref_text) {
-      throw std::invalid_argument(
-          "FireRedTTS3-Base requires reference_text transcript");
-    } else if (!firered_tts3::IsSupportedLanguage(request.options.language)) {
-      throw std::invalid_argument("unsupported FireRedTTS3 language: " +
-                                  request.options.language);
-    } else {
-    }
-  } else {
-    switch (request.options.task_type) {
-    case firered_tts3::TaskType::kTts:
-      if (!has_ref_audio) {
-        throw std::invalid_argument(
-            "FireRedTTS3-Instruct cloning requires reference audio");
-      } else if (!has_ref_text) {
-        throw std::invalid_argument(
-            "FireRedTTS3-Instruct cloning requires reference_text transcript");
-      } else {
-      }
-      break;
-    case firered_tts3::TaskType::kVoiceDesign:
-      if (!has_instructions) {
-        throw std::invalid_argument(
-            "FireRedTTS3 voice_design requires instructions");
-      } else if (has_ref_audio) {
-        throw std::invalid_argument(
-            "FireRedTTS3 voice_design does not accept reference audio");
-      } else {
-      }
-      break;
-    case firered_tts3::TaskType::kSemanticEdit:
-      if (!has_instructions) {
-        throw std::invalid_argument(
-            "FireRedTTS3 semantic_edit requires instructions");
-      } else if (!has_ref_audio) {
-        throw std::invalid_argument(
-            "FireRedTTS3 semantic_edit requires source reference audio");
-      } else {
-      }
-      break;
-    case firered_tts3::TaskType::kAcousticEdit:
-      if (!has_ref_audio) {
-        throw std::invalid_argument(
-            "FireRedTTS3 acoustic_edit requires source reference audio");
-      } else {
-      }
-      break;
-    }
-  }
-
+  // Checked before the request is queued, so that a bad one gets its 400 at
+  // once.
+  firered_tts3::ValidateOptions(cfg.variant, request.options,
+                                request.reference_source.has_value());
   return request;
 }
 
@@ -386,9 +321,7 @@ private:
     const ScopedMlxCacheClear clear_cache_on_exit;
     std::optional<firered_tts3::ReferenceConditioning> reference;
     if (request.reference_wav_bytes.has_value()) {
-      const bool is_edit =
-          request.options.task_type == firered_tts3::TaskType::kSemanticEdit ||
-          request.options.task_type == firered_tts3::TaskType::kAcousticEdit;
+      const bool is_edit = firered_tts3::IsEdit(request.options.task_type);
       const std::optional<double> max_seconds =
           is_edit ? std::optional<double>(kMaxEditSeconds) : std::nullopt;
       const std::string cap_tag = is_edit ? "cap20" : "full";

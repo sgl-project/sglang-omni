@@ -113,60 +113,25 @@ mx::Dtype EmbeddingDtype(const omni_common::Checkpoint &checkpoint) {
   }
 }
 
-// Replaces every position in token_ids equal to pad_token_id with the
-// corresponding row of patch_embeddings [1, patch_count, hidden].
-mx::array ScatterPatchEmbeddings(const std::vector<int> &token_ids,
-                                 const mx::array &token_embeddings,
-                                 int pad_token_id,
-                                 const mx::array &patch_embeddings,
-                                 std::string_view label) {
-  const int hidden = token_embeddings.shape(2);
-  const mx::array cast_patches =
-      mx::astype(patch_embeddings, token_embeddings.dtype());
-  const int expected_patches = cast_patches.shape(1);
-  int slot_count = 0;
-  for (int id : token_ids) {
-    if (id == pad_token_id) {
-      ++slot_count;
-    } else {
-    }
-  }
-  if (slot_count != expected_patches) {
-    throw std::runtime_error(
-        "FireRedTTS3 " + std::string(label) + " slot mismatch: prompt has " +
-        std::to_string(slot_count) + " placeholder tokens but audio has " +
-        std::to_string(expected_patches) + " patches");
+// Puts patch_embeddings [1, patches, hidden] in place of the prompt's run of
+// pad_token_id. Prompts hold one pad per patch; more come from the text.
+mx::array ReplacePads(const std::vector<int> &token_ids,
+                      const mx::array &token_embeddings, int pad_token_id,
+                      const mx::array &patch_embeddings) {
+  const int patch_count = patch_embeddings.shape(1);
+  if (std::count(token_ids.begin(), token_ids.end(), pad_token_id) !=
+      patch_count) {
+    throw std::invalid_argument(
+        "FireRedTTS3 text must not contain audio placeholder tokens");
   } else {
   }
-
-  std::vector<mx::array> segments;
-  const int total = static_cast<int>(token_ids.size());
-  int cursor = 0;
-  int patch_cursor = 0;
-  while (cursor < total) {
-    if (token_ids[static_cast<size_t>(cursor)] == pad_token_id) {
-      int run_end = cursor;
-      while (run_end < total &&
-             token_ids[static_cast<size_t>(run_end)] == pad_token_id) {
-        ++run_end;
-      }
-      const int run_len = run_end - cursor;
-      segments.push_back(mx::slice(cast_patches, {0, patch_cursor, 0},
-                                   {1, patch_cursor + run_len, hidden}));
-      patch_cursor += run_len;
-      cursor = run_end;
-    } else {
-      int run_end = cursor;
-      while (run_end < total &&
-             token_ids[static_cast<size_t>(run_end)] != pad_token_id) {
-        ++run_end;
-      }
-      segments.push_back(
-          mx::slice(token_embeddings, {0, cursor, 0}, {1, run_end, hidden}));
-      cursor = run_end;
-    }
-  }
-  return segments.size() == 1 ? segments[0] : mx::concatenate(segments, 1);
+  const int start = static_cast<int>(
+      std::find(token_ids.begin(), token_ids.end(), pad_token_id) -
+      token_ids.begin());
+  return mx::slice_update(
+      token_embeddings,
+      mx::astype(patch_embeddings, token_embeddings.dtype()), {0, start, 0},
+      {1, start + patch_count, token_embeddings.shape(2)});
 }
 
 int SampleTextToken(const mx::array &last_logits,
@@ -400,18 +365,18 @@ std::string VariantName(Variant variant) {
 std::string TaskTypeName(TaskType task_type) {
   switch (task_type) {
   case TaskType::kTts:
-    return "tts";
+    return "Base";
   case TaskType::kVoiceDesign:
-    return "voice_design";
+    return "VoiceDesign";
   case TaskType::kSemanticEdit:
-    return "semantic_edit";
+    return "SemanticEdit";
   case TaskType::kAcousticEdit:
-    return "acoustic_edit";
+    return "AcousticEdit";
   }
-  return "tts";
+  return "Base";
 }
 
-TaskType ParseTaskType(std::string_view value, bool allow_tts_alias) {
+TaskType ParseTaskType(std::string_view value) {
   std::string normalized;
   for (const char ch :
        omni_common::StripUnicodeWhitespace(std::string(value))) {
@@ -421,8 +386,7 @@ TaskType ParseTaskType(std::string_view value, bool allow_tts_alias) {
     } else {
     }
   }
-  if (normalized.empty() || normalized == "base" ||
-      (allow_tts_alias && normalized == "tts")) {
+  if (normalized.empty() || normalized == "base") {
     return TaskType::kTts;
   } else if (normalized == "voicedesign") {
     return TaskType::kVoiceDesign;
@@ -435,6 +399,11 @@ TaskType ParseTaskType(std::string_view value, bool allow_tts_alias) {
         "task_type must be one of: Base, VoiceDesign, SemanticEdit, "
         "AcousticEdit");
   }
+}
+
+bool IsEdit(TaskType task_type) {
+  return task_type == TaskType::kSemanticEdit ||
+         task_type == TaskType::kAcousticEdit;
 }
 
 TextSamplingOptions DefaultTextSampling(TaskType task_type) {
@@ -476,6 +445,44 @@ bool IsSupportedLanguage(std::string_view language) {
     }
   }
   return false;
+}
+
+void ValidateOptions(Variant variant, const GenerationOptions &options,
+                     bool has_reference_audio) {
+  const auto is_blank = [](const std::optional<std::string> &text) {
+    return !text.has_value() ||
+           omni_common::StripUnicodeWhitespace(*text).empty();
+  };
+  const bool is_edit = IsEdit(options.task_type);
+  if (options.n_timesteps <= 0 || options.min_patches < 0 ||
+      options.max_patches <= 0 || options.max_text_tokens <= 0) {
+    throw std::invalid_argument(
+        "n_timesteps, max_patches and max_text_tokens must be positive and "
+        "min_patches must be non-negative");
+  } else if (variant == Variant::kBase &&
+             options.task_type != TaskType::kTts) {
+    throw std::invalid_argument(
+        "FireRedTTS3-Base supports only task_type=Base");
+  } else if (variant == Variant::kBase &&
+             !IsSupportedLanguage(options.language)) {
+    throw std::invalid_argument("unsupported FireRedTTS3 language: " +
+                                options.language);
+  } else if (!is_edit && is_blank(options.text)) {
+    throw std::invalid_argument("input must be a non-empty string");
+  } else if (options.task_type == TaskType::kVoiceDesign &&
+             has_reference_audio) {
+    throw std::invalid_argument("VoiceDesign does not accept reference audio");
+  } else if (options.task_type != TaskType::kVoiceDesign &&
+             !has_reference_audio) {
+    throw std::invalid_argument("reference audio is required for this task");
+  } else if (options.task_type == TaskType::kTts &&
+             is_blank(options.reference_text)) {
+    throw std::invalid_argument("reference transcript is required");
+  } else if (options.task_type != TaskType::kTts &&
+             is_blank(options.instructions)) {
+    throw std::invalid_argument("instructions are required for this task");
+  } else {
+  }
 }
 
 FireRedTTS3Config FireRedTTS3Config::FromJson(const nlohmann::json &config) {
@@ -772,119 +779,54 @@ FireRedTTS3Model::PreparedPrompt FireRedTTS3Model::BuildPrompt(
     const std::optional<ReferenceConditioning> &reference) const {
   const std::string text = omni_common::StripUnicodeWhitespace(options.text);
   const std::string instructions =
-      options.instructions.has_value()
-          ? omni_common::StripUnicodeWhitespace(*options.instructions)
-          : "";
-  const std::string ref_text =
-      options.reference_text.has_value()
-          ? omni_common::StripUnicodeWhitespace(*options.reference_text)
-          : "";
+      omni_common::StripUnicodeWhitespace(options.instructions.value_or(""));
+  const std::string reference_text =
+      omni_common::StripUnicodeWhitespace(options.reference_text.value_or(""));
+  const int reference_patches =
+      reference.has_value()
+          ? reference->latents.shape(1) / config_.side_path.patch_size
+          : 0;
+  const auto encode = [&](const std::string &prompt) {
+    return tokenizer_.Encode(prompt);
+  };
+  const auto embed = [&](const std::vector<int> &token_ids) {
+    return backbone_.EmbedTokens(
+        mx::array(token_ids.data(), {1, static_cast<int>(token_ids.size())},
+                  mx::int32));
+  };
 
   if (config_.variant == Variant::kBase) {
-    if (options.task_type != TaskType::kTts) {
-      throw std::invalid_argument(
-          "FireRedTTS3-Base supports only task_type=Base/tts");
-    } else if (text.empty()) {
-      throw std::invalid_argument("FireRedTTS3-Base requires non-empty text");
-    } else if (!reference.has_value()) {
-      throw std::invalid_argument(
-          "FireRedTTS3-Base requires reference audio conditioning");
-    } else if (!reference->speaker_embedding.has_value()) {
-      throw std::invalid_argument(
-          "FireRedTTS3-Base requires a CAM++ speaker_embedding");
-    } else if (ref_text.empty()) {
-      throw std::invalid_argument(
-          "FireRedTTS3-Base requires reference_text transcript");
-    } else if (!IsSupportedLanguage(options.language)) {
-      throw std::invalid_argument("unsupported FireRedTTS3 language: " +
-                                  options.language);
-    } else {
-    }
-    const int frames = reference->latents.shape(1);
-    if (frames <= 0 || frames % config_.side_path.patch_size != 0) {
-      throw std::invalid_argument(
-          "reference latents frame count must be a positive multiple of "
-          "patch_size");
-    } else {
-    }
-    const std::string prompt_str =
-        "<|" + options.language + "|><|sot|>" + ref_text + text + "<|eot|>";
-    const std::vector<int> token_ids = tokenizer_.Encode(prompt_str);
-    const mx::array ids(token_ids.data(),
-                        {1, static_cast<int>(token_ids.size())}, mx::int32);
-    const mx::array spk_llm = mx::expand_dims(
-        mx::astype(heads_.ProjectSpeakerForLlm(*reference->speaker_embedding),
-                   backbone_dtype_),
+    const mx::array &speaker = *reference->speaker_embedding;
+    const mx::array embeddings = mx::concatenate(
+        {mx::expand_dims(
+             mx::astype(heads_.ProjectSpeakerForLlm(speaker), backbone_dtype_),
+             1),
+         embed(encode("<|" + options.language + "|><|sot|>" + reference_text +
+                      text + "<|eot|>")),
+         mx::astype(patch_encoder_.Encode(reference->latents),
+                    backbone_dtype_)},
         1);
-    const mx::array text_embeds = backbone_.EmbedTokens(ids);
-    const mx::array prompt_patches =
-        mx::astype(patch_encoder_.Encode(reference->latents), backbone_dtype_);
-    const mx::array embeddings =
-        mx::concatenate({spk_llm, text_embeds, prompt_patches}, 1);
-    const mx::array spk_dit =
-        heads_.ProjectSpeakerForDit(*reference->speaker_embedding);
     return PreparedPrompt{embeddings,
                           static_cast<size_t>(embeddings.shape(1)),
-                          frames / config_.side_path.patch_size,
+                          reference_patches,
                           /*has_text_phase=*/false,
                           reference->latents,
-                          spk_dit};
+                          heads_.ProjectSpeakerForDit(speaker)};
   } else {
   }
 
-  // Instruct variant.
-  std::string prompt_str;
-  bool has_text_phase = false;
-  int prompt_patch_count = 0;
-  std::optional<mx::array> prompt_latents;
-  std::optional<mx::array> scatter_latents;
-  int scatter_pad_id = -1;
-  std::string scatter_label;
-
+  std::string prompt;
+  int pad_token_id = instruct_tokens_->latent_in_pad;
   switch (options.task_type) {
-  case TaskType::kTts: {
-    if (text.empty()) {
-      throw std::invalid_argument("FireRedTTS3 tts requires non-empty text");
-    } else if (!reference.has_value()) {
-      throw std::invalid_argument(
-          "FireRedTTS3-Instruct tts requires reference audio");
-    } else if (ref_text.empty()) {
-      throw std::invalid_argument(
-          "FireRedTTS3-Instruct tts requires reference_text transcript");
-    } else {
-    }
-    const int frames = reference->latents.shape(1);
-    if (frames <= 0 || frames % config_.side_path.patch_size != 0) {
-      throw std::invalid_argument(
-          "reference latents frame count must be a positive multiple of "
-          "patch_size");
-    } else {
-    }
-    prompt_patch_count = frames / config_.side_path.patch_size;
-    prompt_latents = reference->latents;
-    scatter_latents = reference->latents;
-    scatter_pad_id = instruct_tokens_->latent_out_pad;
-    scatter_label = "ICL audio";
-    prompt_str = StripSuffix(
-        FormatChatMlPrompt("Convert text to speech.\n" + ref_text + text, 0, "",
-                           prompt_patch_count),
+  case TaskType::kTts:
+    pad_token_id = instruct_tokens_->latent_out_pad;
+    prompt = StripSuffix(
+        FormatChatMlPrompt("Convert text to speech.\n" + reference_text + text,
+                           0, "", reference_patches),
         "<|eosp|>\n<|im_end|>\n");
     break;
-  }
-  case TaskType::kVoiceDesign: {
-    if (text.empty()) {
-      throw std::invalid_argument(
-          "FireRedTTS3 voice_design requires non-empty text");
-    } else if (instructions.empty()) {
-      throw std::invalid_argument(
-          "FireRedTTS3 voice_design requires instructions");
-    } else if (reference.has_value()) {
-      throw std::invalid_argument(
-          "FireRedTTS3 voice_design does not accept reference audio");
-    } else {
-    }
-    has_text_phase = true;
-    prompt_str = StripSuffix(
+  case TaskType::kVoiceDesign:
+    prompt = StripSuffix(
         FormatChatMlPrompt(instructions +
                                "\n\n根据上述音色描述，首先整理成语音属性，"
                                "再合成以下文本对应的音频：\n" +
@@ -892,73 +834,36 @@ FireRedTTS3Model::PreparedPrompt FireRedTTS3Model::BuildPrompt(
                            0, "<|sot|>", 0),
         "<|im_end|>\n");
     break;
-  }
-  case TaskType::kSemanticEdit: {
-    if (instructions.empty()) {
-      throw std::invalid_argument(
-          "FireRedTTS3 semantic_edit requires instructions");
-    } else if (!reference.has_value()) {
-      throw std::invalid_argument(
-          "FireRedTTS3 semantic_edit requires source reference audio");
-    } else {
-    }
-    const int frames = reference->latents.shape(1);
-    if (frames <= 0 || frames % config_.side_path.patch_size != 0) {
-      throw std::invalid_argument(
-          "source audio latents frame count must be a positive multiple of "
-          "patch_size");
-    } else {
-    }
-    has_text_phase = true;
-    scatter_latents = reference->latents;
-    scatter_pad_id = instruct_tokens_->latent_in_pad;
-    scatter_label = "audio input";
-    prompt_str = StripSuffix(
+  case TaskType::kSemanticEdit:
+    prompt = StripSuffix(
         FormatChatMlPrompt("Identify the content of the audio. " + instructions,
-                           frames / config_.side_path.patch_size, "<|sot|>", 0),
+                           reference_patches, "<|sot|>", 0),
         "<|im_end|>\n");
     break;
-  }
-  case TaskType::kAcousticEdit: {
-    if (!reference.has_value()) {
-      throw std::invalid_argument(
-          "FireRedTTS3 acoustic_edit requires source reference audio");
-    } else {
-    }
-    const std::string resolved_instruction =
-        instructions.empty() ? FormatAcousticInstruction("Speed", 1.0)
-                             : instructions;
-    const int frames = reference->latents.shape(1);
-    if (frames <= 0 || frames % config_.side_path.patch_size != 0) {
-      throw std::invalid_argument(
-          "source audio latents frame count must be a positive multiple of "
-          "patch_size");
-    } else {
-    }
-    scatter_latents = reference->latents;
-    scatter_pad_id = instruct_tokens_->latent_in_pad;
-    scatter_label = "audio input";
-    prompt_str = StripSuffix(
-        FormatChatMlPrompt(resolved_instruction,
-                           frames / config_.side_path.patch_size, "", 1),
+  case TaskType::kAcousticEdit:
+    prompt = StripSuffix(
+        FormatChatMlPrompt(instructions, reference_patches, "", 1),
         std::string(kChatMlLatentOutPad) + "<|eosp|>\n<|im_end|>\n");
     break;
   }
-  }
 
-  const std::vector<int> token_ids = tokenizer_.Encode(prompt_str);
-  const mx::array ids(token_ids.data(), {1, static_cast<int>(token_ids.size())},
-                      mx::int32);
-  mx::array embeddings = backbone_.EmbedTokens(ids);
-  if (scatter_latents.has_value()) {
-    const mx::array patch_embeds = patch_encoder_.Encode(*scatter_latents);
-    embeddings = ScatterPatchEmbeddings(token_ids, embeddings, scatter_pad_id,
-                                        patch_embeds, scatter_label);
+  const std::vector<int> token_ids = encode(prompt);
+  mx::array embeddings = embed(token_ids);
+  if (reference.has_value()) {
+    embeddings = ReplacePads(token_ids, embeddings, pad_token_id,
+                             patch_encoder_.Encode(reference->latents));
   } else {
   }
-  return PreparedPrompt{
-      embeddings,     token_ids.size(),          prompt_patch_count,
-      has_text_phase, std::move(prompt_latents), std::nullopt};
+  const bool continues_reference = options.task_type == TaskType::kTts;
+  return PreparedPrompt{embeddings,
+                        token_ids.size(),
+                        continues_reference ? reference_patches : 0,
+                        options.task_type == TaskType::kVoiceDesign ||
+                            options.task_type == TaskType::kSemanticEdit,
+                        continues_reference
+                            ? std::optional(reference->latents)
+                            : std::nullopt,
+                        std::nullopt};
 }
 
 SynthesisResult FireRedTTS3Model::Synthesize(
@@ -967,15 +872,7 @@ SynthesisResult FireRedTTS3Model::Synthesize(
     const std::atomic<bool> &cancel,
     const std::function<void(std::vector<float>)> &on_audio,
     const std::function<void()> &check_deadline) const {
-  if (options.n_timesteps <= 0) {
-    throw std::invalid_argument("n_timesteps must be positive");
-  } else if (options.min_patches < 0 || options.max_patches <= 0) {
-    throw std::invalid_argument(
-        "min_patches must be non-negative and max_patches must be positive");
-  } else if (options.max_text_tokens <= 0) {
-    throw std::invalid_argument("max_text_tokens must be positive");
-  } else {
-  }
+  ValidateOptions(config_.variant, options, reference.has_value());
 
   const auto check_active = [&] {
     if (cancel.load()) {

@@ -3,7 +3,7 @@
 // JSON timing summary line.
 //
 //   firered_tts3_synthesize --model-path DIR --text TEXT
-//       [--task-type tts|voice_design|semantic_edit|acoustic_edit]
+//       [--task-type Base|VoiceDesign|SemanticEdit|AcousticEdit]
 //       [--instructions TEXT] [--language Chinese]
 //       [--reference-audio ref.wav [--reference-text TEXT]]
 //       [--n-timesteps N] [--cfg FLOAT] [--stop-threshold FLOAT]
@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
     } else if (arg == "--help" || arg == "-h") {
       std::cout
           << "Usage: firered_tts3_synthesize --model-path DIR [--text TEXT]\n"
-          << "  [--task-type tts|voice_design|semantic_edit|acoustic_edit]\n"
+          << "  [--task-type Base|VoiceDesign|SemanticEdit|AcousticEdit]\n"
           << "  [--instructions TEXT] [--language Chinese]\n"
           << "  [--reference-audio WAV [--reference-text TEXT]]\n"
           << "  [--n-timesteps N] [--cfg FLOAT] [--stop-threshold FLOAT]\n"
@@ -200,8 +200,7 @@ int main(int argc, char **argv) {
       const std::string bytes((std::istreambuf_iterator<char>(file)),
                               std::istreambuf_iterator<char>());
       const std::optional<double> max_seconds =
-          (options.task_type == firered_tts3::TaskType::kSemanticEdit ||
-           options.task_type == firered_tts3::TaskType::kAcousticEdit)
+          firered_tts3::IsEdit(options.task_type)
               ? std::optional<double>(20.0)
               : std::nullopt;
       reference = model.EncodeReferenceWav(bytes, max_seconds);

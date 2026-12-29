@@ -739,19 +739,10 @@ void TestCancellationAndValidation() {
         FireRedTTS3Config::FromJson(speaker);
       },
       "Speaker checkpoint");
-  // Invalid task_type strings and HTTP rejection of "tts" alias.
   RequireThrows<std::invalid_argument>(
       [] { (void)ParseTaskType("InvalidTask"); }, "unknown task_type");
-  Require(ParseTaskType("tts", /*allow_tts_alias=*/true) == TaskType::kTts,
-          "CLI ParseTaskType allows tts alias");
-  Require(ParseTaskType("Base", /*allow_tts_alias=*/false) == TaskType::kTts,
-          "HTTP ParseTaskType accepts Base");
-  RequireThrows<std::invalid_argument>(
-      [] { (void)ParseTaskType("tts", /*allow_tts_alias=*/false); },
-      "HTTP ParseTaskType rejects tts");
-  RequireThrows<std::invalid_argument>(
-      [] { (void)ParseTaskType("TTS", /*allow_tts_alias=*/false); },
-      "HTTP ParseTaskType rejects TTS");
+  Require(ParseTaskType("voice_design") == TaskType::kVoiceDesign,
+          "task_type ignores case, _ and -");
   // Default text-phase sampling (VoiceDesign vs other tasks).
   const auto vd_sampling =
       firered_tts3::DefaultTextSampling(TaskType::kVoiceDesign);
