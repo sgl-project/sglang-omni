@@ -186,6 +186,30 @@ def test_code2wav_runs_uncompiled_in_a_dtype_the_cpu_is_fast_in(
 
 
 @pytest.mark.parametrize("is_cpu", [True, False])
+def test_the_speech_detector_leaves_the_duplex_thinker_its_threads(
+    monkeypatch: pytest.MonkeyPatch, is_cpu: bool
+) -> None:
+    threads_at_build: list[int] = []
+    detector = MagicMock(side_effect=lambda: torch.set_num_threads(1))
+
+    def build(self: object, model_path: str, **kwargs: object) -> None:
+        threads_at_build.append(torch.get_num_threads())
+
+    monkeypatch.setattr(native_stages.current_platform, "is_cpu", lambda: is_cpu)
+    monkeypatch.setattr(native_stages, "load_silero_stream", detector)
+    monkeypatch.setattr(native_stages.MiniCPMOThinkerEngineBuilder, "build", build)
+    threads = torch.get_num_threads()
+    torch.set_num_threads(3)
+    try:
+        native_stages.create_thinker_scheduler("unused")
+    finally:
+        torch.set_num_threads(threads)
+
+    assert threads_at_build == [3]
+    assert detector.called is is_cpu
+
+
+@pytest.mark.parametrize("is_cpu", [True, False])
 def test_code2wav_takes_the_cpu_only_under_the_cpu_engine(
     monkeypatch: pytest.MonkeyPatch, is_cpu: bool
 ) -> None:
