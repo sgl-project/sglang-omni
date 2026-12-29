@@ -21,13 +21,13 @@ func TestSettingsFindIncludesGlobalResults(t *testing.T) {
 	click(t, tt, i18n.T("Find in settings"))
 	a.settingsForm.search = "规则"
 	frames(tt)
-	if !hasExact(tt, "16 处") {
+	if !hasExact(tt, "12 处") {
 		t.Fatalf("the visible matches are not all counted: %q", tt.Texts())
 	}
-	for i := 1; i <= 16; i++ {
+	for i := 1; i <= 12; i++ {
 		tt.Key(0, ui.KeyEnter)
 		frames(tt)
-		if !hasExact(tt, fmt.Sprintf("第 %d 处，共 16 处", i)) {
+		if !hasExact(tt, fmt.Sprintf("第 %d 处，共 12 处", i)) {
 			t.Fatalf("match %d is not current: %q", i, tt.Texts())
 		}
 	}
@@ -95,7 +95,7 @@ func TestSettingsSearchModelRowsCollectedOnce(t *testing.T) {
 		count string
 	}{
 		{"Qwen3-ASR 1.7B (8bit)", "Qwen3-ASR 1.7B (8bit)", "2 matches"},
-		{"Qwen3-ASR", "Qwen3-ASR 0.6B (4bit)", "11 matches"},
+		{"Qwen3-ASR", "Qwen3-ASR 0.6B (4bit)", "6 matches"},
 	} {
 		a.settingsForm.search = test.query
 		frames(tt)

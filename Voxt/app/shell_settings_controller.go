@@ -314,7 +314,7 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		return state
 	}
 	current := strings.TrimPrefix(state.Path, "/")
-	if strings.TrimSpace(a.settingsForm.search) != "" {
+	if strings.TrimSpace(search) != "" {
 		state.SearchSectionStates = map[string]settingsDialogSearchSectionState{}
 		for _, section := range state.Sections {
 			if section.ID == current {
