@@ -22,6 +22,9 @@ func (a *app) boxVoiceLine() string {
 	if a.sess.ID != "" && (a.sess.ID == b.session || a.sess.ID == a.boxDictationID) && a.sess.State.Live() {
 		switch {
 		case a.sess.Polishing, a.sess.State == session.Recognizing && a.sess.Partial == "":
+			if a.sess.Kind == store.KindRewrite {
+				return i18n.T("Rewriting")
+			}
 			return i18n.T("Cleaning up") // what was heard shows above it until then
 		case a.sess.State == session.Recording, a.sess.State == session.Recognizing:
 			return a.sess.Partial // the live text stays while the last of it is recognised (VX-141)

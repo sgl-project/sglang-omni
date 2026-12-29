@@ -406,8 +406,8 @@ func TestRewriteTypedFollowUpSurvivesNoLLM(t *testing.T) {
 }
 
 // TestRewriteKeepsTheLiveTextWhileRecognising: once the shortcut ends, the
-// card keeps the words heard so far until the recognition finishes; it shows
-// "Cleaning up" when nothing was heard live (VX-141).
+// card keeps the words heard so far until the recognition finishes; when
+// nothing was heard live it keeps saying "Rewriting" (VX-141, M477).
 func TestRewriteKeepsTheLiveTextWhileRecognising(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.box = rewriteBox{open: true, shown: true, session: "r1"}
@@ -417,21 +417,20 @@ func TestRewriteKeepsTheLiveTextWhileRecognising(t *testing.T) {
 		t.Errorf("recognising replaced the live text with %q", got)
 	}
 	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Recognizing})
-	if got := a.boxVoiceLine(); got != i18n.T("Cleaning up") {
+	if got := a.boxVoiceLine(); got != i18n.T("Rewriting") {
 		t.Errorf("with nothing heard live the card shows %q", got)
 	}
 }
 
 // TestRewriteCardSaysThePolish: while Rewrite's spoken instruction goes
-// through Transcribe's clean-up, the card says so instead of
-// what was heard (wall 162: the words as heard looked like no polish);
-// when the clean-up failed, the answer card says the instruction went as
-// heard.
+// through Transcribe's clean-up, the card keeps saying Rewriting instead of
+// changing to a second status word (M477); when the clean-up failed, the
+// answer card says the instruction went as heard.
 func TestRewriteCardSaysThePolish(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.box = rewriteBox{open: true, shown: true, session: "r1"}
 	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Recognizing, Raw: "um make it polite", Polishing: true})
-	if got := a.boxVoiceLine(); got != i18n.T("Cleaning up") {
+	if got := a.boxVoiceLine(); got != i18n.T("Rewriting") {
 		t.Errorf("while the instruction is polished the card shows %q", got)
 	}
 	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Done, Card: true, Delivery: deliver.ReasonCard, Raw: "um make it polite", Result: "Dear team,", PolishFailed: true})

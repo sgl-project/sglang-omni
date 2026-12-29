@@ -187,7 +187,7 @@ func boxWaiting(block sessionCardBlock) bool {
 
 // boxGlow is the glowing words in a waiting answer's place.
 func boxGlow(c *ui.Context, motion bool, phase float64) {
-	ui.Box(c.Key("box-waiting")).Height(28).Shrink(0).AlignSelf(ui.Start).AlignItems(ui.Center).Children(func() {
+	ui.Box(c.Key("box-waiting")).Height(28).Shrink(0).Margin(layout.BubbleGap, 0, 0, 0).AlignSelf(ui.Start).AlignItems(ui.Center).Children(func() {
 		glowWords(c, "box-glow", i18n.T("Rewriting"), 13, 500, c.Now().Add(-secondsDuration(phase)), motion)
 	})
 }
