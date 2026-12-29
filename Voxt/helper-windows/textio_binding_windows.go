@@ -34,6 +34,14 @@ func bindSelection(pid, id int, window uintptr, selection selectionReading) stri
 }
 
 func stillFocused(automation, original *comObject, identity elementIdentity, token string) bool {
+	return stillFocusedID(automation, original, identity, token, 0)
+}
+
+func matchesFocusedID(before, after int, err error) bool {
+	return before == 0 || (err == nil && before == after)
+}
+
+func stillFocusedID(automation, original *comObject, identity elementIdentity, token string, before int) bool {
 	current, err := focusedElement(automation)
 	if err != nil {
 		return false
@@ -46,6 +54,12 @@ func stillFocused(automation, original *comObject, identity elementIdentity, tok
 	active, err := identifyElement(current)
 	if err != nil || active.isPassword || active.processID != identity.processID {
 		return false
+	}
+	if before != 0 {
+		after, err := runtimeElementID(current)
+		if !matchesFocusedID(before, after, err) {
+			return false
+		}
 	}
 	return token == "" || fieldToken(current, active, readField(current).selection) == token
 }

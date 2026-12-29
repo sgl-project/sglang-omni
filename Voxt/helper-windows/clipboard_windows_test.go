@@ -140,10 +140,11 @@ func copyAsUser(t *testing.T) {
 	if err := setClipboardText(copiedText); err != nil {
 		t.Fatal(err)
 	}
-	if err := openClipboard(); err != nil {
+	release, err := openClipboard()
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer procCloseClipboard.Call()
+	defer release()
 	for number, data := range copied() {
 		if err := addToClipboard(clipboardFormat{number, data}); err != nil {
 			t.Fatal(err)
@@ -274,10 +275,11 @@ func readClipboard(t *testing.T) {
 	if got := windows.UTF16ToString(text); got != copiedText {
 		t.Errorf("the clipboard has %q, want %q", got, copiedText)
 	}
-	if err := openClipboard(); err != nil {
+	release, err := openClipboard()
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer procCloseClipboard.Call()
+	defer release()
 	for format, want := range copied() {
 		if got, err := clipboardBytes(format); err != nil || !bytes.HasPrefix(got, want) {
 			t.Errorf("format %d has %q, want %q: %v", format, got, want, err)

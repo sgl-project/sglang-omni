@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"runtime"
 	"time"
 	"unicode/utf16"
 	"unsafe"
@@ -57,10 +58,11 @@ type clipboardFormat struct {
 }
 
 func snapshotClipboard() (*clipboardSnapshot, error) {
-	if err := openClipboard(); err != nil {
+	release, err := openClipboard()
+	if err != nil {
 		return nil, err
 	}
-	defer procCloseClipboard.Call()
+	defer release()
 	return snapshotOpenClipboard()
 }
 
@@ -109,12 +111,18 @@ func snapshotAndSetClipboard(text string, preserve bool) (*clipboardSnapshot, er
 		return &clipboardSnapshot{}, setClipboardText(text)
 	}
 	// Keep the clipboard open across snapshot, privacy markers and write.
-	if err := openClipboard(); err != nil {
+	release, err := openClipboard()
+	if err != nil {
 		return nil, err
+	}
+	prior, _, _ := procGetClipboardSequence.Call()
+	if prior == 0 {
+		release()
+		return nil, fmt.Errorf("clipboard sequence unavailable")
 	}
 	snapshot, err := snapshotOpenClipboard()
 	if err != nil {
-		procCloseClipboard.Call()
+		release()
 		return nil, err
 	}
 	// Windows may synthesize extra formats when CloseClipboard runs. A
@@ -125,27 +133,35 @@ func snapshotAndSetClipboard(text string, preserve bool) (*clipboardSnapshot, er
 	rand.Read(token[:])
 	format, _, callErr := procRegisterClipboardFormat.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Voxt.TransientPaste"))))
 	if format == 0 {
-		procCloseClipboard.Call()
+		release()
 		return nil, fmt.Errorf("RegisterClipboardFormat: %w", callErr)
+	}
+	if current, _, _ := procGetClipboardSequence.Call(); current != prior {
+		release()
+		return nil, fmt.Errorf("clipboard changed during backup")
 	}
 	if err = setTemporaryClipboardText(text); err == nil {
 		err = addToClipboard(clipboardFormat{format, token[:]})
 	}
 	if err != nil {
 		restoreErr := replaceClipboard(snapshot.formats)
-		procCloseClipboard.Call()
+		release()
 		return nil, errors.Join(err, restoreErr)
 	}
-	procCloseClipboard.Call()
-	if err = openClipboard(); err != nil {
+	release()
+	release, err = openClipboard()
+	if err != nil {
 		return nil, err
 	}
-	defer procCloseClipboard.Call()
+	defer release()
 	marker, err := clipboardBytes(format)
 	if err != nil || !bytes.HasPrefix(marker, token[:]) {
 		return nil, fmt.Errorf("clipboard changed before paste")
 	}
 	sequence, _, _ := procGetClipboardSequence.Call()
+	if sequence == 0 {
+		return nil, errors.Join(fmt.Errorf("clipboard sequence unavailable"), replaceClipboard(snapshot.formats))
+	}
 	snapshot.ourSequence = uint32(sequence)
 	return snapshot, nil
 }
@@ -157,10 +173,11 @@ func setClipboardText(text string) error {
 }
 
 func writeClipboard(formats []clipboardFormat) error {
-	if err := openClipboard(); err != nil {
+	release, err := openClipboard()
+	if err != nil {
 		return err
 	}
-	defer procCloseClipboard.Call()
+	defer release()
 	return replaceClipboard(formats)
 }
 
@@ -199,22 +216,54 @@ func addToClipboard(format clipboardFormat) error {
 	return nil
 }
 
-func openClipboard() error {
+// Keep a private message-only window alive across EmptyClipboard, each
+// SetClipboardData and CloseClipboard. The opener and owner must belong
+// to this OS thread, even if Go reschedules the caller while waiting.
+func openClipboard() (func(), error) {
+	return withClipboardOwner(func(owner uintptr) bool {
+		result, _, _ := procOpenClipboard.Call(owner)
+		return result != 0
+	}, func() { procCloseClipboard.Call() })
+}
+
+func withClipboardOwner(open func(uintptr) bool, closeBoard func()) (func(), error) {
+	runtime.LockOSThread()
+	const messageOnly = ^uintptr(2) // HWND_MESSAGE
+	owner, _, err := user32.NewProc("CreateWindowExW").Call(0,
+		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("STATIC"))),
+		0, 0, 0, 0, 0, 0, messageOnly, 0, 0, 0)
+	if owner == 0 {
+		runtime.UnlockOSThread()
+		return nil, fmt.Errorf("create clipboard owner: %w", err)
+	}
+	destroy := func() {
+		user32.NewProc("DestroyWindow").Call(owner)
+		runtime.UnlockOSThread()
+	}
+	thread, _, _ := user32.NewProc("GetWindowThreadProcessId").Call(owner, 0)
+	if thread != uintptr(windows.GetCurrentThreadId()) {
+		destroy()
+		return nil, fmt.Errorf("invalid clipboard owner")
+	}
 	for attempt := 0; attempt < 25; attempt++ {
-		result, _, _ := procOpenClipboard.Call(0)
-		if result != 0 {
-			return nil
+		if open(owner) {
+			return func() {
+				closeBoard()
+				destroy()
+			}, nil
 		}
 		waitForClipboardMessage()
 	}
-	return fmt.Errorf("OpenClipboard failed after 250 ms")
+	destroy()
+	return nil, fmt.Errorf("OpenClipboard failed after 250 ms")
 }
 
 func clipboardText() (string, error) {
-	if err := openClipboard(); err != nil {
+	release, err := openClipboard()
+	if err != nil {
 		return "", err
 	}
-	defer procCloseClipboard.Call()
+	defer release()
 	memory, _, callErr := procGetClipboardData.Call(clipboardUnicodeText)
 	if memory == 0 {
 		return "", fmt.Errorf("GetClipboardData(CF_UNICODETEXT): %w", callErr)
@@ -241,13 +290,14 @@ func (snapshot *clipboardSnapshot) restore() (restored bool, taken bool, err err
 	if snapshot.unreadable {
 		return false, false, fmt.Errorf("nothing of the clipboard could be read before the paste")
 	}
-	if err := openClipboard(); err != nil {
+	release, err := openClipboard()
+	if err != nil {
 		return false, false, err
 	}
-	defer procCloseClipboard.Call()
+	defer release()
 	// Note (Jiaxin Deng): compared with the clipboard open, as the user can copy while openClipboard waits for it.
 	sequence, _, _ := procGetClipboardSequence.Call()
-	if uint32(sequence) != snapshot.ourSequence {
+	if sequence == 0 || uint32(sequence) != snapshot.ourSequence {
 		return false, true, nil
 	}
 	if err := replaceClipboard(snapshot.formats); err != nil {

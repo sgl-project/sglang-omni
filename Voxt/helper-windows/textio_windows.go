@@ -134,6 +134,10 @@ func (server *helperServer) paste(automation *comObject, params proto.PasteParam
 		result.MS = millisecondsSince(started)
 		return result, nil
 	}
+	var focusedID int
+	if focusErr == nil {
+		focusedID, _ = runtimeElementID(watched)
+	}
 	snapshot, err := snapshotAndSetClipboard(params.Text, !params.KeepClipboard)
 	if err != nil {
 		return result, err
@@ -146,7 +150,7 @@ func (server *helperServer) paste(automation *comObject, params proto.PasteParam
 	}()
 	// Preparing the clipboard can block behind another application.
 	// Recheck the actual control just before issuing the paste.
-	if bound && !stillFocused(automation, watched, identity, params.TaskField) {
+	if (bound || focusedID != 0) && !stillFocusedID(automation, watched, identity, params.TaskField, focusedID) {
 		result.MS = millisecondsSince(started)
 		return result, nil
 	}
@@ -193,7 +197,7 @@ func (server *helperServer) paste(automation *comObject, params proto.PasteParam
 				result.PressSkipped = true
 			} else {
 				for _, press := range params.Press {
-					if focusErr != nil || !stillFocused(automation, watched, identity, "") {
+					if focusErr != nil || !stillFocusedID(automation, watched, identity, "", focusedID) {
 						result.PressSkipped = true
 						break
 					}
