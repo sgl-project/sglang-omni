@@ -360,7 +360,7 @@ func settingsSectionContent(c *ui.Context, id string, state settingsDialogViewSt
 	case "sglive":
 		sgliveSection(c, *state.SGLive, actions)
 	case "appearance":
-		appearanceSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI)
+		appearanceSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI, local.Form.ovStyle.opacity)
 		font := ""
 		if state.Overlay != nil {
 			overlaySettings(c, *state.Overlay, actions, &local.Form.ovStyle)

@@ -80,7 +80,7 @@ func (a *app) boxViewState() rewriteBoxViewState {
 		CanSend: resendReview || box.sending == "" && (box.session != "" && a.sess.ID == box.session && (a.sess.State == session.Recording || a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0) || box.session == "" && box.instruction != ""),
 		Limit:   box.limit, FocusText: box.focusText, ShowTip: box.showTip,
 		cardVoiceState: a.cardVoice(recording), EnterSends: !recording || a.prefs.Features.ReturnFinishes,
-		Radius: faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Palette: a.prefs.Appearance.Palette, ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font), DarkFace: a.prefs.Overlay.Dark, BlackFace: a.prefs.Appearance.Theme == settings.ThemeBlack,
+		Radius: faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Palette: a.prefs.Appearance.Palette, CardTint: a.prefs.Appearance.CardTint, ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font), DarkFace: a.prefs.Overlay.Dark, BlackFace: a.prefs.Appearance.Theme == settings.ThemeBlack,
 	}
 	state.FaceWidth, state.FaceHeight = a.boxFace()
 	state.TurnsMax = float32(max(layout.CardLimit(a.box.area.Height)-layout.CardChrome, cardBodyLeast))

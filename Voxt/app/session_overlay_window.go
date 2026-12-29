@@ -302,6 +302,7 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 	model.Radius = faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h)
 	model.Alpha = layout.FaceAlpha(a.prefs.Overlay.Opacity)
 	model.Palette = a.prefs.Appearance.Palette
+	model.CardTint = a.prefs.Appearance.CardTint
 	model.ReadingFont = settings.ResolveFont(a.prefs.Appearance.Font)
 	model.DarkFace = a.prefs.Overlay.Dark
 	model.BlackFace = a.prefs.Appearance.Theme == settings.ThemeBlack
@@ -502,7 +503,7 @@ func (a *app) overlayStyleChanged() {
 
 // invalidatePaletteOverlays redraws the overlay windows in a new palette.
 func (a *app) invalidatePaletteOverlays() {
-	for _, window := range []*mygo.Window{a.ov.win, a.ov.lang.win, a.meetOvWin} {
+	for _, window := range []*mygo.Window{a.ov.win, a.ov.lang.win, a.meetOvWin, a.panel.win.w, a.panel.result.win} {
 		if window != nil {
 			window.Invalidate()
 		}
