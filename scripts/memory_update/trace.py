@@ -84,6 +84,7 @@ def trace_lines(
         "documentation_count": collected.documentation_count,
         "not_approved": list(collected.not_approved),
         "excluded_count": collected.excluded_count,
+        "cut": list(collected.cut),
         "benchmark": benchmark,
         "applied": sum(change["status"] == "applied" for change in changes),
         "rejected": sum(change["status"] == "rejected" for change in changes),

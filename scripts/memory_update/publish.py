@@ -14,7 +14,7 @@ BRANCH_PREFIX = "memory-update/"
 # Without [Docs], so a later update does not learn from its own pull request.
 TITLE = "[Tooling] Update the documentation review memory"
 GIT_TIMEOUT_SECONDS = 300
-MAX_QUOTE_CHARACTERS = 200
+MAX_TEXT_CHARACTERS = 200
 
 
 class PublishError(RuntimeError):
@@ -37,8 +37,10 @@ def git(root: Path, *arguments: str) -> str:
     return result.stdout.strip()
 
 
-def check_ready(root: Path, repository: str) -> None:
-    """Run before the model call: a clean checkout of the current main, and no update waiting."""
+def check_ready(root: Path, repository: str, remote: str) -> None:
+    """Run before the model call: everything a later push needs, and no update waiting."""
+    head_reference(root, remote, repository, "")
+    git(root, "var", "GIT_COMMITTER_IDENT")
     if git(root, "status", "--porcelain"):
         raise PublishError("the checkout has local changes")
     git(root, "fetch", "--quiet", f"https://github.com/{repository}.git", "main")
@@ -58,23 +60,23 @@ def check_ready(root: Path, repository: str) -> None:
         raise PublishError(f"update #{waiting[0]} is still open; merge or close it")
 
 
-def plain(text: str) -> str:
-    """One line without mentions, code marks or HTML: the text comes from a model or other people."""
-    flat = " ".join(text.split()).replace("`", "'").replace("<", "&lt;")
-    return flat.replace("@", "@\u200b")
+def literal(text: str) -> str:
+    """A code span, so text from a model or other people cannot mention, link or close anything."""
+    flat = " ".join(text.split()).replace("`", "'")
+    return f"`{flat[:MAX_TEXT_CHARACTERS]}`"
 
 
 def render_change(change: dict) -> str:
-    rule = plain(change["rule_id"])
-    lines = [f"- **{change['action']}** `{rule}` ({change['reason']})"]
-    lines = [*lines, f"  - Why: {plain(change['detail'])}"]
+    rule = literal(change["rule_id"])
+    lines = [f"- **{change['action']}** {rule} ({change['reason']})"]
+    lines = [*lines, f"  - Why: {literal(change['detail'])}"]
     if change["action"] == "add" and len(change["maintainers"]) == 1:
         lines = [
             *lines,
             "  - **Only one maintainer asked for this.** Is it a shared convention?",
         ]
     quotes = [
-        f'  - #{item["pull_request"]}: "{plain(item["quote"])[:MAX_QUOTE_CHARACTERS]}"'
+        f"  - #{item['pull_request']}: {literal(item['quote'])}"
         for item in change["evidence"]
     ]
     return "\n".join([*lines, *quotes])
@@ -131,8 +133,13 @@ def publish(
     """Commit memory.md alone on a new branch, push it, and return the pull request's URL."""
     branch = f"{BRANCH_PREFIX}{lines[0]['run_id']}"
     head = head_reference(root, remote, repository, branch)
-    git(root, "switch", "--quiet", "-c", branch)
-    git(root, "commit", "--quiet", "-m", TITLE, "--", str(memory_path))
+    try:
+        git(root, "switch", "--quiet", "-c", branch)
+        git(root, "commit", "--quiet", "-m", TITLE, "--", str(memory_path))
+    except PublishError:
+        # A changed file would stop every later run in this checkout.
+        git(root, "restore", "--staged", "--worktree", "--", str(memory_path))
+        raise
     git(root, "push", "--quiet", remote, f"HEAD:refs/heads/{branch}")
     try:
         return run_gh(

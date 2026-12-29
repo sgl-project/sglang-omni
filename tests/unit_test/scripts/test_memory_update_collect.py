@@ -22,6 +22,11 @@ def said(login: str, body: str = "text", **changes) -> dict:
     return {**values, **changes}
 
 
+def listed(*items: dict, total: int | None = None) -> dict:
+    count = len(items) if total is None else total
+    return {"totalCount": count, "nodes": list(items)}
+
+
 def node(number: int = 1, **changes) -> dict:
     values = {
         "number": number,
@@ -29,20 +34,18 @@ def node(number: int = 1, **changes) -> dict:
         "mergedAt": "2026-12-01T00:00:00Z",
         "author": {"login": "ann"},
         "files": {"totalCount": 2, "nodes": [{"path": "docs/a.md"}, {"path": "a.py"}]},
-        "comments": {"nodes": [said("bob", "general")]},
-        "reviews": {"nodes": [said("bob", "", state="APPROVED")]},
-        "reviewThreads": {
-            "nodes": [
-                {"path": "docs/a.md", "comments": {"nodes": [said("bob", "on docs")]}},
-                {"path": "a.py", "comments": {"nodes": [said("bob", "on code")]}},
-            ]
-        },
+        "comments": listed(said("bob", "general")),
+        "reviews": listed(said("bob", "", state="APPROVED")),
+        "reviewThreads": listed(
+            {"path": "docs/a.md", "comments": listed(said("bob", "on docs"))},
+            {"path": "a.py", "comments": listed(said("bob", "on code"))},
+        ),
     }
     return {**values, **changes}
 
 
 def review(login: str, **changes) -> dict:
-    return {"reviews": {"nodes": [said(login, "", **{"state": "APPROVED", **changes})]}}
+    return {"reviews": listed(said(login, "", **{"state": "APPROVED", **changes}))}
 
 
 @pytest.fixture
@@ -78,8 +81,8 @@ def run(included=(), excluded=()) -> collect.Collected:
     ],
 )
 def test_only_comments_by_another_maintainer_count(github, comment, kept):
-    thread = {"path": "docs/a.md", "comments": {"nodes": [comment]}}
-    github(node(reviewThreads={"nodes": [thread]}))
+    thread = {"path": "docs/a.md", "comments": listed(comment)}
+    github(node(reviewThreads=listed(thread)))
     assert len(run().pull_requests) == int(kept)
 
 
@@ -125,10 +128,12 @@ def test_excluded_and_unrelated_pull_requests_are_left_out(github):
     assert found.excluded_count == 1
 
 
-def test_an_included_pull_request_keeps_all_files_but_must_be_merged(github):
+def test_an_included_pull_request_adds_the_code_diff_but_not_code_comments(github):
     github(node(1))
     (pr,) = run(included=[1]).pull_requests
-    assert "+a.py" in pr.diff and "on code" in [c.body for c in pr.comments]
+    assert "+a.py" in pr.diff and [c.body for c in pr.comments] == ["on docs"]
+    with pytest.raises(collect.CollectError, match="also excluded"):
+        run(included=[1], excluded=[1])
     github(node(1, mergedAt=None))
     with pytest.raises(collect.CollectError, match="not merged"):
         run(included=[1])
@@ -159,3 +164,15 @@ def test_gh_is_retried_and_its_failure_reported(monkeypatch):
     replies.append((1, "", "down"))
     with pytest.raises(collect.CollectError, match="down"):
         collect.run_gh(["api"])
+
+
+def test_a_pull_request_with_many_reviews_is_read_again(github, monkeypatch):
+    remark = said("bob", "", state="COMMENTED")
+    first = node(1, reviews=listed(remark, total=67))
+    github(first)
+    full = node(1, **review("bob"))
+    monkeypatch.setattr(collect, "fetch_node", lambda *_: full)
+    found = run()
+    assert [pr.number for pr in found.pull_requests] == [1] and found.cut == ()
+    monkeypatch.setattr(collect, "fetch_node", lambda *_: first)
+    assert run().cut == (1,)

@@ -7,8 +7,10 @@ memory already differ.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -108,6 +110,34 @@ def read_cases(path: Path) -> list[dict]:
     return cases
 
 
+def benchmark_pull_requests(benchmark: Benchmark) -> set[int]:
+    """The memory must not learn from the pull requests it is tested on."""
+    return {case["pull_request_number"] for case in read_cases(benchmark.cases)}
+
+
+def reviewer_files(root: Path) -> str:
+    """Hashes of the committed reviewer code. The memory is part of the prompt instead."""
+    listed = subprocess.run(
+        ["git", "-C", str(root), "ls-tree", "-r", "HEAD", "scripts/docs_review"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if listed.returncode != 0 or not listed.stdout:
+        raise BenchmarkError("the reviewer files could not be listed from git")
+    lines = listed.stdout.splitlines()
+    return "\n".join(line for line in lines if not line.endswith(MEMORY_FILE))
+
+
+def run_key(
+    root: Path, prompt: str, unlabeled: list[dict], model: ModelSettings
+) -> str:
+    """Everything that can change a finding, so a finished run is reused only for the same input."""
+    parts = [reviewer_files(root), prompt, unlabeled, behaviour(model.model_dump())]
+    text = json.dumps(parts, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
 def behaviour(settings: dict) -> dict:
     return {k: v for k, v in settings.items() if k not in NOT_BEHAVIOUR}
 
@@ -140,7 +170,26 @@ def replay(benchmark: Benchmark, framework: Path, cases: Path, run: Path) -> Non
     )
 
 
-def score(framework: Path, cases: Path, run: Path, protocol: str, output: Path) -> dict:
+def is_finished(
+    run: Path, cases: list[dict], prompt: str, model: ModelSettings
+) -> bool:
+    try:
+        check_run(run, cases, prompt, model)
+    except (BenchmarkError, OSError, KeyError, json.JSONDecodeError):
+        return False
+    return True
+
+
+def replay_again(benchmark: Benchmark, framework: Path, cases: Path, run: Path) -> None:
+    """Start clean: the ledger of a failed run also keeps its incomplete reviews."""
+    if run.exists():
+        shutil.rmtree(run)
+    replay(benchmark, framework, cases, run)
+
+
+def score(
+    framework: Path, cases: Path, count: int, run: Path, protocol: str, output: Path
+) -> dict:
     run_python(
         framework,
         ["-m", "scripts.review_docs", "rescore", "--cases", str(cases)]
@@ -150,6 +199,8 @@ def score(framework: Path, cases: Path, run: Path, protocol: str, output: Path) 
     total = json.loads((output / "evaluation.json").read_text(encoding="utf-8"))[
         "total"
     ]
+    if total["sample_count"] != count:
+        raise BenchmarkError(f"{run} was scored on {total['sample_count']} of {count}")
     return {
         "caught": total["true_positive_count"],
         "false_positives": total["false_positive_count"],
@@ -167,14 +218,17 @@ def measure(
         framework.mkdir()
         export_reviewer(root, memory_text, framework)
         prompt = run_python(framework, ["-c", PROMPT_VERSION_CODE])
-        runs = [
-            benchmark.output / prompt[:16] / f"run{n}" for n in range(1, RUN_COUNT + 1)
-        ]
+        key = run_key(root, prompt, unlabeled, model)
+        runs = [benchmark.output / key / f"run{n}" for n in range(1, RUN_COUNT + 1)]
         inputs = Path(directory) / "inputs.json"
         inputs.write_text(json.dumps(unlabeled), encoding="utf-8")
-        missing = [run for run in runs if not (run / "baseline.json").is_file()]
+        missing = [r for r in runs if not is_finished(r, labeled, prompt, model)]
         with ThreadPoolExecutor(RUN_COUNT) as pool:
-            list(pool.map(lambda r: replay(benchmark, framework, inputs, r), missing))
+            list(
+                pool.map(
+                    lambda r: replay_again(benchmark, framework, inputs, r), missing
+                )
+            )
         for run in runs:
             check_run(run, labeled, prompt, model)
         return {
@@ -182,6 +236,7 @@ def measure(
                 score(
                     framework,
                     benchmark.cases,
+                    len(labeled),
                     run,
                     protocol,
                     Path(directory) / f"{protocol}-{run.name}",

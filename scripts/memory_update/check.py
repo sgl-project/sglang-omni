@@ -14,10 +14,12 @@ from scripts.memory_update.models import (
 )
 
 MAX_ADDED_RULES = 3
+MAX_DELETED_RULES = 3
 # A rule needs this many maintainers, or one maintainer on this many pull requests.
 MIN_MAINTAINERS = 2
 MIN_PULL_REQUESTS_BY_ONE = 3
-MIN_QUOTE_CHARACTERS = 12
+# Long enough that a stock phrase such as "Looks good to me" is no evidence.
+MIN_QUOTE_CHARACTERS = 20
 MAX_TITLE_CHARACTERS = 120
 MAX_BODY_CHARACTERS = 800
 TOOL_PATHS = ("scripts/", ".github/", ".pre-commit-config.yaml")
@@ -32,21 +34,27 @@ def squash(text: str) -> str:
     return " ".join(text.split())
 
 
-def commenters(item: Evidence, pull_request: PullRequest) -> set[str]:
-    quote = squash(item.quote)
-    return {c.author for c in pull_request.comments if quote in squash(c.body)}
+def own_words(body: str) -> str:
+    """The comment without the lines it quotes from someone else."""
+    lines = body.splitlines()
+    return squash("\n".join(x for x in lines if not x.lstrip().startswith(">")))
 
 
-def maintainers(
-    evidence: tuple[Evidence, ...], prs: dict[int, PullRequest]
-) -> tuple[str, ...]:
-    names = {
-        name
-        for item in evidence
-        if item.kind == "comment"
-        for name in commenters(item, prs[item.pull_request])
-    }
-    return tuple(sorted(names))
+def added_lines(diff: str) -> list[tuple[str, str]]:
+    """(path, text) of every added line. collect.py starts each file with '=== path'."""
+    path, found = "", []
+    for line in diff.splitlines():
+        if line.startswith("=== "):
+            path = line[4:]
+        elif line.startswith("+"):
+            found = [*found, (path, squash(line[1:]))]
+    return found
+
+
+def maintainers(evidence: tuple[Evidence, ...]) -> tuple[str, ...]:
+    return tuple(
+        sorted({e.author for e in evidence if e.kind == "comment" and e.author})
+    )
 
 
 def is_verified(item: Evidence, pull_requests: dict[int, PullRequest]) -> bool:
@@ -54,12 +62,19 @@ def is_verified(item: Evidence, pull_requests: dict[int, PullRequest]) -> bool:
     pull_request = pull_requests.get(item.pull_request)
     if pull_request is None or len(squash(item.quote)) < MIN_QUOTE_CHARACTERS:
         return False
+    quote = squash(item.quote)
     if item.kind == "comment":
-        return bool(commenters(item, pull_request))
-    return any(
-        squash(item.quote) in squash(line[1:])
-        for line in pull_request.diff.splitlines()
-        if line.startswith("+")
+        return any(
+            c.author == item.author and quote in own_words(c.body)
+            for c in pull_request.comments
+        )
+    return any(quote in text for _, text in added_lines(pull_request.diff))
+
+
+def quotes_a_check(item: Evidence, prs: dict[int, PullRequest]) -> bool:
+    return item.kind == "diff" and any(
+        path.startswith(TOOL_PATHS) and squash(item.quote) in text
+        for path, text in added_lines(prs[item.pull_request].diff)
     )
 
 
@@ -76,18 +91,19 @@ def evidence_problem(
     if not evidence:
         return "no evidence quote was found in the collected pull requests"
     if change.reason == "covered_by_tool":
-        cited = {item.pull_request for item in evidence}
-        paths = [path for number in cited for path in prs[number].changed_paths]
-        is_tool = any(path.startswith(TOOL_PATHS) for path in paths)
-        return None if is_tool else "no cited pull request changes a check or CI file"
+        is_tool = any(quotes_a_check(item, prs) for item in evidence)
+        return None if is_tool else "no quote comes from a check or CI file"
     comments = [item for item in evidence if item.kind == "comment"]
     if change.reason == "convention_changed":
         return None if comments else "needs a maintainer comment"
     pull_requests_by_person: dict[str, set[int]] = {}
     for item in comments:
-        for name in commenters(item, prs[item.pull_request]):
-            earlier = pull_requests_by_person.get(name, set())
-            pull_requests_by_person[name] = {*earlier, item.pull_request}
+        name = item.author or ""
+        earlier = pull_requests_by_person.get(name, set())
+        pull_requests_by_person = {
+            **pull_requests_by_person,
+            name: {*earlier, item.pull_request},
+        }
     most = max(map(len, pull_requests_by_person.values()), default=0)
     if (
         len(pull_requests_by_person) >= MIN_MAINTAINERS
@@ -95,6 +111,10 @@ def evidence_problem(
     ):
         return None
     return "needs comments from 2 maintainers, or from 1 on 3 pull requests"
+
+
+def quote_key(item: Evidence) -> tuple[int, str]:
+    return item.pull_request, squash(item.quote)
 
 
 def shape_problem(change: ProposedChange, memory: Memory) -> str | None:
@@ -115,6 +135,16 @@ def shape_problem(change: ProposedChange, memory: Memory) -> str | None:
     return None
 
 
+def limit_problem(action: str, accepted: dict[str, int], memory: Memory) -> str | None:
+    if action == "add" and accepted["add"] >= MAX_ADDED_RULES:
+        return f"already adding {MAX_ADDED_RULES} rules in this run"
+    if action == "delete" and accepted["delete"] >= MAX_DELETED_RULES:
+        return f"already deleting {MAX_DELETED_RULES} rules in this run"
+    if action == "delete" and len(memory.rules) == 1:
+        return "the last rule is never deleted"
+    return None
+
+
 def check_changes(
     changes: tuple[ProposedChange, ...],
     memory: Memory,
@@ -124,27 +154,37 @@ def check_changes(
     """Check deletions first, so an added rule can take the place of a deleted one."""
     prs = {pr.number: pr for pr in pull_requests}
     checked: tuple[CheckedChange, ...] = ()
-    added = 0
+    accepted = {"add": 0, "delete": 0}
+    used: frozenset[tuple[int, str]] = frozenset()
     for change in sorted(changes, key=lambda change: change.action == "add"):
-        evidence = tuple(item for item in change.evidence if is_verified(item, prs))
-        problem = shape_problem(change, memory) or evidence_problem(
-            change, evidence, prs, ablated_rules
+        evidence = tuple(
+            item
+            for item in change.evidence
+            if is_verified(item, prs)
+            # One quote deletes one rule. The rule that replaces it may cite it again.
+            and (change.action == "add" or quote_key(item) not in used)
         )
-        if problem is None and change.action == "add" and added >= MAX_ADDED_RULES:
-            problem = f"already adding {MAX_ADDED_RULES} rules in this run"
+        problem = (
+            shape_problem(change, memory)
+            or evidence_problem(change, evidence, prs, ablated_rules)
+            or limit_problem(change.action, accepted, memory)
+        )
         item = CheckedChange(
             change=change,
             evidence=evidence,
-            maintainers=maintainers(evidence, prs),
+            maintainers=maintainers(evidence),
             rejected_because=problem,
         )
         checked = (*checked, item)
-        if problem is None and change.action == "add":
-            added += 1
+        if problem is not None:
+            continue
+        accepted = {**accepted, change.action: accepted[change.action] + 1}
+        if change.action == "add":
             sources = [e.pull_request for e in evidence]
             memory = memory.add(
                 make_rule(change.title or "", change.body or "", sources)
             )
-        elif problem is None:
+        else:
+            used = used | {quote_key(e) for e in evidence}
             memory = memory.delete(change.rule_id or "")
     return checked

@@ -23,10 +23,11 @@ This edits `memory.md` in the checkout and nothing else. By default it reads the
 With these arguments, the reviewer runs 3 times with the current memory and 3 times with the proposed
 one. The change is dropped when, averaged and under either scoring protocol, more than 1 defect is
 lost or more than 2 false positives are added. This blocks a clear loss. It does not show that a rule
-helps. Finished runs in `--benchmark-output` are reused while memory, reviewer and model stay the same.
+helps. Finished runs in `--benchmark-output` are reused while the memory, reviewer, model and cases
+stay the same. A run with a failed review stops the update, and the next update repeats that run.
 
 `dev30.json` is a JSON list of labeled development cases. The reviewer gets them without labels. Keep
-the file and the runs outside this repository.
+the file and the runs outside this repository. Their pull requests are never learned from.
 
 ## Publish
 
@@ -50,16 +51,18 @@ environment:
 Rules are only added or deleted. A changed convention is a deletion plus an addition.
 
 - **Add**: comments from 2 maintainers, or from 1 maintainer on 3 pull requests. At most 3 per run.
-- **Delete**: a maintainer's comment says the convention changed, a merged check covers it (`--include-pr` adds that pull request),
-  or the agent finds the problem without it. The last needs an ablation run, whose rule ids are given
-  with `--ablation-file`.
+- **Delete**: a maintainer's comment says the convention changed, a merged check covers it
+  (`--include-pr` adds that pull request's code to the input), or the agent finds the problem without
+  it. The last needs an ablation run, whose rule ids are given with `--ablation-file`. At most 3 per
+  run, each with its own quote, and never the last rule.
 
 Only merged pull requests that change `docs/` and that a maintainer other than the author approved
-are read, and only comments by maintainers other than the author. In a pull request that also changes code, only comments on documentation lines count. A
-diff cannot support a rule alone, because its author may have followed this memory.
+are read, and only comments by maintainers other than the author. In a pull request that also changes
+code, only comments on documentation lines count. A diff cannot support a rule alone, because its
+author may have followed this memory.
 
-Each quote must exist in the pull request it names. `--exclude-file` leaves out
-benchmark pull requests.
+Each quote must exist in the pull request it names, in the words of the maintainer it names.
+`--exclude-file` leaves out more pull requests, such as those of other benchmark sets.
 
 `--trace-path` receives every proposal, applied or rejected, with its evidence, model and period. It
 is for debugging only, nothing reads it, and it must stay outside this repository.

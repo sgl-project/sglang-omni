@@ -22,8 +22,20 @@ MODEL = ModelSettings(
     api_key_environment_variable="LLM_API_KEY",
 )
 CASES = [
-    {"sample_id": "a", "split": "calibration", "labeled_defects": ["secret label"]},
-    {"sample_id": "b", "split": "calibration", "labeled_defects": []},
+    {
+        "sample_id": "a",
+        "pull_request_number": 7,
+        "split": "calibration",
+        "title": "t",
+        "labeled_defects": ["secret label"],
+    },
+    {
+        "sample_id": "b",
+        "pull_request_number": 8,
+        "split": "calibration",
+        "title": "t",
+        "labeled_defects": [],
+    },
 ]
 
 
@@ -57,7 +69,7 @@ def test_a_loss_under_one_protocol_is_enough_to_fail():
 def reviewer(tmp_path: Path, monkeypatch):
     """Records what each replay received and writes the files a run leaves."""
     calls: list[str] = []
-    settings = {"complete": 2, "model": MODEL}
+    settings = {"complete": 2, "model": MODEL, "scored": 2, "code": "v1"}
 
     def fake(framework: Path, arguments: list[str]) -> str:
         if arguments[0] == "-c":
@@ -67,6 +79,8 @@ def reviewer(tmp_path: Path, monkeypatch):
         calls.append(command)
         value = {k: v for k, v in zip(arguments, arguments[1:]) if k.startswith("--")}
         output = Path(value["--output-directory"])
+        if command == "replay":
+            assert not output.exists(), "a failed run must not be continued"
         output.mkdir(parents=True, exist_ok=True)
         text = Path(value["--cases"]).read_text()
         if command == "replay":
@@ -84,6 +98,7 @@ def reviewer(tmp_path: Path, monkeypatch):
         else:
             assert "secret label" in text
             total = {"true_positive_count": 8, "false_positive_count": 9}
+            total = {**total, "sample_count": settings["scored"]}
             (output / "evaluation.json").write_text(json.dumps({"total": total}))
         return ""
 
@@ -94,6 +109,7 @@ def reviewer(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr(module, "run_python", fake)
     monkeypatch.setattr(module, "export_reviewer", export)
+    monkeypatch.setattr(module, "reviewer_files", lambda _: settings["code"])
     cases = tmp_path / "cases.json"
     cases.write_text(json.dumps(CASES))
     files = (tmp_path / "model.json", tmp_path / "budget.json")
@@ -120,10 +136,41 @@ def test_an_incomplete_or_foreign_run_stops_the_update(reviewer):
     with pytest.raises(BenchmarkError, match="incomplete"):
         run(setup)
     settings["complete"] = 2
+    assert run(setup)["passed"], "the next update repeats the failed runs"
+    settings["scored"] = 1
+    with pytest.raises(BenchmarkError, match="scored on 1 of 2"):
+        run(setup)
     other = MODEL.model_copy(update={"model_name": "other"})
     settings["model"] = other
     with pytest.raises(BenchmarkError, match="another model"):
         run(Benchmark(**{**vars(setup), "output": setup.output / "x"}))
+
+
+def test_runs_are_repeated_when_anything_they_depend_on_changes(reviewer):
+    setup, calls, settings = reviewer
+
+    def replays(model: ModelSettings = MODEL) -> int:
+        calls.clear()
+        module.run_benchmark(setup, Path("root"), "old", "new", model)
+        return calls.count("replay")
+
+    assert (replays(), replays()) == (6, 0)
+    setup.cases.write_text(json.dumps([{**CASES[0], "title": "edited"}, CASES[1]]))
+    assert replays() == 6
+    settings["code"] = "v2"
+    assert replays() == 6
+    settings["model"] = MODEL.model_copy(update={"model_name": "other"})
+    assert replays(settings["model"]) == 6
+    relabeled = [{**CASES[0], "labeled_defects": ["secret label", "2"]}, CASES[1]]
+    setup.cases.write_text(json.dumps(relabeled))
+    assert replays(settings["model"]) == 6
+    assert replays(settings["model"]) == 0
+    assert module.benchmark_pull_requests(setup) == {7, 8}
+
+
+def test_the_reviewer_files_leave_out_the_memory():
+    listed = module.reviewer_files(cli.ROOT)
+    assert "agent.py" in listed and "memory.md" not in listed
 
 
 def test_held_out_cases_are_refused(reviewer):

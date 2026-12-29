@@ -13,7 +13,12 @@ from pydantic import ValidationError
 
 from scripts.docs_review.models import ModelSettings
 from scripts.docs_review.transport import ChatSender, HttpChatSender, ReviewerError
-from scripts.memory_update.benchmark import Benchmark, BenchmarkError, run_benchmark
+from scripts.memory_update.benchmark import (
+    Benchmark,
+    BenchmarkError,
+    benchmark_pull_requests,
+    run_benchmark,
+)
 from scripts.memory_update.check import check_changes
 from scripts.memory_update.collect import CollectError, collect
 from scripts.memory_update.memory_file import Memory, MemoryFormatError, parse_memory
@@ -126,7 +131,10 @@ def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettin
     started = datetime.now(UTC)
     before = arguments.memory_path.read_text(encoding="utf-8")
     memory = parse_memory(before)
+    benchmark = read_benchmark(arguments)
     excluded = set(read_list(arguments.exclude_file, int))
+    if benchmark is not None:
+        excluded = excluded | benchmark_pull_requests(benchmark)
     ablated = frozenset(read_list(arguments.ablation_file, str))
     collected = collect(
         arguments.repository,
@@ -138,11 +146,10 @@ def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettin
     pull_requests = collected.pull_requests
     if not pull_requests:
         raise CollectError("no maintainer commented on documentation in this period")
-    proposals = propose(sender, render_input(memory, pull_requests))
+    proposals = propose(sender, render_input(memory, pull_requests, ablated))
     checked = check_changes(proposals.changes, memory, pull_requests, ablated)
     updated, changes = apply_all(memory, checked, str(arguments.until))
     after = updated.render() if has_applied(changes) else before
-    benchmark = read_benchmark(arguments)
     result = None
     if benchmark is not None and has_applied(changes):
         result = run_benchmark(benchmark, ROOT, before, after, model)
@@ -182,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
         text = arguments.model_file.read_text(encoding="utf-8")
         model = ModelSettings.model_validate_json(text)
         if arguments.publish:
-            check_ready(ROOT, arguments.repository)
+            check_ready(ROOT, arguments.repository, arguments.push_remote)
         lines = update(arguments, HttpChatSender(model), model)
         url = publish_changes(arguments, lines) if arguments.publish else None
     except (

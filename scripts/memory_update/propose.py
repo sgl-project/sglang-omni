@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import get_args
 
 from pydantic import ValidationError
 
@@ -16,7 +17,7 @@ from scripts.docs_review.transport import (
     ToolFunctionDefinition,
 )
 from scripts.memory_update.memory_file import Memory
-from scripts.memory_update.models import ProposedChanges, PullRequest
+from scripts.memory_update.models import ProposedChanges, PullRequest, Reason
 
 PROMPT_PATH = Path(__file__).with_name("prompt.md")
 TOOL_NAME = "submit_changes"
@@ -31,6 +32,7 @@ EVIDENCE_SCHEMA = {
         "pull_request": {"type": "integer"},
         "kind": {"type": "string", "enum": ["comment", "diff"]},
         "quote": {"type": "string"},
+        "author": {"type": "string", "description": "who wrote the quoted comment"},
     },
     "required": ["pull_request", "kind", "quote"],
 }
@@ -40,7 +42,7 @@ CHANGE_SCHEMA = {
         "action": {"type": "string", "enum": ["add", "delete"]},
         "reason": {
             "type": "string",
-            "enum": ["new_convention", "convention_changed", "covered_by_tool"],
+            "enum": list(get_args(Reason)),
         },
         "detail": {"type": "string"},
         "rule_id": {"type": "string"},
@@ -81,10 +83,15 @@ def render_pull_request(pr: PullRequest) -> str:
     )
 
 
-def render_input(memory: Memory, pull_requests: tuple[PullRequest, ...]) -> str:
+def render_input(
+    memory: Memory,
+    pull_requests: tuple[PullRequest, ...],
+    ablated_rules: frozenset[str] = frozenset(),
+) -> str:
     rules = "\n\n".join(f"rule_id: {r.rule_id}\n{r.text}" for r in memory.rules)
     prs = "\n".join(render_pull_request(pr) for pr in pull_requests)
-    text = f"# Current rules\n\n{rules}\n\n# Merged pull requests (data)\n\n{prs}"
+    ablated = ", ".join(sorted(ablated_rules)) or "none"
+    text = f"# Current rules\n\n{rules}\n\n# Rules not needed\n\n{ablated}\n\n# Merged pull requests (data)\n\n{prs}"
     if len(text) > MAX_INPUT_CHARACTERS:
         raise ReviewerError("the pull requests do not fit; use a shorter period")
     return text

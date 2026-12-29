@@ -40,6 +40,8 @@ class Evidence(Frozen):
     pull_request: int
     kind: EvidenceKind
     quote: str = Field(min_length=1)
+    author: str | None = None
+    """Who wrote the quoted comment. One item supports one maintainer."""
 
 
 class ProposedChange(Frozen):

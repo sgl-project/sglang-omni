@@ -15,6 +15,7 @@ from scripts.memory_update.check import check_changes
 from scripts.memory_update.collect import Collected
 from scripts.memory_update.memory_file import MemoryFormatError, make_rule, parse_memory
 from scripts.memory_update.models import Comment, Evidence, ProposedChange, PullRequest
+from scripts.memory_update.propose import CHANGE_SCHEMA
 
 MEMORY = """# Memory
 
@@ -42,8 +43,9 @@ def pull_request(number: int, author: str = "ann", **changes) -> PullRequest:
     return PullRequest(**{**values, **changes})
 
 
-def comment(number: int, quote: str = QUOTE) -> Evidence:
-    return Evidence(pull_request=number, kind="comment", quote=quote)
+def comment(number: int, quote: str = QUOTE, author: str | None = None) -> Evidence:
+    author = author or f"r{number}"
+    return Evidence(pull_request=number, kind="comment", quote=quote, author=author)
 
 
 def diff(number: int, quote: str = "new line of the page") -> Evidence:
@@ -287,9 +289,10 @@ def test_add_needs_two_maintainers_or_one_on_three_pull_requests():
     assert needs in problem(add(evidence=(comment(1), diff(2), diff(3))))
     same = (Comment(author="r", path=None, body=QUOTE),)
     prs = tuple(pull_request(n, comments=same) for n in (1, 2, 3))
-    assert problem(add(), prs=prs) is None
-    assert needs in problem(add(evidence=(comment(1), comment(2))), prs=prs)
-    repeated = (comment(1), comment(1), comment(1))
+    by_one = tuple(comment(n, author="r") for n in (1, 2, 3))
+    assert problem(add(evidence=by_one), prs=prs) is None
+    assert needs in problem(add(evidence=by_one[:2]), prs=prs)
+    repeated = (by_one[0], by_one[0], by_one[0])
     assert needs in problem(add(evidence=repeated), prs=prs)
 
 
@@ -308,8 +311,11 @@ def test_delete_reasons():
     assert "maintainer" in problem(delete("convention_changed", diff(1)))
     assert problem(delete("convention_changed", comment(1))) is None
     assert "check or CI" in problem(delete("covered_by_tool", diff(1)))
-    tool = pull_request(1, changed_paths=("scripts/check_links.py",))
-    assert problem(delete("covered_by_tool", diff(1)), prs=(tool,)) is None
+    both = "=== docs/a.md\n+new line of the page\n=== scripts/x.py\n+def check_every_link():"
+    tool = pull_request(1, diff=both)
+    assert "check or CI" in problem(delete("covered_by_tool", diff(1)), prs=(tool,))
+    quoted = diff(1, "def check_every_link():")
+    assert problem(delete("covered_by_tool", quoted), prs=(tool,)) is None
     assert "comparison" in problem(delete("agent_already_catches"))
     ablated = frozenset({"first-rule"})
     assert problem(delete("agent_already_catches"), ablated=ablated) is None
@@ -322,6 +328,7 @@ def test_the_benchmark_decides_whether_memory_changes(
 ):
     result = {"passed": passed, "protocols": {}}
     monkeypatch.setattr(cli, "run_benchmark", lambda *_: result)
+    monkeypatch.setattr(cli, "benchmark_pull_requests", lambda _: set())
     names = ("benchmark-cases", "benchmark-repository", "benchmark-output")
     options = [
         part
@@ -334,3 +341,58 @@ def test_the_benchmark_decides_whether_memory_changes(
     assert trace[0]["benchmark"] == result
     assert trace[1]["status"] == ("applied" if passed else "blocked")
     assert trace[1]["maintainers"] == ["r1", "r2", "r3"]
+
+
+def test_agreement_needs_each_maintainers_own_words():
+    reply = Comment(author="cy", path=None, body=f"> {QUOTE}\n\nI disagree with this.")
+    asked = Comment(author="bob", path=None, body=QUOTE)
+    prs = (pull_request(1, comments=(asked, reply)),)
+    both = (comment(1, author="bob"), comment(1, author="cy"))
+    (checked,) = check_changes((add(evidence=both),), parse_memory(MEMORY), prs)
+    assert checked.maintainers == ("bob",) and "2 maintainers" in (
+        checked.rejected_because or ""
+    )
+    praise = tuple(
+        Comment(author=n, path=None, body="Looks good to me") for n in ("bob", "cy")
+    )
+    stock = tuple(comment(1, "Looks good to me", n) for n in ("bob", "cy"))
+    prs = (pull_request(1, comments=praise),)
+    assert "no evidence quote" in problem(add(evidence=stock), prs=prs)
+
+
+def test_one_run_cannot_empty_the_memory():
+    text = "# M\n\n" + "\n\n".join(f"{n}. **Rule {n}.** x" for n in range(1, 7))
+    memory = parse_memory(text)
+    ids = [rule.rule_id for rule in memory.rules]
+    same = tuple(delete("convention_changed", comment(1), rule_id=i) for i in ids)
+    checked = check_changes(same, memory, PRS)
+    assert [c.rejected_because is None for c in checked] == [True] + [False] * 5
+    ablated = tuple(delete("agent_already_catches", rule_id=i) for i in ids)
+    checked = check_changes(ablated, memory, PRS, frozenset(ids))
+    assert sum(c.rejected_because is None for c in checked) == 3
+    last = parse_memory("1. **Only.** x\n")
+    (kept,) = check_changes(
+        (delete("convention_changed", comment(1), rule_id="only"),), last, PRS
+    )
+    assert "last rule" in (kept.rejected_because or "")
+
+
+def test_the_model_can_see_and_submit_an_ablated_rule(run_cli, tmp_path):
+    reasons = CHANGE_SCHEMA["properties"]["reason"]["enum"]
+    assert "agent_already_catches" in reasons
+    path = tmp_path / "ablation.json"
+    path.write_text('["first-rule"]')
+    *_, sender = run_cli([], "--ablation-file", str(path))
+    assert "# Rules not needed\n\nfirst-rule\n" in sender.user_text
+
+
+def test_benchmark_pull_requests_are_never_learned_from(run_cli, tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "benchmark_pull_requests", lambda _: {3})
+    names = ("benchmark-cases", "benchmark-repository", "benchmark-output")
+    options = [
+        part
+        for name in (*names, "budget-file")
+        for part in (f"--{name}", str(tmp_path / name))
+    ]
+    _, _, trace, _ = run_cli([], *options)
+    assert trace[0]["pull_requests"] == [1, 2]

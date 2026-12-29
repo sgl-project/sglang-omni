@@ -17,13 +17,19 @@ advice. At most 3, strongest first.
   replaces it, also **add** the new rule; it needs its own evidence.
 - `covered_by_tool`: a merged pull request added an automated check that covers the whole rule. If
   it covers only part, use no change.
+- `agent_already_catches`: the rule_id is listed under "Rules not needed": a test showed that the
+  agent finds the problem without the rule. This needs no evidence. Never use it for another rule.
+
+At most 3 deletions, and each needs its own quote.
 
 A rule that nobody violated is not out of date. Do not delete it for that.
 
 For every change:
-- `evidence`: at least one item per pull request, with a short exact `quote` copied from that pull request.
-  `comment` quotes come from a comment. `diff` quotes come from one added line, without its `+`, and are only supplementary.
-  Quotes are checked by code, and a quote that does not match is dropped.
+- `evidence`: one item for each maintainer and pull request, with an exact `quote` of at least 20
+  characters. A `comment` quote needs the `author` who wrote it, and must be their own request, not
+  text they quote with `>`. A `diff` quote comes from one added line, without its `+`, and is only
+  supplementary; `covered_by_tool` needs one from the check itself. Code checks every quote and
+  drops one that does not match.
 - `title`: one sentence. `body`: at most 800 characters of plain sentences saying what to flag and
   why it hurts a reader. No headings, bold text or lists. Do not add a "Source" line.
 - State only what the evidence supports. Do not add conditions or exceptions it does not show.

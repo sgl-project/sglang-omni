@@ -21,19 +21,25 @@ PARALLEL_REQUESTS = 6
 SEARCH_RESULT_LIMIT = 1000
 
 SAID = "author{login __typename} authorAssociation body"
-PULL_REQUEST_FIELDS = f"""
+
+
+def pull_request_fields(items: int, replies: int) -> str:
+    return f"""
 number title mergedAt author{{login}}
 files(first:100){{totalCount nodes{{path}}}}
-comments(first:50){{nodes{{{SAID}}}}}
-reviews(first:50){{nodes{{state {SAID}}}}}
-reviewThreads(first:50){{nodes{{path comments(first:10){{nodes{{{SAID}}}}}}}}}
+comments(first:{items}){{totalCount nodes{{{SAID}}}}}
+reviews(first:{items}){{totalCount nodes{{state {SAID}}}}}
+reviewThreads(first:{items}){{totalCount nodes{{path
+comments(first:{replies}){{totalCount nodes{{{SAID}}}}}}}}}
 """
+
+
 SEARCH_QUERY = f"""query($search:String!,$after:String){{
 search(query:$search,type:ISSUE,first:25,after:$after){{
 issueCount pageInfo{{hasNextPage endCursor}}
-nodes{{... on PullRequest{{{PULL_REQUEST_FIELDS}}}}}}}}}"""
+nodes{{... on PullRequest{{{pull_request_fields(50, 10)}}}}}}}}}"""
 ONE_QUERY = f"""query($owner:String!,$name:String!,$number:Int!){{
-repository(owner:$owner,name:$name){{pullRequest(number:$number){{{PULL_REQUEST_FIELDS}}}}}}}"""
+repository(owner:$owner,name:$name){{pullRequest(number:$number){{{pull_request_fields(100, 50)}}}}}}}"""
 
 
 class CollectError(RuntimeError):
@@ -48,6 +54,8 @@ class Collected:
     documentation_count: int
     not_approved: tuple[int, ...]
     excluded_count: int
+    cut: tuple[int, ...] = ()
+    """Pull requests with more reviews or comments than were read."""
 
 
 def run_gh(arguments: list[str], attempts: int = 1) -> str:
@@ -147,7 +155,22 @@ def documentation_comments(node: dict, every_comment: bool) -> tuple[Comment, ..
     )
 
 
+def is_cut(node: dict) -> bool:
+    """GitHub returned only the first part of the reviews or comments."""
+    threads = node["reviewThreads"]
+    lists = [node["comments"], node["reviews"], threads]
+    lists = [*lists, *(thread["comments"] for thread in threads["nodes"])]
+    return any(found["totalCount"] > len(found["nodes"]) for found in lists)
+
+
+def fetch_node(repository: str, number: int) -> dict:
+    owner, name = repository.split("/")
+    found = query(ONE_QUERY, owner=owner, name=name, number=number)
+    return found["repository"]["pullRequest"]
+
+
 def make_pull_request(repository: str, node: dict, every_file: bool) -> PullRequest:
+    """every_file adds the diff of code files. Comments on code lines never count."""
     files = read_files(repository, node["number"])
     paths = tuple(file["filename"] for file in files)
     only_documentation = all(is_documentation(path) for path in paths)
@@ -163,7 +186,7 @@ def make_pull_request(repository: str, node: dict, every_file: bool) -> PullRequ
         merged_at=node["mergedAt"],
         changed_paths=paths,
         diff=diff,
-        comments=documentation_comments(node, every_file or only_documentation),
+        comments=documentation_comments(node, only_documentation),
     )
 
 
@@ -175,9 +198,7 @@ def may_change_documentation(node: dict) -> bool:
 
 
 def fetch_one(repository: str, number: int) -> PullRequest:
-    owner, name = repository.split("/")
-    found = query(ONE_QUERY, owner=owner, name=name, number=number)
-    node = found["repository"]["pullRequest"]
+    node = fetch_node(repository, number)
     if not node["mergedAt"] or not is_approved(node):
         raise CollectError(f"#{number} is not merged and approved by a maintainer")
     return make_pull_request(repository, node, every_file=True)
@@ -190,12 +211,20 @@ def collect(
     included: list[int],
     excluded: set[int],
 ) -> Collected:
+    if excluded.intersection(included):
+        raise CollectError("an included pull request is also excluded")
     days = [since + timedelta(days=n) for n in range((until - since).days + 1)]
     with ThreadPoolExecutor(PARALLEL_REQUESTS) as pool:
         by_day = list(pool.map(lambda day: merged_on(repository, day), days))
         merged = {node["number"]: node for nodes in by_day for node in nodes}
         candidates = [n for n in merged.values() if may_change_documentation(n)]
-        allowed = [n for n in candidates if n["number"] not in excluded]
+        listed = [n for n in candidates if n["number"] not in excluded]
+        allowed = list(
+            pool.map(
+                lambda n: fetch_node(repository, n["number"]) if is_cut(n) else n,
+                listed,
+            )
+        )
         commented = [
             n
             for n in allowed
@@ -214,4 +243,5 @@ def collect(
         documentation_count=len(candidates),
         not_approved=tuple(sorted(n["number"] for n in allowed if not is_approved(n))),
         excluded_count=len(candidates) - len(allowed),
+        cut=tuple(sorted(n["number"] for n in allowed if is_cut(n))),
     )

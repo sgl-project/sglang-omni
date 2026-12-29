@@ -35,7 +35,7 @@ CHANGE = {
     "rule_id": "new-rule",
     "reason": "new_convention",
     "maintainers": ["bob"],
-    "detail": "Ask @someone <!-- hidden",
+    "detail": "Ask @someone <!-- hidden, fixes #12 ![](https://x)",
     "evidence": [{"pull_request": 1, "kind": "comment", "quote": "a `quote`\n## x"}],
 }
 REJECTED = {**CHANGE, "status": "rejected", "rule_id": "rejected-rule"}
@@ -99,22 +99,40 @@ def test_the_body_keeps_internal_details_out_and_neutralises_text():
     assert "Only one maintainer" in body and "bob" not in body
     two = {**CHANGE, "maintainers": ["bob", "cy"]}
     assert "Only one maintainer" not in publish.render_body([RUN, two])
-    assert "@someone" not in body and "<!--" not in body and "\n## x" not in body
+    outside = "".join(body.split("`")[::2])
+    for text in ("@someone", "<!--", "#12", "https://", "## x"):
+        assert text in body and text not in outside
+
+
+def test_a_failed_commit_leaves_the_checkout_clean(checkout, monkeypatch):
+    monkeypatch.setattr(publish, "head_reference", lambda *_: "fork:branch")
+    memory = checkout / "memory.md"
+    memory.write_text("new\n")
+    hook = checkout / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    with pytest.raises(publish.PublishError, match="git commit failed"):
+        publish.publish(checkout, memory, REPOSITORY, "origin", [RUN, CHANGE])
+    assert memory.read_text() == "old\n"
+    assert run_git(checkout, "status", "--porcelain") == ""
 
 
 def test_check_ready(checkout, monkeypatch):
     open_prs: list[dict] = []
+    with pytest.raises(publish.PublishError, match="not a GitHub"):
+        publish.check_ready(checkout, REPOSITORY, "origin")
+    monkeypatch.setattr(publish, "head_reference", lambda *_: "fork:branch")
     monkeypatch.setattr(publish, "run_gh", lambda _: json.dumps(open_prs))
-    publish.check_ready(checkout, REPOSITORY)
+    publish.check_ready(checkout, REPOSITORY, "origin")
     open_prs.append({"number": 5, "headRefName": "memory-update/x"})
     with pytest.raises(publish.PublishError, match="#5 is still open"):
-        publish.check_ready(checkout, REPOSITORY)
+        publish.check_ready(checkout, REPOSITORY, "origin")
     (checkout / "memory.md").write_text("edited\n")
     with pytest.raises(publish.PublishError, match="local changes"):
-        publish.check_ready(checkout, REPOSITORY)
+        publish.check_ready(checkout, REPOSITORY, "origin")
     run_git(checkout, "commit", "-q", "-am", "ahead of main")
     with pytest.raises(publish.PublishError, match="current main"):
-        publish.check_ready(checkout, REPOSITORY)
+        publish.check_ready(checkout, REPOSITORY, "origin")
 
 
 @pytest.mark.parametrize(
