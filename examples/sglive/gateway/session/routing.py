@@ -13,11 +13,12 @@ import httpx
 from gateway.bar.state import BarProcess
 from gateway.config import settings
 from gateway.executor.browser import TextTooLong, press_shortcut, released_on_cancel
-from gateway.executor.checks import Unanswered
+from gateway.executor.checks import SpeechChanged, Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import executor_headers, model_call, start_turn
 from gateway.executor.speculation import Speculation
+from gateway.executor.task_speech import TaskSpeech
 from gateway.executor.tick_executor import TickExecutor
 from gateway.model_profiles import model_profile
 from gateway.remote import client_result
@@ -42,6 +43,7 @@ from gateway.session.failures import (
     paused_sentence,
     paused_task_instruction,
 )
+from gateway.session.first_words import FirstWords, revisions
 from gateway.session.front import CONVERSATION_GENERATION, REQUEST_ID, valid_request_id
 from gateway.session.listen_ahead import ListenAhead
 from gateway.session.memory import EventKind, SessionMemory, action_words
@@ -127,6 +129,7 @@ class Routing:
 
     broadcast: EventBroadcaster
     listen_ahead: ListenAhead | None
+    first_words: FirstWords
     speech: list[bytes]
     pending_audio: bytes
     speech_caption: int | None = None
@@ -541,7 +544,18 @@ class Routing:
                 return
             else:
                 pass
-            await emit(event)
+            if (
+                speech is not None
+                and event.get("status") == "completed"
+                and (
+                    speech.pending
+                    or speech.revised
+                    or not executor.may_act.understood.is_set()
+                )
+            ):
+                raise SpeechChanged("New speech arrived before the answer.")
+            else:
+                await emit(event)
 
         async def ask(question: str) -> str:
             if vision:
@@ -563,6 +577,16 @@ class Routing:
             reasoning=VISION_REASONING if vision else EXECUTOR_REASONING,
             screen=self.screen if vision else None,
         )
+        if (
+            vision
+            and STYLE == "line"
+            and not CLIENT
+            and settings.speech_in_steps
+            and not settings.front_ws
+        ):
+            speech = executor.may_act.speech = TaskSpeech(pause_seconds=VAD_EARLY_S)
+        else:
+            speech = None
         if self.native_controls_active and self.page_top is not None:
             executor.show_pen, executor.page_top = self.show_pen, self.page_top
         else:
@@ -1279,6 +1303,41 @@ class Routing:
                             "text": "听到了。" if check["chinese"] else "I heard you.",
                         }
                     )
+                else:
+                    pass
+                return
+            elif (
+                not (from_text or is_offered or from_offer or answer_only)
+                and (speech := self.first_words.task_speech()) is not None
+            ):
+                if (
+                    partial
+                    and self.pending is asyncio.current_task()
+                    and self.is_same_conversation()
+                ):
+                    # Note (Zihao Wang): the first pause may supply a correction before the next screen request.
+                    await self.first_words.hear(text, is_final=False)
+                else:
+                    pass
+                await final.wait()
+                if (
+                    self.pending is not asyncio.current_task()
+                    or not self.is_same_conversation()
+                    or self.first_words.task_speech() is not speech
+                ):
+                    return
+                else:
+                    pass
+                await self.commit_transcript(text, partial or progress is not None)
+                if (
+                    self.pending is asyncio.current_task()
+                    and self.is_same_conversation()
+                    and self.first_words.task_speech() is speech
+                ):
+                    self.pending_audio = b""
+                    speech.pending.append(text)
+                    speech.revised |= revisions(text) != revisions(speech.observed)
+                    speech.observed = ""
                 else:
                     pass
                 return

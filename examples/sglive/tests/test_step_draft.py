@@ -16,6 +16,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
+from gateway.executor.task_speech import TaskSpeech
 from playwright.async_api import Error as PlaywrightError
 from test_frame_prefill import jpeg
 
@@ -526,6 +527,38 @@ def test_drafted_payment_still_asks() -> None:
     assert run.confirm.await_args.args[0]["element"] == "Pay now"
     assert run.clicks == 1
     assert len(run.bodies) == 2
+
+
+def test_speech_during_settle_does_not_change_what_the_draft_saw() -> None:
+    async def check() -> None:
+        run = Run([FIRST, "done Friday", "retain 1\ndone Saturday"])
+        permission = run.agent.may_act
+        speech = permission.speech = TaskSpeech()
+        task = asyncio.create_task(run.answer())
+        while not run.settling:
+            assert not task.done()
+            await asyncio.sleep(0.01)
+        permission.user_speaks()
+        speech.pending.append("Saturday instead")
+        speech.revised = True
+        permission.set()
+        assert await task == "Saturday"
+        assert run.clicks == 1 and len(run.bodies) == 3
+        assert "Saturday instead" not in str(run.bodies[1])
+        assert "Saturday instead" in str(run.bodies[2])
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("selection", ["retain 1", "retain 1 9"])
+def test_draft_remembers_only_valid_selections(selection: str) -> None:
+    run = Run([f"<think>retain none</think>\n{selection}\n{FIRST}", "done ok"])
+    run.agent.may_act.speech = TaskSpeech(pending=["Saturday instead. Lunch is ready."])
+    assert asyncio.run(run.answer()) == "ok"
+    assert run.clicks == 1 and len(run.bodies) == 2
+    prompt = str(run.bodies[-1])
+    assert "Saturday instead" in prompt
+    assert ("Lunch is ready" in prompt) == (selection != "retain 1")
 
 
 def test_hold_during_settle_keeps_the_draft_from_acting() -> None:

@@ -30,7 +30,7 @@ from gateway.executor.actions import (
     risky_control,
     shortcut_tokens,
 )
-from gateway.executor.browser import LEAVE_ASKS, has_page, page_move
+from gateway.executor.browser import EMPTY_DRAFT, LEAVE_ASKS, has_page, page_move
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE, WINDOWS
 from gateway.executor.page_scripts import (
     ADDRESSES_JS,
@@ -67,6 +67,7 @@ from gateway.executor.targets import (
     name_words,
     same_target,
 )
+from gateway.executor.task_speech import can_continue
 from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page
@@ -99,6 +100,10 @@ class DropdownOpen(PlaywrightError):
 
 class NeedlessMark(PlaywrightError):
     """The model marked an ordinary send, so it decides again before the user is asked."""
+
+
+class SpeechChanged(PlaywrightError):
+    """New words reached the task while it was checking an action or reporting its answer."""
 
 
 class Unanswered(PlaywrightError):
@@ -742,8 +747,9 @@ class PageChecks:
     ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         previous, self.retry_candidate = self.retry_candidate, None
-        self.may_act.be_careful(False)
-        await self.may_act.wait()
+        may_act = self.may_act
+        may_act.be_careful(False)
+        await may_act.wait()
         if self.stopped.is_set():
             return False
         if CLIENT:
@@ -824,8 +830,24 @@ class PageChecks:
             again = any(same_target(done, action) for done in self.irreversible)
         sensitive = risky or checkout
         # Note (Jiaxin Deng): also while nobody speaks, as the user can begin after this check and before the press.
-        if sensitive or await self.may_lose(action, pressed):
-            self.may_act.be_careful()
+        speech = may_act.speech
+        if (
+            sensitive
+            or (
+                speech is not None
+                and (
+                    not can_continue(action)
+                    or (
+                        action["action"] == "type"
+                        and not await self.in_text_field(empty_draft=True)
+                    )
+                    or track_send
+                    or any(RISKY.search(one_word(str(name))) for name in names if name)
+                )
+            )
+            or await self.may_lose(action, pressed)
+        ):
+            may_act.be_careful()
         else:
             pass
         # A deletion meant for a text must not reach a file or a message, so the field is checked again right before the press.
@@ -914,12 +936,12 @@ class PageChecks:
             else:
                 pass
             # Words spoken while the risk was judged may be a stop or a change, not an answer to a question they never saw.
-            await self.may_act.wait()
+            await may_act.wait()
             if self.stopped.is_set():
                 return False
             if (
                 decision_permission is not None
-                and decision_permission != self.may_act.generation
+                and decision_permission != may_act.generation
             ):
                 raise PlaywrightError("Press interrupted before confirmation")
             else:
@@ -937,6 +959,10 @@ class PageChecks:
                 and action == previous
                 and not await self.is_risky({**action, "ask": False}, focus)
             )
+            if speech is not None and (speech.pending or not may_act.is_set()):
+                raise SpeechChanged("New speech arrived before confirmation.")
+            else:
+                pass
             if not repeated and not await self.confirm(prompt):
                 self.declined = True
                 await self.emit({"type": "declined", "action": action})
@@ -945,7 +971,7 @@ class PageChecks:
                 self.confirmed = True
         else:
             pass
-        await self.may_act.wait()
+        await may_act.wait()
         if self.stopped.is_set():
             return False
         # A spoken confirmation can itself pause the task. Watch for a new pause until the last handle is released.
@@ -1067,12 +1093,14 @@ class PageChecks:
         except asyncio.TimeoutError:
             raise PlaywrightError("The page did not answer") from None
 
-    async def in_text_field(self) -> bool:
+    async def in_text_field(self, *, empty_draft: bool = False) -> bool:
         """Whether the focus is in an input or textarea, which keeps a text the way it is typed."""
+        if empty_draft:
+            check = f"e=>[{EMPTY_DRAFT}]"
+        else:
+            check = "e=>[!!e?.matches('input,textarea')]"
         try:
-            found = await self.answered(
-                self.read_pressed("e=>[!!e?.matches('input,textarea')]")
-            )
+            found = await self.answered(self.read_pressed(check))
         except PlaywrightError:
             return False
         else:

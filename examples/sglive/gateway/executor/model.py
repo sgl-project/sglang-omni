@@ -313,6 +313,7 @@ class ModelCalls:
     before_drawing = b""
 
     lost_reply: Exception | None = None
+    speech_context: str = ""
     last_reply: str = ""
     last_reasoning: str = ""
     last_tool_calls: str = ""
@@ -1102,6 +1103,7 @@ class ModelCalls:
             f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor(self.coordinate_range)}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
             + ("\n".join(shown[-12:]) or "none")
+            + self.speech_context
         )
 
     async def step_request(

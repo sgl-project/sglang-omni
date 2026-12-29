@@ -609,8 +609,16 @@ async def height_above_page(page: Page) -> float | None:
     return None
 
 
+EMPTY_DRAFT = (
+    "!!e?.matches(':is(input:not([type]),input[type=text],textarea):read-write"
+    ":not([maxlength],[inputmode],[pattern],[autocomplete])')&&!e.value"
+)
+
+
 class BrowserActions:
     """The part of the executor that sees and acts."""
+
+    dispatch_permission: asyncio.Event | None = None
 
     def native_observation(self, target, permission, is_current):
         generation = self.page.screen_stream.generation
@@ -1242,9 +1250,14 @@ class BrowserActions:
                 return left + pixel[0], top + self.page_top + pixel[1]
 
     async def execute(self, action: dict) -> None:
+        press = self.dispatch_permission
         kind = action["action"]
         if CLICK_MARK:
             await self.mark(None)
+            if press is not None and not press.is_set():
+                raise PlaywrightError("Action interrupted by user input")
+            else:
+                pass
         if kind == "goto":
             before = self.page.url
             try:
@@ -1263,7 +1276,10 @@ class BrowserActions:
                 if "modifiers" in action
                 else []
             ):
-                await self.page.mouse.click(*self.pixel(action))
+                if press is not None and not press.is_set():
+                    raise PlaywrightError("Action interrupted by user input")
+                else:
+                    await self.page.mouse.click(*self.pixel(action))
             if CLICK_MARK:
                 await self.mark(self.pixel(action))
         elif kind == "double_click":
@@ -1340,9 +1356,12 @@ class BrowserActions:
         elif kind in ("type", "append"):
             if DESKTOP:
                 focused = None
+                draft = False
             else:
                 page = self.page
-                generation = self.may_act.generation
+                permission = self.may_act
+                generation = permission.generation
+                draft = press is not None and not permission.is_careful
             focus = "text" if DESKTOP else await self.focused_kind()
             if focus != "text":
                 while (
@@ -1354,7 +1373,9 @@ class BrowserActions:
                 self.check_uninterrupted()
             else:
                 pass
-            if focus == "press":
+            if draft and focus != "text":
+                raise PlaywrightError("The empty field lost focus")
+            elif focus == "press":
                 raise PlaywrightError(
                     f"{NOT_TYPED}, the focused control is not a text field; click a text field first"
                 )
@@ -1366,19 +1387,27 @@ class BrowserActions:
             inserted = action.pop("inserted", False)
             if not DESKTOP:
                 # Note (shichangs): a dialog may have moved focus from its opener to the editor during the wait.
-                focused = await self.answered(self.innermost())
-                self.check_typing(page, generation)
+                answered = self.answered
+                focused = await answered(self.innermost())
+                if draft and (
+                    focused is None
+                    or not await answered(focused.evaluate(f"e=>{EMPTY_DRAFT}"))
+                ):
+                    raise PlaywrightError("The draft field changed")
+                else:
+                    self.check_typing(page, generation)
                 if await fill_time_field(page, action["text"], focused):
                     return
                 await self.check_text_length(action["text"], mode=kind)
                 self.check_typing(page, generation)
                 await page.keyboard.press("ControlOrMeta+a")
-                if focused is not None and not await self.answered(
+                if focused is not None and not await answered(
                     focused.evaluate(
-                        "(e,replace)=>{if(!e.isConnected||!e.ownerDocument.hasFocus()||e.getRootNode().activeElement!==e)return false;"
+                        "(e,[replace,draft])=>{if(!e.isConnected||!e.ownerDocument.hasFocus()||e.getRootNode().activeElement!==e)return false;"
+                        f"if(draft)return {EMPTY_DRAFT};"
                         "if(replace&&e.matches('input:read-write,textarea:read-write')&&"
                         "(e.selectionStart!==0||e.selectionEnd!==e.value.length))e.select();return true}",
-                        kind == "type",
+                        [kind == "type", draft],
                     )
                 ):
                     raise PlaywrightError("Keyboard focus changed while selecting text")
