@@ -2181,6 +2181,51 @@ def test_dictation_rejects_a_comma_only_in_a_number_field() -> None:
     asyncio.run(run())
 
 
+def test_dictation_maxlength_reports_partial_input_and_follows_focus() -> None:
+    """A six-digit code used to be reported as complete even when only four digits fit."""
+
+    async def run() -> None:
+        content = (
+            '<input maxlength=4><input maxlength=2 oninput="if(this.value.length===2)this.nextElementSibling.focus()">'
+            "<input maxlength=4>"
+        )
+        async with session(content) as (gateway, client, page):
+            fields = page.locator("input")
+            await fields.first.focus()
+            await ask(gateway, "Start dictation. 123456")
+            assert await fields.first.input_value() == "1234"
+            assert client.of("action")[-1]["status"] == "failed"
+            assert "4 of 6" in client.of("action")[-1]["message"]
+            assert not client.of("done")
+            await fields.nth(1).focus()
+            await ask(gateway, "123456")
+            assert await fields.nth(1).input_value() == "12"
+            assert await fields.last.input_value() == "3456"
+            assert client.of("done")[-1]["status"] == "completed"
+
+    asyncio.run(run())
+
+
+def test_dictation_maxlength_counts_only_unselected_text() -> None:
+    """Dictation overwrote a selection with only the part of the replacement that fit."""
+
+    async def run() -> None:
+        content = '<iframe srcdoc="<textarea maxlength=4>ABCD</textarea>"></iframe>'
+        async with session(content) as (gateway, client, page):
+            field = page.frame_locator("iframe").locator("textarea")
+            await field.focus()
+            await field.evaluate("field=>field.setSelectionRange(1,3)")
+            await ask(gateway, "Start dictation. 😀A")
+            assert await field.input_value() == "ABCD"
+            assert client.of("action")[-1]["status"] == "failed"
+            await ask(gateway, "😀")
+            assert await field.input_value() == "A😀D"
+            assert not gateway.executor.handles
+            assert client.of("done")[-1]["status"] == "completed"
+
+    asyncio.run(run())
+
+
 def test_english_dictation_keeps_a_leading_decimal_point() -> None:
     """The gateway used to type .5 percent as 5 percent in the focused field."""
 
@@ -2767,6 +2812,29 @@ async def pause_before_typing(
     first = gateway.pending
     await asyncio.wait_for(paused.wait(), timeout=5)
     return first
+
+
+def test_dictation_maxlength_after_speech_resumes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A field that received focus during a pause silently dropped the end of the phrase."""
+
+    async def run() -> None:
+        async with session("<textarea></textarea><input maxlength=4>") as (
+            gateway,
+            client,
+            page,
+        ):
+            await page.focus("textarea")
+            first = await pause_before_typing(gateway, monkeypatch)
+            await page.focus("input")
+            gateway.release()
+            await asyncio.wait_for(first, timeout=5)
+            assert await page.input_value("input") == "Hell"
+            assert client.of("action")[-1]["status"] == "failed"
+            assert not client.of("done")
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("next_step", ["resume", "continue", "reload", "reload_resume"])

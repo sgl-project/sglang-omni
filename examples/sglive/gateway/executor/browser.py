@@ -10,7 +10,7 @@ import sys
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
-from typing import Protocol
+from typing import Literal, Protocol
 
 import httpx
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
@@ -817,29 +817,49 @@ class BrowserActions:
         else:
             pass
 
-    async def check_text_length(self, text: str, *, append: bool) -> None:
-        """Check the native limit before selecting or typing, including for each new part."""
-        generation = self.may_act.generation
-        page = self.page
-        limits = await self.answered(
-            self.read_pressed(
-                "field=>field?.matches('input,textarea')&&field.maxLength>=0&&"
-                "['text','search','url','tel','email','password','textarea'].includes(field.type)"
-                "?[field.localName,field.maxLength,field.value.length]:[]"
-            )
+    async def focused_field_limits(self) -> list[str | int]:
+        """An empty list while waiting for autofocus, otherwise the tag and any native limit."""
+        return await self.read_pressed(
+            "field=>!field||field.matches('body,html')?[]:"
+            "field.matches('input,textarea')&&field.maxLength>=0&&"
+            "['text','search','url','tel','email','password','textarea'].includes(field.type)"
+            "?[field.localName,field.maxLength,field.value.length,"
+            "field.selectionStart===null?field.ownerDocument.getSelection().toString().length:field.selectionEnd-field.selectionStart]"
+            ":[field.localName]"
         )
-        self.check_typing(page, generation)
+
+    async def check_text_length(
+        self,
+        text: str,
+        *,
+        mode: Literal["type", "append", "dictate"],
+        limits: list[str | int] | None = None,
+    ) -> None:
+        """Typing replaces the field, appending keeps it, and dictation replaces the selection."""
+        if limits is None:
+            generation = self.may_act.generation
+            page = self.page
+            limits = await self.answered(self.focused_field_limits())
+            self.check_typing(page, generation)
+        else:
+            pass
         # note (Songyi Li): Chromium turns line breaks in an input into spaces and drops trailing ones.
         match limits:
-            case ["input", maximum, used]:
+            case ["input", int(maximum), int(used), int(selected)]:
                 text = text.rstrip("\r\n")
-            case ["textarea", maximum, used]:
+            case ["textarea", int(maximum), int(used), int(selected)]:
                 pass
             case _:
                 return
         normalized = text.replace("\r\n", "\n")
         required = len(normalized.encode("utf-16-le", errors="surrogatepass")) // 2
-        available = max(0, maximum - used) if append else maximum
+        if mode == "dictate":
+            used -= selected
+        elif mode == "type":
+            used = 0
+        else:
+            pass
+        available = max(0, maximum - used)
         if required > available:
             raise TextTooLong(
                 f"Field maxlength={maximum}. This text needs {required} UTF-16 units "
@@ -1017,7 +1037,7 @@ class BrowserActions:
         text = action["typed"] + action["text"]
         kept = kept and await self.holds(action["typed"])
         if kept and action["text"]:
-            await self.check_text_length(action["text"], append=True)
+            await self.check_text_length(action["text"], mode="append")
             await self.enter_text(action["text"], action["inserted"])
             kept = not action["final"] or await self.holds(text)
         else:
@@ -1289,7 +1309,7 @@ class BrowserActions:
                 self.check_typing(page, generation)
                 if await fill_time_field(page, action["text"], focused):
                     return
-                await self.check_text_length(action["text"], append=kind == "append")
+                await self.check_text_length(action["text"], mode=kind)
                 self.check_typing(page, generation)
                 await page.keyboard.press("ControlOrMeta+a")
                 if focused is not None and not await self.answered(
