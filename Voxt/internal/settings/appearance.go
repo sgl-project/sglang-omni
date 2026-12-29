@@ -3,6 +3,7 @@ package settings
 // Appearance: the main window's visual settings.
 type Appearance struct {
 	Theme              string  `json:"theme"`              // "system" | "light" | "dark" | "transparent"
+	CardTint           string  `json:"cardTint,omitempty"` // optional #rrggbb tint for floating cards
 	Palette            string  `json:"palette"`            // user-selected color as #rrggbb
 	WindowTransparency int     `json:"windowTransparency"` // percent, used in transparent mode
 	Scale              float64 `json:"scale"`              // UI scale, 0.9–1.25 (1 = 100 %)
