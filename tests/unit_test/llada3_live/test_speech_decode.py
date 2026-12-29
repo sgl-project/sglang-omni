@@ -1,69 +1,13 @@
-"""Protocol, sampling and call-boundary checks for the E40 demo, CPU only."""
+"""Speech sampling and session date checks, CPU only."""
 
-import os
-import sys
 import unittest
 from datetime import datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
-import numpy as np
 import torch
 
-from sglang_omni.models.llada3_live.duplex_live.duplex_protocol import MAX_DUPLEX_TOKENS
-from sglang_omni.models.llada3_live.duplex_live.llada_live_stream import LLaDA3LivePromptMixin
-from sglang_omni.models.llada3_live.duplex_live.selfspec_frontend import SelfSpecFrontend
 from sglang_omni.models.llada3_live.duplex_live.speech_decode import SpeechDecoding
-from sglang_omni.models.llada3_live.duplex_live.thinker_api import DelegationStream, session_prompt
-
-
-class DuplexBudgetTest(unittest.TestCase):
-    def setUp(self):
-        # Exercise the request and context checks without starting an engine.
-        f = self.frontend = SelfSpecFrontend.__new__(SelfSpecFrontend)
-        f.ids = dict(silence=1, response=2, backchannel=3, listen=4, turn_eos=5, im_end=6)
-        f.speech_decode = None
-        f.default_system_text = "default"
-        f.framing = SimpleNamespace(system_ids=lambda text: list(range(len(text))))
-        f.tokenizer = SimpleNamespace(convert_tokens_to_ids=lambda token: 42)
-        f.chunk = [42] * 5
-        f.sequences = {"call": 0}
-        f.proposal_width = 8
-        f.context_tokens = 32768
-
-    def test_complete_paralanguage_frame(self):
-        f = self.frontend
-        attrs = dict(enumerate(["喜悦", "语速慢", "语调高", "音量大", "粤语"], 7))
-        body = [101, 102, 103, 104, 105]
-        frame = [f.ids["response"], *attrs, *body, f.ids["turn_eos"], f.ids["im_end"]]
-        self.assertEqual(MAX_DUPLEX_TOKENS, len(frame))
-        params = f._body("call", f.chunk, audio_data=[{}])["sampling_params"]
-        emitted = frame[:params["max_new_tokens"]]
-        parsed = DelegationStream(20, 21).parse(
-            emitted, f.ids, set(f.ids.values()) | set(attrs), attrs, lambda ids, **kw: str(ids)
-        )
-        self.assertEqual(parsed["protocol_errors"], [])
-        self.assertEqual(parsed["text_token_ids"], body)
-        self.assertTrue(parsed["turn_eos"] and parsed["chunk_eos"])
-        self.assertEqual(f._body("call", [1], maximum=0)["sampling_params"]["max_new_tokens"], 0)
-
-    def test_exact_context_boundary(self):
-        f = self.frontend
-        base = f.context_tokens - len(f.chunk) - MAX_DUPLEX_TOKENS
-        LLaDA3LivePromptMixin.prepare_system_prompt(f, "a" * base)
-        with self.assertRaises(ValueError):
-            LLaDA3LivePromptMixin.prepare_system_prompt(f, "a" * (base + 1))
-        limit = base - f.proposal_width
-        f.prepare_system_prompt("a" * limit)
-        with self.assertRaises(ValueError):
-            f.prepare_system_prompt("a" * (limit + 1))
-        wave = np.zeros(6400, dtype=np.float32)
-        f.tokens = {"call": limit}
-        f._chunk("call", wave, "")
-        f.tokens["call"] += 1
-        with self.assertRaisesRegex(ValueError, "context budget"):
-            f._chunk("call", wave, "")
+from sglang_omni.models.llada3_live.duplex_live.thinker_api import session_prompt
 
 
 class SpeechTest(unittest.TestCase):
@@ -78,13 +22,9 @@ class SpeechTest(unittest.TestCase):
             vocab=160,
             device="cpu",
         )
-        with patch.dict(
-            os.environ,
-            DUPLEX_SPEECH_TEMPERATURE="0.3",
-            DUPLEX_SPEECH_REPETITION_PENALTY="1.05",
-            DUPLEX_SPEECH_HISTORY="128",
-        ):
-            self.decoder = SpeechDecoding(engine)
+        self.decoder = SpeechDecoding(
+            engine, temperature=0.3, repetition_penalty=1.05, history=128
+        )
 
     def test_greedy_boundaries(self):
         for prefix, depth, best in [

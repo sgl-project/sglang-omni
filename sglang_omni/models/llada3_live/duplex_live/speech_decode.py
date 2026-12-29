@@ -1,20 +1,26 @@
 """Sampling for spoken text in the streaming LLaDA-Live demo, scoped to one answer."""
-import os
-
 import torch
 
 
 class SpeechDecoding:
-    def __init__(self, engine):
-        self.temperature = float(os.getenv("DUPLEX_SPEECH_TEMPERATURE", "0"))
-        self.top_p = float(os.getenv("DUPLEX_SPEECH_TOP_P", "1"))
-        self.top_k = int(os.getenv("DUPLEX_SPEECH_TOP_K", "-1"))
-        self.penalty = float(os.getenv("DUPLEX_SPEECH_REPETITION_PENALTY", "1"))
-        self.window = int(os.getenv("DUPLEX_SPEECH_HISTORY", "128"))
+    def __init__(
+        self,
+        engine,
+        temperature=0.0,
+        top_p=1.0,
+        top_k=-1,
+        repetition_penalty=1.0,
+        history=128,
+    ):
+        self.temperature = temperature
+        self.top_p = top_p
+        self.top_k = top_k
+        self.penalty = repetition_penalty
+        self.window = history
         if not (0 <= self.temperature <= 2 and 0 < self.top_p <= 1
                 and (self.top_k == -1 or 1 <= self.top_k <= engine.assigned_vocab)
                 and 1 <= self.penalty <= 2 and 1 <= self.window <= 1024):
-            raise ValueError("Invalid DUPLEX_SPEECH decoding parameters")
+            raise ValueError("Invalid speech decoding parameters")
         self.sampling = dict(temperature=self.temperature, top_p=self.top_p, top_k=self.top_k)
         self.stats = dict(**self.sampling, repetition_penalty=self.penalty,
                           history_tokens=self.window, scope="current answer, spoken text only")
