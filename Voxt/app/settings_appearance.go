@@ -50,7 +50,7 @@ func textAndWindowSettings(c *ui.Context, state settingsAppearanceViewState, fon
 	}
 	settingGroup(c, "", func() {
 		fontRow(c, state, actions, local)
-		settingRow(c, "scale", i18n.T("Interface size"), "", func() {
+		settingRow(c, "scale", i18n.T("Interface size"), i18n.T("Font size for the main window and cards"), func() {
 			if segmented(c.Key("scale-seg"), &local.scale, state.ScaleOptions...).Label(i18n.T("Interface size")).Changed() {
 				actions.setInterfaceScale(state.ScaleValues[local.scale])
 			}

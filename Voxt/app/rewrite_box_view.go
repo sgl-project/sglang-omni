@@ -77,10 +77,12 @@ var newBoxNativeWindow = func(options mygo.WindowOptions) boxDropWindow { return
 func newBoxWindow(view func() (rewriteBoxViewState, *rewriteBoxLocalUI), actions rewriteBoxActions, options mygo.WindowOptions) boxWindow {
 	options.Content = hudContent(func(context *ui.Context) {
 		state, local := view()
-		rewriteBoxView(context, state, actions, local)
-		if actions.drawn != nil {
-			actions.drawn()
-		}
+		scaledCardView(state.scale, func(context *ui.Context) {
+			rewriteBoxView(context, state, actions, local)
+			if actions.drawn != nil {
+				actions.drawn()
+			}
+		})(context)
 	})
 	options.Vibrancy = mygo.VibrancyHUD
 	options.NonActivating = false // it takes typing; an ordinary window: a click brings VoxtNew in front

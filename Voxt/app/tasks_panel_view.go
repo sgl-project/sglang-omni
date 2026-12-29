@@ -43,12 +43,16 @@ type taskPanelLook struct {
 	Radius  float32
 	Alpha   float32
 	Motion  bool
+	scale   float64
 }
 
 func taskPanelContent(state func() (taskPanelViewState, bool), actions taskPanelActions, local *tasksLocalUI, look func() taskPanelLook) mygo.Content {
 	return hudContent(func(c *ui.Context) {
 		if s, active := state(); active {
-			taskPanelView(c, &s, actions, local, look())
+			look := look()
+			scaledCardView(look.scale, func(c *ui.Context) {
+				taskPanelView(c, &s, actions, local, look)
+			})(c)
 		}
 	})
 }
