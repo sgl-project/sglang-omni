@@ -153,11 +153,13 @@ Validated on Linux with 24 GB Intel Arc Pro B60 cards, `torch==2.14.0+xpu` and S
    hf download openbmb/MiniCPM-o-4_5 --local-dir $W/models/MiniCPM-o-4_5
    ```
 
-2. Start the services. Qwen3.8-27B takes cards 0-3, the MiniCPM-o thinker card 4, and its other stages and Qwen3-ASR card 5; `LLM_BASE_GPU`, `FRONT_GPU` and `SHARED_GPU` choose others. Logs are in `$W/logs`.
+2. Start the services. Qwen3.8-27B takes cards 0-3, the MiniCPM-o thinker card 4, and its other stages and Qwen3-ASR card 5; `LLM_BASE_GPU`, `FRONT_GPU`, `SHARED_GPU` and `ASR_GPU` choose others. With a seventh card, `ASR_GPU=6` keeps speech recognition from slowing the voice. Logs are in `$W/logs`.
 
    ```bash
    SGLIVE_DEVICE=xpu WORK_DIR=$W bash $W/src/sglang-omni/examples/sglive/scripts/serve_models.sh
    ```
+
+   For faster responses, set `LLM_PYTHON` to the Python of a separate environment with SGLang 1.0.1. The 27B then keeps its prefix cache and drafts tokens, and the first action comes about 1.9 s after the end of speech instead of 5.4-6.0 s.
 
 3. Start the gateway from this folder and open the [Intel XPU client](client_xpu/README.md) at `http://127.0.0.1:8900/xpu`, or the page above at `http://127.0.0.1:8900`:
 

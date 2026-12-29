@@ -30,22 +30,23 @@ The page talks to the gateway only. The models run on the XPU cards behind the g
 
 ## What the page does
 
-- **Backend status**: the device, card count and attention backend that the router's SGLang server reports at `/server_info`. The speech recognition and front servers do not report their device, so the page does not show one for them. A device other than `xpu` is marked red.
-- **Connection**: connects by itself, reconnects after 0.5 s to 8 s when the gateway goes away, and turns the microphone off when the connection closes.
-- **Talk**: microphone with a level meter, typed requests, answers to the agent's questions, Stop, and confirmation of risky actions.
-- **Voice**: a voice from the folder, or a recording of up to 30 s that the browser can decode. MiniCPM-o reads its voice only when a session opens, so a change opens the voice session again and the front forgets what it heard. An uploaded recording stays in the gateway's memory until it stops, and goes only to the front server.
+- **Any website**: type an address, or words to search for, or pick one of the sites. Back, forward, reload and tabs work as in a browser. The page opens `http` and `https` addresses only.
+- **Direct control**: click, scroll and type on the screen yourself. Doing so stops a running task. The picture comes from Chromium's screencast over a WebSocket of its own.
+- **Suggestions**: requests that fit the website in front, below the text box. A click puts one into the box to edit or send.
+- **Talk**: microphone with a level meter, typed requests, answers to the agent's questions, Stop (also Esc), and confirmation of risky actions.
+- **One voice**: every open page used to play the replies, and the microphone of one heard the other. Now only the window that used the voice last plays and listens; another one offers "Use the voice in this window", which turns the microphone of the first one off. While an XPU page has the voice, main's page stays silent until its microphone is turned on.
+- **Voice**: a voice from the folder, with its recording to listen to, or a recording of up to 30 s that the browser can decode. MiniCPM-o reads its voice only when a session opens, so a change opens the voice session again and the front forgets what it heard. An uploaded recording stays in the gateway's memory until it stops, and goes only to the front server.
+- **Clear session**: stops the task and forgets the conversation, also in the front.
 - **Live subtitles**: off by default. While you speak, the speech so far is transcribed about once a second for display, which gives the recognizer one more request each time. The gateway acts on its own transcript only.
-- **Conversation, task and screen**: transcripts, spoken replies, each action with its result, and the screen preview.
+- **Backend status**: the device, card count and attention backend that the router's SGLang server reports at `/server_info`. The speech recognition and front servers do not report their device, so the page does not show one for them. A device other than `xpu` is marked red.
 - **Timing**: seconds from the detected end of speech, or from sending a typed request, to the transcript, the task, the first action, the first reply audio and the end, measured in the page.
 
 ## Not supported
 
-- Choosing, connecting or disconnecting the browser that the agent operates. The gateway opens it at the start (`--start-url`, `--browser-profile`).
+- Choosing the browser that the agent operates. The gateway opens Chromium at the start (`--start-url`, `--browser-profile`).
+- Copying text or files out of the operated browser, and its sound.
 - Choosing the microphone or speaker, and a Chinese page. Main's page has both.
-- Playing a sample of a voice.
 - Stereo speech from `--tts-base-url`.
-
-While the microphone is off, the front refuses further screen frames with `unit frame count exceeds limit`, because it counts them against the audio it received. The page shows this once. Spoken replies go on when you talk again.
 
 ## Files
 
@@ -53,10 +54,13 @@ While the microphone is off, the front refuses further screen frames with `unit 
 | --- | --- |
 | `index.html`, `css/client.css` | Layout |
 | `js/app.js` | Controls and gateway events |
-| `js/config.js` | Backend status, voice and subtitle requests |
+| `js/screen.js` | Screen picture, mouse and keyboard |
+| `js/suggestions.js` | Websites and suggested requests |
+| `js/config.js` | Backend status, voice, subtitle and clear requests |
 | `js/connection.js` | WebSocket and reconnection |
 | `js/audio.js`, `js/microphone-worklet.js` | Capture, playback, recording conversion |
 | `js/subtitles.js`, `js/timing.js` | Live subtitles, turn timing |
-| `../gateway/xpu.py` | Serves the page and answers `/xpu/config`, `/xpu/voice`, `/xpu/recording` and `/xpu/caption` |
+| `../gateway/xpu.py` | Serves the page and answers its requests under `/xpu/` |
+| `../gateway/xpu_screen.py` | Streams the browser's picture and passes on mouse, keyboard and addresses |
 | `../gateway/front_voice.py` | Opens the front session with the chosen voice |
-| `../tests/test_client_xpu.py`, `../tests/test_front_voice.py` | Tests |
+| `../tests/test_client_xpu.py`, `../tests/test_xpu_screen.py`, `../tests/test_front_voice.py` | Tests |

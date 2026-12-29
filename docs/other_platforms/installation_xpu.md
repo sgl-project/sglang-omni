@@ -1109,7 +1109,7 @@ The forced-alignment worker has no XPU path of its own and runs on the CPU.
 
 The three model services of [SGLive](../cookbook/sglive.md) run on XPU without XPU-specific code. The gateway runs on the CPU of the machine whose screen it operates. Download `Qwen/Qwen3.8-27B`, `Qwen/Qwen3-ASR-1.7B` and `openbmb/MiniCPM-o-4_5`, then run the commands below from the repository root.
 
-The services need six 24 GB cards. Qwen3.8-27B takes 55.6 GB in BF16, so it runs tensor parallel over four. The MiniCPM-o front takes a fifth card for its thinker and shares the sixth with Qwen3-ASR. `SGLIVE_DEVICE=xpu WORK_DIR=/path/to/work bash examples/sglive/scripts/serve_models.sh` runs the same three commands; `LLM_BASE_GPU`, `FRONT_GPU` and `SHARED_GPU` move them to other cards.
+The services need six 24 GB cards. Qwen3.8-27B takes 55.6 GB in BF16, so it runs tensor parallel over four. The MiniCPM-o front takes a fifth card for its thinker and shares the sixth with Qwen3-ASR. `SGLIVE_DEVICE=xpu WORK_DIR=/path/to/work bash examples/sglive/scripts/serve_models.sh` runs the same three commands; `LLM_BASE_GPU`, `FRONT_GPU`, `SHARED_GPU` and `ASR_GPU` move them to other cards. With a seventh card, `ASR_GPU=6` keeps Qwen3-ASR from competing with the front's voice.
 
 **Launch**
 
@@ -1136,7 +1136,8 @@ sgl-omni serve \
 ```
 
 - Decode graphs are opt-in on XPU. On four Arc Pro B60s they cut the 27B's decode from 87-127 ms to 48 ms per token, and the `intel_xpu` attention backend cut it to 37 ms, both with identical greedy output. Across ranks the graphs are correct only with oneCCL 2022.1.2, as the [Nemotron Transcribe section](#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel) explains; on 2022.1.1 leave out `--cuda-graph-backend-decode full`.
-- The `intel_xpu` backend needs `--disable-radix-cache` for this model: with the prefix cache on, the server stops with `MambaComponent requires page_size=1 when mamba_extra_buffer is disabled, got 128`. With it off, leave the gateway's `LISTEN_PREFILL` unset, because a prefilled screen is not reused.
+- On SGLang 1.0.0 the `intel_xpu` backend needs `--disable-radix-cache` for this model: with the prefix cache on, the server stops with `MambaComponent requires page_size=1 when mamba_extra_buffer is disabled, got 128`. With it off, leave the gateway's `LISTEN_PREFILL` unset, because a prefilled screen is not reused.
+- SGLang 1.0.1 has the prefix cache and `intel_xpu` together. Install it in an environment of its own, because SGLang-Omni stays on 1.0.0, and pass its Python as `LLM_PYTHON` to `serve_models.sh`, which then also turns on the 27B's MTP drafting. On four Arc Pro B60s the time from the end of speech to the first action fell from 5.4-6.0 s to 2.4-2.5 s with the prefix cache, and to 1.9 s with drafting as well.
 - Qwen3-ASR loads its DFlash draft by default when it is served by its Hub ID or from a Hugging Face cache snapshot. The command turns it off to keep the memory measured here. The cookbook's `--mem-fraction-static 0.06` is a share of an H200 and refuses to start on a 24 GB card.
 
 **Gateway**
@@ -1148,7 +1149,7 @@ cd examples/sglive
 python -m gateway --front-ws ws://127.0.0.1:28900/v1/realtime
 ```
 
-When the XPU host is remote, add `-L 28900:127.0.0.1:28900` to the cookbook's `ssh` tunnel, which forwards only 28902 and 28903. The [SGLive README](https://github.com/sgl-project/sglang-omni/tree/main/examples/sglive#intel-xpu) has the setup step by step and the choice of the front's voice. With the gateway running, `http://127.0.0.1:8900/xpu` is the Intel XPU client, which shows the device that the 27B's server reports.
+When the XPU host is remote, add `-L 28900:127.0.0.1:28900` to the cookbook's `ssh` tunnel, which forwards only 28902 and 28903. The [SGLive README](https://github.com/sgl-project/sglang-omni/tree/main/examples/sglive#intel-xpu) has the setup step by step and the choice of the front's voice. With the gateway running, `http://127.0.0.1:8900/xpu` is the Intel XPU client, where you can open any website, operate it by mouse, keyboard or voice, and see the device that the 27B's server reports.
 
 **Expected result:** Spoken into the gateway as recorded 16 kHz speech, "Please fill in the form. The name is Ada Lovelace, the email is ada at example dot com. Choose the Agents track, tick the vegetarian lunch box, then submit it." makes `examples/sglive/testpage/form.html` show `SUBMITTED {"name":"Ada Lovelace","email":"ada@example.com","track":"Agents","lunch":true}`, while the front answers by voice. Over eight spoken requests on Arc Pro B60 the first action came 5.1-7.4 s after the end of speech, most of it the prefill of the 1,400-2,400-token router and screenshot prompts, and "等等" stopped a running task within 0.4-0.7 s. Only the browser mode was validated, on the Linux XPU host.
 
