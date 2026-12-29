@@ -530,6 +530,12 @@ void Qwen3Decoder::DecodeGreedyBatch(
         cache.KeepRows(keep, minimum_pad_tokens);
       }
       pad_counts = make_pad_counts();
+#ifdef __APPLE__
+      // Note (YJmodZ): the smaller batch's buffers fit none of the larger
+      // one's, which would otherwise stay cached; keep CUDA free of stream
+      // syncs.
+      mx::clear_cache();
+#endif
     } else {
     }
   }
