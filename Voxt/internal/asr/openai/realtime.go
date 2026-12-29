@@ -91,14 +91,14 @@ func (c *Client) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, e
 	if c.model == LiveModel {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
-	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
-		HTTPClient: client,
-		HTTPHeader: headers,
-	})
+	conn, _, err := asr.Dial(ctx, ID, wsURL, asr.WSOptions{Client: client, Header: headers})
 	if err != nil {
-		return nil, asr.HideKey(&asr.Error{Kind: asr.KindNetwork, Provider: ID, Retryable: true, Detail: "realtime dial", Err: err}, c.key)
+		// Keep the classification and retry policy, never the server's refusal body.
+		if e, ok := err.(*asr.Error); ok && e.Status != 0 {
+			e.Code, e.Detail = "", "realtime handshake refused"
+		}
+		return nil, asr.HideKey(err, c.key)
 	}
-	conn.SetReadLimit(4 << 20)
 
 	inRate := req.SampleRate
 	if inRate <= 0 {
@@ -554,31 +554,9 @@ func (s *realtimeStream) readLoop(ctx context.Context) {
 				return
 			}
 
-		case "conversation.item.input_audio_transcription.failed":
-			code, msg := "transcription_failed", "realtime transcription failed"
-			if ev.Error != nil {
-				if ev.Error.Code != "" {
-					code = ev.Error.Code
-				}
-				if ev.Error.Message != "" {
-					msg = ev.Error.Message
-				}
-			}
-			s.emitTerminal(asr.Event{
-				Kind: asr.EventError,
-				Err:  asr.HideKey(asr.Errorf(ID, asr.KindProtocol, "%s: %s", code, msg), s.key),
-			}, abandoned)
-			return
-
-		case "error":
-			code := ""
-			msg := "realtime error"
-			if ev.Error != nil {
-				code = ev.Error.Code
-				msg = ev.Error.Message
-			}
+		case "error", "conversation.item.input_audio_transcription.failed":
 			// Ignore harmless commit-empty error at Finish when earlier VAD turns already finished.
-			if code == "input_audio_buffer_commit_empty" {
+			if ev.Type == "error" && ev.Error != nil && ev.Error.Code == "input_audio_buffer_commit_empty" {
 				s.mu.Lock()
 				s.commitPending = false
 				canFinish := s.allItemsCompletedLocked()
@@ -591,7 +569,7 @@ func (s *realtimeStream) readLoop(ctx context.Context) {
 			}
 			s.emitTerminal(asr.Event{
 				Kind: asr.EventError,
-				Err:  asr.HideKey(asr.Errorf(ID, asr.KindProtocol, "%s: %s", code, msg), s.key),
+				Err:  asr.HideKey(ev.rejection(s.model), s.key),
 			}, abandoned)
 			return
 		}

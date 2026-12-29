@@ -53,6 +53,7 @@ func (c *Client) transcriptionSettings(req asr.StreamRequest) (map[string]any, m
 	var languages, keywords []string
 	for _, tag := range append([]string{req.Lang}, req.LanguageHints...) {
 		code := lang.Canonical(tag)
+		// The Realtime guide also lists yue (Cantonese) among supported ISO 639-3 hints.
 		if (len(code) == 2 || code == "yue") && !slices.Contains(languages, code) {
 			languages = append(languages, code)
 		}
@@ -103,7 +104,7 @@ func awaitLiveSession(ctx context.Context, conn *websocket.Conn) error {
 		case "session.created":
 			continue
 		case "error":
-			return liveRejection(reply.rtServerEvent)
+			return reply.rejection(LiveModel)
 		case "session.updated":
 			in := reply.Session.Audio.Input
 			model := in.Transcription.Model
@@ -126,18 +127,20 @@ func privateClose(err error) error {
 	return err
 }
 
-// A service error can quote a private prompt or a dictionary entry.
-func liveRejection(ev rtServerEvent) error {
-	kind := asr.KindProtocol
+func (ev rtServerEvent) rejection(model string) error {
 	if ev.Error != nil {
 		switch ev.Error.Code {
 		case "invalid_api_key":
-			kind = asr.KindAuth
+			return asr.Errorf(ID, asr.KindAuth, "realtime authentication failed")
 		case "rate_limit_exceeded", "insufficient_quota":
-			kind = asr.KindQuota
+			return asr.Errorf(ID, asr.KindQuota, "realtime limit reached")
+		}
+		// Preserve legacy diagnostics. Live errors can quote private prompts and keywords.
+		if model != LiveModel {
+			return asr.Errorf(ID, asr.KindProtocol, "%s: %s", ev.Error.Code, ev.Error.Message)
 		}
 	}
-	return asr.Errorf(ID, kind, "live transcription request rejected")
+	return asr.Errorf(ID, asr.KindProtocol, "realtime transcription request rejected")
 }
 
 func (s *realtimeStream) partial(ev rtServerEvent) {
@@ -156,7 +159,7 @@ func (s *realtimeStream) partial(ev rtServerEvent) {
 func (s *realtimeStream) liveEvent(ev rtServerEvent) (bool, error) {
 	switch ev.Type {
 	case "error", "conversation.item.input_audio_transcription.failed":
-		return false, liveRejection(ev)
+		return false, ev.rejection(s.model)
 	case "input_audio_buffer.committed", "conversation.item.input_audio_transcription.completed", "conversation.item.input_audio_transcription.delta":
 	default:
 		return false, nil

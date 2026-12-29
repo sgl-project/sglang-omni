@@ -133,6 +133,7 @@ func TestLiveTranscribeSetup(t *testing.T) {
 		{"unexpected VAD", strings.Replace(liveSession, "null", `{"type":"server_vad"}`, 1), asr.KindProtocol},
 		{"wrong model", strings.Replace(liveSession, LiveModel, "other", 1), asr.KindProtocol},
 		{"bad key", `{"type":"error","error":{"code":"invalid_api_key","message":"private prompt"}}`, asr.KindAuth},
+		{"rate limited", `{"type":"error","error":{"code":"rate_limit_exceeded","message":"private prompt"}}`, asr.KindQuota},
 		{"closed", "", asr.KindNetwork},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
