@@ -96,6 +96,19 @@ PAGE_KEYS = {
     **dict.fromkeys(("alt+arrowright", "meta+]", "browserforward"), "go_forward"),
     **dict.fromkeys(("f5", "meta+r", "control+r", "browserrefresh"), "reload"),
 }
+# Note (Jiaxin Deng): in a real browser the typing after these goes to its find bar, address bar or new tab, not the page.
+BROWSER_FIELD_KEYS = frozenset(
+    ("f3", "f6", "alt+d")
+    + tuple(f"meta+{key}" for key in "fgklnt")
+    # On a Mac, Control+k, Control+n and Control+t edit the text or move the caret.
+    + tuple(
+        f"control+{key}" for key in ("fgl" if sys.platform == "darwin" else "fgklnt")
+    )
+)
+WATCH_KEYS_JS = (
+    "()=>{let last;const see=e=>{if(!/^(Control|Meta|Alt|Shift)$/.test(e.key))last=e};addEventListener('keydown',see,true);"
+    "return ()=>{removeEventListener('keydown',see,true);return last?last.defaultPrevented:null}}"
+)
 # Whether the page asks before it is left, as one with unsaved text does.
 LEAVE_ASKS = "(()=>{const e=document.createEvent('BeforeUnloadEvent');e.initEvent('beforeunload',false,true);dispatchEvent(e);return e.defaultPrevented||!!e.returnValue})()"
 EDITS_TEXT_OR_FRAME = (
@@ -431,6 +444,30 @@ async def find_open_select(page: Page) -> ElementHandle | None:
     return None
 
 
+async def page_handles(page: Page, shortcut: str) -> bool:
+    """Press shortcut and tell whether the page or one of its frames kept it from the browser.
+
+    A key that no frame saw was taken by a listener of the page before ours, or its frame is gone.
+    """
+    watches = await asyncio.gather(
+        *(
+            asyncio.wait_for(frame.evaluate_handle(WATCH_KEYS_JS), 1)
+            for frame in page.frames
+        ),
+        return_exceptions=True,
+    )
+    await page.keyboard.press(shortcut)
+    handled = await asyncio.gather(
+        *(
+            asyncio.wait_for(watch.evaluate("read=>read()"), 1)
+            for watch in watches
+            if not isinstance(watch, BaseException)
+        ),
+        return_exceptions=True,
+    )
+    return False not in handled
+
+
 async def press_shortcut(page: Page, shortcut: str) -> str | None:
     """Release keys Playwright pressed before it rejected an unknown key. Returns go_back, go_forward or reload when the key did that."""
     shortcut = normalize_shortcut(shortcut, desktop=DESKTOP)
@@ -452,6 +489,7 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
         shortcut = "+".join((*held, key.translate(SHIFTED_KEYS)))
     else:
         pass
+    handled = True
     try:
         if not DESKTOP and not held and key == "Escape":
             field = await find_open_select(page)
@@ -468,6 +506,12 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
                         await field.dispose()
             else:
                 await page.keyboard.press(shortcut)
+        elif (
+            not DESKTOP
+            and shortcut.lower().replace("controlormeta", "meta").replace("shift+", "")
+            in BROWSER_FIELD_KEYS
+        ):
+            handled = await page_handles(page, shortcut)
         else:
             await page.keyboard.press(shortcut)
     except PlaywrightError:
@@ -479,6 +523,14 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
                 break
             shortcut = shortcut[separator_index + 1 :]
         raise
+    if not handled:
+        # Note (Jiaxin Deng): the focus stays in the page, so the search text and Enter after this would submit its form.
+        raise PlaywrightError(
+            "there is no find bar, address bar or new tab to type in here; "
+            "scroll to look for something, or use goto URL"
+        )
+    else:
+        pass
 
 
 @asynccontextmanager
