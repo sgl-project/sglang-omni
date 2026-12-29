@@ -1210,7 +1210,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 "page_silent"
                                 if STOPPED_NOTE
                                 in history_parts(recent_screen_actions[-1])[1]
-                                else "no_effect"
+                                else "step_failed" if repeated_failure else "no_effect"
                             ),
                             "answer": f"Stuck: '{history_parts(recent_screen_actions[-1])[0]}' "
                             + (
@@ -1221,7 +1221,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     f"was done {SMALL_CHANGE_REPEATS} times and changed little on the screen."
                                     if only_small
                                     else (
-                                        "failed three times without changing the screen."
+                                        f"failed three times: {last_failure}"
                                         if repeated_failure
                                         else "has no effect."
                                     )
