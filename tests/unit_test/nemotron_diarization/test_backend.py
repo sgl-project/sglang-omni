@@ -147,6 +147,33 @@ def test_reused_attention_masks_preserve_each_valid_length() -> None:
         torch.testing.assert_close(actual, positions < valid_length)
 
 
+@pytest.mark.skipif(
+    not hasattr(torch, "npu") or not torch.npu.is_available(), reason="requires an NPU"
+)
+def test_npu_attention_excludes_padded_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The offline profile can include a 340-frame chunk and 40 frames of lookahead.
+    with torch.device("meta"):
+        encoder = TransformerEncoder(max_frames=380)
+    encoder.final_norm.to_empty(device="npu")
+    attention = encoder.layers[0].attn
+    attention.w_qkv = torch.nn.Identity()
+    attention.out_proj = torch.nn.Identity()
+    monkeypatch.setattr(encoder.pos_enc, "forward", lambda query, key: (query, key))
+    generator = torch.Generator().manual_seed(13)
+    for frame_count in range(372, 381):
+        valid_length = frame_count - 3
+        mask = encoder.attention_mask(frame_count, valid_length)
+        packed_qkv = torch.randn(1, frame_count, 3, 8, 64, generator=generator)
+        query, key, value = packed_qkv.permute(2, 0, 3, 1, 4).unbind()
+        expected = torch.nn.functional.scaled_dot_product_attention(
+            query, key[:, :, :valid_length], value[:, :, :valid_length]
+        )
+        actual = attention(packed_qkv.flatten(2).to("npu"), encoder.pos_enc, mask)
+        torch.testing.assert_close(
+            actual.cpu(), expected.transpose(1, 2).flatten(2), rtol=1e-5, atol=2e-6
+        )
+
+
 @pytest.mark.parametrize("deterministic", [False, True])
 def test_model_compiler_policy_leaves_other_models_unchanged(
     deterministic: bool,
