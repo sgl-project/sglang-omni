@@ -97,6 +97,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Apply to features names a model that is not ready**: "OpenAI Transcribe, API key needed" instead of its internal id.
 - **The dictionary switch for speech recognition says what it sends**: which features share it, and that your personal dictionary is not sent. Dictionary settings has it under the same name. Meta Muse now gets the most recently changed terms, about 100 English words or Chinese characters, where it got all of them.
 - **Voxt’s clean-up rules have a switch** in Settings › Transcribe: turn them off to send only your own rules. It was in the settings file only.
+- **A first or last sentence that is mostly a number is kept**: when the language model left out the tags around its answer, Transcribe took a sentence such as “Call me at 415-555-0132.” for the model's own words, as you had said the number in words, and dropped it. The items of a list, such as “牛奶 3 盒”, went the same way.
 - **A larger box for rules**: a feature’s rules open in a box of 700 by 400 points instead of 516 by 160.
 - **About the speech is only for hearing you**: correcting a meeting no longer reads it as what that meeting is about. The context you write for a meeting is still used.
 - **Find in settings finds a group by its title**: a search for a group’s name, such as Features in the sidebar, shows its settings. Before, the count said 1 match while the page said nothing matched.
@@ -235,6 +236,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **「应用到功能」会写出还不能用的模型叫什么、缺什么**：例如「OpenAI Transcribe，需要 API Key」，以前只显示内部编号。
 - **词典给语音识别用的开关写清了发送什么**：哪些功能共用，以及个人词典不会发送。“词典设置”里的同一个开关也改用这个名字。Meta Muse 现在只收最近改过的词条，约 100 个英文单词或汉字，以前会收到全部。
 - **Voxt 自带的整理规则有了开关**：在“设置 › 转录”里关闭后，只发送你自己的规则。以前只能在设置文件里改。
+- **以数字为主的开头句和结尾句会保留**：以前语言模型漏写答案外面的标签时，转录会把“改到 15:30。”这样的句子当成模型自己的话删掉，因为你说的是“下午三点半”，原话里没有这些数字。清单里“牛奶 3 盒”这样的几项也会这样丢掉。
 - **规则编辑框变大**：从 516 × 160 点改为约 700 × 400 点。
 - **“关于说话内容”只用于语音识别**：校对会议时不再把它当成这场会议的内容。你给某场会议写的背景仍会用到。
 - **在设置中查找能按分组标题找到设置**：搜索分组的名字，例如“侧边栏显示的功能”，会显示这一组设置。以前计数写着“1 处”，页面却说没有匹配的内容。

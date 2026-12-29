@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -45,6 +46,73 @@ func inputShare(seg, in string) float64 {
 	return float64(hit) / float64(len(s)-1)
 }
 
+// writtenNumber is a number as the clean-up writes it, with a short unit: the
+// spoken text has it in words ("下午三点半" → "15:30", "五百毫秒" → "500ms").
+var writtenNumber = regexp.MustCompile(`\p{Nd}+\s?(?:[a-zA-Z]{1,4}\b|\p{Han})?`)
+
+// explained is how a model quotes or points at a number that it changed
+// (“三点半” → “15:30”): a remark, no cleaned text.
+var explained = regexp.MustCompile(`["“”„«»「」『』→⇒]|['‘>=]\s*\p{Nd}`)
+
+// spokenNumber reports whether a sentence is the cleaned text of a spoken
+// number: without its digits, it is mostly the input's words.
+func spokenNumber(sentence, in string) bool {
+	if explained.MatchString(sentence) {
+		return false
+	}
+	hit, all := 0.0, 0.0
+	for i, words := range writtenNumber.Split(sentence, -1) {
+		f := folded(words)
+		if pairs := float64(len([]rune(f)) - 1); pairs > 0 {
+			hit, all = hit+pairs*inputShare(f, in), all+pairs
+		} else if i == 0 && !strings.Contains(in, f) {
+			all++ // a single character before the number is a word (注：), after it a unit (°C)
+		}
+	}
+	return hit >= 0.65*all
+}
+
+// besideSpan reports whether the sentence before the cleaned text's span, or
+// after it, belongs to it: a short connector (嗯, OK), or a number that was
+// spoken there. When the span has the input's words at that end already, the
+// number is the model's: its answer to a dictated question, or a remark.
+func besideSpan(seg, in string, span []string, after bool) bool {
+	if len([]rune(folded(seg))) < 4 {
+		return true
+	}
+	if !spokenNumber(seg, in) {
+		return false
+	}
+	text := strings.Join(span, "")
+	if after {
+		last := strings.TrimSpace(text)
+		question := strings.HasSuffix(last, "?") || strings.HasSuffix(last, "？")
+		below := strings.HasSuffix(text, "\n")
+		switch {
+		case !question && !below:
+			return true // the text goes on
+		case question && below, strings.HasSuffix(text, "\n\n") && strings.HasSuffix(digits(text), digits(seg)):
+			return false // an answer, or the text's last number once more
+		}
+	}
+	said, kept := []rune(in), []rune(folded(text))
+	n := min(len(said), len(kept), 8)
+	if after {
+		said, kept = said[len(said)-n:], kept[len(kept)-n:]
+	}
+	return inputShare(string(said[:n]), string(kept[:n])) < 0.5
+}
+
+// digits is the digits of s.
+func digits(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsDigit(r) {
+			return r
+		}
+		return -1
+	}, s)
+}
+
 // sentences splits s after each sentence end (。！？!?, a newline, or "."
 // before a space or the end), every piece keeping its ending; the last
 // piece may be unfinished.
@@ -66,18 +134,19 @@ func sentences(s string) []string {
 
 // cleanedSpan is s from the first to the last sentence of the cleaned
 // text: a sentence whose folded bigrams mostly occur in the folded
-// input, with short connectors (嗯, OK) next to such a sentence
-// included. The clean-up's built-in contract allows only the cleaned
-// text, so what a noncompliant model writes around it — its
-// deliberation about the edits — is dropped; the sentences between the
-// anchors stay, since a clean-up may reword one of them. ok is false
-// when no sentence is the cleaned text: a wholesale rewrite (a custom
-// prompt's translation, say), an input too short to tell its material
-// from the model's words, or a stream that has not reached the final
-// text yet — the caller then keeps the text as it is.
+// input, with short connectors (嗯, OK) and spoken numbers next to such
+// a sentence included (besideSpan). The clean-up's built-in contract
+// allows only the cleaned text, so what a noncompliant model writes
+// around it — its deliberation about the edits — is dropped; the
+// sentences between the anchors stay, since a clean-up may reword one
+// of them. ok is false when no sentence is the cleaned text: a
+// wholesale rewrite (a custom prompt's translation, say), an input too
+// short to tell its material from the model's words, or a stream that
+// has not reached the final text yet — the caller then keeps the text
+// as it is.
 // shortcut: deliberation quoting a whole input sentence anchors that
-// sentence too, and a heavily reworded first or last sentence can fall
-// outside the span; both are rare next to the reported leak.
+// sentence too, and a reworded first or last sentence can fall outside the
+// span (每月5日 for 每个月五号); both are rare next to the reported leak.
 func cleanedSpan(s, input string) (string, bool) {
 	in := folded(input)
 	if len([]rune(in)) < 2 {
@@ -120,10 +189,10 @@ func cleanedSpan(s, input string) (string, bool) {
 	if first < 0 {
 		return "", false
 	}
-	for first > 0 && len([]rune(folded(segs[first-1]))) < 4 {
+	for first > 0 && besideSpan(segs[first-1], in, segs[first:last+1], false) {
 		first--
 	}
-	for last+1 < len(segs) && len([]rune(folded(segs[last+1]))) < 4 {
+	for last+1 < len(segs) && besideSpan(segs[last+1], in, segs[first:last+1], true) {
 		last++
 	}
 	return strings.TrimSpace(strings.Join(segs[first:last+1], "")), true
@@ -151,7 +220,7 @@ func deliberating(s, input string) bool {
 		return false
 	}
 	for _, seg := range sentences(s) {
-		if f := folded(seg); terminated(seg) && len([]rune(f)) >= 8 && inputShare(f, in) < 0.5 {
+		if f := folded(seg); terminated(seg) && len([]rune(f)) >= 8 && inputShare(f, in) < 0.5 && !spokenNumber(seg, in) {
 			return true
 		}
 	}

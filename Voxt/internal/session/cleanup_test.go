@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -194,6 +195,21 @@ func TestCleanedTextWithoutCommentary(t *testing.T) {
 			strings.Contains(s.Draft, "repeated word") || strings.Contains(s.Draft, "double-check") {
 			t.Errorf("a draft with the deliberation: %q", s.Draft)
 		}
+	}
+}
+
+// TestCleanedNumberWithoutTags: a last sentence that is mostly a number is
+// inserted and kept when the model leaves out the <output> tags.
+func TestCleanedNumberWithoutTags(t *testing.T) {
+	cleaned := "The server is back up. Call me at 415-555-0132."
+	h := newHarness(t, &fakeFile{text: "The server is back up. Call me at four one five, five five five, zero one three two."}, &fakeLLM{text: cleaned}, nil)
+	h.speak(h.start(), 5)
+	h.rec.wait(t)
+	if got := h.text.pastes(); !slices.Equal(got, []string{cleaned}) {
+		t.Errorf("inserted %q, want %q", got, cleaned)
+	}
+	if got := h.hist.all()[0].Result; got != cleaned {
+		t.Errorf("History has %q, want %q", got, cleaned)
 	}
 }
 

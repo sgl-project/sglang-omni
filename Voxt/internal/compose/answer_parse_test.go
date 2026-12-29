@@ -228,6 +228,74 @@ func TestCleanOutput(t *testing.T) {
 	}
 }
 
+// TestNumbersInDigitsWithoutTags: the clean-up writes spoken numbers in
+// digits, which the input does not have. In an answer without the tags, a
+// first or last sentence that is mostly a number is the cleaned text all the
+// same, and so are the items of a list. What the model says about the numbers
+// is not, nor is the number with which it answers a dictated question.
+func TestNumbersInDigitsWithoutTags(t *testing.T) {
+	for _, tc := range []struct{ in, out string }{
+		{"the server is back up. call me at four one five, five five five, zero one three two", "The server is back up. Call me at 415-555-0132."},
+		{"明天的会改时间了。改到下午三点半。", "明天的会改时间了。改到 15:30。"},
+		{"新电脑到了。一共嗯花了一万两千五百块。", "新电脑到了。一共花了 12500 块。"},
+		{"这个月销量又涨了。涨了百分之二十七。", "这个月销量又涨了。涨了 27%。"},
+		{"门禁密码换了。是四七二九。", "门禁密码换了。是 4729。"},
+		{"我到家了。我住十二楼三号。", "我到家了。我住 12 楼 3 号。"},
+		{"接口变慢了。延迟是五百毫秒。", "接口变慢了。延迟是 500ms。"},
+		{"孩子发烧了。体温三十九度二。", "孩子发烧了。体温 39.2°C。"},
+		{"our internet is fast now. five hundred megabits per second", "Our internet is fast now. 500 Mbps."},
+		{"下午两点半开会。记得带上签好的合同。", "14:30 开会。记得带上签好的合同。"},
+		{"十月一号到七号放假。出门记得提前订票。", "10 月 1 日至 7 日放假。出门记得提前订票。"},
+		{"call me at four one five, five five five, zero one three two. the server is back up", "Call me at 415-555-0132. The server is back up."},
+		{"please call the help line. eight hundred, five five five, zero one nine nine", "Please call the help line. 800-555-0199."},
+		{"here is my number. four one five, five five five, zero one three two", "Here is my number.\n\n415-555-0132."},
+		{"这台冰箱的价格是一千二百五十元。定金一百二十五元。", "这台冰箱的价格是 1250 元。\n\n定金 125 元。"},
+		{"can we meet tomorrow? nine am", "Can we meet tomorrow? 9:00 AM."},
+		{"明天要买可乐五瓶、苹果两个、牛肉两斤。", "明天要买：\n- 可乐 5 瓶\n- 苹果 2 个\n- 牛肉 2 斤"},
+	} {
+		if got := CleanOutput(tc.out, tc.in, false); got != tc.out {
+			t.Errorf("CleanOutput(%q) = %q, want it whole", tc.out, got)
+		}
+		if got := PartialOutput(tc.out, tc.in, false); got != tc.out {
+			t.Errorf("PartialOutput(%q) = %q, want it whole", tc.out, got)
+		}
+	}
+	const phone = "Call me at 415-555-0132."
+	if got := PartialOutput(phone, "call me at four one five, five five five, zero one three two", false); got != phone {
+		t.Errorf("the draft of a finished sentence = %q, want %q", got, phone)
+	}
+	if got := PartialOutput("\"Nine forty\" should be 9:40.\n", "um call me at nine forty please", false); got != "" {
+		t.Errorf("the draft of a finished remark = %q, want none", got)
+	}
+	for _, tc := range []struct{ in, out, want string }{
+		{"嗯明天的会改到下午三点半", "明天的会改到 15:30。\n\n修改说明：\n- “下午三点半”写成了“15:30”\n- 删除了 1 个语气词", "明天的会改到 15:30。"},
+		{"嗯明天的会改到下午三点半", "明天的会改到 15:30。\n（注：“下午三点半”已改为“15:30”。）", "明天的会改到 15:30。"},
+		{"嗯明天的会改到下午三点半", "明天的会改到 15:30。\n“下午三点半” → “15:30”", "明天的会改到 15:30。"},
+		{"嗯明天的会改到下午三点半", "明天的会改到 15:30。\n“下午三点半”改为 15:30。", "明天的会改到 15:30。"},
+		{"嗯明天的会改到下午三点半", "明天的会改到 15:30。\n三点半 → 15:30", "明天的会改到 15:30。"},
+		{"嗯明天的会改到下午三点半", "明天的会改到 15:30。\n注：15:30。", "明天的会改到 15:30。"},
+		{"um call me at nine forty please", "I wrote the time as 9:40 and removed 1 filler word.\nCall me at 9:40 please.", "Call me at 9:40 please."},
+		{"um call me at nine forty please", "Call me at 9:40 please.\nI removed 1 filler word and wrote 2 numbers in digits.", "Call me at 9:40 please."},
+		{"um the train leaves at two", "The train leaves at 14:00.\ntwo -> 14:00", "The train leaves at 14:00."},
+		{"um the train leaves at two", "The train leaves at 14:00.\ntwo = 14:00", "The train leaves at 14:00."},
+		{"um the train leaves at two", "The train leaves at 14:00.\n'two': '14:00'", "The train leaves at 14:00."},
+		{"um the train leaves at two", "The train leaves at 14:00.\n2 corrections.", "The train leaves at 14:00."},
+		{"uh let's move the review to three thirty", "Let's move the review to 3:30.\n\n1 filler removed.", "Let's move the review to 3:30."},
+		{"嗯明天下午的会议改到两点半", "明天下午的会议改到 14:30。\n\n两点半即 14:30。", "明天下午的会议改到 14:30。"},
+		{"um call me at nine forty please", "9:40 AM.\nCall me at 9:40 please.", "Call me at 9:40 please."},
+		{"帮我查一下新中国是哪年成立的", "帮我查一下新中国是哪年成立的？\n1949 年。", "帮我查一下新中国是哪年成立的？"},
+		{"um we took a lot of pictures near the harbour. how tall is mount everest", "We took a lot of pictures near the harbour. How tall is Mount Everest?\n8,849 m.", "We took a lot of pictures near the harbour. How tall is Mount Everest?"},
+		{"when did world war two end", "When did World War II end?\n\n1945.", "When did World War II end?"},
+		{"what is twelve hundred times three", "What is 1,200 times 3?\n3,600.", "What is 1,200 times 3?"},
+		{"一英里是多少米你知道吗", "一英里是多少米？\n\n1609 米。", "一英里是多少米？"},
+		{"新中国是哪年成立的", "新中国是哪年成立的？1949 年。", "新中国是哪年成立的？"},
+	} {
+		if got := CleanOutput(tc.out, tc.in, false); got != tc.want {
+			t.Errorf("CleanOutput(%q) = %q, want %q", tc.out, got, tc.want)
+		}
+	}
+}
+
 // TestPartialOutput: a streaming clean-up answer never shows the
 // contract's <output> tags, whole or as far as they came.
 func TestPartialOutput(t *testing.T) {
