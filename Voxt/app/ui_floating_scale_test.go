@@ -2,12 +2,15 @@ package main
 
 import (
 	"fmt"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -259,6 +262,59 @@ func TestScaledCardsStayOnScreen(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A fill card and a size saved on a larger monitor must fit before placement.
+// The screen already reports DIPs. The tester's 120 DPI affects only raster
+// pixels and the conversion of a simulated click back to client DIPs.
+func TestScaledCardFillAndRestoredSize(t *testing.T) {
+	saved := ovTestArea
+	t.Cleanup(func() { ovTestArea = saved })
+	for _, area := range []mygo.Rectangle{{Width: 1536, Height: 824}, {X: -1093, Y: -180, Width: 1093, Height: 582}} {
+		for _, scale := range []float64{1, 1.25} {
+			for _, restore := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%d/scale-%.2f/restore-%t", area.Width, scale, restore), func(t *testing.T) {
+					ovTestArea = area
+					a, _, _ := newTestApp(t)
+					a.updateSettings(func(s *settings.Settings) {
+						s.Appearance.Scale = scale
+						if restore {
+							s.Features.CardFrames = map[string]settings.CardFrame{hotkey.Rewrite: {W: 1460, H: 860}}
+						} else {
+							s.Features.CardSizes = map[string]int{hotkey.Rewrite: len(layout.CardSizes) - 1}
+						}
+					})
+					text := strings.Repeat("An answer on a smaller display. ", 120)
+					a.answer = answerCard{open: true, kind: store.KindRewrite, text: text}
+					a.overlaySync()
+					if a.ov.area != area || (scale == 1 && overlayLayoutArea(area, scale) != area) {
+						t.Fatalf("work area changed: %+v, want %+v", a.ov.area, area)
+					}
+					frame := scaledCardFrame(a.ov.frame, scale)
+					pad := int(math.Round(layout.Pad * scale))
+					if frame.X+pad < area.X || frame.Y+pad < area.Y ||
+						frame.X+frame.Width-pad > area.X+area.Width || frame.Y+frame.Height-pad > area.Y+area.Height {
+						t.Fatalf("scaled card %+v outside %+v", frame, area)
+					}
+					tt := hudTester(a.overlayView, frame.Width, frame.Height)
+					const dpiScale = 1.25
+					tt.SetScale(dpiScale)
+					frames(tt)
+					button, ok := tt.Find("Copy")
+					if !ok {
+						t.Fatal("missing Copy button")
+					}
+					client := func(v float32) float32 {
+						return float32(math.Round(float64(v)*dpiScale) / dpiScale)
+					}
+					tt.ClickAt(client(button.X+button.W/2), client(button.Y+button.H/2))
+					if tt.Clipboard() != text {
+						t.Fatal("Copy missed after scaling")
+					}
+				})
+			}
+		}
 	}
 }
 

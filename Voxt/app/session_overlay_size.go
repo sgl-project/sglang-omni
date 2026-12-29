@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
@@ -10,6 +11,17 @@ import (
 
 func (a *app) overlaySize(_ overlayMode) (width, height int, exact bool) {
 	return a.sessionOverlaySize(&a.ov.projection.view)
+}
+
+// MyGo already reports the work area in screen DIPs. Only the card's own
+// scale changes how much content fits. Keep the origin and the original
+// area for placement, including on displays left of the primary display.
+func overlayLayoutArea(area mygo.Rectangle, scale float64) mygo.Rectangle {
+	if scale > 0 && scale != 1 {
+		area.Width = int(math.Floor(float64(area.Width) / scale))
+		area.Height = int(math.Floor(float64(area.Height) / scale))
+	}
+	return area
 }
 
 func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height int, exact bool) {
@@ -32,7 +44,7 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 	}
 	model := sessionOverlayLayoutFor(state, sessionOverlayLayoutInput{
 		Measure:  a.measure,
-		WorkArea: a.ov.area,
+		WorkArea: overlayLayoutArea(a.ov.area, a.prefs.Appearance.Scale),
 		Overlay: sessionOverlayLayoutStyle{
 			Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin,
 			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines, HideLiveText: overlay.HideLiveText, Dark: overlay.Dark, Black: a.prefs.Appearance.Theme == settings.ThemeBlack,
