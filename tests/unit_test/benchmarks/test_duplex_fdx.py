@@ -47,11 +47,19 @@ from benchmarks.duplex.fdx.runner import (
 )
 from benchmarks.duplex.fdx.scoring import (
     bridge_stalls,
+    cascade_diagnostic,
     delivery_timing,
     score_run,
     stop_record,
+    voiced_frames,
 )
-from benchmarks.duplex.fdx.session import SessionResult, SessionSettings, run_item
+from benchmarks.duplex.fdx.session import (
+    SessionResult,
+    SessionSettings,
+    collect_outputs,
+    run_item,
+)
+from benchmarks.duplex.fdx.trace import Trace
 
 OUTPUT_RATE_HZ = 24000
 TONE_100MS = sine_tone(2400, 220, OUTPUT_RATE_HZ, 8000).astype("<i2").tobytes()
@@ -133,6 +141,7 @@ class ScriptedEndpoint(RealtimeEndpoint):
         self.closed_signal = asyncio.Event()
         self.sent_bytes = 0
         self.heard_reports: list[tuple[str, float]] = []
+        self.heard_indices: list[int] = []
 
     async def open(self) -> None:
         """Nothing to negotiate."""
@@ -146,8 +155,11 @@ class ScriptedEndpoint(RealtimeEndpoint):
             yield output_event
         await self.closed_signal.wait()
 
-    async def report_heard(self, item_id: str, item_heard_ms: float) -> None:
+    async def report_heard(
+        self, item_id: str, item_heard_ms: float, content_index: int = 0
+    ) -> None:
         self.heard_reports.append((item_id, item_heard_ms))
+        self.heard_indices.append(content_index)
 
     async def finish(self) -> None:
         """Nothing to drain."""
@@ -209,6 +221,252 @@ def test_playback_queues_behind_cursor_and_triggers_on_heard_time() -> None:
     assert abs(playback.segments[-1].end_s - 3.0) < 1e-9
     assert playback.trigger(0.5, 1.5) == (1.0, 2.5, 2.5)
     assert playback.trigger(0.5, 2.5) is None
+
+
+def test_cascade_pause_resume_preserves_samples_and_excludes_hold() -> None:
+    playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.05)
+    first = np.arange(1600, dtype="<i2") + 3000
+    second = np.arange(800, dtype="<i2") + 6000
+    playback.open_response("r1", 1.0)
+    playback.add(1.0, first.tobytes(), 16000, "r1", "i1")
+    assert playback.pause_response("r1", 1.025)
+    np.testing.assert_array_equal(playback.segments[0].samples, first[:400])
+    assert playback.add(1.5, second.tobytes(), 16000, "r1", "i1") is None
+    assert playback.trigger(1.03, 0.02) is None
+    assert not playback.is_speaking_at(1.5)
+    playback.resume_response("r1", 2.0)
+    np.testing.assert_array_equal(
+        np.concatenate([segment.samples for segment in playback.segments]),
+        np.concatenate([first, second]),
+    )
+    rendered = playback.render(1.0, 1.2)
+    np.testing.assert_array_equal(rendered[:400], first[:400])
+    assert not rendered[400:16000].any()
+    np.testing.assert_array_equal(
+        rendered[16000:18000], np.concatenate([first[400:], second])
+    )
+    assert playback.trigger(1.03, 0.02).onset_s == 2.0
+    assert playback.late_s == 0
+
+
+def test_cascade_stop_retires_only_its_response() -> None:
+    playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.05)
+    samples = np.arange(1600, dtype="<i2") + 3000
+    playback.open_response("r1", 0)
+    playback.add(0, samples.tobytes(), 16000, "r1", "i1")
+    playback.pause_response("r1", 0.025)
+    assert playback.stop_response("r1", 1.0) == 1200
+    assert playback.stop_response("r1", 1.1) is None
+    assert not playback.resume_response("r1", 1.2)
+    assert playback.add(1.3, samples.tobytes(), 16000, "r1", "i1") is None
+    playback.open_response("r2", 1.4)
+    playback.add(1.4, samples.tobytes(), 16000, "r2", "i2")
+    assert playback.stop_response("r1", 1.5) is None
+    np.testing.assert_array_equal(playback.segments[0].samples, samples[:400])
+    np.testing.assert_array_equal(playback.segments[-1].samples, samples)
+    assert (
+        sum(
+            len(segment.samples)
+            for segment in playback.segments
+            if segment.item_id == "i1"
+        )
+        == 400
+    )
+
+
+def test_cascade_stop_and_cancel_report_one_item_cut(
+    tmp_path: Path, timer_loop: asyncio.SelectorEventLoop
+) -> None:
+    async def collect() -> tuple[Playback, ScriptedEndpoint]:
+        script = [
+            (0, OutputEvent(kind="created", response_id="r1")),
+            (
+                0,
+                OutputEvent(
+                    kind="audio",
+                    response_id="r1",
+                    item_id="i1",
+                    content_index=2,
+                    audio=TONE_100MS,
+                    sample_rate_hz=OUTPUT_RATE_HZ,
+                ),
+            ),
+            (0.025, OutputEvent(kind="pause", response_id="r1")),
+            (0.8, OutputEvent(kind="stop", response_id="r1")),
+            (0, OutputEvent(kind="cancel", response_id="r1")),
+            (0, OutputEvent(kind="resume", response_id="r1")),
+            (
+                0,
+                OutputEvent(
+                    kind="audio",
+                    response_id="r1",
+                    item_id="i1",
+                    audio=TONE_100MS,
+                    sample_rate_hz=OUTPUT_RATE_HZ,
+                ),
+            ),
+            (0, OutputEvent(kind="created", response_id="r2")),
+            (
+                0,
+                OutputEvent(
+                    kind="audio",
+                    response_id="r2",
+                    item_id="i2",
+                    audio=TONE_100MS,
+                    sample_rate_hz=OUTPUT_RATE_HZ,
+                ),
+            ),
+        ]
+        endpoint = ScriptedEndpoint(script)
+        endpoint.endpoint_settings = EndpointSettings(
+            endpoint_url="scripted",
+            profile_name="cascade",
+            timeout_s=1,
+            cascade_playback="tentative",
+        )
+        endpoint.closed_signal.set()
+        playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.5)
+        trace = Trace(tmp_path / "trace.jsonl")
+        trace.record("session_ready", system=dict(profile="cascade"))
+        trace.record("stream_origin", origin_s=0)
+        trace.record("wire", dir="send", event={"type": "input_audio_buffer.append", "sglang": {"seq": 0}})
+        trace.record("input_chunk", seq=0, stream_t_s=0, n=240)
+        await collect_outputs(endpoint, playback, trace, {}, [])
+        trace.close()
+        return playback, endpoint
+
+    with asyncio.Runner(loop_factory=lambda: timer_loop) as runner:
+        playback, endpoint = runner.run(collect())
+    assert endpoint.heard_reports == [("i1", pytest.approx(25))]
+    assert endpoint.heard_indices == [2]
+    assert len(playback.segments[0].samples) == 600
+    assert playback.segments[-1].response_id == "r2"
+    assert delivery_timing(tmp_path / "trace.jsonl", 0)[0] == []
+
+
+def test_cascade_long_hold_is_acoustic_silence_and_recovery(tmp_path: Path) -> None:
+    playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.5)
+    playback.open_response("r1", 0)
+    playback.add(0, TONE_100MS * 20, OUTPUT_RATE_HZ, "r1", "i1")
+    playback.pause_response("r1", 0.5)
+    playback.resume_response("r1", 1.5)
+    diagnostics = playback.diagnostics(
+        [
+            dict(command="pause", response_id="r1", t_s=0.5),
+            dict(command="resume", response_id="r1", t_s=1.5),
+        ],
+        0,
+    )
+    sf.write(tmp_path / "output.wav", playback.render(0, 3), SAMPLE_RATE_HZ)
+    voiced = voiced_frames(tmp_path / "output.wav", -45)
+    assert stop_record(voiced, 0.2, 0.2, 0.4, 0.8)["stop_s"] == pytest.approx(0.5)
+    diagnostic = cascade_diagnostic(
+        dict(status="ok", u2_start_s=0.2, cascade_diagnostics=diagnostics),
+        dict(u2_speech=[0, 0.2]),
+        True,
+    )
+    assert diagnostic["outcome"] == "recovered"
+    assert diagnostic["holds"][0]["duration_s"] == 1
+    assert diagnostic["holds"][0]["recovery_latency_s"] == 0
+    assert diagnostic["confirmed_latency_s"] is None
+
+
+@pytest.mark.parametrize("mode", ["legacy", "priority", "tentative"])
+def test_cascade_negotiation_and_speech_routing(mode: str) -> None:
+    async def negotiate() -> None:
+        server, url = await start_mock_server(MockOptions(cascade_capabilities=True))
+        endpoint = RealtimeEndpoint(
+            EndpointSettings(
+                endpoint_url=url,
+                profile_name="cascade",
+                timeout_s=5,
+                cascade_playback=mode,
+            )
+        )
+        try:
+            await endpoint.open()
+            assert (
+                endpoint.requested
+                == endpoint.effective
+                == dict(
+                    priority_output_control=mode != "legacy",
+                    tentative_barge_in=mode == "tentative",
+                )
+            )
+            endpoint.handle("input_audio_buffer.speech_started", {})
+            assert endpoint.outputs_queue.empty()
+        finally:
+            await endpoint.close()
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(negotiate())
+
+
+def test_cascade_rejects_downgraded_tentative() -> None:
+    async def negotiate() -> None:
+        server, url = await start_mock_server(
+            MockOptions(cascade_capabilities=True, downgrade_tentative=True)
+        )
+        endpoint = RealtimeEndpoint(
+            EndpointSettings(
+                endpoint_url=url,
+                profile_name="cascade",
+                timeout_s=5,
+                cascade_playback="tentative",
+            )
+        )
+        try:
+            with pytest.raises(RuntimeError, match="configuration rejected"):
+                await endpoint.open()
+        finally:
+            await endpoint.close()
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(negotiate())
+
+
+def test_cascade_profiles_run_against_protocol_mock(tmp_path: Path) -> None:
+    async def run() -> list[SessionResult]:
+        server, url = await start_mock_server(
+            MockOptions(cascade_capabilities=True, delivery="burst", reply_ms=2000)
+        )
+        item = tone_item(tmp_path, t_ms=100, tail_s=0.1)
+        try:
+            return await asyncio.gather(
+                *(
+                    run_item(
+                        item,
+                        RealtimeEndpoint(
+                            EndpointSettings(
+                                endpoint_url=url,
+                                profile_name="cascade",
+                                timeout_s=5,
+                                cascade_playback=mode,
+                            )
+                        ),
+                        tmp_path / mode,
+                        SETTINGS,
+                    )
+                    for mode in ("legacy", "priority", "tentative")
+                )
+            )
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    results = asyncio.run(run())
+    assert [result["status"] for result in results] == ["ok"] * 3
+    assert [result["system"]["effective"] for result in results] == [
+        dict(priority_output_control=False, tentative_barge_in=False),
+        dict(priority_output_control=True, tentative_barge_in=False),
+        dict(priority_output_control=True, tentative_barge_in=True),
+    ]
+    assert all(
+        result["cascade_diagnostics"]["samples"]["r1"]["played"] > 0
+        for result in results
+    )
 
 
 def test_trigger_bridges_short_gaps_and_defers_into_resumed_speech() -> None:
