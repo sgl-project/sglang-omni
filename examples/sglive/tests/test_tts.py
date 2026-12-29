@@ -1281,3 +1281,15 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
                 await self.finish_stream()
         assert len(self.requests) == 2
         assert all("Authorization" not in request.headers for request in self.requests)
+
+
+def test_only_a_cannot_failure_is_spoken() -> None:
+    assert speech_text_for_event(
+        {"type": "done", "status": "failed", "answer": "找不到按钮", "reason": "cannot"}
+    ) == ("done", "找不到按钮")
+    assert (
+        speech_text_for_event(
+            {"type": "done", "status": "failed", "answer": "Internal error"}
+        )
+        is None
+    )

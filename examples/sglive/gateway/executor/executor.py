@@ -323,6 +323,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     irreversible: list[dict] = field(default_factory=list)
     # Whether the user has confirmed an action; every request has its own executor.
     confirmed: bool = False
+    declined: bool = False
     retry_candidate: dict | None = None
     # Whether only money and permanent losses ask; the user can also say so for one task.
     approves_all: bool = APPROVE_ALL
@@ -474,6 +475,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         # Actions after which the control list changed.
         relisted: set[int | None] = set()
         idle_waits = 0
+        give_up_retries = 0
         idle_scrolls_since: float | None = None
         communication_history_count = 0
         previous_shot = None
@@ -1743,11 +1745,69 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                             results.append(history[-1])
                             break
+                        give_up_answer = (
+                            action.get("answer") or action.get("text") or guessed
+                        )
+                        give_up = action["action"] == "cannot"
+                        if (
+                            give_up
+                            and give_up_retries < 2
+                            and not self.stopped.is_set()
+                            and self.accept_request is None
+                            and not self.declined
+                            and not self.has_refused
+                            and not self.irreversible
+                            and step + 1 < MAX_STEPS
+                        ):
+                            # Re-read the screen and ask for a different approach, without
+                            # repeating an irreversible action that already happened.
+                            failure_note = give_up_answer or last_note
+                            give_up_retries += 1
+                            previous_shot = None
+                            pending_frame = None
+                            last_note = ""
+                            last_screen_result = ""
+                            chinese = any("\u4e00" <= char <= "\u9fff" for char in task)
+                            retry_note = (
+                                f"换个办法再试（{give_up_retries}/2）"
+                                if chinese
+                                else f"Trying a different approach ({give_up_retries}/2)"
+                            )
+                            history_note = (
+                                f"progress 上一次失败：{failure_note}。请换办法重试（{give_up_retries}/2）。找不到就说找不到，不要拿相近的代替。"
+                                if chinese
+                                else f"progress The previous attempt failed: {failure_note}. Try a different approach ({give_up_retries}/2). If the target is not found, say so instead of substituting a similar target."
+                            )
+                            history.append(history_note)
+                            results.append(history_note)
+                            await self.emit(
+                                {
+                                    "type": "assistant_message",
+                                    "kind": "progress",
+                                    "text": retry_note,
+                                }
+                            )
+                            break
                         if action["action"] == "ignore" and (
                             self.accept_request is not None
                             or (step == 0 and len(calls) == communication_results + 1)
                         ):
                             return IGNORED
+                        if action["action"] == "cannot":
+                            await accept()
+                            answer = (
+                                give_up_answer
+                                or "The model could not complete the task."
+                            )
+                            await self.emit(
+                                {
+                                    "type": "done",
+                                    "status": "failed",
+                                    "answer": answer,
+                                    "reason": "cannot",
+                                }
+                            )
+                            return None
                         if (
                             self.accept_request is not None
                             and action["action"] == "wait"
@@ -2202,6 +2262,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 action, number, look
                             )
                             if client_outcome == "declined":
+                                self.declined = True
                                 await self.emit({"type": "declined", "action": action})
                                 return None
                             elif client_outcome in ("stopped", "user_input"):
@@ -2815,7 +2876,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         continue
                 else:
                     review = None
-                dump("  did: " + "\n    ".join(results or calls or ["(no command)"]))
+                dump(
+                    "  did: "
+                    + "\n    ".join(
+                        results or [str(call) for call in calls] or ["(no command)"]
+                    )
+                )
                 if not calls or self.has_refused:
                     if self.stopped.is_set():
                         return None

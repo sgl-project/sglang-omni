@@ -30,6 +30,7 @@ ENDS_STEP = (
     "wait",
     "done",
     "ignore",
+    "cannot",
 )
 TOOL_CALL = re.compile(r"<function=(\w+)>(.*?)</function>", re.DOTALL)
 TOOL_PARAMETER = re.compile(r"<parameter=(\w+)>\n?(.*?)\n?</parameter>", re.DOTALL)
@@ -148,6 +149,7 @@ LINE_COMMANDS = (
     "wait",
     "done",
     "ignore",
+    "cannot",
     "progress",
     "question",
 )
@@ -206,6 +208,8 @@ def is_command(line: str, in_text: bool = False) -> bool:
     elif kind == "note":
         # "note that ..." is ordinary prose, so inside a typed text or a question it stays text.
         return NOTES and not in_text
+    elif kind == "cannot":
+        return not in_text
     elif kind == "drag":
         arguments = rest.strip()
         return bool(
@@ -369,7 +373,7 @@ def parse_action(line: str) -> dict:
             "key": hold_match.group(1),
             "ms": int(hold_match.group(2)),
         }
-    elif kind in ("progress", "question", "note"):
+    elif kind in ("progress", "question", "note", "cannot"):
         if kind == "question":
             rest = "\n".join([rest, *lines[1:]]).strip()
         else:

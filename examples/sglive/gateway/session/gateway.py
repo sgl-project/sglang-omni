@@ -723,7 +723,11 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 logger.warning(
                     f"{LOG_PREFIX}the task ended after {len(self.task_steps)} steps ({reason})"
                 )
-                why = ending_sentence(reason, self.speaks_chinese())
+                why = (
+                    event.get("answer")
+                    if reason == "cannot"
+                    else ending_sentence(reason, self.speaks_chinese())
+                )
                 event = {**event, "answer": self.with_place(why)}
             else:
                 pass
