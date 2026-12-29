@@ -104,6 +104,7 @@ def call(
                     False,
                     "completed",
                     "stop",
+                    ended_by="model_turn_end",
                 ),
                 ResponseStarted("session-response-1"),
                 call(1, 1, 1, OTHER_TASK),

@@ -28,12 +28,23 @@ from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
 )
 from sglang_omni.models.minicpm_o.native_stages import SpeechHooks
-from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.models.minicpm_o.session_adapters import OutputConverter
+from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
 from sglang_omni.scheduling.session import (
     SessionAppend,
     SessionContext,
     SessionScheduler,
 )
+from sglang_omni.serve.realtime.output import (
+    AudioDelta,
+    FunctionCallFinished,
+    OutputEvent,
+    ResponseEndedBy,
+    ResponseFinished,
+    ResponseStatus,
+    TextDelta,
+)
+from sglang_omni.serve.realtime.projection import project_output
 from tests.unit_test.scheduling.test_session_batch import message, opens
 
 PRE_LOOKAHEAD = 3
@@ -594,3 +605,151 @@ def test_speech_after_the_model_ends_its_turn_stays_in_that_turn_until_a_new_rep
     assert chunks[4].payload["pcm"] == fresh_chunks[0].payload["pcm"]
     assert [chunk.payload["delegates"] for chunk in chunks[:4]] == [[]] * 4
     assert chunks[4].payload["delegates"] == ["weather in Nanjing"]
+
+
+def test_a_new_reply_cut_and_an_exhausted_talker_budget_report_distinct_causes() -> (
+    None
+):
+    """The previous reply's vocoder flush used to look like the new reply exhausting its speech budget."""
+    hooks = speech_hooks(open_runtime([]))
+    identity = SessionIdentity("s")
+    hooks.open(identity, SimpleNamespace(params={}))
+    chunks: list[TimedChunk] = []
+    first_reply = speech_append(
+        identity, chunks, codec_tokens=SPEAKING_TOKENS, is_listen=False
+    )
+    hooks.append_batch([first_reply])
+    next_reply = speech_append(
+        identity, chunks, codec_tokens=SPEAKING_TOKENS, is_listen=False
+    )
+    next_reply.payload.data["ends_previous_turn"] = True
+    hooks.append_batch([next_reply])
+    last_unit = speech_append(
+        identity, chunks, codec_tokens=SPEAKING_TOKENS, is_listen=True, end_of_turn=True
+    )
+    last_unit.payload.data.update(is_speech_cut=True, is_talker_budget_exhausted=True)
+    hooks.append_batch([last_unit])
+
+    converter = OutputConverter()
+    finished = []
+    for chunk in chunks:
+        output = OutputChunk.from_dict(
+            {
+                **chunk.to_dict(),
+                "session_identity": identity.to_dict(),
+                "input_seq": chunk.seq,
+            }
+        )
+        finished.extend(
+            event for event in converter(output) if isinstance(event, ResponseFinished)
+        )
+    assert [(reply.status, reply.reason, reply.ended_by) for reply in finished] == [
+        ("incomplete", "max_output_tokens", None),
+        ("incomplete", "max_output_tokens", "talker_budget"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("ended_by", "status", "reason"),
+    [
+        ("model_turn_end", "completed", "stop"),
+        ("input_end", "completed", "stop"),
+        ("talker_budget", "incomplete", "max_output_tokens"),
+        ("tail_cap", "incomplete", "max_output_tokens"),
+        ("client_cancel", "cancelled", "interrupted"),
+    ],
+)
+def test_partial_audio_keeps_the_reply_open_until_its_end_cause_arrives(
+    ended_by: ResponseEndedBy,
+    status: ResponseStatus,
+    reason: str,
+) -> None:
+    """Partial audio from a terminal unit must reach the client before its sole response.done carries the end cause."""
+    runtime = open_runtime([])
+    hooks = SpeechHooks(
+        runtime,
+        b"voice",
+        gather_window_ms=DEFAULT_SPEECH_SETTINGS.gather_window_ms,
+        stream_decode_chunks=True,
+    )
+    identity = SessionIdentity("s")
+    hooks.open(identity, SimpleNamespace(params={}))
+    chunks: list[TimedChunk] = []
+    append = speech_append(
+        identity,
+        chunks,
+        codec_tokens=list(range(2 * CODEC_CHUNK_SIZE)),
+        is_listen=False,
+        end_of_turn=True,
+        eos=ended_by == "input_end",
+    )
+    append.payload.data.update(
+        is_speech_cut=ended_by == "talker_budget",
+        is_talker_budget_exhausted=ended_by == "talker_budget",
+        delegates=["check the weather"],
+    )
+    hooks.append_batch([append])
+    assert len(chunks) >= 2
+    converter = OutputConverter()
+    converter.tail_cap_reached = ended_by == "tail_cap"
+    events: list[OutputEvent] = []
+    for chunk in chunks[:-1]:
+        assert chunk.payload["is_partial_unit"] and not chunk.eos
+        assert not chunk.payload["end_of_turn"]
+        assert not chunk.payload["is_speech_cut"]
+        assert not chunk.payload["is_talker_budget_exhausted"]
+        partial_events = converter(
+            OutputChunk.from_dict(
+                {
+                    **chunk.to_dict(),
+                    "session_identity": identity.to_dict(),
+                    "input_seq": chunk.seq,
+                }
+            )
+        )
+        assert not any(
+            isinstance(event, (ResponseFinished, FunctionCallFinished))
+            for event in partial_events
+        )
+        events.extend(partial_events)
+    if ended_by == "client_cancel":
+        assert converter.cancel() is not None
+    else:
+        pass
+    final_chunk = chunks[-1]
+    assert not final_chunk.payload["is_partial_unit"]
+    assert final_chunk.payload["end_of_turn"]
+    assert [chunk.turn for chunk in chunks] == [0] * len(chunks)
+    events.extend(
+        converter(
+            OutputChunk.from_dict(
+                {
+                    **final_chunk.to_dict(),
+                    "session_identity": identity.to_dict(),
+                    "input_seq": final_chunk.seq,
+                }
+            )
+        )
+    )
+    (finished,) = [event for event in events if isinstance(event, ResponseFinished)]
+    assert (finished.status, finished.reason, finished.ended_by) == (
+        status,
+        reason,
+        ended_by,
+    )
+    assert project_output(finished)["sglang"]["ended_by"] == ended_by
+    assert (
+        "".join(event.text for event in events if isinstance(event, TextDelta)) == "hi"
+    )
+    if ended_by == "client_cancel":
+        assert b"".join(
+            event.pcm for event in events if isinstance(event, AudioDelta)
+        ) == b"".join(chunk.payload["pcm"] for chunk in chunks[:-1])
+    else:
+        assert (
+            len([event for event in events if isinstance(event, FunctionCallFinished)])
+            == 1
+        )
+        assert b"".join(
+            event.pcm for event in events if isinstance(event, AudioDelta)
+        ) == b"".join(chunk.payload["pcm"] for chunk in chunks)
