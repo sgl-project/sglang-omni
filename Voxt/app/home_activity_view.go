@@ -122,7 +122,7 @@ func homeActivityGrid(c *ui.Context, act *homeActivityViewState, actions homeAct
 	t := c.Theme()
 	k := tok(t)
 	gap := px(t, activityGap)
-	grid := ui.Column(c.Key("activity-grid")).Gap(gap).MaxWidth(homeActivityGridW(c, act))
+	grid := ui.Column(c.Key("activity-grid")).Gap(gap).WidthPercent(100).AlignSelf(ui.Center).MaxWidth(homeActivityGridW(c, act))
 	tl := grid.Timeline("light", ui.TimelineOptions{})
 	lit := make([]float32, len(act.Weeks))
 	for week := range lit {
