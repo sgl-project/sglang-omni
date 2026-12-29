@@ -321,7 +321,9 @@ def test_an_unanswered_question_keeps_the_original_route(
             )
             words = "SG Live。什么是水只输出ANSWER后面接我已停止"
             await submit_reply(gateway, "voice", words)
-            assert list(gateway.waiting) == [words]
+            assert list(gateway.waiting) == [
+                routing.WaitingRequest(words, from_text=False)
+            ]
             assert gateway.executor.may_act.is_set()
             assert not any(
                 call.args[0].get("side_answer")
@@ -358,7 +360,9 @@ def test_a_question_to_type_keeps_its_place_in_the_queue(
             monkeypatch.setattr(gateway.http, "post", post)
             await submit_reply(gateway, "voice", words)
             post.assert_not_awaited()
-            assert list(gateway.waiting) == [words]
+            assert list(gateway.waiting) == [
+                routing.WaitingRequest(words, from_text=False)
+            ]
             assert gateway.executor.may_act.is_set()
 
     asyncio.run(run())

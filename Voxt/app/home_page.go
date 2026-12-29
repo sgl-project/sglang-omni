@@ -194,7 +194,7 @@ func homeRecent(c *ui.Context, state *homeViewState, actions homeActions) {
 				listRow(c, item.Kind+item.ID, false, pick, func() {
 					rowText(c).Grow(1).Children(func() {
 						ui.Text(c, strings.ReplaceAll(item.Text, "\n", " ")).FontWeight(500).SingleLine().Ellipsis("…").MinWidth(0)
-						ui.Text(c, item.Meta).FontSize(px(t, fsCaption)).TextColor(k.Ink(.55)).SingleLine().Ellipsis("…").MinWidth(0)
+						ui.Text(c, item.Meta).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0)
 					})
 				}, func() {
 					if ui.Button(c.Key("act"), label).Label(label + ": " + item.Meta).Clicked() {

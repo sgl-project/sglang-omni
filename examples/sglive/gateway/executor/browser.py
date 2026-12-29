@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import datetime
 import os
 import re
@@ -13,7 +14,8 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from typing import Literal, Protocol
 
 import httpx
-from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
+from gateway import config
+from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
     ANNOTATE_JS,
     ANY_OPEN_SELECT_JS,
@@ -22,6 +24,7 @@ from gateway.executor.page_scripts import (
     FRAME_POINT_JS,
     INNERMOST_JS,
     MARK_JS,
+    NON_TEXT_CONTROLS,
     ON_AREA_JS,
     OWN_NAMES_JS,
     PAGE_LINES_JS,
@@ -93,6 +96,19 @@ PAGE_KEYS = {
     **dict.fromkeys(("alt+arrowright", "meta+]", "browserforward"), "go_forward"),
     **dict.fromkeys(("f5", "meta+r", "control+r", "browserrefresh"), "reload"),
 }
+# Note (Jiaxin Deng): in a real browser the typing after these goes to its find bar, address bar or new tab, not the page.
+BROWSER_FIELD_KEYS = frozenset(
+    ("f3", "f6", "alt+d")
+    + tuple(f"meta+{key}" for key in "fgklnt")
+    # On a Mac, Control+k, Control+n and Control+t edit the text or move the caret.
+    + tuple(
+        f"control+{key}" for key in ("fgl" if sys.platform == "darwin" else "fgklnt")
+    )
+)
+WATCH_KEYS_JS = (
+    "()=>{let last;const see=e=>{if(!/^(Control|Meta|Alt|Shift)$/.test(e.key))last=e};addEventListener('keydown',see,true);"
+    "return ()=>{removeEventListener('keydown',see,true);return last?last.defaultPrevented:null}}"
+)
 # Whether the page asks before it is left, as one with unsaved text does.
 LEAVE_ASKS = "(()=>{const e=document.createEvent('BeforeUnloadEvent');e.initEvent('beforeunload',false,true);dispatchEvent(e);return e.defaultPrevented||!!e.returnValue})()"
 EDITS_TEXT_OR_FRAME = (
@@ -112,12 +128,6 @@ TIME_FIELD_FORMS = {
     "month": "2026-03",
     "week": "2026-W10",
 }
-NON_TEXT_CONTROLS = (
-    "button,select,"
-    "input[type=button],input[type=submit],input[type=reset],"
-    "input[type=checkbox],input[type=radio],input[type=range],"
-    "input[type=color],input[type=file],input[type=image]"
-)
 # Whether the element with the focus takes text ("text"), is pressed instead ("press"), or only the page can show it ("").
 # Note (Jiaxin Deng): a closed shadow root or a frame hides its field, and a canvas may draw the keys late.
 FOCUS_JS = (
@@ -135,6 +145,42 @@ REACTION_S = 0.6
 WHEEL_WAIT_MS = 300
 # Note (Jiaxin Deng): macOS springs a page back after a scroll past its end, for about 0.3 s, and scrollY does not show it.
 EDGE_BOUNCE_S = 0.35 if sys.platform == "darwin" else 0
+# A snapping list can keep moving after the first painted frame. A two-card carousel took up to 351 ms more.
+SNAP_WAIT_MS = 400
+SCROLL_FRAME_JS = """()=>{
+  const watch=new AbortController(), options={capture:true,signal:watch.signal};
+  let moving, edge, wheel, path, scroller, resolve;
+  const finish=()=>{clearTimeout(timer);watch.abort();resolve?.(edge)};
+  let timer=setTimeout(finish,1000);
+  document.addEventListener("wheel",e=>{wheel=e;path=e.composedPath()},{...options,once:true,passive:true});
+  document.addEventListener("scroll",({target})=>{
+    if(!path?.includes(target))return;
+    if(scroller!==document)scroller=target;
+    if(moving)return;
+    const element=target===document?document.scrollingElement:target;
+    if(element&&getComputedStyle(element).scrollSnapType!=="none")moving=target;
+  },options);
+  document.addEventListener("scrollend",({target})=>{
+    if(target!==moving)return;
+    moving=null;
+    if(edge!==undefined)finish();
+  },options);
+  const wait=([bounce,limit])=>new Promise(done=>{
+    resolve=done;
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      const last=document.documentElement.scrollHeight-innerHeight;
+      // At a vertical limit a passive carousel can still move sideways while the page bounces.
+      const inner=scroller&&scroller!==document&&(wheel.defaultPrevented||
+        (["auto","scroll"].includes(getComputedStyle(scroller).overflowY)&&
+          (wheel.deltaY<0?scroller.scrollTop>0:scroller.scrollTop+scroller.clientHeight<scroller.scrollHeight)));
+      edge=!inner&&last>1&&(scrollY<=0||scrollY>=last-1);
+      if(!moving||(edge&&bounce))return finish();
+      clearTimeout(timer);
+      timer=setTimeout(finish,limit);
+    }));
+  });
+  return {wait,finish};
+}"""
 # Whether the wheel would step the focused field: Chromium does that to a number field under the pointer and leaves the page where it is.
 TAKES_WHEEL_JS = "e=>e.matches('input[type=number]:hover:read-write')"
 # Makes it read-only, which the wheel leaves alone, and listens for the wheel in its window.
@@ -150,6 +196,7 @@ RELEASE_NUMBER_JS = """async(e,[wheel,ms])=>{
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
+DRAG_START_PX = 4
 PEN_SHOWN_EVERY_S = 1 / 30
 # note (Songyi Li): Allow a frame or a short timer to advance focus without a long pause on a standalone field.
 AUTO_ADVANCE_TIMEOUT_MS = 60
@@ -397,6 +444,30 @@ async def find_open_select(page: Page) -> ElementHandle | None:
     return None
 
 
+async def page_handles(page: Page, shortcut: str) -> bool:
+    """Press shortcut and tell whether the page or one of its frames kept it from the browser.
+
+    A key that no frame saw was taken by a listener of the page before ours, or its frame is gone.
+    """
+    watches = await asyncio.gather(
+        *(
+            asyncio.wait_for(frame.evaluate_handle(WATCH_KEYS_JS), 1)
+            for frame in page.frames
+        ),
+        return_exceptions=True,
+    )
+    await page.keyboard.press(shortcut)
+    handled = await asyncio.gather(
+        *(
+            asyncio.wait_for(watch.evaluate("read=>read()"), 1)
+            for watch in watches
+            if not isinstance(watch, BaseException)
+        ),
+        return_exceptions=True,
+    )
+    return False not in handled
+
+
 async def press_shortcut(page: Page, shortcut: str) -> str | None:
     """Release keys Playwright pressed before it rejected an unknown key. Returns go_back, go_forward or reload when the key did that."""
     shortcut = normalize_shortcut(shortcut, desktop=DESKTOP)
@@ -418,6 +489,7 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
         shortcut = "+".join((*held, key.translate(SHIFTED_KEYS)))
     else:
         pass
+    handled = True
     try:
         if not DESKTOP and not held and key == "Escape":
             field = await find_open_select(page)
@@ -434,6 +506,12 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
                         await field.dispose()
             else:
                 await page.keyboard.press(shortcut)
+        elif (
+            not DESKTOP
+            and shortcut.lower().replace("controlormeta", "meta").replace("shift+", "")
+            in BROWSER_FIELD_KEYS
+        ):
+            handled = await page_handles(page, shortcut)
         else:
             await page.keyboard.press(shortcut)
     except PlaywrightError:
@@ -445,6 +523,14 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
                 break
             shortcut = shortcut[separator_index + 1 :]
         raise
+    if not handled:
+        # Note (Jiaxin Deng): the focus stays in the page, so the search text and Enter after this would submit its form.
+        raise PlaywrightError(
+            "there is no find bar, address bar or new tab to type in here; "
+            "scroll to look for something, or use goto URL"
+        )
+    else:
+        pass
 
 
 @asynccontextmanager
@@ -497,6 +583,48 @@ class OwnedNativeObservation:
         return await self.capture_source.capture(deadline, required=required)
 
 
+async def capture_viewport(
+    page: Page, timeout_ms: float | None = None
+) -> tuple[bytes, float]:
+    """Return the visible JPEG and the number of image pixels per CSS pixel."""
+    if config.settings.browser_profile and STYLE != "tick":
+        timeout_s = timeout_ms / 1000 if timeout_ms is not None else 30
+        deadline = time.monotonic() + timeout_s
+        try:
+            async with asyncio.timeout(timeout_s):
+                # The gateway's desktop browser context uses device scale 1.
+                zoom, scrolled = await page.evaluate(
+                    "[window.devicePixelRatio, window.scrollX || window.scrollY]"
+                )
+                if zoom != 1 and scrolled:
+                    # Playwright clips at the CSS scroll offset. Chromium expects image pixels.
+                    session = await page.context.new_cdp_session(page)
+                    try:
+                        frame = await session.send(
+                            "Page.captureScreenshot",
+                            {"format": "jpeg", "quality": 70},
+                        )
+                        return base64.b64decode(frame["data"]), zoom
+                    finally:
+                        await session.detach()
+                else:
+                    timeout_ms = (
+                        None
+                        if timeout_ms is None
+                        else (deadline - time.monotonic()) * 1000
+                    )
+        except TimeoutError:
+            raise PlaywrightError("Viewport capture timed out") from None
+    else:
+        zoom = 1.0
+    if timeout_ms is None:
+        return await page.screenshot(type="jpeg", quality=70), zoom
+    elif timeout_ms <= 0:
+        raise PlaywrightError("Viewport capture timed out")
+    else:
+        return await page.screenshot(type="jpeg", quality=70, timeout=timeout_ms), zoom
+
+
 class WaitCapture:
     """A single-attempt capture, with navigation tracked until handoff."""
 
@@ -507,6 +635,7 @@ class WaitCapture:
         self.revision = 0
         self.capture_revision = -1
         self.started_at = 0.0
+        self.browser_zoom = 1.0
 
     @contextmanager
     def track(self):
@@ -533,9 +662,7 @@ class WaitCapture:
             remaining_ms = (deadline - started_at) * 1000
             if remaining_ms <= 0 or self.revision != revision:
                 return None
-            jpeg = await self.page.screenshot(
-                type="jpeg", quality=70, timeout=remaining_ms
-            )
+            jpeg, self.browser_zoom = await capture_viewport(self.page, remaining_ms)
         except PlaywrightError:
             return None
         if self.revision != revision:
@@ -780,7 +907,8 @@ class BrowserActions:
         else:
             pass
         await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
-        return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
+        jpeg, self.browser_zoom = await capture_viewport(self.page, 2000)
+        return jpeg
 
     async def screenshot(self) -> bytes:
         if MACOS:
@@ -805,7 +933,8 @@ class BrowserActions:
             self.load_stopped = True
         else:
             pass
-        return await self.page.screenshot(type="jpeg", quality=70)
+        jpeg, self.browser_zoom = await capture_viewport(self.page)
+        return jpeg
 
     def check_typing(self, page: Page, generation: int) -> None:
         if (
@@ -1142,38 +1271,44 @@ class BrowserActions:
 
     async def draw_strokes(self, path: str, missing: str) -> bool:
         """Draws a part of the path if it may be drawn there; whether it had any line."""
-        strokes = await self.page.evaluate(STROKES_JS, path)
+        image_strokes = await self.page.evaluate(STROKES_JS, path)
         width, height = self.image_size
         if not all(
             0 <= x <= width and 0 <= y <= height
-            for stroke in strokes
+            for stroke in image_strokes
             for x, y in stroke
         ):
             raise PlaywrightError(
                 f"the path leaves the screenshot, which is {width} wide and {height} high, so {missing}"
             )
+        zoom = self.browser_zoom
+        strokes = (
+            image_strokes
+            if zoom == 1
+            else [[(x / zoom, y / zoom) for x, y in stroke] for stroke in image_strokes]
+        )
         # Note (Jiaxin Deng): a small closed stroke on a button is a click on it, so no stroke may start on one.
         if not await self.page.evaluate(ON_AREA_JS, [stroke[0] for stroke in strokes]):
             raise PlaywrightError(
                 f"a line starts on a button or outside the drawing area, so {missing}"
             )
         is_first = self.drawing_place is None and bool(strokes)
-        if is_first:
-            start = strokes[0][0]
-            page, places = await self.page.evaluate(AREA_PLACES_JS, start)
-            self.drawing_place = start, page, places[0]
-        elif self.drawing_place is not None:
-            start, page, place = self.drawing_place
-            page_now, places = await self.page.evaluate(AREA_PLACES_JS, start)
-            if page_now != page or place not in places:
-                raise PlaywrightError(f"the page moved, so {missing}")
-            else:
-                pass
-        else:
-            pass
         corner = await self.on_screen((0, 0))
         shown_at = 0.0
         for start, *points in strokes:
+            if self.drawing_place is None:
+                page, places = await self.page.evaluate(AREA_PLACES_JS, start)
+                if not places:
+                    raise PlaywrightError(f"the page moved, so {missing}")
+                else:
+                    self.drawing_place = start, page, places[0]
+            else:
+                first_start, page, place = self.drawing_place
+                page_now, places = await self.page.evaluate(AREA_PLACES_JS, first_start)
+                if page_now != page or place not in places:
+                    raise PlaywrightError("the page moved, so the rest is missing")
+                else:
+                    pass
             await self.page.mouse.move(*start)
             async with self.button_down():
                 for x, y in points:
@@ -1181,11 +1316,11 @@ class BrowserActions:
                     now = time.monotonic()
                     if corner is not None and now - shown_at >= PEN_SHOWN_EVERY_S:
                         shown_at = now
-                        self.show_pen((corner[0] + x, corner[1] + y))
+                        self.show_pen((corner[0] + x * zoom, corner[1] + y * zoom))
         if corner is not None and strokes:
-            x, y = strokes[-1][-1]
+            x, y = image_strokes[-1][-1]
             self.show_pen((corner[0] + x, corner[1] + y))
-        if is_first and not await self.shows_line(strokes):
+        if is_first and not await self.shows_line(image_strokes):
             raise PlaywrightError(
                 "there is no line where the pen went, so the drawing was stopped; "
                 "look at the screenshot, and choose the pen tool if it is not chosen"
@@ -1258,16 +1393,51 @@ class BrowserActions:
             if DESKTOP:
                 await self.page.mouse.drag(start_x, start_y, end_x, end_y)
             else:
-                step_x = 4 if end_x >= start_x else -4
-                step_y = 4 if end_y >= start_y else -4
+                # A short native drag must still cross the browser's drag threshold.
+                delta_x, delta_y = end_x - start_x, end_y - start_y
+                distance = max(abs(delta_x), abs(delta_y))
+                scale = DRAG_START_PX / distance if distance else 0
                 await self.page.mouse.move(start_x, start_y)
                 async with self.button_down():
                     await self.page.mouse.move(
-                        start_x + step_x, start_y + step_y, steps=2
+                        start_x + delta_x * scale, start_y + delta_y * scale, steps=2
                     )
                     await self.page.mouse.move(end_x, end_y, steps=16)
         elif kind == "annotate" and not DESKTOP:
             await self.page.evaluate(ANNOTATE_JS, action)
+        elif kind == "annotate" and ANNOTATE:
+            if action["kind"] == "clear":
+                self.annotated_in_run = False
+                await self.emit({"type": "clear_annotations"})
+            else:
+                item: dict[str, object] = {
+                    "kind": action["kind"],
+                    "label": action.get("note", ""),
+                }
+                if action["kind"] == "arrow":
+                    if "to_x" in action and "to_y" in action:
+                        item["from"] = [action["x"], action["y"]]
+                        item["to"] = [action["to_x"], action["to_y"]]
+                    else:
+                        item["to"] = [action["x"], action["y"]]
+                else:
+                    item["bbox"] = [
+                        action["x"],
+                        action["y"],
+                        action["to_x"],
+                        action["to_y"],
+                    ]
+                append = getattr(self, "annotated_in_run", False)
+                self.annotated_in_run = True
+                await self.emit(
+                    {
+                        "type": "annotate",
+                        "items": [item],
+                        "seconds": 12.0,
+                        "append": append,
+                    }
+                )
+            return
         elif kind == "draw":
             await self.draw(action["path"])
         elif kind == "long_press":
@@ -1371,7 +1541,7 @@ class BrowserActions:
             )
             if select is None:
                 shown_x, shown_y = (
-                    (round(x), round(y))
+                    map(round, self.image_pixel(action))
                     if self.pixel_coordinates
                     else (action["x"], action["y"])
                 )
@@ -1484,12 +1654,7 @@ class BrowserActions:
                 if not all(0 <= action[axis] <= 1000 for axis in ("x", "y")):
                     raise PlaywrightError("Scroll outside the captured display")
                 self.page.mouse.move(*self.pixel(action))
-            async with self.number_field_held():
-                await self.page.mouse.wheel(0, action["dy"])
-            if not DESKTOP:
-                await self.wait_for_frame()
-            else:
-                pass
+            await self.scroll_and_wait_for_frame(action["dy"])
         elif kind == "key":
             self.page_step = await press_shortcut(self.page, action["key"])
         elif kind == "hold":
@@ -1515,19 +1680,36 @@ class BrowserActions:
             raise ValueError(f"unknown action {kind}")
         self.acted_at_s = time.perf_counter()
 
-    async def wait_for_frame(self) -> None:
-        # Note (Jiaxin Deng): Chromium returns from a scroll before it draws the page there, and a screenshot taken then
-        # is shifted or blank. The second callback comes after a drawn frame.
+    async def scroll_and_wait_for_frame(self, dy: int) -> None:
+        frame = None
         try:
-            at_edge = await self.answered(
-                self.page.evaluate(
-                    "()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>{"
-                    "const last=document.documentElement.scrollHeight-innerHeight;"
-                    "r(last>1&&(scrollY<=0||scrollY>=last-1))})))"
+            async with self.number_field_held():
+                # Chromium can deliver the wheel before mouse.wheel returns.
+                frame = None if DESKTOP else await self.held(SCROLL_FRAME_JS)
+                await self.page.mouse.wheel(0, dy)
+            if frame is None:
+                return
+            else:
+                pass
+            # Note (Jiaxin Deng): Chromium returns from a scroll before it draws the page there, and a screenshot taken then
+            # is shifted or blank. The second callback comes after a drawn frame.
+            try:
+                at_edge = await self.answered(
+                    frame.evaluate(
+                        "(frame, options) => frame.wait(options)",
+                        [bool(EDGE_BOUNCE_S), SNAP_WAIT_MS],
+                    )
                 )
-            )
-        except PlaywrightError:
-            return
+            except PlaywrightError:
+                return
+        except (asyncio.CancelledError, PlaywrightError):
+            if frame is not None:
+                asyncio.gather(
+                    frame.evaluate("frame => frame.finish()"), return_exceptions=True
+                )
+            else:
+                pass
+            raise
         if at_edge:
             await asyncio.sleep(EDGE_BOUNCE_S)
         else:

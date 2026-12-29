@@ -608,14 +608,15 @@ async def ask_router(
                 json=with_call_id(body, call_id, base_url),
                 headers=executor_headers(),
             )
+            response.raise_for_status()
             timing = MODEL_TIMING.get()
             if timing is not None:
                 timing.text_received()
+            return response.json()
     except TimeoutError as exc:
         raise httpx.ReadTimeout(
             f"The model did not finish its answer in {ROUTE_LIMIT_S} s"
         ) from exc
-    return response.raise_for_status().json()
 
 
 DIRECT_QUESTION = re.compile(

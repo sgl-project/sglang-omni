@@ -184,6 +184,7 @@ func TestSGLiveConversationOfACard(t *testing.T) {
 	for i, words := range []string{"one", "two", "one again"} {
 		id, card := fmt.Sprintf("r%d", i), words[:3]
 		lines = append(lines, `> {"id":"`+id+`","text":"look `+words+`","type":"text","conversation":"`+card+`"}`,
+			`< {"request": "`+id+`", "type": "model_call", "kind": "route", "id": "`+id+`-route-123456789abc"}`,
 			`< {"request": "`+id+`", "type": "done", "answer": "seen"}`, `< {"request": "`+id+`", "type": "ended"}`)
 	}
 	a, first := speakToSGLive(t, sglivetest.Serve(t, lines), "look one")
