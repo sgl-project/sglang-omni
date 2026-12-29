@@ -623,8 +623,10 @@ class NodeOutputsRunner(SessionGraphRunner):
         stages=None,
         should_preempt=False,
         is_ordered=True,
+        is_returned_turn_end: bool = False,
         preempted_request_ids=(),
     ):
+        assert not is_returned_turn_end or control_type(event) == TURN_DONE
         self.controls.append(event)
         self.control_calls.append(
             (session_identity, event, should_preempt, is_ordered, preempted_request_ids)
