@@ -131,7 +131,7 @@ def test_the_user_hears_of_it_only_when_every_try_failed(
     assert ended is None and not performed
     assert len(bodies) == model.REPLIES_PER_STEP == 4
     assert [e for e in events if e["type"] == "done"] == [
-        {"type": "done", "status": "failed", "answer": FAILED}
+        {"type": "done", "status": "failed", "reason": "no_command", "answer": FAILED}
     ]
 
 
@@ -195,8 +195,17 @@ def test_the_log_that_voxt_keeps_names_the_kind_and_nothing_of_the_reply(
         chunk({"refusal": "No secret."}) + reply(""),
         chunk({"refusal": "No secret."}) + reply("[CLICK] 200 500 Send"),
         chunk({"refusal": "No secret."}) + reply("", "length"),
+        chunk({"refusal": "No secret."}) + reply("key x\n"),
+        chunk({"content": "done Finished"}) + reply("", "refusal"),
     ],
-    ids=["finish reason", "delta", "delta with words", "delta cut off"],
+    ids=[
+        "finish reason",
+        "delta",
+        "delta with words",
+        "delta cut off",
+        "command after refusal",
+        "buffered answer",
+    ],
 )
 @pytest.mark.parametrize("before", [[], [""]], ids=["first", "after an empty reply"])
 def test_a_refusal_ends_the_task_and_is_not_asked_again(
@@ -211,11 +220,24 @@ def test_a_refusal_ends_the_task_and_is_not_asked_again(
     assert ended is None and not performed
     assert len(bodies) == len(before) + 1
     assert [e for e in events if e["type"] == "done"] == [
-        {"type": "done", "status": "failed", "answer": FAILED}
+        {"type": "done", "status": "failed", "reason": "refused", "answer": FAILED}
     ]
     lines = [r.getMessage() for r in caplog.records]
     kept = [line for line in lines if line.startswith(requests.LOG_PREFIX)]
     assert "(refused)" in kept[-1] and "secret" not in "".join(kept)
+
+
+def test_refusal_after_a_key_stops_the_remaining_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal after one key still pressed the buffered key and started another step."""
+    stream = chunk({"content": "key a\nkey b"}) + reply("", "refusal")
+    ended, bodies, performed, events = run_task(monkeypatch, [stream, reply("done Ok")])
+    assert ended is None and len(bodies) == 1
+    assert performed == [{"action": "key", "key": "a"}]
+    assert [event["reason"] for event in events if event["type"] == "done"] == [
+        "refused"
+    ]
 
 
 def picture(body: dict) -> str:
@@ -296,10 +318,12 @@ def test_a_question_in_plain_words_reaches_the_user_after_a_retry(
     ask.assert_awaited_once_with("Which one?")
 
 
+@pytest.mark.parametrize("fragment", ["", "click 500 5"])
 def test_a_cut_off_reply_gets_more_room_and_less_thinking(
     monkeypatch: pytest.MonkeyPatch,
+    fragment: str,
 ) -> None:
-    replies = [reply("", "length"), reply("key a\n"), reply("done Finished\n")]
+    replies = [reply(fragment, "length"), reply("key a\n"), reply("done Finished\n")]
     _, bodies, _, _ = run_task(monkeypatch, replies)
     limits = [body["max_tokens"] for body in bodies]
     assert limits == [LINE_MAX_TOKENS, 2 * LINE_MAX_TOKENS, LINE_MAX_TOKENS]
@@ -414,3 +438,118 @@ def test_a_reply_in_another_form_is_never_performed(
     ended, bodies, performed, _ = run_task(monkeypatch, replies)
     assert ended == "Finished" and len(bodies) == 5
     assert [action["action"] for action in performed] == ["key"]
+
+
+@pytest.mark.parametrize(
+    "kimi_reply, expected_actions",
+    [
+        pytest.param(
+            'I\'ll check today\'s new emails.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|><|open|>argument key="action" type="string"<|sep|>click 200 500 First email<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>',
+            [{"action": "click", "x": 200, "y": 500, "element": "First email"}],
+            id="single-coordinate-click",
+        ),
+        pytest.param(
+            '<|open|>think<|sep|>Switch to the Sum tab.<|close|>think<|sep|>Let me open it.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|><|open|>argument key="action" type="string"<|sep|>key a<|close|>argument<|sep|><|close|>call<|sep|><|open|>call tool="computer" index="2"<|sep|><|open|>argument key="action" type="string"<|sep|>key b<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools<|sep|>',
+            [{"action": "key", "key": "a"}, {"action": "key", "key": "b"}],
+            id="think-then-two-calls",
+        ),
+    ],
+)
+def test_kimi_tool_call_action_argument_is_performed(
+    monkeypatch: pytest.MonkeyPatch,
+    kimi_reply: str,
+    expected_actions: list[dict[str, str | int]],
+) -> None:
+    """Complete line commands inside Kimi tool-call action arguments execute without retrying."""
+    ended, bodies, performed, _ = run_task(
+        monkeypatch, [reply(kimi_reply), reply("done Finished\n")]
+    )
+    assert ended == "Finished" and len(bodies) == 2
+    assert performed == expected_actions
+
+
+def test_kimi_tool_call_numbered_click_resolves_desktop_control(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A numbered click inside Kimi's action argument resolves against the listed controls."""
+    kimi_reply = (
+        'I need to read the sum.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+        '<|open|>argument key="action" type="string"<|sep|>click #1<|close|>argument<|sep|>'
+        "<|close|>call<|sep|><|close|>tools<|sep|>"
+    )
+
+    def populate_controls(agent: executor.Executor, count: int) -> None:
+        if count == 1:
+            agent.page.mouse.size = (1280, 800)
+            agent.table = [{"role": "tab", "name": "Sum", "rect": (100, 20, 200, 50)}]
+        else:
+            pass
+
+    ended, bodies, performed, _ = run_task(
+        monkeypatch,
+        [reply(kimi_reply), reply("done Finished\n")],
+        on_request=populate_controls,
+    )
+    assert ended == "Finished" and len(bodies) == 2
+    assert len(performed) == 1
+    assert performed[0]["action"] == "click"
+    assert performed[0]["element"] == "Sum"
+
+
+@pytest.mark.parametrize(
+    "bad_kimi",
+    [
+        pytest.param(
+            reply(
+                'Let me switch tabs.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument key="action" type="string"<|sep|>click<|close|>argument<|sep|>'
+                '<|open|>argument key="coordinate" type="array"<|sep|>[123, 50]<|close|>argument<|sep|>'
+                "<|close|>call<|sep|><|close|>tools<|sep|>"
+            ),
+            id="separate-coordinate-argument",
+        ),
+        pytest.param(
+            reply(
+                '<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument key="action" type="string"<|sep|>key a<|close|>argument<|sep|>'
+                "<|close|>call<|sep|><|close|>tools<|sep|>",
+                "length",
+            ),
+            id="cut-off-at-token-limit",
+        ),
+        pytest.param(
+            reply(
+                '<|open|>think<|sep|><|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument key="action" type="string"<|sep|>key a<|close|>argument<|sep|>'
+                "<|close|>call<|sep|><|close|>tools<|sep|><|close|>think<|sep|>Still deciding."
+            ),
+            id="tool-markup-inside-thinking",
+        ),
+        pytest.param(
+            reply(
+                '<|open|>think<|sep|>For example:<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument key="action" type="string"<|sep|>key x<|close|>argument<|sep|>'
+                "<|close|>call<|sep|><|close|>tools<|sep|>"
+            ),
+            id="example-in-unfinished-thought",
+        ),
+        pytest.param(
+            reply(
+                '<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument key="action" type="string"<|sep|>key a<|close|>argument<|sep|>'
+                '<|open|>argument key="coordinate" type="array"<|sep|>[123'
+                "<|close|>call<|sep|><|close|>tools<|sep|>"
+            ),
+            id="unclosed-second-argument",
+        ),
+    ],
+)
+def test_kimi_tool_call_with_unchecked_arguments_or_cutoff_is_not_performed(
+    monkeypatch: pytest.MonkeyPatch, bad_kimi: str
+) -> None:
+    """Separate coordinate arguments, cut-off replies, and thinking blocks must never execute."""
+    ended, bodies, performed, _ = run_task(
+        monkeypatch, [bad_kimi, reply("key a\n"), reply("done Finished\n")]
+    )
+    assert ended == "Finished" and len(bodies) == 3
+    assert performed == [{"action": "key", "key": "a"}]

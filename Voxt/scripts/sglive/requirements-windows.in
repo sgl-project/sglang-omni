@@ -1,0 +1,16 @@
+# What the SGLive gateway inside Voxt for Windows imports (scripts/build-sglive-windows.sh). After a change, write
+# requirements-windows.txt again; the versions are those of requirements.txt where a package is in both:
+#   uv pip compile --no-config --default-index https://pypi.org/simple --generate-hashes --only-binary :all: \
+#     --python-version 3.12 --python-platform x86_64-pc-windows-msvc --no-annotate \
+#     -c scripts/sglive/requirements.txt scripts/sglive/requirements-windows.in -o scripts/sglive/requirements-windows.txt
+anthropic
+comtypes
+fastapi
+httpx
+pillow
+playwright
+pydantic
+pynput
+pyyaml
+uvicorn
+websockets

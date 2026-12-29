@@ -28,6 +28,9 @@ type stream struct {
 
 // Open waits for a session ID before letting audio reach the socket.
 func (c *Client) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, error) {
+	if c.stream != nil && !*c.stream {
+		return nil, asr.Errorf(ID, asr.KindConfig, "non-streaming upload was selected")
+	}
 	if req.SampleRate != 0 && req.SampleRate != asr.SampleRate {
 		return nil, asr.Errorf(ID, asr.KindAudio, "expected 16 kHz PCM")
 	}

@@ -3,10 +3,8 @@ package main
 import (
 	"math"
 	"testing"
-	"time"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/activity"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -14,21 +12,23 @@ import (
 // not change height or baseline in the reading serif. The long duration is
 // the case that exposed the CJK fallback line-height difference.
 func TestHomeStatsSerifNumbersShareBaseline(t *testing.T) {
-	a, tt := homeTester(t)
-	previousLocale := i18n.Locale()
-	i18n.SetLocale("zh-Hans")
-	t.Cleanup(func() { i18n.SetLocale(previousLocale) })
-	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
-	a.updateSettings(func(s *settings.Settings) { s.Appearance.Font = settings.FontSerif })
-	a.act.log.Add(time.Now(), activity.Result{Chars: 435840, Spoken: 435840, Audio: 3 * time.Hour})
-	a.act.gen++
-	frames(tt)
-
+	// Stats stack vertically. Compare the same row across frames to catch
+	// baseline shifts when a value includes fallback glyphs.
+	stats := []homeActivityStatViewState{{Label: "时长"}, {Value: "42", Label: "今天"}}
+	tt := ui.NewTester(func(c *ui.Context) {
+		th := *c.Theme()
+		styleTheme(&th, "")
+		th.Font = settings.ResolveFont(settings.FontSerif)
+		c.SetTheme(&th)
+		ui.Row(c).Children(func() { homeActivityNumbers(c, stats, nil) })
+	}, 600, 240)
 	values := []string{"435,840", "178 小时 36 分钟", "2,421"}
 	var first struct {
 		y, h float32
 	}
 	for i, value := range values {
+		stats[0].Value = value
+		frames(tt)
 		rect, ok := tt.Find(value)
 		if !ok {
 			t.Fatalf("no home stat %q in %q", value, tt.Texts())
@@ -43,5 +43,28 @@ func TestHomeStatsSerifNumbersShareBaseline(t *testing.T) {
 		if math.Abs(float64(rect.H-first.h)) > 0.01 {
 			t.Errorf("%q height=%.4f, want %.4f (difference %.4f)", value, rect.H, first.h, rect.H-first.h)
 		}
+	}
+}
+
+// TestHomeStatsNumbersAndCaptionsShareRow: a duration and its caption share a row.
+func TestHomeStatsNumbersAndCaptionsShareRow(t *testing.T) {
+	stats := []homeActivityStatViewState{{Value: "178 小时 36 分钟", Label: "比打字省下"}}
+	tt := ui.NewTester(func(c *ui.Context) {
+		th := *c.Theme()
+		styleTheme(&th, "")
+		c.SetTheme(&th)
+		ui.Row(c).Children(func() { homeActivityNumbers(c, stats, nil) })
+	}, 600, 240)
+	frames(tt)
+	value, ok := tt.Find("178 小时 36 分钟")
+	if !ok {
+		t.Fatalf("no large duration in %q", tt.Texts())
+	}
+	caption, ok := tt.Find("比打字省下")
+	if !ok {
+		t.Fatalf("no caption in %q", tt.Texts())
+	}
+	if caption.X < value.X+value.W || caption.Y >= value.Y+value.H {
+		t.Errorf("expected caption %v beside value %v", caption, value)
 	}
 }

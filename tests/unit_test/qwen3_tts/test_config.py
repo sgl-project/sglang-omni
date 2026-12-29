@@ -397,3 +397,6 @@ def test_vocoder_shares_the_engine_speech_tokenizer_only_on_its_cache_entry(
         factory_kwargs["shares_engine_speech_tokenizer"]
         is shares_engine_speech_tokenizer
     )
+    assert config.stage_factory_kwargs("tts_engine")["shares_vocoder_process"] is (
+        vocoder_process == "pipeline"
+    )

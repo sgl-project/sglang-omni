@@ -79,7 +79,7 @@ func sectionTitle(c *ui.Context, title string) {
 
 func sectionTitleText(c *ui.Context, title string) ui.Element {
 	t := c.Theme()
-	return settingsName(c, title).FontWeight(600).TextColor(tok(t).Ink(.55))
+	return settingsName(c, title).FontWeight(600).TextColor(tok(t).Text2)
 }
 
 // sectionTitleTip is sectionTitle with a ⓘ beside it: the margin goes on
@@ -123,7 +123,7 @@ func navRowMark(c *ui.Context, key, title, note, value string, mark *ui.Color, o
 		if value != "" {
 			ui.Text(c, value).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0).MaxWidth(px(t, 260))
 		}
-		ui.Icon(c, icons.LineForward.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Text3).Shrink(0)
+		ui.Icon(c, icons.AltArrowRight.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Text3).Shrink(0)
 	})
 	if row.Clicked() {
 		open()

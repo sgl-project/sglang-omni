@@ -19,6 +19,8 @@ from typing import BinaryIO, Literal, Protocol
 from gateway.bar.colors import COLORS
 
 LINE_CHARACTERS = 120
+# Why a task ended: the box shows it on several lines, and what to do comes last.
+NOTICE_CHARACTERS = 300
 # Note (Jiaxin Deng): the readers of the screen cut a name at these lengths, even inside a word.
 NAME_LIMITS = (40, 60, 100)
 MAX_TEXT_CHARACTERS = 10_000
@@ -125,8 +127,13 @@ class BarView:
     # What the line beside the pointer says, and whether that is the pointer of the agent and not yet the one of the user.
     step: str = ""
     has_acted: bool = False
+    # Whether the pointer is a pen on its way and not at the place of a click.
+    is_drawing: bool = False
     # The pointer that the box is beside. Without one it is over the capsule.
     reply_point: tuple[float, float] | None = None
+    annotations_json: str = ""
+    annotate_revision: int = 0
+    annotate_seconds: float = 12.0
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -473,11 +480,11 @@ def cut_short(text: str, limit: int) -> str:
     return start.rstrip(" ，、；：,;:·") + "…"
 
 
-def one_line(text: str) -> str:
+def one_line(text: str, limit: int = LINE_CHARACTERS) -> str:
     # Half of a character pair, which a recognizer can return, is nothing a window can draw.
     drawable = text.encode("utf-8", "ignore").decode()
     line = " ".join(drawable.split())
-    return line if len(line) <= LINE_CHARACTERS else cut_short(line, LINE_CHARACTERS)
+    return line if len(line) <= limit else cut_short(line, limit)
 
 
 def describe(action: dict[str, object], chinese: bool = False) -> str:
@@ -549,6 +556,16 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
         )
     elif kind == "select":
         description = f"{'选择' if chinese else 'select'} {action.get('option', action.get('value', target))}"
+    elif kind == "annotate":
+        if action.get("kind") == "clear":
+            description = "清除屏幕标注" if chinese else "clear annotations"
+        else:
+            label = str(action.get("note") or action.get("text") or "").strip()
+            if label:
+                snippet = label[:24] + ("…" if len(label) > 24 else "")
+                description = f"标注：{snippet}" if chinese else f"annotate: {snippet}"
+            else:
+                description = "在屏幕上标注" if chinese else "annotate screen"
     else:
         verb = "等待" if chinese and kind == "wait" else kind.replace("_", " ")
         description = f"{verb} {target}".strip()
@@ -680,6 +697,10 @@ class Bar:
         self.cursor_point: tuple[float, float] | None = None
         # Whether the task has put the pointer anywhere, as it can have a place from before.
         self.has_acted = False
+        # Whether the task has drawn; a reply at the pointer would then cover the drawing.
+        self.has_drawn = False
+        # The same for the step, from the first stroke until the next action that is not a drawing.
+        self.is_drawing = False
         # Whether the task has done anything, also without the pointer.
         self.is_acting = False
         self.step = ""
@@ -688,19 +709,26 @@ class Bar:
         self.outcome = ""
         self.reply_point: tuple[float, float] | None = None
         self.stop_keys = ""
+        self.annotations_json = ""
+        self.annotate_revision = 0
+        self.annotate_seconds = 12.0
 
     def open_box(self) -> None:
         """Called before anything goes into the box: the first thing of a task clears what an earlier one left."""
         if self.is_box_over:
             self.is_box_over = False
             self.rows, self.assistant_text, self.assistant_kind = {}, "", None
-            self.reply_point = self.cursor_point if self.has_acted else None
+            self.reply_point = self.place_of_reply()
             self.box_id += 1
             self.assistant_revision += 1
         else:
             pass
         self.notice = ""
         self.box_task = self.task
+
+    def place_of_reply(self) -> tuple[float, float] | None:
+        """At the pointer, or without a point over the capsule."""
+        return self.cursor_point if self.has_acted and not self.has_drawn else None
 
     def is_task_over(self) -> bool:
         return self.phase in (Phase.IDLE, Phase.FAILED, Phase.STOPPED)
@@ -710,7 +738,7 @@ class Bar:
 
     def report(self, was_running: bool) -> None:
         """Puts the status into the box, which has the room to say what went wrong."""
-        text, before = one_line(self.status), self.notice
+        text, before = one_line(self.status, NOTICE_CHARACTERS), self.notice
         if was_running or not self.is_box_over:
             self.open_box()
         else:
@@ -837,6 +865,9 @@ class Bar:
                     self.phase = Phase.WORKING
                     self.status = "继续执行…" if chinese else "Continuing…"
                     self.tell_step(self.finished_steps + 1, self.status)
+        elif kind == "pointer":
+            self.cursor_point = desktop_action_point(event.get("desktop_point"))
+            self.has_acted = self.has_drawn = True
         elif kind == "pointer_lock":
             lock_id = int(event["id"])
             if lock_id == self.pointer_lock_id:
@@ -855,7 +886,8 @@ class Bar:
                 self.cursor_point = desktop_action_point(event.get("desktop_point"))
             if not self.connected:
                 self.cursor_point = self.reply_point = None
-                self.has_acted = self.is_acting = False
+                self.has_acted = self.has_drawn = self.is_acting = False
+                self.is_drawing = False
                 self.notice = self.outcome = ""
                 self.box_id += 1
                 self.pointer_lock_id = None
@@ -907,7 +939,8 @@ class Bar:
                 str(event.get("text") or "").encode("utf-8", "ignore").decode().strip()
             )
             self.task = self.command
-            self.has_acted = self.is_acting = False
+            self.has_acted = self.has_drawn = self.is_acting = False
+            self.is_drawing = False
             self.finished_steps = 0
             if self.notice and self.is_box_over and not self.is_task_notice:
                 self.notice = ""
@@ -926,6 +959,33 @@ class Bar:
             self.tell_step(1, self.status)
         elif kind == "stop_keys":
             self.stop_keys = event["keys"]
+        elif kind == "annotate":
+            items = event.get("items")
+            if isinstance(items, list):
+                if event.get("append") and self.annotations_json:
+                    try:
+                        existing = json.loads(self.annotations_json)
+                    except ValueError:
+                        existing = []
+                    combined = (existing if isinstance(existing, list) else []) + items
+                else:
+                    combined = items
+                self.annotations_json = json.dumps(combined, ensure_ascii=False)
+                raw_seconds = event.get("seconds", 12.0)
+                self.annotate_seconds = (
+                    max(0.0, float(raw_seconds))
+                    if isinstance(raw_seconds, (int, float))
+                    else 12.0
+                )
+                self.annotate_revision += 1
+            else:
+                pass
+        elif kind == "clear_annotations":
+            if self.annotations_json:
+                self.annotations_json = ""
+                self.annotate_revision += 1
+            else:
+                pass
         elif kind == "phase":
             phase = event.get("phase")
             label = {
@@ -969,6 +1029,7 @@ class Bar:
                 pass
             self.phase = Phase.WORKING
             self.status = f"{'准备' if chinese else 'Preparing to'} {describe(event['action'], chinese)}"
+            self.is_drawing = event["action"]["action"] == "draw"
             self.is_acting = True
             self.drop_snapshot()
             self.tell_step(event.get("step", self.finished_steps) + 1, self.status)
@@ -1000,6 +1061,11 @@ class Bar:
             else:
                 mark = "✓ "
             self.tell_asked(mark)
+            if action["action"] == "draw":
+                self.is_drawing = status != "failed"
+                self.has_drawn = self.has_drawn or self.is_drawing
+            else:
+                pass
             if status == "failed":
                 self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
                 self.status = (
@@ -1025,6 +1091,7 @@ class Bar:
                 else:
                     self.outcome = "已完成" if chinese else "Done"
         elif kind == "action_feedback":
+            self.is_drawing = False
             self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
             label = feedback_label(str(event.get("status")), chinese)
             self.tell_asked(label + ("：" if chinese else ": "))
@@ -1149,6 +1216,13 @@ class Bar:
             or (kind == "session_state" and not self.connected)
             or (kind in ("error", "ignored") and event.get("terminal"))
         ):
+            if (
+                kind == "stopped" or (kind == "session_state" and not self.connected)
+            ) and self.annotations_json:
+                self.annotations_json = ""
+                self.annotate_revision += 1
+            else:
+                pass
             if self.asked_row and not self.is_asked_done:
                 self.tell_asked("未完成：" if chinese else "Not finished: ")
             else:
@@ -1185,8 +1259,8 @@ class Bar:
                 self.box_id += 1
             else:
                 pass
-        if not self.is_box_over:
-            self.reply_point = self.cursor_point if self.has_acted else None
+        if not self.is_box_over or self.has_drawn:
+            self.reply_point = self.place_of_reply()
         else:
             # What a task has left stays where it is while the next one moves the pointer.
             pass
@@ -1288,11 +1362,18 @@ class Bar:
             stop_keys=self.stop_keys,
             step=(
                 one_line(self.step)
-                if running and phase is Phase.WORKING and self.question_id is None
+                if running
+                and phase is Phase.WORKING
+                and self.question_id is None
+                and not self.is_drawing
                 else ""
             ),
             has_acted=self.has_acted,
+            is_drawing=self.is_drawing,
             reply_point=self.reply_point,
+            annotations_json=self.annotations_json,
+            annotate_revision=self.annotate_revision,
+            annotate_seconds=self.annotate_seconds,
         )
 
 

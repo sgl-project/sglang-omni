@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from gateway import router
+from gateway import config, router
 from gateway.executor.executor import IGNORED, Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
@@ -200,6 +200,51 @@ def test_words_during_a_task_are_judged_against_it(content: str, verdict: str) -
 
 
 @pytest.mark.parametrize(
+    ("words", "last", "whole", "alone", "verdict"),
+    [
+        (
+            "不用等我。先停一下，别点了。",
+            "先停一下，别点了。",
+            "ignore",
+            "stop",
+            "stop",
+        ),
+        ("他说：“下周吧。先停一下。”", "先停一下。”", "ignore", "stop", "stop"),
+        ("Dinner is ready. Only the first five", "Only", "change", "stop", "change"),
+        ("Dinner is ready. Come here.", "Come here.", "ignore", "change", "ignore"),
+        ("Dinner is ready. How far?", "How far?", "progress", "ignore", "progress"),
+        ("等一下，先停。", None, "ignore", "stop", "ignore"),
+        ("Pick version 3.5 please", None, "ignore", "stop", "ignore"),
+    ],
+)
+def test_a_stop_after_side_talk_is_also_judged_by_itself(
+    words: str, last: str | None, whole: str, alone: str, verdict: str
+) -> None:
+    """Side talk that ended with a stop was taken for side talk as a whole, and the task went on."""
+    asked: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        asked.append(json.loads(request.content)["messages"][1]["content"])
+        is_alone = "Said just before" in asked[-1]
+        content = alone if is_alone else whole
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]}
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            request = http, "http://model/v1", "model", words, ["Check all"], [], "", ""
+            assert await router.judge_for_task(*request) == verdict
+
+    asyncio.run(run())
+    second = [text for text in asked if "Said just before" in text]
+    if last is None:
+        assert not second and len(asked) == 1
+    else:
+        assert len(asked) == 2 and f'Heard now: "{last}' in second[0]
+
+
+@pytest.mark.parametrize(
     ("words", "content", "finish_reason", "verdict"),
     [
         ("continue", "resume", "stop", "resume"),
@@ -242,6 +287,44 @@ def test_only_a_clear_answer_can_resume_a_paused_task(
             assert heard == verdict
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("model", "chosen", "extra_body", "effort"),
+    [
+        ("kimi-k3.1", None, None, "low"),
+        ("kimi-k3.1", None, {}, "low"),
+        ("kimi-k3.1", None, {"thinking": {"type": "disabled"}}, "low"),
+        ("kimi-k3.1", "high", None, "high"),
+        ("kimi-k3.1", None, {"reasoning_effort": "max"}, "max"),
+        ("kimi-k3.1", None, {"thinking": {"type": "enabled"}}, None),
+        ("Qwen/Qwen3.8-27B", None, None, None),
+    ],
+)
+def test_the_judge_thinks_least_where_thinking_cannot_be_turned_off(
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    chosen: str | None,
+    extra_body: dict | None,
+    effort: str | None,
+) -> None:
+    """Kimi took over 20 s for its one-word verdict."""
+    shape = None if extra_body is None else config.RequestShape(extra_body=extra_body)
+    monkeypatch.setattr(config, "request_shape", shape)
+    sent: list[dict] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        choice = {"message": {"content": "ignore"}}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            request = http, "http://model/v1", model, "你把那个", ["查机票"], [], "", ""
+            assert await router.judge_for_task(*request, chosen) == "ignore"
+
+    asyncio.run(run())
+    assert sent[0].get("reasoning_effort") == effort
 
 
 @pytest.mark.parametrize(
@@ -324,6 +407,8 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
             self.evaluate = AsyncMock(return_value=["Text editor", False, False])
             self.buttons_within, self.frames = Mock(return_value=[]), []
             self.security_switch = Mock(return_value=None)
+            self.stop_capture = AsyncMock()
+            self.dispatch_timing = {}
 
         @property
         def url(self) -> str:

@@ -1,10 +1,9 @@
 package main
 
-// Settings → Privacy: what leaves this Mac (text, and a screenshot of the
-// window or the copied image when the user turns that on, to the language
-// model the user set up; the speech models run here; the network is also
-// for update checks and model downloads), and what VoxtNew keeps here:
-// the history, its recordings, the text in the logs.
+// Settings → Privacy: what leaves this Mac (text to the language model the
+// user set up; the speech models run here; the network is also for update
+// checks and model downloads), and what VoxtNew keeps here: the history,
+// its recordings, the text in the logs.
 // The history's own rows are in Settings → History and storage.
 
 import (
@@ -13,42 +12,21 @@ import (
 )
 
 type settingsPrivacyLocalUI struct {
-	keepHistory                bool
-	keepAudio                  bool
-	logText                    bool
-	sendWindow                 bool
-	sendClipboard              bool
-	sendClipboardWithSelection bool
-	clearHistoryAsk            bool
+	keepHistory     bool
+	keepAudio       bool
+	logText         bool
+	clearHistoryAsk bool
 }
 
 func privacySettings(c *ui.Context, state settingsPrivacyViewState, actions settingsPrivacyActions, local *settingsPrivacyLocalUI, historyLocal *historyAccessLocalUI) {
-	settingGroup(c, i18n.T("Sent with a request"), func() {
-		title := i18n.T("A screenshot of the window")
-		settingRowNoteTip(c, "priv-window", title, i18n.T("When you start speaking, Voxt sends a screenshot of the window with the text, so the language model can spell names and terms as they appear on screen. Needs Screen Recording permission and a model that reads images."), i18n.T("To AI that reads pictures"), func() {
-			if toggle(c.Key("priv-window"), &local.sendWindow).Label(title).Changed() {
-				actions.setSendWindow(local.sendWindow)
-			}
-		})
-		title = i18n.T("A picture you copied, with Rewrite")
-		note := i18n.T("With text selected, only the text is sent")
-		if local.sendClipboardWithSelection {
-			note = i18n.T("Sent instead of the screenshot")
-		}
-		settingRowNoteTip(c, "priv-copied", title, i18n.T("With both on, the copied image goes, not the screenshot."), note, func() {
-			if toggle(c.Key("priv-copied"), &local.sendClipboard).Label(title).Changed() {
-				actions.setSendClipboardImage(local.sendClipboard)
-			}
-		})
-	})
 	settingGroup(c, i18n.T("Other programs"), func() { historyAccessSection(c, &state.HistoryAccess, actions, historyLocal) })
 }
 
 func historyStorageSettings(c *ui.Context, state settingsPrivacyViewState, actions settingsPrivacyActions, local *settingsPrivacyLocalUI) {
 	settingGroup(c, i18n.T("History"), func() {
-		help := i18n.T("When off, the menu bar and Dock menus do not list cards to reopen. Tasks are deleted, later ones when Voxt quits; the files they made stay.")
+		help := i18n.Platform("When off, the menu bar and Dock menus do not list cards to reopen. Tasks are deleted, later ones when Voxt quits; the files they made stay.", "When off, the tray and taskbar menus do not list cards to reopen. Tasks are deleted, later ones when Voxt quits; the files they made stay.")
 		if state.SessionsOn {
-			help = i18n.T("When off, the menu bar and Dock menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay.")
+			help = i18n.Platform("When off, the menu bar and Dock menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay.", "When off, the tray and taskbar menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay.")
 		}
 		title := i18n.T("Keep a history")
 		settingRowTip(c, "priv-history", title, help, func() {
@@ -67,7 +45,7 @@ func historyStorageSettings(c *ui.Context, state settingsPrivacyViewState, actio
 			}
 		})
 		title = i18n.T("Keep recordings")
-		settingRowTip(c, "priv-audio", title, i18n.T("Long dictations use a temporary file on this Mac even when Keep recordings is off. With history on, failed or cancelled recordings are still kept for 7 days so you can retry them."), func() {
+		settingRowTip(c, "priv-audio", title, i18n.Platform("Long dictations use a temporary file on this Mac even when Keep recordings is off. With history on, failed or cancelled recordings are still kept for 7 days so you can retry them.", "Long dictations use a temporary file on this PC even when Keep recordings is off. With history on, failed or cancelled recordings are still kept for 7 days so you can retry them."), func() {
 			if toggle(c.Key("priv-audio"), &local.keepAudio).Label(title).Changed() {
 				actions.setKeepAudio(local.keepAudio)
 			}

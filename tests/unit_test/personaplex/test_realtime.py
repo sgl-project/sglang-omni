@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from sglang_omni.client.client import Client
+from sglang_omni.models.personaplex import config as personaplex_config
 from sglang_omni.models.personaplex.architecture import SAMPLE_RATE, SAMPLES_PER_FRAME
 from sglang_omni.models.personaplex.config import (
     PersonaPlexPipelineConfig,
@@ -114,8 +115,9 @@ def model_dir(tmp_path):
 
 
 def test_the_deployment_takes_24khz_audio_in_80ms_units_up_to_max_sessions_calls(
-    model_dir,
+    model_dir, monkeypatch
 ):
+    monkeypatch.setattr(personaplex_config.current_platform, "is_cpu", lambda: False)
     client = Client(None)
     config = PersonaPlexSessionPipelineConfig(model_path=model_dir, max_sessions=2)
     # Note (wilsonzheng0327): Called the way the launcher calls it.
@@ -202,9 +204,11 @@ def test_session_settings_override_the_deployment_for_that_session_only(model_di
 
 
 class ScriptedPipeline:
-    """Stands in for the coordinator: each unit comes back as code2wav emits it."""
+    """Stands in for the coordinator: each unit comes back as code2wav emits it, or
+    with confirms_input_first after its input is confirmed, as overlapped units do."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, confirms_input_first: bool = False) -> None:
+        self.confirms_input_first = confirms_input_first
         self.opened: list[OmniRequest] = []
         self.appended: list[TimedChunk] = []
         self.outputs: asyncio.Queue[OutputChunk | None] = asyncio.Queue()
@@ -259,8 +263,12 @@ class ScriptedPipeline:
             unit = {"text": f"w{chunk.seq} ", "pcm": b"\1\0" * SAMPLES_PER_FRAME}
         else:
             unit = {"text": "", "pcm": b""}
-        self.put(chunk, "audio", unit, eos=chunk.eos)
-        self.put(chunk, "audio", None, kind="input_done")
+        if self.confirms_input_first:
+            self.put(chunk, "audio", None, kind="input_done")
+            self.put(chunk, "audio", unit, eos=chunk.eos)
+        else:
+            self.put(chunk, "audio", unit, eos=chunk.eos)
+            self.put(chunk, "audio", None, kind="input_done")
         return chunk.seq
 
     async def session_outputs(
@@ -273,8 +281,12 @@ class ScriptedPipeline:
         self.outputs.put_nowait(None)
 
 
-def test_a_call_over_the_websocket_streams_speech_and_its_transcript(model_dir):
-    pipeline = ScriptedPipeline()
+@pytest.mark.parametrize("is_cpu", [False, True])
+def test_a_call_over_the_websocket_streams_speech_and_its_transcript(
+    model_dir, monkeypatch, is_cpu: bool
+):
+    monkeypatch.setattr(personaplex_config.current_platform, "is_cpu", lambda: is_cpu)
+    pipeline = ScriptedPipeline(confirms_input_first=is_cpu)
     client = Client(pipeline)
     app = create_app(
         client,

@@ -14,6 +14,7 @@ from typing import Literal, Protocol
 
 import httpx
 from gateway.bar.state import describe
+from gateway.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +124,8 @@ def speech_text_for_event(event: dict[str, object]) -> tuple[SpeechKind, str] | 
     if event_type == "done":
         answer = event.get("answer")
         text = answer.strip() if isinstance(answer, str) else ""
+        if event.get("status") == "failed" and event.get("reason") == "cannot" and text:
+            return "done", text
         if (
             event.get("status") in ("failed", "stuck")
             or not text
@@ -137,6 +140,10 @@ def speech_text_for_event(event: dict[str, object]) -> tuple[SpeechKind, str] | 
         text = message.strip() if isinstance(message, str) else ""
         # The task can ask for confirmation next. A spoken side answer like "yes" could be heard as consent.
         if event.get("side_answer") or not text or kind not in ("question", "progress"):
+            return None
+        elif kind == "progress" and not (
+            settings.tts_progress or event.get("requested") or event.get("offer")
+        ):
             return None
         else:
             return kind, text
@@ -250,9 +257,15 @@ class SpeechSynthesizer:
             )
             return state.speech_id if is_audible else None
 
-    async def speak(self, text: str, kind: SpeechKind) -> int | None:
+    async def speak(
+        self,
+        text: str,
+        kind: SpeechKind,
+        *,
+        confirmation: asyncio.Future[bool] | None = None,
+    ) -> int | None:
         text = text.strip()
-        if not text:
+        if not text or (confirmation is not None and confirmation.done()):
             return None
         else:
             self.speech_generation += 1
@@ -264,8 +277,10 @@ class SpeechSynthesizer:
                     record_interruption=False,
                     stop_queued_audio=True,
                 )
-                # A newer reply, barge-in or stop can arrive while we wait for the previous audio to stop.
-                if self.speech_generation != started_generation:
+                # Note (Zihao Wang): answering the prompt while the previous audio stops need not start a new reply.
+                if self.speech_generation != started_generation or (
+                    confirmation is not None and confirmation.done()
+                ):
                     return None
                 else:
                     self.next_speech_id += 1

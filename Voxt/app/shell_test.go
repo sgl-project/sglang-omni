@@ -121,7 +121,7 @@ func TestSidebarAndShortcuts(t *testing.T) {
 	// page, and is the chosen item while it shows.
 	tt.Key(ui.Cmd, ui.KeyComma)
 	frames(tt)
-	if !a.settingsOpen || a.shownPath() != "/settings/general" || a.router.Path() != "/dictionary" || a.nav != settingsPath {
+	if !a.settingsOpen || a.shownPath() != "/settings/general" || a.router.Path() != "/dictionary" || a.nav != "/settings/general" {
 		t.Fatalf("settings: %v %s over %s, chosen %s", a.settingsOpen, a.shownPath(), a.router.Path(), a.nav)
 	}
 	clickControl(t, tt, "Close")

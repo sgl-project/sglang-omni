@@ -598,7 +598,7 @@ def test_stream_chunk_batch_round_trips_through_the_control_plane(
     )
     restored = stage_io.unpack_stream_chunk_batch(message)
 
-    assert cloned_shapes == [(1,), (2,), (1,)]
+    assert cloned_shapes == [(2,), (1,)]
     assert message.replica_bindings == {"req-1": {"talker_ar": 1}}
     assert [
         (

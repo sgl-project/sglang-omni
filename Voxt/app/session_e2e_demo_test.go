@@ -20,8 +20,8 @@ import (
 // a picture without the text. The selection reaches the model as text
 // however the helper read it: by Accessibility (select all in a text
 // box) or by ⌘C (a block selection in a Lark doc, which Accessibility
-// reads as a blank). The request has a picture only when the user turned
-// one on, and the text still goes with it.
+// reads as a blank). The request always has the selected text and never
+// has an automatically captured or copied picture.
 func TestDemoRewriteSelectedText(t *testing.T) {
 	const selection = "Voxt 2.1 改了三件事。\n\nMeetings split speakers. Translate goes both ways."
 	const instruction = "Summarize the selected text in one sentence."
@@ -32,7 +32,7 @@ func TestDemoRewriteSelectedText(t *testing.T) {
 	}{
 		{"read by Accessibility", "selection", proto.ViaAX, false},
 		{"read by ⌘C", "copy-selection", proto.ViaCopy, false},
-		{"read by ⌘C, the window's picture on", "copy-selection", proto.ViaCopy, true},
+		{"read by ⌘C, the legacy window setting on", "copy-selection", proto.ViaCopy, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			chat := &fakeChat{text: answer}
@@ -42,10 +42,6 @@ func TestDemoRewriteSelectedText(t *testing.T) {
 				set(s)
 				s.Privacy.SendWindow = tc.window
 			}, keys)
-			if tc.window { // Rewrite shows the window's picture for confirmation before the request
-				a.pump("the window review", func() bool { return a.sess.State == session.Recognizing && len(a.sess.ImagePreview) > 0 })
-				a.postQueue(a.boxSend)
-			}
 			a.pump("the end", func() bool { return a.sess.State.Ended() })
 			if a.sess.State != session.Done || a.sess.Result != answer || a.sess.Selection != selection || a.sess.SelectionVia != tc.via {
 				t.Fatalf("end %+v\n%s", a.sess, a.logText())
@@ -59,8 +55,9 @@ func TestDemoRewriteSelectedText(t *testing.T) {
 			if len(msgs) == 0 || msgs[len(msgs)-1] != want {
 				t.Errorf("the model did not get the selected text with the instruction: %q", msgs)
 			}
-			if img := reqs[0]["image"]; !tc.window && img != nil {
-				t.Errorf("a picture went with the selected text: %q", img)
+			imgs, _ := reqs[0]["images"].([][]byte)
+			if len(imgs) != 0 {
+				t.Errorf("automatic pictures went with the selected text: %d", len(imgs))
 			}
 			if !a.answer.open || a.answer.text != answer {
 				t.Errorf("the answer card %+v", a.answer)

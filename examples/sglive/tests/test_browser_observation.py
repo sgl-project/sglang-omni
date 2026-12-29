@@ -1460,7 +1460,9 @@ def test_releasing_frame_is_handed_to_next_decision_once(
         (True, False, "line", None, True),
         (False, False, "line", None, False),
         (True, True, "line", None, False),
+        (False, True, "line", None, False),
         (True, False, "tools", None, False),
+        (False, False, "tools", None, False),
         (True, False, "line", False, True),
         (True, False, "line", True, True),
     ],
@@ -1468,7 +1470,9 @@ def test_releasing_frame_is_handed_to_next_decision_once(
         "browser",
         "disabled",
         "desktop",
+        "desktop-default",
         "tools",
+        "tools-default",
         "pending-adoption",
         "resolved-adoption",
     ],
@@ -1503,7 +1507,7 @@ def test_adaptive_wait_eligibility_and_prompt(
             prompt = (await runner.step_request("request", [], b"jpeg"))["messages"][0][
                 "content"
             ]
-            if eligible:
+            if not desktop and style == "line":
                 assert prompt.count(executor.WAIT_INSTRUCTION) == 1
                 assert f"{executor.WAIT_INSTRUCTION}\ndone ANSWER" in prompt
                 assert (
@@ -1593,5 +1597,60 @@ def test_streaming_log_finishes_before_step_cap(monkeypatch):
             assert len(decisions) < 25
             cap_at = pressure.index(wait.MAX_WAIT_PRESSURE)
             assert all(value == wait.MAX_WAIT_PRESSURE for value in pressure[cap_at:])
+
+    asyncio.run(run())
+
+
+def test_the_screenshot_after_a_scroll_shows_the_page_there():
+    async def run():
+        rows = "".join(
+            f'<div style="height:50px;background:rgb({40 + row % 10 * 20},{40 + row // 10 * 10},90)"></div>'
+            for row in range(200)
+        )
+        async with browser_page(f'<body style="margin:0">{rows}') as page:
+            runner = runner_for(page)
+            await page.mouse.move(600, 400)
+            for dy in (300, 560, 500, -2000, 650, 1200, -600, -2000):
+                await runner.execute({"action": "scroll", "dy": dy})
+                shot = await runner.screenshot()
+                await asyncio.sleep(0.3)
+                assert shot == await runner.screenshot(), f"scroll {dy}"
+
+    asyncio.run(run())
+
+
+def test_only_a_scroll_to_an_end_of_the_page_waits_for_the_bounce(monkeypatch):
+    async def seconds(runner, dy):
+        started = time.perf_counter()
+        await runner.execute({"action": "scroll", "dy": dy})
+        return time.perf_counter() - started
+
+    async def run():
+        async with browser_page('<div style="height:5000px">long') as page:
+            runner = runner_for(page)
+            await page.mouse.move(600, 400)
+            assert await seconds(runner, 500) < 1
+            assert await seconds(runner, -2000) >= 1
+            assert await seconds(runner, 500) < 1
+            assert await seconds(runner, 9000) >= 1
+        async with browser_page(
+            '<div style="height:300px;overflow:auto"><div style="height:5000px">list'
+        ) as page:
+            runner = runner_for(page)
+            await page.mouse.move(100, 100)
+            assert await seconds(runner, 500) < 1
+
+    monkeypatch.setattr(browser, "EDGE_BOUNCE_S", 1)
+    asyncio.run(run())
+
+
+def test_a_scroll_on_a_page_that_hangs_still_succeeds():
+    async def run():
+        async with browser_page("<p>page") as page:
+            runner = runner_for(page)
+            await page.evaluate("window.requestAnimationFrame = () => 0")
+            started = time.perf_counter()
+            await runner.execute({"action": "scroll", "dy": 300})
+            assert time.perf_counter() - started < 3
 
     asyncio.run(run())
