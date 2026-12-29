@@ -74,11 +74,16 @@ class LLaDA3LiveAdapter(LLaDA3LiveResultAdapter, ARSessionAdapter):
     def close(self, identity):
         engine, sid = self.engine, identity.id
         engine.speech_decode.histories.pop(sid, None)
+        engine.spoken.pop(sid, None)
         engine.first.discard(sid)
         engine.primed.pop(sid, None)
         engine.session_systems.pop(sid, None)
         engine.delegation_streams.pop(sid, None)
         engine.audio.close_context(sid)
+
+    def finish_input(self, identity, payload):
+        # The end of the caller's audio carries no chunk for the model.
+        return payload
 
     def build(self, identity, chunk, payload):
         engine, sid = self.engine, identity.id
@@ -136,6 +141,7 @@ class LLaDA3LiveAdapter(LLaDA3LiveResultAdapter, ARSessionAdapter):
             "spans": [EmbeddingSpan(start=start, end=start + 5, input_embeds=encoded)],
             "chunk_ms": 400,
             "owner": sid,
+            "seq": chunk.seq,
             "audio_context": dict(engine.audio.context_audit[sid]),
             "audio_timing": timing,
             "started": started,
@@ -180,16 +186,61 @@ class LLaDA3LiveAdapter(LLaDA3LiveResultAdapter, ARSessionAdapter):
         return data
 
     def result(self, identity, data):
-        payload = self.finish(data.stage_payload, data)
+        if "result" not in data.model_inputs:
+            payload = self.finish(data.stage_payload, data)
+            meta = data.model_inputs["meta"]
+            if meta.get("mode") != "system_prefill":
+                self.engine.first.discard(identity.id)
+                payload.data["audio_context"] = meta["audio_context"]
+                payload.data["timing_ms"].update(
+                    meta["audio_timing"],
+                    total=(time.perf_counter() - meta["started"]) * 1000,
+                )
+                payload.data["spoken_text"] = self.spoken_text(identity.id, payload.data)
+            data.model_inputs["result"] = payload
+        return data.model_inputs["result"]
+
+    def spoken_text(self, sid, result):
+        """The text this chunk adds to the reply, held back while a character's bytes are incomplete."""
+        spoken = self.engine.spoken
+        delta = ""
+        if result["state"] in {"response", "backchannel"} and result["text_token_ids"]:
+            tokens, emitted = spoken.setdefault(sid, ([], ""))
+            tokens.extend(result["text_token_ids"])
+            text = self.engine.tokenizer.decode(tokens, skip_special_tokens=False)
+            stable = text.rstrip("\ufffd")
+            delta = stable[len(emitted) :]
+            spoken[sid] = (tokens, stable)
+        if (
+            result["state"] == "listen"
+            or result["turn_eos"]
+            or result["delegation_started"]
+        ):
+            spoken.pop(sid, None)
+        return delta
+
+    def flush(self, identity, data):
         meta = data.model_inputs["meta"]
-        if meta.get("mode") != "system_prefill":
-            self.engine.first.discard(identity.id)
-            payload.data["audio_context"] = meta["audio_context"]
-            payload.data["timing_ms"].update(
-                meta["audio_timing"],
-                total=(time.perf_counter() - meta["started"]) * 1000,
-            )
-        return payload
+        if meta.get("mode") == "system_prefill":
+            return ()
+        result = self.result(identity, data).data
+        seq = meta["seq"]
+        return (
+            TimedChunk(
+                "text",
+                seq * 400,
+                400,
+                seq,
+                {
+                    "state": result["state"],
+                    "text": result["spoken_text"],
+                    "attributes": result["attributes"],
+                    "turn_eos": result["turn_eos"],
+                    "delegation_started": result["delegation_started"],
+                    "delegations": [d["content"] for d in result["delegations"]],
+                },
+            ),
+        )
 
 
 class LLaDA3LiveRunner(ModelRunner):
@@ -299,6 +350,7 @@ class LLaDA3LiveEngine(LLaDA3LivePromptMixin):
         self.first = set()
         self.primed = {}
         self.session_systems = {}
+        self.spoken = {}
         self.adapter = LLaDA3LiveAdapter(self)
         self.audio = LLaDA3LiveAudio(self.device, self.model)
         self.audio.encode(np.zeros(6400, np.float32))
