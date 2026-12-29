@@ -326,6 +326,137 @@ def test_confirmation_cannot_send_a_changed_message(change: str) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "edited,extra",
+    [
+        ("subject", ""),
+        ("message", ""),
+        ("recipient", ""),
+        ("message", "<input name=elements disabled>"),
+        ("subject", "<input id=elements><input name=elements disabled>"),
+        ("recipient", "<input id=querySelectorAll>"),
+    ],
+)
+def test_send_rechecks_a_form_with_several_text_fields(edited: str, extra: str) -> None:
+    """Edits went out under the old approval when several fields or a field named elements were present."""
+    content = f"""
+    <form id=lookup></form>
+    <input name=recipient value=Nora form=mail>
+    <form id=mail onsubmit="event.preventDefault();window.sent.push(Object.fromEntries(new FormData(this)))">
+      {extra}
+      <input id=search form=lookup>
+      <input name=subject value=Plans>
+      <textarea name=message>Friday</textarea>
+      <button>Send</button>
+    </form>
+    <script>window.sent=[]</script>"""
+
+    async def check(page: Page) -> None:
+        selectors = iter((f"[name={edited}]", "#search"))
+
+        async def confirm(question: dict[str, str]) -> bool:
+            assert question["target"] == "Send"
+            await page.eval_on_selector(
+                next(selectors), "field => field.value = 'Changed'"
+            )
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({"action": "enter", "ask": True}, None)
+            action = {"action": "enter", "ask": True}
+            assert await runner.allowed(action, None)
+            await runner.execute(action)
+        expected = {"recipient": "Nora", "subject": "Plans", "message": "Friday"}
+        expected[edited] = "Changed"
+        assert await page.evaluate("sent") == [expected]
+
+    run_on_page(content, check)
+
+
+@pytest.mark.parametrize(
+    "action", [{"action": "click", "x": 40, "y": 40}, {"action": "enter"}]
+)
+def test_send_rechecks_an_external_email_recipient(
+    action: dict[str, str | int]
+) -> None:
+    """A recipient outside the form could change while the user approved the message."""
+    content = f"""
+    <form id=lookup><input type=email id=search></form>
+    <input form=mail type=email name=recipient value=a@example.org>
+    <form id=mail onsubmit="event.preventDefault();window.sent.push(new FormData(this).get('recipient'))">
+      <input name=subject value=Plans>
+      <textarea>Friday</textarea>
+      <button style="{PLACE}">Send</button>
+    </form>
+    <script>window.sent=[]</script>"""
+
+    async def check(page: Page) -> None:
+        selectors = iter(("[name=recipient]", "#search"))
+
+        async def confirm(question: dict[str, str]) -> bool:
+            assert "Send" in question["target"]
+            await page.eval_on_selector(
+                next(selectors), "field => field.value = 'b@example.org'"
+            )
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({**action, "ask": True}, None)
+            retry = {**action, "ask": True}
+            assert await runner.allowed(retry, None)
+            await runner.execute(retry)
+        assert await page.evaluate("sent") == ["b@example.org"]
+
+    run_on_page(content, check)
+
+
+def test_changing_only_the_email_address_still_requires_repeat_confirmation() -> None:
+    """A different recipient alone cannot identify a new chat message."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            assert await runner.allowed({"action": "enter"}, None)
+            await page.eval_on_selector(
+                "input", "field => field.value = 'b@example.org'"
+            )
+            assert not await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(
+        "<form><input type=email value=a@example.org><button>Send</button></form>",
+        check,
+    )
+
+
+def test_a_new_message_in_a_contenteditable_textarea_is_not_a_repeat() -> None:
+    """A second message in one editable textarea was mistaken for a duplicate."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            assert await runner.allowed({"action": "enter"}, None)
+            await page.eval_on_selector("textarea", "field => field.value = 'Blue'")
+            assert await runner.allowed({"action": "enter"}, None)
+            assert not await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(
+        "<form><textarea contenteditable=true>Red</textarea><button>Send</button></form>",
+        check,
+    )
+
+
 def test_an_approved_repeat_on_a_row_goes_through() -> None:
     """A row named Send is no button, so the check of the draft refused every approval."""
 
