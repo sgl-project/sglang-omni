@@ -116,6 +116,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Dictionary terms in meetings**: a meeting's lines now replace the dictionary's aliases with their terms, as dictation does, during the meeting and in the final transcript, with any speech model. Live captions and live translation also get the dictionary's glossary, so a term the recognizer misheard, such as a product name, is written the way the dictionary gives it.
 - **A stray half word in live lines**: when the speech model changed how it spelled a word just after a line ended there (`SGLang,` then `SG Lang.`), the second half came out as a line of its own (`Lang.`). The live lines now skip a word that is only spelled again.
 - The meeting card is wide enough for its mode and language buttons: in Live translation they were cut to "Li…" and "…" at the default size.
+- **Allow… and Retry over the subtitles** can be clicked. They show when Voxt hears no sound from the other apps or a change of mode fails, but a click on them went through to the window behind.
 - **Translation sessions** keep their switch and delete controls when you turn off the translation card and return to an earlier result.
 - **Library upgrades** (#5302) now include the latest saved changes in the pre-upgrade backup even if another connection has the library open. Full export uses the same backup API. Restore checks the staged file again on restart and keeps local device, privacy and provider preferences.
 - **Translate each line**: switching a voice memo or subtitles to Meeting no longer turns it off.
@@ -246,6 +247,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **退出时会等所有本机语音识别服务停下**：在转录或会议进行中切换或卸载的语音识别模型的服务，以及正在因空闲而停止的服务，退出时不会等它们。这些服务通常会在 Voxt 退出后自行结束，但停止时卡住的服务可能一直运行并占着显存。现在退出也会停掉并等待它们，停不下来的会被强制结束。
 - **缺少的语音识别模型不会被远程服务顶替**：某个功能指定的本机语音识别模型没有安装（已删除、还没下载，或这台电脑跑不了）时，转录、翻译、改写、会议和 `Voxt transcribe` 都会提示缺少这个模型，不再把音频发给为别的用途设置的远程语音识别服务；首页也不再把那个服务显示为就绪。
 - **Windows 上辅助进程的版本**：“复制诊断信息”现在显示辅助进程的版本（与 Voxt 相同），不再是“dev”。
+- **字幕上的“允许…”和“重试”能点了**：听不到其他 App 的声音，或者切换模式失败时，字幕上会出现这两个按钮，以前点击会穿过去，落到后面的窗口上。
 - **翻译会话**。关闭翻译卡片设置后，切回之前的翻译会话仍能切换和删除会话。
 - **资料库升级**（#5302）时，即使还有其他连接打开资料库，升级前的备份也能保留最近保存的更改。整库导出使用相同的备份机制，恢复时会在重启后重新校验文件，并保留本机的设备、隐私和服务配置。
 - **逐句翻译**：把语音备忘或字幕切换成会议时，不再把它关掉。

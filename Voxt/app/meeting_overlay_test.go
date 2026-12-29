@@ -197,6 +197,43 @@ func TestMeetingCaptionsLetClicksThrough(t *testing.T) {
 	}
 }
 
+// The button of a notice on the captions takes clicks as well, and only as
+// long as it shows; the notice's words let them through.
+func TestMeetingCaptionsNoticeButtonTakesClicks(t *testing.T) {
+	for _, tc := range []struct {
+		button string
+		set    func(a *app)
+	}{
+		{"Allow…", func(a *app) { a.meetSnap.Problem = &meeting.Problem{Key: meeting.ProblemKeySystemSilent} }},
+		{"Retry", func(a *app) {
+			a.meetAction = &meetingActionError{err: errors.New("the microphone is busy"), mode: meeting.ModeMeeting}
+		}},
+	} {
+		a := recordingCard(t, meeting.ModeCaptions)
+		tc.set(a)
+		tt, m := meetingCardTester(t, a, true)
+		r, ok := tt.Find(tc.button)
+		if !ok {
+			t.Fatalf("no %q in %q", tc.button, tt.AccessLabels())
+		}
+		x, y := r.X+r.W/2, r.Y+r.H/2
+		if over, through := captionPointerAt(x, y, m, &a.meetOvUI); !over || through {
+			t.Errorf("a click on %q goes through", tc.button)
+		}
+		if over, through := captionPointerAt(r.X-20, y, m, &a.meetOvUI); !over || !through {
+			t.Errorf("a click on the words beside %q does not go through", tc.button)
+		}
+		a.meetSnap.Problem, a.meetAction = nil, nil
+		a.syncMeetingOverlay()
+		if frames(tt); tt.HasText(tc.button) {
+			t.Fatalf("%q still shows: %q", tc.button, tt.Texts())
+		}
+		if _, through := captionPointerAt(x, y, m, &a.meetOvUI); !through {
+			t.Errorf("a click where %q was does not go through", tc.button)
+		}
+	}
+}
+
 // The strip is at the middle of the screen's bottom edge, over the Dock,
 // or under the menu bar.
 func TestMeetingStripHome(t *testing.T) {

@@ -104,7 +104,7 @@ func meetingOverlayView(
 		face.Children(func() {
 			meetingCardRow(c, state, model, actions, local, animation, over)
 			if state.Problem != nil && (!row || model.MemoLines) {
-				meetingCardNotice(c, state.Problem, model.NoticeH, actions)
+				meetingCardNotice(c, state.Problem, model.NoticeH, actions, local)
 			}
 			switch {
 			case strip:
@@ -308,13 +308,14 @@ func meetingCardTextButton(c *ui.Context, icon *icons.Icon, text, label string, 
 }
 
 // meetingCardNotice says what is wrong with the recording, over the transcript.
-func meetingCardNotice(c *ui.Context, problem *meetingProblemViewState, height int, actions meetingOverlayActions) {
+func meetingCardNotice(c *ui.Context, problem *meetingProblemViewState, height int, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
 	k := tok(c.Theme())
 	ui.Row(c.Key("mt-problem")).Height(float32(height)).Shrink(0).Margin(0, 10-layout.Border, 8).Padding(0, 8, 0, 10).Gap(8).Radius(8).Background(k.Ink(.05)).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, icons.DangerTriangle.Linear).Size(13, 13).TextColor(k.Warning).Shrink(0)
 		cardNote(c, problem.Text).FixedLineHeight(meetingCardSubH).TextColor(k.Text).Grow(1).MinWidth(0)
 		if problem.Action != "" {
 			allow := ui.ButtonBase(c.Key("mt-problem-act")).Height(20).Padding(0, 4).Radius(6).Center().Shrink(0).Label(problem.Action)
+			local.controls = append(local.controls, allow.Bounds())
 			if allow.Hovered() {
 				allow.Background(k.Ink(.06))
 			}
