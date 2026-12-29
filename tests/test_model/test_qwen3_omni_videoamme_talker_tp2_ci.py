@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+import requests
 
 from benchmarks.dataset.prepare import DATASETS
 from benchmarks.metrics._format import format_benchmark_dataset_label
@@ -69,6 +70,25 @@ class TalkerEvalArtifacts:
     lang: str
 
 
+def thinker_model_info(worker_port: int) -> dict:
+    with requests.Session() as session:
+        session.trust_env = False
+        response = session.post(
+            f"http://127.0.0.1:{worker_port}/model_info",
+            json={"stages": ["thinker"], "timeout_s": 30},
+            timeout=60,
+        )
+    response.raise_for_status()
+    payload = response.json()
+    thinker_items = [
+        item for item in payload["stages"] if item.get("stage") == "thinker"
+    ]
+    assert len(thinker_items) == 1, payload
+    thinker = thinker_items[0]
+    assert thinker["success"], thinker
+    return thinker["data"]
+
+
 @pytest.mark.benchmark
 def test_thinker_tp2_actually_applied(
     omni_ci_model: OmniCiModelPreset,
@@ -77,10 +97,28 @@ def test_thinker_tp2_actually_applied(
     """Confirm the thinker stage actually came up at tp_size=2.
     Prevents silent fallback to TP=1
     """
-    if omni_ci_model.name != "qwen3-omni":
-        pytest.skip("MiniCPM-o uses DP2 rather than thinker TP2")
-    log_file = omni_ci_server.log_file
+    if omni_ci_model.name == "minicpmo":
+        pytest.skip("MiniCPM-o 4.5 uses DP2 rather than thinker TP2")
     checks = MetricCheckCollector("Thinker TP=2 server log checks")
+    if omni_ci_model.name == "minicpmo5":
+        assert isinstance(omni_ci_server, ManagedRouterHandle)
+        data = thinker_model_info(omni_ci_server.worker_ports[0])
+        checks.check(
+            data.get("tp_size") == 2,
+            f"Thinker stage is not running at tp_size=2: {data}",
+        )
+        rank_results = data.get("rank_results", [])
+        checks.check(
+            len(rank_results) == 2,
+            f"Thinker stage did not report two TP ranks: {data}",
+        )
+        checks.check(
+            all(result.get("success") for result in rank_results),
+            f"A thinker TP rank failed during model_info: {rank_results}",
+        )
+        checks.assert_all()
+        return
+    log_file = omni_ci_server.log_file
     checks.check(
         log_file is not None and log_file.exists(),
         "TP=2 fixture did not capture a server log - check that the fixture "
@@ -166,7 +204,7 @@ def test_videoamme_talker_tp2_accuracy_and_speed(
     talker_eval_artifacts: TalkerEvalArtifacts,
 ) -> None:
     """Run Video-AMME with the selected model and Talker enabled."""
-    topology = "TP=2" if omni_ci_model.name == "qwen3-omni" else "DP=2"
+    topology = "DP=2" if omni_ci_model.name == "minicpmo" else "TP=2"
     summary = talker_eval_artifacts.summary
     print_videomme_accuracy_summary(
         summary,
@@ -239,7 +277,7 @@ def test_videoamme_talker_tp2_wer(
         wer_eval_artifacts.audio_dir, wer, "videoamme_results.json"
     )
     thresholds = omni_ci_model.thresholds["videoamme_talker"]
-    topology = "TP=2" if omni_ci_model.name == "qwen3-omni" else "DP=2"
+    topology = "DP=2" if omni_ci_model.name == "minicpmo" else "TP=2"
     checks = MetricCheckCollector(f"Video-AMME Talker {topology} WER")
     assert_wer_partitioned(
         wer,

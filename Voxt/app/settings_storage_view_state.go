@@ -1,31 +1,21 @@
 package main
 
 import (
+	"slices"
+
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
-type settingsStorageCategoryViewState struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Size      string `json:"size"`
-	Directory string `json:"directory"`
-}
-
 type settingsStorageReportViewState struct {
-	DataSize   string                             `json:"data_size"`
-	FreeSize   string                             `json:"free_size"`
-	Categories []settingsStorageCategoryViewState `json:"categories"`
-}
-
-type settingsStorageUsageViewState struct {
-	Title string `json:"title"`
-	Size  string `json:"size"`
+	DataSize string `json:"data_size"`
+	FreeSize string `json:"free_size"`
 }
 
 type settingsStorageViewState struct {
 	Transfer             *settingsTransferViewState      `json:"transfer,omitempty"`
+	Network              settingsStorageNetworkViewState `json:"network"`
 	ImportKeptName       string                          // the replaced library's file name after an import
 	DataDirectory        string                          `json:"data_directory"`
 	DataPath             string                          `json:"data_path"`
@@ -51,10 +41,35 @@ type settingsStorageViewState struct {
 	ShowModelBackup      bool                            `json:"show_model_backup"`
 	ModelBackup          bool                            `json:"model_backup"`
 	ModelBackupHint      string                          `json:"model_backup_hint"`
-	ModelUsage           []settingsStorageUsageViewState `json:"model_usage"`
 	ModelMoving          bool                            `json:"model_moving"`
 	ModelMoveText        string                          `json:"model_move_text"`
 	CanCancelModelMove   bool                            `json:"can_cancel_model_move"`
+}
+
+// settingsStorageNetworkViewState is Proxy and Download models from.
+type settingsStorageNetworkViewState struct {
+	Proxy        int      `json:"proxy"` // Automatic, No proxy, Custom
+	ProxyNote    string   `json:"proxy_note,omitempty"`
+	Source       int      `json:"source"`
+	SourceLabels []string `json:"source_labels,omitempty"`
+	SourceNote   string   `json:"source_note,omitempty"`
+}
+
+func buildStorageNetworkViewState(translator *i18n.Translator, proxy, source string) settingsStorageNetworkViewState {
+	state := settingsStorageNetworkViewState{
+		Proxy: proxyModeOf(proxy), SourceLabels: []string{translator.T("Automatic"), translator.T("Hugging Face only"), translator.T("hf-mirror.com only")},
+	}
+	if state.Proxy == proxyCustom {
+		state.ProxyNote = proxy
+	}
+	if source != "" {
+		state.Source = slices.Index(networkSources, source)
+	}
+	if state.Source < 0 {
+		state.Source, state.SourceNote = len(networkSources), source
+		state.SourceLabels = append(state.SourceLabels, translator.T("Other"))
+	}
+	return state
 }
 
 type settingsStorageStateInput struct {
@@ -117,24 +132,11 @@ func buildSettingsStorageViewState(translator *i18n.Translator, input settingsSt
 	if input.Report == nil {
 		return state
 	}
-	report := &settingsStorageReportViewState{
-		DataSize: uitext.HumanBytes(input.Report.data), FreeSize: uitext.HumanBytes(input.Report.free),
+	state.Report = &settingsStorageReportViewState{
+		DataSize: uitext.HumanBytes(input.Report.data + input.Report.modelsMine), FreeSize: uitext.HumanBytes(input.Report.free),
 	}
-	for _, category := range input.Report.cats {
-		report.Categories = append(report.Categories, settingsStorageCategoryViewState{
-			ID: category.id, Title: category.title, Size: uitext.HumanBytes(category.bytes), Directory: category.dir,
-		})
-	}
-	state.Report = report
 	if input.FamilyOthers && input.Report.shared {
 		state.ModelNote = translator.T("Shared by all apps that use this model library")
-	}
-	state.ModelUsage = []settingsStorageUsageViewState{{Title: translator.T("Used by Voxt"), Size: uitext.HumanBytes(input.Report.modelsMine)}}
-	if input.FamilyOthers && input.Report.shared || input.Report.modelsShared > 0 {
-		state.ModelUsage = []settingsStorageUsageViewState{
-			{Title: translator.T("Only Voxt"), Size: uitext.HumanBytes(input.Report.modelsMine)},
-			{Title: translator.T("Shared with other apps that use this model library"), Size: uitext.HumanBytes(input.Report.modelsShared)},
-		}
 	}
 	return state
 }

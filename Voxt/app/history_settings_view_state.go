@@ -2,7 +2,6 @@ package main
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -17,33 +16,28 @@ type historyChoiceViewState struct {
 }
 
 type historySettingsViewState struct {
-	Open            bool                     `json:"open"`
-	Directory       string                   `json:"directory"`
-	MissingNotice   string                   `json:"missing_notice"`
-	CanUseDefault   bool                     `json:"can_use_default"`
-	UsageText       string                   `json:"usage_text"`
-	CanDelete       bool                     `json:"can_delete"`
-	CanExport       bool                     `json:"can_export"`
-	RecordingScopes []string                 `json:"recording_scopes"`
-	RecordingScope  string                   `json:"recording_scope"`
-	TextScopes      []string                 `json:"text_scopes"`
-	TextScope       string                   `json:"text_scope"`
-	TextFormats     []string                 `json:"text_formats"`
-	TextFormat      string                   `json:"text_format"`
-	TextBusy        bool                     `json:"text_busy"`
-	Busy            bool                     `json:"busy"`
-	BusyLabel       string                   `json:"busy_label"`
-	Progress        float64                  `json:"progress"`
-	CanCancel       bool                     `json:"can_cancel"`
-	CleanOn         bool                     `json:"clean_on"`
-	DayOptions      []historyChoiceViewState `json:"day_options"`
-	DaysSelection   string                   `json:"days_selection"`
-	CountOptions    []historyChoiceViewState `json:"count_options"`
-	CountSelection  string                   `json:"count_selection"`
-	PruneAsk        bool                     `json:"prune_ask"`
-	PrunePrompt     string                   `json:"prune_prompt"`
-	PruneDetail     string                   `json:"prune_detail"`
-	DeleteAudioAsk  bool                     `json:"delete_audio_ask"`
+	Open            bool     `json:"open"`
+	Directory       string   `json:"directory"`
+	MissingNotice   string   `json:"missing_notice"`
+	CanUseDefault   bool     `json:"can_use_default"`
+	UsageText       string   `json:"usage_text"`
+	CanDelete       bool     `json:"can_delete"`
+	CanExport       bool     `json:"can_export"`
+	RecordingScopes []string `json:"recording_scopes"`
+	RecordingScope  string   `json:"recording_scope"`
+	TextScopes      []string `json:"text_scopes"`
+	TextScope       string   `json:"text_scope"`
+	TextFormats     []string `json:"text_formats"`
+	TextFormat      string   `json:"text_format"`
+	TextBusy        bool     `json:"text_busy"`
+	Busy            bool     `json:"busy"`
+	BusyLabel       string   `json:"busy_label"`
+	Progress        float64  `json:"progress"`
+	CanCancel       bool     `json:"can_cancel"`
+	PruneAsk        bool     `json:"prune_ask"`
+	PrunePrompt     string   `json:"prune_prompt"`
+	PruneDetail     string   `json:"prune_detail"`
+	DeleteAudioAsk  bool     `json:"delete_audio_ask"`
 }
 
 type historySettingsStateInput struct {
@@ -65,31 +59,17 @@ type historySettingsStateInput struct {
 	TextScope       string
 	TextFormat      string
 	TextBusy        bool
-	CleanOn         bool
-	DaysSelection   string
-	CountSelection  string
 	PruneAsk        bool
 	PruneN          int
 	DeleteAudioAsk  bool
 }
 
+// historyKeepDayOptions are Keep for's choices, the longest first, 0 for good.
 func historyKeepDayOptions(translator *i18n.Translator) []historyChoiceViewState {
 	labels := []string{translator.T("1 year"), translator.T("6 months"), translator.T("3 months"), translator.T("30 days"), translator.T("1 week")}
-	options := make([]historyChoiceViewState, len(settings.KeepDaysChoices))
+	options := []historyChoiceViewState{{Label: translator.T("Forever")}}
 	for index, value := range settings.KeepDaysChoices {
-		options[index] = historyChoiceViewState{Label: labels[index], Value: value}
-	}
-	return options
-}
-
-func historyKeepCountOptions(translator *i18n.Translator) []historyChoiceViewState {
-	options := make([]historyChoiceViewState, len(settings.KeepCountChoices))
-	for index, value := range settings.KeepCountChoices {
-		label := strconv.Itoa(value)
-		if index == 0 {
-			label = translator.T("No limit")
-		}
-		options[index] = historyChoiceViewState{Label: label, Value: value}
+		options = append(options, historyChoiceViewState{Label: labels[index], Value: value})
 	}
 	return options
 }
@@ -121,9 +101,7 @@ func buildHistorySettingsViewState(translator *i18n.Translator, input historySet
 		Open: input.Open, Directory: uitext.ShortPathAt(shown, input.HomeDir), CanUseDefault: input.AudioDir != "",
 		UsageText: translator.T("Measuring…"), RecordingScope: input.ExportSelection,
 		TextScope: input.TextScope, TextFormat: input.TextFormat, TextBusy: input.TextBusy,
-		Busy: input.Busy != "", CanCancel: input.CanCancel, CleanOn: input.CleanOn,
-		DayOptions: historyKeepDayOptions(translator), DaysSelection: input.DaysSelection,
-		CountOptions: historyKeepCountOptions(translator), CountSelection: input.CountSelection,
+		Busy: input.Busy != "", CanCancel: input.CanCancel,
 		PruneAsk: input.PruneAsk, DeleteAudioAsk: input.DeleteAudioAsk,
 	}
 	if input.AudioMissing != "" {
@@ -135,7 +113,7 @@ func buildHistorySettingsViewState(translator *i18n.Translator, input historySet
 	case input.UsageN < 0:
 		state.UsageText = translator.T("Could not measure them")
 	default:
-		state.UsageText = translator.N(input.UsageN, "%d recording · %s", "%d recordings · %s", input.UsageN, uitext.HumanBytes(input.UsageBytes))
+		state.UsageText = translator.N(input.UsageN, "%d recording, %s", "%d recordings, %s", input.UsageN, uitext.HumanBytes(input.UsageBytes))
 	}
 	state.CanDelete = !state.Busy && input.UsageN > 0
 	state.CanExport = !state.Busy && input.UsageN != 0

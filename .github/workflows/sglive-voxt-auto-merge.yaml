@@ -1,0 +1,110 @@
+name: SGLive & Voxt Auto-Merge
+
+on:
+  workflow_run:
+    workflows:
+      - SGLive & Voxt Auto-Merge Review Relay
+      - Lint
+      - PR description
+      - Voxt CI
+      - Mac CI
+      - Mac Metal CI
+      - Playground Test
+      - Docs Check
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pull_number:
+        description: "Pull request number to evaluate for scoped auto-merge."
+        required: true
+        type: string
+      dry_run:
+        description: "Evaluate gates without merging."
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  statuses: read
+
+concurrency:
+  group: >-
+    sglive-voxt-auto-merge-${{
+      github.event.inputs.pull_number ||
+      github.event.workflow_run.head_sha ||
+      github.run_id
+    }}
+  cancel-in-progress: false
+
+jobs:
+  auto-merge:
+    name: sglive-voxt-auto-merge
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       (!startsWith(github.event.workflow_run.name, 'SGLive & Voxt Auto-Merge Review Relay') ||
+        contains(github.event.workflow_run.display_title, '(PR #')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # SECURITY: Always check out the trusted default branch explicitly.
+      - name: Checkout default branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check merge token configuration
+        id: token_mode
+        env:
+          APP_ID: ${{ secrets.AUTO_MERGE_APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.AUTO_MERGE_APP_PRIVATE_KEY }}
+          MERGE_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ -n "${APP_ID}" ] && [ -n "${APP_PRIVATE_KEY}" ]; then
+            echo "use_app=true" >> "${GITHUB_OUTPUT}"
+            echo "force_dry_run=false" >> "${GITHUB_OUTPUT}"
+          elif [ -n "${MERGE_TOKEN}" ]; then
+            echo "use_app=false" >> "${GITHUB_OUTPUT}"
+            echo "force_dry_run=false" >> "${GITHUB_OUTPUT}"
+          elif [ "${REPOSITORY}" = "sgl-project/sglang-omni" ]; then
+            echo "::notice::Neither AUTO_MERGE_APP_ID/AUTO_MERGE_APP_PRIVATE_KEY nor AUTO_MERGE_TOKEN is configured; running dry-run so GITHUB_TOKEN merges do not suppress Voxt Beta, docs publish, or PR cleanup workflows."
+            echo "use_app=false" >> "${GITHUB_OUTPUT}"
+            echo "force_dry_run=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "use_app=false" >> "${GITHUB_OUTPUT}"
+            echo "force_dry_run=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Mint GitHub App installation token
+        id: app_token
+        if: steps.token_mode.outputs.use_app == 'true'
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.AUTO_MERGE_APP_ID }}
+          private-key: ${{ secrets.AUTO_MERGE_APP_PRIVATE_KEY }}
+
+      - name: Evaluate scoped auto-merge gate
+        env:
+          GITHUB_TOKEN: ${{ steps.app_token.outputs.token || secrets.AUTO_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
+          INPUT_PULL_NUMBER: ${{ github.event.inputs.pull_number }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run || steps.token_mode.outputs.force_dry_run }}
+        run: |
+          args=()
+          if [ -n "${INPUT_PULL_NUMBER}" ]; then
+            args+=(--pull-number "${INPUT_PULL_NUMBER}")
+          fi
+          if [ "${INPUT_DRY_RUN}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 .github/scripts/sglive_voxt_auto_merge.py "${args[@]}"

@@ -42,6 +42,9 @@ from sglang_omni.models.sophon_realtime.routing import (
     wants_speech,
 )
 from sglang_omni.models.sophon_realtime.turn_question import (
+    IDLE,
+    SPEAKING,
+    action_question,
     answer_probabilities,
     turn_question,
 )
@@ -226,11 +229,18 @@ class SophonThinkerRequestBuilder:
             max_duration_s=MAX_CLIP_SECONDS,
         ).waveform
         if params.get("turn_question"):
-            question, option_order = turn_question(
-                str(params.get("language") or DEFAULT_LANGUAGE),
-                str(params.get("assistant_said") or ""),
-                int(params.get("turn_question_version") or 1),
-            )
+            if params["turn_question"] in (IDLE, SPEAKING):
+                question, option_order = action_question(
+                    str(params.get("language") or DEFAULT_LANGUAGE),
+                    str(params["turn_question"]),
+                    str(params.get("assistant_said") or ""),
+                )
+            else:
+                question, option_order = turn_question(
+                    str(params.get("language") or DEFAULT_LANGUAGE),
+                    str(params.get("assistant_said") or ""),
+                    int(params.get("turn_question_version") or 1),
+                )
             return RenderedPrompt(
                 text=self.chat_template([{"role": "user", "content": question}]),
                 clips=[clip],

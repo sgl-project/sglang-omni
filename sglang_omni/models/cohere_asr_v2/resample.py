@@ -11,7 +11,11 @@ import torch
 from torch.nn.utils.rnn import pad_sequence
 
 from sglang_omni.models.cohere_asr_v2.mel_features import batch_invariant_dtype
-from sglang_omni.utils.audio import cached_resample, resample_kernel
+from sglang_omni.utils.audio import (
+    cached_resample,
+    resample_kernel,
+    resample_kernel_elements,
+)
 
 HOST_DEVICE = torch.device("cpu")
 # note (0xjeffro): standard rates to 16 kHz need at most 291k kernel elements (11.025 kHz); a near-coprime rate such as 16001 Hz needs 256M, which the request builder resamples on the host instead.
@@ -19,21 +23,6 @@ MAX_DEVICE_KERNEL_ELEMENTS = 1 << 20
 # note (zhaochenyang20): a clip the encoder resamples is staged at its own rate, in pinned host memory and on the device, and every multiple of 16 kHz fits the kernel bound; the request builder resamples uploads above 48 kHz on the host.
 MAX_DEVICE_SOURCE_SAMPLE_RATE = 48_000
 DEVICE_KERNEL_CACHE_SIZE = 8
-# torchaudio.functional.resample's defaults, which the host loader uses.
-LOWPASS_FILTER_WIDTH = 6
-ROLLOFF = 0.99
-
-
-def resample_kernel_elements(source_sample_rate: int, target_sample_rate: int) -> int:
-    """Elements of the host loader's sinc kernel for the rate pair, without building it."""
-    gcd = math.gcd(source_sample_rate, target_sample_rate)
-    source = source_sample_rate // gcd
-    target = target_sample_rate // gcd
-    # Same float arithmetic as torchaudio's kernel width.
-    base_freq = min(source, target)
-    base_freq *= ROLLOFF
-    width = math.ceil(LOWPASS_FILTER_WIDTH * source / base_freq)
-    return target * (source + 2 * width)
 
 
 def fits_device_resample(source_sample_rate: int, target_sample_rate: int) -> bool:

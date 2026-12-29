@@ -37,7 +37,7 @@ func TestAboutModels(t *testing.T) {
 	seedModels(t, a, models.ASRFast, models.VADSilero, models.LLMTranslate) // a retired language model: not used
 	a.updateSettings(func(s *settings.Settings) { s.Providers.LLM = []settings.Provider{{ID: "ollama"}} })
 	a.runSelfCheck()
-	if s := status(); s["speech"] != "pass Qwen3-ASR 0.6B (4bit)" || s["language"] != "pass Ollama · qwen3" {
+	if s := status(); s["speech"] != "pass Qwen3-ASR 0.6B (4bit)" || s["language"] != "pass Ollama" {
 		t.Errorf("installed: %v", s)
 	}
 

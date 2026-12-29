@@ -162,6 +162,35 @@ def test_queue_limit_rejects_excess_except_stage_bounded_work_and_shutdown_close
     assert trace == ["active"]
 
 
+def test_cancelled_queue_slot_is_available_on_the_same_wakeup() -> None:
+    """A cancelled queued task must not cause the next upload to be rejected as queue full."""
+    trace: list[str] = []
+    active = Task("active", 1, trace)
+    cancelled = Task("cancelled", 1, trace)
+    replacement = Task("replacement", 1, trace)
+    scheduler = scheduler_for(max_running_requests=1, max_queued_requests=1)
+    submit(scheduler, active)
+    submit(scheduler, cancelled)
+    scheduler.admit_messages()
+    scheduler.abort(cancelled.name)
+    submit(scheduler, replacement)
+
+    thread = threading.Thread(target=scheduler.start)
+    thread.start()
+    try:
+        outputs = [scheduler.outbox.get(timeout=5) for _ in range(2)]
+        assert [(output.type, output.request_id) for output in outputs] == [
+            ("result", "active"),
+            ("result", "replacement"),
+        ]
+        assert cancelled.closed == [True]
+        assert trace == ["active", "replacement"]
+    finally:
+        scheduler.stop()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
 def test_failed_step_releases_capacity_and_next_request_succeeds() -> None:
     failed, healthy = Task("failed", None, []), Task("healthy", 1, [])
     with running_scheduler(max_running_requests=1) as scheduler:

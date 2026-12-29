@@ -114,7 +114,6 @@ func (a *app) askCleanup(next settings.History) {
 		a.post(func() {
 			if err != nil {
 				a.toast(i18n.T("Could not read the history: %v", err))
-				a.histSetUI.formFor = "" // the controls show the setting again
 				return
 			}
 			if n > 0 {
@@ -131,7 +130,6 @@ func (a *app) saveCleanup(h settings.History) {
 	a.updateSettings(func(s *settings.Settings) {
 		s.History.CleanupOff, s.History.KeepDays, s.History.KeepCount = h.CleanupOff, h.KeepDays, h.KeepCount
 	})
-	a.histSetUI.formFor = ""
 }
 
 // applyAudioDir makes the saved recordings folder the store's, or, when
@@ -249,8 +247,8 @@ func (a *app) moveRecordings(dir string) {
 			case err != nil:
 				a.toast(i18n.T("The recordings were not moved: %v", err))
 			case res.Missing > 0:
-				a.toast(i18n.N(res.Moved, "Moved %d recording to %s", "Moved %d recordings to %s", res.Moved, uitext.ShortPath(dir)) + " · " +
-					i18n.N(res.Missing, "%d was not found", "%d were not found", res.Missing))
+				a.toast(i18n.T("%s, %s", i18n.N(res.Moved, "Moved %d recording to %s", "Moved %d recordings to %s", res.Moved, uitext.ShortPath(dir)),
+					i18n.N(res.Missing, "%d was not found", "%d were not found", res.Missing)))
 			default:
 				a.toast(i18n.N(res.Moved, "Moved %d recording to %s", "Moved %d recordings to %s", res.Moved, uitext.ShortPath(dir)))
 			}
@@ -282,13 +280,13 @@ func (a *app) exportRecordings(dir string, shown bool) {
 				a.toast(i18n.T("Could not export the recordings: %v", err))
 				return
 			case canceled:
-				msg = i18n.T("Export stopped") + " · " + msg
+				msg = i18n.T("%s. %s", i18n.T("Export stopped"), msg)
 			}
 			if res.Skipped > 0 {
-				msg += " · " + i18n.N(res.Skipped, "%d was not found", "%d were not found", res.Skipped)
+				msg = i18n.T("%s, %s", msg, i18n.N(res.Skipped, "%d was not found", "%d were not found", res.Skipped))
 			}
 			if res.Failed > 0 {
-				msg += " · " + i18n.N(res.Failed, "%d could not be copied", "%d could not be copied", res.Failed)
+				msg = i18n.T("%s, %s", msg, i18n.N(res.Failed, "%d could not be copied", "%d could not be copied", res.Failed))
 			}
 			a.toast(msg)
 		})

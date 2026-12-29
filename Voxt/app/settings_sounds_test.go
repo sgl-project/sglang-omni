@@ -47,50 +47,47 @@ func (r *soundsRig) takePlays() []string {
 	return p
 }
 
-// TestSoundSource: Sound offers Built-in, macOS and None. Built-in lists
-// the pairs this build has, Soft (Pebble → Nib) chosen by default and
-// Voxt's own Kalimba, Wood and Vibraphone after it; macOS has a line per
-// cue with its sound and Try, Pop and Tink until the user
-// picks; None turns the sounds off and hides the rest; Built-in again gives
-// the default pair back.
+// TestSoundSource: Sound lists the pairs this build has, Soft (Pebble →
+// Nib) chosen by default. The switch turns the sounds off, hides the rest,
+// and gives the default pair back. macOS sounds, from the settings file,
+// still play.
 func TestSoundSource(t *testing.T) {
 	r := newSoundsRig(t)
-	for _, s := range []string{"Sound", "Built-in", "macOS", "None", "Kalimba", "Thumb piano, plucked metal tines", "Wood", "Vibraphone", "Soft", "Pebble → Nib", "Beep", "Tally → Wrap", "Volume"} {
+	for _, s := range []string{"Start and stop sounds", "Sound", "Soft", "Volume"} {
 		if !has(r.tt, s) {
 			t.Fatalf("no %q: %q", s, firstTexts(r.tt))
 		}
 	}
-	if has(r.tt, "Switch") || has(r.tt, "Try the start sound") {
-		t.Errorf("a pair this build lacks, or Try: %q", firstTexts(r.tt))
-	}
-	click(t, r.tt, "macOS")
-	if s := r.settings.Get().Audio; !s.Sounds || s.StartSound != "system:Pop" || s.StopSound != "system:Tink" {
-		t.Fatalf("macOS: %+v", s)
-	}
-	for _, s := range []string{"When recording starts", "When recording stops", "Pop", "Tink", "Try the start sound"} {
+	clickControl(t, r.tt, "Sound")
+	for _, s := range []string{"Kalimba", "Wood", "Vibraphone", "Beep"} {
 		if !has(r.tt, s) {
-			t.Errorf("macOS: no %q", s)
+			t.Errorf("no %q to choose: %q", s, r.tt.Texts())
 		}
 	}
-	if p := r.takePlays(); !slices.Equal(p, []string{"Pop"}) {
-		t.Errorf("macOS played %q", p)
+	r.tt.Key(0, ui.KeyEscape)
+	if has(r.tt, "Switch") {
+		t.Errorf("a pair this build lacks: %q", firstTexts(r.tt))
 	}
-	click(t, r.tt, "None")
-	if r.settings.Get().Audio.Sounds || has(r.tt, "When recording starts") || has(r.tt, "Volume") {
-		t.Fatalf("None: %+v %q", r.settings.Get().Audio, firstTexts(r.tt))
+	r.updateSettings(func(s *settings.Settings) { s.Audio.StartSound, s.Audio.StopSound = "system:Pop", "system:Tink" })
+	if r.soundSource() != soundSystem || r.cueTarget(startCue).Name != "Pop" {
+		t.Errorf("macOS sounds from the settings file: %v, %+v", r.soundSource(), r.cueTarget(startCue))
 	}
-	click(t, r.tt, "Built-in")
-	if s := r.settings.Get().Audio; !s.Sounds || s.StartSound != "" || s.StopSound != "" || !has(r.tt, "Pebble → Nib") {
-		t.Errorf("Built-in again: %+v", s)
+	clickControl(t, r.tt, "Start and stop sounds")
+	if r.settings.Get().Audio.Sounds || has(r.tt, "Volume") {
+		t.Fatalf("off: %+v %q", r.settings.Get().Audio, firstTexts(r.tt))
+	}
+	clickControl(t, r.tt, "Start and stop sounds")
+	if s := r.settings.Get().Audio; !s.Sounds || s.StartSound != "" || s.StopSound != "" {
+		t.Errorf("on again: %+v", s)
 	}
 }
 
-// TestSoundPairs: a click on a pair keeps its two sounds and plays them one
-// after the other; ▶ plays a pair without choosing it and stops it while it
-// plays; a choice that is no pair shows first, as Your choice.
+// TestSoundPairs: choosing a pair keeps its two sounds and plays them one
+// after the other; ▶ plays the chosen pair again and stops it while it
+// plays; a choice that is no pair shows as Your choice.
 func TestSoundPairs(t *testing.T) {
 	r := newSoundsRig(t)
-	click(t, r.tt, "Beep")
+	chooseOption(t, r.tt, "Sound", "Beep")
 	if s := r.settings.Get().Audio; s.StartSound != "tally" || s.StopSound != "wrap" {
 		t.Fatalf("Beep: %+v", s)
 	}
@@ -101,10 +98,9 @@ func TestSoundPairs(t *testing.T) {
 	if p := r.takePlays(); !slices.Equal(p, []string{"-tally", "wrap"}) {
 		t.Fatalf("then %q", p)
 	}
+	chooseOption(t, r.tt, "Sound", "Soft")
+	click(t, r.tt, "Stop Soft")
 	click(t, r.tt, "Play Soft")
-	if s := r.settings.Get().Audio; s.StartSound != "tally" {
-		t.Fatalf("▶ chose %q", s.StartSound)
-	}
 	// The preview runs on the rig's clock, so it has Pebble's 230 ms left
 	// no matter how long the wall clock took (CI's frames take longer).
 	if ch, left := r.previewPlayingAt(r.ft.clock()); ch != "pebble" || left != 230*time.Millisecond || !has(r.tt, "Stop Soft") {
@@ -142,29 +138,33 @@ func TestSoundSourceWithoutFamily(t *testing.T) {
 	}
 }
 
-// TestSoundsVolume: Volume offers the steps, the one nearest to a volume
-// set before shown; choosing one sets the cues' volume.
+// TestSoundsVolume: Volume is Quiet, Medium or Loud; a volume between
+// them, from the settings file, is kept and plays as it is. At 0 the
+// sounds are off.
 func TestSoundsVolume(t *testing.T) {
 	r := newSoundsRig(t)
 	r.updateSettings(func(s *settings.Settings) { s.Audio.SoundVolume = 40 })
 	if v := r.cueTarget(startCue).Volume; v != 0.4 {
 		t.Fatalf("volume %v", v)
 	}
-	if err := r.tt.ClickControl("Volume"); err != nil { // the select, not the row's name
-		t.Fatal(err)
-	}
 	frames(r.tt)
-	for _, s := range []string{"100%", "75%", "50%", "25%"} {
-		if !has(r.tt, s) {
-			t.Errorf("no %q in the volumes: %q", s, firstTexts(r.tt))
+	if v := r.settings.Get().Audio.SoundVolume; v != 40 {
+		t.Errorf("showing the row changed the volume to %d", v)
+	}
+	last := 0
+	for _, level := range []string{"Quiet", "Medium", "Loud"} {
+		click(t, r.tt, level)
+		v := r.settings.Get().Audio.SoundVolumeOrDefault()
+		if v <= last {
+			t.Errorf("%s is %d%%, not above %d%%", level, v, last)
 		}
+		last = v
 	}
-	click(t, r.tt, "25%")
-	if v := r.cueTarget(startCue).Volume; v != 0.25 {
-		t.Errorf("25%%: %v", v)
+	if last != 100 {
+		t.Errorf("Loud is %d%%", last)
 	}
-	// Muted before (the picker of 10-20 had Mute): None, and Built-in unmutes.
-	r.updateSettings(func(s *settings.Settings) { s.Audio.SetSoundVolume(0) })
+	// 0 is off, and Built-in unmutes.
+	r.setSoundVolume(0)
 	if r.soundSource() != soundNone {
 		t.Fatalf("muted: %v", r.soundSource())
 	}
@@ -178,7 +178,10 @@ func TestSoundsVolume(t *testing.T) {
 // least previewMin), and a second Try keeps it on until its own end.
 func TestSoundsTryAccent(t *testing.T) {
 	r := newSoundsRig(t)
-	r.trySound(startCue)
+	try := func() {
+		r.previewSound(recordStartEvent, r.soundPrefs().Choice(recordStartEvent), recordStartEvent.ID)
+	}
+	try()
 	if r.sounds.previewing != recordStartEvent.ID || !slices.Equal(r.takePlays(), []string{"pebble"}) {
 		t.Fatal("Try did not play Pebble")
 	}
@@ -186,7 +189,7 @@ func TestSoundsTryAccent(t *testing.T) {
 	if r.sounds.previewing == "" {
 		t.Fatal("the accent went before previewMin")
 	}
-	r.trySound(startCue)
+	try()
 	r.ft.advance(1)
 	if r.sounds.previewing == "" {
 		t.Fatal("the first preview's timer ended the second's accent")
@@ -197,8 +200,8 @@ func TestSoundsTryAccent(t *testing.T) {
 		t.Fatal("the accent stayed")
 	}
 	// A long sound keeps it longer: Chime's 1.44 s and the margin.
-	r.chooseSound(recordStartEvent, "chime")
-	r.trySound(startCue)
+	r.chooseSounds("chime", "wrap")
+	try()
 	r.ft.advance(previewMin)
 	if r.sounds.previewing == "" {
 		t.Fatal("Chime's accent ended at previewMin")
@@ -206,13 +209,6 @@ func TestSoundsTryAccent(t *testing.T) {
 	r.ft.advance(1440*time.Millisecond + cueMargin - previewMin)
 	if r.sounds.previewing != "" {
 		t.Fatal("Chime's accent stayed")
-	}
-	// macOS's Try buttons play the cue's sound.
-	click(t, r.tt, "macOS")
-	r.takePlays()
-	click(t, r.tt, "Try the stop sound")
-	if p := r.takePlays(); !slices.Equal(p, []string{"-Pop", "Tink"}) {
-		t.Errorf("Try: %q", p)
 	}
 }
 

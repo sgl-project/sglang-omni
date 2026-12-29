@@ -6,7 +6,8 @@ package proto
 // works on the screen. It needs Accessibility and Screen Recording:
 // without one the request fails with permission_denied.
 type ScreenLookParams struct {
-	Hide int `json:"hide"` // Voxt's process: the picture leaves its windows out
+	Hide  int `json:"hide"`            // Voxt's process: the picture leaves its windows out
+	Front int `json:"front,omitempty"` // the process that must be in front, or nothing is looked at; 0 for any
 }
 
 // ScreenLookResult is one look. Its members but jpeg are named as SGLive's
@@ -38,6 +39,18 @@ type ScreenControl struct {
 type ScreenWatchParams struct {
 	On     bool `json:"on"`               // on again starts a new watch, which forgets the input seen before
 	Ignore int  `json:"ignore,omitempty"` // Voxt's process: input on its windows does not count
+}
+
+// ScreenFollowParams follows the events that process PID posts, one process at
+// a time. It needs Accessibility. A killed process releases nothing itself.
+type ScreenFollowParams struct {
+	PID int  `json:"pid"`
+	On  bool `json:"on"` // off releases what the process still holds and the user does not
+}
+
+// ScreenFollowResult counts the keys and mouse buttons that were released.
+type ScreenFollowResult struct {
+	Released int `json:"released"`
 }
 
 // ScreenTargetParams asks what an action would press. Nothing is pressed.
@@ -97,8 +110,14 @@ const (
 	ScreenUnsure      = "unsure"       // it may have been done
 )
 
-// Why an act was refused.
+// Why an act was refused. ScreenAnotherApp is in the data of the error of
+// screen.look: the user spoke in another app than the one in front. So is
+// ScreenSystemPrompt: macOS asks the user for a permission, a password or the
+// keychain in a dialog that only the user may answer.
 const (
+	ScreenAnotherApp   = "another_app"
+	ScreenSystemPrompt = "system_prompt"
+
 	ScreenCancelled = "cancelled"  // job.cancel came first
 	ScreenUserInput = "user_input" // the user clicked, typed or scrolled since screen.watch
 )

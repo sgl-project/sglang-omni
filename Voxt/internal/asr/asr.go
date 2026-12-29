@@ -4,7 +4,7 @@
 // speaks, or both. The local speech models are internal/local's (the
 // Omni native MLX servers of sglang_omni_mlx/native, in internal/omni);
 // the remote speech services' clients are this package's subpackages
-// (openai, doubao, aliyun, gemini, mimo), set up by internal/providers.
+// (openai, doubao, aliyun, gemini, mimo, muse), set up by internal/providers.
 //
 // Audio is what the helper records: 16-bit little-endian PCM, mono, at
 // 16 kHz (SampleRate), sent in frames of about 100 ms. File transcribers
@@ -68,6 +68,10 @@ type FileRequest struct {
 	SampleRate int // of "pcm"; 0: SampleRate
 	// Lang is a language hint (a lang code, "zh", "en"); "" detects.
 	Lang string
+	// LanguageHints is an ordered list of expected language codes (e.g. ["zh", "en", "ja"])
+	// for multilingual-capable providers such as Soniox. When set, Lang (if non-empty) is
+	// kept first and duplicates are removed.
+	LanguageHints []string
 	// Hints are words to favour; Prompt is free text about the speech.
 	// Speech models without Caps.Hints fold the hints into the prompt.
 	Hints  []string
@@ -86,6 +90,7 @@ type SpeakerSegment struct {
 	Start, End time.Duration
 	Speaker    string
 	Text       string
+	Final      bool
 }
 
 // Result is a finished transcription.
@@ -112,16 +117,21 @@ type FileTranscriber interface {
 
 // StreamRequest opens a stream.
 type StreamRequest struct {
-	SampleRate int    // of the PCM Send gets; 0: SampleRate
-	Lang       string // a language hint, "" detects
-	Hints      []string
-	Prompt     string
+	SampleRate    int      // of the PCM Send gets; 0: SampleRate
+	Lang          string   // a language hint, "" detects
+	LanguageHints []string // ordered expected languages for multilingual providers (e.g. Soniox)
+	Hints         []string
+	Prompt        string
 	// note (chenye): LatePartials requests advisory whole-text candidates while an authoritative Final runs.
 	LatePartials bool
 	// LiveResult asks for the live text as the result, without a second
 	// pass over the whole recording at Finish, where the model makes one
 	// (settings.Audio.LiveResult); the others ignore it.
 	LiveResult bool
+	// NoPauseFinal: the recording goes on after its pauses (a meeting), so a
+	// result recognised ahead in each of them would be thrown away. A model
+	// that recognises none ahead ignores it.
+	NoPauseFinal bool
 	// Speakers is a meeting's key: its streams go on numbering the same
 	// speakers, so one opened after a pause does not start again at s1
 	// (ane's stereo streams); the others ignore it.
@@ -137,6 +147,9 @@ type StreamRequest struct {
 	// while the recording goes on (settings.ASRTuning); zero keeps the
 	// model's. A model that finalises none ignores it.
 	PieceTuning PieceTuning
+	// EnableSpeakerDiarization requests live speaker labels from streaming
+	// providers that support it (e.g. Soniox enable_speaker_diarization).
+	EnableSpeakerDiarization bool
 }
 
 // PieceTuning: from what length a recording is recognised in pieces
@@ -273,6 +286,9 @@ type Config struct {
 	// App ID.
 	Key   string
 	AppID string
+	// Stream selects live streaming (true) or whole-recording upload (false)
+	// for services that support both. nil keeps the service's default route.
+	Stream *bool
 	// HTTPClient is the client requests go through, with the app's proxy
 	// (nil: a direct one); WebSockets use its proxy (WSClient).
 	HTTPClient *http.Client

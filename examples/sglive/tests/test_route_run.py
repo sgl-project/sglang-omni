@@ -57,6 +57,38 @@ def test_case_sets_are_split_have_english_cases_and_bypass_instant() -> None:
         route_run.validate_no_instant_cases({"windows": [instant_case]})
 
 
+def test_browser_followups_depend_on_history() -> None:
+    cases = route_run.CASE_SETS["browser"]
+    actions_by_input: dict[tuple[str, str], set[str]] = {}
+    for case in cases:
+        if case.log:
+            actions_by_input.setdefault((case.screen, case.text), set()).add(
+                case.action
+            )
+    assert {"look", "type_text"} in actions_by_input.values()
+    assert {"ignore", "type_text"} in actions_by_input.values()
+
+
+def test_windows_language_switch_distinguishes_mentioning_save_from_saving() -> None:
+    for history, english_text in (
+        (route_run.WINDOWS_TYPING, True),
+        (route_run.WINDOWS_EN_TYPING, False),
+    ):
+        followups = [
+            case
+            for case in route_run.CASE_SETS["windows"]
+            if case.log == history and case.text.isascii() == english_text
+        ]
+        assert any(
+            case.action == "type_text" and case.expected_args == {"text": case.text}
+            for case in followups
+        )
+        assert any(
+            case.action == "press_key" and case.expected_args == {"key": "Control+s"}
+            for case in followups
+        )
+
+
 def test_dictation_check_sends_every_case_to_the_router(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -147,6 +179,10 @@ def test_dictation_check_accepts_only_the_listed_actions(
         ("切换到 Chrome", "open_app", {"name": "edge"}, 1),
         ("启动浏览器", "open_app", {"name": "edge"}, 0),
         ("启动浏览器", "open_app", {"name": "notepad"}, 1),
+        ("帮我换一行", "press_key", {"key": "Return"}, 0),
+        ("帮我换一行", "press_key", {"key": "Control+Enter"}, 1),
+        ("保存一下", "press_key", {"key": "Ctrl+S"}, 0),
+        ("保存一下", "press_key", {"key": "Alt+F4"}, 1),
         ("写作业。", "dictate", {"skip": ""}, 0),
         ("写作业。", "dictate", {"skip": "写"}, 1),
         ("帮我挑西瓜的师傅很热心。", "dictate", {"skip": ""}, 0),
@@ -160,14 +196,14 @@ def test_dictation_check_accepts_only_the_listed_actions(
         ("帮我记一下，帮我挑西瓜的师傅很热心。", "dictate", {"skip": ""}, 1),
     ],
 )
-def test_dictation_check_scores_the_app_and_typed_text(
+def test_dictation_check_scores_the_app_shortcut_and_typed_text(
     monkeypatch: pytest.MonkeyPatch,
     text: str,
     function_name: str,
     arguments: dict[str, str],
     exit_code: int,
 ) -> None:
-    """The check counted both opening the wrong app and dropping a word as correct."""
+    """The check accepted the wrong app, the wrong shortcut and missing words."""
     case = next(case for case in dictation_route_run.CASES if case[1] == text)
     monkeypatch.setattr(dictation_route_run, "CASES", [case])
 
@@ -571,8 +607,6 @@ def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
     seen_requests: list[tuple[str, str, set[str]]] = []
 
     def expected_reply(case: route_run.RouteCase) -> dict:
-        if case.action == "type_text":
-            return {"action": "type_text", "text": case.text}
         reply: dict[str, object] = {"action": case.action}
         for field, value in case.expected_args.items():
             reply[field] = value[0] if isinstance(value, tuple) else value
