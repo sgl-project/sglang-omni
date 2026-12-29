@@ -1592,6 +1592,24 @@ console.log(JSON.stringify([listening, getElement("voiceState").textContent,
             ["正在听你说话…", "正在识别语音…", [True, False, False]],
         )
 
+    def test_next_waiting_request_replaces_the_declined_one(self) -> None:
+        """The subtitle still asked to start the first request when yes would start the second."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+emit({ type: "task", text: "Read the clock", route: "look" });
+emit({ type: "done", status: "completed", answer: '14:25\nYou also said "Click Amber". Do it now? Say yes to start.' });
+emit({ type: "ignored", text: "No thanks" });
+const next = 'You also said "Click Orion". Do it now? Say yes to start.';
+emit({ type: "assistant_message", kind: "progress", offer: true, text: next });
+console.log(JSON.stringify([getElement("taskResult").textContent === next,
+    getElement("subtitleText").textContent === next, getElement("subtitle").hidden]));
+"""
+            ),
+            [True, True, False],
+        )
+
     def test_only_requested_progress_finishes_the_voice_query(self) -> None:
         """The page kept saying it was processing the question after showing the answer."""
         self.assertEqual(
