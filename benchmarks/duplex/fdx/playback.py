@@ -125,9 +125,11 @@ class Playback:
                 remaining.append(replace(segment, samples=segment.samples[played:]))
         self.segments = kept
         self.cursor_s = max((segment.end_s for segment in kept), default=now_s)
-        self.voiced_frames = []
-        for segment in kept:
-            self.record_voice(segment)
+        self.voiced_frames = [
+            (start_s, min(end_s, now_s))
+            for start_s, end_s in self.voiced_frames
+            if start_s < now_s
+        ]
         return remaining
 
     def pause_response(self, response_id: str, now_s: float) -> bool:
@@ -182,13 +184,11 @@ class Playback:
     ) -> PlayedSegment | None:
         samples = np.frombuffer(pcm, dtype="<i2").copy()
         if self.active_response_id is not None or self.retired:
+            if response_id != self.active_response_id or response_id in self.retired:
+                return None
             self.received_samples[response_id] = self.received_samples.get(
                 response_id, 0
             ) + len(samples)
-            if response_id in self.retired:
-                return None
-            if response_id != self.active_response_id:
-                return None
             if response_id in self.held:
                 self.held[response_id].append(
                     PlayedSegment(
@@ -200,6 +200,7 @@ class Playback:
                         content_index=content_index,
                     )
                 )
+                self.packets += 1
                 return None
         previous = self.segments[-1] if self.segments else None
         if (
@@ -209,8 +210,6 @@ class Playback:
         ):
             self.late_packets += 1
             self.late_s += now_s - self.cursor_s
-        else:
-            pass
         self.packets += 1
         segment = PlayedSegment(
             start_s=max(now_s, self.cursor_s),
@@ -225,15 +224,31 @@ class Playback:
         self.record_voice(segment)
         return segment
 
+    def next_voiced_position(
+        self, since_s: float, before_s: float
+    ) -> tuple[float, str] | None:
+        """Find a voiced position and its owning response on the scheduled timeline."""
+        for start_s, end_s in self.voiced_frames:
+            position_s = max(start_s, since_s)
+            if position_s >= before_s:
+                return None
+            if position_s < end_s:
+                for segment in self.segments:
+                    if segment.start_s <= position_s < segment.end_s:
+                        return position_s, segment.response_id
+        return None
+
     def diagnostics(
         self, events: list[dict[str, JsonValue]], origin_s: float
     ) -> dict[str, JsonValue]:
         """Summarize rendered samples and voiced spans after resolving the session."""
         played: dict[str, int] = {}
+        response_end_s: dict[str, float] = {}
         audible: list[dict[str, JsonValue]] = []
         for segment in self.segments:
             response_id = segment.response_id
             played[response_id] = played.get(response_id, 0) + len(segment.samples)
+            response_end_s[response_id] = segment.end_s - origin_s
             frame_samples = max(1, round(segment.sample_rate_hz * VOICE_FRAME_SECONDS))
             for offset in range(0, len(segment.samples), frame_samples):
                 frame = segment.samples[offset : offset + frame_samples].astype(
@@ -260,11 +275,21 @@ class Playback:
         return dict(
             events=[event | {"t_s": event["t_s"] - origin_s} for event in events],
             audible_spans=audible,
+            response_end_s=response_end_s,
             samples={
                 response_id: dict(
                     received=count,
                     played=played.get(response_id, 0),
-                    discarded=count - played.get(response_id, 0),
+                    retained=sum(
+                        len(segment.samples)
+                        for segment in self.held.get(response_id, [])
+                    ),
+                    discarded=count
+                    - played.get(response_id, 0)
+                    - sum(
+                        len(segment.samples)
+                        for segment in self.held.get(response_id, [])
+                    ),
                 )
                 for response_id, count in self.received_samples.items()
             },

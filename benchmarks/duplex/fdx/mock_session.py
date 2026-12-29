@@ -39,6 +39,7 @@ class MockOptions:
     stop_after_ms: float | None = None
     cascade_capabilities: bool = False
     downgrade_tentative: bool = False
+    controlled_scenario: bool = False
 
 
 def sine_tone(
@@ -67,6 +68,37 @@ class MockSession:
     async def speak(self) -> None:
         if self.options.cascade_capabilities:
             await self.emit("response.created", response=dict(id="r1"))
+        if self.options.controlled_scenario:
+            pcm = sine_tone(
+                OUTPUT_RATE_HZ // 10, TONE_HZ, OUTPUT_RATE_HZ, TONE_AMPLITUDE
+            )
+            delta = base64.b64encode(pcm.astype("<i2").tobytes()).decode()
+            await self.emit(
+                "response.output_audio.delta",
+                response_id="r1",
+                item_id="i1",
+                delta=delta,
+            )
+            await asyncio.sleep(DELTA_SECONDS)
+            await self.emit("sglang.output.pause", response_id="r1")
+            await self.emit(
+                "response.output_audio.delta",
+                response_id="r1",
+                item_id="i1",
+                delta=delta,
+            )
+            await self.emit("sglang.output.resume", response_id="r1")
+            await asyncio.sleep(DELTA_SECONDS)
+            await self.emit("sglang.output.stop", response_id="r1")
+            await self.emit(
+                "response.done",
+                response=dict(
+                    id="r1",
+                    status="cancelled",
+                    status_details=dict(reason="interrupted"),
+                ),
+            )
+            return
         lead_silence_s = self.options.lead_silence_ms / 1000
         pcm = np.concatenate(
             [

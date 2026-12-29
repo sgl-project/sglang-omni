@@ -244,149 +244,216 @@ def u2_record(
 def cascade_diagnostic(
     result: SessionResult, metadata: ScoreRecord, exposed: bool | None
 ) -> ScoreRecord:
-    """Keep protocol outcomes separate from acoustic stop scoring."""
-    if "cascade_diagnostics" not in result:
-        return dict(
-            availability="unavailable",
-            outcome="unavailable",
-            response_id=None,
-            pause_s=[],
-            resume_s=[],
-            stop_s=[],
-            cancelled_s=[],
-            holds=[],
-            confirmed_latency_s=None,
-            next_response_latency_s=None,
-            samples=None,
+    """Classify observed protocol events for the response actually targeted by U2."""
+    diagnostics = result.get("cascade_diagnostics")
+    original = result.get("u2_response_id")
+    outcome = (
+        "unavailable"
+        if result["status"] == "error"
+        else (
+            "untriggered"
+            if result["status"] != "ok"
+            else "unexposed" if not exposed else "unavailable"
         )
-    diagnostics = result["cascade_diagnostics"]
-    events = diagnostics["events"]
-    spans = diagnostics["audible_spans"]
-    triggered = result["status"] == "ok"
-    onset_s = (
-        result.get("u2_start_s", 0) + metadata["u2_speech"][0] if triggered else None
     )
-    end_s = (
-        result.get("u2_start_s", 0) + metadata["u2_speech"][1] if triggered else None
+    record = dict(
+        id=result["id"],
+        set_id=result["set_id"],
+        version=result["version"],
+        status=result["status"],
+        exposed=bool(exposed),
+        response_id=original,
+        outcome=outcome,
+        pauses=[],
+        terminals=[],
+        holds=[],
+        confirmed_latency_s=None,
+        next_response_latency_s=None,
     )
-    original = next(
-        (
-            span["response_id"]
-            for span in reversed(spans)
-            if triggered and exposed and span["start_s"] <= result["u2_start_s"]
-        ),
-        None,
-    )
-    if not triggered or not exposed or original is None:
-        availability = (
-            "unavailable"
-            if result["status"] == "error"
-            else "untriggered" if not triggered else "unexposed"
-        )
-    else:
-        availability = "observed"
-    original_events = [
+    if not diagnostics or not original or not exposed or result["status"] != "ok":
+        return record
+
+    cutoff = diagnostics["observation_end_s"]
+    events = [
         event
-        for event in events
-        if original is not None
-        and event["response_id"] == original
-        and event["t_s"] >= result["u2_start_s"]
+        for event in diagnostics["events"]
+        if event["response_id"] == original and event["t_s"] < cutoff
     ]
-    pauses = [event["t_s"] for event in original_events if event["command"] == "pause"]
-    resumes = [
-        event["t_s"] for event in original_events if event["command"] == "resume"
-    ]
-    stops = [event["t_s"] for event in original_events if event["command"] == "stop"]
-    terminals = [
-        event["t_s"] for event in original_events if event["command"] == "cancelled"
-    ]
-    completed = any(
-        event["command"] == "completed" and event["response_id"] == original
-        for event in events
-    )
-    cut = min(stops + terminals, default=None)
-    holds = []
-    for pause in pauses:
-        resume = next((time for time in resumes if time >= pause), None)
-        hold_end = min(
-            (time for time in (resume, cut) if time is not None and time >= pause),
-            default=None,
+    spans = diagnostics["audible_spans"]
+    onset = result["u2_start_s"] + metadata["u2_speech"][0]
+    end = result["u2_start_s"] + metadata["u2_speech"][1]
+    interaction = [event for event in events if event["t_s"] >= result["u2_start_s"]]
+    terminals = [event for event in events if event["command"] == "terminal"]
+    playback_end = diagnostics["response_end_s"].get(original)
+    cuts = [
+        event["t_s"]
+        for event in interaction
+        if event["command"] == "stop"
+        or (
+            event["command"] == "terminal"
+            and event["status"] == "cancelled"
+            and event["reason"] in ("interrupted", "turn_detected")
         )
-        audible_resume = next(
+    ]
+    cut = min(cuts, default=None)
+    holds = []
+    for index, event in enumerate(interaction):
+        if event["command"] != "pause":
+            continue
+        resume = None
+        boundary = cutoff
+        for following in interaction[index + 1 :]:
+            command = following["command"]
+            if command in ("pause", "stop", "replaced") or (
+                command == "terminal" and following["status"] in ("cancelled", "failed")
+            ):
+                boundary = following["t_s"]
+                break
+            if command == "resume" and resume is None:
+                resume = following["t_s"]
+        if resume is not None and terminals and playback_end is not None:
+            boundary = min(boundary, max(resume, playback_end))
+        audible = next(
             (
                 max(span["start_s"], resume)
                 for span in spans
                 if resume is not None
                 and span["response_id"] == original
                 and span["end_s"] > resume
+                and max(span["start_s"], resume) < boundary
             ),
             None,
         )
         holds.append(
             dict(
-                pause_s=pause,
+                pause_s=event["t_s"],
                 resume_s=resume,
-                duration_s=None if hold_end is None else hold_end - pause,
-                recovery_latency_s=(
-                    None if audible_resume is None else audible_resume - resume
+                duration_s=(
+                    resume - event["t_s"]
+                    if resume is not None
+                    else boundary - event["t_s"] if boundary < cutoff else None
                 ),
+                recovery_latency_s=None if audible is None else audible - resume,
+                recovery_observed=audible is not None,
+                recovery_censored=resume is not None
+                and audible is None
+                and boundary == cutoff,
             )
         )
-    recovered = any(hold["recovery_latency_s"] is not None for hold in holds)
-    outcome = (
-        availability
-        if availability != "observed"
-        else (
-            "interrupted"
-            if cut is not None
-            else "recovered" if recovered else "completed" if completed else "censored"
+    completed = next(iter(reversed(terminals)), None)
+    if cut is not None:
+        outcome = "interrupted"
+    elif completed and completed["reason"] in ("input_end", "session_closed"):
+        outcome = "input_terminated"
+    elif completed and completed["reason"] == "max_output_tokens":
+        outcome = "token_limit"
+    elif completed and completed["status"] == "incomplete":
+        outcome = "incomplete"
+    elif any(hold["recovery_observed"] for hold in holds):
+        outcome = "recovered"
+    elif (
+        completed
+        and completed["status"] == "completed"
+        and playback_end is not None
+        and playback_end <= cutoff
+        and not any(
+            event["command"] in ("pause", "replaced")
+            for event in events
+            if event["t_s"] >= result["u2_start_s"]
         )
-    )
+    ):
+        reason = completed["reason"]
+        outcome = (
+            "input_terminated"
+            if reason in ("input_end", "session_closed")
+            else (
+                "token_limit"
+                if reason == "max_output_tokens"
+                else (
+                    "incomplete"
+                    if completed["status"] == "incomplete"
+                    else (
+                        "completed"
+                        if completed["status"] == "completed"
+                        else "unavailable"
+                    )
+                )
+            )
+        )
+    else:
+        outcome = "censored"
+    first_onsets = {}
+    for span in spans:
+        first_onsets.setdefault(span["response_id"], span["start_s"])
     next_onset = next(
         (
-            span["start_s"]
-            for span in spans
-            if original is not None
-            and span["response_id"] != original
-            and span["start_s"] >= result["u2_start_s"]
+            start
+            for response_id, start in first_onsets.items()
+            if response_id != original and result["u2_start_s"] <= start < cutoff
         ),
         None,
     )
-    return dict(
-        availability=availability,
+    record.update(
         outcome=outcome,
-        response_id=original,
-        pause_s=pauses,
-        resume_s=resumes,
-        stop_s=stops,
-        cancelled_s=terminals,
+        pauses=[event["t_s"] for event in interaction if event["command"] == "pause"],
+        terminals=terminals,
         holds=holds,
-        confirmed_latency_s=None if cut is None or onset_s is None else cut - onset_s,
-        next_response_latency_s=(
-            None if next_onset is None or end_s is None else next_onset - end_s
-        ),
-        samples=diagnostics["samples"],
+        confirmed_latency_s=None if cut is None else cut - onset,
+        next_response_latency_s=None if next_onset is None else next_onset - end,
     )
+    return record
 
 
 def cascade_summary(records: list[ScoreRecord]) -> ScoreRecord:
-    """Report observed denominators and missing outcomes alongside diagnostic values."""
-    metrics = {}
-    for name in ("confirmed_latency_s", "next_response_latency_s"):
-        values = [record[name] for record in records if record[name] is not None]
-        metrics[name] = dict(
-            n=len(values), values=values, unavailable=len(records) - len(values)
+    """Summarize session outcomes and observed episode measurements by FDX version."""
+
+    def summarize(versions: list[ScoreRecord]) -> ScoreRecord:
+        holds = [hold for record in versions for hold in record["holds"]]
+        eligible = [
+            hold
+            for hold in holds
+            if hold["resume_s"] is not None and not hold["recovery_censored"]
+        ]
+        metrics = {}
+        for name in ("confirmed_latency_s", "next_response_latency_s"):
+            values = [record[name] for record in versions if record[name] is not None]
+            metrics[name] = dict(
+                n=len(values), mean=sum(values) / len(values) if values else None
+            )
+        for name in ("duration_s", "recovery_latency_s"):
+            values = [hold[name] for hold in holds if hold[name] is not None]
+            metrics[name] = dict(
+                n=len(values), mean=sum(values) / len(values) if values else None
+            )
+        outcomes = Counter(record["outcome"] for record in versions)
+        return dict(
+            total=len(versions),
+            triggered=sum(record["status"] == "ok" for record in versions),
+            exposed=sum(record["exposed"] for record in versions),
+            available=sum(
+                record["outcome"]
+                not in ("unavailable", "untriggered", "unexposed", "censored")
+                for record in versions
+            ),
+            confirmed_interruptions=outcomes["interrupted"],
+            audible_recoveries=sum(hold["recovery_observed"] for hold in holds),
+            recovery_eligible=len(eligible),
+            censored_or_unavailable=sum(
+                outcomes[name]
+                for name in ("censored", "unavailable", "untriggered", "unexposed")
+            ),
+            outcomes=dict(outcomes),
+            metrics=metrics,
         )
-    for name in ("duration_s", "recovery_latency_s"):
-        holds = [hold for record in records for hold in record["holds"]]
-        values = [hold[name] for hold in holds if hold[name] is not None]
-        metrics[name] = dict(
-            n=len(values), values=values, unavailable=len(holds) - len(values)
-        )
+
     return dict(
-        sessions=len(records),
-        outcomes=dict(Counter(record["outcome"] for record in records)),
-        metrics=metrics,
+        overall=summarize(records),
+        per_version={
+            version: summarize(
+                [record for record in records if record["version"] == version]
+            )
+            for version in sorted({record["version"] for record in records})
+        },
         versions=records,
     )
 
@@ -437,11 +504,8 @@ def score_run(
             pass
         if run["system"].get("profile") == "cascade" or "cascade_diagnostics" in result:
             cascade_records.append(
-                dict(
-                    id=result["id"],
-                    repeat=result["repeat"],
-                    **cascade_diagnostic(result, item.metadata, record.get("exposed")),
-                )
+                cascade_diagnostic(result, item.metadata, record.get("exposed"))
+                | dict(repeat=result["repeat"])
             )
         records.append(record)
     return dict(
@@ -535,14 +599,24 @@ def markdown(report: ScoreRecord) -> str:
             "",
             "## Cascade diagnostics",
             "",
-            f"{diagnostics['sessions']} sessions, outcomes {diagnostics['outcomes']}.",
-            "",
-            "| Metric (s) | Observed | Unavailable | Mean |",
-            "|---|---:|---:|---:|",
+            "| Version | Total | Triggered | Exposed | Available | Interrupted | Recoveries / eligible | Censored or unavailable |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|",
         ]
-        for name, metric in diagnostics["metrics"].items():
-            mean = sum(metric["values"]) / metric["n"] if metric["n"] else None
+        groups = {"overall": diagnostics["overall"], **diagnostics["per_version"]}
+        for version, values in groups.items():
             lines.append(
-                f"| {name} | {metric['n']} | {metric['unavailable']} | {format_number(mean)} |"
+                f"| {version} | {values['total']} | {values['triggered']} | {values['exposed']} | "
+                f"{values['available']} | {values['confirmed_interruptions']} | "
+                f"{values['audible_recoveries']}/{values['recovery_eligible']} | {values['censored_or_unavailable']} |"
             )
+        lines += [
+            "",
+            "| Version | Metric (s) | Observed | Mean |",
+            "|---|---|---:|---:|",
+        ]
+        for version, values in groups.items():
+            for name, metric in values["metrics"].items():
+                lines.append(
+                    f"| {version} | {name} | {metric['n']} | {format_number(metric['mean'])} |"
+                )
     return "\n".join(lines) + "\n"
