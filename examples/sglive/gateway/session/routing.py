@@ -67,7 +67,6 @@ from gateway.session.phrases import (
     match_dictation_start,
     resume_answer,
 )
-from gateway.session.polish import ENTERS_TEXT, without_cut_words
 from gateway.session.progress import CurrentProgress, TaskProgress
 from gateway.session.questions import question_replacement
 from gateway.session.speech import VAD_EARLY_S, TaskChange
@@ -81,7 +80,7 @@ CONNECT_TIMEOUT_S = 5
 TYPED_STOP_WAIT_SECONDS = 2
 # After this long, words said in dictation mode are typed without the router's answer.
 DICTATION_ROUTE_TIMEOUT_S = 3
-# A request that is not polished by then is planned as it was heard.
+# A request that is not polished by then is done as it was heard.
 POLISH_TIMEOUT_S = 3
 # The page chooses its title, and a very long one would slow every routing call.
 MAX_TITLE_LENGTH = 200
@@ -96,6 +95,19 @@ REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
 
 # In tick style the policy types, presses keys and opens things itself, so a router's answer counts only if it says that words during a task are no request, or one that waits until the task is over.
 NO_REQUEST = ("ignore", "stop", "progress", "other", "resume")
+
+
+def editing_key(text: str) -> str | None:
+    """The key for one of the few editing words that stay commands in dictation mode."""
+    phrase = in_simplified(text.strip().rstrip("。.!！ "))
+    if phrase in ("撤销", "撤销一下") or ENGLISH_UNDO.match(phrase):
+        return shortcut_key("z")
+    elif phrase == "全选" or ENGLISH_SELECT_ALL.match(phrase):
+        return shortcut_key("a")
+    elif ENGLISH_NEWLINE.match(phrase):
+        return "Enter"
+    else:
+        return KEYS.get(phrase)
 
 
 async def known_route(action: str) -> dict[str, str]:
@@ -1118,6 +1130,11 @@ class Routing:
                 return
             replacement = question_replacement(text)
             if replacement is None:
+                if POLISH and not from_text:
+                    text = await self.polish(text)
+                    if not self.owns_question(question_id, pending):
+                        return
+                    await self.broadcast(self.transcript(text, False))
                 if not from_text:
                     self.mark_speech_consumed(
                         "Clarification reply was already handled by voice."
@@ -1294,27 +1311,30 @@ class Routing:
                 if self.listen_ahead:
                     executor.drafted = asyncio.get_running_loop().create_future()
                 speculation = executor.speculation = Speculation(self.speculation)
-                # The session's lines are read now: once the request is adopted, they have it too.
-                head = self.look_head([] if may_stand_alone else None)
-                rest = self.look_task(text, alone=may_stand_alone).removeprefix(
-                    head + text
-                )
+                # The session is read now: once the request is adopted, it has the request too.
+                memory = deepcopy(self.memory)
+                planned = self.look_task(text, alone=may_stand_alone)
 
                 async def speculate() -> object:
-                    words = await polishing if polishing else text
-                    return await executor.run(head + words + rest)
+                    if polishing:
+                        words = await polishing
+                        return await executor.run(
+                            self.look_task(words, alone=may_stand_alone, memory=memory)
+                        )
+                    else:
+                        return await executor.run(planned)
 
                 run = asyncio.create_task(speculate())
                 self.speculation["started"] += 1
                 run.add_done_callback(speculation.task_done)
-            # Note (Jiaxin Deng): the router gets the words as heard, so a stop, a key or dictated text never waits for this.
+            # Note (Jiaxin Deng): the router gets the words as heard, so a stop never waits for this.
             is_command = not (from_text or from_offer or answer_only)
+            known = instant(text)
             polishing = (
                 asyncio.create_task(self.polish(text))
                 if POLISH
                 and is_command
-                and instant(text) is None
-                and not ENTERS_TEXT.search(in_simplified(text))
+                and (known is None or known["action"] in ("type_text", "look"))
                 else None
             )
             try:
@@ -1383,9 +1403,31 @@ class Routing:
                     pass
                 # A request that came before warm-up ended is the first that the router answers.
                 await self.model_answered("router")
-                words = (
-                    await polishing if polishing and route["action"] == "look" else text
-                )
+                # Dictation mode polishes the words that it types itself.
+                if polishing and route["action"] not in (
+                    "stop",
+                    "ignore",
+                    "progress",
+                    "resume",
+                    "start_dictation_mode",
+                ):
+                    heard, text = text, await polishing
+                    partial = partial or text != heard
+                    if route["action"] == "type_text" and text != heard:
+                        # The router took the text to type out of the words as heard.
+                        route = await route_request(
+                            self.http,
+                            EXECUTOR_URL,
+                            EXECUTOR_MODEL,
+                            text,
+                            recent,
+                            await self.screen_for_router(),
+                            VOCABULARY,
+                            EXECUTOR_REASONING,
+                            is_same_window,
+                        )
+                        if route["action"] != "type_text":
+                            route = {"action": "look"}
                 # A late reply after cancellation must not wait for a discarded utterance.
                 if self.pending is not asyncio.current_task():
                     return
@@ -1680,7 +1722,7 @@ class Routing:
                     else:
                         pass
                     if not staged and (not run or draft is not None):
-                        task = self.look_task(words, earlier, alone=alone)
+                        task = self.look_task(text, earlier, alone=alone)
                     else:
                         pass
                     previous_memory = deepcopy(self.memory) if look else None
@@ -1721,7 +1763,7 @@ class Routing:
                     executor.accept_request = activate
                     executor.click_count = route.get("click_count")
                     executor.screen = None
-                    task = self.look_task(words, earlier, superseding=True)
+                    task = self.look_task(text, earlier, superseding=True)
                     # Note (rickymao-apple): the executor can still reject the new words as a remark.
                     self.judging = None
                     change = self.pending_change = TaskChange(
@@ -1883,6 +1925,7 @@ class Routing:
         *,
         alone: bool = False,
         superseding: bool = False,
+        memory: SessionMemory | None = None,
     ) -> str:
         """alone: the words need no earlier request, so the prompt is that of a first request.
 
@@ -1899,8 +1942,10 @@ class Routing:
             memory = deepcopy(self.memory)
             self.record_cut_off(memory, self.executor)
             memory.record(EventKind.INTERRUPTION, "superseded")
-        else:
+        elif memory is None:
             memory = self.memory
+        else:
+            pass
         # note (XinhhD): A memory entry can span several lines, including quoted speakers in an answer.
         entries = memory.lines()
         context = [] if alone else entries
@@ -1931,7 +1976,7 @@ class Routing:
         return f'{self.look_head(context)}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {note})'
 
     async def polish(self, text: str) -> str:
-        """The request without its fillers and false starts, or as it was heard."""
+        """The words as a dictation would have written them, or as they were heard."""
         started = time.perf_counter()
         try:
             async with (
@@ -1947,11 +1992,11 @@ class Routing:
         except (httpx.HTTPError, TimeoutError, ValueError, KeyError) as error:
             # The address can hold a secret, so the log gets only the kind of error.
             logging.warning(
-                f"A request is planned as it was heard: polishing failed ({type(error).__name__})"
+                f"A request is done as it was heard: polishing failed ({type(error).__name__})"
             )
             return text
         self.record("polish_ms", (time.perf_counter() - started) * 1000)
-        return without_cut_words(text, cleaned)
+        return cleaned.strip() or text
 
     def look_head(self, entries: list[str] | None = None) -> str:
         """The part of look_task that is known before the user has said anything."""
@@ -2012,6 +2057,14 @@ class Routing:
             return False
         words = opening if entering else text
         before_end = await self.before_dictation_end(words)
+        leaving = before_end is not None
+        words = (before_end if leaving else words).strip()
+        key = editing_key(words)
+        if POLISH and not from_text and words and key is None:
+            heard, said = text, words
+            words = await self.polish(said)
+            text = heard.replace(said, words)
+            partial = partial or text != heard
         await final.wait()
         await self.commit_transcript(text, partial)
         if self.pending is not asyncio.current_task():
@@ -2024,8 +2077,7 @@ class Routing:
         if entering:
             await self.begin_task(text, since, vision=False)
             self.dictating = True
-        leaving = before_end is not None
-        text = (before_end if leaving else words).strip()
+        text = words
         if entering:
             await self.broadcast(
                 {"type": "dictation", "on": True, "typing": bool(text)}
@@ -2046,31 +2098,20 @@ class Routing:
                 await self.begin_task(text, since, vision=False)
             else:
                 pass
-            # The few editing words that stay commands inside the mode; everything else is text.
-            phrase = in_simplified(text.strip().rstrip("。.!！ "))
-            editing_key: str | None
-            if phrase in ("撤销", "撤销一下") or ENGLISH_UNDO.match(phrase):
-                editing_key = shortcut_key("z")
-            elif phrase == "全选" or ENGLISH_SELECT_ALL.match(phrase):
-                editing_key = shortcut_key("a")
-            elif ENGLISH_NEWLINE.match(phrase):
-                editing_key = "Enter"
-            else:
-                editing_key = KEYS.get(phrase)
             self.memory.record(
                 (
                     EventKind.INSTRUCTION
-                    if editing_key and editing_key != "Enter"
+                    if key and key != "Enter"
                     else EventKind.DICTATION
                 ),
                 text,
             )
             # Only words still waiting for focus can be transferred to the next utterance.
             actions = []
-            if untyped and (editing_key or untyped[0] == target):
+            if untyped and (key or untyped[0] == target):
                 target, actions = untyped
-            if editing_key:
-                actions.append({"action": "press_key", "key": editing_key})
+            if key:
+                actions.append({"action": "press_key", "key": key})
             else:
                 if actions and actions[-1]["action"] == "type_text":
                     text = actions.pop()["text"] + text

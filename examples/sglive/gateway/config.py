@@ -129,7 +129,7 @@ class Settings(BaseModel):
     polish_requests: bool = option(
         False,
         "voice",
-        "have the server of --asr-base-url clean up a spoken request before the screen model plans it, at its /polish",
+        "have the server of --asr-base-url clean up what the user says, at its /polish, and use that text for the request",
     )
     vad_rms: float = option(
         500,
