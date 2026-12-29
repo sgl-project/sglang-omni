@@ -1460,7 +1460,9 @@ def test_releasing_frame_is_handed_to_next_decision_once(
         (True, False, "line", None, True),
         (False, False, "line", None, False),
         (True, True, "line", None, False),
+        (False, True, "line", None, False),
         (True, False, "tools", None, False),
+        (False, False, "tools", None, False),
         (True, False, "line", False, True),
         (True, False, "line", True, True),
     ],
@@ -1468,7 +1470,9 @@ def test_releasing_frame_is_handed_to_next_decision_once(
         "browser",
         "disabled",
         "desktop",
+        "desktop-default",
         "tools",
+        "tools-default",
         "pending-adoption",
         "resolved-adoption",
     ],
@@ -1503,7 +1507,7 @@ def test_adaptive_wait_eligibility_and_prompt(
             prompt = (await runner.step_request("request", [], b"jpeg"))["messages"][0][
                 "content"
             ]
-            if eligible:
+            if not desktop and style == "line":
                 assert prompt.count(executor.WAIT_INSTRUCTION) == 1
                 assert f"{executor.WAIT_INSTRUCTION}\ndone ANSWER" in prompt
                 assert (

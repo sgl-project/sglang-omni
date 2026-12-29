@@ -117,6 +117,11 @@ class Settings(BaseModel):
     front_hooks: str = option(
         "", "models", "module:Class of hooks for a front that does more than talk"
     )
+    front_frames_on_change: bool = option(
+        False,
+        "models",
+        "send the front a screen frame soon after the screen changes instead of every 4 s",
+    )
 
     vocabulary: str = option(
         "SGLang, SGLive, vLLM", "voice", "names the recognizer tends to mangle"
@@ -129,7 +134,7 @@ class Settings(BaseModel):
     polish_requests: bool = option(
         False,
         "voice",
-        "have the server of --asr-base-url clean up a spoken request before the screen model plans it, at its /polish",
+        "have the server of --asr-base-url clean up what the user says, at its /polish, and use that text for the request",
     )
     vad_rms: float = option(
         500,
@@ -137,6 +142,9 @@ class Settings(BaseModel):
         "how loud a chunk must be to count as speech",
         gt=0,
         allow_inf_nan=False,
+    )
+    tts_progress: bool = option(
+        True, "voice", "read automatic task progress updates aloud"
     )
     tts_barge_in: bool = option(True, "voice", "let speech interrupt a spoken reply")
     tts_barge_in_min_seconds: float = option(

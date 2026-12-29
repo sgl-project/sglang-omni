@@ -22,6 +22,14 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 	if a.measure == nil {
 		a.measure = a.ovText
 	}
+	var previewCard *sessionCardViewState
+	if (state.Mode == ovRecording || state.Mode == ovWorking) && state.Pill.Kind != "" {
+		kind := state.Pill.Kind
+		frame := a.cardFrame(kind)
+		if _, picked := a.prefs.Features.CardSizes[kind]; picked || frame.W > 0 {
+			previewCard = &sessionCardViewState{Kind: kind, SizeStep: a.prefs.Features.CardSize(kind), Frame: frame}
+		}
+	}
 	model := sessionOverlayLayoutFor(state, sessionOverlayLayoutInput{
 		Measure:  a.measure,
 		WorkArea: a.ov.area,
@@ -38,6 +46,7 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 		Reveal:         a.ov.reveal,
 		Resizing:       a.ov.resize.edges != 0 && a.ov.resize.key == recordingSizeKey,
 		StablePreview:  usesRecordingPreview(a.sess),
+		PreviewCard:    previewCard,
 	})
 	a.ov.live = liveFace{id: model.LiveID, w: model.LiveWidth, h: model.LiveHeight, faceW: model.LiveFaceW}
 	a.ov.stream.h = model.StreamHeight

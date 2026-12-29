@@ -194,7 +194,11 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             side_effect=lambda **kwargs: next(shots) if shots else jpeg(200)
         )
         page.wait_for_load_state = AsyncMock()
-        page.evaluate_handle = AsyncMock()
+        page.evaluate_handle = AsyncMock(
+            return_value=MagicMock(
+                as_element=MagicMock(return_value=None), dispose=AsyncMock()
+            )
+        )
         page.evaluate = AsyncMock(
             side_effect=lambda script, *args: (
                 ["", False, False] if script.startswith("([x,y])=>") else None
@@ -261,13 +265,10 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     [metric.prefilled for metric in metrics], [False, True]
                 )
+                system = steps[0]["messages"][0]
+                self.assertEqual(system["content"].count(executor.WAIT_INSTRUCTION), 1)
                 for request in steps[1:]:
-                    self.assertEqual(
-                        request["messages"][0]["content"].count(
-                            executor.WAIT_INSTRUCTION
-                        ),
-                        int(event_driven),
-                    )
+                    self.assertEqual(request["messages"][0], system)
 
     async def test_prefill_uses_the_vision_key_and_reasoning_body(self) -> None:
         with patch.dict(

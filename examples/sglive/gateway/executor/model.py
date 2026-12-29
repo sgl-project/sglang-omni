@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing, asynccontextmanager, suppress
 from itertools import groupby
 
@@ -176,11 +176,36 @@ def pixel_to_grid(value: int, span: int) -> int:
         return round(value * 1000 / span)
 
 
+MAX_DRAWING_CHARS = 12000
+STROKE_START = re.compile(r"(?=M)")
 SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
 
 
 class RejectedLine(str):
     """A history entry for a command the parser rejected before dispatch."""
+
+    malformed_click: str = ""
+
+
+def path_in(reply: str) -> str:
+    # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
+    reply = ActionText().feed(reply)
+    return " ".join(SVG_PATH.findall(after_thinking(reply)) or SVG_PATH.findall(reply))
+
+
+def is_on_its_own_line(reply: str) -> bool:
+    """Whether the path starts a line, as in an answer, and is not a trial within a sentence of the thinking."""
+    reply = after_thinking(ActionText().feed(reply))
+    path = SVG_PATH.search(reply)
+    return path is not None and not reply[: path.start()].rpartition("\n")[2].strip(
+        " `"
+    )
+
+
+def unsent(strokes: list[str], sent: list[str]) -> list[str]:
+    """The strokes to draw next: all of them if the ones already sent turned out to be thinking and not the answer."""
+    is_answer = strokes[: len(sent)] == sent
+    return strokes[len(sent) :] if is_answer else strokes
 
 
 class BrokenReply(ValueError):
@@ -275,6 +300,9 @@ def progress_report(rows: list[str], held: str = "") -> str:
 class ModelCalls:
     """The part of the executor that talks to the model."""
 
+    later_strokes: AsyncGenerator[str, None] | None = None
+    before_drawing = b""
+
     lost_reply: Exception | None = None
     last_reply: str = ""
     last_reasoning: str = ""
@@ -356,6 +384,10 @@ class ModelCalls:
     def pixel_coordinates(self) -> bool:
         return model_profile(self.model).pixel_coordinates
 
+    @property
+    def coordinate_range(self) -> tuple[int, int]:
+        return self.image_size if self.pixel_coordinates else (1000, 1000)
+
     def line_system_prompt(self) -> str:
         prompt = SYSTEM_PROMPT.replace("\nselect X", f"\n{self.draw_help}select X", 1)
         prompt += self.hold_help
@@ -433,7 +465,7 @@ class ModelCalls:
                 "content": [
                     {
                         "type": "text",
-                        "text": f"<observation>\n{await self.tabs.describe_for_executor()}\n",
+                        "text": f"<observation>\n{await self.tabs.describe_for_executor(self.coordinate_range)}\n",
                     },
                     {"type": "image_url", "image_url": {"url": image}},
                     {"type": "text", "text": "\n</observation>"},
@@ -471,6 +503,7 @@ class ModelCalls:
             "stream_options": {"include_usage": True, "continuous_usage_stats": True},
         }
         content, yielded, self.thinking = "", 0, ""
+        self.has_refused = False
         action_text = ActionText()
         pending: dict[int, ToolCall] = {}
         calls_finished = False
@@ -503,19 +536,22 @@ class ModelCalls:
                 else:
                     choice = choices[0]
                     delta = choice.get("delta") or {}
+                    finish_reason = choice.get("finish_reason")
+                if delta.get("refusal") or finish_reason == "refusal":
+                    self.has_refused = True
+                    return
+                elif finish_reason == "content_filter":
+                    raise FilteredReply("Incomplete tool call stream")
+                elif finish_reason and finish_reason not in ("stop", "tool_calls"):
+                    raise BrokenReply("Incomplete tool call stream")
+                else:
                     self.thinking += delta.get("reasoning_content") or ""
                 if not yielded and (pending or delta.get("tool_calls")):
                     for fragment in delta.get("tool_calls") or []:
                         part = ToolCallDelta.model_validate(fragment)
                         part.merge_into(pending)
-                    finish = choice.get("finish_reason")
-                    if finish and finish not in ("stop", "tool_calls"):
-                        raise (
-                            FilteredReply if finish == "content_filter" else BrokenReply
-                        )("Incomplete tool call stream")
-                    else:
-                        calls_finished = bool(finish)
-                        continue
+                    calls_finished = bool(finish_reason)
+                    continue
                 else:
                     content += action_text.feed(delta.get("content") or "")
                 calls = TOOL_CALL.findall(after_thinking(content, stop_at="<function="))
@@ -654,7 +690,10 @@ class ModelCalls:
             may_switch = "<function=" not in task
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
-                    self.last_reply += delta
+                    if self.has_refused:
+                        break
+                    else:
+                        self.last_reply += delta
                     pending += action_text.feed(delta)
                     while self.reasoning in (None, "", "none"):
                         # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
@@ -791,7 +830,9 @@ class ModelCalls:
             # A reply cut off after its done line still has that answer.
             if done is None:
                 raise
-        if question:
+        if self.has_refused:
+            return
+        elif question:
             if not is_command(pending, in_text=True) and not pending.strip().startswith(
                 "```"
             ):
@@ -929,7 +970,7 @@ class ModelCalls:
         """The kind of a reply without a command, in words that hold nothing of the reply."""
         words = ActionText().feed(self.last_reply).strip()
         is_thinking = not words and bool(self.last_reasoning or self.last_reply.strip())
-        if self.has_refused or self.stop_reason == "refusal":
+        if self.has_refused:
             return "refused"
         elif self.cut_off:
             return "cut off while thinking" if is_thinking else "cut off"
@@ -1033,10 +1074,9 @@ class ModelCalls:
                 count = len(list(group))
                 if count == 1:
                     compact.append(line)
-                elif line.startswith("click "):
-                    command = line.removesuffix(f"   FAILED: {CLICK_FORMAT}")
+                elif line.malformed_click:
                     compact.append(
-                        f"{command}   FAILED: rejected {count} times without clicking. "
+                        f"{line.malformed_click}   FAILED: rejected {count} times without clicking. "
                         "Write click X Y NAME with spaces, without brackets or commas."
                     )
                 else:
@@ -1046,7 +1086,7 @@ class ModelCalls:
         shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]
         shown += history[-1:]
         return (
-            f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor()}\n{controls and 'Controls:' + chr(10) + controls}"
+            f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor(self.coordinate_range)}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
             + ("\n".join(shown[-12:]) or "none")
         )
@@ -1135,6 +1175,7 @@ class ModelCalls:
                             )
                         self.stop_reason = final.stop_reason or ""
                         self.cut_off = self.stop_reason == "max_tokens"
+                        self.has_refused = self.stop_reason == "refusal"
                     return
                 except (anthropic.APIConnectionError, anthropic.InternalServerError):
                     # A dropped connection mid-reply cannot be resumed; one that dropped before any text is retried.
@@ -1180,23 +1221,74 @@ class ModelCalls:
                     yield content
 
     async def drawing_path(
-        self, client: httpx.AsyncClient, task: str, what: str
+        self,
+        client: httpx.AsyncClient,
+        task: str,
+        what: str,
+        middle: tuple[float, float],
     ) -> str:
-        """Asks for a drawing as an SVG path, on the screen as it is now; empty when the reply has no complete one."""
-        image = data_url(await self.screenshot())
+        """Asks for a drawing as an SVG path, on the screen as it is now, and returns its first strokes as soon as they are written; later_strokes has the rest. Empty when the reply has no complete path."""
+        await self.drop_drawing()
+        self.before_drawing = await self.screenshot()
+        image = data_url(self.before_drawing)
         text = f"Request: {self.clarified_task(task)}\nDraw: {what}"
-        reply = ""
-        async with aclosing(
-            self.deltas(client, image, text, DRAW_PROMPT, max_tokens=1000)
-        ) as deltas:
-            async for delta in deltas:
-                reply += delta
-        if self.cut_off:
-            return ""
-        # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
-        reply = ActionText().feed(reply)
-        answer = after_thinking(reply)
-        return " ".join(SVG_PATH.findall(answer) or SVG_PATH.findall(reply))
+        x, y = map(round, middle)
+        if 0 <= x <= self.image_size[0] and 0 <= y <= self.image_size[1]:
+            text += f"\nMiddle of the drawing area: ({x}, {y})"
+        else:
+            pass
+        self.later_strokes = self.strokes(client, image, text)
+        return await anext(self.later_strokes, "")
+
+    @asynccontextmanager
+    async def drawing(self) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await self.drop_drawing()
+
+    async def drop_drawing(self) -> None:
+        if self.later_strokes is not None:
+            strokes, self.later_strokes = self.later_strokes, None
+            await strokes.aclose()
+
+    async def strokes(
+        self, client: httpx.AsyncClient, image: str, text: str
+    ) -> AsyncGenerator[str, None]:
+        """The path in parts that each start with M, a part as soon as the model has begun the next."""
+        reply, sent = "", []
+        try:
+            async with aclosing(
+                self.deltas(client, image, text, DRAW_PROMPT, max_tokens=1000)
+            ) as deltas:
+                async for delta in deltas:
+                    reply += delta
+                    # Note (Jiaxin Deng): thinking sent as text has trial paths in it, so only a reply known to be without it is drawn early.
+                    if (
+                        "M" in delta
+                        and (self.reasoning == "none" or self.last_reasoning)
+                        and is_on_its_own_line(reply)
+                    ):
+                        written = STROKE_START.split(path_in(reply))[1:-1]
+                        if rest := unsent(written, sent):
+                            yield " ".join(rest)
+                            sent = written
+                    # Note (Jiaxin Deng): some servers ignore max_tokens, and a model that repeats itself then writes for a minute.
+                    if (
+                        len(reply) > MAX_DRAWING_CHARS
+                        and len(path_in(reply)) > MAX_DRAWING_CHARS
+                    ):
+                        self.cut_off = True
+                        break
+        except (httpx.HTTPError, anthropic.APIError, BrokenReply, FilteredReply):
+            if not sent:
+                raise
+            else:
+                # Part of the drawing is on the page, so this is a drawing to finish and not a request to repeat.
+                self.cut_off = True
+        if not (self.cut_off or self.has_refused):
+            if rest := unsent(STROKE_START.split(path_in(reply))[1:], sent):
+                yield " ".join(rest)
 
     def read_chunk(self, raw: str) -> list[str]:
         payload = sse_payload(raw)
@@ -1228,8 +1320,10 @@ class ModelCalls:
             else:
                 pass
             delta = choice.get("delta") or {}
-            if delta.get("refusal"):
+            if delta.get("refusal") or finish_reason == "refusal":
                 self.has_refused = True
+            else:
+                pass
             reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
             if reasoning:
                 self.last_reasoning += reasoning
@@ -1343,6 +1437,7 @@ class ModelCalls:
         ):
             return {
                 "action": "unreadable",
+                **({"off_grid": True} if STYLE == "line" else {}),
                 "message": "Outside the 0-1000 grid. This action did not run. Use coordinates relative to the screenshot.",
             }
         else:

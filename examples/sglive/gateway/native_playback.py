@@ -362,8 +362,10 @@ class Playback:
         elif kind == "tts_stop":
             self.stopped_speech_id = max(self.stopped_speech_id, event["speech_id"])
             if self.stopped_speech_id >= self.active_speech_id:
-                # Only the user's own words leave the front speaking.
-                self.stop(keeps_front=event.get("reason") == "speech_started")
+                self.stop(
+                    keeps_front=event.get("reason")
+                    in ("speech_started", "superseded", "other conversation")
+                )
             else:
                 pass
         elif kind == "stopped":

@@ -14,7 +14,7 @@
       {
         "id": "general",
         "title": "通用",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -331,6 +331,29 @@
                     "model_id": "asr.nemotron",
                     "label": "下载",
                     "accessibility_label": "下载 Nemotron 3.5 ASR 0.6B (8bit)"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "key": "model-asr.xasr",
+            "rows": [
+              {
+                "id": "asr.xasr",
+                "kind": "asr",
+                "name": "X-ASR Zipformer (int8, CPU)",
+                "default": false,
+                "installed": false,
+                "size_text": "需下载 173.6 MB",
+                "status_text": "未下载",
+                "languages": "中文和英语 · 纯 CPU，不支持自定义词表",
+                "actions": [
+                  {
+                    "kind": "download",
+                    "model_id": "asr.xasr",
+                    "label": "下载",
+                    "accessibility_label": "下载 X-ASR Zipformer (int8, CPU)"
                   }
                 ]
               }
@@ -670,6 +693,20 @@
             "cards": [
               {
                 "kind": "llm",
+                "id": "custom",
+                "account": "llm.custom",
+                "name": "自定义（OpenAI 兼容）",
+                "model": "未选择模型",
+                "where": "",
+                "configured": false,
+                "missing": "endpoint",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
                 "id": "anthropic",
                 "account": "llm.anthropic",
                 "name": "Anthropic",
@@ -943,20 +980,6 @@
                 "where": "",
                 "configured": false,
                 "missing": "key",
-                "status": "neutral",
-                "status_text": "未设置",
-                "key_text": "…",
-                "key_status": "neutral"
-              },
-              {
-                "kind": "llm",
-                "id": "custom",
-                "account": "llm.custom",
-                "name": "自定义（OpenAI 兼容）",
-                "model": "未选择模型",
-                "where": "",
-                "configured": false,
-                "missing": "endpoint",
                 "status": "neutral",
                 "status_text": "未设置",
                 "key_text": "…",

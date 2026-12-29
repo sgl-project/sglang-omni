@@ -60,6 +60,7 @@ type meetingDemoHost struct {
 	settingsStorageUI     settingsStorageLocalUI
 	settingsMeetingUI     meetingSettingsUI
 	settingsDialogUI      settingsDialogLocalUI
+	settingsNav           navViewState
 	shellDemoState        // shell_demo_host.go
 }
 
@@ -265,6 +266,14 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 	}
 	host.resetShellDemo(fixture)
 	host.resetSettingsDemo(fixture)
+	host.resetSettingsNav()
+}
+
+func (host *meetingDemoHost) resetSettingsNav() {
+	host.settingsNav = buildNavViewState(i18n.CurrentTranslator(), navViewStateInput{
+		Current: "/home", SettingsOpen: host.settingsOpen,
+		SettingsSections: settingsSections(settings.Defaults().Features), SettingsPath: host.settingsRouter.Path(),
+	})
 }
 
 func (host *meetingDemoHost) faceStyle() meetingOverlayFaceStyle {

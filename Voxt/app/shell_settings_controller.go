@@ -65,6 +65,7 @@ func (a *app) savingSettings(change func(*settings.Settings)) func() {
 	a.settingsRevision++
 	a.featureRevision++
 	fn(&a.prefs)
+	resolveTasks(&a.prefs)
 	st := a.settings
 	return func() {
 		if err := st.Update(context.Background(), fn); err != nil {
@@ -101,6 +102,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	new.Appearance.HistoryDetailWidth = a.prefs.Appearance.HistoryDetailWidth
 	new.Panel = a.prefs.Panel               // as the width: a drag or a reset on the main thread
 	new.Overlay.Dark = a.prefs.Overlay.Dark // resolved, not stored: resolveOverlayFace compares
+	resolveTasks(&new)                      // tasks_platform.go
 	a.prefs = new
 	a.resolveOverlayFace()
 	a.familySettingsChanged(old, new) // family.go: the shared settings, the manifest
@@ -165,7 +167,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 			})
 		}()
 	}
-	if old.Overlay != new.Overlay {
+	if old.Overlay != new.Overlay || old.Appearance.Scale != new.Appearance.Scale {
 		a.overlayStyleChanged()
 	}
 	if old.Appearance.Palette != new.Appearance.Palette {
@@ -199,6 +201,7 @@ func (a *app) loadSettingsForm() {
 	f.dock, f.copyResult = general.Dock, general.CopyResult
 	appearance := a.appearanceSettingsModel()
 	f.theme, f.scale, f.font, f.reduceMotion = appearance.Theme, appearance.Scale, appearance.Font, appearance.ReduceMotion
+	f.sidebar = appearance.Sidebar
 	f.sessionsOn = s.Features.SessionsOn
 	f.keepHistory, f.keepAudio, f.logText = s.Privacy.KeepHistory, s.Privacy.KeepAudio, s.Privacy.LogText
 	a.histAccessUI.historyAccess = s.Privacy.HistoryAccess
@@ -332,23 +335,12 @@ func (a *app) settingsDialogSectionModel(state *settingsDialogViewState, id stri
 		a.lastSettings = id
 		section := a.featurePageModel(id)
 		choice := a.featureModelChoice(id)
-		section.KeyNotice = a.keyNotice(id)
 		state.Feature, state.Choice = &section, &choice
 		state.Lab, state.Test = a.labModel(), a.labTestModel(id)
 	case "meetings":
 		a.lastSettings = "meetings"
 		section := a.meetingSettingsModel()
 		choice := meetingModelChoice(section)
-		section.Shortcut = i18n.T("Not set")
-		var keys []string
-		for _, row := range a.shortcutsSettingsModel().Rows {
-			if row.Feature == hotkey.Meeting && row.HasShortcut {
-				keys = append(keys, row.KeyText)
-			}
-		}
-		if len(keys) > 0 {
-			section.Shortcut = strings.Join(keys, "  ")
-		}
 		state.Meeting, state.Choice = &section, &choice
 		state.Lab, state.Test = a.labModel(), a.labTestModel(labMeetingPart(&a.lab.ui))
 	case labTasks:

@@ -3,9 +3,10 @@
 import asyncio
 
 import pytest
-from gateway.executor import model, prompts
+from gateway.executor import prompts
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
+from patching import patch_all
 
 
 class Window:
@@ -20,8 +21,7 @@ def system_prompt(monkeypatch: pytest.MonkeyPatch, title: str) -> str:
     async def ignore(*_: object) -> bool:
         return False
 
-    monkeypatch.setattr(model, "DESKTOP", True)
-    monkeypatch.setattr("gateway.executor.tabs.DESKTOP", True)
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
     executor = Executor("http://model", "test", Tabs([Window(title)]), ignore, ignore)
     executor.draw_help, executor.hold_help, _ = asyncio.run(executor.offers("play"))
     return executor.line_system_prompt()

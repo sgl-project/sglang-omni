@@ -387,6 +387,27 @@ def history_parts(line: str) -> tuple[str, str]:
     return action, feedback
 
 
+def left_line(before: bytes, after: bytes, strokes: list) -> bool:
+    """Whether the screen changed where the pen went, and not mostly elsewhere, as when a selection tool drags a shape."""
+    old, new = (Image.open(io.BytesIO(data)).convert("RGB") for data in (before, after))
+    if old.size != new.size:
+        return True
+    else:
+        # A red line on a green board is as bright as the board.
+        red, green, blue = ImageChops.difference(old, new).split()
+        strongest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        changed = strongest.filter(ImageFilter.MaxFilter(5))
+        right, bottom = new.width - 1, new.height - 1
+        levels = [
+            changed.getpixel((min(int(x), right), min(int(y), bottom)))
+            for stroke in strokes
+            for x, y in stroke
+        ]
+        # Note (Jiaxin Deng): on Excalidraw and tldraw a pen changed 65% of the points or more. A dragged outline changed up
+        # to 21%; a dragged filled shape can change more and is then taken for a line.
+        return sum(level >= 10 for level in levels) >= len(levels) / 4
+
+
 def no_effect(
     sample: ScreenSample,
     previous: ScreenSample | None,
@@ -428,7 +449,7 @@ def no_effect(
             "If that area has nothing to do with your action, the action had no effect"
         )
     else:
-        return "NO EFFECT: the screen did not change"
+        return NO_EFFECT_NOTE
 
 
 # Note (Jiaxin Deng): Qwen kept clicking a search box that already held the query and never submitted it (c_change_wiki
@@ -436,6 +457,8 @@ def no_effect(
 FIELD_NOTE = (
     "; that is the focused text field: to submit it, write enter or click its button"
 )
+EDITOR_NOTE = "EDITOR FOCUSED: the text cursor is at the clicked position."
+NO_EFFECT_NOTE = "NO EFFECT: the screen did not change"
 CONTROL_NOTES = {
     "field": FIELD_NOTE,
     "slider": "; that is a slider, now at {}",

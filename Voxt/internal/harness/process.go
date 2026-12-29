@@ -24,14 +24,9 @@ import (
 
 // The plugin uses private APIs for interrupting a running turn.
 //
-//go:embed plugin/index.mjs
-var plugin []byte
-
-//go:embed plugin/computer.mjs
-var computerPlugin []byte
-
-//go:embed plugin/approval.mjs plugin/browser-extension.mjs plugin/browser.mjs plugin/browser-page.mjs plugin/browser-pipe.mjs plugin/browser-profile.mjs plugin/marker.mjs
-var browserModules embed.FS
+//go:embed plugin/index.mjs plugin/originals.mjs plugin/approval.mjs plugin/known.mjs plugin/computer.mjs
+//go:embed plugin/browser-extension.mjs plugin/browser.mjs plugin/browser-page.mjs plugin/browser-pipe.mjs plugin/browser-profile.mjs plugin/browser-world.js plugin/marker.mjs
+var plugin embed.FS
 
 const (
 	startWait = 2 * time.Minute // each step of the start, which a busy computer makes slow: over 30 seconds at a load of 50
@@ -46,8 +41,10 @@ const (
 // process is a running dsh.
 type process struct {
 	*conn
+	id       string // of its conversation: the Snapshot's once dsh took a request, which is when dsh stores it
 	cmd      *exec.Cmd
 	stdin    io.Closer
+	resumed  bool   // it goes on with an earlier conversation, whose content the plugin did not see
 	versions bool   // the plugin is waiting for a backup before each edit
 	dir      string // the plugin, the patch that loads it and its socket
 	exited   chan struct{}
@@ -114,9 +111,11 @@ func (s *Session) open() error {
 	default:
 		// A failed resume must never turn "continue" into a new conversation.
 		err = p.call(ctx, "session/resume", map[string]any{"sessionId": id})
+		p.resumed = true
 	}
+	p.id = id
 	_, versionErr := VersionDir(s.cfg.Home, id)
-	s.update(func(now *Snapshot) { now.ID, now.HasVersions = id, versionErr == nil })
+	s.update(func(now *Snapshot) { now.HasVersions = versionErr == nil })
 	if err != nil {
 		err = fmt.Errorf("%w %s", err, p.stderr())
 		if ctx.Err() != nil {
@@ -213,33 +212,33 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 			return dir, patch, err
 		}
 	}
-	code := filepath.Join(dir, "index.mjs")
-	patch = filepath.Join(dir, "patch.yml")
-	yml := "- insert:\n    - id: voxt-host\n      name: " + code + "\n      config: {socket: " + filepath.Join(dir, "s") + "}\n"
-	if command, desktop := desktopInvocation(cfg.Command); cfg.Computer && desktop {
-		// A missing optional module must not prevent ordinary tasks from starting.
-		if err := os.WriteFile(filepath.Join(dir, "computer.mjs"), computerPlugin, 0600); err == nil {
-			// An incomplete module set disables only the optional browser import.
-			modules, err := browserModules.ReadDir("plugin")
-			if err != nil {
-				return dir, patch, err
-			}
-			for _, module := range modules {
-				data, err := browserModules.ReadFile("plugin/" + module.Name())
-				if err != nil {
-					return dir, patch, err
-				}
-				if err := os.WriteFile(filepath.Join(dir, module.Name()), data, 0600); err != nil {
-					return dir, patch, err
-				}
-			}
-			labels, err := json.Marshal(cfg.BrowserLabels)
-			if err != nil {
-				return dir, patch, err
-			}
-			cli, _ := json.Marshal(command)
-			yml = strings.TrimSuffix(yml, "}\n") + ", computer: " + string(cli) + ", browserLabels: " + string(labels) + "}\n"
+	// Not in dir, which goes with this process.
+	originals, err := json.Marshal(filepath.Join(cfg.Home, "originals"))
+	if err != nil {
+		return dir, patch, err
+	}
+	modules, err := plugin.ReadDir("plugin")
+	if err != nil {
+		return dir, patch, err
+	}
+	for _, module := range modules {
+		data, err := plugin.ReadFile("plugin/" + module.Name())
+		if err != nil {
+			return dir, patch, err
 		}
+		if err := os.WriteFile(filepath.Join(dir, module.Name()), data, 0600); err != nil {
+			return dir, patch, err
+		}
+	}
+	patch = filepath.Join(dir, "patch.yml")
+	yml := "- insert:\n    - id: voxt-host\n      name: " + filepath.Join(dir, "index.mjs") + "\n      config: {socket: " + filepath.Join(dir, "s") + ", home: " + string(originals) + "}\n"
+	if command, desktop := desktopInvocation(cfg.Command); cfg.Computer && desktop {
+		labels, err := json.Marshal(cfg.BrowserLabels)
+		if err != nil {
+			return dir, patch, err
+		}
+		cli, _ := json.Marshal(command)
+		yml = strings.TrimSuffix(yml, "}\n") + ", computer: " + string(cli) + ", browserLabels: " + string(labels) + "}\n"
 	}
 	// Keep the user's global skill catalog out of task prompts. Project
 	// skills still resolve from the task folder.
@@ -257,7 +256,7 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 		}
 		yml += "- id: llm-pi-ai\n  config: " + string(data) + "\n"
 	}
-	return dir, patch, errors.Join(os.WriteFile(code, plugin, 0o600), os.WriteFile(patch, []byte(yml), 0o600))
+	return dir, patch, os.WriteFile(patch, []byte(yml), 0o600)
 }
 
 // needed is what stays of the environment when it is Bare.
@@ -309,6 +308,12 @@ type status struct {
 // and their commands, and answers once they ended, "status" tells what
 // runs.
 func (p *process) plugin(wait time.Duration, method, id, text string) (status, error) {
+	return p.send(wait, map[string]string{"method": method, "sessionId": id, "text": text})
+}
+
+// send is plugin for a method with fields of its own.
+func (p *process) send(wait time.Duration, message map[string]string) (status, error) {
+	method := message["method"]
 	var answer status
 	start := time.Now()
 	by := start.Add(wait)
@@ -324,7 +329,7 @@ func (p *process) plugin(wait time.Duration, method, id, text string) (status, e
 	if err := c.SetDeadline(start.Add(wait)); err != nil {
 		return answer, err
 	}
-	if err := json.NewEncoder(c).Encode(map[string]string{"method": method, "sessionId": id, "text": text}); err != nil {
+	if err := json.NewEncoder(c).Encode(message); err != nil {
 		return answer, err
 	}
 	decoder := json.NewDecoder(c)

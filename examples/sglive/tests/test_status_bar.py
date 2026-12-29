@@ -1014,8 +1014,11 @@ def test_a_browser_with_a_window_of_its_own_gets_the_bar_and_takes_it_along(
                 "--bar-theme",
                 "dark",
                 *(["--bar-font", "serif"] if sys.platform == "darwin" else []),
+                "--controls",
+                *(["--cursor"] if sys.platform == "darwin" else []),
             ],
             stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
             cwd=options.ROOT,
         )
         process.wait.assert_called_once()
