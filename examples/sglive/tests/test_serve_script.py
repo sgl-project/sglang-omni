@@ -110,8 +110,9 @@ def test_xpu_placement_uses_launcher_flags(tmp_path: Path) -> None:
     for call in calls.values():
         assert call.startswith("CUDA_VISIBLE_DEVICES=unset ZE_AFFINITY_MASK= ")
     assert "--tp 4 --base-gpu-id 0 " in calls["28903"]
-    assert "--attention-backend intel_xpu --disable-radix-cache" in calls["28903"]
-    assert "--enable-priority-scheduling" in calls["28903"]
+    assert "--attention-backend intel_xpu" in calls["28903"]
+    assert "--enable-priority-scheduling --disable-radix-cache" in calls["28903"]
+    assert "--speculative-algorithm" not in calls["28903"]
     assert "--cuda-graph-backend-decode full" in calls["28903"]
     assert (
         "--asr.gpu 5 --asr.engine.disable_speculative_decoding true" in calls["28902"]
@@ -133,14 +134,30 @@ def test_xpu_placement_follows_card_overrides(tmp_path: Path) -> None:
         LLM_BASE_GPU="2",
         FRONT_GPU="6",
         SHARED_GPU="7",
+        ASR_GPU="1",
     )
     assert done.returncode == 0
     assert "--base-gpu-id 2 " in calls["28903"]
-    assert "--asr.gpu 7 " in calls["28902"]
+    assert "--asr.gpu 1 " in calls["28902"]
     assert (
         "--thinker.gpu 6 --perception.gpu 7 --talker.gpu 7 --speech.gpu 7"
         in calls["28900"]
     )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the script runs in a container")
+def test_xpu_keeps_the_prefix_cache_on_a_newer_sglang(tmp_path: Path) -> None:
+    done, calls = run(
+        tmp_path,
+        SGLIVE_DEVICE="xpu",
+        STUB_XPU_CARDS="6",
+        LLM_PYTHON=str(tmp_path / "venv" / "bin" / "python"),
+    )
+    assert done.returncode == 0
+    assert "--disable-radix-cache" not in calls["28903"]
+    assert "--speculative-algorithm EAGLE" in calls["28903"]
+    assert "--hybrid-cache-checkpoints-level 3" in calls["28903"]
+    assert "--linear-attn-prefill-backend" not in calls["28903"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the script runs in a container")
