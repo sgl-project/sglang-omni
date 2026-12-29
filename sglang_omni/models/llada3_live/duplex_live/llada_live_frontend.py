@@ -54,14 +54,92 @@ class LLaDA3LiveAdapter(LLaDA3LiveResultAdapter, ARSessionAdapter):
         super().__init__(engine)
 
     def open(self, identity, request):
-        # Session state belongs to the scheduler and the per-call frontend.
-        pass
+        engine, sid = self.engine, identity.id
+        ids, prompt = engine.prepare_system_prompt(
+            request.params.get("instructions"), for_call=True
+        )
+        engine.session_systems[sid] = (ids, prompt)
+        engine.delegation_streams[sid] = DelegationStream(
+            engine.delegation_open, engine.delegation_close
+        )
+        engine.first.add(sid)
+        engine.audio.open_context(sid)
+        # Preserve the original prefill block boundaries for KDA numerics.
+        count = ((len(ids) - 1) // engine.prefill_chunk_size) * engine.prefill_chunk_size
+        if count:
+            engine.primed[sid] = count + 1
+            return TimedChunk("text", 0, 0, -1, {})
+        return None
 
     def close(self, identity):
-        pass
+        engine, sid = self.engine, identity.id
+        engine.speech_decode.histories.pop(sid, None)
+        engine.first.discard(sid)
+        engine.primed.pop(sid, None)
+        engine.session_systems.pop(sid, None)
+        engine.delegation_streams.pop(sid, None)
+        engine.audio.close_context(sid)
 
     def build(self, identity, chunk, payload):
+        engine, sid = self.engine, identity.id
+        if chunk.modality == "text":
+            ids, _ = engine.session_systems[sid]
+            count = engine.primed[sid] - 1
+            payload.data = {
+                "ids": ids[:count],
+                "spans": [],
+                "mode": "system_prefill",
+                "force_token": ids[count],
+                "owner": sid,
+            }
+        else:
+            payload.data = self.audio_unit(sid, chunk)
         return self.build_request(payload)
+
+    def audio_unit(self, sid, chunk):
+        engine = self.engine
+        started = time.perf_counter()
+        wave = np.frombuffer(chunk.payload, dtype="<i2").astype(np.float32) / 32768
+        if wave.shape != (6400,):
+            raise ValueError("Expected exactly 6400 PCM16 samples at 16 kHz")
+        if engine.audio_graphs is None:
+            encoded, timing = engine.audio.encode(wave, sid=sid)
+        else:
+            context = engine.audio.contexts[sid]
+            encoded, finite, timing = engine.audio_graphs.encode([context], [wave])
+            if not finite[0]:
+                raise RuntimeError("Nonfinite audio embedding")
+            engine.audio.context_audit[sid] = context.audit.pop()
+            encoded = encoded[0]
+        system, _ = engine.session_systems[sid]
+        first = sid in engine.first
+        head = (
+            system[engine.primed[sid] :]
+            if first and sid in engine.primed
+            else (system if first else engine.suffix)
+        )
+        ids = head + engine.chunk
+        start = len(head) + engine.chunk.index(
+            engine.tokenizer.convert_tokens_to_ids("<|audio_pad|>")
+        )
+        # Distinct keys prevent audio KV reuse across unrelated sessions/chunks.
+        digest = hashlib.sha256(f"{sid}:{chunk.seq}".encode() + wave.tobytes()).digest()
+        for i in range(5):
+            ids[start + i] = (
+                engine.vocab
+                + 1
+                + int.from_bytes(digest[i * 4 : i * 4 + 4], "little")
+                % (2**31 - engine.vocab - 2)
+            )
+        return {
+            "ids": ids,
+            "spans": [EmbeddingSpan(start=start, end=start + 5, input_embeds=encoded)],
+            "chunk_ms": 400,
+            "owner": sid,
+            "audio_context": dict(engine.audio.context_audit[sid]),
+            "audio_timing": timing,
+            "started": started,
+        }
 
     def build_request(self, payload):
         meta = payload.data
@@ -102,7 +180,16 @@ class LLaDA3LiveAdapter(LLaDA3LiveResultAdapter, ARSessionAdapter):
         return data
 
     def result(self, identity, data):
-        return self.finish(data.stage_payload, data)
+        payload = self.finish(data.stage_payload, data)
+        meta = data.model_inputs["meta"]
+        if meta.get("mode") != "system_prefill":
+            self.engine.first.discard(identity.id)
+            payload.data["audio_context"] = meta["audio_context"]
+            payload.data["timing_ms"].update(
+                meta["audio_timing"],
+                total=(time.perf_counter() - meta["started"]) * 1000,
+            )
+        return payload
 
 
 class LLaDA3LiveRunner(ModelRunner):
@@ -170,19 +257,12 @@ class LLaDA3LiveRunner(ModelRunner):
             )
 
 
-class LLaDA3LiveFrontend(LLaDA3LivePromptMixin):
-    def __init__(
-        self,
-        gpu=0,
-        fraction=0.70,
-        slots=8,
-        kv_tokens=None,
-        load_audio=True,
-    ):
-        torch.set_num_threads(1)
-        torch.cuda.set_device(gpu)
-        self.device = f"cuda:{gpu}"
-        self.model = Path(os.environ["DUPLEX_LLADA_LIVE_MODEL"])
+class LLaDA3LiveEngine(LLaDA3LivePromptMixin):
+    """Thinker state shared by the session adapter and the model runner."""
+
+    def __init__(self, model, device):
+        self.device = device
+        self.model = Path(model)
         protocol = json.loads((self.model / "duplex_protocol.json").read_text())
         self.ids = protocol["ids"]
         self.names = {
@@ -216,32 +296,36 @@ class LLaDA3LiveFrontend(LLaDA3LivePromptMixin):
             k: 0
             for k in ["prefill_graph", "prefill_eager", "decode_graph", "decode_eager"]
         }
-        self.futures = {}
-        self.lock = threading.Lock()
-        self.opened = set()
-        self.seq = {}
         self.first = set()
         self.primed = {}
         self.session_systems = {}
         self.adapter = LLaDA3LiveAdapter(self)
-        self.audio = (
-            LLaDA3LiveAudio(self.device, self.model) if load_audio else None
-        )
-        if self.audio is not None:
-            self.audio.encode(np.zeros(6400, np.float32))
+        self.audio = LLaDA3LiveAudio(self.device, self.model)
+        self.audio.encode(np.zeros(6400, np.float32))
         self.audio_graphs = None
-        if self.audio is not None and self.audio.mode == "cnn_left8":
+        if self.audio.mode == "cnn_left8":
             from .left8_graphs import Left8Graphs
 
-            limit = int(os.environ.get("DUPLEX_CNN_BATCH_SIZE", "8"))
-            wait_ms = float(os.environ.get("DUPLEX_CNN_BATCH_WAIT_MS", "4"))
-            if not 0 <= limit <= 8 or not 0 <= wait_ms <= 20:
-                raise ValueError("Expected CNN batch size 0..8 and wait 0..20 ms")
-            if limit and os.environ.get("DUPLEX_LLADA_LIVE_EAGER") != "1":
-                self.audio_graphs = Left8Graphs(self.audio, min(slots, limit))
-                self.audio_pending = queue.Queue()
-                self.audio_wait = wait_ms / 1000
+            if os.environ.get("DUPLEX_LLADA_LIVE_EAGER") != "1":
+                self.audio_graphs = Left8Graphs(self.audio, 1)
                 self.audio_batch_counts = self.audio_graphs.counts
+        self.configure_prompts(thinker_config(self.model)["duplex"])
+
+    def bind(self, vocab, prefill_chunk_size):
+        self.vocab = vocab
+        self.speech_decode = SpeechDecoding(self)
+        self.prefill_chunk_size = prefill_chunk_size
+
+
+class LLaDA3LiveFrontend(LLaDA3LiveEngine):
+    def __init__(self, gpu=0, fraction=0.70, slots=8, kv_tokens=None):
+        torch.set_num_threads(1)
+        torch.cuda.set_device(gpu)
+        super().__init__(os.environ["DUPLEX_LLADA_LIVE_MODEL"], f"cuda:{gpu}")
+        self.futures = {}
+        self.lock = threading.Lock()
+        self.opened = set()
+        self.seq = {}
         register_llada_live_backbone()
         args = build_sglang_server_args(
             str(self.model),
@@ -256,12 +340,12 @@ class LLaDA3LiveFrontend(LLaDA3LivePromptMixin):
             disable_overlap_schedule=True,
             enable_streaming_session=True,
             disable_radix_cache=True,
-            chunked_prefill_size=512 if load_audio else 4096,
-            max_prefill_tokens=1024 if load_audio else 4096,
+            chunked_prefill_size=512,
+            max_prefill_tokens=1024,
             enable_priority_scheduling=True,
             schedule_low_priority_values_first=True,
             disable_priority_preemption=True,
-            prefill_decode_interval=2 if load_audio else 0,
+            prefill_decode_interval=2,
             attention_backend="triton",
             moe_runner_backend="triton",
             enable_torch_compile=False,
@@ -277,9 +361,7 @@ class LLaDA3LiveFrontend(LLaDA3LivePromptMixin):
             enable_prefill_input_embeds=True,
             total_gpu_memory_fraction=fraction,
         )
-        self.vocab = modelcfg.vocab_size
-        self.speech_decode = SpeechDecoding(self)
-        self.prefill_chunk_size = args.chunked_prefill_size
+        self.bind(modelcfg.vocab_size, args.chunked_prefill_size)
         self.kv_capacity = kvpool.available_size()
         self.runner = LLaDA3LiveRunner(worker, SGLangOutputProcessor(), self)
         self.scheduler = OmniScheduler(
@@ -301,9 +383,7 @@ class LLaDA3LiveFrontend(LLaDA3LivePromptMixin):
         )
         self.scheduler_thread.start()
         threading.Thread(target=self.dispatch, daemon=True).start()
-        self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 
-        self.configure_prompts(thinker_config(self.model)["duplex"])
         self.system, default_prompt = self.prepare_system_prompt(None)
         self.info = {
             "backend": "sglang-omni",
@@ -349,31 +429,14 @@ class LLaDA3LiveFrontend(LLaDA3LivePromptMixin):
         }
         # Prefill also specializes kernels by batch shape. Exercise concurrent
         # session shapes before admitting live calls, alongside decode graphs.
-        warm_batches = range(1, slots + 1) if load_audio else (1,)
-        for count in warm_batches:
+        for count in range(1, slots + 1):
             identities = [f"__llada_live_warmup_{i}__" for i in range(count)]
             for identity in identities:
                 self.open(identity, prefill_timeout_seconds=300)
             try:
-                if not load_audio:
-                    # Warm the full text-only prefill bucket used by validation.
-                    sid = identities[0]
-                    seed = self.session_systems[sid][0]
-                    size = args.chunked_prefill_size
-                    self.operation(
-                        sid,
-                        "append",
-                        dict(
-                            ids=(seed * ((size + len(seed) - 1) // len(seed)))[:size],
-                            spans=[],
-                            mode="system_prefill",
-                            force_token=self.ids["im_end"],
-                            owner=sid,
-                        ),
-                    ).result(300)
-                for _ in range(5 if load_audio else 0):
+                for _ in range(5):
                     pending = [
-                        self.step_async(identity, np.zeros(6400, np.float32), "")
+                        self.step_async(identity, np.zeros(6400, np.float32))
                         for identity in identities
                     ]
                     for future in pending:
@@ -417,17 +480,13 @@ class LLaDA3LiveFrontend(LLaDA3LivePromptMixin):
         )
         return f
 
-    def operation(self, sid, op, data=None):
+    def operation(self, sid, op, audio=None, system_prompt=None):
         identity = SessionIdentity(sid)
         chunk = None
         if op == "append":
-            seq = self.seq.get(sid, 0)
-            if data.get("mode") == "system_prefill":
-                chunk = TimedChunk("text", 0, 0, -1, {})
-            else:
-                self.seq[sid] = seq + 1
-                ms = data.get("chunk_ms", 400)
-                chunk = TimedChunk("audio", seq * ms, ms, seq, {})
+            seq = self.seq[sid]
+            self.seq[sid] = seq + 1
+            chunk = TimedChunk("audio", seq * 400, 400, seq, audio, format="pcm16")
         elif op == "open":
             self.seq[sid] = 0
         elif op == "close":
@@ -440,71 +499,29 @@ class LLaDA3LiveFrontend(LLaDA3LivePromptMixin):
             should_preempt=False,
         )
         rid = uuid.uuid4().hex
-        req = OmniRequest(inputs={}, metadata={"omni_session": operation.to_dict()})
-        return self.submit(StagePayload(rid, req, data))
-
-    def open(
-        self, sid, system_prompt=None, prefill=True, *, prefill_timeout_seconds=30
-    ):
-        ids, prompt = self.prepare_system_prompt(system_prompt, for_call=True)
-        self.session_systems[sid] = (ids, prompt)
-        self.delegation_streams[sid] = DelegationStream(
-            self.delegation_open, self.delegation_close
+        req = OmniRequest(
+            inputs={},
+            params={"instructions": system_prompt},
+            metadata={"omni_session": operation.to_dict()},
         )
-        self.first.add(sid)
-        try:
-            self.operation(sid, "open").result(prefill_timeout_seconds)
-            self.opened.add(sid)
-            if self.audio is not None:
-                self.audio.open_context(sid)
-            started = time.perf_counter()
-            # Preserve the original prefill block boundaries for KDA numerics.
-            count = (
-                (len(ids) - 1) // self.prefill_chunk_size
-            ) * self.prefill_chunk_size
-            if self.audio is None:
-                count = len(ids) - 1
-            if prefill and count:
-                cached = self.operation(
-                    sid,
-                    "append",
-                    {
-                        "ids": ids[:count],
-                        "spans": [],
-                        "mode": "system_prefill",
-                        "force_token": ids[count],
-                        "owner": sid,
-                    },
-                ).result(prefill_timeout_seconds)
-                if cached["cache_tokens"] != count + 1:
-                    raise RuntimeError("System prefill token count mismatch")
-                self.primed[sid] = count + 1
-            return {
-                "system_prompt": prompt,
-                "system_prefill_ms": (time.perf_counter() - started) * 1000,
-                "system_prefill_tokens": count if prefill else 0,
-            }
-        except Exception:
-            if sid in self.opened:
-                self.close(sid)
-            self.first.discard(sid)
-            self.session_systems.pop(sid, None)
-            self.delegation_streams.pop(sid, None)
-            raise
+        return self.submit(StagePayload(rid, req, None))
+
+    def open(self, sid, system_prompt=None, *, prefill_timeout_seconds=30):
+        started = time.perf_counter()
+        self.operation(sid, "open", system_prompt=system_prompt).result(
+            prefill_timeout_seconds
+        )
+        self.opened.add(sid)
+        return {
+            "system_prompt": self.session_systems[sid][1],
+            "system_prefill_ms": (time.perf_counter() - started) * 1000,
+            "system_prefill_tokens": self.primed.get(sid, 1) - 1,
+        }
 
     def close(self, sid):
-        self.speech_decode.histories.pop(sid, None)
-        self.first.discard(sid)
-        self.primed.pop(sid, None)
-        try:
-            if sid in self.opened:
-                self.operation(sid, "close").result(30)
-                self.opened.remove(sid)
-        finally:
-            self.session_systems.pop(sid, None)
-            self.delegation_streams.pop(sid, None)
-            if self.audio is not None:
-                self.audio.close_context(sid)
+        if sid in self.opened:
+            self.operation(sid, "close").result(30)
+            self.opened.remove(sid)
 
     def health(self):
         result = self.info | {
@@ -514,7 +531,6 @@ class LLaDA3LiveFrontend(LLaDA3LivePromptMixin):
             "audio_graph_count": (
                 len(self.audio_graphs.graphs) if self.audio_graphs else 0
             ),
-            "audio_batch_wait_ms": self.audio_wait * 1000 if self.audio_graphs else 0,
             "graph_execution_counts": dict(self.graph_counts),
             "kv_available_tokens": self.scheduler.token_to_kv_pool_allocator.available_size(),
             "kv_cached_tokens": self.scheduler.tree_cache.evictable_size(),
@@ -524,139 +540,9 @@ class LLaDA3LiveFrontend(LLaDA3LivePromptMixin):
     def stop(self):
         self.scheduler.stop()
 
-    def step_async(self, sid, audio, prefix, ms=400):
-        if ms != 400:
-            raise ValueError("This LLaDA-Live checkpoint requires 400ms chunks")
-        if prefix and not self.delegation:
-            raise ValueError(
-                "This LLaDA-Live profile has no backend-event injection protocol"
-            )
-        future = concurrent.futures.Future()
-        wave = np.asarray(audio, dtype=np.float32).copy()
+    def step_async(self, sid, audio):
+        wave = np.asarray(audio, dtype=np.float32)
         if wave.shape != (6400,) or not np.isfinite(wave).all():
             raise ValueError("Expected exactly 6400 finite float32 samples")
-        if self.audio_graphs is None:
-            self.executor.submit(self._enqueue, sid, wave, prefix, future)
-        else:
-            self.audio_pending.put((sid, wave, prefix, future, time.perf_counter()))
-            self.executor.submit(self._drain_audio)
-        return future
-
-    def _drain_audio(self):
-        # The single executor owns all graph inputs and history updates. One
-        # drain can consume jobs from subsequent queued drain invocations.
-        try:
-            first = self.audio_pending.get_nowait()
-        except queue.Empty:
-            return
-        pending = [first]
-        deadline = first[-1] + self.audio_wait
-        while len(pending) < self.audio_graphs.limit:
-            try:
-                pending.append(
-                    self.audio_pending.get(
-                        timeout=max(0, deadline - time.perf_counter())
-                    )
-                )
-            except queue.Empty:
-                break
-        groups = {}
-        for job in pending:
-            sid, _, _, future, _ = job
-            if not future.set_running_or_notify_cancel():
-                continue
-            ctx = self.audio.contexts.get(sid)
-            if ctx is None:
-                future.set_exception(RuntimeError("Audio session closed"))
-                continue
-            # Harness.loop submits at most one in-flight chunk per session.
-            groups.setdefault(min(8, ctx.seen), []).append((ctx, job))
-
-        for rows in groups.values():
-            try:
-                started = time.perf_counter()
-                encoded, finite, timing = self.audio_graphs.encode(
-                    [ctx for ctx, _ in rows], [job[1] for _, job in rows]
-                )
-            except Exception as exc:
-                for _, job in rows:
-                    job[3].set_exception(exc)
-                continue
-            for i, (ctx, (sid, wave, prefix, future, arrival)) in enumerate(rows):
-                try:
-                    if self.audio.contexts.get(sid) is not ctx or not finite[i]:
-                        raise RuntimeError(
-                            "Closed session or nonfinite audio embedding"
-                        )
-                    self.audio.context_audit[sid] = ctx.audit.pop()
-                    row_timing = dict(timing, audio_wait=(started - arrival) * 1000)
-                    self._append_audio(
-                        sid, wave, prefix, future, started, encoded[i], row_timing
-                    )
-                except Exception as exc:
-                    future.set_exception(exc)
-
-    def _enqueue(self, sid, wave, prefix, future):
-        try:
-            started = time.perf_counter()
-            encoded, timing = self.audio.encode(wave, sid=sid)
-            self._append_audio(sid, wave, prefix, future, started, encoded, timing)
-        except Exception as exc:
-            future.set_exception(exc)
-
-    def _append_audio(self, sid, wave, prefix, future, started, encoded, timing):
-        audio_context = self.audio.context_audit.get(sid)
-        system, prompt = self.session_systems[sid]
-        first = sid in self.first
-        head = (
-            system[self.primed[sid] :]
-            if first and sid in self.primed
-            else (system if first else self.suffix)
-        )
-        ids = head + self.chunk
-        start = len(head) + self.chunk.index(
-            self.tokenizer.convert_tokens_to_ids("<|audio_pad|>")
-        )
-        if prefix:
-            end_user = ids.index(self.ids["im_end"], start + 5)
-            ids[end_user:end_user] = self.tokenizer.encode(
-                "\n" + prefix, add_special_tokens=False
-            )
-        # Distinct keys prevent audio KV reuse across unrelated sessions/chunks.
-        digest = hashlib.sha256(
-            f"{sid}:{self.seq[sid]}".encode() + wave.tobytes()
-        ).digest()
-        for i in range(5):
-            ids[start + i] = (
-                self.vocab
-                + 1
-                + int.from_bytes(digest[i * 4 : i * 4 + 4], "little")
-                % (2**31 - self.vocab - 2)
-            )
-        native = self.operation(
-            sid,
-            "append",
-            {
-                "ids": ids,
-                "spans": [
-                    EmbeddingSpan(start=start, end=start + 5, input_embeds=encoded)
-                ],
-                "chunk_ms": 400,
-                "owner": sid,
-            },
-        )
-
-        def complete(job):
-            try:
-                result = job.result()
-                if audio_context is not None:
-                    result["audio_context"] = dict(audio_context)
-                self.first.discard(sid)
-                result["timing_ms"].update(
-                    timing, total=(time.perf_counter() - started) * 1000
-                )
-                future.set_result(result)
-            except Exception as exc:
-                future.set_exception(exc)
-
-        native.add_done_callback(complete)
+        pcm = np.clip(np.round(wave * 32768), -32768, 32767).astype("<i2")
+        return self.operation(sid, "append", audio=pcm.tobytes())
