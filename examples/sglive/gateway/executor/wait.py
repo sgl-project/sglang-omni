@@ -21,8 +21,10 @@ from gateway.executor.screen import (
 
 WAIT_TIMEOUT_S = 1.5
 WAIT_FIRST_WAKE_S = 0.12
-WAIT_POLL_S = 0.2
-MIXED_WEAK_COALESCE_S = WAIT_FIRST_WAKE_S + 2 * WAIT_POLL_S
+WAIT_POLL_S = 0.1
+# Weak mixed signals need time to settle independently
+# of the polling cadence.
+MIXED_WEAK_COALESCE_S = 0.52
 MAX_WAIT_COMPENSATION_S = 0.5
 MAX_WAIT_PRESSURE = 4
 MAX_SAVED_WAIT_S = 4.0
