@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import httpx
 import pytest
@@ -3231,3 +3231,29 @@ def test_dialogs_are_quoted_once_in_one_line_and_cut_when_long() -> None:
     )
     assert f'"{"x" * 300}..."' in second
     assert tabs.dialog_note() == ""
+
+
+def test_a_cannot_reply_reaches_the_client_with_the_model_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def reply(prompt: str, step: int) -> str:
+        return "cannot 找不到按钮"
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+            script_models(monkeypatch, reply)
+            spoken = AsyncMock()
+            gateway.tts = SimpleNamespace(speak=spoken, cancel=AsyncMock())
+            gateway.start_text("继续", 0)
+            await asyncio.wait_for(gateway.pending, timeout=10)
+            done_events = client.of("done")
+            assert len(done_events) == 1
+            done = done_events[0]
+            assert done["status"] == "failed"
+            assert "找不到按钮" in done["answer"]
+            assert spoken.await_args_list.count(call(done["answer"], "done")) == 1
+            assert (
+                sum("找不到按钮" in args[0] for args, _ in spoken.await_args_list) == 1
+            )
+
+    asyncio.run(run())

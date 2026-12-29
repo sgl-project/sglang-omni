@@ -186,3 +186,21 @@ def test_an_error_of_a_task_also_says_where_it_stopped(
 
     message = asyncio.run(run())["message"]
     assert message.startswith("做了 1 步后停下，最后一步：点击 Save。模型没有及时回答")
+
+
+def test_a_cannot_ending_keeps_the_model_reason() -> None:
+    async def run() -> dict:
+        gateway = make_gateway("保存这份文件", [])
+        await gateway.on_executor_event(
+            {
+                "type": "done",
+                "status": "failed",
+                "reason": "cannot",
+                "answer": "找不到按钮",
+            }
+        )
+        await gateway.http.aclose()
+        return gateway.broadcast.await_args.args[0]
+
+    answer = asyncio.run(run())["answer"]
+    assert "找不到按钮" in answer
