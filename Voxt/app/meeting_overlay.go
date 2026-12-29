@@ -315,7 +315,11 @@ func meetingCardNotice(c *ui.Context, problem *meetingProblemViewState, height i
 		cardNote(c, problem.Text).FixedLineHeight(meetingCardSubH).TextColor(k.Text).Grow(1).MinWidth(0)
 		if problem.Action != "" {
 			allow := ui.ButtonBase(c.Key("mt-problem-act")).Height(20).Padding(0, 4).Radius(6).Center().Shrink(0).Label(problem.Action)
-			local.controls = append(local.controls, allow.Bounds())
+			if at := allow.Bounds(); at.W > 0 {
+				local.controls = append(local.controls, at)
+			} else {
+				c.Invalidate() // it is new, and its place is known in the next frame
+			}
 			if allow.Hovered() {
 				allow.Background(k.Ink(.06))
 			}

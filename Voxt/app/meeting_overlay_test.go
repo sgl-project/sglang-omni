@@ -234,6 +234,28 @@ func TestMeetingCaptionsNoticeButtonTakesClicks(t *testing.T) {
 	}
 }
 
+// A notice that gets a button in place takes clicks on it at once: paused,
+// and with the pointer still, nothing else draws the strip again.
+func TestMeetingCaptionsNoticeGetsAButton(t *testing.T) {
+	a := recordingCard(t, meeting.ModeCaptions)
+	a.meetSnap.State, a.meetSnap.CaptionMissed = meeting.StatePaused, true
+	a.meetSnap.Captions = []meeting.Caption{{ID: "1", Text: "The first line."}}
+	tt, before := meetingCardTester(t, a, true)
+	a.meetAction = &meetingActionError{err: errors.New("the microphone is busy"), resume: true}
+	a.syncMeetingOverlay()
+	if a.meetOvModel != before {
+		t.Fatalf("the strip was %+v, is %+v: its new size draws it twice", before, a.meetOvModel)
+	}
+	tt.Frame()
+	r, ok := tt.Find("Retry")
+	if !ok {
+		t.Fatalf("no Retry in %q", tt.Texts())
+	}
+	if over, through := captionPointerAt(r.X+r.W/2, r.Y+r.H/2, before, &a.meetOvUI); !over || through {
+		t.Error("a click on Retry goes through")
+	}
+}
+
 // The strip is at the middle of the screen's bottom edge, over the Dock,
 // or under the menu bar.
 func TestMeetingStripHome(t *testing.T) {
