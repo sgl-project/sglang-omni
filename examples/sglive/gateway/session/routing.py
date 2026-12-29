@@ -1725,7 +1725,12 @@ class Routing:
                         from_text=from_text,
                     )
                     return
-                if route["action"] == "switch_tab" and known == route and not is_busy:
+                if (
+                    route["action"] == "switch_tab"
+                    and known == route
+                    and (self.task is None or self.task.done())
+                    and self.held_change is None
+                ):
                     # Note (XXXXRT666): Resolve the user's number after the utterance ends. A model's number belongs to the tabs it saw.
                     self.tabs.follow()
                 else:
@@ -2248,8 +2253,12 @@ class Routing:
         """The tabs, or the page of a single one: the router gets no screenshot and dropped requests that fit the page."""
         if tabs := await self.tabs.describe():
             return tabs
-        title = await self.tabs.title(self.tabs.page, for_router=True)
-        return f"Open page: {title[:MAX_TITLE_LENGTH]}" if title else ""
+        page = self.tabs.page
+        title = await self.tabs.title(page, for_router=True)
+        if self.tabs.page is not page:
+            return await self.tabs.describe()
+        else:
+            return f"Open page: {title[:MAX_TITLE_LENGTH]}" if title else ""
 
     async def before_dictation_end(self, text: str) -> str | None:
         """The words to type before a command that ends dictation mode; None when there is no such command."""

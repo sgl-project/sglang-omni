@@ -255,6 +255,42 @@ def test_the_client_sees_the_opener_once_the_window_closed(
     asyncio.run(scenario())
 
 
+def test_router_tracks_popups_followed_while_reading_titles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The router marked a closed popup active when the executor renumbered the remaining tabs."""
+
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, _):
+            opener = tabs.page
+            await tabs.pages.pop().close()
+            gateway = Gateway()
+            gateway.tabs = tabs
+            try:
+                for title, expected in (
+                    ("details", "Tabs: [1] opener  [2] details (active)"),
+                    ("report", "Tabs: [1] opener  [2] details  [3] report (active)"),
+                ):
+                    async with opener.expect_popup() as opening:
+                        await opener.evaluate("show()")
+                    popup = await opening.value
+                    await popup.evaluate("title => document.title = title", title)
+                    async with asyncio.timeout(5):
+                        while popup not in tabs.opened:
+                            await asyncio.sleep(0)
+                    asyncio.get_running_loop().call_soon(tabs.follow)
+                    assert await gateway.screen_for_router() == expected
+                await tabs.pages[1].close()
+                asyncio.get_running_loop().call_soon(tabs.follow)
+                assert await gateway.screen_for_router() == (
+                    "Tabs: [1] opener  [2] report (active)"
+                )
+            finally:
+                await gateway.http.aclose()
+
+    asyncio.run(scenario())
+
+
 def test_a_new_tab_can_replace_the_last_closed_tab(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

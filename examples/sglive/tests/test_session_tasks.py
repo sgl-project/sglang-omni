@@ -740,9 +740,11 @@ def test_a_page_cannot_approve_what_it_asks_for(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("active, spoken", [(1, False), (2, False), (2, True)])
+@pytest.mark.parametrize(
+    "active, timing", [(1, "before"), (2, "before"), (2, "speaking"), (1, "finishing")]
+)
 def test_switch_to_tab_after_a_detail_closes_before_the_next_preview(
-    active: int, spoken: bool
+    monkeypatch: pytest.MonkeyPatch, active: int, timing: str
 ) -> None:
     """A numbered switch still targeted a closed tab until the next preview."""
 
@@ -763,7 +765,35 @@ def test_switch_to_tab_after_a_detail_closes_before_the_next_preview(
                 tabs.follow()
             first, second = tabs.pages[1:]
             await ask(gateway, f"switch to tab {active}")
-            if spoken:
+            if timing == "finishing":
+                switch = None
+
+                def on_answer(event: dict) -> None:
+                    nonlocal switch
+                    if event["type"] == "done" and switch is None:
+                        gateway.start_text("switch to tab 2", 0)
+                        switch = gateway.pending
+                    else:
+                        pass
+
+                async def judge(*args) -> str:
+                    await first.close()
+                    await original
+                    return "other"
+
+                async def route(http, url, model, text, *args, **kwargs) -> dict:
+                    return router.instant(text) or {"action": "look"}
+
+                script_models(monkeypatch, AsyncMock(return_value="done Catalog"))
+                monkeypatch.setattr(routing, "route_request", route)
+                monkeypatch.setattr(routing, "judge_for_task", judge)
+                gateway.observer = on_answer
+                gateway.start_text("Read the catalog title", 0)
+                original = gateway.pending
+                await asyncio.wait_for(original, timeout=5)
+                await asyncio.wait_for(switch, timeout=5)
+                assert first.is_closed()
+            elif timing == "speaking":
                 routed = asyncio.Event()
 
                 def observe(event: dict) -> None:
