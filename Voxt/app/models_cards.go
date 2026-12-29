@@ -63,7 +63,7 @@ func modelDetail(c *ui.Context, row modelRowViewState, actions modelsActions) {
 	t := c.Theme()
 	ui.Row(c).Gap(px(t, sp3)).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, 2)).Children(func() {
-			for _, text := range []string{row.Languages, row.detailHint, row.FamilyText} {
+			for _, text := range []string{row.Languages, row.detailHint(), row.FamilyText} {
 				if text != "" {
 					caption(c, text)
 				}

@@ -60,12 +60,20 @@ type modelRowViewState struct {
 	StatusText string                  `json:"status_text,omitempty"`
 	Used       string                  `json:"used,omitempty"`
 	FamilyText string                  `json:"family_text,omitempty"`
-	detailHint string
 	Languages  string                  `json:"languages,omitempty"`
 	Actions    []modelActionViewState  `json:"actions"`
 	Progress   *modelProgressViewState `json:"progress,omitempty"`
 	Error      *modelErrorViewState    `json:"error,omitempty"`
 	Draft      *modelDraftViewState    `json:"draft,omitempty"`
+}
+
+// detailHint is a localized caption for the expanded row. Derive it for
+// both live rows and existing saved demo rows without changing their format.
+func (row modelRowViewState) detailHint() string {
+	if runtime.GOOS == "windows" && row.ID == models.ASRCohere {
+		return i18n.T("Without a language hint, Cohere defaults to English.")
+	}
+	return ""
 }
 
 type modelCardViewState struct {
@@ -266,9 +274,6 @@ func buildModelRowViewState(translator *i18n.Translator, input modelsViewStateIn
 	row := modelRowViewState{
 		ID: model.ID, Kind: string(model.Kind), Name: uitext.ModelNameFor(translator, model.ID),
 		Default: model.Default && !model.Retired, Installed: status.Installed, SizeText: sizeText, FamilyText: familyText,
-	}
-	if runtime.GOOS == "windows" && model.ID == models.ASRCohere {
-		row.detailHint = translator.T("Without a language hint, Cohere defaults to English.")
 	}
 	switch {
 	case status.Downloading:
