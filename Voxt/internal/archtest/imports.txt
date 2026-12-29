@@ -15,6 +15,7 @@ asr vad
 asr/aliyun asr
 asr/ane asr
 asr/doubao asr
+asr/elevenlabs asr
 asr/gemini asr
 asr/mimo asr
 asr/muse asr
@@ -121,6 +122,7 @@ omni resident
 providers asr
 providers asr/aliyun
 providers asr/doubao
+providers asr/elevenlabs
 providers asr/gemini
 providers asr/mimo
 providers asr/muse

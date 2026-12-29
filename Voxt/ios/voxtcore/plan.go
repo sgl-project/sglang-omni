@@ -8,6 +8,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/aliyun"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/doubao"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/elevenlabs"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/gemini"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/mimo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/muse"
@@ -101,6 +102,15 @@ func ResolveASRPlan(req ASRPlanRequest) (ResolvedASRPlan, error) {
 	}
 	rawEP := strings.TrimSpace(req.Endpoint)
 	switch pr.ID {
+	case elevenlabs.ID:
+		u, err := asr.CheckEndpoint(pr.ID, cmp.Or(rawEP, pr.Endpoint), "https")
+		if err != nil {
+			return ResolvedASRPlan{}, err
+		}
+		plan.Transport, plan.Endpoint = pr.Transport, u.String()
+		plan.Headers = map[string]string{"xi-api-key": apiKeyPlaceholder}
+		plan.FormFields = elevenlabs.Fields(model, req.Language)
+		return plan, nil
 	case soniox.ID:
 		return resolveSonioxPlan(plan, pr, rawEP, req)
 	case aliyun.ID:

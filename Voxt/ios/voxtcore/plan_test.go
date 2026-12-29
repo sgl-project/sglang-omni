@@ -199,7 +199,7 @@ func TestResolveASRPlanProviderSpecificsAndRPC(t *testing.T) {
 
 	// 7. SpeechPresets RPC exposes SupportsContext and BatchCodec.
 	sp := call[[]SpeechPreset](t, c, "", MethodSpeechPresets, struct{}{})
-	if sp.Error != nil || len(sp.Result) != 17 {
+	if sp.Error != nil || len(sp.Result) != 18 {
 		t.Fatalf("speech.presets = %+v (len %d)", sp.Error, len(sp.Result))
 	}
 	byID := map[string]SpeechPreset{}
@@ -339,5 +339,14 @@ func TestTranscribeAcceptsM4AFileDirectly(t *testing.T) {
 	}
 	if gotContentType != "audio/mp4" && gotContentType != "application/octet-stream" {
 		t.Fatalf("uploaded content-type = %q", gotContentType)
+	}
+}
+
+func TestElevenLabsPlan(t *testing.T) {
+	plan, err := ResolveASRPlan(ASRPlanRequest{Preset: "elevenlabs", Model: "scribe_v2", Key: "test-key"})
+	if err != nil || plan.Endpoint != "https://api.elevenlabs.io/v1/speech-to-text" ||
+		plan.Headers["xi-api-key"] != apiKeyPlaceholder || plan.FormFields["model_id"] != "scribe_v2" ||
+		plan.FormFields["language_code"] != "" || plan.Transport != "http_multipart" {
+		t.Fatalf("ElevenLabs plan %+v, %v", plan, err)
 	}
 }
