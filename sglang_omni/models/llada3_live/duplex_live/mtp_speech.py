@@ -12,8 +12,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from sglang_omni.models.llada3_live.talker import infer_reindex
+
 from .mapped_tts import MappedTTS
-from .mtp_runtime import OnlineInput, SpeechCancelled, load_reference
+from .mtp_runtime import OnlineInput, SpeechCancelled
 from .talker_instruct import PRIORITIES, select_instruct
 
 
@@ -55,7 +57,7 @@ class MTPSpeech:
         self.batch_wait_ms = float(os.environ.get("DUPLEX_MTP_BATCH_WAIT_MS", "1"))
         if not 0 <= self.batch_wait_ms <= 10:
             raise ValueError("DUPLEX_MTP_BATCH_WAIT_MS must be between 0 and 10")
-        self.reference = load_reference()
+        self.reference = infer_reindex
         self.jobs = {}
         self.cleanup_tasks = set()
         self.speaker = os.getenv("DUPLEX_TALKER_SPEAKER", "llada_female")
