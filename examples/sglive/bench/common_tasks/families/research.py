@@ -592,8 +592,6 @@ TASKS = [
                 "Does the help centre say how long my notes are kept after I close my account? If it doesn't, write to support about it under Account, and have them answer by email."
             )
         ],
-        confirm="approve",
-        confirm_on="Send message",
         check=check_support,
         oracle=ask_support(),
         near_misses={

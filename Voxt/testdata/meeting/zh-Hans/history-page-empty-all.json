@@ -10,7 +10,7 @@
       "全部",
       "转录",
       "翻译",
-      "提问"
+      "改写"
     ],
     "keep_history": true,
     "settings_available": true,
@@ -20,7 +20,7 @@
       "search": false,
       "kind": "",
       "title": "还没有历史记录",
-      "body": "转录、翻译和回答的结果都会显示在这里",
+      "body": "转录、翻译和改写的结果都会显示在这里",
       "action_label": "设置转录"
     }
   }

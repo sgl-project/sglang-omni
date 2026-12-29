@@ -9,14 +9,40 @@
     "shortcuts": {
       "prefix": "tl",
       "no_tap_notice": "没有辅助功能权限时，只能用 ⌃⌥空格 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。",
-      "hotkeys_installed": true
+      "hotkeys_installed": true,
+      "rows": [
+        {
+          "feature": "translate",
+          "index": 0,
+          "while_recording": false,
+          "title": "快捷键",
+          "icon": "translate",
+          "key_text": "右 ⌥ ⇧",
+          "trigger_text": "点按",
+          "trigger": 0,
+          "triggers": true,
+          "key": {
+            "id": "translate/0",
+            "label": "快捷键",
+            "text": "右 ⌥ ⇧"
+          },
+          "second": {
+            "id": "translate/0/second",
+            "label": "快捷键 1: 翻译",
+            "text": "右 ⌥ ⇧"
+          },
+          "has_shortcut": true,
+          "needs_accessibility": true,
+          "problems": null
+        }
+      ]
     },
     "models": {
       "prefix": "tl",
       "before": null,
       "after": null,
       "asr_label": "翻译使用的语音识别模型",
-      "llm_label": "翻译用的 AI 服务",
+      "llm_label": "翻译用的 LLM 服务",
       "asr": {
         "value": "自动（现在用：Fixture speech model）",
         "options": [
@@ -208,7 +234,6 @@
         "show": false,
         "size": 0
       }
-    },
-    "lab_note": "把你的话或选中的文字变成另一种语言"
+    }
   }
 }

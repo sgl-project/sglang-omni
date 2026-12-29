@@ -9,7 +9,33 @@
     "shortcuts": {
       "prefix": "tr",
       "no_tap_notice": "Without Accessibility, only shortcuts like ⌃⌥Space work. fn, single modifiers, double taps and long presses need it.",
-      "hotkeys_installed": true
+      "hotkeys_installed": true,
+      "rows": [
+        {
+          "feature": "transcribe",
+          "index": 0,
+          "while_recording": false,
+          "title": "Shortcut",
+          "icon": "transcribe",
+          "key_text": "Right ⌥",
+          "trigger_text": "Tap",
+          "trigger": 0,
+          "triggers": true,
+          "key": {
+            "id": "transcribe/0",
+            "label": "Shortcut",
+            "text": "Right ⌥"
+          },
+          "second": {
+            "id": "transcribe/0/second",
+            "label": "Shortcut 1: Transcribe",
+            "text": "Right ⌥"
+          },
+          "has_shortcut": true,
+          "needs_accessibility": true,
+          "problems": null
+        }
+      ]
     },
     "models": {
       "prefix": "tr",
@@ -27,14 +53,14 @@
         {
           "key": "tr-no-llm",
           "text": "Your words are typed as heard",
-          "note": "Connect an AI service to remove ums and false starts",
+          "note": "Connect an LLM service to remove ums and false starts",
           "warning": false,
           "action": "language",
           "action_label": "Set up…"
         }
       ],
       "asr_label": "Speech model for Transcribe",
-      "llm_label": "AI service for Transcribe",
+      "llm_label": "LLM service for Transcribe",
       "asr": {
         "value": "Automatic",
         "options": [
@@ -94,7 +120,6 @@
         "show": false,
         "size": 0
       }
-    },
-    "lab_note": "Your voice, typed where your cursor is"
+    }
   }
 }

@@ -13,7 +13,7 @@ import (
 // display name. Transcript text stays neutral; labels remain readable without
 // color; larger meetings extend the categorical palette with extra hues.
 func speakerColor(id string, dark bool) ui.Color {
-	// Index 0 is the local microphone, in the brand's green, then Lab's purple
+	// Index 0 is the local microphone, in the brand's green, then the instructions' purple
 	// and the prototype's blue; the other voices the model tells apart follow,
 	// and more for any further label. None is orange: that is for problems.
 	light := []string{"", "#5A3FC4", "#2F6FD0", "#9e5598", "#84253e", "#0f6d8c", "#6e600b", "#374a7e", "#a64355", "#234e02", "#7f0189", "#057300"}

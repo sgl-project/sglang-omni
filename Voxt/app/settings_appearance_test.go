@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -368,6 +369,10 @@ func TestAppearanceFont(t *testing.T) {
 		t.Fatalf("Font segmented options missing: %q", tt.Texts())
 	}
 
+	// Start away from the fresh-install serif default so choosing Serif is a change.
+	click(t, tt, "Sans")
+	frames(tt)
+
 	// Seed overlay & pill measurement caches plus open reading pages to verify invalidation & propagation.
 	a.ov.textW = map[ovSized]ovMeasured{liveTextKey("stale", ""): {w: 100, h: 20}}
 	a.ov.live.id, a.ov.live.w = "s1", 240
@@ -445,7 +450,32 @@ func TestAppearanceFont(t *testing.T) {
 	frames(tt)
 	a.resetLook()
 	frames(tt)
-	if got := a.settings.Get().Appearance.Font; got != settings.FontDefault {
-		t.Fatalf("font after resetLook = %q, want empty", got)
+	if got := a.settings.Get().Appearance.Font; got != settings.FontSerif {
+		t.Fatalf("font after resetLook = %q, want %q", got, settings.FontSerif)
 	}
+}
+
+// TestTurnFeatureOff: Settings → Appearance turns Notes off and on again. The
+// page that is open under the settings goes too, and what else is off stays off.
+func TestTurnFeatureOff(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 2400)
+	a.updateSettings(func(s *settings.Settings) { s.Features.Hidden = []string{settings.HideMeetings} })
+	a.navigate("/notes")
+	a.navigate("/settings/appearance")
+	scrollSettingsToText(tt, "Features in the sidebar")
+	clickControl(t, tt, "Show selected features")
+	clickControl(t, tt, "Enable or disable features")
+	clickSwitch := func(want ...string) {
+		t.Helper()
+		clickSidebarSwitch(t, tt, "Notes")
+		if got := a.settings.Get().Features.Hidden; !slices.Equal(got, want) {
+			t.Fatalf("features.hidden %q, want %q", got, want)
+		}
+	}
+	clickSwitch(settings.HideMeetings, settings.HideNotes)
+	if a.router.Path() != "/home" || !a.settingsOpen {
+		t.Errorf("after Notes went off: page %s, settings open %v", a.router.Path(), a.settingsOpen)
+	}
+	clickSwitch(settings.HideMeetings)
 }

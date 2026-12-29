@@ -72,7 +72,7 @@ func snapshotsShortcuts(t *testing.T, out string) {
 
 			// App enhancement: a group's apps, then none.
 			a.setRules(sampleRules())
-			a.navigate("/app-enhancement")
+			a.navigate(appRulesPath)
 			for _, g := range []struct{ id, name string }{{"g-chat", "ae-apps"}, {"g-code", "ae-apps-none"}} {
 				a.aeUI.sel = g.id
 				frames(tt)

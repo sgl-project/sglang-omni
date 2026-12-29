@@ -23,6 +23,7 @@ package hotkey
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -296,8 +297,15 @@ const (
 	// Task is Features.Task's: its text waits on the Tasks page.
 	Task = "task"
 	// SGLive is Features.SGLive.Shortcut's: it opens SGLive's bar, then turns
-	// its microphone on and off.
+	// its microphone on and off. Its binding id is SGLiveOpen's.
 	SGLive = "sglive"
+	// SGLiveStop is Features.SGLive.StopShortcut's: it stops what SGLive does. Build
+	// includes it only when the app asks for it, and not for Esc, which the
+	// gateway sees itself.
+	SGLiveStop = "sglive-stop"
+	// SGLiveHold is the same for modifiers alone that are held: a tap ends with
+	// their release, and a long one is none.
+	SGLiveHold = SGLiveStop + "/hold"
 	// Meeting is Features.Meeting's binding id (dev builds).
 	Meeting = "meeting"
 	// Session1 … Session3 are the binding ids of Features.Sessions: a
@@ -328,6 +336,23 @@ var Features = []string{Transcribe, Translate, Rewrite}
 
 // ID is a feature binding's id: "transcribe/0".
 func ID(feature string, i int) string { return feature + "/" + strconv.Itoa(i) }
+
+// SGLiveOpen is the binding id of keys that open SGLive, and stops says that they
+// also stop it. An event of an older configuration still tells both, and a change of
+// either is another configuration.
+func SGLiveOpen(keys string, stops bool) string {
+	if stops {
+		return SGLive + "/stop/" + keys
+	}
+	return SGLive + "/" + keys
+}
+
+// ParseSGLiveOpen splits an id of SGLiveOpen.
+func ParseSGLiveOpen(id string) (keys string, stops, ok bool) {
+	keys, ok = strings.CutPrefix(id, SGLive+"/")
+	keys, stops = strings.CutPrefix(keys, "stop/")
+	return keys, stops, ok
+}
 
 // ParseID splits a binding id: ("transcribe", 0, true); PasteLast, Note
 // and the session slots are (id, 0, true); "cancel" and others are false.
@@ -389,9 +414,15 @@ type Plan struct {
 // (Transcribe, Translate, Rewrite, PasteLast, Note, Sessions), and
 // Features.Cancel into the plan's cancel shortcut (a
 // tap, judged only while active). Hotkeys that do not parse are left out
-// (Check reports them), and so are Refused ones (a key alone); so is a
-// later duplicate of the same keys and behaviour.
+// (Check reports them), and so are Refused ones (a key alone) and, on
+// Windows, its editing shortcuts (leftToSystem); so is a later duplicate
+// of the same keys and behaviour.
 func Build(f settings.Features, enabled []string) Plan {
+	return buildOn(runtime.GOOS, f, enabled)
+}
+
+// buildOn is Build on goos.
+func buildOn(goos string, f settings.Features, enabled []string) Plan {
 	var p Plan
 	type seen struct {
 		c Chord
@@ -400,7 +431,7 @@ func Build(f settings.Features, enabled []string) Plan {
 	var taken []seen
 	add := func(id string, h settings.Hotkey, behavior string) {
 		c, err := Parse(h.Keys)
-		if err != nil || Refused(c) {
+		if err != nil || Refused(c) || leftToSystem(goos, c) {
 			return
 		}
 		for _, s := range taken {
@@ -443,8 +474,14 @@ func Build(f settings.Features, enabled []string) Plan {
 			add(ID(Meeting, i), h, Behavior(h.Trigger))
 		}
 	}
-	if f.SGLive.On && f.SGLive.Shortcut.Keys != "" { // last: every other feature keeps its keys
-		add(SGLive, f.SGLive.Shortcut, proto.BehaviorTap)
+	if c, err := Parse(f.SGLive.Shortcut.Keys); err == nil && f.SGLive.On { // last: every other feature keeps its keys
+		add(SGLiveOpen(c.String(), SGLiveSharesKeys(f)), f.SGLive.Shortcut, proto.BehaviorTap)
+	}
+	if keys := SGLiveStopKeys(f); keys != settings.DefaultCancel && slices.Contains(enabled, SGLiveStop) {
+		add(SGLiveStop, settings.Hotkey{Keys: keys}, proto.BehaviorTap) // left out if SGLive's own shortcut has these keys
+		if c, err := Parse(keys); err == nil && c.ModifierOnly() {
+			add(SGLiveHold, settings.Hotkey{Keys: keys}, proto.BehaviorLongPress)
+		}
 	}
 	if slices.Contains(enabled, FinishID) {
 		c, _ := Parse("Return")

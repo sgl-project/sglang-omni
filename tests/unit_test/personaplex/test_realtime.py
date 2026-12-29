@@ -4,12 +4,15 @@
 import asyncio
 import base64
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Literal
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
 
 from sglang_omni.client.client import Client
+from sglang_omni.models.personaplex import config as personaplex_config
 from sglang_omni.models.personaplex.architecture import SAMPLE_RATE, SAMPLES_PER_FRAME
 from sglang_omni.models.personaplex.config import (
     PersonaPlexPipelineConfig,
@@ -17,10 +20,15 @@ from sglang_omni.models.personaplex.config import (
     PersonaPlexSessionSampling,
     Variants,
 )
+from sglang_omni.models.personaplex.payload_types import PersonaPlexState
 from sglang_omni.models.personaplex.realtime import (
     PersonaPlexOutputConverter,
     build_session_request,
     create_realtime_deployment,
+)
+from sglang_omni.models.personaplex.stages import (
+    VOICE_PROMPT_CACHE_MAX_BYTES,
+    prompt_preparer,
 )
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import (
@@ -41,6 +49,11 @@ from sglang_omni.serve.realtime.output import (
     TextFinished,
 )
 from sglang_omni.utils.imports import import_string
+from tests.unit_test.fixtures.personaplex_checkpoint import (
+    MOSHI_DEPFORMER_STEPS,
+    PERSONAPLEX_DEPFORMER_STEPS,
+    write_lm_weights,
+)
 
 CALL = SessionIdentity("call")
 UNIT_BYTES = SAMPLES_PER_FRAME * 2
@@ -94,6 +107,7 @@ def test_a_call_that_ends_before_any_output_opens_no_response():
 
 @pytest.fixture
 def model_dir(tmp_path):
+    write_lm_weights(tmp_path, PERSONAPLEX_DEPFORMER_STEPS)
     (tmp_path / "voices").mkdir()
     for voice in ("NATF2", "NATM1"):
         (tmp_path / "voices" / f"{voice}.pt").write_bytes(b"")
@@ -101,8 +115,9 @@ def model_dir(tmp_path):
 
 
 def test_the_deployment_takes_24khz_audio_in_80ms_units_up_to_max_sessions_calls(
-    model_dir,
+    model_dir, monkeypatch
 ):
+    monkeypatch.setattr(personaplex_config.current_platform, "is_cpu", lambda: False)
     client = Client(None)
     config = PersonaPlexSessionPipelineConfig(model_path=model_dir, max_sessions=2)
     # Note (wilsonzheng0327): Called the way the launcher calls it.
@@ -123,6 +138,34 @@ def test_the_deployment_takes_24khz_audio_in_80ms_units_up_to_max_sessions_calls
     assert isinstance(first, CoordinatorAdapter)
     assert first.client is client
     assert first.output_converter is not second.output_converter
+
+
+def test_a_moshi_deployment_starts_and_opens_sessions_without_a_prompt(
+    tmp_path: Path,
+) -> None:
+    """Moshi ships no voices, drops client instructions, and rejects deployment prompts."""
+    write_lm_weights(tmp_path, MOSHI_DEPFORMER_STEPS)
+    config = PersonaPlexSessionPipelineConfig(model_path=str(tmp_path))
+
+    deployment = create_realtime_deployment(Client(None), config)
+    request = deployment.adapter_factory().request_builder(
+        {"instructions": "Be brief.", "sglang": {"sampling": {"seed": 7}}}
+    )
+    prepare_prompt = prompt_preparer(
+        tmp_path, Mock(), voice_prompt_cache_bytes=VOICE_PROMPT_CACHE_MAX_BYTES
+    )
+
+    assert deployment.capabilities.voices == ()
+    assert request.params == {"seed": 7}
+    assert prepare_prompt(request) == PersonaPlexState(moshi=True)
+    for bad_config in (
+        PersonaPlexSessionPipelineConfig(model_path=str(tmp_path), voice="NATF2"),
+        PersonaPlexSessionPipelineConfig(
+            model_path=str(tmp_path), instructions="Be kind."
+        ),
+    ):
+        with pytest.raises(ValueError, match="Moshi takes no voice or instructions"):
+            create_realtime_deployment(Client(None), bad_config)
 
 
 def test_only_the_session_variant_serves_and_needs_realtime():
@@ -161,9 +204,11 @@ def test_session_settings_override_the_deployment_for_that_session_only(model_di
 
 
 class ScriptedPipeline:
-    """Stands in for the coordinator: each unit comes back as code2wav emits it."""
+    """Stands in for the coordinator: each unit comes back as code2wav emits it, or
+    with confirms_input_first after its input is confirmed, as overlapped units do."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, confirms_input_first: bool = False) -> None:
+        self.confirms_input_first = confirms_input_first
         self.opened: list[OmniRequest] = []
         self.appended: list[TimedChunk] = []
         self.outputs: asyncio.Queue[OutputChunk | None] = asyncio.Queue()
@@ -218,8 +263,12 @@ class ScriptedPipeline:
             unit = {"text": f"w{chunk.seq} ", "pcm": b"\1\0" * SAMPLES_PER_FRAME}
         else:
             unit = {"text": "", "pcm": b""}
-        self.put(chunk, "audio", unit, eos=chunk.eos)
-        self.put(chunk, "audio", None, kind="input_done")
+        if self.confirms_input_first:
+            self.put(chunk, "audio", None, kind="input_done")
+            self.put(chunk, "audio", unit, eos=chunk.eos)
+        else:
+            self.put(chunk, "audio", unit, eos=chunk.eos)
+            self.put(chunk, "audio", None, kind="input_done")
         return chunk.seq
 
     async def session_outputs(
@@ -232,8 +281,12 @@ class ScriptedPipeline:
         self.outputs.put_nowait(None)
 
 
-def test_a_call_over_the_websocket_streams_speech_and_its_transcript(model_dir):
-    pipeline = ScriptedPipeline()
+@pytest.mark.parametrize("is_cpu", [False, True])
+def test_a_call_over_the_websocket_streams_speech_and_its_transcript(
+    model_dir, monkeypatch, is_cpu: bool
+):
+    monkeypatch.setattr(personaplex_config.current_platform, "is_cpu", lambda: is_cpu)
+    pipeline = ScriptedPipeline(confirms_input_first=is_cpu)
     client = Client(pipeline)
     app = create_app(
         client,

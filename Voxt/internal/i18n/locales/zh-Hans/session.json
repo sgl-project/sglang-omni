@@ -30,7 +30,7 @@
   "The selection has changed. Copied.": "选区已经变了，已复制。",
   "Translation": "翻译",
   "Tab to switch mode": "按 Tab 切换模式",
-  "Nothing here yet. Start an Ask, Translate or Transcribe and it runs in this session.": "这里还没有内容。开始一次提问、翻译或转录，它就在这个会话里进行。",
+  "Nothing here yet. Start a Rewrite, Translate or Transcribe and it runs in this session.": "这里还没有内容。开始一次改写、翻译或转录，它就在这个会话里进行。",
   "Sound settings…": "声音设置…",
   "Your microphone is muted": "麦克风已静音",
   "From %s · %s": "原文 %s · %s",

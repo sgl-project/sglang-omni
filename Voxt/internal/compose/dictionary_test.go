@@ -40,8 +40,8 @@ func dictionaryInputs(main string, custom bool) map[string]Input {
 
 // TestGoldenDictionary fixes where the personal dictionary goes in every
 // task, with the default prompts and a full prompt of the user's: right
-// after the task's own layers (or the full prompt), before the scene,
-// the glossary and the input. Off (no notes) the request is the one
+// after the task's own layers (or the full prompt), before the glossary,
+// the scene and the input. Off (no notes) the request is the one
 // without it, byte for byte.
 func TestGoldenDictionary(t *testing.T) {
 	notes := reporterDictionary(t)
@@ -79,7 +79,7 @@ func TestGoldenDictionary(t *testing.T) {
 					d := slices.Index(on.Layers, "dictionary")
 					g := slices.Index(on.Layers, "glossary")
 					bare := in.Task == Rewrite && in.Text == "" // carries no term it does not mention
-					if d < 0 || on.Layers[d+1] != "scene" || bare != (g < 0) || g >= 0 && g < d ||
+					if d < 0 || bare != (g < 0) || g >= 0 && g != d+1 || slices.Index(on.Layers, "scene") != max(d, g)+1 ||
 						custom && on.Layers[0] != "custom" {
 						t.Errorf("layers %v", on.Layers)
 					}

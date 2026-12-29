@@ -10,7 +10,7 @@
       "All",
       "Transcribe",
       "Translate",
-      "Ask"
+      "Rewrite"
     ],
     "keep_history": true,
     "settings_available": true,
@@ -20,7 +20,7 @@
       "search": false,
       "kind": "",
       "title": "No history yet",
-      "body": "Transcriptions, translations and answers show up here",
+      "body": "Transcriptions, translations and rewrites show up here",
       "action_label": "Set up Transcribe"
     }
   }

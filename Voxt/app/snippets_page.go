@@ -94,7 +94,7 @@ func snippetsPage(c *ui.Context, state *snippetsViewState, actions snippetsActio
 			case state.Total == 0:
 				snippetsEmpty(c, state.Examples, actions, local)
 			case len(state.Rows) == 0:
-				emptyState(c, icons.LineSearch, i18n.T("No snippet matches “%s”", strings.TrimSpace(local.query)), "", func() {
+				emptyState(c, icons.Magnifer, i18n.T("No snippet matches “%s”", strings.TrimSpace(local.query)), "", func() {
 					if ghostButton(c.Key("snippet-clear-search"), i18n.T("Clear search")).Clicked() {
 						local.query = ""
 					}
@@ -136,7 +136,7 @@ func snippetRow(c *ui.Context, row snippetRowViewState, actions snippetsActions,
 func snippetsEmpty(c *ui.Context, examples []snippetExampleViewState, actions snippetsActions, local *snippetsLocalUI) {
 	t := c.Theme()
 	k := tok(t)
-	emptyState(c, icons.LineSnippets, i18n.T("No snippets yet"), i18n.T("Say a trigger, and Voxt types the text you saved"), func() {
+	emptyState(c, icons.TextSquare, i18n.T("No snippets yet"), i18n.T("Say a trigger, and Voxt types the text you saved"), func() {
 		ui.Column(c).FillWidth().Children(func() {
 			rows(c, func() {
 				for index, ex := range examples {

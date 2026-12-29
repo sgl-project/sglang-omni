@@ -138,17 +138,41 @@ func ParseErrorTextFor(translator *i18n.Translator, err error) string {
 	case err == nil:
 		return ""
 	case errors.Is(err, hotkey.ErrEmpty), errors.Is(err, hotkey.ErrNoModifier):
-		return translator.T("Type the keys, as in Control+Option+Space.")
+		return i18n.PlatformFor(translator, "Type the keys, as in Control+Option+Space.", "Type the keys, as in Ctrl+Alt+Space.")
 	case errors.Is(err, hotkey.ErrTwoKeys):
 		return translator.T("Only one key besides the modifiers.")
 	case errors.Is(err, hotkey.ErrFnSide):
 		return translator.T("fn has no left or right side.")
 	}
-	return translator.T("Unknown key. Type the modifiers first, then one key, as in Fn, RightCommand, Control+Option+Space or Fn+F5.")
+	return i18n.PlatformFor(translator, "Unknown key. Type the modifiers first, then one key, as in Fn, RightCommand, Control+Option+Space or Fn+F5.", "Unknown key. Type the modifiers first, then one key, as in RightAlt, Ctrl+Alt+Space or Ctrl+F5.")
 }
 
-// systemShortcutNameFor names what macOS uses keys for.
+// systemShortcutNameFor names what the system uses keys for.
 func systemShortcutNameFor(translator *i18n.Translator, sys string) string {
+	return systemShortcutNameOn(runtime.GOOS, translator, sys)
+}
+
+// systemShortcutNameOn is systemShortcutNameFor with goos's names: the
+// codes are macOS's, and on Windows they stand for its shortcuts of the
+// same kind (hotkey.windowsChords).
+func systemShortcutNameOn(goos string, translator *i18n.Translator, sys string) string {
+	if goos == "windows" {
+		switch sys {
+		case hotkey.SystemSpotlight:
+			return translator.T("Windows search")
+		case hotkey.SystemFinderSearch:
+			return translator.T("File Explorer")
+		case hotkey.SystemInputSource:
+			return translator.T("switching the input language")
+		case hotkey.SystemAppSwitcher:
+			return translator.T("switching windows")
+		case hotkey.SystemWindows:
+			return translator.T("Task view")
+		case hotkey.SystemWinKey:
+			return translator.T("one of its Win key shortcuts")
+		}
+		return translator.T("copy, paste and other editing commands")
+	}
 	switch sys {
 	case hotkey.SystemSpotlight:
 		return translator.T("Spotlight")
@@ -174,7 +198,13 @@ func HotkeyProblemTextFor(translator *i18n.Translator, p hotkey.Problem) string 
 	case hotkey.ProblemConflict:
 		return translator.T("%s has the same keys and trigger, so only one of them works.", FeatureTitleFor(translator, p.Other))
 	case hotkey.ProblemSystem:
+		if p.System == hotkey.SystemEditing {
+			// Windows binds these to nothing (hotkey.Build).
+			return i18n.PlatformFor(translator, "%s uses these keys for %s.", "%s uses these keys for %s, so Voxt leaves them to it. Choose other keys.", SystemName(), systemShortcutNameFor(translator, p.System))
+		}
 		return translator.T("%s uses these keys for %s.", SystemName(), systemShortcutNameFor(translator, p.System))
+	case hotkey.ProblemNoFn:
+		return translator.T("Windows does not report the fn key, so these keys never start anything. Choose other keys.")
 	case hotkey.ProblemBareKey:
 		return i18n.PlatformFor(translator, "A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn.", "A single key would be taken from every app. Add Ctrl, Alt, Shift or Win.")
 	}
@@ -237,7 +267,7 @@ func FeatureTitleFor(translator *i18n.Translator, feature string) string {
 	case hotkey.Translate:
 		return translator.T("Translate")
 	case hotkey.Rewrite:
-		return translator.X("voice feature", "Ask")
+		return translator.T("Rewrite")
 	case hotkey.PasteLast:
 		return translator.T("Paste the last result")
 	case hotkey.CancelID:
@@ -245,9 +275,11 @@ func FeatureTitleFor(translator *i18n.Translator, feature string) string {
 	case hotkey.Note:
 		return translator.T("Notes")
 	case hotkey.Task:
-		return translator.T("Tasks")
+		return translator.T("Vocode")
 	case hotkey.SGLive:
 		return "SGLive"
+	case hotkey.SGLiveStop:
+		return translator.T("Stop SGLive")
 	case hotkey.Meeting:
 		return translator.T("Meetings")
 	}

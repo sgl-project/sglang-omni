@@ -16,7 +16,7 @@
             "installed": true,
             "size_text": "占用 2.5 GB",
             "status_text": "已安装",
-            "used": "用于转录、翻译、提问、会议",
+            "used": "用于转录、翻译、改写、会议",
             "family_text": "与 AudioSmith 共用",
             "actions": [
               {
@@ -260,6 +260,29 @@
             ]
           }
         ]
+      },
+      {
+        "key": "model-asr.xasr",
+        "rows": [
+          {
+            "id": "asr.xasr",
+            "kind": "asr",
+            "name": "X-ASR Zipformer (int8, CPU)",
+            "default": false,
+            "installed": false,
+            "size_text": "需下载 173.6 MB",
+            "status_text": "未下载",
+            "languages": "中文和英语 · 纯 CPU，不支持自定义词表",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.xasr",
+                "label": "下载",
+                "accessibility_label": "下载 X-ASR Zipformer (int8, CPU)"
+              }
+            ]
+          }
+        ]
       }
     ],
     "dictation": {
@@ -362,8 +385,8 @@
       "rows": [
         {
           "key": "transcribe",
-          "title": "转录整理",
-          "label": "将模型应用到转录整理",
+          "title": "转录",
+          "label": "将模型应用到转录",
           "current": "当前：自动",
           "note": "此模型不支持该功能",
           "disabled": true
@@ -376,8 +399,8 @@
         },
         {
           "key": "rewrite",
-          "title": "提问",
-          "label": "将模型应用到提问",
+          "title": "改写",
+          "label": "将模型应用到改写",
           "current": "当前：自动",
           "note": "此模型不支持该功能",
           "disabled": true
@@ -386,6 +409,14 @@
           "key": "meeting",
           "title": "会议",
           "label": "将模型应用到会议",
+          "current": "当前：自动",
+          "note": "此模型不支持该功能",
+          "disabled": true
+        },
+        {
+          "key": "sglive",
+          "title": "SGLive",
+          "label": "将模型应用到SGLive",
           "current": "当前：自动",
           "note": "此模型不支持该功能",
           "disabled": true

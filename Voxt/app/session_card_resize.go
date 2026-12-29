@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 // recordingSizeKey is the recording bar's size in Features.CardFrames.
@@ -52,3 +53,60 @@ func (a *app) resizeCard(edges uint8, dx, dy float32) {
 }
 
 func (a *app) endCardResize() { a.endCardResizeOf(answerCardWindow{a}) }
+
+// Keep the controls at the same screen coordinates when the session row
+// switches between Rewrite and Tasks. A lone voice draft stays compact.
+func (a *app) sharedSessionFace() bool {
+	return a.prefs.Features.SessionsOn && a.prefs.Features.TasksOn && (a.box.open || a.answer.open || len(a.panel.ids) > 0 || len(a.slots) > 1)
+}
+
+func (a *app) sessionHeight(area mygo.Rectangle) int {
+	h := a.prefs.Features.CardFrames["task"].H
+	if h == 0 {
+		h = boxFaceH
+	}
+	_, least := (taskCardWindow{a}).minFace()
+	least = max(least, 360)
+	for _, item := range a.panelTasks() {
+		if len(item.snap.Asks) > 0 {
+			ask := item.snap.Asks[0]
+			if ask.Mail != nil || ask.Step.Tool == "send_mail" || ask.Step.Tool == "send_email" {
+				least = max(least, 540)
+			}
+		}
+	}
+	_, h = layout.FitFace(0, h, 0, least, area, a.prefs.Overlay.Margin)
+	return h
+}
+
+// Keep one width for the cards joined by the session row.
+func (a *app) sessionWidth(area mygo.Rectangle) int {
+	f := a.prefs.Features
+	key := string(store.KindRewrite)
+	w := f.CardFrames[key].W
+	if _, picked := f.CardSizes[key]; !picked && w == 0 {
+		w = f.CardFrames["task"].W
+	}
+	if w == 0 {
+		w = layout.CardSizes[f.CardSize(key)].Width(area, a.prefs.Overlay.Margin)
+	}
+	// Older task widths can be narrower than the answer card.
+	return min(max(w, layout.AnswerW), layout.CardFillW(area, a.prefs.Overlay.Margin))
+}
+
+// A saved minimum is a resize limit, not permission to clip the face
+// when moving to a smaller display. Shadows may extend past the edge.
+func fitSessionFace(w, h int, area mygo.Rectangle) (int, int) {
+	if area.Width > 0 && area.Height > 0 {
+		return min(w, area.Width), min(h, area.Height)
+	}
+	return w, h
+}
+
+// New result cards inherit the session width. Keep explicit Translate
+// and Transcribe sizes selected in Settings.
+func (a *app) inheritSessionWidth(input *sessionCardProjectionInput, kind string) {
+	if _, picked := a.prefs.Features.CardSizes[kind]; len(input.Sessions) > 0 && !picked && input.Frame.W == 0 {
+		input.Frame.W = a.sessionWidth(a.ov.area)
+	}
+}
