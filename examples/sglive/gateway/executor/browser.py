@@ -1622,6 +1622,8 @@ class BrowserActions:
         x, y = float(point[0]), float(point[1])
         try:
             async with asyncio.timeout(1):
+                if len(self.page.frames) <= 1:
+                    return await frame.evaluate(CLICKED_CONTROL_JS, [x, y])
                 while True:
                     handle = await frame.evaluate_handle(
                         f"([x,y])=>{{const e=({INNERMOST_JS})([]),hit=({INNERMOST_JS})([x,y]);"
