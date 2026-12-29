@@ -5,6 +5,7 @@ import torch
 
 from sglang_omni.models.yue2.payload_types import Yue2State
 from sglang_omni.models.yue2.runtime import Yue2Runtime
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.pipeline_state import load_state
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
@@ -12,10 +13,12 @@ from sglang_omni.utils.audio_payload import audio_waveform_payload
 from sglang_omni.utils.device import resolve_concrete_device
 
 
-def accelerator_device(device: str | None, gpu_id: int | None) -> torch.device:
-    resolved = torch.device(resolve_concrete_device(device, gpu_id))
-    if resolved.type == "cpu":
-        raise ValueError("YuE2 serving requires an accelerator")
+def serving_device(device: str | None, gpu_id: int | None) -> torch.device:
+    resolved = resolve_concrete_device(device, gpu_id)
+    if resolved.type == "cpu" and not current_platform.is_cpu():
+        raise ValueError(
+            "YuE2 serving requires an accelerator, or SGLANG_USE_CPU_ENGINE=1 on a CPU host"
+        )
     else:
         return resolved
 
@@ -63,7 +66,7 @@ def create_acoustic_executor(
     runtime = Yue2Runtime.from_pretrained(
         model_path,
         vae_path,
-        accelerator_device(device, gpu_id),
+        serving_device(device, gpu_id),
         vae_core_frames=vae_core_frames,
         vae_halo_frames=vae_halo_frames,
         fuse_projections=fuse_projections,

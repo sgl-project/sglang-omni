@@ -24,6 +24,7 @@ from sglang_omni.models.yue2.sglang_request_builder import (
     Yue2ResultAdapter,
 )
 from sglang_omni.models.yue2.shared_weights import export_ar_weights
+from sglang_omni.models.yue2.stages import serving_device
 from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
     SchedulerExtras,
@@ -34,7 +35,6 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.checkpoint import resolve_checkpoint
-from sglang_omni.utils.device import resolve_concrete_device
 
 DEFAULT_KV_CACHE_TOKENS = 65536
 
@@ -182,10 +182,7 @@ def create_ar_executor(
     shared_weights_dir: str | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
 ) -> OmniScheduler[Yue2ARRequestData]:
-    if resolve_concrete_device(device, gpu_id).type == "cpu":
-        raise ValueError("YuE2 serving requires an accelerator")
-    else:
-        pass
+    serving_device(device, gpu_id)
     builder = Yue2EngineBuilder(
         max_running_requests=max_concurrency, shared_weights_dir=shared_weights_dir
     )
