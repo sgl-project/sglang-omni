@@ -924,7 +924,9 @@ def test_draft_held_by_new_speech_never_runs() -> None:
     run(check, lambda text: state["line"])
 
 
-@pytest.mark.parametrize("partial, final", [("1.50", "150"), ("150", "-150")])
+@pytest.mark.parametrize(
+    "partial, final", [("1.50", "150"), ("150", "-150"), ("150", "150 %")]
+)
 def test_typed_literal_keeps_its_punctuation(partial: str, final: str) -> None:
     """A draft typed a positive amount when the final transcript added a minus sign."""
 
@@ -938,6 +940,44 @@ def test_typed_literal_keeps_its_punctuation(partial: str, final: str) -> None:
     run(
         check,
         lambda text: f"type {final}" if f"type {final}" in text else f"type {partial}",
+    )
+
+
+@pytest.mark.parametrize(
+    "partial, final, expected",
+    [
+        ("150", "-150", "-150"),
+        ("150", "-150 then continue", "-150"),
+        ("15", "150", "150"),
+        ("-150", "-150 then continue", "-150"),
+    ],
+)
+def test_selected_option_matches_the_final_request(
+    partial: str, final: str, expected: str
+) -> None:
+    """A dropdown changed to the old amount after speech added a sign or another digit."""
+
+    async def check(session: Session) -> None:
+        await session.page.set_content(
+            '<select style="width:100vw;height:100vh" onchange="document.title+=value">'
+            "<option>Choose<option>15<option>150<option>-150</select>"
+        )
+        await session.draft(f"select {partial[:-1]}")
+        await session.draft(f"select {partial}")
+        await session.say_final(f"select {final}")
+        assert await session.page.title() == expected
+        assert await session.page.input_value("select") == expected
+        assert any(event.get("from_draft") for event in session.of("action")) == (
+            partial == expected
+        )
+
+    run(
+        check,
+        lambda text: (
+            f"select 500 500 {expected}"
+            if f"select {final}" in text
+            else f"select 500 500 {partial}"
+        ),
     )
 
 
