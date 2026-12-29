@@ -11,7 +11,7 @@ import anthropic
 import httpx
 from gateway.bar.state import BarProcess
 from gateway.config import settings
-from gateway.executor.browser import press_shortcut, released_on_cancel
+from gateway.executor.browser import TextTooLong, press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
@@ -2350,17 +2350,16 @@ class Routing:
                 try:
                     if not DESKTOP:
                         target = executor.tabs.typing_target
+                        limits = []
                         # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
                         try:
                             async with asyncio.timeout(0.6):
                                 while executor.may_act.is_set():
                                     try:
-                                        focused = await executor.read_pressed(
-                                            "e=>[!!e&&!e.matches('body,html')]"
-                                        )
+                                        limits = await executor.focused_field_limits()
                                     except PlaywrightError:
-                                        focused = []
-                                    if focused == [True]:
+                                        limits = []
+                                    if limits and limits[0]:
                                         break
                                     else:
                                         await asyncio.sleep(0.02)
@@ -2368,6 +2367,12 @@ class Routing:
                             pass
                         while not executor.may_act.is_set():
                             await executor.may_act.wait()
+                            if executor.stopped.is_set():
+                                break
+                            else:
+                                limits = await executor.answered(
+                                    executor.focused_field_limits()
+                                )
                         if executor.stopped.is_set():
                             return
                         pending = executor.untyped_dictation
@@ -2382,7 +2387,21 @@ class Routing:
                                 else "The page changed. This sentence was not typed."
                             )
                             result = {"status": "failed", "message": answer}
-                    if result["status"] == "succeeded":
+                        else:
+                            try:
+                                await executor.check_text_length(
+                                    action["text"], mode="dictate", limits=limits
+                                )
+                            except TextTooLong:
+                                if not await executor.type_across_fields(
+                                    action["text"], append=True
+                                ):
+                                    raise
+                                else:
+                                    pass
+                            else:
+                                await executor.enter_text(action["text"])
+                    else:
                         await executor.enter_text(action["text"])
                 finally:
                     # note (Songyi Li): Stopping dictation can interrupt the disposal of iframe handles.
