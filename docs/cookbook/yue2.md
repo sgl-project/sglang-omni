@@ -107,6 +107,23 @@ For a faster draft, supply `abc` or set `"cot": "off"` to skip score planning, a
 
 A seed repeated on one running server returned the same file byte for byte. It does not carry over to another server start: two restarts each sampled a different song from the same request.
 
+### Measured on a Xeon 6980P
+
+PyTorch 2.14.0+cpu and SGLang 1.0.0, with the launch command above, on a host shared with other jobs. Each row is one run unless it gives a range.
+
+| Request | Audio | Latency | RTF |
+| --- | ---: | ---: | ---: |
+| Two verses and two choruses, `full` score, ended by the model | 112.6 s | 149 s | 1.3 |
+| The same with another seed, while other jobs used the same cores | 117.0 s | 234 s | 2.0 |
+| 250 tokens, `full` score | 10 s | 21-25 s | 2.1-2.5 |
+| 250 tokens, `off` | 10 s | 15 s | 1.5 |
+| 250 tokens, supplied `abc`, `ode_steps` 16 | 10 s | 9.3 s | 0.9 |
+| Four simultaneous 250-token requests, `full` score | 4 x 10 s | 42.5 s for all | |
+
+The server is ready in 20 to 60 s. Peak resident memory was 12.3 GiB in the AR process and 10.1 GiB in the acoustic process.
+
+Accuracy was checked against the model code published with the checkpoint. All 2,814 semantic tokens of the long song were in the official FP32 model's top 100 at their position, the BF16 flow-matching velocity differed from official FP32 by 1.3% (relative L2), and the decoder output was bit-identical. A speech recognizer read back nearly all of the long song's lyrics. No listening test or music-quality benchmark was run on CPU.
+
 ## Optional acceleration
 
 AR decoding always uses SGLang's CUDA graphs, continuous batching and one-step lookahead: the next decode step launches before the host reads the current step's tokens. Requests with classifier-free guidance decode as a pair of rows (conditioned and unconditioned) that stay together in each batch. Each request keeps its own seed, sampling parameters, token budgets and cancellation state.
