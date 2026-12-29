@@ -1690,6 +1690,34 @@ def test_only_a_scroll_to_an_end_of_the_page_waits_for_the_bounce(monkeypatch):
             await page.mouse.move(100, 100)
             assert await seconds(runner, 500) < 1
 
+        async with browser_page(
+            '<body style="height:2000px"><div id="items" style="height:400px;overflow:auto;scroll-snap-type:y mandatory">'
+            + '<div style="height:150px;scroll-snap-align:start">Article</div>' * 10
+            + "</div>"
+        ) as page:
+            runner = runner_for(page)
+            await page.mouse.move(100, 100)
+            assert await seconds(runner, 400) < 1
+            assert await page.evaluate(
+                "[scrollY, document.querySelector('#items').scrollTop]"
+            ) == [0, 450]
+
+        async with browser_page(
+            '<body style="height:2000px"><div id="rail" style="width:300px;height:180px;display:flex;overflow:auto;scroll-snap-type:x mandatory" '
+            'onwheel="this.scrollLeft+=event.deltaY">'
+            + '<div style="flex:0 0 300px;scroll-snap-align:start">Card</div>' * 4
+            + "</div>"
+        ) as page:
+            runner = runner_for(page)
+            await page.evaluate("rail.scrollLeft=900")
+            await page.mouse.move(100, 100)
+            assert await seconds(runner, -300) >= 1
+            await page.evaluate(
+                "rail.addEventListener('wheel', e=>e.preventDefault(), {passive:false})"
+            )
+            assert await seconds(runner, -300) < 1
+            assert await page.evaluate("[scrollY, rail.scrollLeft]") == [0, 300]
+
     monkeypatch.setattr(browser, "EDGE_BOUNCE_S", 1)
     asyncio.run(run())
 
