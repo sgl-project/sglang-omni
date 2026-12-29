@@ -28,6 +28,7 @@ from sglang_omni.scheduling.stage_kv_budget import (
     consume_stage_kv_cache_bytes,
     stage_kv_cache_budget,
 )
+from sglang_omni.utils import cpu as cpu_utils
 
 CONTEXT_LENGTH = 1024
 GROUP_SIZE = 128
@@ -260,7 +261,7 @@ def test_the_engine_process_openmp_teams_fit_one_numa_node(
             is_cpu=lambda: is_cpu, get_process_thread_budget=lambda: node_cores
         ),
     )
-    monkeypatch.setattr(drama3_config, "effective_cpu_count", lambda: allowed_cores)
+    monkeypatch.setattr(cpu_utils, "effective_cpu_count", lambda: allowed_cores)
     config = Drama3PipelineConfig(model_path="unused", env_defaults=written)
     config.stage_named("tts_engine").env = engine_env
 
