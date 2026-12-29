@@ -297,8 +297,8 @@ func (a *app) saveLastResult(text string) {
 }
 
 // loadLast restores the last result for "paste the last result" after a
-// restart. Its own document works with history off; the history remains the
-// fallback for results saved before that document existed.
+// restart. History stays authoritative when enabled; the separate document
+// restores the result with history off or when no history entry remains.
 func (a *app) loadLast() {
 	if a.lastLoaded || a.mgr == nil {
 		return
@@ -310,11 +310,8 @@ func (a *app) loadLast() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		var text string
-		if data, ok, err := documents.Get(ctx, lastResultKey); err == nil && ok {
-			_ = json.Unmarshal(data, &text) // a malformed document falls back to the history
-		}
 		fromHistory := false
-		if text == "" && keepHistory {
+		if keepHistory {
 			es, err := history.List(ctx, store.HistoryQuery{Limit: 20})
 			if err != nil {
 				return
@@ -324,6 +321,11 @@ func (a *app) loadLast() {
 					text, fromHistory = e.Result, true
 					break
 				}
+			}
+		}
+		if text == "" {
+			if data, ok, err := documents.Get(ctx, lastResultKey); err == nil && ok {
+				_ = json.Unmarshal(data, &text) // a malformed document leaves no result to restore
 			}
 		}
 		if text == "" {
