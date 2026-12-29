@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -144,6 +145,15 @@ func TestModelProjectionAndShortcuts(t *testing.T) {
 	}
 	if k, ok := converted("Command+J", "macos", "windows"); !ok || k != "Control+J" {
 		t.Fatal(k)
+	}
+	if runtime.GOOS != "windows" {
+		custom := before.Clone()
+		set(t, &custom, "features.transcribe.hotkeys", []settings.Hotkey{{Keys: "Fn", Trigger: settings.TriggerTap}})
+		doc = exported(t, custom, Source{Platform: "macos", Sections: []string{Shortcuts}})
+		p = previewed(t, before, doc, Options{Sections: doc.Sections, Platform: "macos"})
+		if option(p.After, "features.transcribe.hotkeys") != option(custom, "features.transcribe.hotkeys") {
+			t.Fatal("Globe warning blocked a custom fn shortcut", p.Changes)
+		}
 	}
 	set(t, &fresh, "features.translate.hotkeys", []settings.Hotkey{{Keys: "RightOption", Trigger: settings.TriggerTap}})
 	doc = exported(t, fresh, Source{Platform: "macos", Sections: []string{Shortcuts}})

@@ -115,7 +115,7 @@ func (a *app) pressKeys(keys string, known bool) {
 	cancel := feature == hotkey.CancelID // taken only while a session records: a key alone, Escape itself
 	chord, err := hotkey.Parse(keys)
 	refusal := ""
-	switch {
+	switch system := hotkey.SystemShortcut(chord); {
 	case !known || err != nil:
 		refusal = i18n.T("Can’t use that key")
 	case keys == escapeKeys && feature == hotkey.SGLiveStop:
@@ -129,7 +129,7 @@ func (a *app) pressKeys(keys string, known bool) {
 		return
 	case hotkey.Refused(chord) && !cancel:
 		refusal = i18n.Platform("Add ⌃, ⌥, ⇧ or ⌘", "Add Ctrl, Alt, Shift or Win")
-	case hotkey.SystemShortcut(chord) != "":
+	case system != "" && system != hotkey.SystemGlobe:
 		refusal = i18n.X("shortcut", "Used by %s", uitext.SystemName())
 	default:
 		if other := hotkey.TakenBy(a.prefs.Features, feature, index, chord); other != "" {

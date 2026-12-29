@@ -192,6 +192,7 @@ func notesFixtureScenarios() []meetingFixtureScenario {
 		{"spotlight", "Command+Space"},
 		{"finder-search", "Option+Command+Space"},
 		{"input-source", "Control+Space"},
+		{"globe", "Fn"},
 		{"app-switcher", "Command+Tab"},
 		{"window-switcher", "Command+`"},
 		{"editing", "Command+C"},

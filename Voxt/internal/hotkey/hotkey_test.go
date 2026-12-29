@@ -404,6 +404,7 @@ func TestCheck(t *testing.T) {
 		got[ID(p.Feature, p.Index)+" "+p.Code] = p
 	}
 	for key, check := range map[string]func(Problem) bool{
+		"transcribe/0 system":    func(p Problem) bool { return p.System == SystemGlobe },
 		"transcribe/1 duplicate": func(p Problem) bool { return p.Other == Transcribe && p.OtherIndex == 0 },
 		"transcribe/2 system":    func(p Problem) bool { return p.System == SystemSpotlight },
 		"transcribe/3 bareKey":   func(Problem) bool { return true },

@@ -56,6 +56,8 @@ var macOnlyTexts = map[string]string{
 	"Finder search": "macOS's branch of systemShortcutNameOn",
 	// fn and the Globe key: Windows never sees fn, so its presets do not
 	// work there (a separate problem).
+	"To keep fn, set the Globe key to Do Nothing in System Settings → Keyboard.":                                            "Windows does not report fn",
+	"On macOS, fn (Globe) may switch input sources":                                                                         "Windows does not report fn",
 	"fn: matches Auralink and many Voxt 1.x setups. Watch for clashes with the Globe key and input sources.":                "fn preset",
 	"macOS may react to fn too (the Globe key). If it gets in the way, set it to Do Nothing in System Settings → Keyboard.": "fn preset",
 	"%s: one-handed and Voxt's default. Good when fn is the Globe key or shared with Auralink.":                             "fn and Auralink are Mac-only",

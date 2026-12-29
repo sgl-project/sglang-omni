@@ -7,7 +7,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-// TestSystemShortcutsByPlatform: each system's own shortcuts are refused
+// TestSystemShortcutsByPlatform: each system's own shortcuts are recognized
 // on it, and only there. #6048: on Windows the macOS table let Ctrl+C,
 // Ctrl+V and Alt+Tab through (a matched shortcut swallows its keys, so
 // copy and paste stopped in every app) and called Win+Space Spotlight.
@@ -41,7 +41,11 @@ func TestSystemShortcutsByPlatform(t *testing.T) {
 		{"Shift+Command+S", "", SystemWinKey},
 		{"Control+Shift+Escape", "", SystemWinKey},
 		{"Command+`", SystemWindows, ""},
+		{"Fn", SystemGlobe, ""},
+		{"Globe", SystemGlobe, ""},
 		{"Fn+Space", SystemInputSource, ""},
+		{"Fn+Shift", "", ""},
+		{"Fn+F5", "", ""},
 		// Voxt's defaults and ordinary choices stay free on both.
 		{settings.DefaultTranscribe, "", ""},
 		{"Control+Option+R", "", ""},
@@ -145,9 +149,7 @@ func TestCheckWindowsFn(t *testing.T) {
 	if !noFn[Transcribe] || !noFn[Translate] || !noFn[Rewrite] || noFn[PasteLast] {
 		t.Errorf("Windows fn preset: fn reported on %v", noFn)
 	}
-	for _, p := range checkOn("darwin", f) {
-		if p.Code == ProblemNoFn {
-			t.Errorf("macOS fn preset: %+v", p)
-		}
+	if ps := checkOn("darwin", f); len(ps) != 0 {
+		t.Errorf("macOS fn preset already warns in the picker: %+v", ps)
 	}
 }

@@ -163,6 +163,7 @@
           "has_shortcut": true,
           "needs_accessibility": true,
           "problems": [
+            "On macOS, fn (Globe) may switch input sources. Try Right ⌥ or ⌃⌥K.",
             "Paste the last result has the same keys and trigger, so only one of them works."
           ]
         },

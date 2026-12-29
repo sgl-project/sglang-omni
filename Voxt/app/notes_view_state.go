@@ -97,15 +97,17 @@ func buildNotesShortcutViewState(translator *i18n.Translator, input notesViewSta
 	state.PageHint = translator.T("Say a thought in any app, and Voxt keeps it here as a note")
 	state.EmptyHint = translator.T("Pick a key to start one.")
 	state.Problems = uitext.HotkeyProblemsFor(translator, input.Features, hotkey.Note)[0]
+	usable := current != ""
 	for _, problem := range hotkey.Check(input.Features) {
 		if problem.Feature == hotkey.Note || problem.Code == hotkey.ProblemConflict && problem.Other == hotkey.Note {
+			usable = usable && !problem.RequiresChange()
 			state.ProblemCodes = append(state.ProblemCodes, problem.Code)
 			if problem.System != "" {
 				state.SystemCodes = append(state.SystemCodes, problem.System)
 			}
 		}
 	}
-	if current != "" && len(state.Problems) == 0 {
+	if usable {
 		state.PageHint = translator.T("Press %s in any app and say a thought. Voxt keeps it here as a note", uitext.HotkeyTextFor(translator, current))
 		state.EmptyHint = translator.T("Press %s to start one.", uitext.HotkeyTextFor(translator, current))
 	}

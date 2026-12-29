@@ -163,6 +163,7 @@
           "has_shortcut": true,
           "needs_accessibility": true,
           "problems": [
+            "单按 fn（地球键）时，macOS 可能会切换输入法。可以试试 右 ⌥ 或 ⌃⌥K",
             "粘贴最近结果 用了相同的按键和触发方式，两者只有一个会生效"
           ]
         },

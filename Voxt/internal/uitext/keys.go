@@ -198,6 +198,18 @@ func HotkeyProblemTextFor(translator *i18n.Translator, p hotkey.Problem) string 
 	case hotkey.ProblemConflict:
 		return translator.T("%s has the same keys and trigger, so only one of them works.", FeatureTitleFor(translator, p.Other))
 	case hotkey.ProblemSystem:
+		if p.System == hotkey.SystemGlobe {
+			warning := translator.T("On macOS, fn (Globe) may switch input sources")
+			switch len(p.Alternatives) {
+			case 0:
+				return JoinSentences(translator, warning, translator.T("To keep fn, set the Globe key to Do Nothing in System Settings → Keyboard."))
+			case 1:
+				return JoinSentences(translator, warning, translator.T("Try %s.", HotkeyTextFor(translator, p.Alternatives[0])))
+			default:
+				return JoinSentences(translator, warning, translator.T("Try %s or %s.",
+					HotkeyTextFor(translator, p.Alternatives[0]), HotkeyTextFor(translator, p.Alternatives[1])))
+			}
+		}
 		if p.System == hotkey.SystemEditing {
 			// Windows binds these to nothing (hotkey.Build).
 			return i18n.PlatformFor(translator, "%s uses these keys for %s.", "%s uses these keys for %s, so Voxt leaves them to it. Choose other keys.", SystemName(), systemShortcutNameFor(translator, p.System))
