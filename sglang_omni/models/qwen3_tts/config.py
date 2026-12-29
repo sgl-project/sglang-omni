@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 from typing import ClassVar, TypedDict
 
+from sglang.srt.utils.device import is_gfx942_supported
+
 from sglang_omni.config import (
     CustomVoiceConfig,
     EngineStageConfig,
@@ -31,6 +33,8 @@ from sglang_omni.serve.server_warmup import warmup_tone_wav_bytes
 from sglang_omni.utils.json import JsonValue
 
 _PKG = "sglang_omni.models.qwen3_tts"
+# CPU has no accelerator placement id.
+_DEFAULT_STAGE_GPU: int | None = None if current_platform.is_cpu() else 0
 _QWEN3_TTS_CUSTOM_VARIANT_MARKERS = (
     "custom_voice",
     "customvoice",
@@ -39,6 +43,8 @@ _QWEN3_TTS_CUSTOM_VARIANT_MARKERS = (
 )
 QWEN3_TTS_MAX_RUNNING_REQUESTS = 64
 QWEN3_TTS_MAX_QUEUED_REQUESTS = 64
+# note (ericligit05): KiB, the unit torch reads HIPBLASLT_WORKSPACE_SIZE in.
+ROCM_HIPBLASLT_WORKSPACE_KIB = "1"
 
 
 class Qwen3TTSStageFactoryKwargs(TypedDict, total=False):
@@ -49,6 +55,10 @@ class Qwen3TTSStageFactoryKwargs(TypedDict, total=False):
     initial_cuda_graph: bool
     followup_cuda_graph: bool
     async_decode: bool
+    mixed_prefill_decode: bool
+    shares_vocoder_process: bool
+    prefill_coalesce_requests: int
+    prefill_coalesce_wait_ms: float
     max_in_flight: int | None
     codec_state_slots: int | None
     shares_engine_speech_tokenizer: bool
@@ -79,6 +89,7 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
     # note (0xtoward): Keep deterministic inference opt-in because it serializes
     # preprocessing and vocoder decoding and disables the vocoder CUDA graphs,
     # reducing throughput.
+
     enable_deterministic_inference: bool = False
     stages: list[StageConfig] = [
         StageConfig(
@@ -98,7 +109,7 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
             process="pipeline",
             factory_path=f"{_PKG}.stages.create_vocoder_executor",
             factory=FactoryArgs(dtype="bfloat16"),
-            gpu=0,
+            gpu=_DEFAULT_STAGE_GPU,
             terminal=True,
             can_accept_stream_before_payload=True,
         ),
@@ -107,11 +118,26 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
             process="pipeline",
             factory_path=f"{_PKG}.stages.create_sglang_tts_engine_executor",
             factory=FactoryArgs(dtype="bfloat16"),
-            gpu=0,
+            gpu=_DEFAULT_STAGE_GPU,
             next="vocoder",
             stream_to=["vocoder"],
         ),
     ]
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        env_defaults = super().resolved_stage_env_defaults(stage_name)
+        process = stage_process_name(self.stage_named(stage_name))
+        written = "HIPBLASLT_WORKSPACE_SIZE" in self.env_defaults or any(
+            "HIPBLASLT_WORKSPACE_SIZE" in stage.env
+            for stage in self.stages
+            if stage_process_name(stage) == process
+        )
+        if current_platform.is_rocm() and not written and is_gfx942_supported():
+            # note (ericligit05): hipBLASLt's split-K GEMMs hang captured graphs on gfx942 when they share a handle, and a 1 KiB workspace leaves them no room.
+            env_defaults["HIPBLASLT_WORKSPACE_SIZE"] = ROCM_HIPBLASLT_WORKSPACE_KIB
+        else:
+            pass
+        return env_defaults
 
     def preprocessing_in_own_process(self) -> bool:
         stages = {stage.name: stage for stage in self.stages}
@@ -123,6 +149,12 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
         # loads its own prompt frontend and ships prepared tensors in the payload.
         if stage_name == "preprocessing" and self.preprocessing_in_own_process():
             kwargs["load_frontend"] = True
+        else:
+            pass
+        if stage_name == "tts_engine":
+            kwargs["shares_vocoder_process"] = stage_process_name(
+                self.stage_named(stage_name)
+            ) == stage_process_name(self.stage_named("vocoder"))
         else:
             pass
         if stage_name == "vocoder":
@@ -170,8 +202,10 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
         else:
             pass
         if stage_name == "tts_engine":
+            # note (XXXXRT666): a running row that joins a prefill is computed in another graph, whose rounding depends on the batch, so the engine decodes step by step.
             return {
                 **kwargs,
+                "async_decode": False,
                 "server_args_overrides": {"enable_deterministic_inference": True},
             }
         else:

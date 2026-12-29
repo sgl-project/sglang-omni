@@ -30,7 +30,7 @@ def audio_waveform_payload(
 ) -> dict[str, bytes | list[int] | str | int]:
     """Serialize a waveform into the relay payload format.
 
-    With ``keep_channels`` a rank-2 ``[channels, samples]`` waveform keeps its
+    With keep_channels a rank-2 [channels, samples] waveform keeps its
     shape (for natively multi-channel codecs); otherwise it is flattened to
     mono-style rank-1, preserving the historical behavior.
     """

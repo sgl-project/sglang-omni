@@ -23,7 +23,7 @@ class PlatformWithoutFusedAdd:
 
 
 def test_platforms_without_a_fused_add_kernel_keep_torch() -> None:
-    """Binding must leave both call sites on ``F.rms_norm``: the plain norm is
+    """Binding must leave both call sites on F.rms_norm: the plain norm is
     bit-identical to the call it replaced, and the residual variant adds before
     normalizing.
     """
@@ -51,8 +51,8 @@ def test_the_npu_platform_binds_the_fused_kernels(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The binding has to come from the platform itself: a plain norm reaches
-    ``npu_rms_norm`` with the cached unit gamma, and the residual call returns
-    the kernel's summed residual rather than ``rstd``.
+    npu_rms_norm with the cached unit gamma, and the residual call returns
+    the kernel's summed residual rather than rstd.
     """
     gammas: list[torch.Tensor] = []
     normalized = torch.randn(4, WIDTH)

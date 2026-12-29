@@ -6,7 +6,7 @@ from sglang_omni.platforms import current_platform
 
 class ISTFT(nn.Module):
     """
-    Custom implementation of ISTFT since torch.istft doesn't allow custom padding (other than `center=True`) with
+    Custom implementation of ISTFT since torch.istft doesn't allow custom padding (other than center=True) with
     windowing. This is because the NOLA (Nonzero Overlap Add) check fails at the edges.
     See issue: https://github.com/pytorch/pytorch/issues/62323
     Specifically, in the context of neural vocoding we are interested in "same" padding analogous to CNNs.
@@ -125,8 +125,8 @@ class ISTFT(nn.Module):
             audio_buffer (Tensor): [Streaming Input/State] The audio overlap buffer from the previous chunk.
                             Shape: (B, win_length - hop_length)
             window_buffer (Tensor): [Streaming Input/State] The window overlap buffer from the previous chunk.
-            streaming: If `True`, the function operates in streaming mode, processing `spec` as a single chunk.
-            last_chunk: When `streaming=True` and `last_chunk=True`, the function can perform final "flush" operations
+            streaming: If True, the function operates in streaming mode, processing spec as a single chunk.
+            last_chunk: When streaming=True and last_chunk=True, the function can perform final "flush" operations
 
         Returns:
             Tensor: Reconstructed time-domain signal of shape (B, L), where L is the length of the output signal.

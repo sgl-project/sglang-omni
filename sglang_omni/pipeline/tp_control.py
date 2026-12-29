@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import queue as queue_mod
+import time
 from dataclasses import dataclass
 from multiprocessing.queues import Queue
 
@@ -83,44 +84,42 @@ class TPLeaderFanout:
         for q in self.follower_abort_queues:
             q.put_nowait(msg)
 
-    async def collect_admin_results(
-        self,
-        op_id: str,
-        *,
-        timeout_s: float = 60.0,
-    ) -> list[AdminResultMessage]:
-        """Collect one admin result from every TP follower."""
+    def wait_for_follower_result(
+        self, result_queue: Queue[AdminResultMessage], op_id: str, deadline: float
+    ) -> AdminResultMessage:
+        while True:
+            remaining_seconds = deadline - time.monotonic()
+            if remaining_seconds > 0.0:
+                message = result_queue.get(timeout=remaining_seconds)
+            else:
+                message = result_queue.get_nowait()
+            if not isinstance(message, AdminResultMessage):
+                raise ValueError(
+                    f"Unexpected TP follower admin result: {type(message).__name__}"
+                )
+            elif message.result.op_id == op_id:
+                return message
+            else:
+                logger.debug(
+                    f"Ignoring stale TP follower admin result: {message.result.op_id} != {op_id}"
+                )
+
+    async def collect_admin_results_with_errors(
+        self, op_id: str, *, timeout_s: float = 60.0
+    ) -> list[AdminResultMessage | BaseException]:
         if not self.follower_admin_result_queues:
             return []
         else:
             pass
-
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
         loop = asyncio.get_running_loop()
         tasks = [
             loop.run_in_executor(
-                None,
-                lambda q=q: q.get(timeout=timeout_s),
+                None, self.wait_for_follower_result, result_queue, op_id, deadline
             )
-            for q in self.follower_admin_result_queues
+            for result_queue in self.follower_admin_result_queues
         ]
-        raw_results = await asyncio.gather(*tasks)
-        results: list[AdminResultMessage] = []
-        for msg in raw_results:
-            if not isinstance(msg, AdminResultMessage):
-                raise ValueError(
-                    f"Unexpected TP follower admin result: {type(msg).__name__}"
-                )
-            else:
-                pass
-            if msg.result.op_id != op_id:
-                raise ValueError(
-                    "Unexpected TP follower admin op id: "
-                    f"{msg.result.op_id} != {op_id}"
-                )
-            else:
-                pass
-            results.append(msg)
-        return results
+        return list(await asyncio.gather(*tasks, return_exceptions=True))
 
     def close(self) -> None:
         self.follower_work_queues.clear()

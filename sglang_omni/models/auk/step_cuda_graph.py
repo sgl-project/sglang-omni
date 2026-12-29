@@ -296,6 +296,7 @@ class AuKStepCudaGraphRunner:
         x: torch.Tensor,
         time: torch.Tensor,
     ) -> CapturedStep | None:
+        self.module.empty_cache()
         free, _ = self.module.mem_get_info(self.device)
         if free < self.min_free_bytes:
             logger.warning(

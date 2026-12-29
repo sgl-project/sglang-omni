@@ -51,8 +51,8 @@ class MingOmniTalkerConfig:
     def from_pretrained_dir(cls, model_dir: str) -> MingOmniTalkerConfig:
         """Load config from a talker checkpoint directory.
 
-        Reads ``<model_dir>/config.json`` for the top-level talker config
-        and ``<model_dir>/llm/config.json`` for the Qwen2 backbone config.
+        Reads <model_dir>/config.json for the top-level talker config
+        and <model_dir>/llm/config.json for the Qwen2 backbone config.
         """
         model_dir = Path(model_dir)
 

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Profiler views: per-request timeline, stage breakdown, hop breakdown.
 
-Reads JSONL events emitted by :mod:`sglang_omni.profiler.event_recorder`.
-Input may be a single file, a directory of ``events_*_<pid>.jsonl``, or a
+Reads JSONL events emitted by sglang_omni.profiler.event_recorder.
+Input may be a single file, a directory of events_*_<pid>.jsonl, or a
 list of either. Framework-free so reports can be regenerated locally.
 """
 
@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 class ProfilerCompleteness(TypedDict):
     state: Literal["complete", "incomplete", "unknown"]
     complete: bool
-    scope: str
+    scope: Literal["event_storage", "sampled_event_storage", "mixed", "unknown"]
     expected_status_files: int
     found_status_files: int
     missing_status_files: list[str]
@@ -93,8 +93,10 @@ def assess_completeness(
     """Assess process-local event storage using its status sidecars.
 
     A report is never considered complete merely because its JSONL files are
-    readable. Missing or malformed sidecars are reported as ``unknown`` and
-    ``complete`` is always false in that case.
+    readable. Missing or malformed sidecars are reported as unknown and
+    complete is always false in that case. Runtime's sampled storage scope
+    covers accepted sampled events written in each process, not every request,
+    session, or audio unit.
     """
     sources = [source] if isinstance(source, (str, Path)) else list(source)
     directory_paths = {
@@ -105,6 +107,8 @@ def assess_completeness(
     incomplete_reasons: set[str] = set()
     event_pids_by_directory: dict[Path, set[str]] = {}
     invalid_event_filename = False
+    invalid_completeness_scope = False
+    completeness_scopes: set[Literal["event_storage", "sampled_event_storage"]] = set()
     for event_path in events:
         match = EVENT_FILENAME_RE.match(event_path.name)
         if match is None:
@@ -145,6 +149,13 @@ def assess_completeness(
                 if not isinstance(status, dict):
                     invalid_status = True
                 else:
+                    status_scope = status.get("completeness_scope")
+                    if status_scope in ("event_storage", "sampled_event_storage"):
+                        completeness_scopes.add(status_scope)
+                    else:
+                        invalid_status = True
+                        invalid_completeness_scope = True
+                        incomplete_reasons.add("invalid_completeness_scope")
                     reasons = status.get("incomplete_reasons")
                     counters = (
                         "accepted_events",
@@ -161,7 +172,6 @@ def assess_completeness(
                     )
                     if (
                         not isinstance(status.get("complete"), bool)
-                        or status.get("completeness_scope") != "event_storage"
                         or not isinstance(reasons, list)
                         or any(
                             not isinstance(status.get(counter), int)
@@ -190,6 +200,12 @@ def assess_completeness(
                         else:
                             pass
                 found_status_files += 1
+
+    if len(completeness_scopes) > 1:
+        incomplete_status = True
+        incomplete_reasons.add("mixed_completeness_scopes")
+    else:
+        pass
 
     if status_without_event_file:
         incomplete_reasons.add("status_without_event_file")
@@ -223,10 +239,16 @@ def assess_completeness(
     else:
         state = "complete"
 
+    if len(completeness_scopes) > 1:
+        report_scope = "mixed"
+    elif invalid_completeness_scope or not completeness_scopes:
+        report_scope = "unknown"
+    else:
+        report_scope = next(iter(completeness_scopes))
     return {
         "state": state,
         "complete": state == "complete",
-        "scope": "event_storage",
+        "scope": report_scope,
         "expected_status_files": len(expected_status_paths),
         "found_status_files": found_status_files,
         "missing_status_files": missing_status_files,
@@ -237,7 +259,7 @@ def assess_completeness(
 def load_events(
     source: str | Path | Iterable[str | Path],
 ) -> list[dict[str, JsonValue]]:
-    """Return all events sorted by ``timestamp_ns`` (stable)."""
+    """Return all events sorted by timestamp_ns (stable)."""
     events = list(iter_events(source))
     events.sort(key=lambda e: e.get("timestamp_ns", 0))
     return events
@@ -283,7 +305,7 @@ class RequestTimeline:
         return (t1 - t0) / 1e6
 
     def to_relative(self) -> list[dict[str, JsonValue]]:
-        """Return events with an added ``t_rel_ms`` field anchored at t0."""
+        """Return events with an added t_rel_ms field anchored at t0."""
         if not self.events:
             return []
         else:
@@ -301,7 +323,7 @@ class RequestTimeline:
 def reconstruct_timelines(
     source: str | Path | Iterable[str | Path],
 ) -> dict[str, RequestTimeline]:
-    """Group every event by ``request_id`` into a per-request timeline."""
+    """Group every event by request_id into a per-request timeline."""
     events = load_events(source)
     grouped: dict[str, list[dict[str, JsonValue]]] = defaultdict(list)
     for ev in events:
@@ -381,7 +403,7 @@ class StageBreakdownRow:
 
 
 def percentile(values: list[float], q: float) -> float:
-    """Linear-interpolation percentile. q in [0, 1]. ``values`` is sorted."""
+    """Linear-interpolation percentile. q in [0, 1]. values is sorted."""
     if not values:
         return 0.0
     else:
@@ -526,10 +548,10 @@ def hop_breakdown(
     *,
     source: str | Path | Iterable[str | Path] | None = None,
 ) -> list[HopBreakdownRow]:
-    """Pair `stage_hop_sent` / `stage_input_received` and stream-chunk variants.
+    """Pair stage_hop_sent / stage_input_received and stream-chunk variants.
 
-    Matching is keyed by ``(request_id, src_stage, dst_stage, chunk_id?)``.
-    ``chunk_id`` distinguishes stream-chunk hops; payload hops have none.
+    Matching is keyed by (request_id, src_stage, dst_stage, chunk_id?).
+    chunk_id distinguishes stream-chunk hops; payload hops have none.
     """
     if timelines is None:
         if source is None:

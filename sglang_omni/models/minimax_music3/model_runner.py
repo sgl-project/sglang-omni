@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import torch
 from sglang.srt.managers.schedule_batch import FINISH_ABORT
-from sglang.srt.utils.common import async_h2d
+from sglang.srt.utils import async_h2d
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
@@ -629,7 +629,12 @@ class MiniMaxMusic3ModelRunner(ModelRunner["MiniMaxMusic3SGLangRequestData"]):
     ) -> None:
         chunk = ar_state.frames.concatenate(window.start, window.end)
         self.dump_chunk(chunk, ar_state.seed, window)
-        torch.get_device_module(chunk.device).current_stream(chunk.device).synchronize()
+        if chunk.device.type == "cpu":
+            pass
+        else:
+            torch.get_device_module(chunk.device).current_stream(
+                chunk.device
+            ).synchronize()
         ar_state.pending_chunks.append(
             (
                 chunk,

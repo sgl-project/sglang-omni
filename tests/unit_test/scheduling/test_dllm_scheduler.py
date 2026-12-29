@@ -13,6 +13,7 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 from sglang.srt.dllm.config import DllmConfig
+from sglang.srt.managers.req_types import BaseFinishReason
 from sglang.srt.managers.schedule_batch import ReqKvInfo
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
@@ -21,6 +22,7 @@ from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.test.tree_slots import tree_slots_of
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.scheduling import dllm_scheduler as dllm_scheduler_module
@@ -59,6 +61,9 @@ class ReqDouble:
 
     def finished(self) -> bool:
         return self.is_finished or self.finished_reason is not None
+
+    def finish_outside_step(self, reason: BaseFinishReason) -> None:
+        self.finished_reason = reason
 
 
 def make_scheduler(
@@ -383,7 +388,7 @@ def chunked_scheduler() -> DllmScheduler:
             req_to_token_pool=scheduler.req_to_token_pool,
             token_to_kv_pool_allocator=scheduler.token_to_kv_pool_allocator,
             page_size=1,
-            tree_components=(ComponentType.FULL,),
+            tree_slots=tree_slots_of((ComponentType.FULL,)),
         )
     )
     scheduler.chunked_prefill_size = 32

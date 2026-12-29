@@ -1,0 +1,1106 @@
+import Combine
+import SwiftUI
+import VoxtBridge
+import VoxtDesign
+#if os(iOS)
+import UIKit
+#endif
+
+/// The Voxt voice-first keyboard: Liquid Glass top mode rail / live status pill,
+/// centered monochrome voice stage with live waveform, and native-feeling Liquid Glass
+/// utility dock with dynamic return key and long-press globe switcher.
+public struct KeyboardView: View {
+    let model: KeyboardModel
+    @StateObject private var observer: KeyboardModelStructureObserver
+    /// Whether to show the next-keyboard key (`UIInputViewController.needsInputModeSwitchKey`).
+    let showsNextKeyboard: Bool
+    let nextKeyboard: () -> Void
+    /// Optional contextual label for the Return key (e.g. Send, Search, Go, Done, Next).
+    let returnKeyTitle: String?
+    /// True when the Return key represents a primary submission action (Send/Search/Go).
+    let returnKeyProminent: Bool
+    #if os(iOS)
+    /// Optional native UIButton factory for long-press system keyboard picker (`handleInputModeList`).
+    let makeNextKeyboardButton: (() -> UIButton)?
+    #endif
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var stageNamespace
+    @State private var touching = false
+    @State private var inviteBreath = false
+    @GestureState private var orbPressing = false
+    @State private var dragBase: DictationFeature = .transcribe
+
+    /// How far the finger slides before the side changes.
+    static let sideDistance: CGFloat = 36
+
+    private var theme: VoxtTheme {
+        VoxtTheme(colorScheme: scheme, contrast: contrast)
+    }
+
+    #if os(iOS)
+    public init(
+        model: KeyboardModel,
+        showsNextKeyboard: Bool,
+        nextKeyboard: @escaping () -> Void,
+        returnKeyTitle: String? = nil,
+        returnKeyProminent: Bool = false,
+        makeNextKeyboardButton: (() -> UIButton)? = nil
+    ) {
+        self.model = model
+        _observer = StateObject(wrappedValue: KeyboardModelStructureObserver(model: model))
+        self.showsNextKeyboard = showsNextKeyboard
+        self.nextKeyboard = nextKeyboard
+        self.returnKeyTitle = returnKeyTitle
+        self.returnKeyProminent = returnKeyProminent
+        self.makeNextKeyboardButton = makeNextKeyboardButton
+    }
+    #else
+    public init(
+        model: KeyboardModel,
+        showsNextKeyboard: Bool,
+        nextKeyboard: @escaping () -> Void,
+        returnKeyTitle: String? = nil,
+        returnKeyProminent: Bool = false
+    ) {
+        self.model = model
+        _observer = StateObject(wrappedValue: KeyboardModelStructureObserver(model: model))
+        self.showsNextKeyboard = showsNextKeyboard
+        self.nextKeyboard = nextKeyboard
+        self.returnKeyTitle = returnKeyTitle
+        self.returnKeyProminent = returnKeyProminent
+    }
+    #endif
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            topBar
+                .frame(height: 42)
+                .padding(.top, 10)
+                .padding(.horizontal, 12)
+            Spacer(minLength: 4)
+            centerStage
+                .animation(VoxtMotion.resolved(VoxtMotion.stage, reduceMotion: reduceMotion), value: stageKey)
+            Spacer(minLength: 4)
+            dock
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+        }
+        .frame(maxWidth: 600, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.voxtTheme, theme)
+        .tint(theme.colors.ink.color)
+        .environment(\.locale, AppLocalization.locale(for: model.language))
+        .onAppear(perform: model.appear)
+        .onChange(of: ObjectIdentifier(model)) { _, _ in
+            observer.bind(model)
+        }
+        .onDisappear {
+            touching = false
+            model.disappear()
+        }
+        .onChange(of: model.canUndo) { oldValue, newValue in
+            if !oldValue && newValue {
+                VoxtHaptics.success()
+            }
+        }
+        .onChange(of: model.isRecording) { oldValue, newValue in
+            if !oldValue && newValue && !touching {
+                VoxtHaptics.mediumImpact()
+            }
+        }
+    }
+
+    private var stageKey: Int {
+        if model.stage == .listening { return 1 }
+        switch model.status {
+        case .processing: return 2
+        case .off: return 3
+        case .needsFullAccess: return 4
+        default: return 0
+        }
+    }
+
+    // MARK: - Top Liquid Glass Bar
+
+    @ViewBuilder
+    private var topBar: some View {
+        VoxtGlassContainer(spacing: 12) {
+            if model.stage == .listening {
+                HStack(spacing: 8) {
+                    Button {
+                        let next: DictationFeature = model.choice == .transcribe ? .translate : .transcribe
+                        VoxtHaptics.selection()
+                        model.select(next)
+                    } label: {
+                        VoxtStatusPill(
+                            model.choice == .translate ? K("Translate") : K("Transcribe"),
+                            useGlass: true,
+                            leading: { VoxtRecordingDot() },
+                            trailing: { VoxtElapsedTimer(since: model.startedAt) }
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .voxtGlassID("kb.top", in: stageNamespace)
+
+                    if let rawDevice = model.activeInputDevice {
+                        let label = AudioInputDisplay.shortLabel(for: rawDevice)
+                        if !label.isEmpty {
+                            HStack(spacing: 4) {
+                                Image(systemName: AudioInputDisplay.symbolName(for: rawDevice))
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(label)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                            .padding(.horizontal, 9)
+                            .frame(height: 28)
+                            .background(
+                                Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.88) : Color.white.opacity(0.88))
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+                            )
+                            .accessibilityIdentifier("keyboard.micBadge")
+                        }
+                    }
+                }
+            } else {
+                switch model.status {
+                case .processing(let translating):
+                    VoxtStatusPill(
+                        translating ? K("Translate") : K("Transcribe"),
+                        useGlass: true,
+                        leading: {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                    )
+                    .voxtGlassID("kb.top", in: stageNamespace)
+
+                case .needsFullAccess:
+                    Text("Voxt")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .padding(.horizontal, 14)
+                        .frame(height: 30)
+                        .background(Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.92) : Color.white.opacity(0.92)))
+                        .overlay(Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
+                        .voxtGlassID("kb.top", in: stageNamespace)
+
+                default:
+                    let active = model.stage == .choosing ? model.choice : model.preferredChoice
+                    // Balanced 3-zone top rail: Open Voxt (top-left), Mode Switcher (center),
+                    // and wide Delete ⌫ pill (top-right, ~150 pt away from bottom-right Return/Send).
+                    ZStack {
+                        VoxtSegmentedControl(
+                            options: [
+                                VoxtSegmentOption(.transcribe, title: K("Transcribe")),
+                                VoxtSegmentOption(.translate, title: K("Translate")),
+                            ],
+                            selection: Binding(
+                                get: { active },
+                                set: { newChoice in
+                                    guard model.stage != .choosing else { return }
+                                    model.select(newChoice)
+                                }
+                            ),
+                            style: .glass,
+                            isEnabled: model.stage != .choosing
+                        )
+                        .voxtGlassID("kb.top", in: stageNamespace)
+
+                        if model.stage == nil {
+                            HStack {
+                                VoxtDockKey(
+                                    style: .standard,
+                                    width: 48,
+                                    height: 40,
+                                    isCapsule: true,
+                                    accessibilityLabel: K("Open Voxt"),
+                                    action: model.openMainApp
+                                ) {
+                                    Image(systemName: "arrow.up.forward.app")
+                                        .font(.system(size: 16.5, weight: .medium))
+                                }
+
+                                Spacer()
+
+                                VoxtRepeatingDockKey(
+                                    width: 56,
+                                    height: 40,
+                                    isCapsule: true,
+                                    accessibilityLabel: K("Delete"),
+                                    action: model.deleteBackward
+                                )
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        }
+    }
+
+    // MARK: - Center Voice Stage
+
+    @ViewBuilder
+    private var centerStage: some View {
+        if model.stage == .listening {
+            listeningStage
+        } else {
+            switch model.status {
+            case .processing(let translating):
+                processingStage(translating: translating)
+            case .off:
+                offStage
+            case .needsFullAccess:
+                fullAccessStage
+            default:
+                readyStage
+            }
+        }
+    }
+
+    private var readyStage: some View {
+        VStack(spacing: 8) {
+            // The orb sits outside the glass container: inside it, "Speak" took the trash button's accessibility frame,
+            // so Voice Control's "tap Speak" deleted the kept take.
+            ZStack {
+                VoxtGlassContainer(spacing: 16) {
+                    HStack(spacing: 18) {
+                        if model.saved != nil {
+                            if case .failed = model.status {
+                                VoxtIconButton(
+                                    symbol: "clock",
+                                    style: .glass,
+                                    diameter: 46,
+                                    accessibilityLabel: K("History")
+                                ) {
+                                    VoxtHaptics.lightImpact()
+                                    model.openHistory()
+                                }
+                            } else {
+                                VoxtIconButton(
+                                    symbol: "trash",
+                                    style: .glass,
+                                    diameter: 46,
+                                    accessibilityLabel: K("Delete")
+                                ) {
+                                    VoxtHaptics.lightImpact()
+                                    model.discardSaved()
+                                }
+                            }
+                        }
+
+                        Color.clear.frame(width: 108, height: 104)
+
+                        if model.saved != nil {
+                            // Offer 1-tap retry for both failed AND cancelled saved takes (symmetric stage).
+                            VoxtIconButton(
+                                symbol: "arrow.clockwise",
+                                style: .elevated,
+                                diameter: 46,
+                                accessibilityLabel: K("Retry")
+                            ) {
+                                VoxtHaptics.lightImpact()
+                                model.retry()
+                            }
+                        }
+                    }
+                }
+                heroOrb
+            }
+            captionArea
+                .animation(VoxtMotion.resolved(.spring(response: 0.28, dampingFraction: 0.86), reduceMotion: reduceMotion), value: captionTransitionKey)
+        }
+        .padding(.horizontal, VoxtSpacing.sp4)
+    }
+
+    private var captionTransitionKey: String {
+        if let s = model.dictionarySuggestion { return "dict:\(s.term)" }
+        if let l = model.learnedDictionaryTerm { return "learned:\(l)" }
+        if model.recoveryText != nil { return "recovery" }
+        return String(describing: model.caption)
+    }
+
+    private var heroOrb: some View {
+        let activeChoosing = model.stage == .choosing
+        return ZStack {
+            // Subtle breathing halo gently invites the thumb without visual noise.
+            KeyboardHeroOrbHalo(
+                model: model,
+                activeChoosing: activeChoosing,
+                inviteBreath: inviteBreath,
+                reduceMotion: reduceMotion
+            )
+
+            Image(systemName: "mic.fill")
+                .font(.system(size: 27, weight: .semibold))
+                .foregroundStyle(theme.colors.onInk.color)
+                .frame(width: 82, height: 82)
+                .background(Circle().fill(theme.colors.ink.color))
+                .shadow(
+                    color: .black.opacity(touching ? (theme.isDark ? 0.24 : 0.12) : (theme.isDark ? 0.42 : 0.16)),
+                    radius: touching ? 6 : 14,
+                    y: touching ? 2 : 6
+                )
+        }
+        .onAppear {
+            guard !reduceMotion else { return }
+            inviteBreath = true
+        }
+        .scaleEffect(touching && !reduceMotion ? 0.93 : 1.0)
+        .animation(VoxtMotion.resolved(.spring(response: 0.22, dampingFraction: 0.72), reduceMotion: reduceMotion), value: touching)
+        .frame(width: 108, height: 104)
+        .contentShape(Circle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .updating($orbPressing) { _, state, _ in
+                    state = true
+                }
+                .onChanged { _ in
+                    if !touching {
+                        touching = true
+                        VoxtHaptics.mediumImpact()
+                        model.press()
+                    }
+                }
+                .onEnded { _ in
+                    endOrbTouch()
+                }
+        )
+        .onChange(of: model.isHoldToTalkActive) { _, active in
+            if active {
+                VoxtHaptics.lightImpact()
+            }
+        }
+        .onChange(of: orbPressing) { _, active in
+            if !active {
+                endOrbTouch()
+            }
+        }
+        .onDisappear {
+            touching = false
+        }
+        .accessibilityElement()
+        .accessibilityLabel(K("Speak"))
+        .accessibilityHint(K("Tap to start and stop, or hold to speak and release to finish."))
+        .accessibilityAction {
+            model.press()
+            model.release()
+        }
+    }
+
+    @ViewBuilder
+    private var captionArea: some View {
+        switch model.caption {
+        case .choosing:
+            Text(model.isHoldToTalkActive
+                 ? K("Release to finish")
+                 : K("Hold to speak, or tap to keep going"))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(model.isHoldToTalkActive ? theme.colors.textPrimary.color : theme.colors.textSecondary.color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(minHeight: 26)
+
+        case .warning(let alert, let undo):
+            HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 11.5))
+                    Text(withSavedNotice(alert))
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                }
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .padding(.horizontal, VoxtSpacing.sp3)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(theme.colors.warningSoft.color))
+                .frame(minHeight: 26)
+
+                if undo {
+                    VoxtKeyPill(K("Undo"), symbol: "arrow.uturn.backward") {
+                        model.undo()
+                    }
+                }
+            }
+
+        case .undo:
+            if model.showPausedWhileClosedPill {
+                pausedWhileClosedPill
+            } else {
+                VoxtKeyPill(K("Undo"), symbol: "arrow.uturn.backward") {
+                    model.undo()
+                }
+            }
+
+        case .speak:
+            if model.showPausedWhileClosedPill {
+                pausedWhileClosedPill
+            } else if let suggestion = model.dictionarySuggestion {
+                dictionarySuggestionPill(suggestion)
+            } else if let learned = model.learnedDictionaryTerm {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                    Text(String(format: K("Added \"%@\" to Dictionary"), learned))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .frame(minHeight: 26)
+            } else if let recovered = model.recoveryText {
+                HStack(spacing: 8) {
+                    VoxtKeyPill(K("Insert"), symbol: "text.insert") {
+                        VoxtHaptics.lightImpact()
+                        model.insertRecovery()
+                    }
+                    VoxtKeyPill(K("Copy"), symbol: "doc.on.doc") {
+                        #if os(iOS)
+                        UIPasteboard.general.string = recovered
+                        #endif
+                        model.dismissRecovery()
+                    }
+                }
+            } else {
+                Text(model.saved != nil && model.status == .ready ? K("Saved in History") : K("Tap to speak"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .frame(minHeight: 26)
+            }
+        }
+    }
+
+    private var pausedWhileClosedPill: some View {
+        HStack(spacing: 6) {
+            Text(K("Paused while closed"))
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(theme.colors.textSecondary.color)
+                .lineLimit(1)
+
+            Button {
+                VoxtHaptics.lightImpact()
+                model.openKeyboardMicSettings()
+            } label: {
+                HStack(spacing: 3) {
+                    Text(K("Keep recording"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .bold))
+                }
+                .foregroundStyle(theme.colors.onInk.color)
+                .padding(.horizontal, 9)
+                .frame(height: 22)
+                .background(Capsule().fill(theme.colors.ink.color))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("keyboard.pausedWhileClosed.settings")
+
+            Button {
+                VoxtHaptics.lightImpact()
+                model.dismissPausedWhileClosedPill()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(K("Dismiss"))
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 5)
+        .frame(height: 30)
+        .background(Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.94) : Color.white.opacity(0.94)))
+        .overlay(Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
+        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+    }
+
+    private func dictionarySuggestionPill(_ suggestion: DictionarySuggestion) -> some View {
+        let pairText = suggestion.term
+        return HStack(spacing: 6) {
+            Image(systemName: "text.badge.plus")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(theme.colors.textSecondary.color)
+
+            Text(pairText)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Button {
+                VoxtHaptics.success()
+                model.acceptDictionarySuggestion()
+            } label: {
+                Text(K("Add to Dictionary"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(theme.colors.onInk.color)
+                    .padding(.horizontal, 9)
+                    .frame(height: 22)
+                    .background(Capsule().fill(theme.colors.ink.color))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                VoxtHaptics.lightImpact()
+                model.dismissDictionarySuggestion()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(K("Dismiss"))
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 5)
+        .frame(height: 30)
+        .background(Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.94) : Color.white.opacity(0.94)))
+        .overlay(Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
+        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+    }
+
+    private var listeningStage: some View {
+        VStack(spacing: 8) {
+            VoxtGlassContainer(spacing: 16) {
+                // One cancel button outside ViewThatFits: a copy per layout would lose the armed "Discard?" state
+                // when the wider pill makes the layout switch.
+                HStack(spacing: 14) {
+                    listeningCancelButton
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 14) {
+                            listeningCapsule(width: 212)
+                            Color.clear
+                                .frame(width: 48, height: 48)
+                                .accessibilityHidden(true)
+                        }
+                        listeningCapsule(width: 196)
+                    }
+                }
+            }
+
+            if !model.liveTranscript.isEmpty {
+                Text(LiveTranscriptWindow.tailDisplay(model.liveTranscript, maxChars: 160))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 26)
+            } else if model.noisyEnvironmentNudge {
+                Button {
+                    VoxtHaptics.mediumImpact()
+                    model.acceptNoisyNudge()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(K("Too noisy — open Voxt for noise cancel"))
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                        Image(systemName: "arrow.up.forward")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .padding(.horizontal, 12)
+                    .frame(height: 26)
+                    .background(Capsule().fill(theme.colors.warningSoft.color))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("keyboard.noisyNudge")
+            } else if model.isConnectingMic {
+                Text(K("Connecting mic…"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .frame(minHeight: 26)
+            } else {
+                Text(K("Tap to finish"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .frame(minHeight: 26)
+            }
+
+            if !model.note.isEmpty {
+                Text(model.note)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .padding(.horizontal, 12)
+            }
+        }
+        .padding(.horizontal, VoxtSpacing.sp4)
+    }
+
+    private var listeningCancelButton: some View {
+        VoxtCancelConfirmButton(
+            cancelAccessibilityLabel: K("Cancel"),
+            confirmTitle: K("Discard?"),
+            height: 48
+        ) {
+            model.cancel()
+        }
+        .voxtGlassID("kb.cancel", in: stageNamespace)
+    }
+
+    private func listeningCapsule(width: CGFloat) -> some View {
+        KeyboardListeningCapsule(
+            model: model,
+            width: width,
+            accessibilityLabel: K("Finish")
+        ) {
+            VoxtHaptics.mediumImpact()
+            model.finish()
+        }
+    }
+
+    private func processingStage(translating: Bool) -> some View {
+        VStack(spacing: 8) {
+            VoxtGlassContainer(spacing: 16) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) {
+                        processingCancelButton
+                        processingCapsule(translating: translating, width: 196)
+                        Color.clear
+                            .frame(width: 48, height: 48)
+                            .accessibilityHidden(true)
+                    }
+                    HStack(spacing: 12) {
+                        processingCancelButton
+                        processingCapsule(translating: translating, width: 184)
+                    }
+                }
+            }
+
+            Text(K("Tap to cancel"))
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(theme.colors.textSecondary.color)
+                .frame(minHeight: 26)
+        }
+        .padding(.horizontal, VoxtSpacing.sp4)
+    }
+
+    private var processingCancelButton: some View {
+        VoxtIconButton(
+            symbol: "xmark",
+            style: .glass,
+            diameter: 48,
+            accessibilityLabel: K("Cancel")
+        ) {
+            VoxtHaptics.lightImpact()
+            model.cancelProcessing()
+        }
+        .voxtGlassID("kb.cancel", in: stageNamespace)
+    }
+
+    private func processingCapsule(translating: Bool, width: CGFloat) -> some View {
+        VoxtVoiceCaptureCapsule(
+            mode: .processing(label: !model.waitingMessage.isEmpty ? model.waitingMessage : translating ? K("Translating…") : K("Transcribing…")),
+            width: width,
+            height: 54,
+            accessibilityLabel: K("Tap to cancel")
+        ) {
+            VoxtHaptics.lightImpact()
+            model.cancelProcessing()
+        }
+    }
+
+    private var offStage: some View {
+        // Serene, unified monochrome orb: tapping wakes Voxt once and automatically
+        // starts recording the instant the user returns to their app.
+        Button {
+            VoxtHaptics.mediumImpact()
+            model.activateApp()
+        } label: {
+            VStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.standard)
+                        .frame(width: 90, height: 90)
+                        .opacity(0.65)
+
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 25, weight: .semibold))
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                        .frame(width: 78, height: 78)
+                        .background(Circle().fill(theme.isDark ? Color(white: 0.14, opacity: 0.94) : Color.white.opacity(0.96)))
+                        .overlay(Circle().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
+                        .shadow(color: .black.opacity(theme.isDark ? 0.30 : 0.08), radius: 10, y: 4)
+                }
+                .frame(width: 106, height: 106)
+
+                Text(K("Open Voxt once so iOS keeps the mic ready"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+                    .frame(minHeight: 26)
+                    .padding(.horizontal, VoxtSpacing.sp5)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(K("Open Voxt"))
+    }
+
+    private var fullAccessStage: some View {
+        VStack(spacing: VoxtSpacing.sp2) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .frame(width: 44, height: 44)
+                .voxtGlass(.regular, in: Circle())
+
+            Text(K("Allow Full Access"))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(theme.colors.textPrimary.color)
+
+            Text(K("Settings → General → Keyboard → Keyboards → Voxt"))
+                .font(.system(size: 12.5))
+                .foregroundStyle(theme.colors.textSecondary.color)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .padding(.horizontal, VoxtSpacing.sp6)
+        }
+    }
+
+    private func endOrbTouch() {
+        guard touching else { return }
+        touching = false
+        if model.isRecording {
+            VoxtHaptics.lightImpact()
+        }
+        model.release()
+    }
+
+    // MARK: - Slide selection
+
+    static func choice(for translation: CGSize) -> DictationFeature {
+        choice(for: translation, startingFrom: .transcribe)
+    }
+
+    static func choice(for translation: CGSize, startingFrom base: DictationFeature) -> DictationFeature {
+        if translation.width > sideDistance { return .translate }
+        if translation.width < -sideDistance { return .transcribe }
+        return base
+    }
+
+    // MARK: - Spacious Corner Utility Dock (Globe Bottom-Left, Labeled Return/Send Bottom-Right; Open Voxt Top-Left, Delete Top-Right)
+
+    private var dock: some View {
+        let returnLabel = returnKeyTitle ?? K("Return")
+        let keyHeight: CGFloat = 44
+        let globeWidth: CGFloat = 54
+        let hasExplicitReturnLabel = !(returnKeyTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let returnWidth: CGFloat = hasExplicitReturnLabel ? 92 : 74
+        return VoxtGlassContainer(spacing: 12) {
+            HStack(spacing: 12) {
+                if showsNextKeyboard {
+                    #if os(iOS)
+                    if let makeNextKeyboardButton {
+                        NativeNextKeyboardKey(
+                            accessibilityLabel: K("Next keyboard"),
+                            height: keyHeight,
+                            makeButton: makeNextKeyboardButton
+                        )
+                        .frame(width: globeWidth, height: keyHeight)
+                    } else {
+                        VoxtDockKey(style: .standard, width: globeWidth, height: keyHeight, isCapsule: true, accessibilityLabel: K("Next keyboard"), action: nextKeyboard) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 17, weight: .medium))
+                        }
+                    }
+                    #else
+                    VoxtDockKey(style: .standard, width: globeWidth, height: keyHeight, isCapsule: true, accessibilityLabel: K("Next keyboard"), action: nextKeyboard) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 17, weight: .medium))
+                    }
+                    #endif
+                } else if model.stage == nil, model.status == .ready, model.availableUpdateBuild != nil {
+                    Button {
+                        VoxtHaptics.lightImpact()
+                        model.openUpdateInMainApp()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.up.circle")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(K("Update"))
+                                .font(.system(size: 13, weight: .medium))
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .background(
+                            Capsule().fill(theme.isDark ? Color(white: 0.16, opacity: 0.92) : Color.white.opacity(0.94))
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(K("Update"))
+                    .accessibilityIdentifier("keyboard.updateHint")
+                    .transition(.opacity)
+                }
+
+                Spacer(minLength: 16)
+
+                VoxtDockKey(
+                    style: returnKeyProminent ? .ink : .standard,
+                    width: returnWidth,
+                    height: keyHeight,
+                    isCapsule: true,
+                    accessibilityLabel: returnLabel,
+                    action: { model.type("\n") }
+                ) {
+                    if let title = returnKeyTitle, !title.isEmpty {
+                        HStack(spacing: 5) {
+                            Text(title)
+                                .font(.system(size: 14, weight: .semibold))
+                                .lineLimit(1)
+                                .fixedSize()
+                            Image(systemName: returnKeyProminent ? "arrow.up" : "return")
+                                .font(.system(size: 13.5, weight: .bold))
+                        }
+                    } else {
+                        Image(systemName: "return")
+                            .font(.system(size: 17, weight: .medium))
+                    }
+                }
+            }
+        }
+        .frame(height: keyHeight)
+    }
+
+    static func localized(_ key: String, language: String) -> String {
+        AppLocalization.string(key, in: Bundle.module, language: language)
+    }
+
+    private func K(_ key: String) -> String {
+        Self.localized(key, language: model.language)
+    }
+
+    private func withSavedNotice(_ alert: String) -> String {
+        if case .failed = model.status, model.saved != nil {
+            return alert + " " + K("Your recording is saved.")
+        }
+        return alert
+    }
+}
+
+/// Observes only structural (non-audio-level) `KeyboardModel` properties so high-frequency
+/// 30–60 Hz level ticks never trigger full `KeyboardView` body, `topBar`, `ViewThatFits`, or `dock` re-renders.
+@MainActor
+final class KeyboardModelStructureObserver: ObservableObject {
+    enum CoarseStatus: Equatable {
+        case needsFullAccess
+        case off
+        case ready
+        case recording
+        case processing(translating: Bool)
+        case failed(String)
+
+        init(_ status: KeyboardModel.Status) {
+            switch status {
+            case .needsFullAccess: self = .needsFullAccess
+            case .off: self = .off
+            case .ready: self = .ready
+            case .recording: self = .recording
+            case .processing(let translating): self = .processing(translating: translating)
+            case .failed(let message): self = .failed(message)
+            }
+        }
+    }
+
+    private var boundID: ObjectIdentifier?
+    private var cancellables: Set<AnyCancellable> = []
+
+    init(model: KeyboardModel) {
+        bind(model)
+    }
+
+    func bind(_ model: KeyboardModel) {
+        let id = ObjectIdentifier(model)
+        guard boundID != id else { return }
+        boundID = id
+        cancellables.removeAll()
+
+        let notify: () -> Void = { [weak self] in
+            self?.objectWillChange.send()
+        }
+
+        model.$status
+            .map(CoarseStatus.init)
+            .removeDuplicates()
+            .dropFirst()
+            .sink { _ in notify() }
+            .store(in: &cancellables)
+
+        let structural: [AnyPublisher<Void, Never>] = [
+            model.$canUndo.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$note.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$recoveryText.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$saved.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$stage.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$choice.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$preferredChoice.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$language.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$startedAt.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$liveTranscript.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$activeInputDevice.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$isConnectingMic.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$availableUpdateBuild.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$noisyEnvironmentNudge.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$isHoldToTalkActive.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$dictionarySuggestion.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$learnedDictionaryTerm.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+        ]
+
+        Publishers.MergeMany(structural)
+            .sink { _ in notify() }
+            .store(in: &cancellables)
+    }
+}
+
+/// Leaf view subscribing exclusively to live recording levels so `KeyboardView` and `ViewThatFits`
+/// stay untouched during 30–60 Hz audio meter updates.
+private struct KeyboardListeningCapsule: View {
+    let model: KeyboardModel
+    let width: CGFloat
+    let accessibilityLabel: String
+    let onFinish: () -> Void
+
+    @State private var level: Float
+
+    init(
+        model: KeyboardModel,
+        width: CGFloat,
+        accessibilityLabel: String,
+        onFinish: @escaping () -> Void
+    ) {
+        self.model = model
+        self.width = width
+        self.accessibilityLabel = accessibilityLabel
+        self.onFinish = onFinish
+        if case .recording(let current) = model.status {
+            _level = State(initialValue: current)
+        } else {
+            _level = State(initialValue: 0)
+        }
+    }
+
+    var body: some View {
+        VoxtVoiceCaptureCapsule(
+            mode: .recording(levels: [], level: level),
+            width: width,
+            height: 54,
+            accessibilityLabel: accessibilityLabel,
+            action: onFinish
+        )
+        .onReceive(model.$status) { status in
+            if case .recording(let next) = status {
+                level = next
+            } else if level != 0 {
+                level = 0
+            }
+        }
+    }
+}
+
+/// Leaf halo ring isolating live audio level scaling during hold-to-talk choosing mode.
+private struct KeyboardHeroOrbHalo: View {
+    let model: KeyboardModel
+    let activeChoosing: Bool
+    let inviteBreath: Bool
+    let reduceMotion: Bool
+
+    @Environment(\.voxtTheme) private var theme
+    @State private var level: Float = 0
+
+    var body: some View {
+        Circle()
+            .strokeBorder(theme.colors.orbHalo.color, lineWidth: VoxtBorder.standard)
+            .frame(width: 96, height: 96)
+            .scaleEffect(activeChoosing ? 1.14 + CGFloat(level) * 0.24 : (inviteBreath && !reduceMotion ? 1.07 : 0.99))
+            .opacity(activeChoosing ? 0.9 : (inviteBreath && !reduceMotion ? 0.35 : 0.72))
+            .animation(
+                activeChoosing
+                    ? VoxtMotion.resolved(VoxtMotion.level, reduceMotion: reduceMotion)
+                    : VoxtMotion.resolved(.easeInOut(duration: 2.6).repeatForever(autoreverses: true), reduceMotion: reduceMotion),
+                value: activeChoosing ? Double(level) : (inviteBreath ? 1.0 : 0.0)
+            )
+            .onReceive(model.$status) { status in
+                guard activeChoosing else { return }
+                if case .recording(let next) = status {
+                    level = next
+                } else if level != 0 {
+                    level = 0
+                }
+            }
+    }
+}
+
+#if os(iOS)
+/// Hosts a real `UIButton` wired to `UIInputViewController.handleInputModeList(from:with:)`
+/// so long-pressing the globe key opens the native iOS keyboard switcher.
+private struct NativeNextKeyboardKey: UIViewRepresentable {
+    let accessibilityLabel: String
+    let height: CGFloat
+    let makeButton: () -> UIButton
+    @Environment(\.voxtTheme) private var theme
+
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        container.backgroundColor = .clear
+        let button = makeButton()
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.accessibilityLabel = accessibilityLabel
+        container.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            button.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            button.topAnchor.constraint(equalTo: container.topAnchor),
+            button.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+        applyStyle(to: button)
+        return container
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        if let button = uiView.subviews.first as? UIButton {
+            button.accessibilityLabel = accessibilityLabel
+            applyStyle(to: button)
+        }
+    }
+
+    private func applyStyle(to button: UIButton) {
+        let config = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+        button.setImage(UIImage(systemName: "globe", withConfiguration: config), for: .normal)
+        button.tintColor = UIColor(theme.colors.textPrimary.color)
+        button.backgroundColor = UIColor(theme.colors.keySurface.color)
+        button.layer.cornerRadius = height / 2
+        button.layer.cornerCurve = .continuous
+        button.layer.borderWidth = VoxtBorder.hairline
+        button.layer.borderColor = UIColor(theme.colors.chromeHairline.color).cgColor
+    }
+}
+#endif

@@ -227,7 +227,9 @@ func (r *historyRepo) DeleteAll(ctx context.Context, kind store.Kind) (int, erro
 	// keeps its trigrams of them until it is merged. Clearing the history
 	// should leave nothing to read there. The entries are gone either way,
 	// so a failed compaction is logged, not returned.
-	if len(rows.Values) > 0 {
+	// Clearing it all also does away with what was deleted just before, the
+	// tasks, with no entry left to delete.
+	if len(rows.Values) > 0 || kind == "" {
 		for _, q := range compaction {
 			if _, err := r.db.Query(ctx, q); err != nil {
 				log.Printf("history: cleared, but could not compact the database: %v", wrap(q, err))

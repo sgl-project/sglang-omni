@@ -6,6 +6,36 @@ These measurements were moved from the [Qwen3-ASR cookbook](../cookbook/qwen3_as
 
 On one H200 over SeedTTS clips, with streamed responses and the prefix cache off, the draft on its defaults raised throughput 1.72x at 1 concurrent request, 1.42x at 4 and 1.22x at 16 on English clips and 1.58x, 1.38x and 1.17x on Chinese clips. It lowered p95 latency by 22–51% from 1 to 16 concurrent requests, with the same WER and CER. On one H100 over SeedTTS English clips with synchronous scheduling, the draft raised throughput 1.90x at 1 concurrent request, 1.56x at 4 and 1.39x at 16. It lowered p95 latency by 26–42% and the p95 of the first streamed text by 9–26%, with the same WER. With the clips repeated and the prefix cache on, it raised throughput 1.90x, 1.51x and 1.40x.
 
+## 0.6B on H100 at the default launch
+
+One H100 80 GB, SGLang-Omni `7ac7e3f2`, SGLang 0.5.23 and PyTorch 2.14.1+cu130 served `Qwen/Qwen3-ASR-0.6B` with the launch's default settings, with and without the registry's draft at `fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45` (block 8). Each side ran twice in ABBA order on fresh servers, with one warmup and two measured repeats at every load, unique SeedTTS audio (666 EN clips, 1,010 ZH clips) and streamed responses. Changes are the draft against no draft.
+
+Prefix cache off:
+
+| concurrency | EN throughput gain | EN p95 latency | EN first output p95 | ZH throughput gain | ZH p95 latency | ZH first output p95 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1.47x | -25.4% | -1.3% | 1.35x | -21.9% | -2.3% |
+| 2 | 1.50x | -43.0% | -41.2% | 1.50x | -48.6% | -49.5% |
+| 4 | 1.40x | -36.7% | -37.5% | 1.37x | -33.1% | -42.9% |
+| 8 | 1.30x | -28.6% | -29.0% | 1.21x | -21.8% | -33.4% |
+| 16 | 1.19x | -22.6% | -23.5% | 1.13x | -18.4% | -25.2% |
+| 32 | 1.00x | -0.6% | +12.6% | 0.98x | +4.9% | +15.0% |
+| 64 | 0.93x | +14.3% | +44.9% | 0.91x | +21.2% | +23.5% |
+
+Repeated prompts, prefix cache on (94.03% of prompt tokens served from the cache in every leg):
+
+| concurrency | EN throughput gain | EN p95 latency | EN first output p95 | ZH throughput gain | ZH p95 latency | ZH first output p95 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1.47x | -26.2% | +2.6% | 1.44x | -25.0% | +1.8% |
+| 2 | 1.58x | -45.9% | -44.8% | 1.56x | -50.8% | -53.5% |
+| 4 | 1.36x | -34.3% | -35.5% | 1.42x | -37.9% | -47.2% |
+| 8 | 1.27x | -26.8% | -28.8% | 1.27x | -27.1% | -38.7% |
+| 16 | 1.19x | -24.2% | -22.0% | 1.16x | -22.0% | -26.7% |
+| 32 | 1.02x | +0.6% | +20.7% | 1.06x | -4.5% | +12.6% |
+| 64 | 0.99x | +3.5% | +36.9% | 1.02x | +5.9% | +36.9% |
+
+From 1 to 16 concurrent requests the draft is faster at every load, with p95 latency lower and first output p95 within 2.6% (13 ms or less at 1 request). From 32 it is no faster, and first output p95 is 12–45% later; the 1.7B draft behaves the same way under load (see [High-concurrency regression](#high-concurrency-regression)). No request failed. English WER was 1.58–1.61% without the draft and 1.57–1.62% with it; Chinese CER was 1.00–1.01% and 1.01–1.02%. Mean acceptance length was 5.03 on English and 4.35 on Chinese. The draft took the KV pool from 626,636 to 529,209 tokens and startup from 48 s to 56–58 s. Twenty-six transcription request options, among them sampling, seeds, `min_p`, `repetition_penalty`, streaming, segment timestamps and long audio, returned the same status with and without the draft.
+
 ## 0.6B on RTX 3090
 
 One RTX 3090 (24 GB, SM86), SGLang-Omni `c15bfc80`, SGLang 0.5.23 and PyTorch 2.14.1+cu130 measured the target `Qwen/Qwen3-ASR-0.6B@5eb144179a02acc5e5ba31e748d22b0cf3e303b0` against `wilsonzheng0327/Qwen3-ASR-0.6B-dflash@fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45`. The SeedTTS revision was `27f4c1adee83b5b29b7c4b375f6b976324bda308`. Each side ran twice in ABBA order on fresh servers; each leg used one warmup and three measured repeats at every load, unique audio (666 EN clips and 1,010 ZH clips), streamed responses and the prefix cache off. Across all loads, repeats and legs, this produced 140,784 measured requests and 46,928 warmup requests.

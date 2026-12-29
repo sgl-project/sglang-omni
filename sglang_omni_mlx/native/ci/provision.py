@@ -72,7 +72,9 @@ def download(url: str, destination: Path, expected_sha256: str) -> None:
 
 
 def provision_model(data_root: Path, repo: str, pin: dict) -> Path:
-    model_directory = data_root / "models" / repo.replace("/", "_")
+    model_directory = (
+        data_root / "models" / pin.get("directory", repo.replace("/", "_"))
+    )
     for name, digest in pin["files"].items():
         url = f"https://huggingface.co/{repo}/resolve/{pin['revision']}/{name}"
         download(url, model_directory / name, digest)

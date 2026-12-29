@@ -4,8 +4,8 @@
 The device event factory is replaced with a CPU stand-in, and so is pinned
 allocation when no accelerator is present, so the growth, inference-mode,
 event-reuse, and error-propagation contracts can be checked without a GPU.
-The ``accelerator``-marked cases run the real pinned/event path: an
-asynchronous D2H copy observed through ``query()``, and the device guard with
+The accelerator-marked cases run the real pinned/event path: an
+asynchronous D2H copy observed through query(), and the device guard with
 the slot on a device other than the process-current one.
 """
 
@@ -254,7 +254,7 @@ def test_pinned_transfer_slot_propagates_errors_and_rejects_foreign_stream(
 
 @pytest.mark.accelerator
 def test_pinned_transfer_slot_real_cuda_query_tracks_async_copy() -> None:
-    """``query()`` is False while the fenced D2H copy is in flight, then True."""
+    """query() is False while the fenced D2H copy is in flight, then True."""
     require_cuda()
     device = torch.device("cuda", torch.cuda.current_device())
     # Note (jiannan-17): the contract's premise, checked against the driver:
@@ -295,9 +295,10 @@ def test_pinned_transfer_slot_real_cuda_query_tracks_async_copy() -> None:
 
 
 @pytest.mark.accelerator
+@pytest.mark.multi_gpu
 def test_pinned_transfer_slot_real_cuda_guards_slot_on_other_device() -> None:
-    """Record/query/synchronize work with the slot and stream on ``cuda:1``
-    while the process-current device is ``cuda:0``, and leave it there."""
+    """Record/query/synchronize work with the slot and stream on cuda:1
+    while the process-current device is cuda:0, and leave it there."""
     require_cuda(min_devices=2)
     previous_device = torch.cuda.current_device()
     try:

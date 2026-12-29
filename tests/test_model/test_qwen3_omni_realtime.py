@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Realtime WebSocket integration tests for Qwen3-Omni (audio in → response + transcription).
 
-Launches a Qwen3-Omni thinker-only server with ``--enable-realtime`` and drives
-/v1/realtime via the ``websockets`` client. VAD is always on (default config);
+Launches a Qwen3-Omni thinker-only server with --enable-realtime and drives
+/v1/realtime via the websockets client. VAD is always on (default config);
 manual commit / response.create / conversation.item.create are gone. Each VAD
 auto-commit triggers two engine passes:
 

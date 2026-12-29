@@ -25,6 +25,7 @@ from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.types import RequestOutput, SchedulerRequest
+from sglang_omni.utils.device import supports_device_streams
 
 TextDecodeMode = Literal["text", "finalize", "sosp", "audio_zero", "audio"]
 DualStreamStage = Literal["text", "patch"]
@@ -234,12 +235,12 @@ def emit_latent_chunk(
     latent_chunk = patches[0] if len(patches) == 1 else torch.cat(patches, dim=1)
     request_data.streamed_patches += len(patches)
     request_data.stream_chunk_index += 1
-    metadata: dict[str, str | bool | torch.cuda.Event] = {
+    metadata: dict[str, str | bool | torch.Event] = {
         "modality": "audio_latents",
         "stream": True,
     }
-    if latent_chunk.device.type == "cuda":
-        codes_ready_event = torch.cuda.Event()
+    if supports_device_streams(latent_chunk.device):
+        codes_ready_event = torch.get_device_module(latent_chunk.device).Event()
         codes_ready_event.record()
         metadata["codes_ready_event"] = codes_ready_event
     else:

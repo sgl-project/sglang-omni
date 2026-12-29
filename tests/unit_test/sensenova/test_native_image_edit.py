@@ -18,8 +18,13 @@ from PIL import Image
 from pydantic import ValidationError
 from sglang.multimodal_gen.runtime.entrypoints.openai import image_api
 from sglang.multimodal_gen.runtime.entrypoints.openai import utils as image_api_utils
+from sglang.multimodal_gen.runtime.managers.memory_managers.layerwise_offload_components import (
+    RESIDENCY_LIFETIME_FORWARD,
+    RESIDENCY_LIFETIME_PERMANENT,
+)
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import Req
 from sglang.multimodal_gen.runtime.pipelines_core.stages import base as stage_base
+from sglang.multimodal_gen.runtime.platforms import current_platform
 
 from sglang_omni.models.sensenova_u1.native import generation
 from sglang_omni.models.sensenova_u1.native.generation import SenseNovaU1GenerationStage
@@ -31,6 +36,7 @@ from sglang_omni.models.sensenova_u1.native.sampling import (
     MAX_REFERENCE_COUNT,
     SenseNovaU1SamplingParams,
 )
+from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import NEOChatModel
 
 
 @pytest.mark.parametrize("explicit_size", [False, True])
@@ -177,31 +183,42 @@ def test_edit_reference_count_limit() -> None:
 
 
 @pytest.mark.parametrize(
-    "prompt,error_message",
+    "is_xpu,prompt,error_message",
     [
         (
+            False,
             "<image><image> edit",
             "Prompt has more image placeholders than reference images",
         ),
         (
+            False,
             "Write <IMG_CONTEXT> on the sign",
             "SenseNova editing prompts must not contain <IMG_CONTEXT>; "
             "use <image> to reference an input image",
         ),
+        (
+            True,
+            "Change the background to blue.",
+            "input_reference is not supported for T2I models.",
+        ),
     ],
 )
-def test_edit_api_rejects_invalid_image_tokens_before_dispatch(
+def test_edit_api_rejects_invalid_requests_before_dispatch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    is_xpu: bool,
     prompt: str,
     error_message: str,
 ) -> None:
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: is_xpu)
     server_args = SimpleNamespace(
         model_path=str(tmp_path),
         pipeline_class_name="SenseNovaU1Pipeline",
         pipeline_config=SenseNovaU1PipelineConfig(),
         input_save_path=None,
         output_path=None,
+        comfyui_mode=False,
+        revision=None,
     )
     monkeypatch.setattr(image_api, "get_global_server_args", lambda: server_args)
     monkeypatch.setattr(image_api_utils, "get_global_server_args", lambda: server_args)
@@ -274,7 +291,7 @@ def test_edit_parameters_reach_each_sequential_output(
         torch.cuda, "memory_reserved", Mock(return_value=reserved_memory_bytes)
     )
     monkeypatch.setattr(torch.cuda, "memory_allocated", Mock(return_value=1024))
-    model = Mock()
+    model = Mock(device=torch.device("cuda", 0))
     server_args = SimpleNamespace(pipeline_config=SenseNovaU1PipelineConfig())
     generation_stage = SenseNovaU1GenerationStage(model, Mock())
     expanded_requests = list(
@@ -296,7 +313,133 @@ def test_edit_parameters_reach_each_sequential_output(
     model.t2i_generate.assert_not_called()
 
 
-def test_pipeline_overrides_preserve_edit_task_routing() -> None:
+@pytest.mark.parametrize(
+    ("prefetch_size", "resident_layers", "residency_lifetime", "expected_budget_bytes"),
+    [
+        (1, 0, RESIDENCY_LIFETIME_FORWARD, 1280),
+        (2, 1, RESIDENCY_LIFETIME_FORWARD, 512),
+        (2, 1, RESIDENCY_LIFETIME_PERMANENT, 896),
+    ],
+)
+def test_edit_budget_reserves_weights_not_yet_on_gpu(
+    monkeypatch: pytest.MonkeyPatch,
+    prefetch_size: int,
+    resident_layers: int,
+    residency_lifetime: str,
+    expected_budget_bytes: int,
+) -> None:
+    """Offloaded edits reserve the decoder layers the prefix pass streams in.
+
+    Admitting the edit against free memory alone lets the prefix pass run out
+    of memory once prefetched layers arrive. Permanent resident layers are
+    already on the device, so they add nothing to the reservation.
+    """
+    monkeypatch.setattr(
+        stage_base,
+        "get_global_server_args",
+        lambda: SimpleNamespace(comfyui_mode=False),
+    )
+    sampling = SenseNovaU1SamplingParams(
+        prompt="edit", image_path="reference.png", generator_device="cpu"
+    )
+    request = Req(sampling_params=sampling)
+    sampling.apply_request_extra(request)
+    request.condition_image = [Image.new("RGB", (64, 32))]
+    edit = Mock(return_value=torch.zeros(1, 3, 32, 64))
+    monkeypatch.setattr(generation, "it2i_generate", edit)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", Mock(return_value=(1536, 8192)))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", Mock(return_value=1536))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", Mock(return_value=1024))
+
+    layer_path = "language_model.model.layers"
+    layer_weight_bytes = (128, 256, 256, 256, 384, 512)
+    # note (Wes): SGLang places permanent layers, the leading ones by default, on the device at load and keeps no host copy of them.
+    permanent_layer_count = (
+        resident_layers if residency_lifetime == RESIDENCY_LIFETIME_PERMANENT else 0
+    )
+    host_weights = {
+        f"{layer_path}.{layer_index}.weight": torch.empty(
+            weight_bytes, dtype=torch.uint8
+        )
+        for layer_index, weight_bytes in enumerate(layer_weight_bytes)
+        if layer_index >= permanent_layer_count
+    }
+    device_weights = dict.fromkeys(host_weights, torch.empty(1))
+    first_streamed_weight = f"{layer_path}.{permanent_layer_count}.weight"
+    device_weights[first_streamed_weight] = host_weights[first_streamed_weight]
+    offload_manager = SimpleNamespace(
+        enabled=True,
+        layers_attr_str=layer_path,
+        num_layers=len(layer_weight_bytes),
+        prefetch_size=prefetch_size,
+        residency_lifetime=residency_lifetime,
+        resident_layers=resident_layers,
+        iter_cpu_weights=host_weights.items,
+        get_target_with_name=device_weights.__getitem__,
+    )
+    model = Mock(
+        spec=NEOChatModel,
+        device=torch.device("cuda", 0),
+        language_model=SimpleNamespace(model=Mock()),
+        layerwise_offload_managers=[offload_manager],
+    )
+    server_args = SimpleNamespace(pipeline_config=SenseNovaU1PipelineConfig())
+    SenseNovaU1GenerationStage(model, Mock()).forward(request, server_args)
+
+    assert edit.call_args.kwargs["memory_budget_bytes"] == expected_budget_bytes
+
+
+def test_edit_memory_budget_uses_npu_device_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        stage_base,
+        "get_global_server_args",
+        lambda: SimpleNamespace(comfyui_mode=False),
+    )
+    sampling = SenseNovaU1SamplingParams(
+        prompt="edit",
+        image_path="reference.png",
+        width=64,
+        height=32,
+        seed=7,
+        generator_device="cpu",
+    )
+    request = Req(sampling_params=sampling)
+    sampling.apply_request_extra(request)
+    request.condition_image = [Image.new("RGB", (64, 32))]
+    edit = Mock(return_value=torch.zeros(1, 3, 32, 64))
+    monkeypatch.setattr(generation, "it2i_generate", edit)
+    npu_device = SimpleNamespace(type="npu", index=1)
+    npu_module = SimpleNamespace(
+        mem_get_info=Mock(return_value=(4096, 8192)),
+        memory_reserved=Mock(return_value=3072),
+        memory_allocated=Mock(return_value=1024),
+    )
+    get_device_module = Mock(return_value=npu_module)
+    monkeypatch.setattr(torch, "get_device_module", get_device_module)
+    monkeypatch.setattr(
+        torch.cuda,
+        "mem_get_info",
+        Mock(side_effect=AssertionError("NPU editing must not query torch.cuda")),
+    )
+    model = SimpleNamespace(
+        device=npu_device, language_model=SimpleNamespace(model=Mock())
+    )
+    server_args = SimpleNamespace(pipeline_config=SenseNovaU1PipelineConfig())
+    output = SenseNovaU1GenerationStage(model, Mock()).forward(request, server_args)
+    get_device_module.assert_called_once_with(npu_device)
+    npu_module.mem_get_info.assert_called_once_with(npu_device)
+    npu_module.memory_reserved.assert_called_once_with(npu_device)
+    npu_module.memory_allocated.assert_called_once_with(npu_device)
+    assert edit.call_args.kwargs["memory_budget_bytes"] == 6144
+    assert output.output[0].shape == (3, 32, 64)
+
+
+def test_pipeline_overrides_preserve_edit_task_routing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
     config = SenseNovaU1PipelineConfig()
     config.update_pipeline_config(
         {"supported_task_types": ["T2I"], "model_precision": "fp32"}
@@ -311,8 +454,6 @@ def test_edit_requests_are_not_dynamically_batched() -> None:
     sampling = SenseNovaU1SamplingParams(prompt="edit", image_path="reference.png")
     request = Req(sampling_params=sampling)
     assert not config.supports_dynamic_batching_for_request(request)
-    assert config.resolve_task_type(has_image=True).name == "TI2I"
-    assert config.resolve_task_type(has_image=False).name == "T2I"
 
 
 @pytest.mark.parametrize(

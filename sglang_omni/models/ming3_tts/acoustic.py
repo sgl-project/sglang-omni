@@ -7,10 +7,7 @@ from dataclasses import dataclass
 
 import torch
 import torch.nn.functional as F
-from sglang.kernels.ops.layernorm.rmsnorm_hf import (
-    is_supported_rmsnorm_hf_hidden_size,
-    rmsnorm_hf,
-)
+from sglang.kernels.ops.layernorm.norm import is_supported_rmsnorm_hidden_size, rmsnorm
 from torch import nn
 from x_transformers.x_transformers import RotaryEmbedding
 
@@ -101,7 +98,7 @@ def is_plain_rotary_transformer(module: DiT | Aggregator) -> bool:
         type(module.rotary_embed) is RotaryEmbedding
         and type(module.final_layer.norm_final) is RMSNorm
         and is_power_of_two(width)
-        and is_supported_rmsnorm_hf_hidden_size(width)
+        and is_supported_rmsnorm_hidden_size(width)
         and all(
             block.attn.attn_backend == "torch"
             and block.attn.to_qkv is None
@@ -152,9 +149,10 @@ def build_rotary_cache(
 
 def normalize(norm: RMSNorm, states: torch.Tensor) -> torch.Tensor:
     """RMSNorm that casts before its weight multiply, as Ming's RMSNorm does here."""
-    return rmsnorm_hf(states.reshape(-1, states.shape[-1]), norm.weight, norm.eps).view(
-        states.shape
-    )
+    flat = states.contiguous().reshape(-1, states.shape[-1])
+    out = torch.empty_like(flat)
+    rmsnorm(flat, norm.weight.data, out, norm.eps, cast_x_before_out_mul=True)
+    return out.reshape(states.shape)
 
 
 def run_block(

@@ -17,11 +17,11 @@ import onnxruntime
 import torch
 import xxhash
 from pydantic import JsonValue
+from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.model_loader.utils import set_default_torch_dtype
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.sampling.sampling_params import SamplingParams
-from sglang.srt.utils.hf_transformers.tokenizer import get_tokenizer
 from transformers import AutoConfig, PreTrainedTokenizerBase
 
 from sglang_omni.models.ming3_tts.checkpoint import (

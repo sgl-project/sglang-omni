@@ -93,7 +93,9 @@ func TestGenerationThinking(t *testing.T) {
 		{"openrouter", "x/y", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning": `{"effort":"high","exclude":true}`}},
 		{"openrouter", "x/y", Thinking{Mode: ThinkOff, ExposeReasoning: true}, map[string]string{"reasoning": `{"enabled":false,"exclude":false}`}},
 		{"xai", "grok-4", Thinking{Mode: ThinkEffort, Effort: "low"}, map[string]string{"reasoning_effort": `"low"`}},
+		{"custom-2", "m", Thinking{Mode: ThinkEffort, Effort: "low"}, map[string]string{"reasoning_effort": `"low"`}},
 		{"stepfun", "step-3.5-flash-2603", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning_effort": `"high"`}},
+		{"stepfun", " STEP-3.5-Flash-2603 ", Thinking{Mode: ThinkEffort, Effort: "low"}, map[string]string{"reasoning_effort": `"low"`}},
 		{"stepfun", "step-2", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning_effort": ""}},
 		{"anthropic", "claude-sonnet-4-5", Thinking{Mode: ThinkBudget, Budget: 1024}, map[string]string{"thinking": `{"budget_tokens":1024,"type":"enabled"}`}},
 		{"anthropic", "claude-haiku-5-5", Thinking{}, map[string]string{"thinking": `{"type":"disabled"}`}},
@@ -103,8 +105,28 @@ func TestGenerationThinking(t *testing.T) {
 		{"anthropic", "claude-opus-5-5", Thinking{Mode: ThinkOff}, map[string]string{"thinking": ""}},
 		{"anthropic", "claude-fable-5-2", Thinking{}, map[string]string{"thinking": ""}},
 		{"gemini", "gemini-2.5-flash", Thinking{}, map[string]string{"reasoning_effort": `"none"`}},
+		{"gemini", "gemini-2.5-flash-lite", Thinking{}, map[string]string{"reasoning_effort": `"none"`}},
+		{"gemini", "gemini-2.5-flash-lite", Thinking{Mode: ThinkOff}, map[string]string{"reasoning_effort": `"none"`}},
+		{"gemini", "gemini-2.5-flash-lite", Thinking{Mode: ThinkEffort, Effort: "low"}, map[string]string{"reasoning_effort": `"low"`}},
 		{"gemini", "gemini-2.5-flash", Thinking{Mode: ThinkBudget, Budget: 800}, map[string]string{"reasoning_effort": "", "extra_body": `{"google":{"thinking_config":{"thinking_budget":800}}}`}},
+		{"gemini", "gemini-2.5-flash", Thinking{Mode: ThinkBudget}, map[string]string{"reasoning_effort": "", "extra_body": ""}},
+		{"gemini", "gemini-2.5-pro", Thinking{}, map[string]string{"reasoning_effort": `"low"`}},
+		{"gemini", "gemini-3.5-flash-lite", Thinking{}, map[string]string{"reasoning_effort": `"minimal"`}},
+		{"gemini", "gemini-3.5-flash-lite", Thinking{Mode: ThinkOff}, map[string]string{"reasoning_effort": `"minimal"`}},
+		{"gemini", "gemini-3.5-flash-lite", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning_effort": `"high"`}},
+		{"gemini", "gemini-helium", Thinking{}, map[string]string{"reasoning_effort": `"minimal"`}},
+		{"gemini", "gemini-helium", Thinking{Mode: ThinkEffort, Effort: "xhigh"}, map[string]string{"reasoning_effort": `"xhigh"`}},
+		{"gemini", "gemini-3.8-flash", Thinking{}, map[string]string{"reasoning_effort": `"low"`}},
+		{"gemini", "gemini-3.8-flash", Thinking{Mode: ThinkOff}, map[string]string{"reasoning_effort": `"low"`}},
+		{"gemini", "gemini-4-neon", Thinking{}, map[string]string{"reasoning_effort": `"low"`}},
+		{"gemini", "gemini-4-neon", Thinking{Mode: ThinkEffort, Effort: "xhigh"}, map[string]string{"reasoning_effort": `"xhigh"`}},
+		{"gemini", "gemini-4-carbon", Thinking{}, map[string]string{"reasoning_effort": `"low"`}},
+		{"gemini", "gemini-2.0-flash", Thinking{}, map[string]string{"reasoning_effort": ""}},
+		{"gemini", "gemini-2.0-flash", Thinking{Mode: ThinkOff}, map[string]string{"reasoning_effort": ""}},
+		{"gemini", "gemini-5-preview", Thinking{}, map[string]string{"reasoning_effort": ""}},
+		{"gemini", "gemini-5-preview", Thinking{Mode: ThinkEffort, Effort: "medium"}, map[string]string{"reasoning_effort": `"medium"`}},
 		{"ollama", "qwen3", Thinking{Mode: ThinkOff}, map[string]string{"reasoning_effort": `"none"`}},
+		{"ollama", "qwen3", Thinking{Mode: ThinkOn}, map[string]string{"reasoning_effort": `"medium"`}},
 	} {
 		b := bodyFor(t, c.id, c.model, Generation{Thinking: c.t}, Request{Messages: msgs("hi")})
 		for k, w := range c.want {
@@ -171,6 +193,44 @@ func TestRequestThinkingOverrides(t *testing.T) {
 	}
 }
 
+// TestRequestThinkingCap: a capped level (meeting proofreading's) never
+// turns on thinking that the preset's settings turn off, and still bounds
+// a model that thinks. Thinking turned off in the user's own ExtraBody
+// counts as off too.
+func TestRequestThinkingCap(t *testing.T) {
+	low := &Thinking{Mode: ThinkEffort, Effort: "low", Cap: true}
+	for _, c := range []struct {
+		name, preset, model     string
+		g                       Generation
+		thinking, effort, think string
+	}{
+		{"DeepSeek, Voxt's default", "deepseek", "deepseek-flash", Generation{}, `{"type":"disabled"}`, "", "null"},
+		{"DeepSeek, thinking off", "deepseek", "deepseek-flash", Generation{Thinking: Thinking{Mode: ThinkOff}}, `{"type":"disabled"}`, "", "null"},
+		{"DeepSeek, thinking on", "deepseek", "deepseek-flash", Generation{Thinking: Thinking{Mode: ThinkOn}}, "null", "low", "null"},
+		{"OpenAI, Voxt's default", "openai", "gpt-5", Generation{}, "null", "low", "null"},
+		{"OpenAI, effort none", "openai", "gpt-5.1", Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "none"}}, "null", "none", "null"},
+		{"OpenAI, effort minimal", "openai", "gpt-5", Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "minimal"}}, "null", "minimal", "null"},
+		{"OpenAI, effort high", "openai", "gpt-5", Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "high"}}, "null", "low", "null"},
+		{"Gemini 2.5, Voxt's default", "gemini", "gemini-2.5-flash-lite", Generation{}, "null", "none", "null"},
+		{"Gemini 3.5 Flash-Lite, Voxt's default", "gemini", "gemini-3.5-flash-lite", Generation{}, "null", "minimal", "null"},
+		{"Gemini Helium, effort minimal", "gemini", "gemini-helium", Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "minimal"}}, "null", "minimal", "null"},
+		{"Gemini 4 Neon, Voxt's default", "gemini", "gemini-4-neon", Generation{}, "null", "low", "null"},
+		{"Gemini 4 Neon, effort high", "gemini", "gemini-4-neon", Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "high"}}, "null", "low", "null"},
+		{"Gemini unknown model, Voxt's default", "gemini", "gemini-5-preview", Generation{}, "null", "low", "null"},
+		{"Gemini, user ExtraBody effort minimal", "gemini", "gemini-helium", Generation{ExtraBody: map[string]any{"reasoning_effort": "minimal"}}, "null", "minimal", "null"},
+		{"Gemini, user ExtraBody thinking_level minimal", "gemini", "gemini-helium", Generation{ExtraBody: map[string]any{"extra_body": map[string]any{"google": map[string]any{"thinking_config": map[string]any{"thinking_level": "minimal"}}}}}, "null", "", "null"},
+		{"DashScope, Voxt's default", "dashscope", "qwen-plus", Generation{}, "null", "", "false"},
+		{"OpenAI-compatible, the user's ExtraBody disables thinking", "openai", "gpt-5", Generation{ExtraBody: map[string]any{"thinking": map[string]any{"type": "disabled"}}}, `{"type":"disabled"}`, "", "null"},
+		{"OpenAI-compatible, the user's ExtraBody sets enable_thinking false", "openai", "gpt-5", Generation{ExtraBody: map[string]any{"enable_thinking": false}}, "null", "", "false"},
+	} {
+		b := bodyFor(t, c.preset, c.model, c.g, Request{Messages: msgs("hi"), Thinking: low})
+		effort, _ := b["reasoning_effort"].(string)
+		if js(b["thinking"]) != c.thinking || effort != c.effort || js(b["enable_thinking"]) != c.think {
+			t.Errorf("%s: %s", c.name, js(b))
+		}
+	}
+}
+
 // TestThinkOffUnder (#3951): with ThinkOffUnder set, a short input goes
 // out with Voxt's default thinking (off), a long one at the service's
 // level, and the one-input override wins over both.
@@ -195,5 +255,33 @@ func TestThinkOffUnder(t *testing.T) {
 	}
 	if got := js(bodyFor(t, "zhipu", "glm-4.6", Generation{Thinking: Thinking{Mode: ThinkOn}}, Request{Messages: msgs("hi"), InputChars: 20})["thinking"]); got != `{"type":"enabled"}` {
 		t.Errorf("option off, short input: thinking = %s", got)
+	}
+}
+
+// TestGeminiExtraBodyMutualExclusion: Gemini rejects requests that send both
+// reasoning_effort and extra_body.google.thinking_config; user ExtraBody wins
+// without leaving the conflicting generated field behind.
+func TestGeminiExtraBodyMutualExclusion(t *testing.T) {
+	b := bodyFor(t, "gemini", "gemini-3.5-flash-lite", Generation{
+		ExtraBody: map[string]any{"extra_body": map[string]any{"google": map[string]any{"thinking_config": map[string]any{"thinking_level": "high"}}}},
+	}, Request{Messages: msgs("hi")})
+	if b["reasoning_effort"] != nil || js(b["extra_body"]) != `{"google":{"thinking_config":{"thinking_level":"high"}}}` {
+		t.Errorf("thinking_level override: %s", js(b))
+	}
+
+	b = bodyFor(t, "gemini", "gemini-2.5-flash-lite", Generation{
+		Thinking:  Thinking{Mode: ThinkBudget, Budget: 1024},
+		ExtraBody: map[string]any{"reasoning_effort": "low"},
+	}, Request{Messages: msgs("hi")})
+	if b["extra_body"] != nil || b["reasoning_effort"] != "low" {
+		t.Errorf("reasoning_effort over budget: %s", js(b))
+	}
+
+	b = bodyFor(t, "gemini", "gemini-2.5-flash-lite", Generation{
+		Thinking:  Thinking{Mode: ThinkBudget, Budget: 1024},
+		ExtraBody: map[string]any{"reasoning_effort": nil},
+	}, Request{Messages: msgs("hi")})
+	if b["reasoning_effort"] != nil || js(b["extra_body"]) != `{"google":{"thinking_config":{"thinking_budget":1024}}}` {
+		t.Errorf("null reasoning_effort kept budget: %s", js(b))
 	}
 }

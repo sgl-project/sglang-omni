@@ -45,6 +45,9 @@ class FakeSessionClient:
         self.appended: list[TimedChunk] = []
         self.controlled: list[tuple[TimedChunk, list[str] | None, bool]] = []
         self.outputs: asyncio.Queue[OutputChunk | Exception | None] = asyncio.Queue()
+        self.output_control_sink = None
+        self.tentative_barge_in_requested = False
+        self.tentative_barge_in_effective: bool | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.closed = threading.Event()
 
@@ -54,10 +57,20 @@ class FakeSessionClient:
         *,
         limits: SessionLimits | None = None,
         session_id: str | None = None,
+        tentative_barge_in: bool = False,
     ) -> SessionIdentity:
         self.loop = asyncio.get_running_loop()
+        self.tentative_barge_in_requested = tentative_barge_in
+        if self.tentative_barge_in_effective is None:
+            self.tentative_barge_in_effective = tentative_barge_in
+        else:
+            pass
         self.opened.append((request, limits, session_id))
         return self.identity
+
+    def tentative_barge_in_enabled(self, session_identity: SessionIdentity) -> bool:
+        assert session_identity == self.identity
+        return bool(self.tentative_barge_in_effective)
 
     async def append_session(
         self, session_identity: SessionIdentity, chunk: TimedChunk
@@ -86,6 +99,31 @@ class FakeSessionClient:
         assert session_identity == self.identity
         self.controlled.append((event, stages, should_preempt))
 
+    def set_output_control_sink(self, session_identity, sink) -> None:
+        assert session_identity == self.identity
+        if self.closed.is_set():
+            raise ValueError("stale session reference")
+        elif sink is not None and self.output_control_sink is not None:
+            raise ValueError("an output control sink is already registered")
+        else:
+            self.output_control_sink = sink
+
+    def notify_output_control(self, command: str, *, turn: int) -> None:
+        if self.output_control_sink is not None:
+            self.output_control_sink(
+                TimedChunk(
+                    CONTROL,
+                    0,
+                    0,
+                    0,
+                    {"type": command},
+                    format=SESSION_CONTROL,
+                    turn=turn,
+                )
+            )
+        else:
+            pass
+
     async def session_outputs(
         self, session_identity: SessionIdentity
     ) -> AsyncIterator[OutputChunk]:
@@ -96,6 +134,8 @@ class FakeSessionClient:
                 yield output
 
     async def close_session(self, session_identity: SessionIdentity) -> None:
+        assert session_identity == self.identity
+        self.output_control_sink = None
         self.closed.set()
         self.outputs.put_nowait(None)
 
