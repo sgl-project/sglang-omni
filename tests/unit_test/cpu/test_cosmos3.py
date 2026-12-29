@@ -71,6 +71,12 @@ def outputs(dtype):
 transformer.float()
 expected = outputs(torch.float32)
 transformer.to(torch.bfloat16)
+packed_when_quantized_only = []
+for model in (transformer, torch.nn.Sequential(transformer.attention_projection)):
+    fsdp_load.process_model_weights_after_loading(model, None, quantized_only=True)
+    packed_when_quantized_only.append(
+        getattr(transformer.attention_projection, "use_intel_amx_backend", False)
+    )
 fsdp_load.process_model_weights_after_loading(transformer, None)
 transformer.post_load_weights()
 errors = [
@@ -80,6 +86,7 @@ errors = [
 print(json.dumps({
     "errors": errors,
     "packed": transformer.attention_projection.use_intel_amx_backend,
+    "packed_when_quantized_only": packed_when_quantized_only,
 }))
 """
 
@@ -109,3 +116,4 @@ def test_timestep_and_latent_projections_survive_native_loading(tmp_path):
     result = json.loads(completed.stdout.strip().splitlines()[-1])
     assert max(result["errors"]) < 0.02
     assert result["packed"] is True
+    assert result["packed_when_quantized_only"] == [False, False]

@@ -20,7 +20,11 @@ WEIGHT_PROCESSING_TARGET = "sglang.multimodal_gen.runtime.utils.quantization_uti
 
 class WeightProcessing(Protocol):
     def __call__(
-        self, model: torch.nn.Module, process_device: torch.device | None = None
+        self,
+        model: torch.nn.Module,
+        process_device: torch.device | None = None,
+        *,
+        quantized_only: bool = False,
     ) -> int: ...
 
 
@@ -28,10 +32,12 @@ def process_weights_keeping_recast_layers_dense(
     process_weights: WeightProcessing,
     model: torch.nn.Module,
     process_device: torch.device | None = None,
+    *,
+    quantized_only: bool = False,
 ) -> int:
     """Native packs these layers and then casts them to another dtype, which corrupts a packed weight and leaves a bias the packed kernel refuses."""
     if not isinstance(model, Cosmos3OmniTransformer):
-        return process_weights(model, process_device)
+        return process_weights(model, process_device, quantized_only=quantized_only)
     else:
         pass
     dense_parameters = [
@@ -41,7 +47,9 @@ def process_weights_keeping_recast_layers_dense(
         if isinstance(layer, LinearBase)
         and isinstance(layer.quant_method, UnquantizedLinearMethod)
     ]
-    processed_layers = process_weights(model, process_device)
+    processed_layers = process_weights(
+        model, process_device, quantized_only=quantized_only
+    )
     for layer, weight, bias in dense_parameters:
         layer.weight = weight
         layer.bias = bias
