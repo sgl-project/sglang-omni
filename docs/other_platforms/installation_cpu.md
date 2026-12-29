@@ -204,6 +204,16 @@ curl http://localhost:8000/v1/audio/speech \
 
 The response is 24 kHz mono audio. A request with `stream: true` is accepted, but the audio arrives in one piece after generation finishes.
 
+### MiniCPM-o 4.5 (chat, speech and full duplex, Intel Xeon CPU)
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path openbmb/MiniCPM-o-4_5 \
+  --port 8000
+```
+
+See the [MiniCPM-o cookbook](../cookbook/minicpm_o_4_5.md#intel-cpu) for the full-duplex server, measured speed and limits.
+
 <a id="numa"></a>
 
 ## NUMA placement
