@@ -1,6 +1,6 @@
 # Colours
 
-The colours of the main window, the menus and every overlay are one set, taken from the design as they are. Do not adjust a value for contrast: descriptions at 50% and group names at 40% are the design's hierarchy. `TestColoursAreTheDesign` checks them.
+The light window uses warm white with white cards. Dark surfaces stay neutral. The pure black appearance uses black for the window, sidebar and menus, with white ink. The accent follows the colour picker in all three appearances.
 
 Tokens are in `app/ui_tokens.go` (`makeTokens`), the greens in `app/ui_palette.go`. A view asks `tok(theme)` for a token, `k.Ink(a)` for the ink at an opacity, `k.Shade(a)` for a shadow. No view names a grey of its own.
 
@@ -8,13 +8,13 @@ Tokens are in `app/ui_tokens.go` (`makeTokens`), the greens in `app/ui_palette.g
 
 | Token | Light | Dark | For |
 | --- | --- | --- | --- |
-| `Ink(a)` | rgb(14, 28, 25) | rgb(227, 240, 237) | text, fills, lines, always at an opacity |
-| `Shade(a)` | rgb(10, 40, 34), a × .45 | black, a | shadows |
-| `Bg` | `#F3F7F5` | `#0F1A19` | the window |
-| `Sidebar` | rgba(226, 236, 232, .9) | rgba(14, 27, 25, .9) | the sidebar |
-| `Pop` | rgba(255, 255, 255, .97) | rgba(22, 38, 36, .97) | overlays and cards |
-| `PopWindow` | rgb(255, 255, 255) | rgb(22, 38, 36) | `Pop` for menus, popovers and sheets in the window: the design blurs what is behind them, which the window cannot |
-| `Raised` | `#FFFFFF` | `#182A28` | lifted cards |
+| `Ink(a)` | rgb(17, 17, 17) | rgb(242, 242, 242) | text, fills, lines, always at an opacity |
+| `Shade(a)` | rgb(0, 0, 0), a × .45 | black, a | shadows |
+| `Bg` | `#FFFCF5` | `#151515` | the window |
+| `Sidebar` | rgba(247, 244, 237, .9) | rgba(28, 28, 28, .9) | the sidebar |
+| `Pop` | rgba(255, 255, 255, .97) | rgba(35, 35, 35, .97) | overlays and cards |
+| `PopWindow` | rgb(255, 255, 255) | rgb(35, 35, 35) | `Pop` for menus, popovers and sheets in the window: the design blurs what is behind them, which the window cannot |
+| `Raised` | `#FFFFFF` | `#232323` | lifted cards |
 
 A group of rows and an instruction layer (`cardFace`) are white with a .5 px ring outside on light; on dark they are 3.5% ink with a .5 px line inside.
 
@@ -22,12 +22,12 @@ A group of rows and an instruction layer (`cardFace`) are white with a .5 px rin
 
 | Opacity | For | Light, on a white card | Dark, on the window |
 | --- | --- | --- | --- |
-| .88 `Text` | body, row titles, button text, page titles | `#2B3735` | `#CAD6D4` |
-| .70 `Text70` | icon buttons, tabs, chips | `#56605E` | `#A3B0AD` |
-| .50 `Text2` | descriptions, subtitles, values at the right | `#868E8C` | `#798583` |
-| .40 `Text3` | sidebar group names, footnotes, ordinals | `#9FA4A3` | `#64706E` |
+| .88 `Text` | body, row titles, button text, page titles | `#2E2E2E` | `#D8D8D8` |
+| .70 `Text70` | icon buttons, tabs, chips | `#585858` | `#B0B0B0` |
+| .66 light / .62 dark `Text2` | descriptions, subtitles, values at the right | `#626262` | `#9E9E9E` |
+| .61 light / .55 dark `Text3` | sidebar group names, footnotes, ordinals, timestamps | `#6E6E6E` | `#8F8F8F` |
 
-Now and then: .86 a sidebar item, .80 a segment that is not selected, .55 a list's second line and a group's title, .45 ⓘ, .34 the faintest time, .30 the arrows between steps. The selected segment is the ink itself.
+`TestThemeTextContrast` checks the four text levels on the main surfaces after alpha blending. Each needs at least 4.5:1 contrast. Recording controls and current search matches choose black or white ink against the red fill.
 
 ## Fills and lines
 
@@ -50,8 +50,8 @@ Now and then: .86 a sidebar item, .80 a segment that is not selected, .55 a list
 | `Warning` | `#B86200` | `#FFB340` |
 | `Yellow` | `#8F7400` | `#FFD60A` |
 
-A colour chosen in Settings → Appearance replaces the first seven rows and nothing else, in the overlays as in the window. Its shades are derived so that words on it and in it stay readable (`customBrand`).
+Settings → Appearance uses the 30 colours from the hat studio. Saved custom colours still work. The accent applies to the window and overlays. Buttons use black or white labels, and links use a shade with at least 4.5:1 contrast on the sidebar in light mode or raised cards in dark mode. Body text stays neutral.
 
 ## Overlays
 
-They have no colours of their own. Settings → Overlay style → Opacity is how opaque `Pop` is drawn, 80% by default (`layout.FaceAlpha`).
+Card tint is optional and independent of the accent. The recording bar, transcription, translation, rewrite and task cards mix the chosen colour into their glass (16% in light mode and 21% in dark mode). The main window stays neutral. Settings → Appearance → Recording bar → Opacity is how opaque `Pop` is drawn, 80% by default (`layout.FaceAlpha`).

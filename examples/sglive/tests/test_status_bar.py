@@ -15,11 +15,13 @@ from array import array
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx
 import pytest
 from gateway import server
+from gateway.bar import image as bar_image
+from gateway.bar.colors import MIN_CONTRAST, BarTheme, bar_colors, contrast
 from gateway.bar.image import (
     BarFonts,
     draw_base,
@@ -401,6 +403,39 @@ def test_discarding_speech_does_not_overwrite_work_that_arrived_during_it() -> N
     assert view.phase is Phase.WORKING and view.status == "Preparing to click Send"
 
 
+@pytest.mark.parametrize("route", ["look", "press_key"])
+def test_mic_check_acknowledges_speech_without_starting_or_finishing_a_task(
+    route: str,
+) -> None:
+    bar = Bar()
+    ack = {
+        "type": "assistant_message",
+        "kind": "mic_check",
+        "requested": True,
+        "text": "I heard you.",
+    }
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "speech_stopped"})
+    idle = bar.apply(ack)
+    assert idle.phase is Phase.IDLE and idle.brief == idle.status == ack["text"]
+    bar.apply({**LOOK, "route": route})
+    before = bar.apply({"type": "action_started", "action": CLICK["action"]})
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "speech_stopped"})
+    active = bar.apply(ack)
+    assert active.phase is Phase.WORKING and active.command == LOOK["text"]
+    assert active.status == before.status
+    assert active.assistant_text == ack["text"]
+    update = {"type": "assistant_message", "kind": "progress", "text": "Checking"}
+    assert bar.apply(update).assistant_text == ack["text"]
+    result = bar.apply({"type": "done", "answer": "Seven"})
+    assert result.assistant_text == "Seven"
+    after = bar.apply(ack)
+    assert after.brief == ack["text"] and after.assistant_text == "Seven"
+
+
 def test_hearing_shows_over_the_work_it_interrupts_and_gives_way_again() -> None:
     bar = Bar()
     bar.apply(LOOK)
@@ -460,6 +495,28 @@ FONTS = BarFonts(label=ImageFont.load_default(11), body=ImageFont.load_default(1
 HEARD = BarView(
     voice="open the mail", status="Step 3 · click Send", phase=Phase.WORKING
 )
+
+
+@pytest.mark.parametrize(
+    "theme, accent", [("light", None), ("dark", "#3f94ec"), ("black", None)]
+)
+def test_working_label_contrasts_with_its_tinted_background(
+    monkeypatch: pytest.MonkeyPatch, theme: BarTheme, accent: str | None
+) -> None:
+    """The working label could be readable on the bar but too faint on its pill."""
+    colors = bar_colors(theme, accent)
+    monkeypatch.setattr(bar_image, "COLORS", colors)
+    monkeypatch.setitem(bar_image.PHASE_COLORS, Phase.WORKING, colors.accent)
+    with patch.object(ImageDraw.ImageDraw, "text", autospec=True) as text:
+        picture = draw_base(HEARD, 1.0, FONTS, controls=True)
+    label = next(call for call in text.call_args_list if call.args[2] == "WORKING")
+    background = "#" + bytes(picture.getpixel(label.args[1])[:3]).hex()
+    foreground = label.kwargs["fill"]
+    assert contrast(foreground, background) >= MIN_CONTRAST
+    if contrast(colors.accent, background) >= MIN_CONTRAST:
+        assert foreground == colors.accent
+    else:
+        pass
 
 
 def test_the_picture_has_soft_edges_and_nothing_around_its_shapes() -> None:
@@ -974,8 +1031,18 @@ def test_a_browser_with_a_window_of_its_own_gets_the_bar_and_takes_it_along(
     assert gateway.bar is None
     if is_started:
         start_bar.assert_called_once_with(
-            [sys.executable, "-m", bar_control.BAR_MODULE],
+            [
+                sys.executable,
+                "-m",
+                bar_control.BAR_MODULE,
+                "--bar-theme",
+                "dark",
+                *(["--bar-font", "serif"] if sys.platform == "darwin" else []),
+                "--controls",
+                *(["--cursor"] if sys.platform == "darwin" else []),
+            ],
             stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
             cwd=options.ROOT,
         )
         process.wait.assert_called_once()

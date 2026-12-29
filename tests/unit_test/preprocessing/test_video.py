@@ -55,7 +55,7 @@ def test_invalid_video_probe_is_bounded(monkeypatch, has_frame):
     packets = []
 
     class Container:
-        streams = [SimpleNamespace(type="video")]
+        streams = [SimpleNamespace(type="video", codec_context=object())]
 
         def __enter__(self):
             return self
@@ -204,6 +204,29 @@ def test_video_reader_error_classification(
         video.load_video_path(path, decode_threads=16)
     assert caught.value.__cause__ is error
     assert is_bad_request_error(caught.value) is bad_request
+
+
+def test_video_cut_before_its_codec_description_is_invalid_media(tmp_path, monkeypatch):
+    """A video track without a codec context must be a bad request, not a crash in PyAV."""
+    path = tmp_path / "cut.mp4"
+    write_video_with_audio(path)
+    media = path.read_bytes()
+    path.write_bytes(media[: media.index(b"vide") + 13])
+    with av.open(str(path)) as container:
+        assert container.streams.video[0].codec_context is None
+
+    def fail(_item):
+        raise RuntimeError("reader failed")
+
+    monkeypatch.setattr(
+        video.qwen_vision, "get_video_reader_backend", lambda: "torchvision"
+    )
+    monkeypatch.setattr(
+        video.qwen_vision, "VIDEO_READER_BACKENDS", {"torchvision": fail}
+    )
+    with pytest.raises(video.VideoDecodeError, match="Invalid media data") as caught:
+        video.load_video_path(path, decode_threads=16)
+    assert is_bad_request_error(caught.value)
 
 
 @pytest.mark.asyncio

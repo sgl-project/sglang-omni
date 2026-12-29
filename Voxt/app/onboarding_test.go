@@ -124,7 +124,7 @@ func TestOnboardingLanguageModelGuide(t *testing.T) {
 	readyASROnly(a2)
 	a2.obGo(obRewrite)
 	frames(tt2)
-	if !has(tt2, "No AI service is set up. Rewrite needs one.") {
+	if !has(tt2, "No LLM service is set up. Rewrite needs one.") {
 		t.Errorf("rewrite without LLM: %q", tt2.Texts())
 	}
 }

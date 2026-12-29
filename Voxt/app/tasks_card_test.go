@@ -67,7 +67,7 @@ func TestTaskStates(t *testing.T) {
 		{harness.Snapshot{State: harness.Stopping}, "Stopping…", toneStop, false, false},
 		{harness.Snapshot{State: harness.Stopped, Result: "Half."}, "Stopped", toneStop, false, true},
 		{harness.Snapshot{State: harness.Waiting, Result: "All."}, "Result ready", toneWait, true, false},
-		{harness.Snapshot{State: harness.Waiting}, "Done", toneWait, false, false},
+		{harness.Snapshot{State: harness.Waiting}, "No final reply", toneWait, false, false},
 		{harness.Snapshot{State: harness.Failed, Result: "Half."}, "Failed", toneFail, false, false},
 	} {
 		if v := cardOf(c.snap); v.Status != c.status || v.Tone != c.tone || (v.Give != "") != c.give || v.CanContinue != c.cont {
@@ -228,6 +228,7 @@ func TestTaskAskWarns(t *testing.T) {
 		{"write", `"file_path":"/Users/u/Library/LaunchAgents/x.plist","content":"x"`, true},
 		{"edit", `"file_path":"/Users/u/.ssh/config","new_string":"x"`, true},
 		{"write", `"file_path":"/Users/u/code/.git/hooks/pre-commit","content":"x"`, true},
+		{"write", `"file_path":"/Users/u/go/bin/check","content":"x"`, true},
 		{"write", `"file_path":"/Users/u/.local/bin/run","content":"x"`, true},
 		{"write", `"file_path":"` + script + `","content":"x"`, true}, // already runnable
 	} {
@@ -301,19 +302,25 @@ func TestTaskApprovalWhileCheckingPath(t *testing.T) {
 	}
 	frames(tt)
 	a.replyTask(item.id, "file", true)
-	if len(run.did) != 0 || !has(tt, "Checking the file location") {
+	if a.tasksAsking() != 0 || len(run.did) != 0 || !has(tt, "Checking the file location") {
 		t.Fatalf("pending approval: %v, %q", run.did, tt.Texts())
 	}
+	front := a.front
+	a.front = panelNotes
+	if !listensOnCard(t, a, item) {
+		t.Fatal("a file check kept the recording off the task card")
+	}
+	a.front = front
 	a.postQueue = nil
 	for _, f := range posted {
 		f()
 	}
 	frames(tt)
-	if !has(tt, "This file may run automatically") {
+	if a.tasksAsking() != 1 || !has(tt, "This file may run automatically") {
 		t.Fatalf("no warning: %q", tt.Texts())
 	}
 	click(t, tt, "Allow once")
-	if len(run.did) != 1 || run.did[0] != "allow file" {
+	if a.tasksAsking() != 0 || len(run.did) != 1 || run.did[0] != "allow file" {
 		t.Fatalf("approval: %v", run.did)
 	}
 }
@@ -485,13 +492,20 @@ func TestTaskComputerSetting(t *testing.T) {
 		t.Fatal("computer tool must be opt-in")
 	}
 	tt.SetSize(windowWidth, 1700)
-	click(t, tt, "Task settings")
+	click(t, tt, "Vocode settings")
 	if err := tt.ClickControl("Control Mac apps and browsers"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tt)
 	if !has(tt, "Request permissions in order") || !has(tt, "Open Accessibility") || !has(tt, "Open Screen Recording") {
 		t.Fatalf("missing system settings: %v", tt.Texts())
+	}
+	for _, account := range []string{"", "chrome", ""} {
+		a.setTaskAccount(account == "chrome")
+		frames(tt)
+		if has(tt, "Not connected. Install") != (account == "chrome") || has(tt, "Isolated Chrome opens") == (account == "chrome") {
+			t.Fatalf("account %q: %v", account, tt.Texts())
+		}
 	}
 	a.computerSetup = taskComputerSetup{Checked: true, Access: true, Screen: true}
 	frames(tt)
@@ -513,18 +527,7 @@ func TestTaskComputerSetting(t *testing.T) {
 	}
 	a.navigate(tasksPath)
 	frames(tt)
-	if a.tasksSettingsModel().RememberMail {
-		t.Fatal("mailbox storage must be opt-in")
-	}
-	a.setTaskRememberMail(true)
 	item := send(t, a, tt, "read a test control")
-	if (*runs)[0].cfg.BrowserLabels["rememberMail"] != "true" {
-		t.Fatal("missing opt-in")
-	}
-	a.setTaskRememberMail(false)
-	if !a.tasksSettingsModel().RememberMail {
-		t.Fatal("changed mailbox profile during a task")
-	}
 	if !a.tasksSettingsModel().Computer || !(*runs)[0].cfg.Computer || !(*runs)[0].cfg.Approve {
 		t.Fatal("setting was not propagated independently")
 	}
@@ -618,7 +621,7 @@ func TestTaskTurnUsage(t *testing.T) {
 	}
 	item.snap.Reason = harness.ReasonBudget
 	v = cardOf(item.saved(time.Now()).item().snap)
-	if !v.CanContinue || !strings.Contains(v.Note, "budget") {
+	if !v.CanContinue || !strings.Contains(v.Note, "25 replies") {
 		t.Fatalf("budget stop: %+v", v)
 	}
 }

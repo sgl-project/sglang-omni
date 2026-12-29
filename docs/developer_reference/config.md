@@ -135,7 +135,7 @@ and the pinned revision is added when the stage's server args are built.
 `tests/unit_test/speculative/test_draft_registry.py` checks these rules, so a
 new draft adds its entry in the same change.
 
-A model measured on one GPU model has an entry in `sglang_omni/mps/replica_profiles.py`: the model path, the GPU's NVML name and total memory, the replica count, the processes it replicates and the per-replica settings. `sgl-omni serve` applies the entry after every source is merged and before the default-on draft, for that entry's model path, with or without an `@<revision>` pin or as a Hugging Face cache snapshot, on a GPU whose NVML name matches and whose total memory is within 2%, where native MPS can start and no earlier run left MPS state a new launch cannot join, when every replicated process has a stage on that GPU and the replicas' reserved memory, fractions and byte reserves alike, is free. It writes the entry's settings, `processes.<name>.num_replicas` and `replica_devices` on the pipeline's GPU, and `mps: on` unless a source set `mps`. A source that writes anything under `processes`, `mps: off`, a stage's `process`, `tp_size`, `gpu_memory_fraction` or `total_reserve_bytes`, an engine's `mem_fraction_static`, `max_total_tokens` or `kv_cache_bytes`, or any setting of the entry keeps its own config, and the launch logs why. `sgl-omni config resolve` makes the same decision on the host it runs on, and `config explain` names the profile as the source of what it wrote. `tests/unit_test/mps/test_mps_replica_profiles.py` checks that every config in `examples/mps_dp/<gpu>/` is its model's entry at the file's replica count, so a new entry adds its measured configs in the same change.
+A model measured on one GPU model has an entry in `sglang_omni/mps/replica_profiles.py`: the model path, the GPU's NVML name and total memory, the replica count, the processes it replicates and the per-replica settings. `sgl-omni serve` applies the entry after every source is merged and before the default-on draft, for that entry's model path, with or without an `@<revision>` pin or as a Hugging Face cache snapshot, on a GPU whose NVML name matches and whose total memory is within 2%, where native MPS can start and no earlier run left MPS state a new launch cannot join, when every replicated process has a stage on that GPU and the replicas' reserved memory, fractions and byte reserves alike, is free. It writes the entry's settings, `processes.<name>.num_replicas`, `replica_devices` on the pipeline's GPU and, where the entry has it, `fill_requests`, and `mps: on` unless a source set `mps`. A source that writes anything under `processes`, `mps: off`, a stage's `process`, `tp_size`, `gpu_memory_fraction` or `total_reserve_bytes`, an engine's `mem_fraction_static`, `max_total_tokens` or `kv_cache_bytes`, or any setting of the entry keeps its own config, and the launch logs why. `sgl-omni config resolve` makes the same decision on the host it runs on, and `config explain` names the profile as the source of what it wrote. `tests/unit_test/mps/test_mps_replica_profiles.py` checks that every config in `examples/mps_dp/<gpu>/` is its model's entry at the file's replica count, so a new entry adds its measured configs in the same change.
 
 ## Setting Values: YAML and CLI
 
@@ -216,13 +216,11 @@ shared:
       enable_metrics: true
 ```
 
-or per stage, `--thinker.engine.enable_metrics true`. Each series carries a
-`stage` label with the stage name, besides SGLang's `model_name` and rank
-labels, so two stages of one model stay apart. The launch adds it whether it
-starts from `sgl-omni serve` or `launch_server`, other `extra_metric_labels`
-are kept but cannot replace `stage`, and `sgl-omni config resolve` shows it.
+or per stage, `--thinker.engine.enable_metrics true`. Each engine series carries an `omni_stage` label with the logical stage name, besides SGLang's `model_name` and rank labels, so two stages of one model stay apart. The launch adds it whether it starts from `sgl-omni serve` or `launch_server`, other `extra_metric_labels` are kept but cannot replace `omni_stage`, and `sgl-omni config resolve` shows it.
 
-For process replicas, the runtime sets `stage_replica` to the zero-based replica index. Filter by `stage` to select the logical stage and by `stage_replica` to select an individual replica.
+The old Omni engine label `stage` is reserved for SGLang request phases and is ignored in `extra_metric_labels`; update existing engine metric selectors to use `omni_stage`.
+
+For process replicas, the runtime sets `stage_replica` to the zero-based replica index. Filter by `omni_stage` to select the logical stage and by `stage_replica` to select an individual replica.
 
 With a speculative draft, `sglang:spec_accept_length` is the mean number of
 tokens each verify step keeps and `sglang:spec_accept_rate` the share of

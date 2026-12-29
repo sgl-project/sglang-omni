@@ -40,7 +40,9 @@ fileasr asr
 fileasr historyapi
 fileasr meeting
 harness appbundle
+harness chromebridge
 harness foldersnap
+harness trust
 helper core
 helper helper/proto
 helper/helpertest helper/proto
@@ -135,6 +137,7 @@ learn core
 learn deliver
 learn dict
 learn helper/proto
+learn lang
 learn store
 learn compose
 learn llm

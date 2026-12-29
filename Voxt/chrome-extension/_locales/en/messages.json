@@ -1,0 +1,17 @@
+{
+  "description": {"message": "Lets Voxt tasks use the sites you allow in Voxt, in background tabs of this Chrome."},
+  "connect": {"message": "Connect"},
+  "disconnect": {"message": "Disconnect"},
+  "extensionId": {"message": "Extension ID for the native host installer"},
+  "setup": {"message": "Set up the Voxt native host, then connect. Connect again after you restart Chrome."},
+  "failure": {"message": "Check that the Voxt native host is installed for this extension ID and has the same version, then connect again."},
+  "idle": {"message": "Connected. Voxt asks in its own window before a task uses a site here that your request does not name."},
+  "usingNote": {"message": "A task uses these sites in background tabs. Click or type in one to take over, or close it to stop."},
+  "pausedNote": {"message": "You have control of the task’s pages. The task goes on when you choose Continue on the page or go to another tab."},
+  "stop": {"message": "Stop"},
+  "continue": {"message": "Continue"},
+  "pageUsing": {"message": "Voxt is using this page. Click it to take over."},
+  "pageTaken": {"message": "You have this page. Voxt is waiting."},
+  "error": {"message": "Could not complete that action. Try again."},
+  "scope": {"message": "A task uses this Chrome with whoever is signed in here. Voxt cannot tell which account that is."}
+}

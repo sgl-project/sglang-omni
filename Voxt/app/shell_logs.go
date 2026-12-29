@@ -159,7 +159,7 @@ func logRows(c *ui.Context, lines []logLineViewState, v logView, q string, hits 
 				at = curAt
 			}
 			row.Children(func() {
-				ui.Text(c, e.Time).Font("monospace").FontSize(px(t, fsMicro)).TextColor(k.Ink(.34)).Shrink(0)
+				ui.Text(c, e.Time).Font("monospace").FontSize(px(t, fsMicro)).TextColor(k.Text3).Shrink(0)
 				markedText(c, e.Source, q, curIn(at, 0)).Font("monospace").FontSize(px(t, fsMicro)).TextColor(k.Text2).Width(px(t, 80)).Shrink(0).SingleLine().Ellipsis("…")
 				// Not Selectable: the pointer chooses lines, not characters.
 				markedText(c, e.Message, q, curIn(at, len(findFolded(e.Source, q)))).Font("monospace").FontSize(px(t, 11)).TextColor(color).Grow(1).MinWidth(0)
