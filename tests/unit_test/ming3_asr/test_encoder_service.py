@@ -283,6 +283,7 @@ def test_device_stream_batch_matches_separate_chunks() -> None:
 
 
 def test_batch_failure_retries_each_request() -> None:
+    """A failed batch kept its embeddings alive while the worker retried each request."""
     torch.manual_seed(0)
     encoder = tiny_encoder()
     long_mel = torch.randn(12, encoder.config.n_mels)
@@ -293,14 +294,20 @@ def test_batch_failure_retries_each_request() -> None:
         max_batch_wait_ms=1000,
     )
     request_counts: list[int] = []
+    failed_embeddings: list[weakref.ReferenceType[torch.Tensor]] = []
     original = service.encode_batch
 
     def fail_multi(requests: list[list[torch.Tensor]]) -> EncodedMelBatch:
         request_counts.append(len(requests))
         if len(requests) > 1:
+            encoded = original(requests)
+            failed_embeddings.extend(
+                weakref.ref(tensor) for tensor in encoded.embeddings
+            )
             raise RuntimeError("batch encode failed")
         else:
             pass
+        assert all(reference() is None for reference in failed_embeddings)
         return original(requests)
 
     service.encode_batch = fail_multi

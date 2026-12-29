@@ -9,6 +9,7 @@ import logging
 import queue
 import threading
 import time
+import traceback
 from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -342,6 +343,8 @@ class PreLMEncoderServiceBase(ABC, Generic[ItemT, EncodedT, EmbeddingT, ResultT]
                 for entry in batch:
                     self.set_exception(entry, batch_exc)
             else:
+                # note (shichangs): The failed batch's traceback can pin encoder tensors throughout the retries.
+                traceback.clear_frames(batch_exc.__traceback__)
                 recovered = 0
                 for entry in batch:
                     try:
