@@ -65,6 +65,8 @@ type sessionState struct {
 	boxDictationID  string
 	// answer is the answer card: open while a result waits there.
 	answer answerCard
+	// polishRetry is the answer card's polish-only request, if one is running.
+	polishRetry polishRetry
 	// box is Rewrite's card with the input box (rewrite_box.go): the
 	// Rewrite shortcut opens it with the microphone. boxShare is its
 	// content as the sending session reads it (Config.BoxInput).
@@ -147,21 +149,24 @@ type sessionState struct {
 type answerCard struct {
 	// A fallback result shown instead of pasting stays outside the session,
 	// even if the user changes the card preference while it is open.
-	temporary  bool
-	open       bool
-	id         string // the session whose result it shows
-	conv       string // the first session of its conversation (store.Entry.Conversation)
-	kind       store.Kind
-	text       string
-	highlights []dict.Span
-	title      string // Rewrite's answer title ("" for none)
-	target     proto.App
-	taskField  string
-	replace    bool // Insert goes over the selection made in target: its label says Replace (Snapshot.Replace)
-	overAt     *proto.TextRange
-	readOnly   bool   // the selection takes no text: the card's r copies (Snapshot.ReadOnly)
-	inserting  bool   // Insert pastes: the card is hidden meanwhile (Voxt's)
-	msg        string // a line under the text: why Insert, or another language, did not work
+	temporary bool
+	open      bool
+	id        string // the session whose result it shows
+	conv      string // the first session of its conversation (store.Entry.Conversation)
+	kind      store.Kind
+	text      string
+	spoken    string // the text a polish retry cleans up (Snapshot.Spoken)
+	// polishing and polishResolved are the card-local polish retry's lifecycle.
+	polishing, polishResolved bool
+	highlights                []dict.Span
+	title                     string // Rewrite's answer title ("" for none)
+	target                    proto.App
+	taskField                 string
+	replace                   bool // Insert goes over the selection made in target: its label says Replace (Snapshot.Replace)
+	overAt                    *proto.TextRange
+	readOnly                  bool   // the selection takes no text: the card's r copies (Snapshot.ReadOnly)
+	inserting                 bool   // Insert pastes: the card is hidden meanwhile (Voxt's)
+	msg                       string // a line under the text: why Insert, or another language, did not work
 	// why says why the result is in the card and not in place (Insert's
 	// tip: Voxt says nothing; one line of orange was too loud, 10-15).
 	why string
@@ -461,6 +466,9 @@ func (a *app) sessionEnded(s session.Snapshot) {
 			}
 			if p.Code == session.ProblemASR && s.Recording {
 				n.action, n.entry = actionRetry, s.ID // the entry kept the recording: Retry
+			}
+			if s.CanRetryPolish() && n.action == actionNone {
+				n.action = actionPolishRetry // sign-in and usage actions keep priority
 			}
 			a.showNotice(n)
 		}

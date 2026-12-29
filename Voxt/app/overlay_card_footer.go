@@ -28,6 +28,8 @@ func cardMain(card *sessionCardViewState) (key, label string, enabled bool, run 
 		return "ov-card-use-transcript", i18n.T("Use transcript"), true, func(a sessionOverlayActions) { a.skipLLM() }
 	case card.CanRetry:
 		return "ov-card-retry", i18n.T("Try again"), true, func(a sessionOverlayActions) { a.retryAnswer("") }
+	case card.CanRetryPolish:
+		return "ov-card-polish-retry", i18n.T("Polish again"), true, func(a sessionOverlayActions) { a.retryPolish() }
 	case card.Failed || card.Empty:
 		return "", "", false, nil
 	case card.ReadOnly:

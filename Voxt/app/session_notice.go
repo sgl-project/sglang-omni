@@ -22,6 +22,7 @@ const (
 	actionPermissions = "permissions"
 	actionHelper      = "helper"
 	actionRetry       = "retry"        // the session's entry, in History (history_retry.go)
+	actionPolishRetry = "polish-retry" // the answer card's polish-only retry
 	actionSignIn      = "signin"       // the ChatGPT (Codex) dialog (remote_chatgpt.go)
 	actionMeeting     = "meeting"      // the meeting entry names, in Meetings
 	actionUndo        = "undo"         // the notice's undo
@@ -117,6 +118,8 @@ func (a *app) noticeAction(action string) {
 	switch action {
 	case actionRetry:
 		a.retryFromNotice(entry)
+	case actionPolishRetry:
+		a.retryPolish()
 	case actionModels:
 		a.showMainWindow()
 		a.navigate(modelsPath)

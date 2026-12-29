@@ -140,6 +140,7 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 		a.setAside(true)
 	}
 	a.notice = nil
+	a.cancelPolishRetry() // a new dictation supersedes a card-local polish retry
 	req.Composer = inAsk
 	if req.Task {
 		// A delayed synthetic Copy can land in chat as the user changes windows.
