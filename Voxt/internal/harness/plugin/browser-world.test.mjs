@@ -32,7 +32,7 @@ test('the page code uses nothing from outside its file', () => {
     runInContext(source, world);
     assert.equal(world.voxtPage.version, 1);
     assert.deepEqual(Object.keys(world), ['voxtPage']);
-    assert.match(world.voxtPage.read({ url: '' }).error, /document/, 'an error is told, not thrown');
+    assert.match(world.voxtPage.read({ url: '' }).error, /not defined/, 'an error is told, not thrown');
 });
 
 test('a step touches only the read it belongs to', () => {
@@ -102,5 +102,5 @@ test('shadow roots, frames, controls without a role and long lists are seen in a
         assert.match(await run('click', path, { element, label }), /now at \S+\/inner/, path);
     }
     assert.equal((await read('long')).incomplete, true);
-    await assert.rejects(read('login'), /asks to sign in/);
+    assert.match((await read('login')).password, /use sign_in/);
 });

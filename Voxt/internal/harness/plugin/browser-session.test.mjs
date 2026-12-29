@@ -50,8 +50,8 @@ function fixture(visible = false, hosts = visible ? [] : undefined) {
         readyState: 'complete', hidden: true, hasFocus: () => false, title: 'Inbox',
         documentElement: element(), head: { querySelector: () => null }, body: { innerText: 'Inbox' },
         createElement: element, addEventListener: listen,
-        querySelector: selector => selector.startsWith('a[') || document.login || document.username && selector.includes('username') ? button : null,
-        querySelectorAll: selector => selector === 'video' ? [] : [button],
+        querySelector: selector => selector.startsWith('a[') ? button : null,
+        querySelectorAll: selector => ['video', 'input[type=password]'].includes(selector) ? [] : [button],
     };
     const world = createContext({
         URL, origin, location: new URL(url), document, addEventListener: listen, clearTimeout,
@@ -248,11 +248,10 @@ test('a page of another site is another place, and one opened before is known', 
     }
 });
 
-test('an open does not go on to read a page that asks to sign in or cannot be checked', async () => {
-    for (const situation of ['login', 'error', 'signin']) {
+test('an open does not go on to read a page at a sign-in address or one that cannot be checked', async () => {
+    for (const situation of ['error', 'signin']) {
         const s = fixture(), tool = toolFor(s);
         const target = situation === 'signin' ? origin + '/signin' : url;
-        if (situation === 'login') s.document.login = true;
         if (situation === 'error') s.fail = 'Page.getFrameTree';
         assert.match(await tool.run({ action: 'open', url: target }), /separately/);
         assert.deepEqual(tool.reasons, ['open ' + origin], situation);
@@ -267,22 +266,12 @@ test('a made-up address on the open site is not said to be known', async () => {
     assert.equal(tool.reasons[2], 'open ' + origin);
 });
 
-test('a page that may ask to sign in is not read without a question of its own', async () => {
-    const s = fixture(), tool = toolFor(s);
-    s.document.username = true;
-    assert.match(await tool.run({ action: 'open', url }), /separately/);
-    await tool.run({ action: 'read', url });
-    assert.deepEqual(tool.reasons, ['open ' + origin, 'read ' + origin + ' unchecked']);
-    // The answer for an ordinary page does not cover the form that comes after it, also when the page is read again.
-    s.document.username = false;
-    s.approve = () => { s.document.username = true; };
-    await assert.rejects(tool.run({ action: 'read', url }), /asks to sign in/);
-    assert.equal(tool.reasons.at(-1), 'read ' + origin);
-    s.document.username = false;
-    s.approve = undefined;
-    await tool.run({ action: 'read', url });
-    setTimeout(() => { s.document.username = true; }, 5);
-    await assert.rejects(tool.run({ action: 'read', url }), /asks to sign in/);
+test('a page with a password field is read, and the model is told who can fill it', async () => {
+    const s = fixture(), tool = toolFor(s), all = s.document.querySelectorAll;
+    assert.equal(JSON.parse(await tool.run({ action: 'open', url })).password, undefined);
+    s.document.querySelectorAll = (selector) => selector === 'input[type=password]' ? [s.button] : all(selector);
+    assert.match(JSON.parse(await tool.run({ action: 'read', url })).password, /use sign_in with/);
+    assert.deepEqual(tool.reasons, ['open ' + origin, 'read ' + origin, 'read ' + origin]);
 });
 
 test('a page that sets its own address again keeps the step the user allowed', async () => {
@@ -401,18 +390,6 @@ test('abort rejects a silent pipe and exit cleans once without waiting for inher
     assert.deepEqual(other.calls, []);
     assert.deepEqual(other.kills, []);
     await other.run({ action: 'open', url });
-});
-
-test('a login form appearing during site approval prevents the read', async () => {
-    const s = fixture(), tool = toolFor(s);
-    await openOnly(s, tool);
-    s.approve = () => { s.document.login = true; };
-    await assert.rejects(tool.run({ action: 'read', url }), /asks to sign in/);
-    assert.equal(tool.reasons.at(-1), 'read ' + origin);
-    assert.equal(s.world.voxtControls, undefined);
-    s.approve = undefined;
-    s.document.login = false;
-    await tool.run({ action: 'read', url });
 });
 
 test('unrelated detach is ignored, target detach and pipe EOF each close once', async () => {
