@@ -48,15 +48,11 @@ struct SidePathConfig {
   int ConditioningDim() const { return dit_in_channels - redae_dim; }
 };
 
-// Prepares side-path weights for fast MLX execution:
-// - Converts PyTorch DiT Conv1d weights [out, in, kernel] under
-//   <dit_prefix>.blocks.*.conv.block.{0,2}.weight to unfolded 2D linear
-//   weights [out, kernel * in] so Conv1d runs via GEMM / quantized_matmul.
-// - Fuses adjacent attention to_q / to_k / to_v linear weights and biases into
-//   a single to_qkv projection for both DiT and PatchEncoder blocks.
-omni_common::WeightMap PrepareSidePathWeights(
-    omni_common::WeightMap weights, const std::string &dit_prefix = "dit",
-    const std::string &patch_encoder_prefix = "patch_encoder");
+// Reshapes PyTorch side-path weights for MLX: every DiT Conv1d weight [out, in,
+// kernel] becomes a linear one [out, kernel * in], so that it runs as a GEMM
+// or quantized matmul, and every attention's to_q, to_k and to_v become one
+// to_qkv.
+omni_common::WeightMap PrepareSidePathWeights(omni_common::WeightMap weights);
 
 // Cosine timestep knots t_span[i] = 1 - cos(0.5 * pi * i / n_timesteps),
 // length n_timesteps + 1.
@@ -71,8 +67,6 @@ public:
   // into [batch, length / patch_size, hidden_size] via prepended CLS token.
   mlx::core::array Encode(const mlx::core::array &latents) const;
 
-  const SidePathConfig &config() const { return config_; }
-
 private:
   std::string Name(const std::string &suffix) const;
   mlx::core::array Block(const mlx::core::array &x, int block_index) const;
@@ -84,21 +78,16 @@ private:
   bool has_in_proj_ = false;
 };
 
-// Precomputed cosine schedule and AdaLN modulations across every Euler step,
-// allowing repeated patches to avoid re-reading large AdaLN projection weights.
+// The cosine schedule and every Euler step's AdaLN modulations, computed once
+// per request instead of once per patch.
 struct FlowSchedule {
   std::vector<float> t_span;
-  // One [n_timesteps, 9 * dit_hidden_size] tensor per DiT block.
-  std::vector<mlx::core::array> block_modulations;
-  // Stacked [n_timesteps, dit_depth, 1, 9 * dit_hidden_size] for compiled
-  // Euler steps.
-  mlx::core::array stacked_block_modulations;
-  // [n_timesteps, 2 * dit_hidden_size] for final_layer.
+  // [steps, dit_depth, 1, 9 * dit_hidden_size].
+  mlx::core::array block_modulations;
+  // [steps, 2 * dit_hidden_size], for final_layer.
   mlx::core::array final_modulation;
 
-  int steps() const {
-    return t_span.empty() ? 0 : static_cast<int>(t_span.size()) - 1;
-  }
+  int steps() const { return static_cast<int>(t_span.size()) - 1; }
 };
 
 class DiT {
@@ -108,32 +97,20 @@ public:
   DiT(const DiT &) = delete;
   DiT &operator=(const DiT &) = delete;
 
-  // Single-step velocity prediction for x [batch, length, dit_in_channels]
-  // and timesteps [batch] (or [1] / [batch, 1, 1]).
-  mlx::core::array Forward(const mlx::core::array &x,
-                           const mlx::core::array &timesteps) const;
-
   // Precomputes cosine timestep knots and every block's AdaLN modulations for
   // n_timesteps Euler integration steps.
   FlowSchedule PrecomputeSchedule(int n_timesteps) const;
 
-  // Integrates initial_noise [batch, patch_size, redae_dim] with optional
-  // fixed history_latents [batch, history_len, redae_dim] and conditioning
-  // [batch, history_len + patch_size, dit_in_channels - redae_dim] using
-  // float32 Euler CFG steps; returns [batch, patch_size, redae_dim] in float32.
-  mlx::core::array
-  SamplePatch(const std::optional<mlx::core::array> &history_latents,
-              const mlx::core::array &initial_noise,
-              const mlx::core::array &conditioning,
-              const FlowSchedule &schedule, float guidance_scale) const;
-
-  mlx::core::array
-  SamplePatch(const std::optional<mlx::core::array> &history_latents,
-              const mlx::core::array &initial_noise,
-              const mlx::core::array &conditioning, int n_timesteps,
-              float guidance_scale) const;
-
-  const SidePathConfig &config() const { return config_; }
+  // Integrates initial_noise [batch, patch_size, redae_dim] after
+  // history_latents [batch, HistoryLength(), redae_dim] under conditioning
+  // [batch, HistoryLength() + patch_size, ConditioningDim()] in float32 Euler
+  // steps with classifier-free guidance, which guidance_scale 0 skips; returns
+  // [batch, patch_size, redae_dim] in float32.
+  mlx::core::array SamplePatch(const mlx::core::array &history_latents,
+                               const mlx::core::array &initial_noise,
+                               const mlx::core::array &conditioning,
+                               const FlowSchedule &schedule,
+                               float guidance_scale) const;
 
 private:
   std::string Name(const std::string &suffix) const;
@@ -148,9 +125,8 @@ private:
                          const std::vector<mlx::core::array> &block_modulations,
                          const mlx::core::array &final_modulation) const;
   mlx::core::array EulerStepImpl(
-      const std::optional<mlx::core::array> &history_fp32,
-      const mlx::core::array &patch_state, const mlx::core::array &cond_fp32,
-      const mlx::core::array &zero_cond,
+      const mlx::core::array &history_fp32, const mlx::core::array &patch_state,
+      const mlx::core::array &cond_fp32, const mlx::core::array &zero_cond,
       const mlx::core::array &step_block_mods,
       const mlx::core::array &step_final_mod, const mlx::core::array &dt,
       const std::optional<mlx::core::array> &cfg_scale) const;
@@ -187,10 +163,6 @@ public:
 
   // Evaluates sigmoid(stop_head(last_hidden)) in float32.
   float StopProbability(const mlx::core::array &last_hidden) const;
-  bool ShouldStop(const mlx::core::array &last_hidden, int patch_count,
-                  int min_patches, int max_patches, float stop_threshold) const;
-
-  const SidePathConfig &config() const { return config_; }
 
 private:
   const omni_common::Checkpoint &checkpoint_;

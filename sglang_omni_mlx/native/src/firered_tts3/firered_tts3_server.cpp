@@ -38,7 +38,6 @@ using speech_service::ReferenceSource;
 constexpr size_t kMaxInputCharacters = 4096;
 constexpr size_t kMaxRequestBodyBytes = 32 * 1024 * 1024;
 constexpr size_t kReferenceCacheCapacity = 16;
-constexpr double kMaxEditSeconds = 20.0;
 
 const speech_service::UnsupportedFields kUnsupportedFields = {
     {"duration_tokens", "initial_codec_chunk_frames", "max_new_tokens",
@@ -322,14 +321,11 @@ private:
     std::optional<firered_tts3::ReferenceConditioning> reference;
     if (request.reference_wav_bytes.has_value()) {
       const bool is_edit = firered_tts3::IsEdit(request.options.task_type);
-      const std::optional<double> max_seconds =
-          is_edit ? std::optional<double>(kMaxEditSeconds) : std::nullopt;
-      const std::string cap_tag = is_edit ? "cap20" : "full";
-      const std::string cache_key =
-          omni_common::ReferenceKey({*request.reference_wav_bytes, cap_tag});
+      const std::string cache_key = omni_common::ReferenceKey(
+          {*request.reference_wav_bytes, is_edit ? "edit" : "clone"});
       reference = reference_cache_.Get(cache_key, [&] {
         return model_.EncodeReferenceWav(*request.reference_wav_bytes,
-                                         max_seconds);
+                                         request.options.task_type);
       });
     } else {
     }

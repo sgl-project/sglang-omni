@@ -27,6 +27,9 @@
 
 namespace firered_tts3 {
 
+// The longest recording the edit tasks change, as on CUDA.
+inline constexpr double kMaxEditSeconds = 20.0;
+
 enum class Variant { kBase, kInstruct };
 
 enum class TaskType { kTts, kVoiceDesign, kSemanticEdit, kAcousticEdit };
@@ -44,7 +47,6 @@ struct FireRedTTS3Config {
   omni_common::Qwen3DecoderConfig backbone;
   SidePathConfig side_path;
   RedAEConfig redae;
-  bool use_lm_head = false;
 
   int default_n_timesteps = 10;
   float default_inference_cfg = 2.0f;
@@ -74,8 +76,6 @@ struct GenerationOptions {
   int max_text_tokens = 200;
   std::optional<uint64_t> seed = std::nullopt;
   omni_common::SamplerConfig text_sampling;
-  // When true, uses (1, 2, 4) patch ramp for incremental RedAE decoding.
-  bool stream_ramp = true;
 };
 
 // Throws std::invalid_argument unless variant can serve options, with or
@@ -86,7 +86,7 @@ void ValidateOptions(Variant variant, const GenerationOptions &options,
 struct ReferenceConditioning {
   // Working-domain latents [1, frames, redae_dim] scaled by redae_scale, fp32.
   mlx::core::array latents;
-  // Base variant speaker embedding [1, spk_in_dim], fp32, when available.
+  // Base variant speaker embedding [1, spk_in_dim], fp32.
   std::optional<mlx::core::array> speaker_embedding = std::nullopt;
 };
 
@@ -114,12 +114,6 @@ omni_common::WeightMap NormalizeRootWeights(omni_common::WeightMap weights,
 omni_common::WeightMap PrepareRedAEWeights(omni_common::WeightMap weights,
                                            mlx::core::Dtype dtype);
 
-// Formats a FireRedTTS3-Instruct ChatML prompt.
-std::string FormatChatMlPrompt(const std::string &input_text,
-                               int audio_input_patch_count = 0,
-                               const std::string &output_text = "",
-                               int audio_output_patch_count = 0);
-
 // Formats an acoustic-edit instruction from attribute ("Speed"/"Pitch"/
 // "Volume") and numeric value.
 std::string FormatAcousticInstruction(std::string_view attribute, double value);
@@ -141,27 +135,14 @@ public:
   // omni_common::LoadTimeQuantization.
   explicit FireRedTTS3Model(const std::filesystem::path &model_directory);
 
-  FireRedTTS3Model(
-      FireRedTTS3Config config, omni_common::Checkpoint root_checkpoint,
-      omni_common::Checkpoint redae_checkpoint,
-      const nlohmann::json &tokenizer_json,
-      std::optional<omni_common::WeightMap> campp_weights = std::nullopt);
-
   FireRedTTS3Model(const FireRedTTS3Model &) = delete;
   FireRedTTS3Model &operator=(const FireRedTTS3Model &) = delete;
 
-  // Resamples to RedAE sample rate, left-pads to a multiple of
-  // DownsampleRate * patch_size, encodes with RedAEAudioEncoder, and scales by
-  // redae_scale.
-  ReferenceConditioning EncodeReferenceAudio(
-      const std::vector<float> &samples, int sample_rate,
-      std::optional<double> max_seconds = std::nullopt,
-      std::optional<mlx::core::array> speaker_embedding = std::nullopt) const;
-
-  ReferenceConditioning EncodeReferenceWav(
-      std::string_view wav_bytes,
-      std::optional<double> max_seconds = std::nullopt,
-      std::optional<mlx::core::array> speaker_embedding = std::nullopt) const;
+  // Encodes a WAV file as task_type's reference: an edit's is cut to
+  // kMaxEditSeconds. The audio is padded on the left to whole patches, and
+  // Base also takes its speaker embedding.
+  ReferenceConditioning EncodeReferenceWav(std::string_view wav_bytes,
+                                           TaskType task_type) const;
 
   // Runs end-to-end prompt embedding, optional text AR phase (VoiceDesign /
   // SemanticEdit), autoregressive flow-matching patch generation, and
@@ -173,23 +154,8 @@ public:
              const std::function<void(std::vector<float>)> &on_audio,
              const std::function<void()> &check_deadline = {}) const;
 
-  // Decodes working-domain generated latents [1, frames, redae_dim] in one
-  // pass with optional prompt left-context trimming.
-  std::vector<float> DecodeLatents(const mlx::core::array &generated_latents,
-                                   const std::optional<mlx::core::array>
-                                       &prompt_latents = std::nullopt) const;
-
   const FireRedTTS3Config &config() const { return config_; }
-  Variant variant() const { return config_.variant; }
   int SampleRate() const { return config_.redae.audio_sample_rate; }
-  const omni_common::Qwen3Decoder &backbone() const { return backbone_; }
-  const PatchEncoder &patch_encoder() const { return patch_encoder_; }
-  const DiT &dit() const { return dit_; }
-  const SidePathHeads &heads() const { return heads_; }
-  const RedAEAudioEncoder &redae_encoder() const { return redae_encoder_; }
-  const RedAEAudioDecoder &redae_decoder() const { return redae_decoder_; }
-  const omni_common::Tokenizer &tokenizer() const { return tokenizer_; }
-  bool HasSpeakerEncoder() const { return campp_.has_value(); }
 
 private:
   struct LoadedBundle {

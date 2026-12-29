@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "firered_tts3/firered_tts3_weights.h"
+
 namespace firered_tts3 {
 
 namespace mx = mlx::core;
@@ -15,46 +17,10 @@ constexpr float kNormEps = 1e-6f;
 constexpr float kRopeBase = 10000.0f;
 constexpr float kTimestepScale = 1000.0f;
 
-std::string JoinPrefix(const std::string &prefix, const std::string &suffix) {
-  return prefix.empty() ? suffix : prefix + "." + suffix;
-}
-
-mx::Dtype LinearInputDtype(const omni_common::Checkpoint &checkpoint,
-                           const std::string &linear_prefix) {
-  if (checkpoint.Has(linear_prefix + ".scales")) {
-    return checkpoint.Weight(linear_prefix + ".scales").dtype();
-  } else {
-    return checkpoint.Weight(linear_prefix + ".weight").dtype();
-  }
-}
-
-void RequireLinearShape(const omni_common::Checkpoint &checkpoint,
-                        const std::string &prefix, int out_features,
-                        int in_features, bool require_bias) {
-  if (!checkpoint.Has(prefix + ".scales")) {
-    checkpoint.RequireShape(prefix + ".weight", {out_features, in_features});
-  } else {
-    (void)checkpoint.Weight(prefix + ".weight");
-  }
-  if (require_bias || checkpoint.Has(prefix + ".bias")) {
-    checkpoint.RequireShape(prefix + ".bias", {out_features});
-  } else {
-  }
-}
-
 void ValidateAttentionWeights(const omni_common::Checkpoint &checkpoint,
                               const std::string &prefix, int hidden_size) {
-  if (checkpoint.Has(prefix + ".to_qkv.weight")) {
-    RequireLinearShape(checkpoint, prefix + ".to_qkv", 3 * hidden_size,
-                       hidden_size, true);
-  } else {
-    RequireLinearShape(checkpoint, prefix + ".to_q", hidden_size, hidden_size,
-                       true);
-    RequireLinearShape(checkpoint, prefix + ".to_k", hidden_size, hidden_size,
-                       true);
-    RequireLinearShape(checkpoint, prefix + ".to_v", hidden_size, hidden_size,
-                       true);
-  }
+  RequireLinearShape(checkpoint, prefix + ".to_qkv", 3 * hidden_size,
+                     hidden_size, true);
   RequireLinearShape(checkpoint, prefix + ".to_out.0", hidden_size, hidden_size,
                      true);
 }
@@ -100,41 +66,23 @@ mx::array Unfold1d(const mx::array &x, int kernel_size) {
 mx::array BidirectionalAttention(const omni_common::Checkpoint &checkpoint,
                                  const mx::array &x, const std::string &prefix,
                                  int num_heads) {
-  const int batch = x.shape(0);
-  const int length = x.shape(1);
-  const int width = x.shape(2);
-  const int head_dim = width / num_heads;
+  const int head_dim = x.shape(2) / num_heads;
   const float scale =
       static_cast<float>(std::pow(static_cast<double>(head_dim), -0.5));
 
-  mx::array queries = x;
-  mx::array keys = x;
-  mx::array values = x;
-  if (checkpoint.Has(prefix + ".to_qkv.weight")) {
-    const std::vector<mx::array> qkv =
-        mx::split(checkpoint.Linear(x, prefix + ".to_qkv"), 3, -1);
-    queries = omni_common::SplitHeads(qkv[0], num_heads);
-    keys = omni_common::SplitHeads(qkv[1], num_heads);
-    values = omni_common::SplitHeads(qkv[2], num_heads);
-  } else {
-    queries = omni_common::SplitHeads(checkpoint.Linear(x, prefix + ".to_q"),
-                                      num_heads);
-    keys = omni_common::SplitHeads(checkpoint.Linear(x, prefix + ".to_k"),
-                                   num_heads);
-    values = omni_common::SplitHeads(checkpoint.Linear(x, prefix + ".to_v"),
-                                     num_heads);
-  }
-
-  queries = mx::fast::rope(queries, head_dim, /*traditional=*/true, kRopeBase,
-                           /*scale=*/1.0f, /*offset=*/0);
-  keys = mx::fast::rope(keys, head_dim, /*traditional=*/true, kRopeBase,
-                        /*scale=*/1.0f, /*offset=*/0);
-
+  const std::vector<mx::array> qkv =
+      mx::split(checkpoint.Linear(x, prefix + ".to_qkv"), 3, -1);
+  const auto rotated_heads = [&](const mx::array &projected) {
+    return mx::fast::rope(omni_common::SplitHeads(projected, num_heads),
+                          head_dim, /*traditional=*/true, kRopeBase,
+                          /*scale=*/1.0f, /*offset=*/0);
+  };
   const mx::array attended = mx::fast::scaled_dot_product_attention(
-      queries, keys, values, scale, /*window_size=*/-1, "");
-  const mx::array merged = mx::reshape(mx::transpose(attended, {0, 2, 1, 3}),
-                                       {batch, length, width});
-  return checkpoint.Linear(merged, prefix + ".to_out.0");
+      rotated_heads(qkv[0]), rotated_heads(qkv[1]),
+      omni_common::SplitHeads(qkv[2], num_heads), scale, /*window_size=*/-1,
+      "");
+  return checkpoint.Linear(omni_common::MergeHeads(attended),
+                           prefix + ".to_out.0");
 }
 
 mx::array FeedForward(const omni_common::Checkpoint &checkpoint,
@@ -152,14 +100,40 @@ mx::array SinusFrequencies(int freq_dim) {
                               mx::array(step, mx::float32)));
 }
 
-bool IsDitConvWeight(const std::string &name, const std::string &dit_prefix) {
-  const std::string blocks_prefix = JoinPrefix(dit_prefix, "blocks.");
-  if (!name.starts_with(blocks_prefix)) {
-    return false;
-  } else {
+bool IsDitConvWeight(const std::string &name) {
+  return name.starts_with("dit.blocks.") &&
+         (name.ends_with(".conv.block.0.weight") ||
+          name.ends_with(".conv.block.2.weight"));
+}
+
+// Joins every attention's to_q, to_k and to_v into one to_qkv.
+void FuseAttentionQkv(omni_common::WeightMap &weights) {
+  const std::string query_suffix = ".attn.to_q.weight";
+  std::vector<std::string> attention_prefixes;
+  for (const auto &[name, weight] : weights) {
+    if (name.ends_with(query_suffix)) {
+      attention_prefixes.push_back(
+          name.substr(0, name.size() - std::string(".to_q.weight").size()));
+    } else {
+    }
   }
-  return name.ends_with(".conv.block.0.weight") ||
-         name.ends_with(".conv.block.2.weight");
+  for (const std::string &prefix : attention_prefixes) {
+    for (const std::string kind : {".weight", ".bias"}) {
+      std::vector<mx::array> parts;
+      for (const std::string projection : {".to_q", ".to_k", ".to_v"}) {
+        const auto part = weights.find(prefix + projection + kind);
+        if (part == weights.end()) {
+          throw std::invalid_argument("FireRedTTS3 checkpoint has no " +
+                                      prefix + projection + kind);
+        } else {
+        }
+        parts.push_back(part->second);
+        weights.erase(part);
+      }
+      weights.insert_or_assign(prefix + ".to_qkv" + kind,
+                               mx::concatenate(parts, 0));
+    }
+  }
 }
 
 } // namespace
@@ -205,7 +179,7 @@ SidePathConfig SidePathConfig::FromJson(const nlohmann::json &config) {
 
 void SidePathConfig::Validate() const {
   if (hidden_size <= 0 || redae_dim <= 0 || patch_size <= 0 ||
-      num_history_patches < 0) {
+      num_history_patches <= 0) {
     throw std::invalid_argument(
         "SidePathConfig core latent/patch dimensions are invalid");
   } else if (patch_encoder_hidden_size <= 0 || patch_encoder_mlp_ratio <= 0 ||
@@ -237,73 +211,19 @@ void SidePathConfig::Validate() const {
   }
 }
 
-void FuseAttentionQkv(omni_common::WeightMap &weights,
-                      const std::string &module_prefix) {
-  const std::string blocks_prefix = JoinPrefix(module_prefix, "blocks.");
-  const std::string q_suffix = ".attn.to_q.weight";
-  std::vector<std::string> attn_prefixes;
-  for (const auto &entry : weights) {
-    const std::string &name = entry.first;
-    if (name.starts_with(blocks_prefix) && name.ends_with(q_suffix)) {
-      attn_prefixes.push_back(
-          name.substr(0, name.size() - std::string(".to_q.weight").size()));
-    } else {
-    }
-  }
-  for (const std::string &attn : attn_prefixes) {
-    const std::string qw = attn + ".to_q.weight";
-    const std::string kw = attn + ".to_k.weight";
-    const std::string vw = attn + ".to_v.weight";
-    const std::string qb = attn + ".to_q.bias";
-    const std::string kb = attn + ".to_k.bias";
-    const std::string vb = attn + ".to_v.bias";
-    if (!weights.contains(kw) || !weights.contains(vw) ||
-        !weights.contains(qb) || !weights.contains(kb) ||
-        !weights.contains(vb)) {
-      continue;
-    } else {
-    }
-    weights.insert_or_assign(
-        attn + ".to_qkv.weight",
-        mx::concatenate({weights.at(qw), weights.at(kw), weights.at(vw)}, 0));
-    weights.insert_or_assign(
-        attn + ".to_qkv.bias",
-        mx::concatenate({weights.at(qb), weights.at(kb), weights.at(vb)}, 0));
-    weights.erase(qw);
-    weights.erase(kw);
-    weights.erase(vw);
-    weights.erase(qb);
-    weights.erase(kb);
-    weights.erase(vb);
-  }
-}
-
-omni_common::WeightMap
-PrepareSidePathWeights(omni_common::WeightMap weights,
-                       const std::string &dit_prefix,
-                       const std::string &patch_encoder_prefix) {
-  for (auto &[name, array] : weights) {
-    if (IsDitConvWeight(name, dit_prefix)) {
-      if (array.ndim() != 3) {
+omni_common::WeightMap PrepareSidePathWeights(omni_common::WeightMap weights) {
+  for (auto &[name, weight] : weights) {
+    if (IsDitConvWeight(name)) {
+      if (weight.ndim() != 3) {
         throw std::invalid_argument(
             "expected rank-3 PyTorch Conv1d weight for " + name);
       } else {
       }
-      const int out_channels = array.shape(0);
-      const int in_channels = array.shape(1);
-      const int kernel = array.shape(2);
-      // Transpose [out, in, kernel] -> [out, kernel, in] and flatten to 2D
-      // [out, kernel * in] so Conv1d executes via fast GEMM / quantized_matmul.
-      array = mx::reshape(mx::transpose(array, {0, 2, 1}),
-                          {out_channels, kernel * in_channels});
+      weight = mx::flatten(mx::transpose(weight, {0, 2, 1}), 1);
     } else {
     }
   }
-  FuseAttentionQkv(weights, dit_prefix);
-  if (!patch_encoder_prefix.empty()) {
-    FuseAttentionQkv(weights, patch_encoder_prefix);
-  } else {
-  }
+  FuseAttentionQkv(weights);
   return weights;
 }
 
@@ -330,7 +250,7 @@ PatchEncoder::PatchEncoder(const omni_common::Checkpoint &checkpoint,
       }()),
       prefix_(std::move(prefix)),
       input_dtype_(config_.redae_dim != config_.patch_encoder_hidden_size
-                       ? LinearInputDtype(checkpoint_, Name("in_proj"))
+                       ? LayerDtype(checkpoint_, Name("in_proj"))
                        : checkpoint_.Weight(Name("cls_tok")).dtype()),
       has_in_proj_(config_.redae_dim != config_.patch_encoder_hidden_size) {
   const int hidden = config_.patch_encoder_hidden_size;
@@ -420,7 +340,7 @@ DiT::DiT(const omni_common::Checkpoint &checkpoint, SidePathConfig config,
         return config;
       }()),
       prefix_(std::move(prefix)),
-      input_dtype_(LinearInputDtype(checkpoint_, Name("in_proj"))),
+      input_dtype_(LayerDtype(checkpoint_, Name("in_proj"))),
       sin_frequencies_(SinusFrequencies(config_.dit_time_freq_dim)) {
   const int hidden = config_.dit_hidden_size;
   const int intermediate = hidden * config_.dit_mlp_ratio;
@@ -534,14 +454,8 @@ mx::array DiT::Block(const mx::array &x, const mx::array &modulation,
 mx::array DiT::FinalLayer(const mx::array &x,
                           const mx::array &modulation) const {
   const std::vector<mx::array> parts = mx::split(modulation, 2, -1);
-  const mx::array &shift = parts[0];
-  const mx::array &scale = parts[1];
-  mx::array normalized =
-      shift.shape(0) == 1
-          ? omni_common::ModulatedLayerNorm(x, shift, scale, kNormEps)
-          : Modulate(
-                mx::fast::layer_norm(x, std::nullopt, std::nullopt, kNormEps),
-                shift, scale);
+  const mx::array normalized =
+      omni_common::ModulatedLayerNorm(x, parts[0], parts[1], kNormEps);
   return checkpoint_.Linear(normalized, Name("final_layer.linear"));
 }
 
@@ -558,70 +472,33 @@ DiT::ForwardWithModulations(const mx::array &x,
   return FinalLayer(hidden, final_modulation);
 }
 
-mx::array DiT::Forward(const mx::array &x, const mx::array &timesteps) const {
-  if (x.ndim() != 3 || x.shape(0) <= 0 || x.shape(1) <= 0 ||
-      x.shape(2) != config_.dit_in_channels) {
-    throw std::invalid_argument(
-        "DiT::Forward expects [batch, length, dit_in_channels] input");
-  } else {
-  }
-  const mx::array flat_t = mx::reshape(timesteps, {-1});
-  if (flat_t.shape(0) != 1 && flat_t.shape(0) != x.shape(0)) {
-    throw std::invalid_argument(
-        "DiT::Forward timestep count must be 1 or match batch size");
-  } else {
-  }
-  const mx::array activated = omni_common::Silu(TimestepEmbedding(flat_t));
-  std::vector<mx::array> block_modulations;
-  block_modulations.reserve(static_cast<size_t>(config_.dit_depth));
-  for (int block = 0; block < config_.dit_depth; ++block) {
-    const std::string mod_prefix =
-        Name("blocks." + std::to_string(block) + ".adaLN_modulation.1");
-    block_modulations.push_back(
-        mx::expand_dims(checkpoint_.Linear(activated, mod_prefix), 1));
-  }
-  const mx::array final_modulation = mx::expand_dims(
-      checkpoint_.Linear(activated, Name("final_layer.adaLN_modulation.1")), 1);
-  return ForwardWithModulations(x, block_modulations, final_modulation);
-}
-
 FlowSchedule DiT::PrecomputeSchedule(int n_timesteps) const {
-  FlowSchedule schedule{CosineTimestepSpan(n_timesteps),
-                        {},
-                        mx::zeros({0}, input_dtype_),
-                        mx::zeros({0}, input_dtype_)};
-  const mx::array step_times(schedule.t_span.data(), {n_timesteps},
-                             mx::float32);
+  std::vector<float> t_span = CosineTimestepSpan(n_timesteps);
+  const mx::array step_times(t_span.data(), {n_timesteps}, mx::float32);
   const mx::array activated = omni_common::Silu(TimestepEmbedding(step_times));
-  schedule.block_modulations.reserve(static_cast<size_t>(config_.dit_depth));
+  std::vector<mx::array> block_modulations;
   for (int block = 0; block < config_.dit_depth; ++block) {
-    const std::string mod_prefix =
-        Name("blocks." + std::to_string(block) + ".adaLN_modulation.1");
-    schedule.block_modulations.push_back(
-        checkpoint_.Linear(activated, mod_prefix));
+    block_modulations.push_back(checkpoint_.Linear(
+        activated,
+        Name("blocks." + std::to_string(block) + ".adaLN_modulation.1")));
   }
-  schedule.stacked_block_modulations =
-      mx::expand_dims(mx::stack(schedule.block_modulations, 1), 2);
-  schedule.final_modulation =
-      checkpoint_.Linear(activated, Name("final_layer.adaLN_modulation.1"));
-  mx::async_eval(
-      {schedule.stacked_block_modulations, schedule.final_modulation});
+  FlowSchedule schedule{
+      std::move(t_span), mx::expand_dims(mx::stack(block_modulations, 1), 2),
+      checkpoint_.Linear(activated, Name("final_layer.adaLN_modulation.1"))};
+  mx::async_eval({schedule.block_modulations, schedule.final_modulation});
   return schedule;
 }
 
 mx::array
-DiT::EulerStepImpl(const std::optional<mx::array> &history_fp32,
-                   const mx::array &patch_state, const mx::array &cond_fp32,
-                   const mx::array &zero_cond, const mx::array &step_block_mods,
+DiT::EulerStepImpl(const mx::array &history_fp32, const mx::array &patch_state,
+                   const mx::array &cond_fp32, const mx::array &zero_cond,
+                   const mx::array &step_block_mods,
                    const mx::array &step_final_mod, const mx::array &dt,
                    const std::optional<mx::array> &cfg_scale) const {
   const int batch = patch_state.shape(0);
-  const int history_len = history_fp32.has_value() ? history_fp32->shape(1) : 0;
+  const int history_len = history_fp32.shape(1);
   const int total_len = history_len + config_.patch_size;
-  const mx::array flow_state =
-      history_fp32.has_value()
-          ? mx::concatenate({*history_fp32, patch_state}, 1)
-          : patch_state;
+  const mx::array flow_state = mx::concatenate({history_fp32, patch_state}, 1);
   const mx::array cond_in = mx::concatenate({flow_state, cond_fp32}, 2);
   const mx::array dit_in =
       cfg_scale.has_value()
@@ -648,97 +525,52 @@ DiT::EulerStepImpl(const std::optional<mx::array> &history_fp32,
   return mx::add(patch_state, mx::multiply(dt, tail_velocity));
 }
 
-mx::array DiT::SamplePatch(const std::optional<mx::array> &history_latents,
+mx::array DiT::SamplePatch(const mx::array &history_latents,
                            const mx::array &initial_noise,
                            const mx::array &conditioning,
                            const FlowSchedule &schedule,
                            float guidance_scale) const {
-  if (schedule.steps() <= 0 ||
-      static_cast<int>(schedule.block_modulations.size()) !=
-          config_.dit_depth) {
-    throw std::invalid_argument(
-        "DiT::SamplePatch requires a valid precomputed FlowSchedule");
-  } else if (initial_noise.ndim() != 3 || initial_noise.shape(0) <= 0 ||
-             initial_noise.shape(1) != config_.patch_size ||
-             initial_noise.shape(2) != config_.redae_dim) {
-    throw std::invalid_argument(
-        "DiT::SamplePatch initial_noise must be [batch, patch_size, "
-        "redae_dim]");
-  } else {
-  }
   const int batch = initial_noise.shape(0);
-  int history_len = 0;
-  std::optional<mx::array> history_fp32;
-  if (history_latents.has_value() && history_latents->shape(1) > 0) {
-    if (history_latents->ndim() != 3 || history_latents->shape(0) != batch ||
-        history_latents->shape(2) != config_.redae_dim) {
-      throw std::invalid_argument(
-          "DiT::SamplePatch history_latents shape mismatch");
-    } else {
-    }
-    history_len = history_latents->shape(1);
-    history_fp32 = mx::astype(*history_latents, mx::float32);
-  } else {
-  }
-  const int total_len = history_len + config_.patch_size;
-  if (conditioning.ndim() != 3 || conditioning.shape(0) != batch ||
-      conditioning.shape(1) != total_len ||
-      conditioning.shape(2) != config_.ConditioningDim()) {
+  const int total_len = config_.HistoryLength() + config_.patch_size;
+  if (initial_noise.shape() !=
+          mx::Shape{batch, config_.patch_size, config_.redae_dim} ||
+      history_latents.shape() !=
+          mx::Shape{batch, config_.HistoryLength(), config_.redae_dim} ||
+      conditioning.shape() !=
+          mx::Shape{batch, total_len, config_.ConditioningDim()}) {
     throw std::invalid_argument(
-        "DiT::SamplePatch conditioning must be [batch, history_len + "
-        "patch_size, dit_in_channels - redae_dim]");
+        "DiT::SamplePatch noise, history or conditioning has the wrong shape");
   } else {
   }
 
+  const mx::array history_fp32 = mx::astype(history_latents, mx::float32);
   const mx::array cond_fp32 = mx::astype(conditioning, mx::float32);
   const mx::array zero_cond = mx::zeros_like(cond_fp32);
   mx::array patch_state = mx::astype(initial_noise, mx::float32);
-  const bool use_cfg = guidance_scale != 0.0f;
   const mx::array cfg_arr(guidance_scale, mx::float32);
-  const int mod_width = 9 * config_.dit_hidden_size;
-  const int final_width = schedule.final_modulation.shape(1);
+  const std::vector<mx::array> block_modulations =
+      mx::split(schedule.block_modulations, schedule.steps(), 0);
+  const std::vector<mx::array> final_modulations =
+      mx::split(schedule.final_modulation, schedule.steps(), 0);
 
   for (int step = 0; step < schedule.steps(); ++step) {
-    const float dt = schedule.t_span[static_cast<size_t>(step + 1)] -
-                     schedule.t_span[static_cast<size_t>(step)];
-    const mx::array dt_arr(dt, mx::float32);
-    const mx::array step_block_mods = mx::reshape(
-        mx::slice(schedule.stacked_block_modulations, {step, 0, 0, 0},
-                  {step + 1, config_.dit_depth, 1, mod_width}),
-        {config_.dit_depth, 1, mod_width});
+    const mx::array dt_arr(schedule.t_span[step + 1] - schedule.t_span[step],
+                           mx::float32);
+    const mx::array step_block_mods = mx::squeeze(block_modulations[step], 0);
     const mx::array step_final_mod =
-        mx::reshape(mx::slice(schedule.final_modulation, {step, 0},
-                              {step + 1, final_width}),
-                    {1, 1, final_width});
-
-    if (history_fp32.has_value()) {
-      if (use_cfg) {
-        patch_state = compiled_cfg_step_({patch_state, *history_fp32, cond_fp32,
-                                          zero_cond, step_block_mods,
-                                          step_final_mod, dt_arr, cfg_arr})[0];
-      } else {
-        patch_state =
-            compiled_nocfg_step_({patch_state, *history_fp32, cond_fp32,
-                                  step_block_mods, step_final_mod, dt_arr})[0];
-      }
+        mx::expand_dims(final_modulations[step], 0);
+    if (guidance_scale != 0.0f) {
+      patch_state = compiled_cfg_step_({patch_state, history_fp32, cond_fp32,
+                                        zero_cond, step_block_mods,
+                                        step_final_mod, dt_arr, cfg_arr})[0];
     } else {
-      patch_state = EulerStepImpl(
-          std::nullopt, patch_state, cond_fp32, zero_cond, step_block_mods,
-          step_final_mod, dt_arr,
-          use_cfg ? std::optional<mx::array>(cfg_arr) : std::nullopt);
+      patch_state =
+          compiled_nocfg_step_({patch_state, history_fp32, cond_fp32,
+                                step_block_mods, step_final_mod, dt_arr})[0];
     }
     mx::async_eval(patch_state);
   }
   return patch_state;
-}
-
-mx::array DiT::SamplePatch(const std::optional<mx::array> &history_latents,
-                           const mx::array &initial_noise,
-                           const mx::array &conditioning, int n_timesteps,
-                           float guidance_scale) const {
-  const FlowSchedule schedule = PrecomputeSchedule(n_timesteps);
-  return SamplePatch(history_latents, initial_noise, conditioning, schedule,
-                     guidance_scale);
 }
 
 SidePathHeads::SidePathHeads(const omni_common::Checkpoint &checkpoint,
@@ -747,8 +579,8 @@ SidePathHeads::SidePathHeads(const omni_common::Checkpoint &checkpoint,
         config.Validate();
         return config;
       }()),
-      dit_head_dtype_(LinearInputDtype(checkpoint_, "dit_head")),
-      stop_head_dtype_(LinearInputDtype(checkpoint_, "stop_head")) {
+      dit_head_dtype_(LayerDtype(checkpoint_, "dit_head")),
+      stop_head_dtype_(LayerDtype(checkpoint_, "stop_head")) {
   RequireLinearShape(checkpoint_, "dit_head", config_.dit_hidden_size,
                      config_.hidden_size, true);
   RequireLinearShape(checkpoint_, "stop_head", 1, config_.hidden_size, true);
@@ -757,8 +589,8 @@ SidePathHeads::SidePathHeads(const omni_common::Checkpoint &checkpoint,
     RequireLinearShape(checkpoint_, "spk_proj_llm", config_.hidden_size,
                        spk_dim, true);
     RequireLinearShape(checkpoint_, "spk_proj_dit", spk_dim, spk_dim, true);
-    spk_llm_dtype_ = LinearInputDtype(checkpoint_, "spk_proj_llm");
-    spk_dit_dtype_ = LinearInputDtype(checkpoint_, "spk_proj_dit");
+    spk_llm_dtype_ = LayerDtype(checkpoint_, "spk_proj_llm");
+    spk_dit_dtype_ = LayerDtype(checkpoint_, "spk_proj_dit");
   } else {
   }
 }
@@ -847,18 +679,6 @@ float SidePathHeads::StopProbability(const mx::array &last_hidden) const {
       mx::astype(checkpoint_.Linear(last_row, "stop_head"), mx::float32));
   mx::eval(prob);
   return prob.item<float>();
-}
-
-bool SidePathHeads::ShouldStop(const mx::array &last_hidden, int patch_count,
-                               int min_patches, int max_patches,
-                               float stop_threshold) const {
-  if (patch_count >= max_patches) {
-    return true;
-  } else if (patch_count < min_patches) {
-    return false;
-  } else {
-    return StopProbability(last_hidden) >= stop_threshold;
-  }
 }
 
 } // namespace firered_tts3

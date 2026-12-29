@@ -54,12 +54,14 @@ struct RedAEConfig {
   }
   int FftSize() const { return audio_patch_size * 4; }
   int HopLength() const { return audio_patch_size; }
+  // Samples the iSTFT trims at each end of the audio.
+  int EdgeSamples() const { return (FftSize() - HopLength()) / 2; }
 };
 
+// Where a stream stands; a new one is empty, and a copy continues on its own.
 struct RedAEDecoderState {
   std::vector<omni_common::KVCache> caches;
   std::optional<mlx::core::array> istft_cache;
-  int frames_seen = 0;
 };
 
 class RedAEAudioEncoder {
@@ -70,10 +72,6 @@ public:
   // Encodes 24 kHz waveform [batch, samples] (samples divisible by
   // DownsampleRate) to bottleneck latents [batch, frames, bottleneck_dim].
   mlx::core::array Encode(const mlx::core::array &audio) const;
-
-  const RedAEConfig &config() const { return config_; }
-  int DownsampleRate() const { return config_.DownsampleRate(); }
-  int SampleRate() const { return config_.audio_sample_rate; }
 
 private:
   std::string Name(const std::string &suffix) const;
@@ -92,14 +90,11 @@ public:
   RedAEAudioDecoder(const omni_common::Checkpoint &checkpoint,
                     RedAEConfig config, std::string prefix = "decoder");
 
-  // Decodes full latent sequence [batch, frames, bottleneck_dim] to float32
-  // waveform [batch, frames * DownsampleRate].
-  mlx::core::array Decode(const mlx::core::array &latents) const;
-
-  // Decodes one latent chunk [batch, frames, bottleneck_dim] incrementally,
-  // updating attention and overlap-add caches in state. When last_chunk is
-  // false, the first chunk must produce at least n_fft/hop_length - 1 decoder
-  // frames.
+  // Decodes one latent chunk [batch, frames, bottleneck_dim] to float32
+  // samples, continuing state. A chunk that is not the last holds back its
+  // final config().EdgeSamples() samples, which the next chunk or FlushStream
+  // emits, and the first such chunk must be at least n_fft / hop_length - 1
+  // decoder frames long.
   mlx::core::array DecodeStream(const mlx::core::array &latents,
                                 RedAEDecoderState &state,
                                 bool last_chunk = false) const;
@@ -107,9 +102,7 @@ public:
   // Emits the terminal overlap tail after the final non-terminal stream chunk.
   mlx::core::array FlushStream(const RedAEDecoderState &state) const;
 
-  RedAEDecoderState NewState() const;
   const RedAEConfig &config() const { return config_; }
-  int SampleRate() const { return config_.audio_sample_rate; }
 
 private:
   std::string Name(const std::string &suffix) const;

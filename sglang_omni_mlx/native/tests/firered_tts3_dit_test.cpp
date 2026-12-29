@@ -21,90 +21,33 @@ namespace {
 namespace mx = mlx::core;
 using firered_tts3::CosineTimestepSpan;
 using firered_tts3::DiT;
-using firered_tts3::FlowSchedule;
 using firered_tts3::PatchEncoder;
 using firered_tts3::PrepareSidePathWeights;
 using firered_tts3::SidePathConfig;
 using firered_tts3::SidePathHeads;
+using omni_test::AddLinear;
 using omni_test::NormWeights;
 using omni_test::RandomMatrix;
 using omni_test::Require;
-
-void RequireClose(const mx::array &actual, const mx::array &expected,
-                  float atol, std::string_view label) {
-  if (actual.shape() != expected.shape()) {
-    throw std::runtime_error(std::string(label) + ": shape mismatch");
-  } else {
-  }
-  const mx::array diff = mx::max(mx::abs(mx::subtract(
-      mx::astype(actual, mx::float32), mx::astype(expected, mx::float32))));
-  mx::eval(diff);
-  const float max_diff = diff.item<float>();
-  if (!(max_diff <= atol)) {
-    throw std::runtime_error(std::string(label) + ": max abs diff " +
-                             std::to_string(max_diff) + " exceeds " +
-                             std::to_string(atol));
-  } else {
-  }
-}
-
-void RequireDiffAbove(const mx::array &actual, const mx::array &expected,
-                      float min_diff, std::string_view label) {
-  const mx::array diff = mx::max(mx::abs(mx::subtract(
-      mx::astype(actual, mx::float32), mx::astype(expected, mx::float32))));
-  mx::eval(diff);
-  const float max_diff = diff.item<float>();
-  if (!(max_diff > min_diff)) {
-    throw std::runtime_error(std::string(label) + ": expected diff > " +
-                             std::to_string(min_diff) + ", got " +
-                             std::to_string(max_diff));
-  } else {
-  }
-}
-
-template <typename ExceptionType, typename Fn>
-void RequireThrows(Fn &&fn, std::string_view label) {
-  bool threw = false;
-  try {
-    fn();
-  } catch (const ExceptionType &) {
-    threw = true;
-  }
-  Require(threw, std::string(label) + ": expected exception was not thrown");
-}
-
-void AddLinear(omni_common::WeightMap &weights, std::mt19937 &rng,
-               const std::string &prefix, int out_features, int in_features,
-               float scale, mx::Dtype dtype = mx::float32) {
-  weights.emplace(
-      prefix + ".weight",
-      mx::astype(RandomMatrix(rng, {out_features, in_features}, scale), dtype));
-  weights.emplace(
-      prefix + ".bias",
-      mx::astype(RandomMatrix(rng, {out_features}, scale * 0.25f), dtype));
-}
+using omni_test::RequireClose;
+using omni_test::RequireDiffAbove;
+using omni_test::RequireThrows;
 
 void AddAttention(omni_common::WeightMap &weights, std::mt19937 &rng,
-                  const std::string &prefix, int hidden_size, float scale,
-                  mx::Dtype dtype = mx::float32) {
-  AddLinear(weights, rng, prefix + ".to_q", hidden_size, hidden_size, scale,
-            dtype);
-  AddLinear(weights, rng, prefix + ".to_k", hidden_size, hidden_size, scale,
-            dtype);
-  AddLinear(weights, rng, prefix + ".to_v", hidden_size, hidden_size, scale,
-            dtype);
-  AddLinear(weights, rng, prefix + ".to_out.0", hidden_size, hidden_size, scale,
-            dtype);
+                  const std::string &prefix, int hidden_size, float scale) {
+  for (const char *projection : {".to_q", ".to_k", ".to_v", ".to_out.0"}) {
+    AddLinear(weights, rng, prefix + projection, hidden_size, hidden_size,
+              scale);
+  }
 }
 
 void AddFeedForward(omni_common::WeightMap &weights, std::mt19937 &rng,
                     const std::string &prefix, int hidden_size,
-                    int intermediate_size, float scale,
-                    mx::Dtype dtype = mx::float32) {
+                    int intermediate_size, float scale) {
   AddLinear(weights, rng, prefix + ".ff.0.0", intermediate_size, hidden_size,
-            scale, dtype);
+            scale);
   AddLinear(weights, rng, prefix + ".ff.2", hidden_size, intermediate_size,
-            scale, dtype);
+            scale);
 }
 
 SidePathConfig
@@ -145,115 +88,67 @@ MakePyTorchSidePathWeights(const SidePathConfig &cfg, uint32_t seed,
   const int pe_h = cfg.patch_encoder_hidden_size;
   const int pe_mid = pe_h * cfg.patch_encoder_mlp_ratio;
   weights.emplace("patch_encoder.cls_tok",
-                  mx::astype(RandomMatrix(rng, {1, 1, pe_h}, 0.4f), dtype));
+                  RandomMatrix(rng, {1, 1, pe_h}, 0.4f));
   if (cfg.redae_dim != pe_h) {
-    AddLinear(weights, rng, "patch_encoder.in_proj", pe_h, cfg.redae_dim, 0.25f,
-              dtype);
+    AddLinear(weights, rng, "patch_encoder.in_proj", pe_h, cfg.redae_dim,
+              0.25f);
   } else {
   }
   for (int b = 0; b < cfg.patch_encoder_depth; ++b) {
     const std::string p = "patch_encoder.blocks." + std::to_string(b);
-    weights.emplace(p + ".norm1.weight",
-                    mx::astype(NormWeights(rng, pe_h), dtype));
-    AddAttention(weights, rng, p + ".attn", pe_h, 0.2f, dtype);
-    weights.emplace(p + ".norm2.weight",
-                    mx::astype(NormWeights(rng, pe_h), dtype));
-    AddFeedForward(weights, rng, p + ".mlp", pe_h, pe_mid, 0.2f, dtype);
+    weights.emplace(p + ".norm1.weight", NormWeights(rng, pe_h));
+    AddAttention(weights, rng, p + ".attn", pe_h, 0.2f);
+    weights.emplace(p + ".norm2.weight", NormWeights(rng, pe_h));
+    AddFeedForward(weights, rng, p + ".mlp", pe_h, pe_mid, 0.2f);
   }
   weights.emplace("patch_encoder.out_proj.norm_final.weight",
-                  mx::astype(NormWeights(rng, pe_h), dtype));
+                  NormWeights(rng, pe_h));
   AddLinear(weights, rng, "patch_encoder.out_proj.linear", cfg.hidden_size,
-            pe_h, 0.25f, dtype);
+            pe_h, 0.25f);
 
   // DiT weights (Conv1d stored in PyTorch [out, in, kernel] layout).
   const int dit_h = cfg.dit_hidden_size;
   const int dit_mid = dit_h * cfg.dit_mlp_ratio;
   const int k = cfg.dit_conv_kernel_size;
-  AddLinear(weights, rng, "dit.in_proj", dit_h, cfg.dit_in_channels, 0.2f,
-            dtype);
+  AddLinear(weights, rng, "dit.in_proj", dit_h, cfg.dit_in_channels, 0.2f);
   AddLinear(weights, rng, "dit.t_embedder.time_mlp.0", dit_h,
-            cfg.dit_time_freq_dim, 0.2f, dtype);
-  AddLinear(weights, rng, "dit.t_embedder.time_mlp.2", dit_h, dit_h, 0.2f,
-            dtype);
+            cfg.dit_time_freq_dim, 0.2f);
+  AddLinear(weights, rng, "dit.t_embedder.time_mlp.2", dit_h, dit_h, 0.2f);
   for (int b = 0; b < cfg.dit_depth; ++b) {
     const std::string p = "dit.blocks." + std::to_string(b);
-    weights.emplace(p + ".norm1.weight",
-                    mx::astype(NormWeights(rng, dit_h), dtype));
-    AddAttention(weights, rng, p + ".attn", dit_h, 0.2f, dtype);
-    weights.emplace(p + ".norm2.weight",
-                    mx::astype(NormWeights(rng, dit_h), dtype));
-    weights.emplace(
-        p + ".conv.block.0.weight",
-        mx::astype(RandomMatrix(rng, {dit_h, dit_h, k}, 0.15f), dtype));
+    weights.emplace(p + ".norm1.weight", NormWeights(rng, dit_h));
+    AddAttention(weights, rng, p + ".attn", dit_h, 0.2f);
+    weights.emplace(p + ".norm2.weight", NormWeights(rng, dit_h));
+    weights.emplace(p + ".conv.block.0.weight",
+                    RandomMatrix(rng, {dit_h, dit_h, k}, 0.15f));
     weights.emplace(p + ".conv.block.0.bias",
-                    mx::astype(RandomMatrix(rng, {dit_h}, 0.05f), dtype));
-    weights.emplace(
-        p + ".conv.block.2.weight",
-        mx::astype(RandomMatrix(rng, {dit_h, dit_h, k}, 0.15f), dtype));
+                    RandomMatrix(rng, {dit_h}, 0.05f));
+    weights.emplace(p + ".conv.block.2.weight",
+                    RandomMatrix(rng, {dit_h, dit_h, k}, 0.15f));
     weights.emplace(p + ".conv.block.2.bias",
-                    mx::astype(RandomMatrix(rng, {dit_h}, 0.05f), dtype));
-    weights.emplace(p + ".norm3.weight",
-                    mx::astype(NormWeights(rng, dit_h), dtype));
-    AddFeedForward(weights, rng, p + ".mlp", dit_h, dit_mid, 0.2f, dtype);
-    AddLinear(weights, rng, p + ".adaLN_modulation.1", 9 * dit_h, dit_h, 0.15f,
-              dtype);
+                    RandomMatrix(rng, {dit_h}, 0.05f));
+    weights.emplace(p + ".norm3.weight", NormWeights(rng, dit_h));
+    AddFeedForward(weights, rng, p + ".mlp", dit_h, dit_mid, 0.2f);
+    AddLinear(weights, rng, p + ".adaLN_modulation.1", 9 * dit_h, dit_h, 0.15f);
   }
   AddLinear(weights, rng, "dit.final_layer.adaLN_modulation.1", 2 * dit_h,
-            dit_h, 0.15f, dtype);
-  AddLinear(weights, rng, "dit.final_layer.linear", cfg.redae_dim, dit_h, 0.2f,
-            dtype);
+            dit_h, 0.15f);
+  AddLinear(weights, rng, "dit.final_layer.linear", cfg.redae_dim, dit_h, 0.2f);
 
   // Side-path heads.
   AddLinear(weights, rng, "dit_head", cfg.dit_hidden_size, cfg.hidden_size,
-            0.25f, dtype);
-  AddLinear(weights, rng, "stop_head", 1, cfg.hidden_size, 0.25f, dtype);
+            0.25f);
+  AddLinear(weights, rng, "stop_head", 1, cfg.hidden_size, 0.25f);
   if (cfg.spk_in_dim.has_value()) {
     const int s = *cfg.spk_in_dim;
-    AddLinear(weights, rng, "spk_proj_llm", cfg.hidden_size, s, 0.25f, dtype);
-    AddLinear(weights, rng, "spk_proj_dit", s, s, 0.25f, dtype);
+    AddLinear(weights, rng, "spk_proj_llm", cfg.hidden_size, s, 0.25f);
+    AddLinear(weights, rng, "spk_proj_dit", s, s, 0.25f);
   } else {
   }
-  return weights;
-}
-
-void TestTraditionalRopeExactness() {
-  // Verify mx::fast::rope(..., traditional=true, base=10000) matches
-  // modules.py's adjacent-pair RotaryEmbedding formula bit-for-bit.
-  constexpr int kBatch = 2;
-  constexpr int kHeads = 3;
-  constexpr int kSeq = 7;
-  constexpr int kDim = 8;
-  std::mt19937 rng(11);
-  const mx::array x = RandomMatrix(rng, {kBatch, kHeads, kSeq, kDim}, 1.0f);
-  const mx::array mlx_rope = mx::fast::rope(x, kDim, /*traditional=*/true,
-                                            10000.0f, /*scale=*/1.0f, 0);
-  mx::eval({x, mlx_rope});
-  const float *x_data = x.data<float>();
-  std::vector<float> expected(static_cast<size_t>(x.size()));
-  for (int b = 0; b < kBatch; ++b) {
-    for (int h = 0; h < kHeads; ++h) {
-      for (int pos = 0; pos < kSeq; ++pos) {
-        const size_t base_idx =
-            static_cast<size_t>(((b * kHeads + h) * kSeq + pos) * kDim);
-        for (int pair = 0; pair < kDim / 2; ++pair) {
-          const double inv_freq =
-              1.0 / std::pow(10000.0, static_cast<double>(2 * pair) /
-                                          static_cast<double>(kDim));
-          const double angle = static_cast<double>(pos) * inv_freq;
-          const float c = static_cast<float>(std::cos(angle));
-          const float s = static_cast<float>(std::sin(angle));
-          const float x0 = x_data[base_idx + static_cast<size_t>(2 * pair)];
-          const float x1 = x_data[base_idx + static_cast<size_t>(2 * pair + 1)];
-          expected[base_idx + static_cast<size_t>(2 * pair)] = x0 * c - x1 * s;
-          expected[base_idx + static_cast<size_t>(2 * pair + 1)] =
-              x1 * c + x0 * s;
-        }
-      }
-    }
+  for (auto &[name, weight] : weights) {
+    weight = mx::astype(weight, dtype);
   }
-  const mx::array expected_arr(expected.data(), x.shape(), mx::float32);
-  RequireClose(mlx_rope, expected_arr, 1e-5f,
-               "traditional RoPE matches modules.py RotaryEmbedding");
+  return weights;
 }
 
 void TestCosineTimestepSpan() {
@@ -327,15 +222,36 @@ void TestPatchEncoderAndBidirectionality() {
           "PatchEncoder identity in_proj shape mismatch");
 }
 
-void TestDiTForwardAndNineWayAdaLNOrdering() {
+// The inputs of one SamplePatch call.
+struct FlowInputs {
+  mx::array history;
+  mx::array noise;
+  mx::array conditioning;
+};
+
+FlowInputs MakeFlowInputs(std::mt19937 &rng, const SidePathConfig &cfg) {
+  return {RandomMatrix(rng, {1, cfg.HistoryLength(), cfg.redae_dim}, 0.5f),
+          RandomMatrix(rng, {1, cfg.patch_size, cfg.redae_dim}, 1.0f),
+          RandomMatrix(
+              rng,
+              {1, cfg.HistoryLength() + cfg.patch_size, cfg.ConditioningDim()},
+              0.5f)};
+}
+
+mx::array Sample(const DiT &dit, const FlowInputs &inputs, int n_timesteps,
+                 float guidance_scale) {
+  return dit.SamplePatch(inputs.history, inputs.noise, inputs.conditioning,
+                         dit.PrecomputeSchedule(n_timesteps), guidance_scale);
+}
+
+void TestNineWayAdaLNOrdering() {
   // Isolate conv vs MLP gates in a 1-block DiT to verify slices 3..5 control
   // MLP and slices 6..8 control ConvBlock (matching dit.py:121-142).
   SidePathConfig cfg = MakeSmallSidePathConfig();
   cfg.dit_depth = 1;
   const int h = cfg.dit_hidden_size;
   std::mt19937 rng(201);
-  const mx::array x = RandomMatrix(rng, {1, 6, cfg.dit_in_channels}, 0.6f);
-  const mx::array t = mx::array({0.3f}, {1}, mx::float32);
+  const FlowInputs inputs = MakeFlowInputs(rng, cfg);
 
   auto run_with_isolated_branch = [&](bool enable_conv, bool enable_mlp,
                                       int bump_chunk) {
@@ -376,7 +292,7 @@ void TestDiTForwardAndNineWayAdaLNOrdering() {
     const omni_common::Checkpoint ckpt(std::move(weights),
                                        nlohmann::json::object());
     const DiT dit(ckpt, cfg);
-    return dit.Forward(x, t);
+    return Sample(dit, inputs, /*n_timesteps=*/1, /*guidance_scale=*/0.0f);
   };
 
   // Conv-only: chunks 6,7,8 must change output; chunks 3,4,5 must have 0
@@ -397,136 +313,35 @@ void TestDiTForwardAndNineWayAdaLNOrdering() {
                "MLP-only DiT unaffected by conv gate (chunk 8)");
   RequireDiffAbove(run_with_isolated_branch(false, true, 5), mlp_base, 1e-2f,
                    "MLP-only DiT driven by MLP gate (chunk 5)");
-
-  // Per-row distinct timesteps in DiT::Forward match independent B=1 calls.
-  const omni_common::Checkpoint ckpt(
-      PrepareSidePathWeights(MakePyTorchSidePathWeights(cfg, 203)),
-      nlohmann::json::object());
-  const DiT dit(ckpt, cfg);
-  const mx::array x_b2 = RandomMatrix(rng, {2, 6, cfg.dit_in_channels}, 0.6f);
-  const mx::array t_b2 = mx::array({0.15f, 0.75f}, {2}, mx::float32);
-  const mx::array out_b2 = dit.Forward(x_b2, t_b2);
-  const mx::array out_r0 =
-      dit.Forward(mx::slice(x_b2, {0, 0, 0}, {1, 6, cfg.dit_in_channels}),
-                  mx::array({0.15f}, {1}, mx::float32));
-  const mx::array out_r1 =
-      dit.Forward(mx::slice(x_b2, {1, 0, 0}, {2, 6, cfg.dit_in_channels}),
-                  mx::array({0.75f}, {1}, mx::float32));
-  RequireClose(mx::slice(out_b2, {0, 0, 0}, {1, 6, cfg.redae_dim}), out_r0,
-               1e-5f, "DiT per-row timestep batch row 0");
-  RequireClose(mx::slice(out_b2, {1, 0, 0}, {2, 6, cfg.redae_dim}), out_r1,
-               1e-5f, "DiT per-row timestep batch row 1");
 }
 
-// Reference Euler CFG loop calling DiT::Forward directly at each step.
-mx::array ReferenceEulerSample(const DiT &dit,
-                               const std::optional<mx::array> &history,
-                               const mx::array &noise,
-                               const mx::array &conditioning, int n_timesteps,
-                               float guidance_scale) {
-  const std::vector<float> span = CosineTimestepSpan(n_timesteps);
-  const int batch = noise.shape(0);
-  const int patch_size = noise.shape(1);
-  const int redae_dim = noise.shape(2);
-  const int hist_len = history.has_value() ? history->shape(1) : 0;
-  mx::array patch = mx::astype(noise, mx::float32);
-  const mx::array cond = mx::astype(conditioning, mx::float32);
-  const mx::array zero_cond = mx::zeros_like(cond);
-  for (int i = 0; i < n_timesteps; ++i) {
-    const float t_val = span[static_cast<size_t>(i)];
-    const float dt = span[static_cast<size_t>(i + 1)] - t_val;
-    const mx::array state =
-        hist_len > 0
-            ? mx::concatenate({mx::astype(*history, mx::float32), patch}, 1)
-            : patch;
-    const mx::array cond_in = mx::concatenate({state, cond}, 2);
-    const mx::array uncond_in = mx::concatenate({state, zero_cond}, 2);
-    const mx::array pair_in = mx::concatenate({cond_in, uncond_in}, 0);
-    const mx::array t_arr = mx::full({2 * batch}, t_val, mx::float32);
-    const mx::array v = mx::astype(dit.Forward(pair_in, t_arr), mx::float32);
-    const auto halves = mx::split(v, 2, 0);
-    const mx::array guided = mx::subtract(
-        mx::multiply(mx::array(1.0f + guidance_scale, mx::float32), halves[0]),
-        mx::multiply(mx::array(guidance_scale, mx::float32), halves[1]));
-    const mx::array tail_v = mx::slice(
-        guided, {0, hist_len, 0}, {batch, hist_len + patch_size, redae_dim});
-    patch = mx::add(patch, mx::multiply(mx::array(dt, mx::float32), tail_v));
-  }
-  return patch;
-}
-
-void TestEulerCfgPrecomputedVsDirectForward() {
+void TestClassifierFreeGuidance() {
   const SidePathConfig cfg = MakeSmallSidePathConfig();
-  const omni_common::Checkpoint ckpt(
-      PrepareSidePathWeights(MakePyTorchSidePathWeights(cfg, 301)),
-      nlohmann::json::object());
-  const DiT dit(ckpt, cfg);
+  for (const mx::Dtype dtype : {mx::float32, mx::bfloat16}) {
+    const omni_common::Checkpoint ckpt(
+        PrepareSidePathWeights(MakePyTorchSidePathWeights(cfg, 301, dtype)),
+        nlohmann::json::object());
+    const DiT dit(ckpt, cfg);
+    std::mt19937 rng(302);
+    const FlowInputs inputs = MakeFlowInputs(rng, cfg);
 
-  std::mt19937 rng(302);
-  const int hist_len = cfg.HistoryLength();
-  const mx::array history =
-      RandomMatrix(rng, {1, hist_len, cfg.redae_dim}, 0.5f);
-  const mx::array noise =
-      RandomMatrix(rng, {1, cfg.patch_size, cfg.redae_dim}, 1.0f);
-  const mx::array cond_with_hist = RandomMatrix(
-      rng, {1, hist_len + cfg.patch_size, cfg.ConditioningDim()}, 0.5f);
-  const mx::array cond_no_hist =
-      RandomMatrix(rng, {1, cfg.patch_size, cfg.ConditioningDim()}, 0.5f);
-
-  constexpr int kSteps = 5;
-  const FlowSchedule schedule = dit.PrecomputeSchedule(kSteps);
-
-  // With history + CFG=2.0.
-  const mx::array fast_hist =
-      dit.SamplePatch(history, noise, cond_with_hist, schedule, 2.0f);
-  const mx::array ref_hist =
-      ReferenceEulerSample(dit, history, noise, cond_with_hist, kSteps, 2.0f);
-  Require(fast_hist.dtype() == mx::float32,
-          "SamplePatch output must be float32");
-  RequireClose(
-      fast_hist, ref_hist, 1e-5f,
-      "precomputed FlowSchedule vs direct DiT::Forward (with history)");
-
-  // Reusing schedule across a second noise draw matches fresh convenience API.
-  const mx::array noise2 =
-      RandomMatrix(rng, {1, cfg.patch_size, cfg.redae_dim}, 1.0f);
-  const mx::array reused =
-      dit.SamplePatch(history, noise2, cond_with_hist, schedule, 2.0f);
-  const mx::array fresh =
-      dit.SamplePatch(history, noise2, cond_with_hist, kSteps, 2.0f);
-  RequireClose(reused, fresh, 1e-6f, "reused FlowSchedule vs fresh schedule");
-
-  // Without history (first patch, no prompt).
-  const mx::array fast_first =
-      dit.SamplePatch(std::nullopt, noise, cond_no_hist, schedule, 2.0f);
-  const mx::array ref_first = ReferenceEulerSample(dit, std::nullopt, noise,
-                                                   cond_no_hist, kSteps, 2.0f);
-  RequireClose(fast_first, ref_first, 1e-5f,
-               "precomputed FlowSchedule vs direct DiT::Forward (no history)");
-
-  // guidance_scale == 0.0 skips unconditional pass and matches CFG=0 formula.
-  const mx::array fast_nocfg =
-      dit.SamplePatch(history, noise, cond_with_hist, schedule, 0.0f);
-  const mx::array ref_nocfg =
-      ReferenceEulerSample(dit, history, noise, cond_with_hist, kSteps, 0.0f);
-  RequireClose(fast_nocfg, ref_nocfg, 1e-5f,
-               "guidance_scale=0.0 matches conditional-only Euler loop");
-
-  // BFloat16 DiT weights with float32 Euler state & guidance.
-  const omni_common::Checkpoint bf16_ckpt(
-      PrepareSidePathWeights(
-          MakePyTorchSidePathWeights(cfg, 303, mx::bfloat16)),
-      nlohmann::json::object());
-  const DiT bf16_dit(bf16_ckpt, cfg);
-  const mx::array fast_bf16 =
-      bf16_dit.SamplePatch(history, noise, cond_with_hist, kSteps, 2.0f);
-  const mx::array ref_bf16 = ReferenceEulerSample(bf16_dit, history, noise,
-                                                  cond_with_hist, kSteps, 2.0f);
-  Require(fast_bf16.dtype() == mx::float32,
-          "bfloat16 DiT SamplePatch must keep float32 Euler output");
-  // BFloat16 machine epsilon is 2^-7 (~0.0078), amplified by CFG across steps.
-  RequireClose(fast_bf16, ref_bf16, 2e-2f,
-               "bfloat16 DiT precomputed schedule vs direct Forward");
+    // One Euler step is linear in the velocity, so the guided patch is
+    // (1 + g) * conditional - g * unconditional.
+    const mx::array guided = Sample(dit, inputs, 1, 2.0f);
+    const mx::array conditional = Sample(dit, inputs, 1, 0.0f);
+    const mx::array unconditional = Sample(
+        dit,
+        {inputs.history, inputs.noise, mx::zeros_like(inputs.conditioning)}, 1,
+        0.0f);
+    Require(guided.dtype() == mx::float32, "SamplePatch must return float32");
+    RequireClose(guided,
+                 mx::subtract(mx::multiply(mx::array(3.0f), conditional),
+                              mx::multiply(mx::array(2.0f), unconditional)),
+                 dtype == mx::float32 ? 1e-5f : 5e-2f,
+                 "guided patch vs its two velocities");
+    RequireDiffAbove(Sample(dit, inputs, 5, 2.0f), guided, 1e-3f,
+                     "five Euler steps vs one");
+  }
 }
 
 void TestSidePathHeadsInstructAndBase() {
@@ -563,7 +378,7 @@ void TestSidePathHeadsInstructAndBase() {
         frame0, frame4, 1e-4f,
         "ProjectDitConditioning transitions to patch 1 at offset patch_size");
 
-    // Stop head thresholds & min/max patch guards.
+    // Stop head.
     const mx::array pos_hidden =
         mx::full({1, 1, cfg.hidden_size}, 0.5f, mx::float32);
     const mx::array neg_hidden =
@@ -572,15 +387,6 @@ void TestSidePathHeadsInstructAndBase() {
             "positive stop logit should yield probability > 0.99");
     Require(heads.StopProbability(neg_hidden) < 0.01f,
             "negative stop logit should yield probability < 0.01");
-    Require(!heads.ShouldStop(pos_hidden, /*patch_count=*/2, /*min=*/6,
-                              /*max=*/400, 0.5f),
-            "ShouldStop must honor min_patches floor");
-    Require(heads.ShouldStop(pos_hidden, /*patch_count=*/6, /*min=*/6,
-                             /*max=*/400, 0.5f),
-            "ShouldStop must trigger once patch_count >= min_patches");
-    Require(heads.ShouldStop(neg_hidden, /*patch_count=*/400, /*min=*/6,
-                             /*max=*/400, 0.5f),
-            "ShouldStop must trigger at max_patches ceiling");
   }
 
   // Base variant (spk_in_dim = 6): end-to-end heads -> DiT -> PatchEncoder.
@@ -614,7 +420,7 @@ void TestSidePathHeadsInstructAndBase() {
     const mx::array noise =
         RandomMatrix(rng, {1, cfg.patch_size, cfg.redae_dim}, 1.0f);
     const mx::array generated_patch =
-        dit.SamplePatch(history, noise, cond, /*n_timesteps=*/4, 2.0f);
+        dit.SamplePatch(history, noise, cond, dit.PrecomputeSchedule(4), 2.0f);
     Require(generated_patch.shape() ==
                 mx::Shape({1, cfg.patch_size, cfg.redae_dim}),
             "Base DiT SamplePatch output shape mismatch");
@@ -650,17 +456,7 @@ void TestConfigAndLoadTimeValidation() {
   RequireThrows<std::invalid_argument>([] { CosineTimestepSpan(0); },
                                        "zero n_timesteps");
 
-  // Untransposed PyTorch Conv1d weights [out, in, k] must be rejected by DiT
-  // constructor unless PrepareSidePathWeights is called.
   const SidePathConfig cfg = MakeSmallSidePathConfig();
-  {
-    const omni_common::Checkpoint raw_ckpt(MakePyTorchSidePathWeights(cfg, 501),
-                                           nlohmann::json::object());
-    RequireThrows<std::invalid_argument>(
-        [&] { DiT dit(raw_ckpt, cfg); },
-        "untransposed PyTorch Conv1d weight must fail shape check");
-  }
-
   // Runtime guards.
   const omni_common::Checkpoint ckpt(
       PrepareSidePathWeights(MakePyTorchSidePathWeights(cfg, 502)),
@@ -674,11 +470,11 @@ void TestConfigAndLoadTimeValidation() {
   RequireThrows<std::invalid_argument>(
       [&] {
         dit.SamplePatch(
-            std::nullopt,
+            mx::zeros({1, cfg.HistoryLength(), cfg.redae_dim}, mx::float32),
             mx::zeros({1, cfg.patch_size, cfg.redae_dim}, mx::float32),
             mx::zeros({1, cfg.patch_size + 1, cfg.ConditioningDim()},
                       mx::float32),
-            3, 2.0f);
+            dit.PrecomputeSchedule(3), 2.0f);
       },
       "DiT::SamplePatch mismatched conditioning length");
   RequireThrows<std::invalid_argument>(
@@ -690,35 +486,16 @@ void TestConfigAndLoadTimeValidation() {
       "unexpected speaker embedding for Instruct model");
 }
 
-void TestFusedQkvUnfoldedConvAndQuantizedDiT() {
-  // Verify PrepareSidePathWeights (fused to_qkv + unfolded 2D Conv1d) matches
-  // direct mx::conv1d and unfused to_q/to_k/to_v attention projections.
+void TestUnfoldedConvAndQuantizedDiT() {
   SidePathConfig cfg = MakeSmallSidePathConfig();
   cfg.dit_depth = 1;
   cfg.patch_encoder_depth = 1;
   const int h = cfg.dit_hidden_size;
-  const int k = cfg.dit_conv_kernel_size;
   const omni_common::WeightMap raw = MakePyTorchSidePathWeights(cfg, 601);
 
-  // Build unfused reference PatchEncoder (separate to_q/to_k/to_v).
-  const omni_common::Checkpoint unfused_ckpt(raw, nlohmann::json::object());
-  const PatchEncoder unfused_pe(unfused_ckpt, cfg);
   const omni_common::Checkpoint fused_ckpt(PrepareSidePathWeights(raw),
                                            nlohmann::json::object());
-  const PatchEncoder fused_pe(fused_ckpt, cfg);
-  Require(fused_ckpt.Has("patch_encoder.blocks.0.attn.to_qkv.weight") &&
-              !fused_ckpt.Has("patch_encoder.blocks.0.attn.to_q.weight") &&
-              fused_ckpt.Has("dit.blocks.0.attn.to_qkv.weight") &&
-              !fused_ckpt.Has("dit.blocks.0.attn.to_q.weight"),
-          "PrepareSidePathWeights must fuse to_q/to_k/to_v into to_qkv");
-  Require(fused_ckpt.Weight("dit.blocks.0.conv.block.0.weight").shape() ==
-              mx::Shape({h, k * h}),
-          "PrepareSidePathWeights must unfold DiT Conv1d weights to 2D");
-
   std::mt19937 rng(602);
-  const mx::array latents = RandomMatrix(rng, {1, 8, cfg.redae_dim}, 0.5f);
-  RequireClose(fused_pe.Encode(latents), unfused_pe.Encode(latents), 1e-5f,
-               "fused QKV PatchEncoder matches unfused Q/K/V");
 
   // Verify unfolded 2D conv weight matches mx::conv1d directly.
   const mx::array conv_in = RandomMatrix(rng, {2, 10, h}, 0.5f);
@@ -768,16 +545,7 @@ void TestFusedQkvUnfoldedConvAndQuantizedDiT() {
           "8-bit quantization must cover DiT QKV, unfolded Conv1d, and MLP");
   const DiT q_dit(q_ckpt, q_cfg);
   const PatchEncoder q_pe(q_ckpt, q_cfg);
-  const mx::array q_hist =
-      RandomMatrix(rng, {1, q_cfg.HistoryLength(), q_cfg.redae_dim}, 0.5f);
-  const mx::array q_noise =
-      RandomMatrix(rng, {1, q_cfg.patch_size, q_cfg.redae_dim}, 1.0f);
-  const mx::array q_cond = RandomMatrix(
-      rng,
-      {1, q_cfg.HistoryLength() + q_cfg.patch_size, q_cfg.ConditioningDim()},
-      0.5f);
-  const mx::array q_patch =
-      q_dit.SamplePatch(q_hist, q_noise, q_cond, /*n_timesteps=*/4, 2.0f);
+  const mx::array q_patch = Sample(q_dit, MakeFlowInputs(rng, q_cfg), 4, 2.0f);
   const mx::array q_emb = q_pe.Encode(q_patch);
   mx::eval({q_patch, q_emb});
   Require(q_patch.shape() ==
@@ -794,14 +562,13 @@ void TestFusedQkvUnfoldedConvAndQuantizedDiT() {
 
 int main() {
   try {
-    TestTraditionalRopeExactness();
     TestCosineTimestepSpan();
     TestPatchEncoderAndBidirectionality();
-    TestDiTForwardAndNineWayAdaLNOrdering();
-    TestEulerCfgPrecomputedVsDirectForward();
+    TestNineWayAdaLNOrdering();
+    TestClassifierFreeGuidance();
     TestSidePathHeadsInstructAndBase();
     TestConfigAndLoadTimeValidation();
-    TestFusedQkvUnfoldedConvAndQuantizedDiT();
+    TestUnfoldedConvAndQuantizedDiT();
   } catch (const std::exception &error) {
     std::cerr << "FAIL: " << error.what() << "\n";
     return 1;

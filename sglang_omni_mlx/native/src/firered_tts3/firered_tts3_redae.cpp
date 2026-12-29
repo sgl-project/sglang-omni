@@ -6,6 +6,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "firered_tts3/firered_tts3_weights.h"
+
 namespace firered_tts3 {
 
 namespace mx = mlx::core;
@@ -16,10 +18,6 @@ constexpr float kEnvelopeFloor = 1e-8f;
 constexpr float kMaxSpectralMagnitude = 100.0f;
 constexpr int kMaxDownsamplePatchesPerBatch = 4096;
 
-std::string JoinPrefix(const std::string &prefix, const std::string &suffix) {
-  return prefix.empty() ? suffix : prefix + "." + suffix;
-}
-
 mx::array PeriodicHannWindow(int length) {
   std::vector<float> window(static_cast<size_t>(length));
   for (int i = 0; i < length; ++i) {
@@ -28,20 +26,6 @@ mx::array PeriodicHannWindow(int length) {
                               static_cast<double>(length))));
   }
   return mx::array(window.data(), {length}, mx::float32);
-}
-
-void RequireLinearShape(const omni_common::Checkpoint &checkpoint,
-                        const std::string &prefix, int out_features,
-                        int in_features, bool require_bias) {
-  if (!checkpoint.Has(prefix + ".scales")) {
-    checkpoint.RequireShape(prefix + ".weight", {out_features, in_features});
-  } else {
-    (void)checkpoint.Weight(prefix + ".weight");
-  }
-  if (require_bias || checkpoint.Has(prefix + ".bias")) {
-    checkpoint.RequireShape(prefix + ".bias", {out_features});
-  } else {
-  }
 }
 
 void ValidateQwen3Weights(const omni_common::Checkpoint &checkpoint,
@@ -149,15 +133,6 @@ mx::array OverlapAdd(const mx::array &frames, int n_fft, int hop_length) {
   return mx::reshape(*total, {batch, (frame_count + blocks - 1) * hop_length});
 }
 
-mx::Dtype LinearInputDtype(const omni_common::Checkpoint &checkpoint,
-                           const std::string &linear_prefix) {
-  if (checkpoint.Has(linear_prefix + ".scales")) {
-    return checkpoint.Weight(linear_prefix + ".scales").dtype();
-  } else {
-    return checkpoint.Weight(linear_prefix + ".weight").dtype();
-  }
-}
-
 } // namespace
 
 RedAEConfig RedAEConfig::FromJson(const nlohmann::json &config) {
@@ -255,7 +230,7 @@ RedAEAudioEncoder::RedAEAudioEncoder(const omni_common::Checkpoint &checkpoint,
         return config;
       }()),
       prefix_(std::move(prefix)),
-      input_dtype_(LinearInputDtype(checkpoint_, Name("in_proj.0"))),
+      input_dtype_(LayerDtype(checkpoint_, Name("in_proj.0"))),
       qwen3_(checkpoint_, Name("qwen3"), MakeEncoderQwen3Config(config_)) {
   RequireLinearShape(checkpoint_, Name("in_proj.0"), config_.enc_hidden_size,
                      config_.audio_patch_size, true);
@@ -331,10 +306,10 @@ mx::array RedAEAudioEncoder::Encode(const mx::array &audio) const {
   } else if (audio.shape(0) <= 0 || audio.shape(1) <= 0) {
     throw std::invalid_argument(
         "RedAEAudioEncoder::Encode expects non-empty audio");
-  } else if (audio.shape(1) % DownsampleRate() != 0) {
+  } else if (audio.shape(1) % config_.DownsampleRate() != 0) {
     throw std::invalid_argument(
-        "RedAEAudioEncoder::Encode sample count must be divisible by "
-        "DownsampleRate()");
+        "RedAEAudioEncoder::Encode sample count must be divisible by the "
+        "downsample rate");
   } else {
   }
   const int batch = audio.shape(0);
@@ -360,8 +335,8 @@ RedAEAudioDecoder::RedAEAudioDecoder(const omni_common::Checkpoint &checkpoint,
         return config;
       }()),
       prefix_(std::move(prefix)),
-      input_dtype_(LinearInputDtype(checkpoint_, Name("in_proj"))),
-      istft_out_dtype_(LinearInputDtype(checkpoint_, Name("istft_head.out"))),
+      input_dtype_(LayerDtype(checkpoint_, Name("in_proj"))),
+      istft_out_dtype_(LayerDtype(checkpoint_, Name("istft_head.out"))),
       qwen3_(checkpoint_, Name("qwen3"), MakeDecoderQwen3Config(config_)),
       window_([&] {
         const std::string window_name = Name("istft_head.istft.window");
@@ -386,12 +361,6 @@ RedAEAudioDecoder::RedAEAudioDecoder(const omni_common::Checkpoint &checkpoint,
 
 std::string RedAEAudioDecoder::Name(const std::string &suffix) const {
   return JoinPrefix(prefix_, suffix);
-}
-
-RedAEDecoderState RedAEAudioDecoder::NewState() const {
-  RedAEDecoderState state;
-  state.caches = qwen3_.NewCaches();
-  return state;
 }
 
 mx::array RedAEAudioDecoder::ProjectInput(const mx::array &latents) const {
@@ -452,46 +421,20 @@ std::pair<mx::array, mx::array> RedAEAudioDecoder::OverlapAddWithEnvelope(
   return {waveform, envelope};
 }
 
-mx::array RedAEAudioDecoder::Decode(const mx::array &latents) const {
-  const int n_fft = config_.FftSize();
-  const int hop_length = config_.HopLength();
-  const int padding_samples = (n_fft - hop_length) / 2;
-  mx::array hidden = ProjectInput(latents);
-  std::vector<omni_common::KVCache> caches = qwen3_.NewCaches();
-  hidden = qwen3_.Normalize(qwen3_.Forward(hidden, caches));
-  const mx::array windowed = WindowedFrames(hidden);
-  const auto [waveform, envelope] = OverlapAddWithEnvelope(windowed);
-  const int batch = waveform.shape(0);
-  const int output_samples = waveform.shape(1);
-  const mx::array trimmed_waveform =
-      mx::slice(waveform, {0, padding_samples},
-                {batch, output_samples - padding_samples});
-  const mx::array trimmed_envelope = mx::slice(
-      envelope, {0, padding_samples}, {1, output_samples - padding_samples});
-  return mx::divide(
-      trimmed_waveform,
-      mx::maximum(trimmed_envelope, mx::array(kEnvelopeFloor, mx::float32)));
-}
-
-mx::array RedAEAudioDecoder::DecodeStream(const mlx::core::array &latents,
+mx::array RedAEAudioDecoder::DecodeStream(const mx::array &latents,
                                           RedAEDecoderState &state,
                                           bool last_chunk) const {
   const int n_fft = config_.FftSize();
   const int hop_length = config_.HopLength();
-  const int padding_samples = (n_fft - hop_length) / 2;
+  const int padding_samples = config_.EdgeSamples();
   const int overlap_samples = n_fft - hop_length;
   const int cached_frame_count = n_fft / hop_length - 1;
 
   mx::array hidden = ProjectInput(latents);
   const int batch = hidden.shape(0);
-  const int new_decoder_frames = hidden.shape(1);
 
   if (state.caches.empty()) {
     state.caches = qwen3_.NewCaches();
-  } else if (static_cast<int>(state.caches.size()) !=
-             config_.dec_num_hidden_layers) {
-    throw std::invalid_argument(
-        "RedAEDecoderState cache count does not match decoder layer count");
   } else {
   }
 
@@ -533,7 +476,6 @@ mx::array RedAEAudioDecoder::DecodeStream(const mlx::core::array &latents,
   const int output_samples = waveform.shape(1);
   waveform =
       mx::slice(waveform, {0, left_trim}, {batch, output_samples - right_trim});
-  state.frames_seen += new_decoder_frames;
 
   std::vector<mx::array> to_eval = {waveform, *state.istft_cache};
   for (const omni_common::KVCache &cache : state.caches) {
@@ -553,7 +495,7 @@ mx::array RedAEAudioDecoder::FlushStream(const RedAEDecoderState &state) const {
   }
   const int n_fft = config_.FftSize();
   const int hop_length = config_.HopLength();
-  const int padding_samples = (n_fft - hop_length) / 2;
+  const int padding_samples = config_.EdgeSamples();
   const int overlap_samples = n_fft - hop_length;
   const int cached_frame_count = n_fft / hop_length - 1;
   if (state.istft_cache->ndim() != 3 ||

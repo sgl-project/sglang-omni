@@ -39,10 +39,13 @@ using firered_tts3::ReferenceConditioning;
 using firered_tts3::SynthesisResult;
 using firered_tts3::TaskType;
 using firered_tts3::Variant;
+using omni_test::AddLinear;
 using omni_test::AddQwen3Layers;
 using omni_test::NormWeights;
 using omni_test::RandomMatrix;
 using omni_test::Require;
+using omni_test::RequireClose;
+using omni_test::RequireThrows;
 
 constexpr int kVocabSize = 272;
 constexpr int kTokImStart = 256;
@@ -57,38 +60,6 @@ constexpr int kTokSot = 264;
 constexpr int kTokEot = 265;
 constexpr int kTokChinese = 266;
 constexpr int kTokEnglish = 267;
-
-void RequireCloseVec(const std::vector<float> &actual,
-                     const std::vector<float> &expected, float atol,
-                     std::string_view label) {
-  if (actual.size() != expected.size()) {
-    throw std::runtime_error(std::string(label) + ": size mismatch (" +
-                             std::to_string(actual.size()) + " vs " +
-                             std::to_string(expected.size()) + ")");
-  } else {
-  }
-  float max_diff = 0.0f;
-  for (size_t i = 0; i < actual.size(); ++i) {
-    max_diff = std::max(max_diff, std::fabs(actual[i] - expected[i]));
-  }
-  if (!(max_diff <= atol)) {
-    throw std::runtime_error(std::string(label) + ": max abs diff " +
-                             std::to_string(max_diff) + " exceeds " +
-                             std::to_string(atol));
-  } else {
-  }
-}
-
-template <typename ExceptionType, typename Fn>
-void RequireThrows(Fn &&fn, std::string_view label) {
-  bool threw = false;
-  try {
-    fn();
-  } catch (const ExceptionType &) {
-    threw = true;
-  }
-  Require(threw, std::string(label) + ": expected exception was not thrown");
-}
 
 nlohmann::json MakeByteLevelTokenizerJson() {
   std::array<bool, 256> printable{};
@@ -146,15 +117,6 @@ nlohmann::json MakeByteLevelTokenizerJson() {
       added(kTokEnglish, "<|English|>"),
   };
   return tokenizer;
-}
-
-void AddLinear(omni_common::WeightMap &weights, std::mt19937 &rng,
-               const std::string &prefix, int out_features, int in_features,
-               float scale) {
-  weights.emplace(prefix + ".weight",
-                  RandomMatrix(rng, {out_features, in_features}, scale));
-  weights.emplace(prefix + ".bias",
-                  RandomMatrix(rng, {out_features}, scale * 0.25f));
 }
 
 nlohmann::json MakeSmallModelConfigJson(Variant variant) {
@@ -231,8 +193,7 @@ struct SyntheticCheckpointData {
   omni_common::WeightMap redae_weights;
 };
 
-SyntheticCheckpointData MakeSyntheticWeights(Variant variant, uint32_t seed,
-                                             bool force_eot_after_prompt) {
+SyntheticCheckpointData MakeSyntheticWeights(Variant variant, uint32_t seed) {
   const nlohmann::json config_json = MakeSmallModelConfigJson(variant);
   const FireRedTTS3Config cfg = FireRedTTS3Config::FromJson(config_json);
   std::mt19937 rng(seed);
@@ -255,30 +216,10 @@ SyntheticCheckpointData MakeSyntheticWeights(Variant variant, uint32_t seed,
   root.emplace(bb + ".norm.weight", NormWeights(rng, cfg.backbone.hidden_size));
 
   if (variant == Variant::kInstruct) {
-    if (force_eot_after_prompt) {
-      // Craft lm_head so position after prompt emits kTokEot immediately or
-      // deterministically from a clean bias-free weight table.
-      std::vector<float> lm_vals(static_cast<size_t>(cfg.backbone.vocab_size *
-                                                     cfg.backbone.hidden_size),
-                                 0.0f);
-      // Set large positive weights on kTokEot so it wins argmax whenever
-      // channel 0 is positive, or simply make every row small except kTokEot.
-      // Use a constant positive embedding direction via embed_tokens + norm.
-      for (int c = 0; c < cfg.backbone.hidden_size; ++c) {
-        lm_vals[static_cast<size_t>(kTokEot * cfg.backbone.hidden_size + c)] =
-            5.0f;
-      }
-      root.emplace(
-          "backbone_llm.lm_head.weight",
-          mx::array(lm_vals.data(),
-                    {cfg.backbone.vocab_size, cfg.backbone.hidden_size},
-                    mx::float32));
-    } else {
-      root.emplace(
-          "backbone_llm.lm_head.weight",
-          RandomMatrix(rng, {cfg.backbone.vocab_size, cfg.backbone.hidden_size},
-                       0.25f));
-    }
+    root.emplace(
+        "backbone_llm.lm_head.weight",
+        RandomMatrix(rng, {cfg.backbone.vocab_size, cfg.backbone.hidden_size},
+                     0.25f));
   } else {
   }
 
@@ -395,192 +336,8 @@ SyntheticCheckpointData MakeSyntheticWeights(Variant variant, uint32_t seed,
   return {config_json, std::move(root), std::move(redae)};
 }
 
-std::unique_ptr<FireRedTTS3Model>
-MakeInMemoryModel(Variant variant, uint32_t seed, bool force_eot = false) {
-  auto data = MakeSyntheticWeights(variant, seed, force_eot);
-  FireRedTTS3Config cfg = FireRedTTS3Config::FromJson(data.config_json);
-  omni_common::Checkpoint root_ckpt(
-      NormalizeRootWeights(std::move(data.raw_root_weights), mx::float32),
-      nlohmann::json::object());
-  omni_common::Checkpoint redae_ckpt(std::move(data.redae_weights),
-                                     nlohmann::json::object());
-  return std::make_unique<FireRedTTS3Model>(
-      std::move(cfg), std::move(root_ckpt), std::move(redae_ckpt),
-      MakeByteLevelTokenizerJson());
-}
-
-void TestInstructTtsStreamingAndDeterminism() {
-  const auto model = MakeInMemoryModel(Variant::kInstruct, 101);
-  Require(model->variant() == Variant::kInstruct, "expected Instruct variant");
-
-  // Unaligned reference audio length (70 samples -> left-padded to 128 = 2
-  // patches of 4 frames * 16 samples/frame).
-  std::vector<float> ref_samples(70);
-  for (size_t i = 0; i < ref_samples.size(); ++i) {
-    ref_samples[i] = 0.25f * std::sin(0.2f * static_cast<float>(i));
-  }
-  const std::string wav_bytes = omni_common::WavBytes(
-      omni_common::Pcm16Bytes(ref_samples), model->SampleRate());
-  const ReferenceConditioning ref = model->EncodeReferenceWav(wav_bytes);
-  Require(ref.latents.shape() == mx::Shape({1, 8, 8}),
-          "reference audio must left-pad to multiple of DownsampleRate * "
-          "patch_size");
-
-  GenerationOptions opts;
-  opts.task_type = TaskType::kTts;
-  opts.text = "Hello FireRedTTS3.";
-  opts.reference_text = "Reference line.";
-  opts.n_timesteps = 3;
-  opts.inference_cfg = 2.0f;
-  opts.min_patches = 4;
-  opts.max_patches = 8;
-  opts.stop_threshold = 0.5f;
-  opts.seed = 42;
-  opts.stream_ramp = true;
-
-  std::vector<float> streamed_audio;
-  int chunk_count = 0;
-  const std::atomic<bool> cancel(false);
-  const SynthesisResult result =
-      model->Synthesize(opts, ref, cancel, [&](std::vector<float> chunk) {
-        ++chunk_count;
-        streamed_audio.insert(streamed_audio.end(), chunk.begin(), chunk.end());
-      });
-
-  Require(result.patch_count == 4,
-          "positive stop_head must stop right at min_patches=4");
-  Require(result.finish_reason == omni_common::FinishReason::kStop,
-          "expected FinishReason::kStop");
-  Require(chunk_count >= 2,
-          "streaming RedAE ramp must emit multiple incremental audio chunks");
-  const size_t expected_samples = static_cast<size_t>(
-      result.patch_count * model->config().side_path.patch_size *
-      model->config().redae.DownsampleRate());
-  Require(streamed_audio.size() == expected_samples,
-          "streamed audio length must equal generated patches * samples/patch");
-
-  // Incremental streaming + prompt predecode trimming must match offline full
-  // DecodeLatents(generated_latents, prompt_latents).
-  const std::vector<float> offline_audio =
-      model->DecodeLatents(result.generated_latents, ref.latents);
-  RequireCloseVec(streamed_audio, offline_audio, 1e-4f,
-                  "Instruct TTS streamed audio vs offline DecodeLatents");
-
-  // Deterministic reproducibility with the same seed.
-  std::vector<float> repeat_audio;
-  const SynthesisResult repeat =
-      model->Synthesize(opts, ref, cancel, [&](std::vector<float> chunk) {
-        repeat_audio.insert(repeat_audio.end(), chunk.begin(), chunk.end());
-      });
-  Require(repeat.patch_count == result.patch_count,
-          "deterministic repeat patch_count mismatch");
-  RequireCloseVec(repeat_audio, streamed_audio, 1e-6f,
-                  "seeded Instruct TTS reproducibility");
-}
-
-void TestInstructVoiceDesignAndEdits() {
-  // VoiceDesign: text AR phase -> double <|sosp|> -> audio patch generation.
-  {
-    const auto model =
-        MakeInMemoryModel(Variant::kInstruct, 201, /*force_eot=*/false);
-    GenerationOptions opts;
-    opts.task_type = TaskType::kVoiceDesign;
-    opts.text = "Testing voice design.";
-    opts.instructions = "Warm calm narrator";
-    opts.n_timesteps = 2;
-    opts.inference_cfg = 1.2f;
-    opts.min_patches = 3;
-    opts.max_patches = 3;
-    opts.max_text_tokens = 3;
-    opts.seed = 77;
-
-    std::vector<float> streamed;
-    const std::atomic<bool> cancel(false);
-    const SynthesisResult result = model->Synthesize(
-        opts, std::nullopt, cancel, [&](std::vector<float> chunk) {
-          streamed.insert(streamed.end(), chunk.begin(), chunk.end());
-        });
-    Require(result.patch_count == 3, "VoiceDesign expected 3 patches");
-    Require(result.finish_reason == omni_common::FinishReason::kLength,
-            "min_patches == max_patches == 3 hits length finish");
-    Require(result.text_token_count >= 0 && result.text_token_count <= 3,
-            "VoiceDesign text_token_count within max_text_tokens");
-    const std::vector<float> offline =
-        model->DecodeLatents(result.generated_latents);
-    RequireCloseVec(streamed, offline, 1e-4f,
-                    "VoiceDesign streamed audio vs offline DecodeLatents");
-  }
-
-  // AcousticEdit & SemanticEdit (<|image_pad|> scatter).
-  {
-    const auto model = MakeInMemoryModel(Variant::kInstruct, 202);
-    std::vector<float> src_audio(128, 0.1f);
-    const ReferenceConditioning src =
-        model->EncodeReferenceAudio(src_audio, model->SampleRate());
-    const std::atomic<bool> cancel(false);
-
-    GenerationOptions acoustic_opts;
-    acoustic_opts.task_type = TaskType::kAcousticEdit;
-    acoustic_opts.instructions = FormatAcousticInstruction("Speed", 1.2);
-    acoustic_opts.n_timesteps = 2;
-    acoustic_opts.inference_cfg = 1.2f;
-    acoustic_opts.min_patches = 2;
-    acoustic_opts.max_patches = 4;
-    acoustic_opts.seed = 88;
-    std::vector<float> acoustic_wav;
-    const SynthesisResult acoustic_res = model->Synthesize(
-        acoustic_opts, src, cancel, [&](std::vector<float> chunk) {
-          acoustic_wav.insert(acoustic_wav.end(), chunk.begin(), chunk.end());
-        });
-    Require(acoustic_res.patch_count == 2, "AcousticEdit expected 2 patches");
-    RequireCloseVec(acoustic_wav,
-                    model->DecodeLatents(acoustic_res.generated_latents), 1e-4f,
-                    "AcousticEdit streamed vs offline");
-
-    GenerationOptions semantic_opts;
-    semantic_opts.task_type = TaskType::kSemanticEdit;
-    semantic_opts.instructions = "Change tone to cheerful";
-    semantic_opts.n_timesteps = 2;
-    semantic_opts.inference_cfg = 1.2f;
-    semantic_opts.min_patches = 2;
-    semantic_opts.max_patches = 4;
-    semantic_opts.max_text_tokens = 2;
-    semantic_opts.seed = 89;
-    std::vector<float> semantic_wav;
-    const SynthesisResult semantic_res = model->Synthesize(
-        semantic_opts, src, cancel, [&](std::vector<float> chunk) {
-          semantic_wav.insert(semantic_wav.end(), chunk.begin(), chunk.end());
-        });
-    Require(semantic_res.patch_count == 2, "SemanticEdit expected 2 patches");
-    RequireCloseVec(semantic_wav,
-                    model->DecodeLatents(semantic_res.generated_latents), 1e-4f,
-                    "SemanticEdit streamed vs offline");
-  }
-}
-
-void TestBaseVariantEndToEndAndDiskLoader() {
-  // Write a complete synthetic Base checkpoint to a temp dir (config.json,
-  // tokenizer.json, model.safetensors, redae/model.safetensors, and
-  // campp/model.safetensors) and verify FireRedTTS3Model(dir) loads and
-  // automatically extracts speaker embeddings end-to-end.
-  omni_test::TempDir dir("sglang_omni_firered_tts3_test", "base");
-  std::filesystem::create_directories(dir.path() / "redae");
-  std::filesystem::create_directories(dir.path() / "campp");
-  auto data = MakeSyntheticWeights(Variant::kBase, 301, false);
-  {
-    std::ofstream out(dir.path() / "config.json");
-    out << data.config_json.dump(2);
-  }
-  {
-    std::ofstream out(dir.path() / "tokenizer.json");
-    out << MakeByteLevelTokenizerJson().dump(2);
-  }
-  mx::save_safetensors((dir.path() / "model.safetensors").string(),
-                       data.raw_root_weights);
-  mx::save_safetensors((dir.path() / "redae" / "model.safetensors").string(),
-                       data.redae_weights);
-
-  // A 6-dim CAM++ as convert_firered_tts3_campp.py writes it.
+// A 6-dim CAM++ as convert_firered_tts3_campp.py writes it.
+omni_common::WeightMap MakeCampPlusWeights() {
   omni_common::WeightMap campp;
   auto add_bn = [&](const std::string &p, int c, bool affine) {
     campp.emplace(p + ".running_mean", mx::zeros({c}, mx::float32));
@@ -647,27 +404,233 @@ void TestBaseVariantEndToEndAndDiskLoader() {
   campp.emplace("dense.linear.weight",
                 mx::full({6, 1, ch * 2}, 0.01f, mx::float32));
   add_bn("dense.nonlinear.0", 6, false);
-  mx::save_safetensors((dir.path() / "campp" / "model.safetensors").string(),
-                       campp);
+  return campp;
+}
 
-  omni_common::SetLoadTimeQuantization(false);
-  const FireRedTTS3Model model(dir.path());
-  omni_common::SetLoadTimeQuantization(true);
-  Require(model.variant() == Variant::kBase, "expected Base variant from disk");
-  Require(model.HasSpeakerEncoder(),
-          "Base model must automatically load CAM++ speaker encoder");
+// A model loaded from a synthetic checkpoint on disk, and a RedAE decoder of
+// its own to check the streamed audio with.
+class TestModel {
+public:
+  TestModel(Variant variant, uint32_t seed, bool full_precision = true)
+      : TestModel(MakeSyntheticWeights(variant, seed), variant,
+                  full_precision) {}
 
-  // Encode reference audio without manual speaker_embedding -> CAM++ extracts
-  // [1, 6] speaker embedding automatically!
+  const FireRedTTS3Model &operator*() const { return *model_; }
+  const FireRedTTS3Model *operator->() const { return model_.get(); }
+
+  ReferenceConditioning Reference(const std::vector<float> &samples,
+                                  TaskType task_type = TaskType::kTts) const {
+    return model_->EncodeReferenceWav(
+        omni_common::WavBytes(omni_common::Pcm16Bytes(samples),
+                              model_->SampleRate()),
+        task_type);
+  }
+
+  // Requires that streamed is result's latents, after reference's when given,
+  // decoded in one call.
+  void RequireStreamMatches(const std::vector<float> &streamed,
+                            const SynthesisResult &result,
+                            const std::optional<ReferenceConditioning> &prompt,
+                            float atol, std::string_view label) const {
+    const mx::array latents =
+        prompt.has_value()
+            ? mx::concatenate({prompt->latents, result.generated_latents}, 1)
+            : result.generated_latents;
+    const int prompt_frames = prompt.has_value() ? prompt->latents.shape(1) : 0;
+    firered_tts3::RedAEDecoderState state;
+    const mx::array audio = redae_decoder_.DecodeStream(
+        mx::divide(latents, mx::array(model_->config().side_path.redae_scale)),
+        state, /*last_chunk=*/true);
+    RequireClose(
+        mx::array(streamed.data(), {1, static_cast<int>(streamed.size())},
+                  mx::float32),
+        mx::slice(audio,
+                  {0, prompt_frames * model_->config().redae.DownsampleRate()},
+                  audio.shape()),
+        atol, label);
+  }
+
+private:
+  TestModel(SyntheticCheckpointData data, Variant variant, bool full_precision)
+      : redae_checkpoint_(firered_tts3::PrepareRedAEWeights(
+                              data.redae_weights,
+                              full_precision ? mx::float32 : mx::bfloat16),
+                          nlohmann::json::object()),
+        redae_decoder_(redae_checkpoint_,
+                       FireRedTTS3Config::FromJson(data.config_json).redae) {
+    const omni_test::TempDir dir("sglang_omni_firered_tts3_test", "model");
+    std::filesystem::create_directories(dir.path() / "redae");
+    std::ofstream(dir.path() / "config.json") << data.config_json;
+    std::ofstream(dir.path() / "tokenizer.json")
+        << MakeByteLevelTokenizerJson();
+    mx::save_safetensors((dir.path() / "model.safetensors").string(),
+                         data.raw_root_weights);
+    mx::save_safetensors((dir.path() / "redae" / "model.safetensors").string(),
+                         data.redae_weights);
+    if (variant == Variant::kBase) {
+      std::filesystem::create_directories(dir.path() / "campp");
+      mx::save_safetensors(
+          (dir.path() / "campp" / "model.safetensors").string(),
+          MakeCampPlusWeights());
+    } else {
+    }
+    omni_common::SetLoadTimeQuantization(!full_precision);
+    model_ = std::make_unique<FireRedTTS3Model>(dir.path());
+    omni_common::SetLoadTimeQuantization(true);
+  }
+
+  omni_common::Checkpoint redae_checkpoint_;
+  firered_tts3::RedAEAudioDecoder redae_decoder_;
+  std::unique_ptr<FireRedTTS3Model> model_;
+};
+
+void TestInstructTtsStreamingAndDeterminism() {
+  const TestModel model(Variant::kInstruct, 101);
+
+  // Unaligned reference audio length (70 samples -> left-padded to 128 = 2
+  // patches of 4 frames * 16 samples/frame).
+  std::vector<float> ref_samples(70);
+  for (size_t i = 0; i < ref_samples.size(); ++i) {
+    ref_samples[i] = 0.25f * std::sin(0.2f * static_cast<float>(i));
+  }
+  const ReferenceConditioning ref = model.Reference(ref_samples);
+  Require(ref.latents.shape() == mx::Shape({1, 8, 8}),
+          "reference audio must left-pad to multiple of DownsampleRate * "
+          "patch_size");
+
+  GenerationOptions opts;
+  opts.task_type = TaskType::kTts;
+  opts.text = "Hello FireRedTTS3.";
+  opts.reference_text = "Reference line.";
+  opts.n_timesteps = 3;
+  opts.inference_cfg = 2.0f;
+  opts.min_patches = 4;
+  opts.max_patches = 8;
+  opts.stop_threshold = 0.5f;
+  opts.seed = 42;
+
+  std::vector<float> streamed_audio;
+  int chunk_count = 0;
+  const std::atomic<bool> cancel(false);
+  const SynthesisResult result =
+      model->Synthesize(opts, ref, cancel, [&](std::vector<float> chunk) {
+        ++chunk_count;
+        streamed_audio.insert(streamed_audio.end(), chunk.begin(), chunk.end());
+      });
+
+  Require(result.patch_count == 4,
+          "positive stop_head must stop right at min_patches=4");
+  Require(result.finish_reason == omni_common::FinishReason::kStop,
+          "expected FinishReason::kStop");
+  Require(chunk_count >= 2,
+          "streaming RedAE ramp must emit multiple incremental audio chunks");
+  const size_t expected_samples = static_cast<size_t>(
+      result.patch_count * model->config().side_path.patch_size *
+      model->config().redae.DownsampleRate());
+  Require(streamed_audio.size() == expected_samples,
+          "streamed audio length must equal generated patches * samples/patch");
+
+  model.RequireStreamMatches(streamed_audio, result, ref, 1e-4f,
+                             "Instruct TTS streamed vs whole audio");
+
+  // Deterministic reproducibility with the same seed.
+  std::vector<float> repeat_audio;
+  const SynthesisResult repeat =
+      model->Synthesize(opts, ref, cancel, [&](std::vector<float> chunk) {
+        repeat_audio.insert(repeat_audio.end(), chunk.begin(), chunk.end());
+      });
+  Require(repeat.patch_count == result.patch_count,
+          "deterministic repeat patch_count mismatch");
+  Require(repeat_audio == streamed_audio, "a seed must repeat its audio");
+}
+
+void TestInstructVoiceDesignAndEdits() {
+  // VoiceDesign: text AR phase -> double <|sosp|> -> audio patch generation.
+  {
+    const TestModel model(Variant::kInstruct, 201);
+    GenerationOptions opts;
+    opts.task_type = TaskType::kVoiceDesign;
+    opts.text = "Testing voice design.";
+    opts.instructions = "Warm calm narrator";
+    opts.text_sampling = firered_tts3::DefaultTextSampling(opts.task_type);
+    opts.n_timesteps = 2;
+    opts.inference_cfg = 1.2f;
+    opts.min_patches = 3;
+    opts.max_patches = 3;
+    opts.max_text_tokens = 3;
+    opts.seed = 77;
+
+    std::vector<float> streamed;
+    const std::atomic<bool> cancel(false);
+    const SynthesisResult result = model->Synthesize(
+        opts, std::nullopt, cancel, [&](std::vector<float> chunk) {
+          streamed.insert(streamed.end(), chunk.begin(), chunk.end());
+        });
+    Require(result.patch_count == 3, "VoiceDesign expected 3 patches");
+    Require(result.finish_reason == omni_common::FinishReason::kLength,
+            "min_patches == max_patches == 3 hits length finish");
+    Require(result.text_token_count >= 0 && result.text_token_count <= 3,
+            "VoiceDesign text_token_count within max_text_tokens");
+    model.RequireStreamMatches(streamed, result, std::nullopt, 1e-4f,
+                               "VoiceDesign streamed vs whole audio");
+  }
+
+  // AcousticEdit & SemanticEdit (<|image_pad|> scatter).
+  {
+    const TestModel model(Variant::kInstruct, 202);
+    const ReferenceConditioning src =
+        model.Reference(std::vector<float>(128, 0.1f), TaskType::kAcousticEdit);
+    const std::atomic<bool> cancel(false);
+
+    GenerationOptions acoustic_opts;
+    acoustic_opts.task_type = TaskType::kAcousticEdit;
+    acoustic_opts.instructions = FormatAcousticInstruction("Speed", 1.2);
+    acoustic_opts.n_timesteps = 2;
+    acoustic_opts.inference_cfg = 1.2f;
+    acoustic_opts.min_patches = 2;
+    acoustic_opts.max_patches = 4;
+    acoustic_opts.seed = 88;
+    std::vector<float> acoustic_wav;
+    const SynthesisResult acoustic_res = model->Synthesize(
+        acoustic_opts, src, cancel, [&](std::vector<float> chunk) {
+          acoustic_wav.insert(acoustic_wav.end(), chunk.begin(), chunk.end());
+        });
+    Require(acoustic_res.patch_count == 2, "AcousticEdit expected 2 patches");
+    model.RequireStreamMatches(acoustic_wav, acoustic_res, std::nullopt, 1e-4f,
+                               "AcousticEdit streamed vs whole audio");
+
+    GenerationOptions semantic_opts;
+    semantic_opts.task_type = TaskType::kSemanticEdit;
+    semantic_opts.instructions = "Change tone to cheerful";
+    semantic_opts.text_sampling =
+        firered_tts3::DefaultTextSampling(semantic_opts.task_type);
+    semantic_opts.n_timesteps = 2;
+    semantic_opts.inference_cfg = 1.2f;
+    semantic_opts.min_patches = 2;
+    semantic_opts.max_patches = 4;
+    semantic_opts.max_text_tokens = 2;
+    semantic_opts.seed = 89;
+    std::vector<float> semantic_wav;
+    const SynthesisResult semantic_res = model->Synthesize(
+        semantic_opts, src, cancel, [&](std::vector<float> chunk) {
+          semantic_wav.insert(semantic_wav.end(), chunk.begin(), chunk.end());
+        });
+    Require(semantic_res.patch_count == 2, "SemanticEdit expected 2 patches");
+    model.RequireStreamMatches(semantic_wav, semantic_res, std::nullopt, 1e-4f,
+                               "SemanticEdit streamed vs whole audio");
+  }
+}
+
+void TestBaseVariant() {
+  const TestModel model(Variant::kBase, 301);
   std::vector<float> ref_samples(8000);
   for (size_t i = 0; i < ref_samples.size(); ++i) {
     ref_samples[i] = 0.2f * std::sin(0.05f * static_cast<float>(i));
   }
-  const ReferenceConditioning ref =
-      model.EncodeReferenceAudio(ref_samples, model.SampleRate());
+  const ReferenceConditioning ref = model.Reference(ref_samples);
   Require(ref.speaker_embedding.has_value() &&
               ref.speaker_embedding->shape() == mx::Shape({1, 6}),
-          "CAM++ must automatically extract [1, spk_in_dim] speaker embedding");
+          "Base must take a [1, spk_in_dim] speaker embedding");
 
   GenerationOptions opts;
   opts.task_type = TaskType::kTts;
@@ -683,19 +646,18 @@ void TestBaseVariantEndToEndAndDiskLoader() {
   std::vector<float> streamed;
   const std::atomic<bool> cancel(false);
   const SynthesisResult result =
-      model.Synthesize(opts, ref, cancel, [&](std::vector<float> chunk) {
+      model->Synthesize(opts, ref, cancel, [&](std::vector<float> chunk) {
         streamed.insert(streamed.end(), chunk.begin(), chunk.end());
       });
   Require(result.patch_count == 3, "Base variant expected 3 patches");
-  RequireCloseVec(streamed,
-                  model.DecodeLatents(result.generated_latents, ref.latents),
-                  1e-4f, "Base disk-loaded streamed vs offline DecodeLatents");
+  model.RequireStreamMatches(streamed, result, ref, 1e-4f,
+                             "Base streamed vs whole audio");
 }
 
 void TestCancellationAndValidation() {
-  const auto model = MakeInMemoryModel(Variant::kInstruct, 401);
+  const TestModel model(Variant::kInstruct, 401);
   const ReferenceConditioning ref =
-      model->EncodeReferenceAudio(std::vector<float>(64, 0.1f), 24000);
+      model.Reference(std::vector<float>(64, 0.1f));
 
   // Pre-set cancellation throws GenerationCancelled immediately.
   GenerationOptions opts;
@@ -770,7 +732,7 @@ void TestCancellationAndValidation() {
 }
 
 void TestBFloat16MixedPrecisionLoadingAndSynthesis() {
-  auto data = MakeSyntheticWeights(Variant::kInstruct, 501, false);
+  const auto data = MakeSyntheticWeights(Variant::kInstruct, 501);
   const auto norm_root =
       NormalizeRootWeights(data.raw_root_weights, mx::bfloat16);
   const auto prep_redae =
@@ -796,16 +758,9 @@ void TestBFloat16MixedPrecisionLoadingAndSynthesis() {
   Require(prep_redae.at("decoder.istft_head.out.weight").dtype() == mx::float32,
           "RedAE istft_head.out must remain float32");
 
-  // Run full Instruct TTS synthesis with mixed bf16/fp32 weights and verify
-  // streamed waveform matches offline DecodeLatents.
-  FireRedTTS3Config cfg = FireRedTTS3Config::FromJson(data.config_json);
-  omni_common::Checkpoint root_ckpt(norm_root, nlohmann::json::object());
-  omni_common::Checkpoint redae_ckpt(prep_redae, nlohmann::json::object());
-  const FireRedTTS3Model model(std::move(cfg), std::move(root_ckpt),
-                               std::move(redae_ckpt),
-                               MakeByteLevelTokenizerJson());
+  const TestModel model(Variant::kInstruct, 501, /*full_precision=*/false);
   const ReferenceConditioning ref =
-      model.EncodeReferenceAudio(std::vector<float>(128, 0.1f), 24000);
+      model.Reference(std::vector<float>(128, 0.1f));
   GenerationOptions opts;
   opts.task_type = TaskType::kTts;
   opts.text = "Hello bf16.";
@@ -818,14 +773,12 @@ void TestBFloat16MixedPrecisionLoadingAndSynthesis() {
   std::vector<float> streamed;
   const std::atomic<bool> cancel(false);
   const SynthesisResult res =
-      model.Synthesize(opts, ref, cancel, [&](std::vector<float> chunk) {
+      model->Synthesize(opts, ref, cancel, [&](std::vector<float> chunk) {
         streamed.insert(streamed.end(), chunk.begin(), chunk.end());
       });
   Require(res.patch_count == 3, "bf16 Instruct TTS expected 3 patches");
-  const std::vector<float> offline =
-      model.DecodeLatents(res.generated_latents, ref.latents);
-  RequireCloseVec(streamed, offline, 2e-2f,
-                  "bf16 mixed-precision streamed vs offline DecodeLatents");
+  model.RequireStreamMatches(streamed, res, ref, 2e-2f,
+                             "bfloat16 streamed vs whole audio");
 }
 
 } // namespace
@@ -834,7 +787,7 @@ int main() {
   try {
     TestInstructTtsStreamingAndDeterminism();
     TestInstructVoiceDesignAndEdits();
-    TestBaseVariantEndToEndAndDiskLoader();
+    TestBaseVariant();
     TestCancellationAndValidation();
     TestBFloat16MixedPrecisionLoadingAndSynthesis();
   } catch (const std::exception &error) {

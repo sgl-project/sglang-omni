@@ -199,10 +199,7 @@ int main(int argc, char **argv) {
       }
       const std::string bytes((std::istreambuf_iterator<char>(file)),
                               std::istreambuf_iterator<char>());
-      const std::optional<double> max_seconds =
-          firered_tts3::IsEdit(options.task_type) ? std::optional<double>(20.0)
-                                                  : std::nullopt;
-      reference = model.EncodeReferenceWav(bytes, max_seconds);
+      reference = model.EncodeReferenceWav(bytes, options.task_type);
       reference_seconds = SecondsSince(ref_started);
     } else {
     }
@@ -230,7 +227,7 @@ int main(int argc, char **argv) {
     }
 
     const nlohmann::json summary = {
-        {"variant", firered_tts3::VariantName(model.variant())},
+        {"variant", firered_tts3::VariantName(cfg.variant)},
         {"task_type", firered_tts3::TaskTypeName(options.task_type)},
         {"prompt_token_count", result.prompt_token_count},
         {"text_token_count", result.text_token_count},

@@ -15,6 +15,7 @@
 #include "common/kv_cache.h"
 #include "common/reference_audio.h"
 #include "common/text.h"
+#include "firered_tts3/firered_tts3_weights.h"
 
 namespace firered_tts3 {
 
@@ -103,13 +104,29 @@ std::string RepeatString(std::string_view unit, int count) {
   return out;
 }
 
-mx::Dtype EmbeddingDtype(const omni_common::Checkpoint &checkpoint) {
-  const std::string name = std::string(kBackbonePrefix) + ".embed_tokens";
-  if (checkpoint.Has(name + ".scales")) {
-    return checkpoint.Weight(name + ".scales").dtype();
-  } else {
-    return checkpoint.Weight(name + ".weight").dtype();
-  }
+// Instruct's chat prompt, with one pad token per audio patch.
+std::string FormatChatMlPrompt(const std::string &input_text,
+                               int audio_input_patch_count,
+                               const std::string &output_text,
+                               int audio_output_patch_count) {
+  const std::string audio_input =
+      audio_input_patch_count > 0
+          ? "<|sosp|>" +
+                RepeatString(kChatMlLatentInPad, audio_input_patch_count) +
+                "<|eosp|>\n"
+          : "";
+  const std::string audio_output =
+      audio_output_patch_count > 0
+          ? "<|sosp|>" +
+                RepeatString(kChatMlLatentOutPad, audio_output_patch_count) +
+                "<|eosp|>\n"
+          : "";
+  return "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n"
+         "<|im_start|>user\n" +
+         audio_input + input_text +
+         " /no_think<|im_end|>\n"
+         "<|im_start|>assistant\n<think>\n\n</think>\n\n" +
+         output_text + audio_output + "<|im_end|>\n";
 }
 
 // Puts patch_embeddings [1, patches, hidden] in place of the prompt's run of
@@ -146,12 +163,12 @@ std::vector<float> ArrayToVector(const mx::array &waveform) {
 class IncrementalRedAEStreamer {
 public:
   IncrementalRedAEStreamer(const RedAEAudioDecoder &decoder, float redae_scale,
-                           int patch_size, bool use_ramp,
+                           int patch_size,
                            std::optional<mx::array> prompt_latents,
                            std::function<void(std::vector<float>)> on_audio)
       : decoder_(decoder), redae_scale_(redae_scale), patch_size_(patch_size),
-        use_ramp_(use_ramp), prompt_latents_(std::move(prompt_latents)),
-        on_audio_(std::move(on_audio)), decoder_state_(decoder_.NewState()) {
+        prompt_latents_(std::move(prompt_latents)),
+        on_audio_(std::move(on_audio)) {
     if (prompt_latents_.has_value() && prompt_latents_->shape(1) > 0) {
       stream_start_sample_ =
           prompt_latents_->shape(1) * decoder_.config().DownsampleRate();
@@ -191,8 +208,7 @@ public:
 
 private:
   int TargetChunkPatches() const {
-    const int base =
-        use_ramp_ ? kStreamChunkPatchRamp[static_cast<size_t>(ramp_index_)] : 1;
+    const int base = kStreamChunkPatchRamp[ramp_index_];
     if (!has_decoded_generated_ && !prompt_latents_.has_value()) {
       return std::max(base, min_first_patches_);
     } else {
@@ -248,7 +264,6 @@ private:
   const RedAEAudioDecoder &decoder_;
   float redae_scale_ = 1.0f;
   int patch_size_ = 4;
-  bool use_ramp_ = true;
   std::optional<mx::array> prompt_latents_;
   std::function<void(std::vector<float>)> on_audio_;
   RedAEDecoderState decoder_state_;
@@ -417,7 +432,6 @@ FireRedTTS3Config FireRedTTS3Config::FromJson(const nlohmann::json &config) {
   parsed.backbone = omni_common::Qwen3DecoderConfig::FromJson(config);
   parsed.side_path = SidePathConfig::FromJson(config);
   parsed.redae = RedAEConfig::FromJson(config);
-  parsed.use_lm_head = config.value("use_lm_head", false);
   if (parsed.side_path.hidden_size != parsed.backbone.hidden_size) {
     throw std::invalid_argument(
         "FireRedTTS3Config side_path.hidden_size must match backbone "
@@ -470,7 +484,7 @@ omni_common::WeightMap NormalizeRootWeights(omni_common::WeightMap weights,
     }
     normalized.insert_or_assign(std::move(key), std::move(tensor));
   }
-  return PrepareSidePathWeights(std::move(normalized), "dit");
+  return PrepareSidePathWeights(std::move(normalized));
 }
 
 omni_common::WeightMap PrepareRedAEWeights(omni_common::WeightMap weights,
@@ -484,30 +498,6 @@ omni_common::WeightMap PrepareRedAEWeights(omni_common::WeightMap weights,
     }
   }
   return weights;
-}
-
-std::string FormatChatMlPrompt(const std::string &input_text,
-                               int audio_input_patch_count,
-                               const std::string &output_text,
-                               int audio_output_patch_count) {
-  const std::string audio_input =
-      audio_input_patch_count > 0
-          ? "<|sosp|>" +
-                RepeatString(kChatMlLatentInPad, audio_input_patch_count) +
-                "<|eosp|>\n"
-          : "";
-  const std::string audio_output =
-      audio_output_patch_count > 0
-          ? "<|sosp|>" +
-                RepeatString(kChatMlLatentOutPad, audio_output_patch_count) +
-                "<|eosp|>\n"
-          : "";
-  return "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n"
-         "<|im_start|>user\n" +
-         audio_input + input_text +
-         " /no_think<|im_end|>\n"
-         "<|im_start|>assistant\n<think>\n\n</think>\n\n" +
-         output_text + audio_output + "<|im_end|>\n";
 }
 
 std::string FormatAcousticInstruction(std::string_view attribute,
@@ -578,7 +568,8 @@ FireRedTTS3Model::FireRedTTS3Model(LoadedBundle bundle,
       heads_(root_checkpoint_, config_.side_path),
       redae_encoder_(redae_checkpoint_, config_.redae, "encoder"),
       redae_decoder_(redae_checkpoint_, config_.redae, "decoder"),
-      backbone_dtype_(EmbeddingDtype(root_checkpoint_)),
+      backbone_dtype_(LayerDtype(
+          root_checkpoint_, std::string(kBackbonePrefix) + ".embed_tokens")),
       instruct_tokens_(config_.variant == Variant::kInstruct
                            ? std::optional(InstructTokens(tokenizer_))
                            : std::nullopt) {
@@ -591,110 +582,42 @@ FireRedTTS3Model::FireRedTTS3Model(LoadedBundle bundle,
 FireRedTTS3Model::FireRedTTS3Model(const std::filesystem::path &model_directory)
     : FireRedTTS3Model(LoadBundle(model_directory), model_directory) {}
 
-FireRedTTS3Model::FireRedTTS3Model(
-    FireRedTTS3Config config, omni_common::Checkpoint root_checkpoint,
-    omni_common::Checkpoint redae_checkpoint,
-    const nlohmann::json &tokenizer_json,
-    std::optional<omni_common::WeightMap> campp_weights)
-    : config_(std::move(config)), root_checkpoint_(std::move(root_checkpoint)),
-      redae_checkpoint_(std::move(redae_checkpoint)),
-      tokenizer_(omni_common::Tokenizer::FromJson(tokenizer_json)),
-      backbone_(root_checkpoint_, kBackbonePrefix, config_.backbone),
-      patch_encoder_(root_checkpoint_, config_.side_path, "patch_encoder"),
-      dit_(root_checkpoint_, config_.side_path, "dit"),
-      heads_(root_checkpoint_, config_.side_path),
-      redae_encoder_(redae_checkpoint_, config_.redae, "encoder"),
-      redae_decoder_(redae_checkpoint_, config_.redae, "decoder"),
-      backbone_dtype_(EmbeddingDtype(root_checkpoint_)),
-      instruct_tokens_(config_.variant == Variant::kInstruct
-                           ? std::optional(InstructTokens(tokenizer_))
-                           : std::nullopt) {
-  if (campp_weights.has_value()) {
-    campp_.emplace(std::move(*campp_weights));
-  } else {
-  }
-}
-
-ReferenceConditioning FireRedTTS3Model::EncodeReferenceAudio(
-    const std::vector<float> &samples, int sample_rate,
-    std::optional<double> max_seconds,
-    std::optional<mx::array> speaker_embedding) const {
-  if (samples.empty() || sample_rate <= 0) {
-    throw std::invalid_argument(
-        "reference audio must be non-empty with a positive sample rate");
-  } else {
-  }
-  std::vector<float> resampled =
-      sample_rate == SampleRate()
-          ? samples
-          : omni_common::Resample(samples, sample_rate, SampleRate());
-  if (max_seconds.has_value()) {
-    if (!(*max_seconds > 0.0)) {
-      throw std::invalid_argument("max_seconds must be positive");
-    } else {
-    }
-    const size_t max_samples =
-        static_cast<size_t>(static_cast<double>(SampleRate()) * (*max_seconds));
-    if (resampled.size() > max_samples) {
-      resampled.resize(max_samples);
-    } else {
-    }
-  } else {
-  }
-  if (resampled.empty()) {
-    throw std::invalid_argument("reference audio has zero samples after cap");
-  } else {
-  }
-  const int pad_multiple =
-      config_.redae.DownsampleRate() * config_.side_path.patch_size;
-  const int count = static_cast<int>(resampled.size());
-  const int padded = ((count + pad_multiple - 1) / pad_multiple) * pad_multiple;
-  const int pad_left = padded - count;
-  std::vector<float> padded_audio(static_cast<size_t>(padded), 0.0f);
-  std::copy(resampled.begin(), resampled.end(),
-            padded_audio.begin() + pad_left);
-
-  const mx::array audio_arr(padded_audio.data(), {1, padded}, mx::float32);
-  const mx::array latents =
-      mx::multiply(mx::astype(redae_encoder_.Encode(audio_arr), mx::float32),
-                   mx::array(config_.side_path.redae_scale, mx::float32));
-  mx::eval(latents);
-
-  if (!speaker_embedding.has_value() && campp_.has_value()) {
-    const std::vector<float> samples_16k =
-        SampleRate() == kCamPlusSampleRate
-            ? padded_audio
-            : omni_common::Resample(padded_audio, SampleRate(),
-                                    kCamPlusSampleRate);
-    speaker_embedding = campp_->Embed(samples_16k);
-  } else {
-  }
-
-  if (speaker_embedding.has_value()) {
-    if (!config_.side_path.spk_in_dim.has_value()) {
-      throw std::invalid_argument(
-          "speaker_embedding provided for model without spk_in_dim");
-    } else if (speaker_embedding->ndim() != 2 ||
-               speaker_embedding->shape(0) != 1 ||
-               speaker_embedding->shape(1) != *config_.side_path.spk_in_dim) {
-      throw std::invalid_argument(
-          "speaker_embedding must have shape [1, spk_in_dim]");
-    } else {
-    }
-    speaker_embedding = mx::astype(*speaker_embedding, mx::float32);
-    mx::eval(*speaker_embedding);
-  } else {
-  }
-  return ReferenceConditioning{latents, std::move(speaker_embedding)};
-}
-
-ReferenceConditioning FireRedTTS3Model::EncodeReferenceWav(
-    std::string_view wav_bytes, std::optional<double> max_seconds,
-    std::optional<mx::array> speaker_embedding) const {
+ReferenceConditioning
+FireRedTTS3Model::EncodeReferenceWav(std::string_view wav_bytes,
+                                     TaskType task_type) const {
   const omni_common::DecodedAudio decoded =
       omni_common::DecodeAnyWav(wav_bytes);
-  return EncodeReferenceAudio(decoded.samples, decoded.sample_rate, max_seconds,
-                              std::move(speaker_embedding));
+  std::vector<float> samples =
+      decoded.sample_rate == SampleRate()
+          ? decoded.samples
+          : omni_common::Resample(decoded.samples, decoded.sample_rate,
+                                  SampleRate());
+  if (samples.empty()) {
+    throw std::invalid_argument("reference audio must not be empty");
+  } else if (IsEdit(task_type)) {
+    samples.resize(std::min(
+        samples.size(), static_cast<size_t>(SampleRate() * kMaxEditSeconds)));
+  } else {
+  }
+  const size_t patch_samples =
+      config_.redae.DownsampleRate() * config_.side_path.patch_size;
+  const size_t padding =
+      (patch_samples - samples.size() % patch_samples) % patch_samples;
+  samples.insert(samples.begin(), padding, 0.0f);
+
+  const mx::array audio(samples.data(), {1, static_cast<int>(samples.size())},
+                        mx::float32);
+  ReferenceConditioning reference{
+      mx::multiply(mx::astype(redae_encoder_.Encode(audio), mx::float32),
+                   mx::array(config_.side_path.redae_scale, mx::float32))};
+  mx::eval(reference.latents);
+  if (campp_.has_value()) {
+    reference.speaker_embedding = campp_->Embed(
+        omni_common::Resample(samples, SampleRate(), kCamPlusSampleRate));
+    mx::eval(*reference.speaker_embedding);
+  } else {
+  }
+  return reference;
 }
 
 FireRedTTS3Model::PreparedPrompt FireRedTTS3Model::BuildPrompt(
@@ -876,9 +799,9 @@ SynthesisResult FireRedTTS3Model::Synthesize(
           : mx::zeros({1, history_len, redae_dim}, mx::float32);
 
   const FlowSchedule schedule = dit_.PrecomputeSchedule(options.n_timesteps);
-  IncrementalRedAEStreamer streamer(
-      redae_decoder_, config_.side_path.redae_scale, patch_size,
-      options.stream_ramp, prompt.prompt_latents, on_audio);
+  IncrementalRedAEStreamer streamer(redae_decoder_,
+                                    config_.side_path.redae_scale, patch_size,
+                                    prompt.prompt_latents, on_audio);
   std::vector<mx::array> generated_patches;
 
   mx::array current_hidden = mx::astype(normed_hidden, mx::float32);
@@ -887,8 +810,8 @@ SynthesisResult FireRedTTS3Model::Synthesize(
     const int seq_len = current_hidden.shape(1);
     const mx::array last_row = mx::slice(current_hidden, {0, seq_len - 1, 0},
                                          {1, seq_len, hidden_size});
-    if (heads_.ShouldStop(last_row, patch_index, options.min_patches,
-                          options.max_patches, options.stop_threshold)) {
+    if (patch_index >= options.min_patches &&
+        heads_.StopProbability(last_row) >= options.stop_threshold) {
       result.finish_reason = omni_common::FinishReason::kStop;
       break;
     } else {
@@ -912,11 +835,9 @@ SynthesisResult FireRedTTS3Model::Synthesize(
         conditioning_window, prompt.speaker_dit_conditioning);
 
     const int lat_total = latent_history.shape(1);
-    const std::optional<mx::array> history_tail =
-        history_len > 0 ? std::optional<mx::array>(mx::slice(
-                              latent_history, {0, lat_total - history_len, 0},
-                              {1, lat_total, redae_dim}))
-                        : std::nullopt;
+    const mx::array history_tail =
+        mx::slice(latent_history, {0, lat_total - history_len, 0},
+                  {1, lat_total, redae_dim});
     const mx::array noise = mx::random::normal({1, patch_size, redae_dim},
                                                mx::float32, keys.next());
     const mx::array patch = dit_.SamplePatch(
@@ -950,36 +871,6 @@ SynthesisResult FireRedTTS3Model::Synthesize(
   } else {
   }
   return result;
-}
-
-std::vector<float> FireRedTTS3Model::DecodeLatents(
-    const mx::array &generated_latents,
-    const std::optional<mx::array> &prompt_latents) const {
-  if (generated_latents.ndim() != 3 || generated_latents.shape(0) != 1 ||
-      generated_latents.shape(1) == 0 ||
-      generated_latents.shape(2) != config_.side_path.redae_dim) {
-    throw std::invalid_argument(
-        "DecodeLatents expects non-empty [1, frames, redae_dim] latents");
-  } else {
-  }
-  int left_context_frames = 0;
-  mx::array combined = mx::astype(generated_latents, mx::float32);
-  if (prompt_latents.has_value() && prompt_latents->shape(1) > 0) {
-    left_context_frames = prompt_latents->shape(1);
-    combined = mx::concatenate(
-        {mx::astype(*prompt_latents, mx::float32), combined}, 1);
-  } else {
-  }
-  const mx::array scaled = mx::divide(
-      combined, mx::array(config_.side_path.redae_scale, mx::float32));
-  mx::array wav = redae_decoder_.Decode(scaled);
-  const int prompt_samples =
-      left_context_frames * config_.redae.DownsampleRate();
-  if (prompt_samples > 0) {
-    wav = mx::slice(wav, {0, prompt_samples}, {1, wav.shape(1)});
-  } else {
-  }
-  return ArrayToVector(wav);
 }
 
 } // namespace firered_tts3

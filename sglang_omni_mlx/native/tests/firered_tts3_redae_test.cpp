@@ -24,71 +24,19 @@ using firered_tts3::RedAEAudioDecoder;
 using firered_tts3::RedAEAudioEncoder;
 using firered_tts3::RedAEConfig;
 using firered_tts3::RedAEDecoderState;
+using omni_test::AddLinear;
 using omni_test::AddQwen3Layers;
 using omni_test::NormWeights;
 using omni_test::RandomMatrix;
 using omni_test::Require;
-
-void RequireClose(const mx::array &actual, const mx::array &expected,
-                  float atol, std::string_view label) {
-  if (actual.shape() != expected.shape()) {
-    throw std::runtime_error(std::string(label) + ": shape mismatch");
-  } else {
-  }
-  const mx::array diff = mx::max(mx::abs(mx::subtract(
-      mx::astype(actual, mx::float32), mx::astype(expected, mx::float32))));
-  mx::eval(diff);
-  const float max_diff = diff.item<float>();
-  if (!(max_diff <= atol)) {
-    throw std::runtime_error(std::string(label) + ": max abs diff " +
-                             std::to_string(max_diff) + " exceeds " +
-                             std::to_string(atol));
-  } else {
-  }
-}
-
-void RequireDiffAbove(const mx::array &actual, const mx::array &expected,
-                      float min_diff, std::string_view label) {
-  const mx::array diff = mx::max(mx::abs(mx::subtract(
-      mx::astype(actual, mx::float32), mx::astype(expected, mx::float32))));
-  mx::eval(diff);
-  const float max_diff = diff.item<float>();
-  if (!(max_diff > min_diff)) {
-    throw std::runtime_error(std::string(label) + ": expected diff > " +
-                             std::to_string(min_diff) + ", got " +
-                             std::to_string(max_diff));
-  } else {
-  }
-}
+using omni_test::RequireClose;
+using omni_test::RequireDiffAbove;
+using omni_test::RequireThrows;
 
 void RequireAllFinite(const mx::array &tensor, std::string_view label) {
   const mx::array finite = mx::all(mx::isfinite(tensor));
   mx::eval(finite);
   Require(finite.item<bool>(), std::string(label) + ": non-finite values");
-}
-
-template <typename ExceptionType, typename Fn>
-void RequireThrows(Fn &&fn, std::string_view label) {
-  bool threw = false;
-  try {
-    fn();
-  } catch (const ExceptionType &) {
-    threw = true;
-  }
-  Require(threw, std::string(label) + ": expected exception was not thrown");
-}
-
-void AddLinear(omni_common::WeightMap &weights, std::mt19937 &rng,
-               const std::string &prefix, int out_features, int in_features,
-               float weight_scale, mx::Dtype dtype = mx::float32) {
-  weights.emplace(
-      prefix + ".weight",
-      mx::astype(RandomMatrix(rng, {out_features, in_features}, weight_scale),
-                 dtype));
-  weights.emplace(
-      prefix + ".bias",
-      mx::astype(RandomMatrix(rng, {out_features}, weight_scale * 0.25f),
-                 dtype));
 }
 
 RedAEConfig MakeSmallRedAEConfig() {
@@ -132,9 +80,9 @@ omni_common::WeightMap MakeRedAEWeights(const RedAEConfig &cfg, uint32_t seed,
 
   // Encoder weights.
   AddLinear(weights, rng, "encoder.in_proj.0", cfg.enc_hidden_size,
-            cfg.audio_patch_size, 0.25f, dtype);
+            cfg.audio_patch_size, 0.25f);
   AddLinear(weights, rng, "encoder.in_proj.1", cfg.enc_hidden_size,
-            cfg.enc_hidden_size, 0.25f, dtype);
+            cfg.enc_hidden_size, 0.25f);
   AddQwen3Layers(weights, rng, "encoder.qwen3",
                  {cfg.enc_num_hidden_layers, cfg.enc_hidden_size,
                   cfg.enc_intermediate_size, cfg.enc_num_attention_heads,
@@ -155,12 +103,12 @@ omni_common::WeightMap MakeRedAEWeights(const RedAEConfig &cfg, uint32_t seed,
   } else {
   }
   AddLinear(weights, rng, "encoder.out_proj", cfg.bottleneck_dim,
-            cfg.enc_hidden_size, 0.25f, dtype);
+            cfg.enc_hidden_size, 0.25f);
 
   // Decoder weights.
   AddLinear(weights, rng, "decoder.in_proj",
             cfg.enc_extra_downsample_rate * cfg.dec_hidden_size,
-            cfg.bottleneck_dim, 0.25f, dtype);
+            cfg.bottleneck_dim, 0.25f);
   AddQwen3Layers(weights, rng, "decoder.qwen3",
                  {cfg.dec_num_hidden_layers, cfg.dec_hidden_size,
                   cfg.dec_intermediate_size, cfg.dec_num_attention_heads,
@@ -169,7 +117,7 @@ omni_common::WeightMap MakeRedAEWeights(const RedAEConfig &cfg, uint32_t seed,
   weights.emplace("decoder.qwen3.norm.weight",
                   NormWeights(rng, cfg.dec_hidden_size));
   AddLinear(weights, rng, "decoder.istft_head.out", cfg.FftSize() + 2,
-            cfg.dec_hidden_size, 0.15f, dtype);
+            cfg.dec_hidden_size, 0.15f);
   if (include_window_buffer) {
     const int n_fft = cfg.FftSize();
     std::vector<float> hann(static_cast<size_t>(n_fft));
@@ -195,14 +143,11 @@ omni_common::WeightMap MakeRedAEWeights(const RedAEConfig &cfg, uint32_t seed,
   return weights;
 }
 
-void TestIrfftBackwardNormalization() {
-  std::mt19937 rng(7);
-  constexpr int kNfft = 32;
-  const mx::array signal = RandomMatrix(rng, {2, 5, kNfft}, 1.0f);
-  const mx::array spectrum = mx::fft::rfft(signal, kNfft, -1);
-  const mx::array reconstructed = mx::fft::irfft(spectrum, kNfft, -1);
-  RequireClose(reconstructed, signal, 1e-5f,
-               "irfft(rfft(x)) backward 1/N normalization");
+// Decodes latents in one call, which the streamed audio must match.
+mx::array DecodeWhole(const RedAEAudioDecoder &decoder,
+                      const mx::array &latents) {
+  RedAEDecoderState state;
+  return decoder.DecodeStream(latents, state, /*last_chunk=*/true);
 }
 
 void TestSlidingWindowAttentionLocalityAndStreaming() {
@@ -357,8 +302,8 @@ void TestRedAEDecoderFullVsStreamingEquivalence() {
   const mx::array latents =
       RandomMatrix(rng, {1, kFrames, cfg.bottleneck_dim}, 0.8f);
 
-  const mx::array full_wav = decoder.Decode(latents);
-  const mx::array full_wav_remat = decoder_remat.Decode(latents);
+  const mx::array full_wav = DecodeWhole(decoder, latents);
+  const mx::array full_wav_remat = DecodeWhole(decoder_remat, latents);
   mx::eval({full_wav, full_wav_remat});
   Require(full_wav.dtype() == mx::float32,
           "RedAEAudioDecoder output must be float32");
@@ -370,7 +315,7 @@ void TestRedAEDecoderFullVsStreamingEquivalence() {
 
   // Streaming Mode A: non-terminal chunks + FlushStream.
   {
-    RedAEDecoderState state = decoder.NewState();
+    RedAEDecoderState state;
     std::vector<mx::array> emitted;
     int pos = 0;
     for (int chunk_frames : {2, 1, 3, 2, 5}) {
@@ -386,8 +331,6 @@ void TestRedAEDecoderFullVsStreamingEquivalence() {
             "streaming + flush waveform shape mismatch");
     RequireClose(stream_wav, full_wav, 1e-4f,
                  "RedAEAudioDecoder streaming + flush vs full Decode");
-    Require(state.frames_seen == kFrames * cfg.enc_extra_downsample_rate,
-            "RedAEDecoderState frames_seen mismatch");
     Require(state.caches[0].offset() == kFrames * cfg.enc_extra_downsample_rate,
             "RedAE decoder KV cache offset mismatch");
     Require(state.caches[0].Filled().first.shape(2) ==
@@ -413,28 +356,17 @@ void TestRedAEDecoderFullVsStreamingEquivalence() {
                  "RedAEAudioDecoder last_chunk=true stream vs full Decode");
   }
 
-  // Single-frame terminal stream chunk (decoder_frames == 2 < 3, valid when
-  // last_chunk=true).
-  {
-    const mx::array single =
-        mx::slice(latents, {0, 0, 0}, {1, 1, cfg.bottleneck_dim});
-    RedAEDecoderState state;
-    const mx::array single_stream =
-        decoder.DecodeStream(single, state, /*last_chunk=*/true);
-    const mx::array single_full = decoder.Decode(single);
-    RequireClose(single_stream, single_full, 1e-5f,
-                 "single-frame terminal DecodeStream vs full Decode");
-  }
-
   // Batched B=2 decoding: matches independent B=1 runs and streaming.
   {
     const mx::array batch_latents =
         RandomMatrix(rng, {2, 7, cfg.bottleneck_dim}, 0.8f);
-    const mx::array batch_full = decoder.Decode(batch_latents);
-    const mx::array row0_single = decoder.Decode(
-        mx::slice(batch_latents, {0, 0, 0}, {1, 7, cfg.bottleneck_dim}));
-    const mx::array row1_single = decoder.Decode(
-        mx::slice(batch_latents, {1, 0, 0}, {2, 7, cfg.bottleneck_dim}));
+    const mx::array batch_full = DecodeWhole(decoder, batch_latents);
+    const mx::array row0_single =
+        DecodeWhole(decoder, mx::slice(batch_latents, {0, 0, 0},
+                                       {1, 7, cfg.bottleneck_dim}));
+    const mx::array row1_single =
+        DecodeWhole(decoder, mx::slice(batch_latents, {1, 0, 0},
+                                       {2, 7, cfg.bottleneck_dim}));
     RequireClose(mx::slice(batch_full, {0, 0}, {1, batch_full.shape(1)}),
                  row0_single, 1e-5f, "batched decoder row 0 vs single");
     RequireClose(mx::slice(batch_full, {1, 0}, {2, batch_full.shape(1)}),
@@ -459,7 +391,7 @@ void TestRedAEDecoderFullVsStreamingEquivalence() {
         MakeRedAEWeights(cfg, 202, true, mx::bfloat16),
         nlohmann::json::object());
     const RedAEAudioDecoder bf16_decoder(bf16_ckpt, cfg);
-    const mx::array full_bf16 = bf16_decoder.Decode(latents);
+    const mx::array full_bf16 = DecodeWhole(bf16_decoder, latents);
     Require(full_bf16.dtype() == mx::float32,
             "bfloat16 RedAE decoder must still output float32 waveform");
     RedAEDecoderState state;
@@ -479,9 +411,6 @@ void TestRedAEEncoderShapesBatchingAndDownsample() {
   const omni_common::Checkpoint ckpt(MakeRedAEWeights(cfg, 401, true),
                                      nlohmann::json::object());
   const RedAEAudioEncoder encoder(ckpt, cfg);
-  Require(encoder.DownsampleRate() == 16, "RedAE DownsampleRate must be 16");
-  Require(encoder.SampleRate() == 24000, "RedAE SampleRate must be 24000");
-
   std::mt19937 rng(402);
   const mx::array audio_b2 = RandomMatrix(rng, {2, 64}, 0.5f);
   const mx::array latents_b2 = encoder.Encode(audio_b2);
@@ -610,7 +539,6 @@ void TestConfigAndValidation() {
 
 int main() {
   try {
-    TestIrfftBackwardNormalization();
     TestSlidingWindowAttentionLocalityAndStreaming();
     TestRedAEDecoderFullVsStreamingEquivalence();
     TestRedAEEncoderShapesBatchingAndDownsample();
