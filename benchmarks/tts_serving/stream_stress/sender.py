@@ -391,7 +391,7 @@ def handle_sse_frame(
         return
     kind = event.get("type")
     if kind == "speech.audio.delta":
-        recorder.add_sse_audio(str(event.get("audio", "")), len(frame), observed_at)
+        recorder.add_sse_audio(event.get("audio"), len(frame), observed_at)
     elif kind in ("speech.audio.done", "done"):
         recorder.add_sse_done(event, len(frame), observed_at)
     elif kind in ("speech.audio.error", "error"):
