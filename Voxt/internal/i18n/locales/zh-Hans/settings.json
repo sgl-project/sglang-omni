@@ -610,5 +610,17 @@
   "General": "通用",
   "Experiments": "实验",
   "How it works": "工作原理",
-  "Add an LLM…": "添加 LLM…"
+  "Add an LLM…": "添加 LLM…",
+  "Clean up while you speak with a model on this PC": "本机模型也边说边整理",
+  "Correct during the final pass with a model on this PC": "本机模型在最后一遍识别时同时校对",
+  "When off, the tray and taskbar menus do not list cards to reopen. Tasks are deleted, later ones when Voxt quits; the files they made stay.": "关闭后，托盘和任务栏菜单不再列出可重新打开的卡片。已有任务会删除，新任务会在退出 Voxt 时删除，任务生成的文件会保留。",
+  "When off, the tray and taskbar menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay.": "关闭后，托盘和任务栏菜单不再列出可重新打开的卡片，会话在退出 Voxt 后也不会保留。清除历史会同时结束其他会话。已有任务会删除，新任务会在退出 Voxt 时删除，任务生成的文件会保留。",
+  "Long dictations use a temporary file on this PC even when Keep recordings is off. With history on, failed or cancelled recordings are still kept for 7 days so you can retry them.": "即使关闭“保存录音”，长时间听写也会在本机使用临时文件。开启“保留历史记录”时，识别失败或取消的录音仍会保留 7 天，方便重试。",
+  "Add missing API keys to this PC’s Credential Manager": "将本机缺少的 API Key 添加到凭据管理器",
+  "Could not read API keys from the Credential Manager.": "无法从凭据管理器读取 API Key",
+  "Library imported. Some API keys could not be saved to the Credential Manager.": "资料库已导入。部分 API Key 无法存入凭据管理器。",
+  "Each session keeps its own card and conversation. The session row on the card, the Rewrite card included, switches sessions, adds one with +, deletes the current one with × and renames one on a double-click; the tray lists them too. Keep a history, in History and storage, keeps sessions and their titles after a restart.": "每个会话有独立的卡片和对话。在卡片的会话行里可以切换会话，用 + 新建，用 × 删除当前会话，双击改名，托盘里也能找到。打开“历史与存储”里的“保存历史”后，重启仍会保留。",
+  "Keep each card’s conversation in the tray and taskbar": "在托盘和任务栏里保留每张卡片的对话",
+  "After the meeting is more accurate, and the summary comes about a minute later. Both run on this PC": "会后区分更准确，但总结大约晚一分钟。两种都在这台电脑上运行",
+  "2.1 GB, on this PC. Chinese or English only": "2.1 GB，在这台电脑上运行。只支持中文或英文"
 }

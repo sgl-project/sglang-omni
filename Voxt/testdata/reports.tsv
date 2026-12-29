@@ -162,3 +162,9 @@ report	fix	symptom	level	check
 #6615	#6619	Rewrite attaches clipboard, selection, or window images automatically instead of only composer paste or drop	L	TestShortcutsDoNotAttachAutomaticImages
 #6640	#6641	The LLM settings list this Mac's servers before online services instead of the selected online-first order	L	TestLLMServicesOnlineBeforeThisMac
 #6685	#6685	Rewrite with live lines off and no saved recording width grows from 440 to 560 while a long answer arrives	L	TestRewriteBoxKeepsItsWidthWhileALongAnswerArrives
+#6048	#6815	On Windows a shortcut on Ctrl+C or Ctrl+V is saved without a warning, and copy and paste stop in every app while Voxt runs	L	TestCheckWindowsRefusesCopyAndPaste
+#6048	#6815	On Windows the shortcut check warns about macOS shortcuts and lets Windows shortcuts such as Alt+Tab or Alt+F4 through	L	TestSystemShortcutsByPlatform
+#6048	#6815	Windows lists Vocode, and installing it ends with "DeepSeek Harness does not run on this Mac."	L	TestVocodeHiddenWhereTasksCannotRun
+#6048	#6815	Windows shows macOS words such as Keychain, the menu bar, the Dock, this Mac and Show in Finder	L	TestWindowsTextsHaveWindowsWords
+#6048	#6815	Translate on Windows ignores a selection in WPS Writer and starts recording over it	M	TestWPSWriterSelectionLive
+#6048	#6815	On Windows a Ctrl+C saved before the fix still takes copy from every app after the update	L	TestBuildLeavesWindowsEditingKeys
