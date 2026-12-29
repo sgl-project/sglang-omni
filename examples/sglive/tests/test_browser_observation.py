@@ -1619,6 +1619,56 @@ def test_the_screenshot_after_a_scroll_shows_the_page_there():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("move_pointer", [True, False])
+def test_scroll_snapshot_shows_the_button_where_the_list_snaps(
+    move_pointer: bool,
+) -> None:
+    """A button moved after the executor had already shown its position to the model."""
+
+    async def run() -> None:
+        rows = "".join(
+            f'<div style="height:150px;scroll-snap-align:start"><button>Open {i}</button></div>'
+            for i in range(10)
+        )
+        async with browser_page(
+            f'<body style="margin:0"><div id="items" style="height:400px;overflow:auto;scroll-snap-type:y mandatory">{rows}</div>'
+        ) as page:
+            runner = runner_for(page)
+            if move_pointer:
+                await page.mouse.move(300, 200)
+            else:
+                # Chromium waits for a non-passive listener before acknowledging the wheel.
+                await page.evaluate(
+                    "document.addEventListener('wheel', () => {}, {passive: false})"
+                )
+            await runner.execute({"action": "scroll", "dy": 400})
+            shot = await runner.screenshot()
+            await page.wait_for_function(
+                "document.querySelector('#items').scrollTop === 450"
+            )
+            assert shot == await runner.screenshot()
+
+    asyncio.run(run())
+
+
+def test_scroll_in_quirks_mode_without_a_scrolling_element() -> None:
+    """Observing a document scroll raised a page error when scrollingElement was null."""
+
+    async def run() -> None:
+        async with browser_page(
+            '<style>html,body{overflow:auto}</style><div style="height:2000px"></div>'
+        ) as page:
+            errors = []
+            page.on("pageerror", errors.append)
+            assert await page.evaluate("document.scrollingElement === null")
+            await page.mouse.move(300, 200)
+            await runner_for(page).execute({"action": "scroll", "dy": 400})
+            assert await page.evaluate("scrollY") == 400
+            assert not errors
+
+    asyncio.run(run())
+
+
 def test_only_a_scroll_to_an_end_of_the_page_waits_for_the_bounce(monkeypatch):
     async def seconds(runner, dy):
         started = time.perf_counter()

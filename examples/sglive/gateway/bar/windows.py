@@ -374,9 +374,13 @@ class TextBox:
         width = max(self.size[0], self.minimum_width)
         return min(width, self.room[0]), min(self.size[1], self.room[1])
 
-    def scroll(self, delta: int) -> None:
-        wanted = self.first_line - round(delta / WHEEL_DELTA * WHEEL_LINES)
+    def scroll(self, delta: int) -> bool:
+        previous = self.first_line
+        lines = round(delta / WHEEL_DELTA * WHEEL_LINES)
+        visible = self.layout.visible_lines
+        wanted = previous - max(-visible, min(lines, visible))
         self.first_line = max(0, min(wanted, self.layout.last_first_line))
+        return self.first_line != previous
 
     def edges_at(self, event: tkinter.Event) -> tuple[int, int] | None:
         if self.layout is None:
@@ -900,15 +904,13 @@ def main() -> None:
         step_panel.set_visible(True)
 
     def scroll(event: tkinter.Event) -> None:
-        if box.layout is not None:
-            box.scroll(event.delta)
+        if box.layout is not None and box.scroll(event.delta):
             redraw()
         else:
             pass
 
     def scroll_reply(event: tkinter.Event) -> None:
-        if reply_panel.is_shown:
-            reply.scroll(event.delta)
+        if reply_panel.is_shown and reply.scroll(event.delta):
             redraw_reply()
         else:
             pass

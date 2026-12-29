@@ -340,6 +340,13 @@ PAGE_LINES_JS = (
     "+(c.getAttribute('aria-label')||[...(c.labels||[])].map(l=>l.innerText).join(' ')"
     f"||{ROW_TEXT}||c.innerText))].map(l=>l.replace(/\\s+/g,' ').trim()).filter(Boolean)"
 )
+# Inputs and controls that take a click or press rather than typed text.
+NON_TEXT_CONTROLS = (
+    "button,select,"
+    "input[type=button],input[type=submit],input[type=reset],"
+    "input[type=checkbox],input[type=radio],input[type=range],"
+    "input[type=color],input[type=file],input[type=image]"
+)
 # The kind of control that a click gave the focus to, and where a slider stands, as numbers only: a page must not write into the prompt.
 CLICKED_CONTROL_JS = (
     "point=>{let root=document,e=document.activeElement,hit=document.elementFromPoint(...point);const roots=[];"
@@ -349,7 +356,7 @@ CLICKED_CONTROL_JS = (
     "const slider=(now,low,high)=>['slider',`${+now} (${+(low||0)} to ${+(high||100)})`];"
     "if(e.matches('input[type=range]'))return slider(e.value,e.min,e.max);"
     "if(e.matches('[role=slider][aria-valuenow]'))return slider(e.ariaValueNow,e.ariaValueMin,e.ariaValueMax);"
-    "if(e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])'))return ['field',''];"
+    f"if(e.matches('input,textarea')&&!e.matches('{NON_TEXT_CONTROLS}')&&!e.readOnly)return ['field',''];"
     "if(e.isContentEditable&&hit.isContentEditable&&document.hasFocus()&&e.hasAttribute('contenteditable')&&"
     "getComputedStyle(hit).webkitUserModify!=='read-only'&&"
     "hit.checkVisibility({opacityProperty:true,visibilityProperty:true})&&"
