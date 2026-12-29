@@ -1071,6 +1071,44 @@ assert.equal(getElement("subtitle").hidden, false);
 assert.equal(getElement("subtitleText").textContent, "应该选择哪个日期？");
 emit({type: "error", terminal: true, message: "RuntimeError: secret diagnostic path"});
 assert.equal(getElement("subtitle").hidden, true);
+
+// The task still said it was paused after the user answered the recovery question.
+begin();
+const result = getElement("taskResult");
+const resume = {type: "assistant_message", kind: "question", resume: true, text: "原任务已暂停。是否继续？"};
+const pause = {type: "error", terminal: false, code: "internal", message: "指令未能确认。" + resume.text};
+emit(pause);
+emit({...resume, id: 2});
+progress();
+getElement("languages").onclick({target: {lang: "en"}});
+emit({type: "question_answered", id: 1, text: "继续"});
+assert.equal(result.textContent, "Error: " + pause.message);
+emit({type: "question_answered", id: 2, text: "继续"});
+assert.equal(result.textContent, "");
+assert.ok(result.hidden);
+
+emit(pause);
+emit({...resume, id: 3});
+emit({type: "error", terminal: false, message: "Audio unavailable"});
+emit({type: "question_answered", id: 3, text: "继续"});
+assert.match(result.textContent, /Audio unavailable/);
+
+emit({type: "error", terminal: false, message: "ValueError: " + resume.text});
+emit({...resume, id: 4});
+emit({type: "question_answered", id: 4, text: "继续"});
+assert.equal(result.textContent, "Error: ValueError: " + resume.text);
+
+emit(pause);
+emit({...resume, id: 5, resume: false});
+emit({type: "question_answered", id: 5, text: "继续"});
+assert.equal(result.textContent, "Error: " + pause.message);
+
+emit(pause);
+emit({...resume, id: 6});
+emit({type: "done", status: "completed", answer: "Counter: 2"});
+emit({type: "question_answered", id: 6, text: "继续"});
+assert.equal(result.textContent, "Counter: 2");
+
 for (const status of ["completed", undefined]) {
   begin();
   emit({type: "done", status, answer: "检查完成，没有发现 error 日志。"});

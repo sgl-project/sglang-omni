@@ -393,6 +393,7 @@ let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dicta
 let hasSpeechText = false;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
+let pendingResumeResult = null;
 let firstTaskSubtitle = false;
 let confirmationId = null, draftTarget = null;
 let browserSession = false, nativeControls = false;
@@ -493,11 +494,12 @@ function clearSubtitle() {
   subtitleTimer = null;
   subtitleRevision++;
   pendingQuestionId = null;
+  pendingResumeResult = null;
   $("subtitle").hidden = true;
   $("subtitleText").textContent = "";
   showPlaceholder();
 }
-function showSubtitle(text, kind, id = null) {
+function showSubtitle(text, kind, id = null, resume = false) {
   if (typeof text !== "string" || !text.trim() || ended) return;
   if (kind !== "final" && (!taskActive || subtitlesBlocked || $("confirm").style.display === "block")) return;
   if (pendingQuestionId !== null && kind !== "question") return;
@@ -518,6 +520,7 @@ function showSubtitle(text, kind, id = null) {
   showText($("subtitleLabel"), () => kind === "question" ? texts.question : kind === "final" ? texts.result : texts.progress);
   if (kind === "question") {
     pendingQuestionId = id;
+    if (!resume) pendingResumeResult = null;
     showPlaceholder();
     setTaskState("waiting", () => texts.waitingForAnswer);
   } else {
@@ -937,13 +940,14 @@ ws.onmessage = (message) => {
       return;
     }
     if (e.kind === "progress" || e.kind === "question") {
-      showSubtitle(e.text, e.kind, e.id);
+      showSubtitle(e.text, e.kind, e.id, e.resume);
       if (taskActive && !subtitlesBlocked && typeof e.text === "string") caption(() => texts.modelSaid(e.text), "front");
     }
     return;
   }
   if (e.type === "question_answered") {
     if (e.id === pendingQuestionId) {
+      if (pendingResumeResult && $("taskResult").shownText === pendingResumeResult) setResult(() => "");
       clearSubtitle();
       pendingSpeech = false;
       showText($("voiceState"), () => texts.answerReceived);
@@ -1104,7 +1108,12 @@ ws.onmessage = (message) => {
     if (terminal || pendingQuestionId === null) clearSubtitle();
     // A transcription error can occur while another task is still running.
     if (terminal || !hasLiveWork) finishTask("failed", () => texts.failed, () => friendlyMessage(e.message) || texts.tryAgain);
-    else setResult(() => texts.failedBecause(friendlyMessage(e.message)));
+    else {
+      const failure = () => texts.failedBecause(friendlyMessage(e.message));
+      setResult(failure);
+      // The gateway puts a code on a failed interruption. A separate front error can quote the same question.
+      if (e.terminal === false && e.code && taskRoute === "look" && pendingQuestionId === null) pendingResumeResult = failure;
+    }
     showText($("voiceState"), () => texts.errorOccurred);
     pendingSpeech = false;
   }
