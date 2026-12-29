@@ -105,6 +105,7 @@ def read_json(path: Path) -> dict[str, object]:
 
 class SophonFlashTalkerEngineBuilder(Qwen3TtsEngineBuilder):
     model_name = "Sophon-Realtime Flash talker"
+    supports_async_decode = False
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
         super().pre_infra_setup(checkpoint_dir)
@@ -143,7 +144,7 @@ class SophonFlashTalkerEngineBuilder(Qwen3TtsEngineBuilder):
     ]:
         # The stock adapters give the codec stream to the vocoder; the requests are ours.
         _, _, self.stream_output_builder = make_qwen3_tts_scheduler_adapters(
-            model=model, wrapper=self.wrapper
+            model=model, wrapper=self.wrapper, samples_on_device=False
         )
         return self.sophon_builder, self.sophon_builder.result
 

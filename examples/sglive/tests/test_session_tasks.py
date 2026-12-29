@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import httpx
 import pytest
@@ -100,7 +100,11 @@ def offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         else:
             return await route_request(*args, **options)
 
+    async def answer(*args) -> None:
+        return None
+
     monkeypatch.setattr(routing, "route_request", route)
+    monkeypatch.setattr(routing, "answer_when_spoken_to", answer)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
 
@@ -678,7 +682,7 @@ def test_a_correction_late_in_a_long_session_keeps_the_rest_of_the_request(
     """The model books from what its prompt says. The number of guests is only in the first of many requests."""
 
     async def reply(prompt: str, step: int) -> str:
-        words = prompt.split("The user now says:")[1].split("(Speech transcript")[0]
+        words = prompt.split('The user now says: "', 1)[1].rsplit('"\n(', 1)[0]
         if "press" in words:
             place = ["300 300 First", "300 600 Second"][step % 2]
             return f"click {place}" if step <= 12 else "done"
@@ -2177,6 +2181,51 @@ def test_dictation_rejects_a_comma_only_in_a_number_field() -> None:
     asyncio.run(run())
 
 
+def test_dictation_maxlength_reports_partial_input_and_follows_focus() -> None:
+    """A six-digit code used to be reported as complete even when only four digits fit."""
+
+    async def run() -> None:
+        content = (
+            '<input maxlength=4><input maxlength=2 oninput="if(this.value.length===2)this.nextElementSibling.focus()">'
+            "<input maxlength=4>"
+        )
+        async with session(content) as (gateway, client, page):
+            fields = page.locator("input")
+            await fields.first.focus()
+            await ask(gateway, "Start dictation. 123456")
+            assert await fields.first.input_value() == "1234"
+            assert client.of("action")[-1]["status"] == "failed"
+            assert "4 of 6" in client.of("action")[-1]["message"]
+            assert not client.of("done")
+            await fields.nth(1).focus()
+            await ask(gateway, "123456")
+            assert await fields.nth(1).input_value() == "12"
+            assert await fields.last.input_value() == "3456"
+            assert client.of("done")[-1]["status"] == "completed"
+
+    asyncio.run(run())
+
+
+def test_dictation_maxlength_counts_only_unselected_text() -> None:
+    """Dictation overwrote a selection with only the part of the replacement that fit."""
+
+    async def run() -> None:
+        content = '<iframe srcdoc="<textarea maxlength=4>ABCD</textarea>"></iframe>'
+        async with session(content) as (gateway, client, page):
+            field = page.frame_locator("iframe").locator("textarea")
+            await field.focus()
+            await field.evaluate("field=>field.setSelectionRange(1,3)")
+            await ask(gateway, "Start dictation. 😀A")
+            assert await field.input_value() == "ABCD"
+            assert client.of("action")[-1]["status"] == "failed"
+            await ask(gateway, "😀")
+            assert await field.input_value() == "A😀D"
+            assert not gateway.executor.handles
+            assert client.of("done")[-1]["status"] == "completed"
+
+    asyncio.run(run())
+
+
 def test_english_dictation_keeps_a_leading_decimal_point() -> None:
     """The gateway used to type .5 percent as 5 percent in the focused field."""
 
@@ -2765,6 +2814,29 @@ async def pause_before_typing(
     return first
 
 
+def test_dictation_maxlength_after_speech_resumes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A field that received focus during a pause silently dropped the end of the phrase."""
+
+    async def run() -> None:
+        async with session("<textarea></textarea><input maxlength=4>") as (
+            gateway,
+            client,
+            page,
+        ):
+            await page.focus("textarea")
+            first = await pause_before_typing(gateway, monkeypatch)
+            await page.focus("input")
+            gateway.release()
+            await asyncio.wait_for(first, timeout=5)
+            assert await page.input_value("input") == "Hell"
+            assert client.of("action")[-1]["status"] == "failed"
+            assert not client.of("done")
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("next_step", ["resume", "continue", "reload", "reload_resume"])
 def test_browser_dictation_keeps_the_first_phrase_when_speech_resumes(
     monkeypatch: pytest.MonkeyPatch, next_step: str
@@ -2946,6 +3018,51 @@ def test_browser_dictation_retries_focus_after_navigation(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("typed_request", [True, False])
+def test_waiting_request_keeps_its_input_source(
+    monkeypatch: pytest.MonkeyPatch, typed_request: bool
+) -> None:
+    """A spoken yes labeled typed names as misheard, and a typed yes hid speech guidance."""
+    request = "Read the status of sGLive-CoreX"
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def submit(words: str, typed: bool) -> None:
+                if typed:
+                    await ask(gateway, words)
+                else:
+                    gateway.transcribe = AsyncMock(return_value=words)
+                    await hear(gateway)
+                    await gateway.pending
+
+            async def reply(prompt: str, step: int) -> str:
+                if 'now says: "Read the clock"' in prompt:
+                    await submit(request, typed_request)
+                    return "done 14:25"
+                else:
+                    assert f'The user now says: "{request}"' in prompt
+                    return (
+                        "done speech"
+                        if "(Speech transcript;" in prompt
+                        else "done text"
+                    )
+
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(
+                routing, "judge_for_task", AsyncMock(return_value="other")
+            )
+            await ask(gateway, "Read the clock")
+            assert request in client.of("done")[-1]["answer"]
+            await submit("yes", not typed_request)
+            assert client.of("task")[-1]["text"] == request
+            assert client.of("done")[-1]["answer"] == (
+                "text" if typed_request else "speech"
+            )
+
+    asyncio.run(run())
+
+
 def test_every_waiting_request_is_asked_about(monkeypatch: pytest.MonkeyPatch) -> None:
     """Starting the first one used to drop the others."""
 
@@ -2954,7 +3071,10 @@ def test_every_waiting_request_is_asked_about(monkeypatch: pytest.MonkeyPatch) -
 
             async def reply(prompt: str, step: int) -> str:
                 if 'now says: "press"' in prompt and step == 1:
-                    gateway.waiting.extend(["放首歌", "截个屏", "查天气"])
+                    gateway.waiting.extend(
+                        routing.WaitingRequest(text, from_text=False)
+                        for text in ("放首歌", "截个屏", "查天气")
+                    )
                 else:
                     pass
                 return "done ok"
@@ -2989,7 +3109,7 @@ def test_a_yes_said_before_the_question_starts_nothing(
                 return "好的"
 
             gateway.transcribe = transcribe
-            gateway.waiting.append("放首歌")
+            gateway.waiting.append(routing.WaitingRequest("放首歌", from_text=False))
             await hear(gateway)
             gateway.with_offer("Done.")
             asked.set()
@@ -3118,6 +3238,7 @@ def test_every_change_keeps_the_first_request(monkeypatch: pytest.MonkeyPatch) -
                 await asyncio.sleep(0.05)
             assert '"查周五的机票"; "改成周六的"' in prompts[-1]
             assert 'now says: "只要直飞的"' in prompts[-1]
+            assert all("(Speech transcript;" not in prompt for prompt in prompts)
             assert len(client.of("task")) == 3
 
     asyncio.run(run())
@@ -3126,11 +3247,13 @@ def test_every_change_keeps_the_first_request(monkeypatch: pytest.MonkeyPatch) -
 def test_a_stop_forgets_the_requests_that_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     async def run() -> None:
         async with session(STEPS_PAGE) as (gateway, client, page):
-            gateway.waiting.append("放首歌")
+            gateway.waiting.append(routing.WaitingRequest("放首歌", from_text=False))
             assert "放首歌" in gateway.with_offer("Done.")
-            gateway.waiting.append("截个屏")
+            gateway.waiting.append(routing.WaitingRequest("截个屏", from_text=False))
             gateway.speech_offer = gateway.offer
-            assert gateway.accepted_offer("确认") == "放首歌"
+            assert gateway.accepted_offer("确认") == routing.WaitingRequest(
+                "放首歌", from_text=False
+            )
             await gateway.stop("voice")
             assert not gateway.waiting and gateway.accepted_offer("确认") is None
 
@@ -3985,6 +4108,32 @@ def test_dialogs_are_quoted_once_in_one_line_and_cut_when_long() -> None:
     )
     assert f'"{"x" * 300}..."' in second
     assert tabs.dialog_note() == ""
+
+
+def test_a_cannot_reply_reaches_the_client_with_the_model_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def reply(prompt: str, step: int) -> str:
+        return "cannot 找不到按钮"
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+            script_models(monkeypatch, reply)
+            spoken = AsyncMock()
+            gateway.tts = SimpleNamespace(speak=spoken, cancel=AsyncMock())
+            gateway.start_text("继续", 0)
+            await asyncio.wait_for(gateway.pending, timeout=10)
+            done_events = client.of("done")
+            assert len(done_events) == 1
+            done = done_events[0]
+            assert done["status"] == "failed"
+            assert "找不到按钮" in done["answer"]
+            assert spoken.await_args_list.count(call(done["answer"], "done")) == 1
+            assert (
+                sum("找不到按钮" in args[0] for args, _ in spoken.await_args_list) == 1
+            )
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("is_unsaved", [False, True])

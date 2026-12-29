@@ -65,6 +65,7 @@ func (a *app) savingSettings(change func(*settings.Settings)) func() {
 	a.settingsRevision++
 	a.featureRevision++
 	fn(&a.prefs)
+	resolveTasks(&a.prefs)
 	st := a.settings
 	return func() {
 		if err := st.Update(context.Background(), fn); err != nil {
@@ -101,6 +102,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	new.Appearance.HistoryDetailWidth = a.prefs.Appearance.HistoryDetailWidth
 	new.Panel = a.prefs.Panel               // as the width: a drag or a reset on the main thread
 	new.Overlay.Dark = a.prefs.Overlay.Dark // resolved, not stored: resolveOverlayFace compares
+	resolveTasks(&new)                      // tasks_platform.go
 	a.prefs = new
 	a.resolveOverlayFace()
 	a.familySettingsChanged(old, new) // family.go: the shared settings, the manifest
@@ -168,7 +170,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if old.Overlay != new.Overlay || old.Appearance.Scale != new.Appearance.Scale {
 		a.overlayStyleChanged()
 	}
-	if old.Appearance.Palette != new.Appearance.Palette {
+	if old.Appearance.Palette != new.Appearance.Palette || old.Appearance.CardTint != new.Appearance.CardTint {
 		a.invalidatePaletteOverlays()
 	}
 	if old.Appearance.Font != new.Appearance.Font {
@@ -242,7 +244,7 @@ func (a *app) settingsShown(sub string) {
 	case "/models":
 		a.modelsShown() // models_memory.go
 	case "/appearance":
-		a.colorEditorOpen = false
+		a.colorEditorOpen, a.cardEditorOpen = false, false
 	case "/permissions":
 		a.recheckPermissions() // permissions.go
 	case "/audio":

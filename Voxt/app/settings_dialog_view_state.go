@@ -21,7 +21,7 @@ func settingsSections(features settings.Features) []settingsSectionCatalogEntry 
 func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalogEntry {
 	return []settingsSectionCatalogEntry{
 		{"models", translator.T("Models"), "Speech models LLM services download delete install recognition"},
-		{"general", translator.T("General"), "General language menu bar login"},
+		{"general", translator.T("General"), "General language menu bar tray taskbar login"},
 		{"shortcuts", translator.T("Shortcuts"), "Shortcuts hotkeys keys fn"},
 		{"languages", translator.T("Languages"), "Languages language Chinese English"},
 		{"appearance", translator.T("Appearance"), "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"},

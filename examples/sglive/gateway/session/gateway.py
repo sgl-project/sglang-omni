@@ -40,7 +40,7 @@ from gateway.session.options import (
 from gateway.session.phrases import is_stop
 from gateway.session.progress import TaskProgress
 from gateway.session.questions import Questions
-from gateway.session.routing import Routing
+from gateway.session.routing import Routing, WaitingRequest
 from gateway.session.speech import (
     LISTEN_PREFILL,
     NOISE_WINDOW_CHUNKS,
@@ -167,6 +167,15 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # Note (Yanchuan Tang): the bar is a process of its own because a window needs the main thread, which runs the server.
         self.bar: BarProcess | None = None
         self.bar_cleanup: asyncio.Task | None = None
+        # In browser mode: the pages on this computer, oldest first; the bar opens the microphone of the first.
+        self.local_pages: list[WebSocket] = []
+        # The page opening or using the microphone. All pages share one speech clock.
+        self.microphone_page: WebSocket | None = None
+        # A rejected page can still have audio in flight until it reports that it stopped.
+        self.refused_microphones: set[WebSocket] = set()
+        self.task_event: dict[str, object] | None = None
+        # The height of the browser's own bars above the page, where the bar can show the pointer of the agent.
+        self.page_top: float | None = None
         self.tabs = None
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
@@ -181,12 +190,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # What the task did, without the actions that failed.
         self.task_steps: list[dict[str, object]] = []
         # Requests heard during a task that have nothing to do with it, and the one the user was asked about last.
-        self.waiting: collections.deque[str] = collections.deque(
+        self.waiting: collections.deque[WaitingRequest] = collections.deque(
             maxlen=WAITING_REQUESTS
         )
-        self.offer: tuple[str, float] | None = None
+        self.offer: tuple[WaitingRequest, float] | None = None
         # The question that was open when the user began to speak: a yes to anything else must not start a request.
-        self.speech_offer: tuple[str, float] | None = None
+        self.speech_offer: tuple[WaitingRequest, float] | None = None
         self.pending: asyncio.Task | None = None
         self.checking_stop = False
         # The language of the native bar, for what the user reads there when a request fails.
@@ -480,6 +489,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             pass
         if event["type"] in DIAGNOSTIC_EVENTS:
             return
+        if event["type"] == "task":
+            self.task_event = event
+        elif event["type"] in ("done", "stopped", "declined") or event.get("terminal"):
+            self.task_event = None
+        else:
+            pass
         if self.bar and event["type"] not in (
             "frame",
             "front_audio",
@@ -683,14 +698,21 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 description = f"FAILED: {event.get('message', '')}: {description}"
             self.memory.record(EventKind.ACTION, description[:200])
             self.task_actions.append(description[:200])
-            if event.get("status") != "failed":
-                self.task_steps.append(event["action"])
-            else:
-                pass
+            self.task_steps.append(
+                {
+                    "action": event["action"],
+                    "status": event.get("status"),
+                    "step": event.get("step", -1),
+                }
+            )
             event = {**event, "summary": self.summary()}
         elif event["type"] == "action_text":
-            action = event["action"]
-            self.memory.replace_action(f"{action['action']} {action['text']}"[:200])
+            description = action_words(event["action"])[:200]
+            self.memory.replace_action(description)
+            if self.task_actions:
+                self.task_actions[-1] = description
+            else:
+                pass
         elif event["type"] == "assistant_message":
             if self.task_progress is not None and event.get("kind") == "progress":
                 self.task_progress.record_update(event["text"])
@@ -708,7 +730,11 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 logger.warning(
                     f"{LOG_PREFIX}the task ended after {len(self.task_steps)} steps ({reason})"
                 )
-                why = ending_sentence(reason, self.speaks_chinese())
+                why = (
+                    event.get("answer")
+                    if reason == "cannot"
+                    else ending_sentence(reason, self.speaks_chinese())
+                )
                 event = {**event, "answer": self.with_place(why)}
             else:
                 pass
@@ -816,7 +842,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if self.pending_confirm and not self.pending_confirm.done():
             self.pending_confirm.set_result(False)
         active = self.task
-        self.task = self.task_text = self.task_request = None
+        self.task = self.task_text = self.task_request = self.task_event = None
         self.is_unheard = False
         self.paused_change = False
         self.task_words, self.task_actions, self.task_steps = [], [], []

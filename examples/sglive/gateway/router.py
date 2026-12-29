@@ -704,6 +704,83 @@ async def answer_side_question(
             return None
 
 
+# Note (Jiaxin Deng): a second request, only for words the router ignored. As one more tool of the router it changed other
+# routes, and Qwen4-35B wrote its sentence as plain text instead of calling the tool.
+SPOKEN_TO_PROMPT = (
+    "You are SGLive (小助手), a voice agent that operates the user's {target}: it opens pages and apps, clicks, types "
+    "and searches. The microphone hears everything in the room, and you are doing nothing now. Decide whom the newly "
+    "heard words are for.\n"
+    "First, output PASS when they name or greet anyone who is not SGLive or 小助手, such as 小周, 宝贝, 大家, Tom or "
+    "Sarah, are about he, she or they, or fit a person or a phone call better than a computer agent.\n"
+    "Output PASS also for a remark, thanks, praise, agreement, a filler, a request to do something, a question about "
+    "people, plans, things or facts, and words that repeat your own last answer, whose sound can come back.\n"
+    "Only a greeting or a question to you about yourself is left: whether you are there or can hear, who you are, what "
+    "you can do, what you are doing, what you just did, or why it went wrong. For those output ANSWER: followed by one "
+    "short sentence in the language of the heard words, whatever the language of the session. Say what was done only "
+    "when the session shows it, otherwise that there is nothing yet. Never say that you will do something, and never "
+    "ask a question. If uncertain output PASS."
+)
+SPOKEN_TO_ANSWER = re.compile(
+    r"\s*ANSWER[ \t]*[:：][ \t]*([^\r\n<>{}]{1,192})\s*", re.IGNORECASE
+)
+# Nothing would wait for the reply to a question such as “有什么可以帮你的吗？” at the end.
+LAST_QUESTION = re.compile(r"[，,]?[^。.!！?？，,]*[?？]\s*$")
+
+
+async def answer_when_spoken_to(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    text: str,
+    log: list[str],
+    reasoning: str | None,
+) -> str | None:
+    """A short answer to words that are for SGLive itself, or None when they are not."""
+    target = (
+        ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
+    )
+    session = "\n".join(log) or "(nothing yet)"
+    # The Chinese name in the prompt drew a Chinese answer to English words.
+    language = "in Chinese" if re.search(r"[\u3400-\u9fff]", text) else "not in Chinese"
+    body = {
+        "model": model,
+        "max_tokens": 120,
+        "chat_template_kwargs": {"enable_thinking": False},
+        **(
+            {}
+            if model_profile(model).anthropic_api
+            else {"temperature": 0, "priority": 100}
+        ),
+        "messages": [
+            {"role": "system", "content": SPOKEN_TO_PROMPT.format(target=target)},
+            {
+                "role": "user",
+                "content": f'Session so far:\n{session}\nHeard now, {language}: "{text}"',
+            },
+        ],
+    }
+    body = with_reasoning(body, reasoning or least_reasoning(model), base_url)
+    try:
+        reply = await ask_router(http, base_url, body)
+    except (httpx.HTTPError, ValueError):
+        return None
+    match reply:
+        case {
+            "choices": [
+                {
+                    "finish_reason": "stop" | "end_turn",
+                    "message": {"content": str(content)} as message,
+                }
+            ]
+        } if not message.get("tool_calls"):
+            found = SPOKEN_TO_ANSWER.fullmatch(content.split("</think>")[-1])
+            answer = LAST_QUESTION.sub("", found[1]).strip() if found else ""
+            is_pass = answer.rstrip("。.!！").upper() == "PASS"
+            return None if is_pass or not re.search(r"\w", answer) else answer
+        case _:
+            return None
+
+
 WRITTEN_IGNORE = re.compile(r'\s*(?:ignore|\{\s*"tool"\s*:\s*"ignore"\s*\})\s*')
 
 TASK_WORDS = ("change", "stop", "progress", "other", "ignore")

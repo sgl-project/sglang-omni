@@ -694,11 +694,13 @@ func TestSignedHarnessBrowserRoute(t *testing.T) {
 			}
 			return
 		}
-		// Keep issuing the disallowed call once to verify dispatch also
-		// rejects a stale selection after the tool disappears.
-		denied := n <= 6 && n%3 != 1
-		if got[want] == denied {
-			t.Errorf("request %d: tool %s visibility after refusal", n, want)
+		// The same call again after its refusal must not reach the user. The
+		// tool stays: the user refused a step, not the tool.
+		if !got[want] {
+			t.Errorf("request %d: no tool %s", n, want)
+		}
+		if n <= 6 && n%3 != 1 && !bytes.Contains(req.Messages, []byte("The user declined this step.")) {
+			t.Errorf("request %d: the model does not know why", n)
 		}
 		delete(got, want)
 		if len(got) != 6 || !got["grep"] || !got["glob"] || !got["read"] || !got["write"] || !got["edit"] || !got["ask_user_question"] {

@@ -541,6 +541,32 @@ def test_only_a_box_without_a_question_can_be_closed() -> None:
     assert control_at(WIDTH - 16, 16, 300) is None
 
 
+def test_the_windows_cross_dismisses_only_the_current_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An error above the Windows capsule stayed visible after clicking its close button."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    error = {"type": "error", "message": "Recognition timed out", "terminal": True}
+    bar, view = follow(error)
+
+    def height() -> int:
+        return windows.user.UpdateLayeredWindow.call_args.args[3]._obj.cy
+
+    def script() -> None:
+        windows.show(view)
+        assert height() > HEIGHT
+        windows.mouse("<ButtonPress-1>", WIDTH - 16, 16)
+        windows.mouse("<ButtonRelease-1>", WIDTH - 16, 16)
+        assert height() == HEIGHT
+        windows.show(bar.apply(error))
+        assert height() == HEIGHT
+        windows.show(bar.apply({**error, "message": "Recognizer unavailable"}))
+        assert height() > HEIGHT
+
+    windows.run(script)
+
+
 def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -885,3 +911,79 @@ def test_a_side_answer_survives_updates_but_does_not_answer_a_question() -> None
     assert view.confirming and box_content(view) is None
     bar, view = follow(TASK, {"type": "stopped", "reason": "bar"}, side)
     assert box_content(view) is None
+
+
+DRAWN = {"action": "draw", "x": 500, "y": 500, "element": "a cat on a roof"}
+
+
+def test_the_reply_about_a_drawing_does_not_cover_it() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "task", "text": "Draw a cat", "route": "look"})
+    bar.apply({"type": "action_started", "step": 0, "action": DRAWN})
+    view = bar.apply({"type": "pointer", "desktop_point": (300, 200)})
+    assert view.cursor_point == (300, 200) and view.has_acted
+    bar.apply({"type": "action", "step": 0, "action": DRAWN, "status": "succeeded"})
+    view = bar.apply({"type": "done", "answer": "The cat is drawn."})
+    assert view.assistant_text == "The cat is drawn." and view.reply_point is None
+
+
+def test_the_next_reply_is_at_the_pointer_again() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "task", "text": "Draw a cat", "route": "look"})
+    bar.apply({"type": "pointer", "desktop_point": (300, 200)})
+    bar.apply({"type": "done", "answer": "The cat is drawn."})
+    bar.apply({"type": "task", "text": "Open mail", "route": "look"})
+    click = {"action": "click", "x": 1, "y": 1, "element": "Mail"}
+    bar.apply({"type": "action", "step": 0, "action": click, "desktop_point": (50, 60)})
+    assert bar.apply({"type": "done", "answer": "Open."}).reply_point == (50, 60)
+
+
+def test_the_step_beside_the_pointer_leaves_when_the_pen_starts() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    look = {"type": "task", "text": "Draw a cat", "route": "look"}
+    assert bar.apply(look).step
+    assert not bar.apply({"type": "action_started", "step": 0, "action": DRAWN}).step
+    assert not bar.apply({"type": "phase", "phase": "verifying"}).step
+    bar.apply({"type": "done", "answer": "Drawn."})
+    assert bar.apply(look).step
+
+
+def test_a_reply_beside_the_pointer_makes_room_when_the_next_task_draws() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "task", "text": "Open mail", "route": "look"})
+    click = {"action": "click", "x": 1, "y": 1, "element": "Mail"}
+    bar.apply({"type": "action", "step": 0, "action": click, "desktop_point": (50, 60)})
+    assert bar.apply({"type": "done", "answer": "Open."}).reply_point == (50, 60)
+    bar.apply({"type": "task", "text": "Draw a cat", "route": "look"})
+    view = bar.apply({"type": "pointer", "desktop_point": (300, 200)})
+    assert view.assistant_text == "Open." and view.reply_point is None
+
+
+def test_the_step_is_back_when_the_drawing_failed_or_the_task_goes_on_without_the_pen() -> (
+    None
+):
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "task", "text": "Draw a cat", "route": "look"})
+    bar.apply({"type": "action_started", "step": 0, "action": DRAWN})
+    failed = {"status": "failed", "message": "nothing was drawn"}
+    view = bar.apply({"type": "action", "step": 0, "action": DRAWN, **failed})
+    assert "nothing was drawn" in view.step
+    bar.apply({"type": "action_started", "step": 1, "action": DRAWN})
+    bar.apply({"type": "action", "step": 1, "action": DRAWN, "status": "succeeded"})
+    click = {"action": "click", "x": 1, "y": 1, "element": "Save"}
+    assert (
+        "Save" in bar.apply({"type": "action_started", "step": 2, "action": click}).step
+    )
+
+
+def test_the_step_is_back_when_the_drawing_was_skipped() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "task", "text": "Draw a cat", "route": "look"})
+    bar.apply({"type": "action_started", "step": 0, "action": DRAWN})
+    assert bar.apply({"type": "action_feedback", "status": "skipped"}).step

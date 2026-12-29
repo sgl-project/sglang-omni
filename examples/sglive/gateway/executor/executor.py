@@ -300,6 +300,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     metrics: list[StepMetric] = field(default_factory=list)
     # The controls of the window in front at the last screenshot; "click #N" refers to this list.
     table: list[dict] = field(default_factory=list)
+    # In browser mode with the floating bar: shows it where the pen is on the screen.
+    show_pen: Callable[[tuple[float, float]], None] | None = field(
+        default=None, init=False
+    )
+    page_top: float = field(default=0, init=False)
     # These buttons survive the next screenshot, until the task ends.
     send_buttons: list[tuple[dict, JSHandle, str]] = field(
         default_factory=list, init=False
@@ -318,6 +323,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     irreversible: list[dict] = field(default_factory=list)
     # Whether the user has confirmed an action; every request has its own executor.
     confirmed: bool = False
+    declined: bool = False
     retry_candidate: dict | None = None
     # Whether only money and permanent losses ask; the user can also say so for one task.
     approves_all: bool = APPROVE_ALL
@@ -460,6 +466,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
+        self.annotated_in_run = False
         # A run that was cancelled between two looks leaves these.
         self.bad_replies, self.retry_note, self.has_more_room = 0, "", False
         self.retry_rows = ()
@@ -469,6 +476,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         # Actions after which the control list changed.
         relisted: set[int | None] = set()
         idle_waits = 0
+        give_up_retries = 0
         idle_scrolls_since: float | None = None
         communication_history_count = 0
         previous_shot = None
@@ -1148,17 +1156,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     recent_screen_actions = [rounds[-2]]
                 else:
                     pass
-                if (
-                    last_note.startswith("FAILED:")
-                    and previous_shot is not None
-                    and context == last_context
-                    and not change
-                    and classify_wait_change(previous_shot, sample, strong_only=True)
-                    is VisualChange.UNCHANGED
+                if failures_since_change and (
+                    previous_shot is None
+                    or context != last_context
+                    or change
+                    or classify_wait_change(previous_shot, sample, strong_only=True)
+                    is not VisualChange.UNCHANGED
                 ):
-                    failures_since_change += 1
-                else:
                     failures_since_change = 0
+                else:
+                    pass
                 last_context = context
                 previous_shot = sample
                 repeated_failure = (
@@ -1495,7 +1502,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     last_screen_tool_id = (
                                         call["id"] if isinstance(call, dict) else None
                                     )
-                                    if action["action"] in ENDS_STEP:
+                                    if action["action"] in ENDS_STEP and not (
+                                        DESKTOP and action["action"] == "annotate"
+                                    ):
                                         break
                                     started = time.perf_counter()
                                     continue
@@ -1738,11 +1747,69 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                             results.append(history[-1])
                             break
+                        give_up_answer = (
+                            action.get("answer") or action.get("text") or guessed
+                        )
+                        give_up = action["action"] == "cannot"
+                        if (
+                            give_up
+                            and give_up_retries < 2
+                            and not self.stopped.is_set()
+                            and self.accept_request is None
+                            and not self.declined
+                            and not self.has_refused
+                            and not self.irreversible
+                            and step + 1 < MAX_STEPS
+                        ):
+                            # Re-read the screen and ask for a different approach, without
+                            # repeating an irreversible action that already happened.
+                            failure_note = give_up_answer or last_note
+                            give_up_retries += 1
+                            previous_shot = None
+                            pending_frame = None
+                            last_note = ""
+                            last_screen_result = ""
+                            chinese = any("\u4e00" <= char <= "\u9fff" for char in task)
+                            retry_note = (
+                                f"换个办法再试（{give_up_retries}/2）"
+                                if chinese
+                                else f"Trying a different approach ({give_up_retries}/2)"
+                            )
+                            history_note = (
+                                f"progress 上一次失败：{failure_note}。请换办法重试（{give_up_retries}/2）。找不到就说找不到，不要拿相近的代替。"
+                                if chinese
+                                else f"progress The previous attempt failed: {failure_note}. Try a different approach ({give_up_retries}/2). If the target is not found, say so instead of substituting a similar target."
+                            )
+                            history.append(history_note)
+                            results.append(history_note)
+                            await self.emit(
+                                {
+                                    "type": "assistant_message",
+                                    "kind": "progress",
+                                    "text": retry_note,
+                                }
+                            )
+                            break
                         if action["action"] == "ignore" and (
                             self.accept_request is not None
                             or (step == 0 and len(calls) == communication_results + 1)
                         ):
                             return IGNORED
+                        if action["action"] == "cannot":
+                            await accept()
+                            answer = (
+                                give_up_answer
+                                or "The model could not complete the task."
+                            )
+                            await self.emit(
+                                {
+                                    "type": "done",
+                                    "status": "failed",
+                                    "answer": answer,
+                                    "reason": "cannot",
+                                }
+                            )
+                            return None
                         if (
                             self.accept_request is not None
                             and action["action"] == "wait"
@@ -1959,7 +2026,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             await self.snap(action)
                         if action["action"] == "draw":
                             action["path"] = await self.drawing_path(
-                                client, task, action["element"]
+                                client, task, action["element"], self.pixel(action)
                             )
                         await accept()
                         action_id += 1
@@ -1973,7 +2040,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         elif DESKTOP and not CLIENT:
                             desktop_point = self.page.mouse.point(*pixel)
                         else:
-                            desktop_point = None
+                            desktop_point = await self.on_screen(pixel)
                         pixel_end = None
                         desktop_end_point = None
                         if action["action"] == "drag":
@@ -1992,7 +2059,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             elif DESKTOP and not CLIENT:
                                 desktop_end_point = self.page.mouse.point(*pixel_end)
                             else:
-                                pass
+                                desktop_end_point = await self.on_screen(pixel_end)
                         else:
                             pass
                         if MACOS:
@@ -2197,6 +2264,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 action, number, look
                             )
                             if client_outcome == "declined":
+                                self.declined = True
                                 await self.emit({"type": "declined", "action": action})
                                 return None
                             elif client_outcome in ("stopped", "user_input"):
@@ -2288,7 +2356,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     status, message = "uncertain", client_message
                                 elif client_outcome != "done":
                                     raise PlaywrightError(client_message)
-                            elif MACOS and action["action"] != "wait":
+                            elif MACOS and action["action"] not in ("wait", "annotate"):
                                 if self.stopped.is_set() or not self.may_act.is_set():
                                     raise PlaywrightError(
                                         "Action interrupted by user input"
@@ -2505,9 +2573,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             successful_actions += 1
                             terminal_result_count = len(results)
                         if (
+                            status == "succeeded"
+                            and DESKTOP
+                            and action["action"] == "annotate"
+                        ):
+                            # Desktop overlays are excluded from screenshots, so a same-turn done needs no follow-up look.
+                            communication_results += 1
+                        if (
                             MACOS
                             and status == "succeeded"
-                            and action["action"] != "wait"
+                            and action["action"] not in ("wait", "annotate")
                         ):
                             settle_origin = action_origin
                             started = monotonic()
@@ -2566,6 +2641,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else:
                             pass
                         screen_action_history_indices.append(last_screen_history_index)
+                        failures_since_change = (
+                            failures_since_change + 1 if status == "failed" else 0
+                        )
                         last_screen_tool_id = (
                             call["id"] if isinstance(call, dict) else None
                         )
@@ -2689,7 +2767,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         # A field that was rebuilt can be another conversation's: nothing is sent before the next look.
                         if (
                             execution_method == "taskbar_button"
-                            or action["action"] in ENDS_STEP
+                            or (
+                                action["action"] in ENDS_STEP
+                                and not (DESKTOP and action["action"] == "annotate")
+                            )
                             or typed_in_rebuilt_field
                             or any(
                                 history_parts(history[-1])[1].startswith(word)
@@ -2789,7 +2870,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         communication_results += 1
                         previous_shot, clicked_at, needs_settle = None, None, False
                 elif len(results) == communication_results:
-                    previous_shot = None
+                    previous_shot = sample if failures_since_change else None
                 elif not last_screen_result:
                     last_screen_history_index = len(history) - 1
                     last_screen_tool_id = None
@@ -2810,7 +2891,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         continue
                 else:
                     review = None
-                dump("  did: " + "\n    ".join(results or calls or ["(no command)"]))
+                dump(
+                    "  did: "
+                    + "\n    ".join(
+                        results or [str(call) for call in calls] or ["(no command)"]
+                    )
+                )
                 if not calls or self.has_refused:
                     if self.stopped.is_set():
                         return None

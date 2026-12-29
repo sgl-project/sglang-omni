@@ -44,10 +44,11 @@ type meetingOverlayAnimation struct {
 }
 
 type meetingOverlayFaceStyle struct {
-	alpha   float32
-	palette string
-	font    string
-	dark    bool // note (luojiaxuan): settings.Overlay.Dark
+	alpha    float32
+	cardTint string
+	palette  string
+	font     string
+	dark     bool // note (luojiaxuan): settings.Overlay.Dark
 }
 
 func meetingOverlayContent(
@@ -94,7 +95,7 @@ func meetingOverlayView(
 		if strip {
 			over = over || local.over
 			solid := face.Animate("solid", b2f(over), 200*time.Millisecond) // easier to read under the pointer
-			face.Background(ui.RGB(14, 18, 17).Alpha(.82+.14*solid)).Shadow(0, 0, 0, hairline, ui.RGB(255, 255, 255).Alpha(.14))
+			face.Background(ui.RGB(17, 17, 17).Alpha(.82+.14*solid)).Shadow(0, 0, 0, hairline, ui.RGB(255, 255, 255).Alpha(.14))
 		}
 		if held := hovered || local.keyed && face.FocusWithin(); row && held != local.over {
 			actions.meetingCardPointer(held)
@@ -550,7 +551,7 @@ func meetingMenuRow(c *ui.Context, icon *icons.Icon, name, hint string, chosen, 
 		fill := k.Accent
 		ink = k.OnAccent
 		if danger {
-			fill, ink = k.Danger, ui.Hex("#ffffff")
+			fill, ink = k.Danger, textOnFill(k.Danger)
 		}
 		button.Background(fill)
 	}

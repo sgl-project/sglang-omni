@@ -1,196 +1,225 @@
-import { page } from './page.mjs';
+// The pages that Voxt has open in this Chrome. A session is one task, with one tab for each site, behind the tab that the
+// user has in front. The host has checked what the user allowed. Here a request only ever touches a tab that Voxt opened,
+// while that tab shows the site it was opened for and the user has not taken over. To look at it is not to take over.
+const functions = new Set(['probe', 'settled', 'forget', 'read', 'facts', 'preview', 'act']);
+const files = ['browser-world.js', 'takeover.js'];
+// Runs in the page, which can have become another one since the last look at it.
+const run = (origin, name, args) => {
+    if (location.origin !== origin) return { error: 'Another site' };
+    return globalThis.voxtPage?.[name](...args);
+};
+// The host ends the work of all tasks at a message above 4 MiB. Chrome can write a character as six bytes.
+const largest = 650000;
 
-const uuid = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/;
-const mailbox = new Set(['mail.google.com', 'outlook.live.com', 'outlook.office.com', 'outlook.office365.com']);
-
-export function destination(raw) {
-    if (typeof raw !== 'string' || raw.length > 2048 || !raw.startsWith('https://') || /[\s\\\x00-\x1f\x7f]/.test(raw)) return;
-    try {
-        const url = new URL(raw);
-        if (url.username || url.password || url.port || url.search || (url.hash && url.hash !== '#inbox') || !/^(?:[a-z\d][a-z\d-]*\.)+[a-z]{2,63}$/.test(url.hostname) ||
-            /\.(local|internal|lan|home|localhost)$/.test(url.hostname)) return;
-        if (/(^|[.\/?#&=_-])(accounts|log-?in|sign-?in|oauth2?|auth|password|token|sso|code|secret|logout|signout|unsubscribe|delete)([.\/?#&=_-]|$)/i.test(decodeURIComponent(url.href))) return;
-        return url;
-    } catch { return; }
-}
-
-export function allowedPage(requested, actual) {
-    const url = destination(actual);
-    if (!url || requested.origin !== url.origin) return false;
-    if (requested.href === url.href) return true;
-    // Gmail and Outlook add the signed-in account and inbox route on load.
-    return mailbox.has(url.hostname) && [requested, url].every(u => !u.search &&
-        /^\/(?:mail(?:\/u\/\d+|\/inbox)?\/?|owa\/?)?$/.test(u.pathname) && (!u.hash || u.hash === '#inbox'));
-}
-
-export function makeTasks(api) {
-    let task;
-    const label = name => api.i18n.getMessage(name);
-    const check = (t, phase) => {
-        if (task !== t || t.phase !== phase) throw Error('Task stopped or paused.');
+export function makeTasks(api, wait = { step: 100, load: 10000 }) {
+    const sessions = new Map(); // by the session: { pages, taken: the tab in which the user took over }
+    const stopped = new Set(); // the sessions that the user ended
+    const own = new Set(); // the windows that Voxt opened, in a Chrome without any
+    const paused = (s) => !!s.taken;
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const all = () => [...sessions.values()];
+    const find = (id) => {
+        for (const [session, s] of sessions) for (const [origin, page] of s.pages) if (page.id === id) return { session, s, origin, page };
     };
-    const badge = text => api.action.setBadgeText({ text }).catch(() => {});
-    const execute = async (t, action) => {
-        const target = { tabId: t.tab };
-        if (t.doc) target.documentIds = [t.doc];
-        const [r] = await api.scripting.executeScript({ target, func: page, args: [action, t.href] });
-        if (!r?.result || !r.documentId || (t.doc && t.doc !== r.documentId) || r.frameId !== 0)
-            throw Error('Cannot read this page. Stop and ask the user.');
-        t.doc = r.documentId;
-        return r.result;
-    };
-    async function end(t, close) {
-        if (!t || task !== t) return;
-        task = undefined;
-        clearTimeout(t.timer);
-        t.answer?.(false);
-        badge('');
-        // If grouping is still in flight, open releases the group when Chrome returns its ID.
-        if (t.group !== undefined) await release(t, close);
+
+    function show() {
+        api.action.setBadgeText({ text: !sessions.size ? '' : all().some(paused) ? 'II' : 'ON' }).catch(() => {});
+        // Not a tab group: Chrome keeps each one in the user's bookmarks bar.
+        for (const s of all()) for (const [origin, page] of s.pages) mark(s, origin, page);
     }
-    async function release(t, close) {
-        try {
-            let tab = await api.tabs.get(t.tab);
-            if (tab.groupId !== t.group) return;
-            const owned = tab => !tab.active && !tab.pendingUrl && tab.url === t.href;
-            if (close && t.phase === 'ready' && owned(tab) && await execute(t, 'check').catch(() => false)) {
-                // Activation can happen while Chrome checks the document.
-                tab = await api.tabs.get(t.tab);
-                if (tab.groupId !== t.group) return;
-                if (owned(tab)) return await api.tabs.remove(t.tab);
+
+    // Says on the page itself who has it.
+    async function mark(s, origin, page) {
+        const { url } = page.id !== undefined && await api.tabs.get(page.id).catch(() => {}) || {};
+        if (!url || new URL(url).origin !== origin) return;
+        await api.scripting.executeScript({ target: { tabId: page.id }, files: files.slice(1), injectImmediately: true }).catch(() => {});
+        if (s.pages.get(origin) !== page) return unmark(page);
+        await inPage(page, (origin, paused) => { if (location.origin === origin) globalThis.voxtMark?.(paused); }, [origin, paused(s)]).catch(() => {});
+    }
+    const unmark = (page) => inPage(page, () => { globalThis.voxtMark?.(); }).catch(() => {});
+
+    async function tabOf(s, origin, page) {
+        const tab = page.id !== undefined && s.pages.get(origin) === page && await api.tabs.get(page.id).catch(() => {});
+        if (!tab || s.pages.get(origin) !== page) throw Error('closed');
+        return tab;
+    }
+
+    // A tab in the window that the user had last, behind the one they see: a window of its own would come to the front
+    // if Chrome is in full screen. Only a Chrome without any window gets one.
+    async function add(url) {
+        const { id } = await api.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => ({}));
+        if (id !== undefined) return api.tabs.create({ windowId: id, url, active: false });
+        const window = await api.windows.create({ url, focused: false });
+        own.add(window.id);
+        return window.tabs[0];
+    }
+
+    async function open(session, origin, url) {
+        let s = sessions.get(session);
+        if (!s) sessions.set(session, s = { pages: new Map() });
+        if (paused(s)) throw Error('paused');
+        let page = s.pages.get(origin);
+        if (page) {
+            page.asked = false;
+            await tabOf(s, origin, page);
+            if (paused(s)) throw Error('paused');
+            await api.tabs.update(page.id, { url });
+        } else {
+            s.pages.set(origin, page = { version: 0 });
+            let tab;
+            try {
+                tab = await add(url);
+            } catch (error) {
+                if (s.pages.get(origin) === page) s.pages.delete(origin);
+                throw error;
             }
-            await api.tabs.ungroup(t.tab);
-        } catch { /* Tab already closed or moved. */ }
-    }
-    async function open(id, session, url) {
-        if (task) throw Error('Another task is active. Stop it first.');
-        const t = task = { id, session, url, revision: 0, pattern: url.origin + '/*', phase: 'pending', approval: crypto.randomUUID() };
-        badge('?');
-        const accepted = await new Promise(resolve => {
-            t.answer = resolve;
-            t.timer = setTimeout(() => resolve(false), 45000);
-        });
-        clearTimeout(t.timer);
-        check(t, 'pending');
-        if (!accepted) throw Error('Task declined or timed out. Stop here.');
-        t.phase = 'opening';
-        if (!await api.permissions.contains({ origins: [t.pattern] })) throw Error('Missing site permission.');
-        check(t, 'opening');
-        const tab = await api.tabs.create({ url: url.href, active: false });
-        check(t, 'opening');
-        if (tab.active) throw Error('Task tab selected.');
-        t.tab = tab.id;
-        t.group = await api.tabs.group({ tabIds: [t.tab] });
-        if (task !== t) {
-            await release(t, false);
-            throw Error('Task stopped.');
-        }
-        await api.tabGroups.update(t.group, { title: label('reading'), color: 'yellow' });
-        check(t, 'opening');
-        badge('ON');
-        for (let i = 0; i < 80; i++) {
-            check(t, 'opening');
-            const current = await api.tabs.get(t.tab);
-            check(t, 'opening');
-            if (current.groupId !== t.group) throw Error('Task tab moved.');
-            if (!current.pendingUrl && current.status === 'complete') {
-                if (!allowedPage(url, current.url)) throw Error('Redirect or sign-in. Stop and ask the user.');
-                t.href = current.url;
-                await execute(t, 'arm');
-                check(t, 'opening');
-                t.phase = 'ready';
-                return 'Navigation started. Read the requested URL separately.';
+            page.id = tab.id;
+            if (s.pages.get(origin) !== page) { // closed meanwhile
+                await api.tabs.remove(page.id).catch(() => {});
+                throw Error('closed');
             }
-            await new Promise(resolve => setTimeout(resolve, 125));
+            // Chrome drops tabs that nobody looks at, with all that was filled in there.
+            await api.tabs.update(page.id, { autoDiscardable: false }).catch(() => {});
+            show();
         }
-        throw Error('Task tab did not load. Stop here.');
+        for (const end = Date.now() + wait.load; ; await pause(wait.step)) {
+            const tab = await tabOf(s, origin, page);
+            const loaded = tab.status === 'complete' && !tab.pendingUrl;
+            if (!loaded && Date.now() < end) continue;
+            if (loaded) return;
+            if (tab.pendingUrl) throw Error('slow'); // the tab still shows the page before it
+            return;
+        }
     }
-    async function read(session, url) {
-        const t = task;
-        if (!t || session !== t.session || url.href !== t.url.href || t.busy)
-            throw Error('No matching approved task.');
-        check(t, 'ready');
-        const revision = t.revision;
-        t.busy = true;
-        try {
-            const tab = await api.tabs.get(t.tab);
-            if (tab.groupId !== t.group || tab.pendingUrl || tab.url !== t.href || tab.status !== 'complete' ||
-                !await api.permissions.contains({ origins: [t.pattern] })) throw Error('Page or permission changed.');
-            check(t, 'ready');
-            const result = await execute(t, 'read');
-            check(t, 'ready');
-            if (revision !== t.revision) throw Error('Task was paused.');
-            return JSON.stringify(result);
-        } finally { t.busy = false; }
+
+    // The user is asked to sign in there. What they do in it for that is not taking it over.
+    async function bring(s, origin, page) {
+        const { windowId } = await tabOf(s, origin, page);
+        page.asked = true;
+        s.taken = undefined;
+        show();
+        await api.tabs.update(page.id, { active: true });
+        await api.windows.update(windowId, { focused: true });
     }
-    async function request(msg) {
-        const { id, session, action, url } = msg ?? {};
-        if (typeof id !== 'string' || !uuid.test(id) || typeof session !== 'string' || !uuid.test(session)) return;
-        const fail = error => ({ id, session, ok: false, error });
-        const close = action === 'close';
-        if (Object.keys(msg).length !== (close ? 3 : 4) ||
-            (!close && (!['read','open'].includes(action) || !destination(url)))) return fail('Invalid browser request.');
-        const before = task;
+
+    // Where a page is. Of another site it tells no more than its name.
+    async function where(s, origin, page) {
+        const { url } = await tabOf(s, origin, page), at = url ? new URL(url) : undefined;
+        const here = at?.origin === origin;
+        const hidden = here && (await inPage(page, () => document.hidden).catch(() => {})) !== false;
+        return { href: here ? at.href : at ? at.origin + '/' : 'about:blank', version: page.version, hidden, paused: paused(s) };
+    }
+
+    const inPage = async (page, func, args = []) => (await api.scripting.executeScript({ target: { tabId: page.id }, func, args }))[0]?.result;
+
+    async function call(s, origin, page, name, args = []) {
+        if (!functions.has(name)) throw Error('unknown function');
+        const tab = await tabOf(s, origin, page), forget = name === 'forget';
+        if (!forget) {
+            if (paused(s)) throw Error('paused');
+            if (tab.pendingUrl) return { error: 'Page changed' };
+            if (name === 'read') page.asked = false;
+        }
         try {
-            let result = 'Closed';
-            if (close) {
-                if (task?.session === session) await end(task, true);
-            } else if (action === 'open') result = await open(id, session, destination(url));
-            else result = await read(session, destination(url));
-            return { id, session, ok: true, result };
+            await api.scripting.executeScript({ target: { tabId: page.id }, files });
         } catch {
-            if (action === 'open' && !before && task?.id === id && task.session === session) await end(task, false);
-            return fail('Voxt cannot access the requested page. Stop here and ask the user.');
+            return { error: 'Page changed' };
         }
+        // Nothing may come between this look and the page's own.
+        if (s.pages.get(origin) !== page) throw Error('closed');
+        if (!forget && paused(s)) throw Error('paused');
+        const result = await inPage(page, run, [origin, name, args]).catch(() => {}) ?? { error: 'Page changed' };
+        return result;
     }
-    function state() {
-        if (!task) return {};
-        return { approval: task.approval, phase: task.phase, url: task.url.href, origin: task.url.origin };
+
+    // Closes a page of Voxt's. One that the user went to stays with them.
+    async function close(session, origin) {
+        const s = sessions.get(session), page = s?.pages.get(origin);
+        if (!page) return;
+        s.pages.delete(origin);
+        if (!s.pages.size) sessions.delete(session);
+        show();
+        const tab = page.id !== undefined && await api.tabs.get(page.id).catch(() => {});
+        if (!tab) return;
+        const theirs = tab.active && (!own.has(tab.windowId) || (await api.windows.get(tab.windowId).catch(() => ({}))).focused);
+        if (!theirs) return api.tabs.remove(page.id).catch(() => {});
+        await api.tabs.update(page.id, { autoDiscardable: true }).catch(() => {});
+        await unmark(page);
     }
-    async function control(action, approval) {
-        const t = task;
-        if (!t || approval !== t.approval) return;
-        // Chrome may close the popup during the site prompt. Keep the request
-        // in the worker and recheck the original task token after the dialog.
-        if (action === 'grant' && t.phase === 'pending') {
-            const ok = await api.permissions.request({ origins: [t.pattern] }).catch(() => false);
-            return control(ok ? 'approve' : 'stop', approval);
-        }
-        if (action === 'stop') return end(t, false);
-        if (action === 'approve' && t.phase === 'pending') t.answer(true);
-        if (action === 'pause' && t.phase === 'ready') {
-            t.revision++;
-            t.phase = 'paused';
-            badge('II');
-            await api.tabGroups.update(t.group, { title: label('paused'), color: 'grey' });
-        }
-        if (action === 'resume' && t.phase === 'paused') {
-            await execute(t, 'resume');
-            check(t, 'paused');
-            t.phase = 'ready';
-            badge('ON');
-            await api.tabGroups.update(t.group, { title: label('reading'), color: 'yellow' });
-        }
+
+    const end = (session) => Promise.all([...sessions.get(session)?.pages.keys() ?? []].map((origin) => close(session, origin)));
+    function stop(session) {
+        stopped.add(session);
+        return end(session);
     }
+
+    // The user has all pages of the task. What was read there no longer holds.
+    function take(s, tab) {
+        s.taken = tab;
+        for (const page of s.pages.values()) {
+            page.version++;
+            if (page.id !== undefined) inPage(page, () => { globalThis.voxtControls = undefined; }).catch(() => {});
+        }
+        show();
+    }
+
+    async function answer({ session, origin, action, url, name, args }) {
+        if (action === 'close') return close(session, origin);
+        if (stopped.has(session)) throw Error('closed');
+        if (action === 'open') return open(session, origin, url);
+        const s = sessions.get(session), page = s?.pages.get(origin);
+        if (!page) throw Error('closed');
+        if (action === 'where') return where(s, origin, page);
+        if (action === 'show') return bring(s, origin, page);
+        if (action === 'call') return call(s, origin, page, name, args);
+        throw Error('unknown action');
+    }
+
     return {
-        request, state, control,
-        disconnect: () => end(task, true),
-        activated(id) {
-            if (!task || task.tab !== id) return;
-            // The user selected the new tab before a document could be armed.
-            if (task.phase === 'opening') return end(task, false);
-            return control('pause', task.approval);
+        request: (message) => answer(message).then(
+            (result = null) => JSON.stringify(result).length > largest
+                ? { id: message.id, ok: false, error: 'too large' }
+                : { id: message.id, ok: true, result },
+            (error) => ({ id: message.id, ok: false, error: String(error?.message ?? error) }),
+        ),
+        state: () => ({ sites: all().flatMap((s) => [...s.pages.keys()]), paused: all().some(paused) }),
+        stop: () => Promise.all([...sessions.keys()].map(stop)),
+        disconnect: () => Promise.all([...sessions.keys()].map(end)),
+        // Only a tab that Voxt did not close itself is still known here.
+        removed(id) {
+            const found = find(id);
+            if (!found) return;
+            found.s.pages.delete(found.origin);
+            return stop(found.session);
         },
-        removed: id => task?.tab === id && end(task, false),
-        revoke: origins => origins?.includes(task?.pattern) && end(task, false),
-        takeover(sender) {
-            if (task && task.doc && sender.tab?.id === task.tab && sender.documentId === task.doc && sender.frameId === 0)
-                return control('pause', task.approval);
+        changed(id, { status, url }) {
+            const { s, origin, page } = find(id) ?? {};
+            if (!page) return;
+            if (status) mark(s, origin, page);
+            if (status === 'loading' || (url && url !== page.href)) page.version++;
+            if (url) page.href = url;
         },
-        changed(id, info) {
-            if (!task || task.tab !== id || task.href === undefined) return;
-            if (info.status === 'loading' || (info.url && info.url !== task.href) ||
-                (info.groupId !== undefined && info.groupId !== task.group)) return end(task, false);
+        // The user went to another window, or to another tab of the same one. Those who had taken over give it back so.
+        async left(window, tab) {
+            for (const s of all()) {
+                const { taken } = s, now = taken && await api.tabs.get(taken.id).catch(() => {}); // they can have moved it
+                if (!taken || s.taken !== taken || (now && (tab === undefined ? now.windowId === window : now.active))) continue;
+                s.taken = undefined;
+                show();
+            }
+        },
+        // What the user does in a page: they take it over, give it back or end the task's work.
+        async used({ action }, sender) {
+            const { session, s, origin, page } = find(sender.tab?.id) ?? {};
+            if (!s || sender.origin !== origin) return;
+            if (action === 'takeover' && !s.taken && !page.asked) {
+                take(s, sender.tab);
+                if (!sender.tab.active) action = 'resume'; // a busy page tells it late, and they are elsewhere by now
+            }
+            if (action === 'stop') await stop(session);
+            if (action !== 'resume' || !s.taken) return;
+            s.taken = undefined;
+            show();
         },
     };
 }

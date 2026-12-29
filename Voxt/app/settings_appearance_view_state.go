@@ -29,6 +29,7 @@ type settingsAppearanceViewState struct {
 	Sidebar      []sidebarSetting                     `json:"sidebar"`
 	// Palette is the saved colour ("#0d9384"), DefaultPalette the one
 	// Reset color restores.
+	CardTint       string `json:"card_tint,omitempty"`
 	Palette        string `json:"palette"`
 	DefaultPalette string `json:"default_palette"`
 }
@@ -52,6 +53,9 @@ func sidebarFeatureStates(translator *i18n.Translator, features settings.Feature
 		}
 		for _, page := range group.pages {
 			id := strings.TrimPrefix(page.path, "/")
+			if page.path == tasksPath && !tasksRunHere() {
+				continue // tasks_platform.go: nothing to show or turn on
+			}
 			on := !features.IsHidden(id)
 			if id == "sglive" {
 				on = features.SGLive.On
@@ -88,6 +92,6 @@ func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance se
 		ReduceMotion: appearance.ReduceMotion,
 		Sidebar:      sidebar,
 		Features:     sidebarFeatureStates(translator, features),
-		Palette:      appearance.Palette, DefaultPalette: settings.DefaultPalette,
+		CardTint:     appearance.CardTint, Palette: appearance.Palette, DefaultPalette: settings.DefaultPalette,
 	}
 }
