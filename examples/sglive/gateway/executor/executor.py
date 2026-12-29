@@ -134,6 +134,19 @@ WAIT_INSTRUCTION = (
 logger = logging.getLogger(__name__)
 
 
+def action_region(pixel: tuple[int, int] | None, size: tuple[int, int]):
+    width, height = size
+    if pixel is None or not (0 <= pixel[0] < width and 0 <= pixel[1] < height):
+        return None
+    x, y = pixel
+    return (
+        max(0, x - WAIT_ACTION_RADIUS_PX) / width,
+        max(0, y - WAIT_ACTION_RADIUS_PX) / height,
+        min(width, x + WAIT_ACTION_RADIUS_PX) / width,
+        min(height, y + WAIT_ACTION_RADIUS_PX) / height,
+    )
+
+
 def wait_click_input(action: dict) -> dict | None:
     if (
         action["action"] not in ("click", "double_click")
@@ -451,6 +464,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             logger.warning("Adaptive WAIT is unavailable outside browser line mode")
         pending_frame = None
         settle_origin: ScreenSample | None = None
+        settle_region = None
         settle_surface = None
         observed_wait_index = None
         last_successful_click: dict[str, str | int | float] | None = None
@@ -658,7 +672,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             released = await self.native_settle(
                                 capture,
                                 settle_origin,
-                                None,
+                                settle_region,
                                 started,
                                 settle_until,
                                 task,
@@ -2515,6 +2529,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and action["action"] != "wait"
                         ):
                             settle_origin = action_origin
+                            settle_region = action_region(pixel, self.image_size)
                             started = monotonic()
                             settle_surface = (fence, self.may_act.generation, started)
                             settle_until = started + settle_seconds(action)
@@ -2538,21 +2553,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and action["action"] != "wait"
                         ):
                             last_successful_click = click_input
-                            width, height = self.image_size
-                            if (
-                                pixel is not None
-                                and 0 <= pixel[0] < width
-                                and 0 <= pixel[1] < height
-                            ):
-                                x, y = pixel
-                                region = (
-                                    max(0, x - WAIT_ACTION_RADIUS_PX) / width,
-                                    max(0, y - WAIT_ACTION_RADIUS_PX) / height,
-                                    min(width, x + WAIT_ACTION_RADIUS_PX) / width,
-                                    min(height, y + WAIT_ACTION_RADIUS_PX) / height,
-                                )
-                            else:
-                                region = None
+                            region = action_region(pixel, self.image_size)
                             wait_pace.action_succeeded(
                                 region,
                                 origin=(
