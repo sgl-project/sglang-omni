@@ -175,7 +175,7 @@ def failure_kind(row: Row) -> FailureKind:
     """Classify a failed run from its recorded fields alone."""
     error = row.get("error")
     ending = row.get("ending")
-    if error == "timeout" or ending == "timeout":
+    if error == "timeout" or (not error and ending == "timeout"):
         return "timeout"
     if error or ending == "error":
         return "other_error"

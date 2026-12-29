@@ -1164,6 +1164,13 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
         ({"error": "HTTP 400", "ending": "error"}, "other_error"),
         ({"error": "worker died", "ending": None}, "other_error"),
         (
+            {
+                "error": "the gateway closed the connection: None",
+                "ending": "timeout",
+            },
+            "other_error",
+        ),
+        (
             {"error": "connection closed", "ending": "completed", "state_ok": False},
             "other_error",
         ),
