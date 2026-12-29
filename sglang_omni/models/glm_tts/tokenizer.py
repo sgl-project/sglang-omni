@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: Apache-2.0
+"""GLM-TTS text and prompt assembly without executing checkpoint Python."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import tiktoken
+from tiktoken.load import load_tiktoken_bpe
+
+from sglang_omni.models.glm_tts.constants import (
+    BEGIN_OF_AUDIO,
+    END_OF_AUDIO,
+    SPEECH_TOKEN_COUNT,
+    SPEECH_TOKEN_START,
+)
+
+# note (Haoyang Ping): The split pattern is part of the GLM4Tokenizer checkpoint format.
+TEXT_PATTERN = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}|"
+    r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+
+
+def load_text_tokenizer(model_dir: str) -> tiktoken.Encoding:
+    directory = Path(model_dir) / "vq32k-phoneme-tokenizer"
+    tokenizer_config = json.loads((directory / "tokenizer_config.json").read_text())
+    added = tokenizer_config["added_tokens_decoder"]
+    expected = {
+        END_OF_AUDIO: "<|user|>",
+        BEGIN_OF_AUDIO: "<|begin_of_audio|>",
+        SPEECH_TOKEN_START: "<|audio_0|>",
+        SPEECH_TOKEN_START + SPEECH_TOKEN_COUNT - 1: "<|audio_32767|>",
+    }
+    for token_id, token in expected.items():
+        if added.get(str(token_id), {}).get("content") != token:
+            raise ValueError(f"Expected GLM-TTS token {token} at index {token_id}")
+        else:
+            pass
+    return tiktoken.Encoding(
+        name="glm_tts",
+        pat_str=TEXT_PATTERN,
+        mergeable_ranks=load_tiktoken_bpe(str(directory / "tokenizer.model")),
+        special_tokens={},
+    )
+
+
+def normalize_sentence(text: str) -> str:
+    """Match terminal punctuation for plain, already verbalized sentences."""
+    sentence = " ".join(text.lower().split())
+    if not sentence:
+        raise ValueError("GLM-TTS requires nonempty text and reference transcript")
+    else:
+        pass
+    chinese = re.search(r"[\u4e00-\u9fff]", sentence) is not None
+    if chinese:
+        sentence = re.sub(r"[,:：;；、]", "，", sentence)
+        sentence = re.sub(r"[.…]", "。", sentence)
+    else:
+        sentence = sentence.replace("’", "'")
+        sentence = re.sub(r"(?<=[a-z])-(?=[a-z])", " ", sentence)
+        sentence = re.sub(r"([.,!?;:])\s*", r"\1 ", sentence).strip()
+    sentence = re.sub(r"(?<![a-z0-9.,!?;:]) | (?![a-z0-9])", "", sentence)
+    sentence = re.sub(
+        r"[。？！；：、.?!;:，,]+(?=[。？！；：、.?!;:，,])", "", sentence
+    )
+    sentence = sentence.replace("！", "。").replace("!", ".")
+    if sentence.endswith(("?", "？")):
+        return sentence
+    else:
+        return sentence.rstrip(".,!;:。，！；：") + ("。" if chinese else ".")
+
+
+def encode_prompt(
+    tokenizer: tiktoken.Encoding,
+    transcript: str,
+    text: str,
+    prompt_tokens: list[int],
+) -> tuple[list[int], int]:
+    """Retain the space in the first BPE call. Only target tokens set duration."""
+    if not prompt_tokens or not all(
+        0 <= token < SPEECH_TOKEN_COUNT for token in prompt_tokens
+    ):
+        raise ValueError("Expected a nonempty GLM-TTS speech prompt in [0, 32768)")
+    else:
+        pass
+    prefix = tokenizer.encode_ordinary(normalize_sentence(transcript) + " ")
+    target = tokenizer.encode_ordinary(normalize_sentence(text))
+    input_ids = prefix + target + [BEGIN_OF_AUDIO]
+    input_ids.extend(token + SPEECH_TOKEN_START for token in prompt_tokens)
+    return input_ids, len(target)
