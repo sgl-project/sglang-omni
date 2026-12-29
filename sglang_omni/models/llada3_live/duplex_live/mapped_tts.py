@@ -1,19 +1,12 @@
 """Map LLaDA-Live token IDs to Qwen tokens without losing partial UTF-8 bytes."""
 
-import os
-from pathlib import Path
-
-
-def load_router():
-    from .router.qwen_chunk_router import QwenChunkRouter
-
-    return QwenChunkRouter(Path(os.environ["DUPLEX_LLADA_LIVE_MODEL"]).parent / "router")
+from .router.qwen_chunk_router import QwenChunkRouter
 
 
 class MappedTTS:
-    def __init__(self, ingress_type):
+    def __init__(self, ingress_type, package):
         self.ingress_type = ingress_type
-        self.router = load_router()
+        self.router = QwenChunkRouter(package)
 
     def session(self, engine, sid):
         return MappedInput(

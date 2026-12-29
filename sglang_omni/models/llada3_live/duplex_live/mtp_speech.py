@@ -4,7 +4,6 @@ import asyncio
 import base64
 import concurrent.futures
 import gc
-import os
 import queue
 import threading
 import uuid
@@ -48,25 +47,44 @@ class MTPIngress:
 
 
 class MTPSpeech:
-    def __init__(self):
-        self.model_package = os.environ["DUPLEX_MTP_MODEL"]
-        self.backend = os.getenv("DUPLEX_MTP_RUNTIME", "sglang")
+    def __init__(
+        self,
+        model_package,
+        router_package,
+        *,
+        backend="sglang",
+        device="cuda",
+        slots=2,
+        batch_wait_ms=1.0,
+        speaker="llada_female",
+        pin_first_frames=4,
+        reindex_stride=0,
+    ):
+        self.model_package = str(model_package)
+        self.backend = backend
         if self.backend not in ("torch", "sglang"):
-            raise ValueError("DUPLEX_MTP_RUNTIME must be torch or sglang")
+            raise ValueError("backend must be torch or sglang")
+        self.device = device
         self.batch_adapters = {}
-        self.batch_wait_ms = float(os.environ.get("DUPLEX_MTP_BATCH_WAIT_MS", "1"))
+        self.batch_wait_ms = batch_wait_ms
         if not 0 <= self.batch_wait_ms <= 10:
-            raise ValueError("DUPLEX_MTP_BATCH_WAIT_MS must be between 0 and 10")
+            raise ValueError("batch_wait_ms must be between 0 and 10")
+        self.pin_first_frames = pin_first_frames
+        if not 1 <= self.pin_first_frames <= 4:
+            raise ValueError("pin_first_frames must be 1 through 4")
+        self.reindex_stride = reindex_stride
+        if self.reindex_stride < 0:
+            raise ValueError("reindex_stride must be nonnegative")
         self.reference = infer_reindex
         self.jobs = {}
         self.cleanup_tasks = set()
-        self.speaker = os.getenv("DUPLEX_TALKER_SPEAKER", "llada_female")
-        self.mapper = MappedTTS(MTPIngress)
-        self.slots = int(os.environ.get("DUPLEX_TTS_SLOTS_PER_WORKER", "2"))
+        self.speaker = speaker
+        self.mapper = MappedTTS(MTPIngress, router_package)
+        self.slots = slots
         if self.backend == "torch":
             self.slots = 1  # One eager stream per worker.
         if not 1 <= self.slots <= 8:
-            raise ValueError("DUPLEX_TTS_SLOTS_PER_WORKER must be 1 through 8")
+            raise ValueError("slots must be 1 through 8")
         self.executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=self.slots, thread_name_prefix="mtp"
         )
@@ -79,27 +97,13 @@ class MTPSpeech:
     def initialize(self):
         import torch
 
-        accelerated = self.backend == "sglang"
-        torch.set_num_threads(
-            1 if accelerated else int(os.getenv("DUPLEX_MTP_THREADS", "6"))
+        if self.backend == "sglang":
+            torch.set_num_threads(1)
+        config = self.reference.ReindexConfig(
+            pin_first_frames=self.pin_first_frames, reindex_stride=self.reindex_stride
         )
-        engine_options = dict(
-            backend=self.backend,
-            device="cuda" if accelerated else os.getenv("DUPLEX_MTP_DEVICE", "cpu"),
-        )
-        self.pin_first_frames = int(os.getenv("DUPLEX_MTP_PIN_FIRST_FRAMES", "4"))
-        if not 1 <= self.pin_first_frames <= 4:
-            raise ValueError("DUPLEX_MTP_PIN_FIRST_FRAMES must be 1 through 4")
-        config = self.reference.ReindexConfig(pin_first_frames=self.pin_first_frames)
-        stride = int(os.getenv("DUPLEX_MTP_REINDEX_STRIDE", "0"))
-        if stride < 0:
-            raise ValueError("DUPLEX_MTP_REINDEX_STRIDE must be nonnegative")
-        if stride:
-            if not hasattr(config, "reindex_stride"):
-                raise ValueError("MTP runtime does not support intra-segment reindex")
-            config.reindex_stride = stride
         self.runtime = self.reference.LLaDA3LiveTalker(
-            self.model_package, config=config, **engine_options
+            self.model_package, config=config, backend=self.backend, device=self.device
         )
         from tokenizers import Tokenizer
 

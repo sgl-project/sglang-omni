@@ -1,15 +1,16 @@
 """Run the delivery's packet regressions against the HF routing tables."""
 
 import json
+import os
 import unittest
 from pathlib import Path
 
-from sglang_omni.models.llada3_live.duplex_live.mapped_tts import load_router
+from sglang_omni.models.llada3_live.duplex_live.router.qwen_chunk_router import QwenChunkRouter
 
 
 class BundledRouterTest(unittest.TestCase):
     def test_packets(self):
-        router = load_router()
+        router = QwenChunkRouter(Path(os.environ["DUPLEX_LLADA_LIVE_MODEL"]).parent / "router")
         cases = json.loads(
             (Path(__file__).with_name("router_cases.json")).read_text()
         )

@@ -19,7 +19,6 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-import os
 from pathlib import Path
 import re
 import time
@@ -664,9 +663,6 @@ class LLaDA3LiveTalker:
         self.model_dir = Path(model_dir)
         self.config = config or ReindexConfig()
 
-        os.environ["LLADA_LIVE_TTS_CARRY_TRAILING_SPACE"] = "1" if self.config.carry_trailing_space else "0"
-        os.environ["LLADA_LIVE_TTS_INSERT_PAD_AFTER_TOKEN"] = str(self.config.pad_after)
-
         classes = None
         if backend == "sglang":
             from sglang_omni.models.llada3_live.duplex_live.mtp_sglang import srt_classes
@@ -675,6 +671,8 @@ class LLaDA3LiveTalker:
         elif backend != "torch":
             raise ValueError(f"Unknown MTP backend: {backend}")
         self.rt = TorchRuntime(self.model_dir, device, classes=classes)
+        self.rt.carry_trailing_space = self.config.carry_trailing_space
+        self.rt.pad_after = self.config.pad_after
         if any("rope_cos" in st.inputs for st in self.rt.stages.values()):
             patch_external_rope(self.rt)
 
@@ -771,8 +769,8 @@ class LLaDA3LiveTalker:
 
         rt = self.rt
         m = rt.manifest
-        os.environ["LLADA_LIVE_TTS_CARRY_TRAILING_SPACE"] = "1" if cfg.carry_trailing_space else "0"
-        os.environ["LLADA_LIVE_TTS_INSERT_PAD_AFTER_TOKEN"] = str(cfg.pad_after)
+        rt.carry_trailing_space = cfg.carry_trailing_space
+        rt.pad_after = cfg.pad_after
 
         prefix, prefix_hit = rt._prefix(speaker, lang.runtime_lang_arg, instruct, True)
         plen = prefix["prefix_len"]
@@ -1035,8 +1033,8 @@ class LLaDA3LiveTalker:
         max_frames = cfg.max_frames_override or lang.max_frames
         rt = self.rt
         m = rt.manifest
-        os.environ["LLADA_LIVE_TTS_CARRY_TRAILING_SPACE"] = "1" if cfg.carry_trailing_space else "0"
-        os.environ["LLADA_LIVE_TTS_INSERT_PAD_AFTER_TOKEN"] = str(cfg.pad_after)
+        rt.carry_trailing_space = cfg.carry_trailing_space
+        rt.pad_after = cfg.pad_after
 
         prefix, prefix_hit = rt._prefix(speaker, lang.runtime_lang_arg, instruct, True)
         plen = prefix["prefix_len"]

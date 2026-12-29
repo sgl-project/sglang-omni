@@ -1,5 +1,4 @@
 """Streaming lag=0 text-streaming CustomVoice + Instruct runtime for LLaDA-Live Temporal MTP."""
-import os
 import time
 
 import numpy as np
@@ -9,8 +8,7 @@ from transformers import PreTrainedTokenizerFast
 TTS_PAD_TOKEN_ID = 151671
 
 
-def _insert_tts_pad(ids: torch.Tensor, preceding_tokens: int = 0) -> torch.Tensor:
-    pad_after = int(os.environ.get("LLADA_LIVE_TTS_INSERT_PAD_AFTER_TOKEN", "4"))
+def _insert_tts_pad(ids: torch.Tensor, pad_after: int, preceding_tokens: int = 0) -> torch.Tensor:
     if pad_after <= 0:
         return ids
     offset = pad_after - preceding_tokens
@@ -67,6 +65,8 @@ class StreamingRuntime:
             tokenizer_file=str(tokenizer_path / "tokenizer.json")
         )
         self.prefix_cache = {}
+        self.pad_after = 4
+        self.carry_trailing_space = False
         self.last_stats = {}
         self.speakers = self.manifest["speakers"]
         self.vocab_size = int(self.manifest["vocab_size"])
@@ -151,7 +151,7 @@ class StreamingRuntime:
             raise ValueError("Text is empty")
         raw = f"<|im_start|>assistant\n{text}<|im_end|>\n<|im_start|>assistant\n"
         ids = self.tokenizer(raw, return_tensors="pt", padding=False)["input_ids"][:, 3:-5]
-        ids = _insert_tts_pad(ids)
+        ids = _insert_tts_pad(ids, self.pad_after)
         if ids.shape[1] < 1 or ids.shape[1] > self.manifest["max_text_tokens"]:
             raise ValueError(f"Text token count {ids.shape[1]} outside [1, {self.manifest['max_text_tokens']}]")
         return ids.to(device=self.device, dtype=torch.long)
@@ -167,13 +167,13 @@ class StreamingRuntime:
 
         Fragment boundaries are tokenizer boundaries. Spaces are preserved,
         but BPE token IDs can differ from tokenizing the complete utterance.
-        When LLADA_LIVE_TTS_CARRY_TRAILING_SPACE=1, trailing ASCII spaces on a fragment
+        When carry_trailing_space is set, trailing ASCII spaces on a fragment
         are carried to the start of the next fragment (zero-latency) so BPE
         leading-space tokens (e.g. " is") match whole-sentence training.
         Insert one TTS pad after the fourth text token across all fragments.
         Only text EOS after iterator exhaustion terminates the utterance.
         """
-        carry_space = os.environ.get("LLADA_LIVE_TTS_CARRY_TRAILING_SPACE", "0") == "1"
+        carry_space = self.carry_trailing_space
         pending_space = ""
         for unit in text_units:
             if not isinstance(unit, str) or not unit:
@@ -191,7 +191,7 @@ class StreamingRuntime:
                     continue
             raw = f"<|im_start|>assistant\n{unit}<|im_end|>\n<|im_start|>assistant\n"
             ids = self.tokenizer(raw, return_tensors="pt", padding=False)["input_ids"][:, 3:-5]
-            ids = _insert_tts_pad(ids, stats['text_tokens'])
+            ids = _insert_tts_pad(ids, self.pad_after, stats['text_tokens'])
             count = int(ids.shape[1])
             stats['text_tokens'] += count
             if stats['text_tokens'] > self.manifest['max_text_tokens']:
