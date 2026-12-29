@@ -63,8 +63,8 @@ func TestSelectedTextRewriteKeepsPreview(t *testing.T) {
 			if a.ov.w > layout.LinesW {
 				t.Errorf("width = %d, want no larger than preview width %d", a.ov.w, layout.LinesW)
 			}
-			if state == session.Composing && a.ov.projection.view.Pill.Title != "Writing" {
-				t.Errorf("title = %q, want Writing", a.ov.projection.view.Pill.Title)
+			if state == session.Composing && a.ov.projection.view.Pill.Title != "Rewriting" {
+				t.Errorf("title = %q, want Rewriting", a.ov.projection.view.Pill.Title)
 			}
 		})
 	}

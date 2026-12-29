@@ -95,7 +95,7 @@ func pillWorkingWord(translator *i18n.Translator, s session.Snapshot) string {
 	case store.KindTranslate:
 		return translator.T("Translating")
 	case store.KindRewrite:
-		return translator.T("Writing")
+		return translator.T("Rewriting")
 	}
 	return translator.T("Transcribing")
 }

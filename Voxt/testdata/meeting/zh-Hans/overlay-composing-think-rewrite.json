@@ -8,8 +8,8 @@
     "mode": "recording",
     "pill": {
       "kind": "rewrite",
-      "title": "写作中",
-      "working_label": "写作中",
+      "title": "改写中",
+      "working_label": "改写中",
       "elapsed_text": "0:00",
       "levels": [
         0,

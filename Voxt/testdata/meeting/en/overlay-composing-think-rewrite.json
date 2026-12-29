@@ -8,8 +8,8 @@
     "mode": "recording",
     "pill": {
       "kind": "rewrite",
-      "title": "Writing",
-      "working_label": "Writing",
+      "title": "Rewriting",
+      "working_label": "Rewriting",
       "elapsed_text": "0:00",
       "levels": [
         0,

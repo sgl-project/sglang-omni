@@ -470,7 +470,7 @@
   "Cleaning up": "正在整理",
   "%s, %d words": "%s，%d 个词",
   "Choose images": "选择图片",
-  "Writing": "写作中",
+  "Rewriting": "改写中",
   "+%d more": "另有 %d 段",
   "Transcribing": "转录中",
   "A few words about topics and names. Speech models get it as context for hearing you, online ones too. It is not a prompt for the language model": "用几句话写下常聊的话题和名字。它是给语音识别模型的识别上下文，在线的也会收到；它不是语言模型的提示词",

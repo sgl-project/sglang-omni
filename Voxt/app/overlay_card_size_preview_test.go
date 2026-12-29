@@ -168,7 +168,7 @@ func TestWorkingTitleCentersWithoutBody(t *testing.T) {
 					s.State = session.Composing
 					snap(a, s)
 					tt := drawPreview(a)
-					label := i18n.T("Writing")
+					label := i18n.T("Rewriting")
 					switch kind {
 					case store.KindTranslate:
 						label = i18n.T("Translating")
