@@ -1025,10 +1025,19 @@ class FrontSessionTest(unittest.IsolatedAsyncioTestCase):
     """The gateway's front loop with the Sophon hooks, against a scripted front session."""
 
     async def test_the_front_loop_goes_through_the_hooks(self) -> None:
+        """A reply sent as both audio transcript and text used to appear twice."""
+        transcript = "response.output_audio_transcript.delta"
+        text = "response.output_text.delta"
+        reply = {"response_id": "r1", "item_id": "message"}
         events = [
             {"type": "session.updated"},
             {"type": "session.updated"},  # a note's update: not a new session
-            {"type": "response.output_text.delta", "delta": "On it."},
+            {"type": "response.created", "response": {"id": "r1"}},
+            {**reply, "type": transcript, "content_index": 0, "delta": "On it."},
+            {**reply, "type": text, "delta": "On it."},
+            {**reply, "type": text, "content_index": 1, "delta": "Ha"},
+            {**reply, "type": text, "content_index": 1, "delta": "Ha"},
+            {**reply, "type": transcript, "content_index": 1, "delta": "HaHa"},
             {
                 "type": "response.output_audio.delta",
                 "delta": base64.b64encode(bytes(480)).decode(),
@@ -1089,7 +1098,15 @@ class FrontSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[0]["session"]["tools"], sophon.TOOLS)
         gateway.hooks.on_front_ready.assert_awaited_once()
         broadcast = [c.args[0] for c in gateway.broadcast.call_args_list]
-        self.assertIn({"type": "front_text", "text": "On it."}, broadcast)
+        self.assertEqual(
+            [event for event in broadcast if event["type"] == "front_text"],
+            [
+                {"type": "front_text", "text": "On it."},
+                {"type": "front_text", "text": "Ha"},
+                {"type": "front_text", "text": "Ha"},
+            ],
+        )
+        self.assertEqual(gateway.hooks.said_since(0), "On it.HaHa")
         self.assertIn("front_audio", [e["type"] for e in broadcast])
         self.assertIn(
             {
