@@ -28,7 +28,8 @@ func settingText(c *ui.Context, title, tip, note string) ui.Element {
 // settingRow is a setting: its name over what it does (desc, "" for none)
 // and its control on the right (formRow in ui_layout.go).
 func settingRow(c *ui.Context, key, title, desc string, control func()) {
-	if !settingsSearchShows(title, desc) {
+	under, _ := splitHelp(desc)
+	if !settingsSearchShowsWith([]string{desc}, title, under) {
 		return
 	}
 	formRow(c, key, title, desc, control)
@@ -53,7 +54,7 @@ func settingRowNoteTip(c *ui.Context, key, title, tip, note string, control func
 
 // settingRowWith is settingRowNoteTip with what under builds below the note.
 func settingRowWith(c *ui.Context, key, title, tip, note string, under, control func()) {
-	if !settingsSearchShows(title, tip, note) {
+	if !settingsSearchShowsWith([]string{tip}, title, note) {
 		return
 	}
 	t := c.Theme()
@@ -100,8 +101,7 @@ func navRow(c *ui.Context, key, title, note, value string, open func()) {
 // navRowMark is navRow with mark, when it is set, after the title. extra holds
 // search-only texts, such as a model family name. It reports whether the row shows.
 func navRowMark(c *ui.Context, key, title, note, value string, mark *ui.Color, open func(), extra ...string) bool {
-	parts := append([]string{title, note, value}, extra...)
-	if !settingsSearchShows(parts...) {
+	if !settingsSearchShowsWith(extra, title, note, value) {
 		return false
 	}
 	t := c.Theme()
