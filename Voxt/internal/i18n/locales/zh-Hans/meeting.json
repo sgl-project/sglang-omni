@@ -203,5 +203,20 @@
   "Don’t offer captions again": "不再询问是否显示字幕",
   "Voxt won’t offer captions. Start them from the meeting card": "Voxt 不再询问是否显示字幕。可在会议卡片中开启",
   "You’re presenting in %s": "你正在用 %s 演示",
-  "Checking speaker labels on this PC…": "正在本机检查说话人编号…"
+  "Checking speaker labels on this PC…": "正在本机检查说话人编号…",
+  "Audio or video": "音频或视频",
+  "Choose the recording's language": "选择录音的语言",
+  "Could not import the recording: %v": "无法导入录音：%v",
+  "Import recording": "导入录音",
+  "Import recording…": "导入录音…",
+  "Imported recording": "导入的录音",
+  "Importing %s…": "正在导入 %s…",
+  "Importing a recording needs MOSS-Transcribe-Diarize to label its speakers. Download it on the Speech models page, then import again.": "导入录音需要使用 MOSS-Transcribe-Diarize 区分说话人。请先在“语音识别模型”页面下载，然后重新导入。",
+  "Importing a recording saves its transcript and summary. Turn on Keep a history in Settings → Privacy to import one.": "导入录音会保存转录稿和总结。请在“设置 → 隐私”中开启“保留历史记录”，再导入录音。",
+  "Keep a history is off": "未开启保留历史记录",
+  "MOSS-Transcribe-Diarize is not downloaded": "尚未下载 MOSS-Transcribe-Diarize",
+  "MOSS-Transcribe-Diarize labels speakers only in Chinese or English. Choose Chinese or English as the spoken language in Meeting settings, then import again.": "MOSS-Transcribe-Diarize 仅支持中文和英文的说话人区分。请在“会议设置”中将讲话语言设为中文或英文，然后重新导入。",
+  "Open Meeting settings": "打开会议设置",
+  "Open Privacy settings": "打开隐私设置",
+  "Open Speech models": "打开语音识别模型"
 }

@@ -113,6 +113,7 @@ func (a *app) page(c *uiContext, p navPage) {
 		model := a.meetingsPageModel(time.Now())
 		meetingsPage(c, &model, a, &a.mvUI)
 		meetingDeleteDialog(c, &a.mvUI, a)
+		meetingImportDialog(c, a, &a.mvUI)
 		meetingContextSheet(c, &model, a, &a.mvUI.context)
 		return
 	case "/notes":

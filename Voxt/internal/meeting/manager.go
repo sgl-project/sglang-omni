@@ -19,7 +19,8 @@ import (
 type Manager struct {
 	cfg Config
 
-	modeMu sync.Mutex // one SetMode at a time: each starts and stops tracks from the mode it found
+	modeMu    sync.Mutex // one SetMode at a time: each starts and stops tracks from the mode it found
+	importing bool       // an import owns the manager, just as a live meeting does
 	// modeStarted runs when a mode change's new tracks have started, before
 	// it takes mu again (nil but in tests, which pause or end the meeting
 	// there).
@@ -122,7 +123,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		return "", fmt.Errorf("meeting: not enough disk space")
 	}
 	m.mu.Lock()
-	if m.state.Active() {
+	if m.state.Active() || m.importing {
 		m.mu.Unlock()
 		return "", ErrBusy
 	}

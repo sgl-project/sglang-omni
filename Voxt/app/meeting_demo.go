@@ -286,8 +286,9 @@ func (host *meetingDemoHost) record(format string, arguments ...any) {
 	fmt.Printf("meeting demo action: %s\n", call)
 }
 
-func (host *meetingDemoHost) startMeeting() { host.record("startMeeting") }
-func (host *meetingDemoHost) loadMeetings() { host.record("loadMeetings") }
+func (host *meetingDemoHost) startMeeting()  { host.record("startMeeting") }
+func (host *meetingDemoHost) meetingImport() { host.record("meetingImport") }
+func (host *meetingDemoHost) loadMeetings()  { host.record("loadMeetings") }
 func (host *meetingDemoHost) searchMeetings(query string) {
 	host.pageUI.query, host.pageUI.page = query, 0
 	host.record("searchMeetings %q", query)

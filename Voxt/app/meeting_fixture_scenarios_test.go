@@ -198,6 +198,11 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 			input.Detail = &meetingDetailStateInput{Meeting: stored}
 		}},
 		{"detail-normal", func(input *meetingsViewStateInput) { input.Detail = meetingFixtureDetailInput() }},
+		{"detail-import", func(input *meetingsViewStateInput) {
+			input.Detail = meetingFixtureDetailInput()
+			input.Detail.Meeting.Mode = store.MeetingModeImport
+			input.Detail.Meeting.Title = "zoom-standup"
+		}},
 		{"detail-speakers-installed", func(input *meetingsViewStateInput) {
 			input.Detail = meetingFixtureDetailInput()
 			input.Detail.MTDInstalled = true // no "Download MOSS-Transcribe-Diarize" hint

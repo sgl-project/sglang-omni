@@ -22,6 +22,11 @@ type meetingsLocalUI struct {
 	detail *meetingDetailLocalUI
 	// context is the sheet of a meeting's context (meeting_context.go).
 	context labSheetUI
+	// importing is the recording being imported; importNo* open prerequisites.
+	importing        *meetingImport
+	importNoMTD      bool
+	importNoHistory  bool
+	importNoLanguage bool
 }
 
 func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActions, local *meetingsLocalUI) {
@@ -58,6 +63,9 @@ func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActio
 				actions.searchMeetings(local.query)
 			}
 		}
+		if ghostButton(c.Key("mt-import"), i18n.T("Import recording…")).Shrink(0).Disabled(state.Active || local.importing != nil).Clicked() {
+			actions.meetingImport()
+		}
 		if state.SettingsAvailable && iconButton(c.Key("mt-settings"), icons.Tuning2, i18n.T("Meeting settings")).Shrink(0).Clicked() {
 			actions.navigate("/settings/meetings")
 		}
@@ -73,6 +81,11 @@ func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActio
 			actions.startMeeting()
 		}
 	})
+	if local.importing != nil {
+		ui.Column(c).Padding(0, px(t, sp6), px(t, sp3)).Shrink(0).Children(func() {
+			meetingImportRow(c, local.importing)
+		})
+	}
 	if state.Read && state.Error == "" && state.MeetingCount == 0 {
 		pageColumn(c).Grow(1).Children(func() {
 			meetingsEmpty(c, state, local, actions)
@@ -133,6 +146,9 @@ func meetingsEmpty(c *ui.Context, state *meetingsViewState, local *meetingsLocal
 		}
 		if primaryButton(c.Key("mt-start"), i18n.T("Start meeting")).Clicked() {
 			actions.startMeeting()
+		}
+		if ghostButton(c.Key("mt-import-empty"), i18n.T("Import recording…")).Clicked() {
+			actions.meetingImport()
 		}
 	})
 }
