@@ -6,6 +6,7 @@ import json
 import unittest
 from array import array
 from collections.abc import Mapping
+from contextlib import nullcontext
 from unittest.mock import AsyncMock, patch
 
 from gateway import front_hooks, server, sophon
@@ -22,6 +23,7 @@ class FakeExecutor:
     """
 
     block = False
+    reading = nullcontext
     no_done = False
     fail: Exception | None = None
     after_confirm: asyncio.Event | None = (

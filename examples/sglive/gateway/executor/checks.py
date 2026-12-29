@@ -863,15 +863,15 @@ class PageChecks:
                 )
             )
             self.handles.append(pressed)
-        elif sensitive and STYLE == "tick" and presses_enter(action):
-            # Enter can submit a different button while the same field keeps focus.
+        elif sensitive and not DESKTOP and presses_focused(action):
+            # note (shichangs): Space follows focus, but Enter can also submit a different button while the field keeps focus.
             element = await self.innermost()
             if element is None:
                 raise PlaywrightError("The confirmation target changed")
             pressed = await self.answered(
                 element.evaluate_handle(
                     f"e=>{{{PRESS_TARGET_JS}"
-                    "const read=()=>{const {target:b,form}=pressTarget(e,true);"
+                    f"const read=()=>{{const {{target:b,form}}=pressTarget(e,{json.dumps(presses_enter(action))});"
                     "return [form,b,t(b),b?.matches(':disabled')]};"
                     "const first=read();return ()=>{const now=read();"
                     "return e.matches(':focus')&&first.every((v,i)=>v===now[i])}}"
