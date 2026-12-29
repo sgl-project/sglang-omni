@@ -6,6 +6,7 @@ from __future__ import annotations
 import gc
 import logging
 from bisect import bisect_left
+from functools import partial
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 import torch
@@ -49,9 +50,8 @@ class CapturedSamplingGraph(NamedTuple):
 class MossTTSDelaySamplingCudaGraphRunner:
     """Sampling/FSM graphs aligned to the backbone CUDA-graph buckets.
 
-    LM heads and feedback embedding deliberately remain eager. Every graph uses
-    all 32 codebook rows and applies the Delay mask only to its fixed-shape
-    output, so replay topology does not depend on the number of active channels.
+    LM heads and feedback embedding deliberately remain eager. Each graph
+    uses a fixed draw width and applies the Delay mask to its output.
     """
 
     def __init__(
@@ -82,6 +82,9 @@ class MossTTSDelaySamplingCudaGraphRunner:
         self.disable_padding = bool(disable_padding)
         self.graphs: dict[int, CapturedSamplingGraph] = {}
         self.compacted_graphs: dict[int, dict[int, CapturedSamplingGraph]] = {}
+        self.compacted_audio_graphs: dict[
+            tuple[int, int, int], CapturedSamplingGraph
+        ] = {}
         self.inputs: StaticSamplingInputs | None = None
         self.graph_pool: DeviceGraphPool | None = None
         self.warmup_stream: torch.Stream | None = None
@@ -180,6 +183,7 @@ class MossTTSDelaySamplingCudaGraphRunner:
     def clear(self) -> None:
         self.graphs.clear()
         self.compacted_graphs.clear()
+        self.compacted_audio_graphs.clear()
         self.inputs = None
         self.graph_pool = None
         self.warmup_stream = None
@@ -437,6 +441,8 @@ class MossTTSDelayMixedSamplingCudaGraphRunner(MossTTSDelaySamplingCudaGraphRunn
     """
 
     TEXT_ROW_BUCKETS = (1, 2, 4, 8, 16)
+    # note (Damon1934): Limit extra captures to sparse mixed shapes measured on Ascend 910B3.
+    NPU_AUDIO_CHANNEL_BUCKETS = {(8, 1): (64, 128), (8, 2): (128,), (16, 1): (64,)}
 
     def control_logit_columns(self) -> int:
         return int(self.model.config.vocab_size_list[0])
@@ -448,6 +454,7 @@ class MossTTSDelayMixedSamplingCudaGraphRunner(MossTTSDelaySamplingCudaGraphRunn
         self,
         bucket: int,
         text_bucket: int | None = None,
+        audio_channel_limit: int | None = None,
     ) -> DelaySamplingOutput:
         inputs = self.require_inputs()
         width = bucket if text_bucket is None else int(text_bucket)
@@ -455,6 +462,7 @@ class MossTTSDelayMixedSamplingCudaGraphRunner(MossTTSDelaySamplingCudaGraphRunn
             delay_state=inputs.delay_state[:bucket],
             seeds=inputs.seeds[:bucket],
             generation_steps=inputs.generation_steps[:bucket],
+            audio_channel_limit=audio_channel_limit,
         )
         text_rows = None if text_bucket is None else inputs.text_rows[:width]
         return self.model.sample_mixed_fixed_shape(
@@ -470,60 +478,58 @@ class MossTTSDelayMixedSamplingCudaGraphRunner(MossTTSDelaySamplingCudaGraphRunn
             return
         else:
             pass
-        for bucket in self.capture_buckets:
-            if bucket not in self.graphs:
+        shapes: list[tuple[int, int, int | None]] = [
+            (bucket, width, None)
+            for bucket in self.capture_buckets
+            if bucket in self.graphs
+            for width in self.compacted_text_buckets(bucket)
+        ]
+        if self.model.device.type == "npu" and self.model.config.n_vq == 32:
+            shapes.extend(
+                (bucket, width, limit)
+                for (bucket, width), limits in self.NPU_AUDIO_CHANNEL_BUCKETS.items()
+                if bucket in self.graphs
+                for limit in limits
+            )
+        else:
+            pass
+        for bucket, width, limit in shapes:
+            if limit is not None and width not in self.compacted_graphs.get(bucket, {}):
                 continue
             else:
                 pass
-            widths = self.compacted_text_buckets(bucket)
-            if not widths:
-                continue
+            if self.free_memory_bytes() < _MIN_CAPTURE_FREE_BYTES:
+                logger.warning(
+                    f"Stopping optional MOSS-TTS graph capture on {self.model.device} "
+                    f"below {_MIN_CAPTURE_FREE_BYTES / 1024**3:.2f} GiB headroom"
+                )
+                return
             else:
                 pass
-            for width in widths:
-                if self.free_memory_bytes() < _MIN_CAPTURE_FREE_BYTES:
-                    logger.warning(
-                        "MOSS-TTS compacted text-draw graph capture stopped on "
-                        f"{self.model.device}: free device memory is below the "
-                        f"{_MIN_CAPTURE_FREE_BYTES / 1024**3:.2f} GiB headroom; "
-                        "using captured widths or the full-width graph"
+            shape = (
+                f"device={self.model.device} backbone_bucket={bucket} "
+                f"text_bucket={width} audio_channel_limit={limit}"
+            )
+            try:
+                captured_graph = self.capture_callable(
+                    partial(self.run_static, bucket, width, limit)
+                )
+            except Exception as exc:
+                if self.is_cuda_oom(exc):
+                    logger.exception(
+                        f"Stopping optional MOSS-TTS graph capture after OOM {shape}"
                     )
                     return
                 else:
-                    pass
-                try:
-                    captured_graph = self.capture_callable(
-                        lambda b=bucket, w=width: self.run_static(b, w)
-                    )
-                except Exception as exc:
-                    if self.is_cuda_oom(exc):
-                        logger.exception(
-                            "Stopping optional MOSS-TTS graph capture after OOM "
-                            "on %s for backbone_bucket=%s text_bucket=%s",
-                            self.model.device,
-                            bucket,
-                            width,
-                        )
-                        return
-                    else:
-                        pass
                     logger.exception(
-                        "Failed to capture MOSS-TTS compacted text-draw graph "
-                        "on %s for backbone_bucket=%s text_bucket=%s",
-                        self.model.device,
-                        bucket,
-                        width,
+                        f"Failed to capture MOSS-TTS compacted graph {shape}"
                     )
-                else:
-                    self.compacted_graphs.setdefault(bucket, {})[width] = captured_graph
-            if bucket in self.compacted_graphs:
-                logger.info(
-                    "Captured MOSS-TTS compacted text-draw graphs "
-                    f"device={self.model.device} backbone_bucket={bucket} "
-                    f"text_buckets={sorted(self.compacted_graphs[bucket])}"
-                )
             else:
-                pass
+                if limit is None:
+                    self.compacted_graphs.setdefault(bucket, {})[width] = captured_graph
+                else:
+                    self.compacted_audio_graphs[bucket, width, limit] = captured_graph
+                logger.info(f"Captured MOSS-TTS compacted graph {shape}")
 
     def compacted_text_width(self, bucket: int, text_count: int) -> int | None:
         captured = self.compacted_graphs.get(bucket)
@@ -612,6 +618,16 @@ class MossTTSDelayMixedSamplingCudaGraphRunner(MossTTSDelaySamplingCudaGraphRunn
             else:
                 pass
             captured = self.compacted_graphs[bucket][width]
+            if batch.audio_channel_limit is not None:
+                for limit in self.NPU_AUDIO_CHANNEL_BUCKETS.get((bucket, width), ()):
+                    compact = self.compacted_audio_graphs.get((bucket, width, limit))
+                    if compact is not None and batch.audio_channel_limit <= limit:
+                        captured = compact
+                        break
+                    else:
+                        pass
+            else:
+                pass
 
         captured.graph.replay()
         return DelaySamplingOutput(

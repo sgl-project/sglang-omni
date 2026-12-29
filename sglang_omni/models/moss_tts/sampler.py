@@ -37,6 +37,7 @@ class DelayGraphBatch(NamedTuple):
     delay_state: torch.Tensor
     seeds: torch.Tensor
     generation_steps: torch.Tensor
+    audio_channel_limit: int | None = None
 
 
 class DelaySamplingOutput(NamedTuple):
@@ -358,6 +359,7 @@ class MossTTSDelayMixedGraphSampler(nn.Module):
         delay_slot row), so rows omitted here never read sampled_text.
         Rows listed in text_rows keep the unmodified checkpoint masking,
         Hash32 inputs, original token IDs and FP64 Gumbel-max rule.
+        A fixed audio_channel_limit must cover every live audio channel.
         """
         batch_size = int(batch.delay_state.shape[0])
         seeds = batch.seeds
@@ -441,20 +443,39 @@ class MossTTSDelayMixedGraphSampler(nn.Module):
         post_audio = post_audio | (delayed == _INT64_MAX).unsqueeze(1)
         sampling_audio_mask = pre_audio & post_audio
 
-        masked_audio_logits = audio_logits.float().masked_fill(
-            self.audio_invalid_mask.view(1, 1, -1), _NEG_INF
-        )
-        flat_audio_logits = masked_audio_logits.reshape(batch_size * self.n_vq, -1)
+        flat_audio_logits = audio_logits.flatten(0, 1)
         audio_positions = generation_steps.unsqueeze(1) * self.num_channels
-        audio_positions = (
-            (audio_positions + self.channel_indices + 1).reshape(-1).contiguous()
-        )
+        audio_positions = (audio_positions + self.channel_indices + 1).flatten()
         audio_seeds = seeds.unsqueeze(1).expand(batch_size, self.n_vq).reshape(-1)
+        if batch.audio_channel_limit is not None:
+            # note (Damon1934): The host bound covers every live channel, so ties only affect padding and draw order.
+            channel_rows = torch.topk(
+                sampling_audio_mask.flatten().float(),
+                batch.audio_channel_limit,
+                sorted=False,
+            ).indices
+            flat_audio_logits = flat_audio_logits.index_select(0, channel_rows)
+            audio_positions = audio_positions.index_select(0, channel_rows)
+            audio_seeds = audio_seeds.index_select(0, channel_rows)
+        else:
+            channel_rows = None
+        masked_audio_logits = flat_audio_logits.float().masked_fill(
+            self.audio_invalid_mask.view(1, -1), _NEG_INF
+        )
         sampled_audio = sample_default_audio_tokens_with_fallback(
-            flat_audio_logits,
+            masked_audio_logits,
             seeds=audio_seeds,
             positions=audio_positions,
-        ).view(batch_size, self.n_vq)
+        )
+        if channel_rows is not None:
+            all_channels = sampled_audio.new_full(
+                (batch_size * self.n_vq,), self.audio_pad_code
+            )
+            all_channels.index_copy_(0, channel_rows, sampled_audio)
+            sampled_audio = all_channels
+        else:
+            pass
+        sampled_audio = sampled_audio.view(batch_size, self.n_vq)
         next_audio = torch.where(
             sampling_audio_mask,
             sampled_audio,
