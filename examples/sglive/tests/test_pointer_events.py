@@ -52,7 +52,6 @@ def test_drag_and_scroll_event_coordinates(monkeypatch: pytest.MonkeyPatch) -> N
         page.observation.return_value.capture = AsyncMock(return_value=sample())
         page.observation.return_value.controls = []
         page.title = AsyncMock(return_value="Test window")
-        page.title = AsyncMock(return_value="Test window")
         page.apps_on_other_screens = Mock(return_value=[])
         page.windows_on_screen = Mock(return_value="")
         page.stop_capture = AsyncMock()
