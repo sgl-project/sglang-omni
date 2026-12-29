@@ -52,6 +52,9 @@ func sidebarFeatureStates(translator *i18n.Translator, features settings.Feature
 		}
 		for _, page := range group.pages {
 			id := strings.TrimPrefix(page.path, "/")
+			if page.path == tasksPath && !tasksRunHere() {
+				continue // tasks_platform.go: nothing to show or turn on
+			}
 			on := !features.IsHidden(id)
 			if id == "sglive" {
 				on = features.SGLive.On

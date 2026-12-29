@@ -136,12 +136,12 @@ func TestSGLiveStopSetting(t *testing.T) {
 	if s := sgliveSaved(a).StopShortcut; s.Keys != "" || !has(tt, "Used by Paste the last result") {
 		t.Fatalf("took the keys of another feature: %+v", s)
 	}
-	tt.Key(ui.Alt, ui.KeyEscape)
+	tt.Key(ui.Shift, ui.KeyEscape)
 	frames(tt)
-	if s := sgliveSaved(a).StopShortcut; s != (settings.Hotkey{Keys: "Option+Escape", Trigger: settings.TriggerTap}) {
+	if s := sgliveSaved(a).StopShortcut; s != (settings.Hotkey{Keys: "Shift+Escape", Trigger: settings.TriggerTap}) {
 		t.Fatalf("saved %+v", s)
 	}
-	name := uitext.HotkeyText("Option+Escape")
+	name := uitext.HotkeyText("Shift+Escape") // free on macOS and Windows (Alt+Esc switches windows there)
 	if state := a.sglivePageModel(); state.StopKeys != name || state.StopKey.Text != name {
 		t.Errorf("the page shows %+v", state)
 	}

@@ -301,6 +301,7 @@ class ModelCalls:
     """The part of the executor that talks to the model."""
 
     later_strokes: AsyncGenerator[str, None] | None = None
+    before_drawing = b""
 
     lost_reply: Exception | None = None
     last_reply: str = ""
@@ -1220,12 +1221,22 @@ class ModelCalls:
                     yield content
 
     async def drawing_path(
-        self, client: httpx.AsyncClient, task: str, what: str
+        self,
+        client: httpx.AsyncClient,
+        task: str,
+        what: str,
+        middle: tuple[float, float],
     ) -> str:
         """Asks for a drawing as an SVG path, on the screen as it is now, and returns its first strokes as soon as they are written; later_strokes has the rest. Empty when the reply has no complete path."""
         await self.drop_drawing()
-        image = data_url(await self.screenshot())
+        self.before_drawing = await self.screenshot()
+        image = data_url(self.before_drawing)
         text = f"Request: {self.clarified_task(task)}\nDraw: {what}"
+        x, y = map(round, middle)
+        if 0 <= x <= self.image_size[0] and 0 <= y <= self.image_size[1]:
+            text += f"\nMiddle of the drawing area: ({x}, {y})"
+        else:
+            pass
         self.later_strokes = self.strokes(client, image, text)
         return await anext(self.later_strokes, "")
 

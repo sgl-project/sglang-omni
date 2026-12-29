@@ -55,7 +55,8 @@ class NativeCapture:
         if self.page.dispatching:
             return None
         try:
-            async with asyncio.timeout_at(deadline):
+            # Note (Jiaxin Deng): on a Mac, uvloop's clock also counts the time asleep, so timeout_at() of a monotonic time is past.
+            async with asyncio.timeout(deadline - time.monotonic()):
                 self.page.check(self.target)
                 focus = self.page.focus(self.target)
                 not_before = 0

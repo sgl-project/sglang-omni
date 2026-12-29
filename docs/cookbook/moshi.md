@@ -17,7 +17,7 @@ Follow [Installation](../get_started/installation.md). No extra packages or Hugg
 hf download kyutai/moshiko-pytorch-bf16
 ```
 
-Everything runs on one GPU. On an 80 GB H100/H200, the LM reserves `mem_fraction_static=0.3` and both Mimi codec instances stay under 1 GB each; raise `--lm.engine.mem_fraction_static` on smaller GPUs.
+Everything runs on one GPU. On an 80 GB H100/H200, the LM reserves `mem_fraction_static=0.3` and both Mimi codec instances stay under 1 GB each; raise `--lm.engine.mem_fraction_static` on smaller GPUs. On Intel Xeon CPUs, follow the [PersonaPlex Intel CPU section](personaplex.md#intel-cpu) with this checkpoint.
 
 ## Live full-duplex serving
 

@@ -167,6 +167,14 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # Note (Yanchuan Tang): the bar is a process of its own because a window needs the main thread, which runs the server.
         self.bar: BarProcess | None = None
         self.bar_cleanup: asyncio.Task | None = None
+        # In browser mode: the pages on this computer, oldest first; the bar opens the microphone of the first.
+        self.local_pages: list[WebSocket] = []
+        self.open_microphones: set[WebSocket] = set()
+        # The page that the bar asked to open its microphone, until it answers or leaves.
+        self.asked_page: WebSocket | None = None
+        self.task_event: dict[str, object] | None = None
+        # The height of the browser's own bars above the page, where the bar can show the pointer of the agent.
+        self.page_top: float | None = None
         self.tabs = None
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
@@ -480,6 +488,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             pass
         if event["type"] in DIAGNOSTIC_EVENTS:
             return
+        if event["type"] == "task":
+            self.task_event = event
+        else:
+            pass
         if self.bar and event["type"] not in (
             "frame",
             "front_audio",
@@ -683,10 +695,13 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 description = f"FAILED: {event.get('message', '')}: {description}"
             self.memory.record(EventKind.ACTION, description[:200])
             self.task_actions.append(description[:200])
-            if event.get("status") != "failed":
-                self.task_steps.append(event["action"])
-            else:
-                pass
+            self.task_steps.append(
+                {
+                    "action": event["action"],
+                    "status": event.get("status"),
+                    "step": event.get("step", -1),
+                }
+            )
             event = {**event, "summary": self.summary()}
         elif event["type"] == "action_text":
             action = event["action"]

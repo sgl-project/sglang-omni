@@ -100,7 +100,11 @@ def offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         else:
             return await route_request(*args, **options)
 
+    async def answer(*args) -> None:
+        return None
+
     monkeypatch.setattr(routing, "route_request", route)
+    monkeypatch.setattr(routing, "answer_when_spoken_to", answer)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
 
