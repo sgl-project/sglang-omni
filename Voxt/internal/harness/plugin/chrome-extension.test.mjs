@@ -39,6 +39,9 @@ const pages = {
         <script>document.querySelector('textarea').value = 'x'.repeat(5 << 20)</script>`,
     '/moving': '<title>Moving</title><button>Archive</button><script>setTimeout(() => location.reload(), 1500)</script>',
     '/login': '<title>Login</title>Sign in<input type=password>',
+    '/event': `<title>Event</title><form action="/sent">New event<input aria-label=Name><input aria-label=Place><textarea aria-label=Notes></textarea>
+        <input type=password aria-label=Password value=hunter2><button>Create</button></form>`,
+    '/signin': '<title>Sign in</title><form><input aria-label=Company><input aria-label=User><input type=password><input type=checkbox aria-label=Remember><button>Go</button></form>',
     '/sent': '<title>Sent</title>Sent',
 };
 
@@ -198,6 +201,12 @@ async function pageCases(browser, allow, signal, behind) {
     await sleep(behind ? 2700 : 1700); // its timer is late behind another tab
     await assert.rejects(run('click', '/moving', at(page, 'Archive')), /latest read|changed/);
     await assert.rejects(read('/login'), /asks to sign in/);
+    await assert.rejects(read('/signin'), /asks to sign in/);
+    page = await read('/event'); // a password in a longer form is no sign-in, and stays out of the read
+    assert.match(page.text, /New event/);
+    assert.ok(page.controls.some((c) => c[2] === 'Notes') && !page.controls.some((c) => c[2] === 'Password'));
+    assert.doesNotMatch(JSON.stringify(page), /hunter2/);
+    assert.match((await act(page, 'fill', '/event', 'Name', { value: 'Lunch' })).result, /^Filled/);
     assert.match(await run('open', '/away'), /b\.example.*not read|moved away/);
     await assert.rejects(run('read', '/away'), /changed|site/);
 }

@@ -278,6 +278,16 @@
             });
     };
 
+    // Whether the page asks to sign in. That takes a name, a password and few more fields: a longer form with a password
+    // in it is for something else. The password itself is in no read, and no step can fill it.
+    const asksSignIn = (plain) => {
+        const name = plain ? ',input[autocomplete~=username]' : '';
+        if (!has(loginFields + name)) return false;
+        const others = (form) => [...form.elements].filter((e) => e.matches('input,select,textarea') && visible(e) && !secret(e) &&
+            !['hidden', 'checkbox', 'radio', 'submit', 'button', 'image', 'reset'].includes(e.type));
+        return has('input[autocomplete=one-time-code]' + name) || all('input[type=password]').some((e) => !e.form || others(e.form).length <= 2);
+    };
+
     // A page can let Chrome skip what is not on the screen, and the text of that is empty. Behind another tab nothing is
     // on the screen, so all of it was missing, such as each row of a mailbox. What a page hides stays hidden.
     const drawAll = () => {
@@ -289,7 +299,7 @@
         // Whether the page is there, loaded, and asks for no sign-in. It returns nothing the page says.
         probe: (url) =>
             location.href === url && location.origin === self.origin && document.readyState !== 'loading' &&
-            !has(loginFields + ',input[autocomplete~=username]'),
+            !asksSignIn(true),
         // The length of its text, -1 while it loads and -2 while it asks to sign in.
         settled() {
             if (has(loginFields + ',input[autocomplete~=username]')) return -2;
@@ -304,7 +314,7 @@
         },
         // plain: the page showed no sign-in when the read was approved. account: the user is signed in here.
         read({ url, account, plain }) {
-            if (has(loginFields + (plain ? ',input[autocomplete~=username]' : ''))) return { login: true };
+            if (asksSignIn(plain)) return { login: true };
             if (location.href !== url || (plain && self.origin !== location.origin)) throw Error('Another page');
             drawAll();
             const opens = (raw) => {
