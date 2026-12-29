@@ -17,6 +17,7 @@ from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.mem_cache.kv_cache_dtype import configure_kv_cache_dtype
 from transformers import AutoProcessor, AutoTokenizer, PreTrainedTokenizerBase
 
+from sglang_omni.models.minicpm_o.bootstrap import check_engine_dtype
 from sglang_omni.models.minicpm_o.components.audio_encoder import (
     AudioBatchKey,
     MiniCPMOAudioEncoder,
@@ -627,6 +628,7 @@ def create_thinker_scheduler(
     basic_window_low_tokens: int = DEFAULT_WINDOW_SETTINGS.basic_window_low_tokens,
     cut_strategy: Literal["kv_only", "replay"] = DEFAULT_WINDOW_SETTINGS.cut_strategy,
 ) -> OmniScheduler:
+    check_engine_dtype("thinker", (server_args_overrides or {}).get("dtype", dtype))
     builder = MiniCPMOThinkerEngineBuilder(
         window=MiniCPMODuplexWindow(
             sliding_window_mode=sliding_window_mode,

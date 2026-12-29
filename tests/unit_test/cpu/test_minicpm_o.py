@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Protocol
@@ -12,12 +13,16 @@ from unittest.mock import MagicMock
 import pytest
 import torch
 
-from sglang_omni.models.minicpm_o import stages
+from sglang_omni.models.minicpm_o import native_stages, stages
 from sglang_omni.models.minicpm_o.components import code2wav as code2wav_module
 from sglang_omni.models.minicpm_o.components.code2wav import MiniCPMOCode2Wav
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import Token2Wav
 from sglang_omni.models.minicpm_o.config import MiniCPMOSpeechPipelineConfig
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.stage_kv_budget import (
+    consume_stage_kv_cache_bytes,
+    stage_kv_cache_budget,
+)
 
 if os.environ.get("SGLANG_USE_CPU_ENGINE") != "1":
     pytest.skip(
@@ -38,6 +43,63 @@ class EngineFactory(Protocol):
     def __call__(
         self, model_path: str, *, server_args_overrides: dict[str, str]
     ) -> OmniScheduler: ...
+
+
+@pytest.mark.parametrize(
+    ("is_cpu", "written", "kv_cache_bytes", "expected"),
+    [
+        (True, {}, None, 16 * 2048),
+        (True, {"max_running_requests": 3}, None, 3 * 2048),
+        (True, {"max_total_tokens": 5000}, None, 5000),
+        (True, {}, 2 * GIB, None),
+        (False, {}, None, None),
+    ],
+)
+def test_the_thinker_pool_holds_its_running_requests(
+    monkeypatch: pytest.MonkeyPatch,
+    is_cpu: bool,
+    written: dict[str, int],
+    kv_cache_bytes: int | None,
+    expected: int | None,
+) -> None:
+    built: list[dict[str, int]] = []
+
+    def record(model_path: str, **overrides: int) -> None:
+        built.append(overrides)
+        consume_stage_kv_cache_bytes()
+        raise Built
+
+    monkeypatch.setattr(stages.current_platform, "is_cpu", lambda: is_cpu)
+    monkeypatch.setattr(stages, "checkpoint_uses_hybrid_backbone", lambda path: False)
+    monkeypatch.setattr(stages, "build_sglang_server_args", record)
+    budget = (
+        nullcontext()
+        if kv_cache_bytes is None
+        else stage_kv_cache_budget("thinker", kv_cache_bytes)
+    )
+    with budget, pytest.raises(Built):
+        stages.create_sglang_thinker_executor_from_config(
+            "unused", max_seq_len=2048, server_args_overrides=written
+        )
+
+    assert built[0].get("max_total_tokens") == expected
+
+
+@pytest.mark.parametrize(
+    "create",
+    [
+        stages.create_sglang_thinker_executor_from_config,
+        stages.create_sglang_talker_executor_from_config,
+        native_stages.create_thinker_scheduler,
+    ],
+)
+def test_engines_refuse_float32_at_startup(
+    monkeypatch: pytest.MonkeyPatch, create: EngineFactory
+) -> None:
+    monkeypatch.setattr(stages.current_platform, "is_cpu", lambda: True)
+
+    with pytest.raises(ValueError, match="has no float32 path"):
+        create("unused", server_args_overrides={"dtype": "float32"})
 
 
 @pytest.mark.parametrize(

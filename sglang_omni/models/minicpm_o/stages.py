@@ -24,6 +24,7 @@ from sglang_omni.models.minicpm_o.audio_encoder_batching import (
     batch_audio_encoder_payloads,
 )
 from sglang_omni.models.minicpm_o.bootstrap import (
+    check_engine_dtype,
     create_talker_scheduler,
     create_thinker_scheduler,
 )
@@ -78,6 +79,7 @@ from sglang_omni.scheduling.stage_cache import (
     StageOutputCache,
     stage_cache_scope,
 )
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.scheduling.streaming_detokenizer import StreamingDetokenizeScheduler
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from sglang_omni.utils.audio_payload import audio_waveform_payload
@@ -88,6 +90,8 @@ from sglang_omni.utils.misc import avail_gpu_mem
 logger = logging.getLogger(__name__)
 
 
+THINKER_MAX_RUNNING_REQUESTS = 64
+CPU_THINKER_MAX_RUNNING_REQUESTS = 16
 ENCODER_CACHE_MAX_ENTRIES = 64
 ENCODER_CACHE_MAX_BYTES = 4 * 1024**3
 
@@ -414,6 +418,7 @@ def create_sglang_talker_executor_from_config(
             prefill_graph_max_tokens
         ),
     )
+    check_engine_dtype("talker", overrides.get("dtype"))
     overrides.setdefault("trust_remote_code", False)
     # note (MayDomine): the talker backbone is a plain Llama, but a MiniCPM-o 5.5
     # checkpoint's outer config reports the thinker's hybrid text backbone.
@@ -686,8 +691,11 @@ def create_sglang_thinker_executor_from_config(
     concrete_device = resolve_concrete_device(device, gpu_id)
     gpu_id = concrete_device.index or 0
     register_minicpm_o_hf_config()
+    on_cpu = current_platform.is_cpu()
     overrides = build_generation_batch_overrides(
-        max_running_requests=64,
+        max_running_requests=(
+            CPU_THINKER_MAX_RUNNING_REQUESTS if on_cpu else THINKER_MAX_RUNNING_REQUESTS
+        ),
         server_args_overrides=server_args_overrides,
         disable_cuda_graph=False,
         # note (Chenyang): CI serves MiniCPM-o with SGLang torch compile off.
@@ -696,6 +704,16 @@ def create_sglang_thinker_executor_from_config(
         chunked_prefill_size=8192,
         sampling_backend="pytorch",
     )
+    check_engine_dtype("thinker", overrides.get("dtype"))
+    if (
+        on_cpu
+        and overrides.get("max_total_tokens") is None
+        and peek_stage_kv_cache_bytes() is None
+    ):
+        # The pool is otherwise sized from the host's free memory.
+        overrides["max_total_tokens"] = overrides["max_running_requests"] * max_seq_len
+    else:
+        pass
     overrides.setdefault("trust_remote_code", False)
     if checkpoint_uses_hybrid_backbone(model_path):
         if (server_args_overrides or {}).get("disable_radix_cache") is False:
@@ -810,7 +828,8 @@ def create_sglang_thinker_executor_from_config(
         tp_rank=tp_rank,
         nccl_port=nccl_port,
         total_gpu_memory_fraction=total_gpu_memory_fraction,
-        enable_async_decode=enable_async_decode,
+        # Async decode overlaps a device-to-host copy a CPU engine does not have.
+        enable_async_decode=enable_async_decode and not on_cpu,
         async_decode_min_batch_size=async_decode_min_batch_size,
         speech_enabled=speech_enabled,
         operator_selected_prefill_backend=operator_selected_prefill_backend(

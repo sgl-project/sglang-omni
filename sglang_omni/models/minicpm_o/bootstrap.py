@@ -38,6 +38,17 @@ else:
     pass
 
 
+def check_engine_dtype(stage_name: str, dtype: str | None) -> None:
+    """Refuse at startup a dtype every request would fail with on CPU."""
+    if current_platform.is_cpu() and dtype in ("float", "float32"):
+        raise ValueError(
+            f"The MiniCPM-o {stage_name} on CPU has no float32 path, because SGLang's "
+            f"CPU RMSNorm kernel has none; set {stage_name}.engine.dtype to bfloat16"
+        )
+    else:
+        pass
+
+
 def create_talker_scheduler(
     server_args: ServerArgs,
     gpu_id: int = 0,
