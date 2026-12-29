@@ -9,13 +9,15 @@ from collections.abc import AsyncIterator
 import numpy as np
 import pytest
 
-from sglang_omni.admission import QueueFullError
+from sglang_omni.admission import QueueFullError, StreamBacklogFullError
 from sglang_omni.client import Client
 from sglang_omni.client.audio import to_numpy
 from sglang_omni.client.types import GenerateRequest
+from sglang_omni.pipeline import Coordinator
 from sglang_omni.proto import CompleteMessage, OmniRequest, StreamMessage
 from sglang_omni.serve.speech_streaming import SpeechAudioStream
 from sglang_omni.utils.audio_payload import audio_waveform_payload
+from tests.unit_test.fixtures.pipeline_fakes import RecordingCoordinatorControlPlane
 
 SAMPLES_PER_PART = 40
 PART_LEVELS = {"one": 0.1, "two": 0.2, "three": 0.3}
@@ -208,7 +210,7 @@ def test_a_full_queue_delays_a_later_part_and_refuses_the_first(stream: bool) ->
 
 
 def test_a_part_that_fails_after_its_audio_began_is_not_spoken_again() -> None:
-    """The coordinator reports a stream whose reader fell too far behind as a full queue too."""
+    """A later stage can report a full queue after the part's first audio was sent."""
     coordinator = PartCoordinator()
     coordinator.failing_prompt = "two"
 
@@ -221,3 +223,61 @@ def test_a_part_that_fails_after_its_audio_began_is_not_spoken_again() -> None:
     with pytest.raises(QueueFullError):
         asyncio.run(asyncio.wait_for(read(), 5))
     assert [prompt for _, prompt in coordinator.started] == ["one", "two"]
+
+
+def test_a_part_ended_for_unread_output_is_not_run_again() -> None:
+    """Ended before its first chunk was read, it looked like a refused part and was run again without end."""
+    coordinator = Coordinator(
+        "inproc://complete",
+        "inproc://abort",
+        entry_stage="vocoder",
+        terminal_stages=["vocoder"],
+        max_total_backlog_bytes=10,
+    )
+    coordinator.control_plane = RecordingCoordinatorControlPlane()
+    coordinator.register_stage("vocoder", "inproc://vocoder")
+    started: list[str] = []
+
+    async def speak() -> None:
+        """Send one chunk per part; that of the second part alone is over the limit."""
+        while True:
+            for request_id in set(coordinator.stream_backlogs) - set(started):
+                started.append(request_id)
+                payload_bytes = 4 if len(started) == 1 else 12
+                await coordinator.handle_stream(
+                    StreamMessage(
+                        request_id=request_id,
+                        from_stage="vocoder",
+                        chunk={
+                            "audio_waveform": bytes(payload_bytes),
+                            "audio_waveform_shape": [payload_bytes // 4],
+                            "audio_waveform_dtype": "float32",
+                            "sample_rate": 24000,
+                        },
+                        modality="audio",
+                    )
+                )
+                if len(started) == 1:
+                    await coordinator.handle_completion(
+                        CompleteMessage(
+                            request_id, "vocoder", True, result={"modality": "audio"}
+                        )
+                    )
+                else:
+                    pass
+            await asyncio.sleep(0)
+
+    async def read() -> None:
+        speaker = asyncio.create_task(speak())
+        try:
+            async for _ in Client(coordinator).generate(
+                three_part_request(stream=True), request_id="r"
+            ):
+                pass
+        finally:
+            speaker.cancel()
+
+    with pytest.raises(StreamBacklogFullError):
+        asyncio.run(asyncio.wait_for(read(), 5))
+    assert started == ["r-0-0", "r-1-0"]
+    assert coordinator.requests == {}

@@ -14,7 +14,7 @@ from typing import AsyncIterator, Callable, TypedDict
 import msgspec
 import numpy as np
 
-from sglang_omni.admission import QueueFullError
+from sglang_omni.admission import QueueFullError, StreamBacklogFullError
 from sglang_omni.client.audio import (
     DEFAULT_SAMPLE_RATE,
     FORMAT_MIME_TYPES,
@@ -325,8 +325,11 @@ class Client:
                     has_started = True
                     yield chunk
                 return
+            except StreamBacklogFullError:
+                # note (xinlij): this part was admitted, so waiting for room would run it again and again.
+                raise
             except QueueFullError:
-                # note (xinlij): a stream whose reader falls too far behind fails with this error too, and its audio must not be spoken twice.
+                # note (xinlij): a later stage can refuse a part whose audio already began, which must not be spoken twice.
                 if has_started or not should_wait_for_admission:
                     raise
                 else:
