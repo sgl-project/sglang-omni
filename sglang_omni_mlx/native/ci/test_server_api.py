@@ -7,6 +7,7 @@ Needs NATIVE_RUNTIME_BIN (the server's directory) and CI_DATA_ROOT (a provisione
 from __future__ import annotations
 
 import base64
+import ctypes
 import http.client
 import io
 import json
@@ -27,6 +28,7 @@ from websockets.sync.client import connect
 
 from sglang_omni_mlx.native.ci.long_audio_client import score, stream_recording
 from sglang_omni_mlx.native.ci.long_audio_corpus import build_recording, load_clips
+from sglang_omni_mlx.native.ci.long_audio_memory import RUSAGE_INFO_V4, ProcessUsage
 
 RUNTIME_BIN = os.environ.get("NATIVE_RUNTIME_BIN")
 DATA_ROOT = os.environ.get("CI_DATA_ROOT")
@@ -42,6 +44,8 @@ STARTUP_TIMEOUT_SECONDS = 600
 SHUTDOWN_TIMEOUT_SECONDS = 10
 MODEL_TEST_TIMEOUT_SECONDS = 1800
 REALTIME_EVENT_TIMEOUT_SECONDS = 60
+# macOS lets an idle GPU's wired memory go within a few seconds.
+IDLE_BEFORE_WIRED_CHECK_SECONDS = 12
 
 
 def model_directory(repo: str = MODEL_REPO) -> Path:
@@ -1434,6 +1438,27 @@ def test_a_token_loop_stops_with_one_copy_of_its_unit(
         metadata["generated_token_count"] < 128,
         done["text"].count("我覺得") == 1,
     ) == (finish_reason, is_collapsed, is_collapsed)
+
+
+def wired_bytes(server: Server) -> int:
+    usage = ProcessUsage()
+    result = ctypes.CDLL(None).proc_pid_rusage(
+        server.process.pid, RUSAGE_INFO_V4, ctypes.byref(usage)
+    )
+    assert result == 0
+    return usage.wired_bytes
+
+
+def test_an_idle_server_keeps_its_weights_in_memory(server: Server) -> None:
+    """Without this a Mac short of memory swaps them out between dictations."""
+    status, _ = server.post_form(
+        {"model": server.ready["model_name"], "language": "English"},
+        clip("0006_en_short"),
+    )
+    assert status == 200
+    time.sleep(IDLE_BEFORE_WIRED_CHECK_SECONDS)
+    weights = (model_directory() / "model.safetensors").stat().st_size
+    assert wired_bytes(server) > weights / 2
 
 
 def test_end_of_stdin_stops_the_server() -> None:
