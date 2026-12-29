@@ -52,7 +52,7 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 .mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mk[data-partner] { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4483 at commit 1651bdebd390. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/moshi.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/moshi.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>30 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><p class="empty">This page does not exist in the base build.</p></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-moshi">
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4483 at commit 6bfe41fa0f51. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/moshi.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/moshi.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>30 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><p class="empty">This page does not exist in the base build.</p></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-moshi">
 <h1 class="mk mk-add" data-mk="h-59">Moshi</h1>
 <p class="mk mk-add" data-mk="h-74"><a class="reference external" href="https://arxiv.org/abs/2410.00037">Moshi</a> is Kyutai’s 7B full-duplex speech-to-speech model. Every 80 ms it reads one text token and 16 <a class="reference external" href="https://huggingface.co/kyutai/mimi">Mimi</a> codes (8 for what it says, 8 for what it hears) and writes the next frame without a separate VAD.</p>
 <div class="pst-scrollable-table-container"><table class="table">
@@ -84,42 +84,42 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 <div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-1987"><span></span>hf<span class="w"> </span>download<span class="w"> </span>kyutai/moshiko-pytorch-bf16
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-2111">Everything runs on one GPU. On an 80 GB H100/H200, the LM reserves <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.3</span></code> and both Mimi codec instances stay under 1 GB each; raise <code class="docutils literal notranslate"><span class="pre">--lm.engine.mem_fraction_static</span></code> on smaller GPUs.</p>
+<p class="mk mk-add" data-mk="h-2111">Everything runs on one GPU. On an 80 GB H100/H200, the LM reserves <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.3</span></code> and both Mimi codec instances stay under 1 GB each; raise <code class="docutils literal notranslate"><span class="pre">--lm.engine.mem_fraction_static</span></code> on smaller GPUs. On Intel Xeon CPUs, follow the <a class="reference internal" href="../../../cookbook/personaplex.html#intel-cpu"><span class="std std-ref">PersonaPlex Intel CPU section</span></a> with this checkpoint.</p>
 </section>
 <section id="h-live-full-duplex-serving">
-<h2 class="mk mk-add" data-mk="h-2517">Live full-duplex serving</h2>
-<p class="mk mk-add" data-mk="h-2551">Start a realtime server with the <code class="docutils literal notranslate"><span class="pre">session</span></code> variant:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-2746"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<h2 class="mk mk-add" data-mk="h-2701">Live full-duplex serving</h2>
+<p class="mk mk-add" data-mk="h-2735">Start a realtime server with the <code class="docutils literal notranslate"><span class="pre">session</span></code> variant:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-2930"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>kyutai/moshiko-pytorch-bf16<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--variant<span class="w"> </span>session<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable-realtime<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-3299">Check readiness in another terminal:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-3406"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/v1/realtime/capabilities
+<p class="mk mk-add" data-mk="h-3483">Check readiness in another terminal:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-3590"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/v1/realtime/capabilities
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-3546">Continue when this returns JSON containing <code class="docutils literal notranslate"><span class="pre">&quot;native_full_duplex&quot;:true</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;native_unit_ms&quot;:80</span></code> (with no <code class="docutils literal notranslate"><span class="pre">voices</span></code> field). To talk to the server in a browser, launch the realtime playground:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-4046"><span></span>python<span class="w"> </span>playground/realtime/app.py<span class="w"> </span>--api-base<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
+<p class="mk mk-add" data-mk="h-3730">Continue when this returns JSON containing <code class="docutils literal notranslate"><span class="pre">&quot;native_full_duplex&quot;:true</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;native_unit_ms&quot;:80</span></code> (with no <code class="docutils literal notranslate"><span class="pre">voices</span></code> field). To talk to the server in a browser, launch the realtime playground:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-4230"><span></span>python<span class="w"> </span>playground/realtime/app.py<span class="w"> </span>--api-base<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-4301">See <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#native-full-duplex-personaplex"><span class="std std-ref">Full-Duplex Guide</span></a> for session flags, concurrency settings, and the <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> protocol.</p>
+<p class="mk mk-add" data-mk="h-4485">See <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#native-full-duplex-personaplex"><span class="std std-ref">Full-Duplex Guide</span></a> for session flags, concurrency settings, and the <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> protocol.</p>
 </section>
 <section id="h-offline-and-http-serving">
-<h2 class="mk mk-add" data-mk="h-4679">Offline and HTTP serving</h2>
-<p class="mk mk-add" data-mk="h-4713">Run one caller recording directly:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-4818"><span></span>python<span class="w"> </span>examples/run_personaplex.py<span class="w"> </span><span class="se">\</span>
+<h2 class="mk mk-add" data-mk="h-4863">Offline and HTTP serving</h2>
+<p class="mk mk-add" data-mk="h-4897">Run one caller recording directly:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-5002"><span></span>python<span class="w"> </span>examples/run_personaplex.py<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>kyutai/moshiko-pytorch-bf16<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--audio<span class="w"> </span>/path/to/caller.wav<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--out<span class="w"> </span>reply.wav
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-5290">Or serve offline HTTP endpoints (<code class="docutils literal notranslate"><span class="pre">/generate</span></code> and <code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code>):</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-5580"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>kyutai/moshiko-pytorch-bf16<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+<p class="mk mk-add" data-mk="h-5474">Or serve offline HTTP endpoints (<code class="docutils literal notranslate"><span class="pre">/generate</span></code> and <code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code>):</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-5764"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>kyutai/moshiko-pytorch-bf16<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-5887"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/v1/chat/completions<span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">'{</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-6071"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/v1/chat/completions<span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">  "model": "kyutai/moshiko-pytorch-bf16",</span>
 <span class="s1">  "messages": [{"role": "user", "content": ""}],</span>
 <span class="s1">  "audios": ["/path/to/caller.wav"],</span>
@@ -129,14 +129,14 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 </div>
 </section>
 <section id="h-differences-from-personaplex">
-<h2 class="mk mk-add" data-mk="h-6544">Differences from PersonaPlex</h2>
-<p class="mk mk-add" data-mk="h-6582">Moshi runs with the reference Moshi server’s framing and prompt rules:</p>
+<h2 class="mk mk-add" data-mk="h-6728">Differences from PersonaPlex</h2>
+<p class="mk mk-add" data-mk="h-6766">Moshi runs with the reference Moshi server’s framing and prompt rules:</p>
 <ul class="simple">
-<li><p class="mk mk-add" data-mk="h-6684"><strong>No voice or role prompt.</strong> Each conversation starts from one frame with every stream at its initial token. Requests setting <code class="docutils literal notranslate"><span class="pre">voice</span></code>, <code class="docutils literal notranslate"><span class="pre">instructions</span></code>, or <code class="docutils literal notranslate"><span class="pre">text_prompt</span></code> return HTTP 400, and launching a session server with <code class="docutils literal notranslate"><span class="pre">--voice</span></code> or <code class="docutils literal notranslate"><span class="pre">--instructions</span></code> fails at startup. Realtime sessions ignore client <code class="docutils literal notranslate"><span class="pre">instructions</span></code> and advertise no voices.</p></li>
-<li><p class="mk mk-add" data-mk="h-7492"><strong>Zero-lag caller framing.</strong> The caller’s first 80 ms frame is skipped and Mimi encodes from the second frame, so each caller frame is read one frame earlier than PersonaPlex reads it.</p></li>
-<li><p class="mk mk-add" data-mk="h-7706"><strong>Output length.</strong> A realtime session’s first unit returns no audio and every later unit returns 80 ms. An offline reply is two frames (160 ms) shorter than the caller recording.</p></li>
+<li><p class="mk mk-add" data-mk="h-6868"><strong>No voice or role prompt.</strong> Each conversation starts from one frame with every stream at its initial token. Requests setting <code class="docutils literal notranslate"><span class="pre">voice</span></code>, <code class="docutils literal notranslate"><span class="pre">instructions</span></code>, or <code class="docutils literal notranslate"><span class="pre">text_prompt</span></code> return HTTP 400, and launching a session server with <code class="docutils literal notranslate"><span class="pre">--voice</span></code> or <code class="docutils literal notranslate"><span class="pre">--instructions</span></code> fails at startup. Realtime sessions ignore client <code class="docutils literal notranslate"><span class="pre">instructions</span></code> and advertise no voices.</p></li>
+<li><p class="mk mk-add" data-mk="h-7676"><strong>Zero-lag caller framing.</strong> The caller’s first 80 ms frame is skipped and Mimi encodes from the second frame, so each caller frame is read one frame earlier than PersonaPlex reads it.</p></li>
+<li><p class="mk mk-add" data-mk="h-7890"><strong>Output length.</strong> A realtime session’s first unit returns no audio and every later unit returns 80 ms. An offline reply is two frames (160 ms) shorter than the caller recording.</p></li>
 </ul>
-<p class="mk mk-add" data-mk="h-7916">Sampling parameters, opt-in FP8 weights/KV, CUDA graph flags, non-CUDA backends, and unit tests are shared with <a class="reference internal" href="../../../cookbook/personaplex.html"><span class="std std-doc">PersonaPlex</span></a>.</p>
+<p class="mk mk-add" data-mk="h-8100">Sampling parameters, opt-in FP8 weights/KV, CUDA graph flags, non-CUDA backends, and unit tests are shared with <a class="reference internal" href="../../../cookbook/personaplex.html"><span class="std std-doc">PersonaPlex</span></a>.</p>
 </section>
 </section></div></div></section></div><script type="application/json" id="partners">[]</script><script>
 (function () {
