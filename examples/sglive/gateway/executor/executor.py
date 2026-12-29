@@ -1458,12 +1458,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 )
                                 started = time.perf_counter()
                                 continue
-                        elif (
-                            action["action"] == "type"
-                            and last_typed
-                            and STYLE == "line"
-                            and not DESKTOP
-                        ):
+                        elif action["action"] == "type" and last_typed and not DESKTOP:
                             # Note (Jiaxin Deng): type replaces the focused field, so this one would erase the text before it.
                             break
                         else:

@@ -1242,6 +1242,49 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 await agent.run("Submit the form")
         page.keyboard.press.assert_awaited_once_with("Enter")
 
+    async def test_browser_looks_again_before_a_second_type_tool(self) -> None:
+        """Two replacements in one batch overwrote the first field before the model could select the next one."""
+        page = unfocused_page()
+        agent = Executor(
+            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
+        )
+        agent.may_act.set()
+        calls = [
+            {
+                "index": index,
+                "id": f"field-{index}",
+                "function": {"name": "type", "arguments": json.dumps({"text": text})},
+            }
+            for index, text in enumerate(("Wednesday", "Friday"))
+        ]
+        streams = iter(
+            [
+                event({"tool_calls": calls}, "tool_calls"),
+                event({"content": "<function=ignore></function>"}, "stop"),
+            ]
+        )
+        requests: list[bytes] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            requests.append(request.content)
+            return httpx.Response(200, text=next(streams))
+
+        with (
+            patched("executor", "STYLE", "tools"),
+            patched("executor", "DESKTOP", False),
+            patch.object(agent, "screenshot", side_effect=[b"one", b"two"]),
+            patched("executor", "looks_same", return_value=False),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(respond)
+            ) as client:
+                agent.http = client
+                await agent.run("Fill in the start and end dates")
+        page.keyboard.type.assert_awaited_once_with("Wednesday")
+        assistant, result = json.loads(requests[1])["messages"][-3:-1]
+        self.assertEqual([call["id"] for call in assistant["tool_calls"]], ["field-0"])
+        self.assertEqual(result["tool_call_id"], "field-0")
+
     async def test_native_action_reports_final_usage(self) -> None:
         """A server can report token counts only after the last tool call."""
         page, emit = unfocused_page(), AsyncMock()
