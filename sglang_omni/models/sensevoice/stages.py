@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 import torch
 from sentencepiece import SentencePieceProcessor
 
@@ -37,8 +38,17 @@ MAX_RESAMPLE_KERNEL_ELEMENTS = 1 << 20
 
 
 def decode_clip(payload: StagePayload) -> torch.Tensor:
-    source = police_request_audio(resolve_audio_source(payload))
-    audio, sample_rate = decode_audio(source, source_name="SenseVoiceSmall")
+    source = resolve_audio_source(payload)
+    try:
+        audio, sample_rate = decode_audio(
+            police_request_audio(source), source_name="SenseVoiceSmall"
+        )
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        # note (Haoyang Ping): Both the connector and HTTP client can include a signed URL in their errors.
+        if isinstance(source, str) and source.startswith(("http://", "https://")):
+            raise ValueError("could not load remote audio") from None
+        else:
+            raise
     # note (Haoyang Ping): Bound the filter bank before allocating it. Even a short 16001 Hz clip would need 256 million coefficients.
     if (
         sample_rate <= 0
