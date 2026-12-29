@@ -431,33 +431,35 @@ async def client_socket(socket: WebSocket) -> None:
                         gateway.tabs.page.app = str(event.get("app") or "")[
                             :MAX_APP_CHARACTERS
                         ]
-                    if await gateway.open_conversation(
+                    text = event["text"]
+                    # A reply belongs to the question's conversation, even if the page has no conversation id.
+                    target = event.get("question_id") if sender is not None else None
+                    if target is not None and is_stop(text):
+                        target = None
+                    if target:
+                        accepted = await gateway.answer_question(target, text)
+                    elif target == 0 and gateway.current_question_id() is not None:
+                        accepted = False
+                    elif await gateway.open_conversation(
                         valid_request_id(event.get("conversation")), client=socket
                     ):
-                        text = event["text"]
-                        # Zero is a command. Clients without a snapshot keep their usual routing.
-                        has_snapshot = sender is not None and "question_id" in event
-                        if not has_snapshot or is_stop(text):
+                        # A question can also appear while we switch conversations.
+                        accepted = (
+                            target is None or gateway.current_question_id() is None
+                        )
+                        if accepted:
                             gateway.start_text(text, received, event.get("id"))
-                        elif event["question_id"] != (
-                            gateway.current_question_id() or 0
-                        ):
-                            notice = {"type": "question_changed", "text": text}
-                            writable = sender.enqueue(
-                                notice["type"], json.dumps(notice)
-                            )
-                            if writable is not None:
-                                await writable.wait()
-                            else:
-                                pass
-                        elif event["question_id"]:
-                            await gateway.answer_question(event["question_id"], text)
-                        else:
-                            gateway.start_text(text, received, event.get("id"))
-                    elif request := valid_request_id(event.get("id")):
-                        await gateway.broadcast({"type": "ended", "request": request})
                     else:
-                        pass
+                        if request := valid_request_id(event.get("id")):
+                            await gateway.broadcast(
+                                {"type": "ended", "request": request}
+                            )
+                        continue
+                    if not accepted:
+                        notice = {"type": "question_changed", "text": text}
+                        writable = sender.enqueue(notice["type"], json.dumps(notice))
+                        if writable is not None:
+                            await writable.wait()
                 elif event["type"] == "composing":
                     if event.get("on") is True:
                         gateway.composing_clients.add(socket)
