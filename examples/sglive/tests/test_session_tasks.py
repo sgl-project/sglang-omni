@@ -4101,3 +4101,45 @@ def test_a_correction_knows_about_a_step_that_it_cut_off(
             assert await ticked(page) == []
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("verdict", "confirmed"),
+    [
+        ("ignore", True),
+        ("other", True),
+        ("progress", True),
+        ("stop", False),
+        ("change", False),
+        ("lost", False),
+    ],
+)
+def test_side_talk_releases_a_send_without_waiting_for_the_full_transcript(
+    monkeypatch: pytest.MonkeyPatch, verdict: str, confirmed: bool
+) -> None:
+    """A side remark must not hold a send until the speaker falls silent."""
+
+    async def run() -> None:
+        async with session(ORDER_PAGE, [True]) as (gateway, client, _):
+
+            async def judge(*context) -> str:
+                if verdict == "lost":
+                    raise httpx.ReadTimeout("no answer")
+                return verdict
+
+            async def reply(prompt: str, step: int) -> str:
+                if step == 1:
+                    await begin_talking(gateway)
+                    await keep_talking(gateway, seconds=2.0)
+                    return "click 300 300 Submit order"
+                else:
+                    return "done"
+
+            gateway.transcribe = AsyncMock(return_value="what is for dinner")
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(first_words, "judge_for_task", judge)
+            gateway.start_text("submit the order", 0)
+            await asyncio.sleep(2.5)
+            assert bool(client.of("confirm_request")) == confirmed
+
+    asyncio.run(run())

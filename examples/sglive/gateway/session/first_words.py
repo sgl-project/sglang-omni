@@ -58,6 +58,7 @@ class FirstWords(AsrPartials):
     async def judge(self, text: str) -> None:
         gateway = self.gateway
         may_act = gateway.executor.may_act
+        generation = may_act.generation
         try:
             verdict = await judge_for_task(
                 gateway.http,
@@ -72,7 +73,14 @@ class FirstWords(AsrPartials):
             )
         except (httpx.HTTPError, ValueError, PlaywrightError):
             return
+        if generation != may_act.generation:
+            return
         if verdict in ("stop", "change") and not may_act.understood.is_set():
             may_act.clear()
+        elif not may_act.understood.is_set():
+            # A side remark, an unrelated request, or a progress question is
+            # not a stop or a change: the steps that were waiting may go on.
+            # A failed judgement returns above and never releases a dangerous step.
+            may_act.set()
         else:
             pass
