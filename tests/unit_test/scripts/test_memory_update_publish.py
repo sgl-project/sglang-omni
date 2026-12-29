@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for publishing a memory update. Git runs on temporary repositories; GitHub is faked."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from scripts.memory_update import __main__ as cli
+from scripts.memory_update import publish
+
+RUN = {
+    "run_id": "20261228T000000Z",
+    "model": "secret-model",
+    "pull_requests": [1, 2, 3],
+    "prs_merged_from": "2026-11-28",
+    "prs_merged_until": "2026-12-28",
+    "applied": 1,
+}
+CHANGE = {
+    "status": "applied",
+    "action": "add",
+    "rule_id": "new-rule",
+    "reason": "new_convention",
+    "detail": "Ask @someone <!-- hidden",
+    "evidence": [{"pull_request": 1, "kind": "comment", "quote": "a `quote`\n## x"}],
+}
+REJECTED = {**CHANGE, "status": "rejected", "rule_id": "rejected-rule"}
+REPOSITORY = "o/r"
+
+
+def run_git(root: Path, *arguments: str) -> str:
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    return subprocess.run(
+        ["git", "-C", str(root), *identity, *arguments],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def checkout(tmp_path: Path, monkeypatch) -> Path:
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "t@example.com")
+    remote, root = tmp_path / "remote.git", tmp_path / "checkout"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    (root / "memory.md").write_text("old\n")
+    run_git(root, "add", ".")
+    run_git(root, "commit", "-q", "-m", "first")
+    run_git(root, "remote", "add", "origin", str(remote))
+    run_git(root, "push", "-q", "origin", "main")
+    # The GitHub address resolves to the local remote, so nothing leaves the machine.
+    run_git(
+        root,
+        "config",
+        f"url.{remote}.insteadOf",
+        f"https://github.com/{REPOSITORY}.git",
+    )
+    return root
+
+
+def test_publish_pushes_only_the_memory_and_opens_a_pull_request(checkout, monkeypatch):
+    calls: list[list[str]] = []
+    monkeypatch.setattr(publish, "head_reference", lambda *_: "fork:branch")
+    monkeypatch.setattr(publish, "run_gh", lambda a: calls.append(a) or "https://pr\n")
+    memory = checkout / "memory.md"
+    memory.write_text("new\n")
+    (checkout / "other.txt").write_text("not mine\n")
+    url = publish.publish(checkout, memory, REPOSITORY, "origin", [RUN, CHANGE])
+    branch = f"memory-update/{RUN['run_id']}"
+    assert url == "https://pr"
+    assert run_git(checkout, "ls-remote", "--heads", "origin", branch)
+    changed = run_git(checkout, "diff", "--name-only", "main", branch)
+    assert changed == "memory.md"
+    assert calls[0][:2] == ["pr", "create"] and "fork:branch" in calls[0]
+
+
+def test_the_body_keeps_internal_details_out_and_neutralises_text():
+    body = publish.render_body([RUN, CHANGE, REJECTED])
+    assert "## Motivation" in body and "## Modifications" in body
+    assert "secret-model" not in body and "rejected-rule" not in body
+    assert "@someone" not in body and "<!--" not in body and "\n## x" not in body
+
+
+def test_check_ready(checkout, monkeypatch):
+    open_prs: list[dict] = []
+    monkeypatch.setattr(publish, "run_gh", lambda _: json.dumps(open_prs))
+    publish.check_ready(checkout, REPOSITORY)
+    open_prs.append({"number": 5, "headRefName": "memory-update/x"})
+    with pytest.raises(publish.PublishError, match="#5 is still open"):
+        publish.check_ready(checkout, REPOSITORY)
+    (checkout / "memory.md").write_text("edited\n")
+    with pytest.raises(publish.PublishError, match="local changes"):
+        publish.check_ready(checkout, REPOSITORY)
+    run_git(checkout, "commit", "-q", "-am", "ahead of main")
+    with pytest.raises(publish.PublishError, match="current main"):
+        publish.check_ready(checkout, REPOSITORY)
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("git@github.com:o/r.git", "b"),
+        ("https://github.com/O/R", "b"),
+        ("https://github.com/me/r.git", "me:b"),
+    ],
+)
+def test_head_reference(checkout, url, expected):
+    run_git(checkout, "remote", "add", "target", url)
+    assert publish.head_reference(checkout, "target", REPOSITORY, "b") == expected
+
+
+def test_no_applied_change_publishes_nothing(monkeypatch):
+    monkeypatch.setattr(cli, "publish", lambda *_: pytest.fail("must not publish"))
+    assert cli.publish_changes(None, [{**RUN, "applied": 0}]) is None
