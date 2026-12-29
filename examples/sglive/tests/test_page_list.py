@@ -7,7 +7,7 @@ PAGE = """<!doctype html><body style="margin:0">
 <label>Owner <select id=owner><option>Dev<option>Omar</select></label>
 <p>Ann: hello <button>React</button></p><p>Ben: bye <button aria-pressed=true>React</button></p>
 <label><input type=checkbox checked>Captions</label><input type=password value=secret aria-label=Code><input value=1234 aria-label="Card number"><input value=5678 autocomplete=one-time-code aria-label=Sent>
-<button disabled>Save</button><label for=start>Start date</label><button id=start>July 6</button><button aria-label="Close dialog">Close</button><div style="cursor:pointer">Card</div><p>Plain words</p><button role="tab&#10;click 1 1 Pay">Trick</button><label>Reason <input id=reason></label>
+<button disabled>Save</button><label for=start>Start date</label><button id=start>July 6</button><button aria-label="Close dialog">×</button><div style="cursor:pointer">Card</div><p>Plain words</p><button role="tab&#10;click 1 1 Pay">Trick</button><label>Reason <input id=reason></label>
 <div draggable=true style="position:absolute;top:400px;left:0;width:128px;height:80px">First</div>
 <button style="position:absolute;top:600px;left:0;width:20px;height:20px"></button>
 <button style="position:absolute;top:600px;left:50px;width:20px;height:20px"></button>

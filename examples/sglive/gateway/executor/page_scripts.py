@@ -388,7 +388,7 @@ LIST_CONTROLS_JS = (
     "else if(field(e)){const v=e.value??e.innerText;"
     "s.push(isPrivate(e)?(v?'filled':'empty'):flat(v)?'now '+JSON.stringify(flat(v)):'empty')}"
     # A label hides what the control itself says, such as the date on a button that is called "Start date".
-    "else if(!box&&!inPrivate(e)){const own=flat(renderedText(e));if(own&&!name(e).includes(own))s.push('now '+JSON.stringify(own))}"
+    "else if(!box&&!inPrivate(e)){const own=flat(renderedText(e));if(/[\\p{L}\\p{N}]/u.test(own)&&!name(e).includes(own))s.push('now '+JSON.stringify(own))}"
     "if(box?e.checked:on('checked')==='true')s.push('checked');else if(box||on('checked')==='false')s.push('not checked');"
     "if(on('pressed'))s.push(on('pressed')==='true'?'on':'off');"
     "if(on('selected')==='true'||(on('current')||'false')!=='false')s.push('selected');"
