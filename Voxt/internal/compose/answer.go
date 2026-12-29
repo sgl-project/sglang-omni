@@ -461,22 +461,20 @@ func partialTagSuffix(s, tag string) int {
 }
 
 // ParseAnswer reads a model's JSON answer {title, content}: the object
-// may sit in a code fence or among other text. ok is false when there is
-// no such object; the caller then takes the text as it is (Clean),
-// without a title. An object whose content is empty is an empty answer.
-// Input is the user's source text and instruction, whose own markers stay.
+// may sit in a code fence or among other text, and may be broken
+// (brokenAnswer). ok is false when there is no such object; the caller
+// then takes the text as it is (Clean), without a title. An object whose
+// content is empty is an empty answer. Input is the user's source text
+// and instruction, whose own markers stay.
 func ParseAnswer(text string, input ...string) (Answer, bool) {
-	raw := extractObject(text)
-	if raw == "" {
-		return Answer{}, false
-	}
 	var fields map[string]json.RawMessage
 	var a Answer
-	if json.Unmarshal([]byte(raw), &fields) != nil || json.Unmarshal([]byte(raw), &a) != nil {
-		return Answer{}, false
-	}
-	if _, ok := fields["content"]; !ok {
-		return Answer{}, false
+	raw := []byte(extractObject(text))
+	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(raw, &a) != nil || fields["content"] == nil {
+		var ok bool
+		if a, ok = brokenAnswer(text, input...); !ok {
+			return Answer{}, false
+		}
 	}
 	a.Title = strings.TrimSpace(strings.Trim(strings.TrimSpace(stripPartialInputTags(stripControlMarkup(a.Title, input...), input...)), `"“”#*`))
 	a.Content = strings.TrimSpace(stripPartialInputTags(stripControlMarkup(a.Content, input...), input...))

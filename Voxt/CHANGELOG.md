@@ -135,6 +135,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Retry and Transcribe again keep the end of a very long recording**: with a local Qwen3-ASR model, the text of a recording of about 40 minutes or more (less in some languages) could stop early. History showed it as done all the same, and a recording kept only for Retry was then deleted. Voxt now recognises it to the end.
 - **Ending a meeting just after pausing it** (#5474): pressing End while the pause was still stopping the recording failed with “meeting: not found” and left the meeting paused. The meeting now ends.
 - **A meeting summary cut short is still read** (#5339): when the language model stopped at its output limit before the summary ended, the summary showed as raw JSON titled “Transcript Summary”. It now shows the title, the text and the to-dos as far as they came.
+- **A Rewrite answer in broken JSON is still read**: with nothing selected, when the language model stopped at its output limit, left out the last brace, or did not escape a line break, a quote or a backslash, you got raw JSON instead of the text. You now get the title and the text as far as they came.
 - **Long press stops the recording on release again** (#5274): with "Return finishes a recording" on, letting go of a shortcut set to Long press left the recording running until you pressed it again.
 - **Dvorak and Turkish F keyboard layouts** (#6015): Voxt pressed ⌘V and ⌘C at their places on a U.S. keyboard, where these layouts can have other shortcuts. Dictated text was then not inserted, and reading the selected text could paste over it (Turkish F) or cut it (Dvorak – Right-Handed). Voxt now presses the keys of the layout in use.
 - **Memory in power-saving meetings**: with speaker labels on, Voxt no longer uses more and more memory the longer the meeting lasts.
@@ -265,6 +266,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **“重试”和“重新识别”不再丢掉很长录音的结尾**：用本地的 Qwen3-ASR 时，约 40 分钟以上的录音（有些语言更短）可能只识别出前面的部分，历史里却显示完成，只为重试保留的录音随后也被删掉。现在会一直识别到录音结束。
 - **暂停后马上结束会议**（#5474）：暂停还在停止录音时点“结束”，会提示“meeting: not found”，会议停在暂停状态。现在会议会正常结束。
 - **被截断的会议摘要也能读出**（#5339）：语言模型写到输出上限、摘要没写完就停下时，摘要会原样显示成 JSON，标题是“Transcript Summary”。现在显示已经写出的标题、正文和待办。
+- **改写的回答 JSON 不完整时也能读出**：没有选中文字时，如果语言模型写到输出上限停下、漏了最后一个花括号，或者换行、引号、反斜杠没有转义，得到的会是原始 JSON，而不是正文。现在会给出已经写出的标题和正文。
 - **长按快捷键松开后会停止录音**（#5274）：打开“按回车结束录音”时，松开设为“长按”的快捷键后录音不会停，要再按一次才结束。
 - **Dvorak（德沃夏克）、土耳其 F 键盘布局**（#6015）：Voxt 原来总在美式键盘的位置按 ⌘V 和 ⌘C，在这些布局里，那里可能是别的快捷键。这时口述的文字插不进去，读取选中的文字还可能把剪贴板里的内容粘贴上去盖掉它（土耳其 F），或者把它剪切掉（Dvorak 右手布局）。现在会按当前布局里对应的键。
 - **省电会议模式的内存**：打开说话人标注后，会议越长占用内存越多的问题已修复。
