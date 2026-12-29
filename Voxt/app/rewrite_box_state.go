@@ -314,14 +314,21 @@ const (
 )
 
 // boxFrame is where the box's window sits: at the voice panel's place, as
-// the answer card is (overlayFrame).
+// the answer card is (overlayFrame). The result's left edge follows the same
+// shared rule as the other cards.
 func (a *app) boxFrame() mygo.Rectangle {
 	w, h := a.boxFace()
-	frame := a.voiceFrame(a.box.area, w, h)
+	sizeKey := ""
 	if a.box.resize.edges != 0 {
-		return a.box.resize.resizedFrame(frame) // on the screen once let go
+		sizeKey = a.box.resize.key // an active box resize always owns its frame
 	}
-	return frame
+	return a.cardWindowFrame(cardPlacement{
+		area: a.box.area, mode: ovAnswer, previousMode: ovAnswer,
+		width: w, height: h, shown: a.box.shown,
+		previousWidth: a.box.frame.Width - 2*layout.Pad, previousFrame: a.box.frame,
+		resize: a.box.resize, sizeKey: sizeKey,
+		sessionID: a.ov.projection.view.SessionID,
+	})
 }
 
 // boxDragged keeps where the user dragged the card to (its face drags

@@ -29,11 +29,7 @@ type overlayState struct {
 		live       liveFace
 		// resultLeft keeps a compact preview's left edge when its result grows
 		// to fit the controls. It belongs to one session and ends on a drag.
-		resultLeft struct {
-			session string
-			x       int
-			ok      bool
-		}
+		resultLeft   cardResultLeft
 		textW        map[ovSized]ovMeasured
 		area         mygo.Rectangle
 		cardHover    bool // the pointer is over the answer card: its letter keys bind
@@ -312,18 +308,47 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 	return model
 }
 
+type cardResultLeft struct {
+	session string
+	x       int
+	ok      bool
+}
+
+// cardPlacement is the previous and current geometry of one card window.
+// The overlay and Rewrite's box share the placement and result-left rules.
+type cardPlacement struct {
+	area               mygo.Rectangle
+	mode, previousMode overlayMode
+	width, height      int
+	shown              bool
+	previousWidth      int
+	previousFrame      mygo.Rectangle
+	resize             cardResize
+	sizeKey            string
+	sessionID          string
+}
+
 func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
-	frame := a.voiceFrame(a.ov.area, width, height)
-	if r := a.ov.resize; r.edges != 0 && r.key == (answerCardWindow{a}).sizeKey() {
+	return a.cardWindowFrame(cardPlacement{
+		area: a.ov.area, mode: mode, previousMode: a.ov.mode,
+		width: width, height: height, shown: a.ov.shown,
+		previousWidth: a.ov.w, previousFrame: a.ov.frame,
+		resize: a.ov.resize, sizeKey: (answerCardWindow{a}).sizeKey(),
+		sessionID: a.ov.projection.view.SessionID,
+	})
+}
+
+func (a *app) cardWindowFrame(p cardPlacement) mygo.Rectangle {
+	frame := a.voiceFrame(p.area, p.width, p.height)
+	if r := p.resize; r.edges != 0 && r.key == p.sizeKey {
 		a.ov.resultLeft.ok = false
-		return a.ov.resize.resizedFrame(frame) // on the screen once let go
+		return r.resizedFrame(frame) // on the screen once let go
 	}
-	if mode != ovAnswer || a.prefs.Overlay.LiveLines {
+	if p.mode != ovAnswer || a.prefs.Overlay.LiveLines {
 		a.ov.resultLeft.ok = false
 		return frame
 	}
-	sessionID := a.ov.projection.view.SessionID
-	if a.ov.resultLeft.ok && a.ov.resultLeft.session != sessionID {
+	if a.ov.resultLeft.ok && a.ov.resultLeft.session != p.sessionID {
 		a.ov.resultLeft.ok = false
 	}
 	if a.hold.on {
@@ -333,20 +358,16 @@ func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
 	switch {
 	case a.ov.resultLeft.ok:
 		frame.X = a.ov.resultLeft.x
-	case a.ov.shown && a.ov.w > 0 && width > a.ov.w && (a.ov.mode == ovRecording || a.ov.mode == ovAnswer):
+	case p.shown && p.previousWidth > 0 && p.width > p.previousWidth && (p.previousMode == ovRecording || p.previousMode == ovAnswer):
 		// The measured controls can widen a compact result once. Grow from its
 		// preview's left edge instead of recentering the whole card.
-		frame.X = a.ov.frame.X
-		a.ov.resultLeft = struct {
-			session string
-			x       int
-			ok      bool
-		}{sessionID, frame.X, true}
+		frame.X = p.previousFrame.X
+		a.ov.resultLeft = cardResultLeft{session: p.sessionID, x: frame.X, ok: true}
 	}
 	// resultLeft replaces the centred frame after voiceFrame kept it on the
 	// screen. Apply that rule again: a card at the right edge moves left when
 	// its content needs more room.
-	return a.onScreen(frame, a.ov.area)
+	return a.onScreen(frame, p.area)
 }
 
 // overlayDraggedTo takes the window the user holds at bounds.
