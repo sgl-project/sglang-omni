@@ -897,6 +897,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     review_enabled,
                 )
                 noted_result = None
+                newly_unnoted_page = None
                 if MACOS or CLIENT:
                     # A small change stays comparable: told nothing after a switch renamed itself, the model clicked it back.
                     previous_shot, was_relisted = comparable_previous(
@@ -1265,6 +1266,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         # A click or a shortcut that switches windows is only seen afterwards, too late to hold it.
                         self.noted.add(left_page)
                         self.unnoted[left_page] = left_label
+                        newly_unnoted_page = left_page
                 started = time.perf_counter()
                 if MACOS and self.native_draft_target is not None:
                     if (
@@ -2792,6 +2794,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         self.tabs.dialogs = dialogs + self.tabs.dialogs
                     if noted_result is not None:
                         noted_result[0]["content"] = noted_result[1]
+                    if newly_unnoted_page is not None:
+                        self.noted.remove(newly_unnoted_page)
+                        self.unnoted.pop(newly_unnoted_page)
+                    else:
+                        pass
                     steps_left.append(step)
                     continue
                 if terminal_only:
