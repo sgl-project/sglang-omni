@@ -6034,4 +6034,4 @@ def test_native_settle_receives_the_action_region(monkeypatch):
     monkeypatch.setattr(Executor, "native_settle", settle)
     two_acts_on_a_mac(monkeypatch, "click 700 600 Old", new_corner)
     region = settle.await_args.args[2]
-    assert region is not None and region[0] < 700 / 1000 < region[2]
+    assert region == pytest.approx((0.6625, 0.54, 0.7375, 0.66))

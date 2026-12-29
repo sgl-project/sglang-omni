@@ -7686,6 +7686,7 @@ def quartz_page(monkeypatch: pytest.MonkeyPatch):
         macos_input.Q.kCGEventLeftMouseDragged: "drag",
         macos_input.Q.kCGEventKeyDown: "key",
         macos_input.Q.kCGEventKeyUp: "release",
+        macos_input.Q.kCGEventFlagsChanged: "modifier",
         macos_input.Q.kCGEventScrollWheel: "wheel",
     }
     monkeypatch.setattr(
@@ -7847,6 +7848,66 @@ def test_a_click_hovers_and_holds_so_a_game_sees_it(quartz_page) -> None:
     page, target, log = quartz_page
     asyncio.run(page.act(target, {"action": "click", "x": 500, "y": 500}))
     assert log == ["move", macos_input.HOVER_S, "down", macos_input.HOLD_S, "up"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "kind,role,modifiers,approved,fast",
+    [
+        ("click", "button", "", True, True),
+        ("click", "button", "", False, False),
+        ("click", "canvas", "", True, False),
+        ("click", "button", "command", True, False),
+        ("double_click", "button", "", True, False),
+    ],
+)
+def test_pointer_timing_requires_an_approved_control(
+    quartz_page, monkeypatch, kind, role, modifiers, approved, fast
+):
+    page, target, log = quartz_page
+    control = {"role": role, "name": "Save", "element": "control"}
+    hits = (("control", "Save"),) if approved else None
+    monkeypatch.setattr(page, "press_listed", AsyncMock(return_value=False))
+    monkeypatch.setattr(page, "settled_action_hits", AsyncMock(return_value=hits))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
+    monkeypatch.setattr(macos, "bundle_id", lambda pid: "")
+    asyncio.run(
+        page.act(
+            target,
+            {"action": kind, "x": 500, "y": 500, "modifiers": modifiers},
+            control,
+            expected_hits=hits,
+        )
+    )
+    assert (macos_input.FAST_HOVER_S if fast else macos_input.HOVER_S) in log
+    assert (macos_input.FAST_HOLD_S if fast else macos_input.HOLD_S) in log
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_fast_pointer_revalidates_after_hover(quartz_page, monkeypatch):
+    page, target, log = quartz_page
+    control = {"role": "button", "name": "Save", "element": "control"}
+    monkeypatch.setattr(page, "press_listed", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        page,
+        "settled_action_hits",
+        AsyncMock(
+            side_effect=[(("control", "Save"),), (("control", "Save"),), (None,)]
+        ),
+    )
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
+    monkeypatch.setattr(macos, "bundle_id", lambda pid: "")
+    with pytest.raises(PlaywrightError, match="target changed"):
+        asyncio.run(
+            page.act(
+                target,
+                {"action": "click", "x": 500, "y": 500},
+                control,
+                expected_hits=(("control", "Save"),),
+            )
+        )
+    assert macos_input.FAST_HOVER_S in log
+    assert "down" not in log
 
 
 @pytest.fixture

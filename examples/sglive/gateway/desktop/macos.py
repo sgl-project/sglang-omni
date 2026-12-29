@@ -29,6 +29,8 @@ from gateway.desktop.macos_app_lookup import (
     find_app_by_display_name,
 )
 from gateway.desktop.macos_input import (
+    FAST_HOLD_S,
+    FAST_HOVER_S,
     NATIVE_DISPATCH,
     InputMonitor,
     click,
@@ -2276,11 +2278,27 @@ class DesktopPage:
                         # press_listed checked the old place and found the same control here.
                         expected_hits = await self.settled_action_hits(target, action)
                     await still_ours()
+                    fast = (
+                        kind == "click"
+                        and not held
+                        and control is not None
+                        and expected_hits is not None
+                        and bool(expected_hits)
+                        and expected_hits[0] is not None
+                        and control["role"] in ax.SAME_ANYWHERE
+                        and bool(control["name"])
+                        and expected_hits[0][0] == control["element"]
+                    )
                     await click(
                         *target.point(action["x"], action["y"]),
                         double,
                         page_is_ours,
                         modifier_flags(held),
+                        **(
+                            {"hover_s": FAST_HOVER_S, "hold_s": FAST_HOLD_S}
+                            if fast
+                            else {}
+                        ),
                     )
                     execution_method = "pointer"
                     # A click on a listed control or one that adds to a selection does not choose a place to type.
