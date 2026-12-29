@@ -39,6 +39,7 @@ func freshAccessibility() (bool, error) {
 
 type accessibilityWatch struct {
 	probe              func() (bool, error)
+	generation         uint64
 	watching, checking bool
 	reported, revoked  bool
 }
@@ -47,7 +48,11 @@ type accessibilityWatch struct {
 // change, permission request or helper notification.
 func (a *app) reportAccessibility(trusted bool) {
 	w := &a.accessWatch
-	w.reported = trusted
+	// A revoke and re-grant can both arrive before a probe finishes.
+	if w.reported != trusted {
+		w.reported = trusted
+		w.generation++
+	}
 	a.perms.access = trusted && !w.revoked
 	if trusted && w.revoked && !w.watching {
 		a.verifyAccessibility()
@@ -63,12 +68,12 @@ func (a *app) verifyAccessibility() {
 		return
 	}
 	w.checking = true
-	probe := w.probe
+	probe, generation := w.probe, w.generation
 	a.async(func() {
 		granted, err := probe()
 		a.post(func() {
 			w.checking = false
-			if err == nil && w.reported && !a.quitting {
+			if err == nil && w.generation == generation && !a.quitting {
 				w.revoked = !granted
 				a.perms.access = granted
 			}

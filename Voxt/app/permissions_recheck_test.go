@@ -88,22 +88,42 @@ func TestPermissionsAccessibilityPendingCheck(t *testing.T) {
 	a := &app{}
 	var pending []func()
 	a.postQueue = func(fn func()) { pending = append(pending, fn) }
+	finish := func() {
+		t.Helper()
+		if len(pending) != 1 {
+			t.Fatalf("expected one outstanding check, got %d", len(pending))
+		}
+		pending[0]()
+		pending = nil
+	}
 	a.accessWatch.probe = func() (bool, error) { return true, nil }
 	a.reportAccessibility(true)
 	a.verifyAccessibility()
 	a.verifyAccessibility()
-	if len(pending) != 1 {
-		t.Fatalf("expected one outstanding check, got %d", len(pending))
-	}
 	a.reportAccessibility(false)
-	pending[0]()
+	finish()
 	if a.perms.access || a.accessWatch.checking {
 		t.Fatal("late success overrode a newer denial or blocked the next check")
+	}
+	a.accessWatch.probe = func() (bool, error) { return false, nil }
+	a.reportAccessibility(true)
+	a.verifyAccessibility()
+	a.reportAccessibility(false)
+	a.reportAccessibility(true)
+	finish()
+	if !a.perms.access || a.accessWatch.revoked {
+		t.Fatal("late denial overrode a new grant")
+	}
+	a.verifyAccessibility()
+	a.reportAccessibility(true)
+	finish()
+	if a.perms.access || !a.accessWatch.revoked {
+		t.Fatal("repeated grant report masked a fresh denial")
 	}
 	a.quitting = true
 	a.reportAccessibility(true)
 	a.verifyAccessibility()
-	if len(pending) != 1 {
+	if len(pending) != 0 {
 		t.Fatal("started another check while quitting")
 	}
 }
