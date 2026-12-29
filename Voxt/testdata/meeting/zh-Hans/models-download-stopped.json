@@ -289,6 +289,29 @@
             ]
           }
         ]
+      },
+      {
+        "key": "model-asr.tinyasr",
+        "rows": [
+          {
+            "id": "asr.tinyasr",
+            "kind": "asr",
+            "name": "TinyASR (zh/en, INT4 CPU)",
+            "default": false,
+            "installed": false,
+            "size_text": "需下载 77.2 MB",
+            "status_text": "未下载",
+            "languages": "单语种识别（纯中文、纯英文、俄语或乌克兰语）· 轻量 INT4 CPU 模型，支持自定义词表",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.tinyasr",
+                "label": "下载",
+                "accessibility_label": "下载 TinyASR (zh/en, INT4 CPU)"
+              }
+            ]
+          }
+        ]
       }
     ],
     "dictation": {

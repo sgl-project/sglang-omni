@@ -44,3 +44,6 @@ mygo_windows_*.syso
 /speaker/.swiftpm/
 /resources/darwin-arm64/speaker/
 /helper-windows.exe
+
+# TinyASR Rust subprocess build cache
+/tinyasr-server/target/

@@ -590,5 +590,6 @@
   "one of its Win key shortcuts": "Win 键快捷键",
   "Already on this PC": "已在这台电脑上",
   "Type the keys, as in Ctrl+Alt+Space.": "请输入按键，例如 Ctrl+Alt+Space",
-  "Unknown key. Type the modifiers first, then one key, as in RightAlt, Ctrl+Alt+Space or Ctrl+F5.": "有无法识别的按键。先输入修饰键，再输入一个键，例如 RightAlt、Ctrl+Alt+Space 或 Ctrl+F5。"
+  "Unknown key. Type the modifiers first, then one key, as in RightAlt, Ctrl+Alt+Space or Ctrl+F5.": "有无法识别的按键。先输入修饰键，再输入一个键，例如 RightAlt、Ctrl+Alt+Space 或 Ctrl+F5。",
+  "Single-language recognition (Chinese, English, Russian or Ukrainian) · Ultra-light INT4 CPU with custom vocabulary": "单语种识别（纯中文、纯英文、俄语或乌克兰语）· 轻量 INT4 CPU 模型，支持自定义词表"
 }

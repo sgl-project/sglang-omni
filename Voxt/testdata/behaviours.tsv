@@ -372,3 +372,4 @@ Meeting card	L	TestMeetingResumeFailureIsOnTheCard	Real BlackHole pause and resu
 Meeting pause and resume	L	TestResumeRestartsEveryTrackTranscription	Real BlackHole live transcription is requested in need-claude.md
 Meeting card	L	TestMeetingOverlayCommittedSentenceReplacesPreview	A real call's 50 ms replacement timing is checked by hand only
 Meeting card	L	TestLiveCorrectionReplacesTheCommittedSentence	none
+TinyASR local CPU speech model	L	TestTinyASRUsesDedicatedServerAndContext	Real TinyASR INT4 CPU weights and tinyasr_server verified locally on Apple M5 Pro

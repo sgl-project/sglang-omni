@@ -19,6 +19,7 @@ scripts/build-helper.sh              # the Swift helper, into resources/darwin-a
 scripts/build-omni.sh                # the Omni runtime (speech models), into resources/darwin-arm64/omni/
 scripts/build-sglive.sh              # optional: the SGLive gateway with its Python, into resources/darwin-arm64/sglive/
 scripts/build-cpu-asr.sh             # optional pure-CPU speech server (Zipformer / Silero VAD), into resources/<os>-<arch>/omni/
+scripts/build-tinyasr.sh             # optional TinyASR INT4 CPU speech server (Rust), into resources/darwin-arm64/omni/bin/
 go tool mygo dev                     # run with hot reload
 go tool mygo build                   # build/darwin-arm64/Voxt.app and its disk image
 ```
