@@ -4200,6 +4200,58 @@ def test_click_mark_after_opening_a_tab(
     asyncio.run(run())
 
 
+def test_slow_click_mark_cleanup_in_background_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slow opener blocked a popup click, and late cleanup could erase the next ring."""
+    monkeypatch.setattr(executor_browser, "CLICK_MARK", True)
+
+    async def check(
+        page: Page,
+        runner: Executor,
+        answer: str | executor.Ignored | None,
+        texts: list[str],
+    ) -> None:
+        async with page.expect_popup() as opened:
+            await runner.execute(executor_actions.parse_action("click 80 30 Reference"))
+        child = await opened.value
+        await child.set_content("""<h1 onclick="document.title='read'">Details</h1>""")
+        await runner.tabs.add(child)
+        runner.tabs.follow()
+        evaluate = page.evaluate
+        finished = asyncio.Event()
+
+        async def delay_cleanup(script: str, argument: list[int | None]) -> None:
+            try:
+                await evaluate(
+                    f"arg => new Promise(resolve => {{ window.resumeCleanup = () => resolve(({script})(arg)) }})",
+                    argument,
+                )
+            finally:
+                finished.set()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(page, "evaluate", delay_cleanup)
+            await asyncio.wait_for(
+                runner.execute(executor_actions.parse_action("click 40 40 Details")),
+                timeout=1,
+            )
+        assert await child.title() == "read"
+        assert finished.is_set()
+        await runner.execute(executor_actions.parse_action("tab 1"))
+        await runner.execute(executor_actions.parse_action("click 80 180 Notes"))
+        assert await page.locator("#__sglive_mark").evaluate(
+            "ring => { window.resumeCleanup(); return ring.isConnected }", timeout=1000
+        )
+
+    run_script(
+        monkeypatch,
+        ["done"],
+        check,
+        '<a href="about:blank" target="_blank" style="display:block;height:100px">Reference</a><p>Notes</p>',
+    )
+
+
 @pytest.mark.parametrize("rounds,changed", [(2, False), (3, False), (3, True)])
 @pytest.mark.parametrize("repeat", [False, True])
 def test_review_counts_only_dispatched_rounds(monkeypatch, repeat, rounds, changed):

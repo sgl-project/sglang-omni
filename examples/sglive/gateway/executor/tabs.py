@@ -47,6 +47,7 @@ class Tabs:
     generation: int = field(default=0, init=False)
     main_frame_revision: int = field(default=0, init=False)
     marked_page: Page | None = field(default=None, init=False)
+    click_mark_id: int = field(default=0, init=False)
     # Windows that pages opened since the last look.
     opened: list[Page] = field(default_factory=list, init=False)
     # Windows that have not loaded yet, so they cannot be shown.
