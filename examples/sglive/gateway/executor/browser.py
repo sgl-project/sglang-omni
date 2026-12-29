@@ -928,8 +928,20 @@ class BrowserActions:
                 )
             )
             self.handles.append(check)
-        for index in range(len(text) + 1):
-            character = text[index : index + 1]
+        if text.isascii():
+            characters: Sequence[str] = text
+        else:
+            characters = await self.answered(
+                first.evaluate(
+                    """(_, text) => Array.from(
+                        new Intl.Segmenter(undefined, {granularity: 'grapheme'}).segment(text),
+                        part => part.segment
+                    )""",
+                    text,
+                )
+            )
+        for index in range(len(characters) + 1):
+            character = characters[index] if index < len(characters) else ""
             try:
                 result = await self.answered(
                     check.evaluate("(check, character) => check(character)", character)
@@ -948,15 +960,18 @@ class BrowserActions:
             elif result == "done":
                 return True
             elif result == "type":
-                await page.keyboard.type(character)
+                if len(character) == 1:
+                    await page.keyboard.type(character)
+                else:
+                    await page.keyboard.insert_text(character)
             elif not index:
                 return False
             else:
                 break
         if result == "changed":
-            progress = f"Confirmed {max(0, index - 1)} of {len(text)} characters before the field changed."
+            progress = f"Confirmed {max(0, index - 1)} of {len(characters)} characters before the field changed."
         else:
-            progress = f"Entered {index} of {len(text)} characters."
+            progress = f"Entered {index} of {len(characters)} characters."
         raise TextTooLong(f"{progress} Check the fields and focus before continuing.")
 
     async def enter_text(self, text: str, inserted: bool = False) -> None:

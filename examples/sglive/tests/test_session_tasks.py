@@ -2206,6 +2206,23 @@ def test_dictation_maxlength_reports_partial_input_and_follows_focus() -> None:
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("words,expected", [("好👍🏽", "好"), ("👍🏽好", "👍🏽")])
+def test_dictation_maxlength_counts_whole_characters(words: str, expected: str) -> None:
+    """A partial entry dropped the emoji's skin tone or counted it as another character."""
+
+    async def run() -> None:
+        async with session("<input maxlength=4>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, f"Start dictation. {words}")
+            assert await page.input_value("input") == expected
+            action = client.of("action")[-1]
+            assert action["status"] == "failed"
+            assert "Entered 1 of 2 characters" in action["message"]
+            assert not client.of("done")
+
+    asyncio.run(run())
+
+
 def test_dictation_maxlength_counts_only_unselected_text() -> None:
     """Dictation overwrote a selection with only the part of the replacement that fit."""
 
