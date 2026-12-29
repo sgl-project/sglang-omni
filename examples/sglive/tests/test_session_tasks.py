@@ -2375,7 +2375,7 @@ def test_dictation_inserts_crlf_as_one_line_break() -> None:
         ("这里需要换行，结束听写。", "这里需要换行，", True),
         ("“换行”，结束听写。", "“换行”，", True),
         ("换行？结束听写。", "换行？", True),
-        ("Undo, stop dictation.", "Undo,", True),
+        ("Undo,", "Undo,", False),
         ("换行，", "换行，", False),
     ],
 )
@@ -2393,6 +2393,37 @@ def test_dictation_newline_before_stop(
             await asyncio.wait_for(gateway.pending, timeout=5)
             assert await page.input_value("textarea") == "正文。" + expected
             assert gateway.dictating is not ended
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("utterance", "expected", "selected"),
+    [
+        ("撤销，结束听写。", "明天见。", ""),
+        ("Undo, stop dictation.", "明天见。", ""),
+        ("全选，结束听写。", "明天见面。", "明天见面。"),
+        ("Select all, stop dictation.", "明天见面。", "明天见面。"),
+    ],
+)
+def test_dictation_edit_before_stop(
+    utterance: str, expected: str, selected: str
+) -> None:
+    """The browser typed the last edit command instead of applying it before leaving dictation."""
+
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, _, page):
+            await page.focus("textarea")
+            await ask(gateway, "开始听写，明天见。")
+            await page.keyboard.press("ArrowLeft")
+            await page.keyboard.type("面")
+            assert await page.input_value("textarea") == "明天见面。"
+            gateway.transcribe = AsyncMock(return_value=utterance)
+            await hear(gateway)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+            assert not gateway.dictating
+            assert await page.input_value("textarea") == expected
+            assert await page.evaluate("getSelection().toString()") == selected
 
     asyncio.run(run())
 
