@@ -94,7 +94,7 @@ func (a *app) overlayModeNow() overlayMode {
 	haveCard := a.answer.open || a.bgVisible() || a.emptyCard && !a.box.open
 	card := haveCard && (!live || a.cardSessionLive() || snapshot.ID == a.boxDictationID)
 	switch {
-	case a.notice != nil && !card && !a.box.open && (a.notice.over || !live && a.taskInFront()):
+	case a.notice != nil && (!live && a.taskInFront() || a.notice.over && !card && !a.box.open):
 		return ovNotice
 	case a.taskInFront() && (!live || snapshot.Task):
 		return ovHidden
