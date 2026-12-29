@@ -383,13 +383,17 @@ async def judge(task: Task, env: Env) -> tuple[bool, str]:
 def mentions(answer: str, *forms: str) -> bool:
     """Whether an answer contains one of the forms as a whole word or number: 12 is not in 112, 12.5 or 12:30."""
 
+    numerals = "零〇一二两三四五六七八九十百千万亿"
+
     def plain(text: str) -> str:
         text = unicodedata.normalize("NFKC", text).casefold()
         text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
         text = re.sub(r"(?<![\d.])(\d+\.\d*?[1-9])0+(?!\d|[.:]\d)", r"\1", text)
+        text = re.sub(
+            rf"((?:周|星期|礼拜)[一二三四五六])(?=[{numerals}]+[点时])", r"\1 ", text
+        )
         return " ".join(text.split())
 
-    numerals = "零〇一二两三四五六七八九十百千万亿"
     text = plain(answer)
     for form in map(plain, forms):
         left = numerals + "点" if form and form[0] in numerals else ""
