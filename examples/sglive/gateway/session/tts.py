@@ -56,6 +56,7 @@ class SpeechPlaybackState:
     speech_id: int
     text: str
     kind: SpeechKind
+    question: asyncio.Future[str] | None = None
     sample_rate_hz: int = DEFAULT_SAMPLE_RATE_HZ
     channel_count: int = DEFAULT_CHANNEL_COUNT
     streamed_seconds: float = 0.0
@@ -263,9 +264,11 @@ class SpeechSynthesizer:
         kind: SpeechKind,
         *,
         confirmation: asyncio.Future[bool] | None = None,
+        question: asyncio.Future[str] | None = None,
     ) -> int | None:
         text = text.strip()
-        if not text or (confirmation is not None and confirmation.done()):
+        prompt = confirmation if confirmation is not None else question
+        if not text or (prompt is not None and prompt.done()):
             return None
         else:
             self.speech_generation += 1
@@ -279,13 +282,16 @@ class SpeechSynthesizer:
                 )
                 # Note (Zihao Wang): answering the prompt while the previous audio stops need not start a new reply.
                 if self.speech_generation != started_generation or (
-                    confirmation is not None and confirmation.done()
+                    prompt is not None and prompt.done()
                 ):
                     return None
                 else:
                     self.next_speech_id += 1
                     state = SpeechPlaybackState(
-                        speech_id=self.next_speech_id, text=text, kind=kind
+                        speech_id=self.next_speech_id,
+                        text=text,
+                        kind=kind,
+                        question=question,
                     )
                     self.active_state = state
                     self.active_task = asyncio.create_task(self.stream_speech(state))
@@ -358,6 +364,18 @@ class SpeechSynthesizer:
             if self.active_state is state and not state.streamed_seconds:
                 self.active_state = None
                 self.active_task = None
+            else:
+                pass
+
+    async def stop_answered_question(self, question: asyncio.Future[str]) -> None:
+        async with self.speech_lock:
+            if self.active_state is not None and self.active_state.question is question:
+                await self.cancel_locked(
+                    "superseded",
+                    emit_stop=True,
+                    record_interruption=False,
+                    stop_queued_audio=True,
+                )
             else:
                 pass
 
