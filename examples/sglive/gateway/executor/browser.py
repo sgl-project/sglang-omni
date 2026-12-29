@@ -22,6 +22,7 @@ from gateway.executor.page_scripts import (
     FRAME_POINT_JS,
     INNERMOST_JS,
     MARK_JS,
+    NON_TEXT_CONTROLS,
     ON_AREA_JS,
     OWN_NAMES_JS,
     PAGE_LINES_JS,
@@ -112,12 +113,6 @@ TIME_FIELD_FORMS = {
     "month": "2026-03",
     "week": "2026-W10",
 }
-NON_TEXT_CONTROLS = (
-    "button,select,"
-    "input[type=button],input[type=submit],input[type=reset],"
-    "input[type=checkbox],input[type=radio],input[type=range],"
-    "input[type=color],input[type=file],input[type=image]"
-)
 # Whether the element with the focus takes text ("text"), is pressed instead ("press"), or only the page can show it ("").
 # Note (Jiaxin Deng): a closed shadow root or a frame hides its field, and a canvas may draw the keys late.
 FOCUS_JS = (

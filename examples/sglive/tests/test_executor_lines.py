@@ -2224,42 +2224,25 @@ def test_clicked_control_detects_controls_in_shadow_root_or_iframe(
 @pytest.mark.parametrize(
     "html",
     [
-        '<input id=t type=file style="position:fixed;left:0;top:0;width:240px;height:40px">',
-        '<input id=t type=color style="position:fixed;left:0;top:0;width:240px;height:40px">',
-        '<input id=t type=reset value=Reset style="position:fixed;left:0;top:0;width:240px;height:40px">',
-        '<input id=t type=image alt=Go src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" style="position:fixed;left:0;top:0;width:240px;height:40px">',
-        '<input id=t type=text readonly value=locked style="position:fixed;left:0;top:0;width:240px;height:40px">',
-        '<textarea id=t readonly style="position:fixed;left:0;top:0;width:240px;height:40px">locked</textarea>',
+        '<input id=t type=file style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=color style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=reset value=Reset style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=image alt=Go src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=text readonly value=locked style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<textarea id=t readonly style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">locked</textarea>',
     ],
     ids=["file", "color", "reset", "image", "readonly_input", "readonly_textarea"],
 )
-def test_clicked_control_ignores_non_text_and_readonly_inputs(html: str) -> None:
-    """Non-text inputs and readonly fields must not be reported as editable text fields."""
+def test_clicked_control_ignores_non_text_and_readonly_inputs(
+    monkeypatch: pytest.MonkeyPatch, html: str
+) -> None:
+    """Clicking a non-text input or readonly field must not tell the model it focused a text field."""
 
-    async def run() -> None:
-        async with async_playwright() as playwright:
-            try:
-                browser = await playwright.chromium.launch()
-            except PlaywrightError as exc:
-                pytest.skip(f"Chromium unavailable: {exc}")
-            page = await browser.new_page(viewport=options.VIEWPORT)
-            await page.set_content(html)
-            runner = Executor(
-                "", "local", Tabs([page]), AsyncMock(), AsyncMock(return_value=True)
-            )
-            try:
-                await page.focus("#t")
-                box = await page.locator("#t").bounding_box()
-                assert box is not None
-                point = (
-                    round(box["x"] + box["width"] / 2),
-                    round(box["y"] + box["height"] / 2),
-                )
-                assert await runner.clicked_control(point) is None
-            finally:
-                await browser.close()
+    async def check(page, runner, answer, texts) -> None:
+        assert "NO EFFECT" in texts[2]
+        assert all("that is the focused text field" not in text for text in texts)
 
-    asyncio.run(run())
+    run_script(monkeypatch, ["click 90 25\n", "click 90 25\n", "done"], check, html)
 
 
 @pytest.mark.parametrize("case", ["confirm_pay", "select_option", "clicked_control"])
