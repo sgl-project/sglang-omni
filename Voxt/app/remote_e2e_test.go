@@ -66,6 +66,10 @@ func mockOpenAI(t *testing.T, answer string) (*httptest.Server, func() []string)
 		mu.Lock()
 		got = append(got, r.URL.Path+" "+r.Header.Get("Authorization")+" "+string(raw))
 		mu.Unlock()
+		if body["stream"] != true {
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": answer}, "finish_reason": "stop"}}})
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, part := range strings.SplitAfter(answer, "，") {
 			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", part)
@@ -204,7 +208,7 @@ func TestRemotePage(t *testing.T) {
 	if strings.Contains(string(raw), "sk-deep") {
 		t.Fatal("the key is in the settings")
 	}
-	if !has(tt, "Used by Transcribe, Translate, Ask") {
+	if !has(tt, "Used by Transcribe, Translate, Rewrite") {
 		t.Errorf("the row does not say where it is used: %q", tt.Texts())
 	}
 	m, ok := a.featureModel(local.LLM, hotkey.Rewrite)
@@ -337,7 +341,7 @@ func TestAddCustomServer(t *testing.T) {
 	if len(p) != 2 || p[1].ID != "custom-2" || p[1].Endpoint != "https://b.example/v1" || p[1].Model != "model-b" || p[0].Model != "model-a" {
 		t.Fatalf("setups %+v", p)
 	}
-	if !has(tt, "Custom 2 (OpenAI-compatible)") {
+	if !has(tt, "model-b") {
 		t.Errorf("no card of the second server: %q", tt.Texts())
 	}
 	var ids []string
@@ -371,6 +375,7 @@ func TestDragFallbackOrder(t *testing.T) {
 	a.navigate(modelsPath)
 	a.orderOpen = true
 	frames(tt)
+	scrollSettingsToText(tt, "Move m3 up")
 	arrow := func(label string) ui.Rect { // in the middle of its row
 		r, ok := tt.Find(label)
 		if !ok {
@@ -378,7 +383,7 @@ func TestDragFallbackOrder(t *testing.T) {
 		}
 		return r
 	}
-	from, to := arrow("Move Custom 3 (OpenAI-compatible) up"), arrow("Move Custom (OpenAI-compatible) down")
+	from, to := arrow("Move m3 up"), arrow("Move m1 down")
 	x, y := from.X-200, from.Y+from.H/2
 	top := to.Y // the top half of the first row
 	tt.Press(x, y)

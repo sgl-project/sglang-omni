@@ -104,7 +104,7 @@ func TestTranscribePageRenders(t *testing.T) {
 	for _, s := range []string{
 		"Transcribe",
 		"Transcribe needs a speech model", "Choose a model…",
-		"AI polish", "Speech model", "AI service", "Instructions, words and app rules",
+		"LLM polish", "Speech model", "LLM service", "Rules for Transcribe", "Show the full text",
 	} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, tt.Texts())
@@ -121,12 +121,12 @@ func TestTranscribeServicesAndSwitches(t *testing.T) {
 	if has(tt, "No speech model is installed. Install one to transcribe.") {
 		t.Error("notice with a model installed")
 	}
-	click(t, tt, "AI service for Transcribe")
+	click(t, tt, "LLM service for Transcribe")
 	click(t, tt, "Qwen3.5 2B (4bit)")
 	if id := a.lib.settings.Get().Features.Transcribe.LLM; id != models.LLMFast {
 		t.Errorf("LLM %q", id)
 	}
-	click(t, tt, "AI service for Transcribe")
+	click(t, tt, "LLM service for Transcribe")
 	tt.Key(0, ui.KeyHome) // every feature's menu reads Automatic
 	tt.Key(0, ui.KeyEnter)
 	frames(tt)
@@ -135,13 +135,13 @@ func TestTranscribeServicesAndSwitches(t *testing.T) {
 	}
 
 	// The switches write back; with Enhance off the layers are greyed.
-	a.navigate("/lab-transcribe")
+	a.navigate("/settings/transcribe")
 	clickSwitch(t, tt, "Paragraphs and lists")
 	if !a.lib.settings.Get().Features.Transcribe.Structure {
 		t.Error("structure not saved")
 	}
 	a.navigate("/settings/transcribe")
-	clickSwitch(t, tt, "AI polish")
+	clickSwitch(t, tt, "LLM polish")
 	if a.lib.settings.Get().Features.Transcribe.Enhance {
 		t.Error("enhance not saved")
 	}
@@ -268,7 +268,7 @@ func TestAutomaticNamesTheModelInUse(t *testing.T) {
 		frames(tt)
 	}
 	check("/settings/transcribe", "Speech model for Transcribe", fakeASRModel.Name)
-	check("/settings/transcribe", "AI service for Transcribe", fakeLLMModel.Name)
+	check("/settings/transcribe", "LLM service for Transcribe", fakeLLMModel.Name)
 	check("/settings/translate", "Translate into", "Simplified Chinese")
 }
 
@@ -279,8 +279,7 @@ func TestTranscribeEndWord(t *testing.T) {
 	a, tt := trTester(t)
 	readyModels(a)
 	tt.SetSize(windowWidth, 1600)
-	a.navigate("/lab-transcribe")
-	a.lab.ui.step = map[string]int{hotkey.Transcribe: stepHear}
+	a.navigate("/settings/transcribe")
 	clickControl(t, tt, "Say a word to stop")
 	click(t, tt, "完毕")
 	if w := a.lib.settings.Get().Features.EndWord; w != "完毕" {

@@ -38,7 +38,7 @@
     "notice": {
       "text": "还没安装语音识别模型",
       "action": "models",
-      "action_label": "打开 AI 与语音",
+      "action_label": "打开模型",
       "tone": "error"
     }
   },
@@ -49,7 +49,8 @@
       "radius": 16,
       "margin": 96,
       "show_time": false,
-      "live_lines": false
+      "live_lines": false,
+      "reading_font": "Charter, Songti SC"
     }
   }
 }

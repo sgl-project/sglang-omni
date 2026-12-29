@@ -232,6 +232,9 @@ func resultMenu(card *sessionCardViewState) sessionMenuViewState {
 	if card.CanTask {
 		options = append(options, sessionMenuOption{Label: i18n.T("Hand to DeepSeek Harness")})
 	}
+	if canClearSessions(card.Sessions) {
+		options = append(options, sessionMenuOption{Label: i18n.T("Clear all sessions…")})
+	}
 	options = append(options, sessionMenuOption{Label: i18n.T("Reset position")})
 	return sessionMenuViewState{Kind: sessionMenuResult, Label: i18n.T("More"), Options: options, SelectedIndex: -1}
 }

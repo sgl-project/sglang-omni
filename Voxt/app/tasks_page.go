@@ -13,8 +13,20 @@ import (
 
 // tasksActions is what the page and the task panel can do.
 type tasksActions interface {
+	updateTaskMail(taskMailEdit, bool)
+	exportTaskTable([][]string)
+	copyTaskTable([][]string)
+	runDeveloperCommand(*developerResult)
+	openDeveloperPath(*developerResult, string)
+	prepareDeveloperFollowUp(string, string)
+	taskVideoTitle(string) string
+	taskLocalCover(id, path string) (*taskCoverBitmap, bool)
+	loadTaskLocalCover(id, path string)
+	taskVideoCover(string) (*ui.Bitmap, bool)
+	loadTaskVideoCover(string)
 	keyActions
 	// The draft.
+	newPanelTask()
 	reviewNewTask()
 	editTaskDraft(to string)
 	leaveTaskDraft()
@@ -30,6 +42,9 @@ type tasksActions interface {
 	stopTask(id string)
 	continueTask(id string)
 	replyTask(id, ask string, allow bool)
+	allowTaskFile(id, ask string, folder bool)
+	allowTaskReads(id, ask string)
+	allowTaskSite(id, ask string)
 	chooseTaskOption(id, ask, question, label string)
 	sendTaskAnswers(id, ask string)
 	declineTask(id, ask string)
@@ -39,8 +54,11 @@ type tasksActions interface {
 	removeTask(id string)
 	collapseTaskDraft()
 	panelShowTask(id string)
+	openLink(services shortcutPromptServices, link string)
 	showTaskFolder(id string)
 	showTaskFile(id, path string)
+	openTaskFile(id, path string)
+	copyTaskFilePath(id, path string, nameOnly bool)
 	showTaskVersions(id string)
 	undoTaskFile(id string, file undoFileViewState)
 	checkTaskServices(id string, stop *taskServiceViewState)
@@ -49,6 +67,7 @@ type tasksActions interface {
 
 // tasksLocalUI is the drawing's own state, the page's and the panel's.
 type tasksLocalUI struct {
+	sessionMoreOpen                     bool
 	renameTaskID, taskName, renamePress string
 	taskNameFocused                     bool
 	draft                               string
@@ -82,6 +101,12 @@ type tasksLocalUI struct {
 	panelAt                              taskPanelAt
 }
 
+// Scroll again when the active task, approval or turn changes.
+type taskPanelAt struct {
+	task, tone, ask string
+	now             float32
+}
+
 // typedFor is the text typed as the answer of key, to bind a field to.
 func (l *tasksLocalUI) typedFor(key string) *string {
 	if l.typed == nil {
@@ -95,7 +120,28 @@ func (l *tasksLocalUI) typedFor(key string) *string {
 
 func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local *tasksLocalUI) {
 	t := c.Theme()
-	topBar(c, i18n.T("Tasks"), i18n.T("Speak a task, and Voxt works on it in a folder on this Mac"), nil)
+	topBar(c, i18n.T("Vocode"), i18n.T("Speak a task, and Voxt works on it in a folder on this Mac"), func() {
+		if state.Total > 0 || local.query != "" {
+			if searchField(c, "tasks-search", &local.query, i18n.T("Search"), px(t, 240)).Label(i18n.T("Search tasks")).Changed() {
+				local.sent = nil
+				local.shown = 0
+			}
+		}
+		ui.Box(c.Key("task-settings-wrap")).Shrink(0).Children(func() {
+			button := iconButton(c.Key("tasks-settings-open"), icons.Tuning2, i18n.T("Vocode settings")).Shrink(0)
+			if state.PermissionHint {
+				button.Tooltip(i18n.T("Set up Mac app control"))
+				size := px(t, 7)
+				ui.Box(c.Key("permission-dot")).Absolute().Top(px(t, 1)).Right(px(t, 1)).Size(size, size).Radius(size / 2).Background(ui.Hex("#31BE65")).PassThrough()
+			}
+			if button.Clicked() {
+				actions.navigate(tasksSettingsPath)
+			}
+		})
+		if primaryButton(c.Key("task-start"), i18n.T("New task")).Disabled(state.Sending).Clicked() {
+			actions.newPanelTask()
+		}
+	})
 	if state.Ticking {
 		c.After(time.Second) // the times of the tasks at work, the download's bar
 	}
@@ -118,14 +164,6 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 				tasksSettingsLine(c, state, actions)
 			})
 			tasksExamples(c, state, actions)
-			if state.Total > 0 {
-				ui.Row(c.Key("tasks-search-row")).Children(func() {
-					if searchField(c, "tasks-search", &local.query, i18n.T("Search tasks"), px(t, 260)).Changed() {
-						local.sent = nil
-						local.shown = 0
-					}
-				})
-			}
 			for i := range state.Tasks {
 				if task := &state.Tasks[i]; task.Open {
 					taskCard(c, state, task, actions, local)
@@ -244,12 +282,7 @@ func tasksSettingsLine(c *ui.Context, state *tasksViewState, actions tasksAction
 			caption(c, state.ModelHint).MinWidth(0)
 		})
 	}
-	ui.Row(c.Key("tasks-settings-line")).Gap(px(c.Theme(), 6)).AlignItems(ui.Center).Wrap().Children(func() {
-		caption(c, state.Settings).MinWidth(0)
-		if linkButton(c.Key("tasks-settings-open"), i18n.T("Change…")).Clicked() {
-			actions.navigate(tasksSettingsPath)
-		}
-	})
+	caption(c, state.Settings).MinWidth(0)
 	for _, problem := range state.KeyProblems {
 		warnLine(c, problem)
 	}
@@ -264,9 +297,14 @@ func tasksExamples(c *ui.Context, state *tasksViewState, actions tasksActions) {
 	t := c.Theme()
 	ui.Column(c.Key("tasks-examples")).Gap(px(t, sp2)).Children(func() {
 		ui.Text(c, i18n.T("Try one")).FontWeight(600)
-		ui.Row(c).Gap(px(t, sp2)).Wrap().Children(func() {
+		ui.Column(c).Gap(px(t, 2)).AlignItems(ui.Start).Children(func() {
 			for _, example := range state.Examples {
-				if ui.Button(c.Key(example), example).Clicked() {
+				b := ghostBase(c.Key(example)).Label(example).MaxWidthPercent(100).Padding(px(t, 6), px(t, 8)).Gap(px(t, sp2)).AlignItems(ui.Center)
+				b.Children(func() {
+					ui.Icon(c, icons.ArrowToDownLeft.Linear).Size(px(t, 14), px(t, 14)).TextColor(tok(t).Text2).Shrink(0)
+					ui.Text(c, example).MinWidth(0).Shrink(1)
+				})
+				if b.Clicked() {
 					actions.chooseTaskExample(example)
 				}
 			}

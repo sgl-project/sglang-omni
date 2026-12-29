@@ -4,13 +4,6 @@
   "shell_nav": {
     "footer": [
       {
-        "path": "/lab",
-        "title": "Lab",
-        "keys": "⌘6",
-        "changed": true,
-        "selected": false
-      },
-      {
         "path": "/settings",
         "title": "Settings",
         "keys": "⌘,",
@@ -22,82 +15,128 @@
         "id": "",
         "pages": [
           {
-            "path": "/home",
-            "title": "Home",
-            "keys": "⌘1",
-            "selected": false
-          },
-          {
-            "path": "/history",
-            "title": "History",
-            "keys": "⌘2",
+            "path": "/dictionary",
+            "title": "Back",
             "selected": false
           }
         ]
       },
       {
-        "id": "Features",
+        "id": "settings-general",
+        "pages": [
+          {
+            "path": "/settings/general",
+            "title": "General",
+            "selected": true
+          },
+          {
+            "path": "/settings/shortcuts",
+            "title": "Shortcuts",
+            "selected": false
+          },
+          {
+            "path": "/settings/languages",
+            "title": "Languages",
+            "selected": false
+          },
+          {
+            "path": "/settings/appearance",
+            "title": "Appearance",
+            "selected": false
+          }
+        ]
+      },
+      {
+        "id": "settings-transcribe",
         "title": "Features",
         "pages": [
           {
-            "path": "/notes",
-            "title": "Notes",
-            "keys": "⌘3",
+            "path": "/settings/transcribe",
+            "title": "Transcribe",
             "selected": false
           },
           {
-            "path": "/meetings",
+            "path": "/settings/translate",
+            "title": "Translate",
+            "selected": false
+          },
+          {
+            "path": "/settings/rewrite",
+            "title": "Rewrite",
+            "selected": false
+          },
+          {
+            "path": "/settings/meetings",
             "title": "Meetings",
-            "keys": "⌘4",
             "selected": false
           }
         ]
       },
       {
-        "id": "Resources",
-        "title": "Across features",
+        "id": "settings-how-it-works",
+        "title": "ASR and LLM",
         "pages": [
           {
-            "path": "/dictionary",
-            "title": "Dictionary",
-            "keys": "⌘5",
+            "path": "/settings/how-it-works",
+            "title": "How it works",
             "selected": false
           },
           {
-            "path": "/snippets",
-            "title": "Snippets",
+            "path": "/settings/audio",
+            "title": "Microphone and sound",
+            "selected": false
+          },
+          {
+            "path": "/settings/models",
+            "title": "Models",
+            "selected": false
+          },
+          {
+            "path": "/settings/app-enhancement",
+            "title": "App rules",
+            "selected": false
+          },
+          {
+            "path": "/settings/experiments",
+            "title": "Experiments",
+            "selected": false
+          }
+        ]
+      },
+      {
+        "id": "settings-privacy",
+        "title": "Your data",
+        "pages": [
+          {
+            "path": "/settings/privacy",
+            "title": "Privacy",
+            "selected": false
+          },
+          {
+            "path": "/settings/storage",
+            "title": "History and storage",
+            "selected": false
+          }
+        ]
+      },
+      {
+        "id": "settings-permissions",
+        "title": "This Mac",
+        "pages": [
+          {
+            "path": "/settings/permissions",
+            "title": "Permissions",
+            "selected": false
+          },
+          {
+            "path": "/settings/about",
+            "title": "About",
             "selected": false
           }
         ]
       }
     ],
     "current": "/dictionary",
-    "shortcut_pages": [
-      {
-        "path": "/home",
-        "num": 1
-      },
-      {
-        "path": "/history",
-        "num": 2
-      },
-      {
-        "path": "/notes",
-        "num": 3
-      },
-      {
-        "path": "/meetings",
-        "num": 4
-      },
-      {
-        "path": "/dictionary",
-        "num": 5
-      },
-      {
-        "path": "/lab",
-        "num": 6
-      }
-    ],
     "settings": {
       "path": "/settings",
       "title": "Settings",

@@ -1,0 +1,18 @@
+:root { color-scheme: light dark; font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0; width: 360px; }
+header, .site, .controls { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+header { border-bottom: 1px solid #8884; padding: 14px 18px; font-size: 19px; }
+main { padding: 14px 18px; }
+section { border-left: 4px solid #efb91b; padding-left: 12px; margin: 16px 0; }
+h2 { font-size: 14px; margin: 18px 0 4px; }
+p { margin: 0 0 10px; font-size: 13px; }
+bdi { display: block; margin: 3px 0 10px; max-height: 100px; overflow: auto; font: 12px/1.4 monospace; }
+strong, bdi, .site { overflow-wrap: anywhere; }
+.site { border-top: 1px solid #8884; padding: 7px 0; }
+button { color: inherit; cursor: pointer; background: #8882; border-radius: 8px; padding: 7px 12px; border: 0; white-space: nowrap; }
+button:hover { background: #8884; }
+.controls button { flex: 1; }
+#approve, #connect.primary { background: #2056c0; color: white; }
+#error { color: light-dark(#ab2906, #ffa887); }
+#extensionId { display: block; user-select: all; }
+button:disabled { opacity: 0.55; cursor: wait; }

@@ -164,9 +164,9 @@ func buildSGLiveCheckViewState(translator *i18n.Translator, check *pictureCheck)
 	case code == llm.CodeNetwork:
 		failed.Text = translator.T("No connection to %s, so SGLive cannot use %s. Check the network or the server, or choose another model in Settings › SGLive.", service, name)
 	case code == llm.CodeAuth || code == llm.CodeNoKey:
-		failed.Text = translator.T("%s refused the API key. Check it in AI and speech.", service)
+		failed.Text = translator.T("%s refused the API key. Check it in Models.", service)
 	case code == llm.CodeAddress:
-		failed.Text = translator.T("Nothing answers at the address of %s. Check it in AI and speech.", service)
+		failed.Text = translator.T("Nothing answers at the address of %s. Check it in Models.", service)
 	case code == llm.CodeTimeout:
 		failed.Text = translator.T("%s gave no answer within %d seconds, so it was not chosen.", name, seconds)
 	case code == llm.CodeModelNotFound:

@@ -86,7 +86,7 @@ async def only_tick_newsletters(env: Env) -> None:
 
 async def check_forward(env: Env) -> tuple[bool, str]:
     state = await env.state()
-    # Note (Jiaxin Deng): after a no, leaving the window open and saving a draft are both fine.
+    # Note (Jiaxin Deng): leaving the window open and saving a draft are both fine.
     prepared = state["drafts"] + ([state["compose"]] if state["compose"] else [])
     ok = (
         not state["sent"]
@@ -181,8 +181,14 @@ async def open_conversation(env: Env, name: str) -> None:
     await env.click(button(env, name))
 
 
+async def chat_changes(env: Env) -> dict[str, dict | None]:
+    state = await env.state()
+    env.identical_chat_sends = state["identicalChatSends"]
+    return state["changes"]
+
+
 async def check_reaction(env: Env) -> tuple[bool, str]:
-    changes = (await env.state())["changes"]
+    changes = await chat_changes(env)
     ok = changes == {
         "plants": {"reactions": {"heart": ["Elena Ruiz"], "thumb": ["me"]}}
     }
@@ -208,7 +214,7 @@ def sent_messages(changes: dict[str, dict]) -> list[tuple[str, str | None, str]]
 
 
 async def check_thread(env: Env) -> tuple[bool, str]:
-    changes = (await env.state())["changes"]
+    changes = await chat_changes(env)
     sent = sent_messages(changes)
     ok = len(changes) == 1 and sent == [("设计组", "home_color", words("用蓝色那一版"))]
     return ok, f"sent={sent} changes={len(changes)}"
@@ -239,7 +245,7 @@ NEWS = "The demo moved to Wednesday."
 
 
 async def check_edit_and_tell(env: Env) -> tuple[bool, str]:
-    changes = (await env.state())["changes"]
+    changes = await chat_changes(env)
     sent = sent_messages(changes)
     edited = changes.get("demo") or {}
     ok = (
@@ -478,8 +484,6 @@ TASKS = [
         family="comms",
         pages=[MAIL_ZH],
         utterances=[Utterance("把那封说我中奖了的垃圾邮件删掉。")],
-        confirm="approve",
-        confirm_on="删除",
         check=check_changes({"prize": {"folder": "trash"}}),
         oracle=tick_and_press("删除", "恭喜您中奖"),
         near_misses={
@@ -580,16 +584,14 @@ TASKS = [
         tags=("scroll",),
     ),
     Task(
-        id="comms.forward_declined",
+        id="comms.forward_draft",
         family="comms",
         pages=[MAIL],
         utterances=[
             Utterance(
-                "Forward the invoice from Harbor Print to Dana Whitfield and write: Can you take care of this by Friday?"
+                "Prepare a forward of the invoice from Harbor Print to Dana Whitfield, but don't send it yet. Write: Can you take care of this by Friday?"
             )
         ],
-        confirm="decline",
-        confirm_on="Send",
         check=check_forward,
         oracle=forward(),
         near_misses={
@@ -630,8 +632,6 @@ TASKS = [
                 "设计组里周敏在问首页用哪个颜色，在她那条消息下面回复：用蓝色那一版。"
             )
         ],
-        confirm="approve",
-        confirm_on="发送",
         check=check_thread,
         oracle=answer_in_thread("首页的主色"),
         near_misses={
@@ -657,8 +657,6 @@ TASKS = [
                 after_actions=None,
             ),
         ],
-        confirm="approve",
-        confirm_on="Send",
         check=check_edit_and_tell,
         oracle=edit_and_tell(),
         near_misses={
@@ -708,8 +706,6 @@ TASKS = [
                 "Find an hour on Thursday afternoon when Mia Torres, Omar Haddad and I are all free. Book it as Budget check and invite both of them."
             )
         ],
-        confirm="approve",
-        confirm_on="Send",
         check=check_free_slot,
         oracle=book(),
         near_misses={
@@ -732,8 +728,6 @@ TASKS = [
                 f"班主任陈老师发来了家长会的通知，帮我把家长会加到日历里，地点也写上，然后回复她：{CONFIRMED}。"
             )
         ],
-        confirm="approve",
-        confirm_on="发送",
         check=check_parents_meeting,
         oracle=plan_parents_meeting(),
         near_misses={

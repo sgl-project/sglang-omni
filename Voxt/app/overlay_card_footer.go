@@ -108,13 +108,13 @@ func cardFooter(c *ui.Context, card *sessionCardViewState, hover bool, actions s
 // about that text: the icon turns to the accent and its tooltip says so.
 func cardAsk(c *ui.Context, card *sessionCardViewState, selected bool) bool {
 	if !selected {
-		return voiceIconButton(c.Key("ov-card-continue"), i18n.T("Ask about this"), card.FollowTooltip, icons.LineAsk, true)
+		return voiceIconButton(c.Key("ov-card-continue"), i18n.T("Ask about this"), card.FollowTooltip, icons.VoxtRewrite, true)
 	}
 	k := tok(c.Theme())
 	label := i18n.T("Ask about the selection")
 	button := ui.ButtonBase(c.Key("ov-card-continue")).Size(layout.CardBtn, layout.CardBtn).Radius(vRadiusControl).Center().Shrink(0).Label(label).Background(k.Fill)
 	return tooltip(c, button, label).Children(func() {
-		ui.Icon(c, icons.LineAsk.Linear).Size(layout.CardBtnIcon, layout.CardBtnIcon).TextColor(k.AccentInk)
+		ui.Icon(c, icons.VoxtRewrite.Linear).Size(layout.CardBtnIcon, layout.CardBtnIcon).TextColor(k.AccentInk)
 	}).Clicked()
 }
 
@@ -126,7 +126,7 @@ func cardListening(c *ui.Context) bool {
 		button.Background(k.AccentHover)
 	}
 	return tooltip(c, button, i18n.T("Done")).Children(func() {
-		ui.Icon(c, icons.LineAsk.Linear).Size(layout.CardBtnIcon, layout.CardBtnIcon).TextColor(k.OnAccent)
+		ui.Icon(c, icons.VoxtRewrite.Linear).Size(layout.CardBtnIcon, layout.CardBtnIcon).TextColor(k.OnAccent)
 	}).Clicked()
 }
 

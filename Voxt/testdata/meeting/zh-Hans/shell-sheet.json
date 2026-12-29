@@ -4,17 +4,11 @@
   "shell": {
     "theme": "system",
     "scale": 1,
+    "reading_font": "Charter, Songti SC",
     "accent_palette": "#0d9384",
     "still": true,
     "nav": {
       "footer": [
-        {
-          "path": "/lab",
-          "title": "Lab",
-          "keys": "⌘6",
-          "changed": true,
-          "selected": false
-        },
         {
           "path": "/settings",
           "title": "设置",
@@ -48,6 +42,21 @@
               "path": "/notes",
               "title": "笔记",
               "keys": "⌘3",
+              "selected": false
+            },
+            {
+              "path": "/transcribe",
+              "title": "转录",
+              "selected": false
+            },
+            {
+              "path": "/translate",
+              "title": "翻译",
+              "selected": false
+            },
+            {
+              "path": "/rewrite",
+              "title": "改写",
               "selected": false
             },
             {
@@ -97,10 +106,6 @@
         {
           "path": "/dictionary",
           "num": 5
-        },
-        {
-          "path": "/lab",
-          "num": 6
         }
       ],
       "settings": {
@@ -136,7 +141,7 @@
             },
             {
               "keys": "⌃ 右 ⌥",
-              "title": "提问"
+              "title": "改写"
             },
             {
               "keys": "⌃⌥V",
@@ -152,8 +157,8 @@
               "title": "命令面板"
             },
             {
-              "keys": "⌘1 … ⌘6",
-              "title": "首页、历史、笔记、会议、词典、Lab"
+              "keys": "⌘1 … ⌘5",
+              "title": "首页、历史、笔记、会议、词典"
             },
             {
               "keys": "⌘,",

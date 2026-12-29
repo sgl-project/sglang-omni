@@ -26,6 +26,16 @@ const CommandNote = "RightOption"
 // Presets are the shortcut presets, in the order the settings offer them.
 var Presets = []string{PresetOption, PresetFn, PresetCommand, PresetMouseMiddle}
 
+// PresetsOn are the presets goos can run, in Presets' order. Windows
+// never reports fn, so the fn set and the middle mouse's (fn⇧, fn⌃) are
+// left out there.
+func PresetsOn(goos string) []string {
+	if goos != "windows" {
+		return Presets
+	}
+	return []string{PresetOption, PresetCommand}
+}
+
 // presetKeys are a preset's keys of Transcribe, Translate, Rewrite and
 // Paste the last result (presetSlots' order).
 var presetKeys = map[string][4]string{

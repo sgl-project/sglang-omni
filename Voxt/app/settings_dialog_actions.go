@@ -11,6 +11,9 @@ type settingsDialogActions interface {
 	settingsOverlayActions
 	settingsShortcutsActions
 	featureActions
+	labActions
+	settingsExperimentalActions
+	appEnhancementActions
 	notesActions
 	settingsMeetingActions
 	settingsSGLiveActions

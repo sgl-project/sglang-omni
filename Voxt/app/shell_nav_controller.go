@@ -33,8 +33,10 @@ type navState struct {
 type navCacheKey struct {
 	settings     uint64
 	suggestions  int
+	approvals    int
 	current, nav string
 	settingsOpen bool
+	settingsPath string
 	notices      int
 	locale       string
 	sglive       string
@@ -72,9 +74,9 @@ func (a *app) sidebarWidthChanged(width float64) {
 // changed.
 func (a *app) navModel() *navViewState {
 	key := navCacheKey{
-		settings: a.settingsRevision, suggestions: len(a.suggestions),
+		settings: a.settingsRevision, suggestions: len(a.suggestions), approvals: a.tasksAsking(),
 		current: section(a.router.Path()), nav: a.nav, settingsOpen: a.settingsOpen,
-		notices: len(a.notices), locale: i18n.Locale(), sglive: a.navBadge(sglivePath),
+		settingsPath: a.setRouter.Path(), notices: len(a.notices), locale: i18n.Locale(), sglive: a.navBadge(sglivePath),
 	}
 	if key != a.navViewKey {
 		badges := map[string]string{}
@@ -86,12 +88,14 @@ func (a *app) navModel() *navViewState {
 			}
 		}
 		a.navView = buildNavViewState(i18n.CurrentTranslator(), navViewStateInput{
-			Appearance: a.prefs.Appearance,
-			Features:   a.prefs.Features,
-			Current:    section(a.router.Path()), LabChanged: a.labChanged(),
-			SettingsOpen: a.settingsOpen,
-			Notices:      len(a.notices),
-			Badges:       badges,
+			Appearance:       a.prefs.Appearance,
+			Features:         a.prefs.Features,
+			Current:          section(a.router.Path()),
+			SettingsOpen:     a.settingsOpen,
+			SettingsSections: settingsSections(a.prefs.Features),
+			SettingsPath:     a.setRouter.Path(),
+			Notices:          len(a.notices),
+			Badges:           badges,
 		})
 		a.navViewKey = key
 	}
@@ -105,9 +109,4 @@ func (a *app) navLocal() *navLocalUI {
 		a.navUI.nav, a.navUI.noticesOpen, a.navUI.narrow = &a.nav, &a.noticesOpen, &a.narrowWindow
 	}
 	return &a.navUI
-}
-
-// labChanged reports whether a setting in Lab is not Voxt's default.
-func (a *app) labChanged() bool {
-	return len(buildLabChanges(i18n.CurrentTranslator(), a.prefs, nil)) > 0
 }

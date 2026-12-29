@@ -49,6 +49,12 @@ def test_client_screen_needs_action_lines(capsys: pytest.CaptureFixture[str]) ->
     assert "--client-screen requires --executor-style line" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("screen", ["--desktop", "--client-screen"])
+def test_the_tick_style_needs_the_browser(screen: str) -> None:
+    with pytest.raises(SystemExit):
+        config.from_command_line([screen, "--executor-style", "tick"])
+
+
 @pytest.mark.parametrize(
     ("file_value", "argument", "enabled"),
     [
@@ -198,6 +204,7 @@ def test_the_entry_point_sets_the_arguments_before_they_are_read() -> None:
         (["--cdp-port", "65536"], "cdp_port"),
         (["--max-steps", "0"], "max_steps"),
         (["--max-steps", "-2"], "max_steps"),
+        (["--max-steps", "101"], "max_steps"),
         (["--vad-rms", "0"], "vad_rms"),
         (["--vad-rms", "-10"], "vad_rms"),
         (["--vad-rms", "nan"], "vad_rms"),
@@ -228,6 +235,7 @@ def test_invalid_numeric_arguments_are_rejected(
         ("cdp_port: true", "cdp_port"),
         ("cdp_port: on", "cdp_port"),
         ("max_steps: 0", "max_steps"),
+        ("max_steps: 101", "max_steps"),
         ("max_steps: true", "max_steps"),
         ("max_steps: yes", "max_steps"),
         ("vad_rms: 0", "vad_rms"),
@@ -264,8 +272,10 @@ def test_numeric_boundary_values_are_accepted(tmp_path: Path) -> None:
         ["--port", "1", "--cdp-port", "65535", "--max-steps", "1", "--vad-rms", "0.5"]
     )
     assert (low.port, low.cdp_port, low.max_steps, low.vad_rms) == (1, 65535, 1, 0.5)
-    high = config.from_command_line(["--port", "65535", "--cdp-port", "1"])
-    assert (high.port, high.cdp_port) == (65535, 1)
+    high = config.from_command_line(
+        ["--port", "65535", "--cdp-port", "1", "--max-steps", "100"]
+    )
+    assert (high.port, high.cdp_port, high.max_steps) == (65535, 1, 100)
 
 
 @pytest.mark.parametrize(
@@ -297,6 +307,24 @@ def test_front_ws_off_is_case_insensitive(
     assert loaded.front_ws == ""
 
 
+def test_reply_seconds_is_unset_or_a_positive_number(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert config.from_command_line([]).reply_seconds is None
+    assert config.from_command_line(["--reply-seconds", "20"]).reply_seconds == 20
+    for value in ("0", "-1", "inf"):
+        with pytest.raises(SystemExit):
+            config.from_command_line([f"--reply-seconds={value}"])
+        assert "reply_seconds" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("color", ["pink", "#e0559", "#e0559aff", "e0559a", "#e0559g"])
+def test_bar_color_is_six_hex_digits(color: str) -> None:
+    assert config.from_command_line(["--bar-color", "#E0559a"]).bar_color == "#E0559a"
+    with pytest.raises(SystemExit):
+        config.from_command_line(["--bar-color", color])
+
+
 def test_front_ws_url_is_preserved() -> None:
     url = "ws://127.0.0.1:28900/v1/realtime"
     assert config.from_command_line(["--front-ws", url]).front_ws == url
@@ -315,26 +343,6 @@ def test_front_ws_url_is_preserved() -> None:
         (["--desktop", "--native-client", "--host", "127.0.0.2"], None, "--host"),
         (["--desktop", "--native-client", "--host", "[::1]"], None, "--host"),
         (["--desktop", "--native-client", "--host", "hunter2"], None, "--host"),
-        (
-            ["--desktop", "--native-client", "--tts-base-url", "http://speech/v1"],
-            None,
-            "leave --tts-base-url unset with --native-client",
-        ),
-        (
-            [
-                "--desktop",
-                "--native-client",
-                "--front-ws",
-                "ws://hunter2@127.0.0.1:28900/v1/realtime",
-            ],
-            None,
-            "--front-ws off",
-        ),
-        (
-            ["--desktop", "--native-client"],
-            "front_ws: ws://127.0.0.1:28900/v1/realtime\n",
-            "--front-ws off",
-        ),
     ],
 )
 def test_native_client_rejects_incompatible_settings(
@@ -361,29 +369,24 @@ def test_native_client_rejects_incompatible_settings(
 
 
 @pytest.mark.parametrize(
-    ("platform", "arguments", "expected"),
+    ("arguments", "expected"),
     [
-        ("darwin", ["--desktop"], True),
-        ("darwin", ["--desktop", "--host", "0.0.0.0", "--front-ws", "OFF"], True),
-        ("win32", ["--desktop"], False),
-        ("darwin", [], False),
-        ("darwin", ["--desktop", "--no-native-client"], False),
-        ("darwin", ["--desktop", "--client-screen"], False),
-        ("darwin", ["--desktop", "--supervised"], False),
-        ("darwin", ["--desktop", "--no-status-bar"], False),
-        ("darwin", ["--desktop", "--port", "0"], False),
-        ("darwin", ["--desktop", "--host", "192.168.1.5"], False),
-        ("darwin", ["--desktop", "--tts-base-url", "http://speech/v1"], False),
-        ("darwin", ["--desktop", "--front-ws", "ws://127.0.0.1:28900/v1"], False),
+        (["--desktop"], True),
+        (["--desktop", "--host", "0.0.0.0", "--front-ws", "OFF"], True),
+        ([], False),
+        (["--desktop", "--no-native-client"], False),
+        (["--desktop", "--client-screen"], False),
+        (["--desktop", "--supervised"], False),
+        (["--desktop", "--no-status-bar"], False),
+        (["--desktop", "--port", "0"], False),
+        (["--desktop", "--host", "192.168.1.5"], False),
+        (["--desktop", "--tts-base-url", "http://speech/v1"], True),
+        (["--desktop", "--front-ws", "ws://127.0.0.1:28900/v1"], True),
     ],
 )
-def test_macos_desktop_needs_no_web_page_unless_a_setting_does(
-    monkeypatch: pytest.MonkeyPatch,
-    platform: str,
-    arguments: list[str],
-    expected: bool,
+def test_desktop_needs_no_web_page_unless_a_setting_does(
+    arguments: list[str], expected: bool
 ) -> None:
-    monkeypatch.setattr(config.sys, "platform", platform)
     assert config.from_command_line(arguments).native_client is expected
 
 

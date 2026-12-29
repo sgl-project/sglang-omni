@@ -48,13 +48,18 @@ final class SystemTap: @unchecked Sendable {
     let outputUID: String
     /// The tap's audio: float, mono.
     let format: AVAudioFormat
+    private let subdeviceInputBuffers: Int?
     private let queue = DispatchQueue(label: "voxtnew.capture.system", qos: .userInteractive)
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
     private var listener: AudioObjectPropertyListenerBlock?
+    private var streamConfigListener: AudioObjectPropertyListenerBlock?
+    private let notified = OSAllocatedUnfairLock(initialState: false)
     private var defaultOutputAddress = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
                                                                   mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    private var inputStreamConfigAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
+                                                                      mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
 
     /// Makes the tap of plan and its aggregate device; device_unavailable
     /// without an output.
@@ -97,7 +102,21 @@ final class SystemTap: @unchecked Sendable {
         tapID = tap
         aggregateID = agg
         format = f
-        let block: AudioObjectPropertyListenerBlock = { _, _ in outputChanged() }
+        let notified = self.notified
+        let block: AudioObjectPropertyListenerBlock = { _, _ in
+            let shouldNotify = notified.withLock { already in
+                if already { return false }
+                already = true
+                return true
+            }
+            if shouldNotify { outputChanged() }
+        }
+        // Subscribe before reading the subdevice input buffer count so a stream
+        // configuration change between the query and listener registration is not missed.
+        if AudioObjectAddPropertyListenerBlock(out.id, &inputStreamConfigAddress, queue, block) == noErr {
+            streamConfigListener = block
+        }
+        subdeviceInputBuffers = inputBufferCount(out.id)
         if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &defaultOutputAddress, queue, block) == noErr {
             listener = block
         }
@@ -107,18 +126,24 @@ final class SystemTap: @unchecked Sendable {
     /// Each buffer comes with the host time of its first sample, if known.
     func start(_ deliver: @escaping @Sendable (AVAudioPCMBuffer, UInt64?) -> Void) throws {
         let format = format
+        let subdeviceInputBuffers = subdeviceInputBuffers
         try check(AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) { _, input, inputTime, _, _ in
             let host = inputTime.pointee.mFlags.contains(.hostTimeValid) ? inputTime.pointee.mHostTime : nil
-            if let b = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil) { deliver(b, host) }
+            if let b = systemTapPCMBuffer(from: input, format: format, subdeviceInputBuffers: subdeviceInputBuffers) { deliver(b, host) }
         }, "the IOProc")
         try check(AudioDeviceStart(aggregateID, procID), "starting")
     }
 
     /// Ends the tap: the IOProc, the aggregate device, then the tap.
     func stop() {
+        notified.withLock { $0 = true }
         if let l = listener {
             AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &defaultOutputAddress, queue, l)
             listener = nil
+        }
+        if let l = streamConfigListener {
+            AudioObjectRemovePropertyListenerBlock(deviceID, &inputStreamConfigAddress, queue, l)
+            streamConfigListener = nil
         }
         if let p = procID {
             AudioDeviceStop(aggregateID, p)

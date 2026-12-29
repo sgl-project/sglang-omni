@@ -16,6 +16,9 @@ from typing import TypedDict
 
 from jinja2 import Environment
 
+from sglang_omni.proto.session import TimedChunk
+from sglang_omni.proto.streams import TOOL, TOOL_CALL
+
 logger = logging.getLogger(__name__)
 
 START_OF_TOOL_CALL_TOKEN = "<SPECIAL_20>"
@@ -95,6 +98,35 @@ class SpokenToolCall(TypedDict):
 
     name: str
     arguments: dict[str, object]
+
+
+def merge_tool_responses(events: list[TimedChunk]) -> dict[str, object]:
+    """The responses of several tool_response chunks as one payload."""
+    return {
+        "responses": [
+            response for event in events for response in event.payload["responses"]
+        ]
+    }
+
+
+def tool_call_chunk(
+    chunk: TimedChunk, tool_calls: list[SpokenToolCall], span_index: int
+) -> TimedChunk:
+    """The calls of the session's span_index-th call span, closed by the frame of chunk."""
+    return TimedChunk(
+        TOOL,
+        chunk.t_start_ms,
+        0,
+        chunk.seq,
+        {
+            "calls": [
+                {"id": f"call_{span_index}_{index}", **call}
+                for index, call in enumerate(tool_calls)
+            ]
+        },
+        format=TOOL_CALL,
+        turn=chunk.turn,
+    )
 
 
 def tool_system_prompt(tool_definitions: list[ToolDefinition]) -> str:

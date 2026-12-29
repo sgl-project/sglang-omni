@@ -39,7 +39,7 @@ func TestTopBarWayBack(t *testing.T) {
 			t.Fatalf("back to %s went to %s, want %s", title, got, want)
 		}
 	}
-	for _, path := range []string{"/history", "/notes", "/meetings", "/dictionary", "/snippets", "/lab", "/home"} {
+	for _, path := range []string{"/history", "/notes", "/meetings", "/dictionary", "/snippets", "/home"} {
 		a.navigate(path)
 		none(path)
 	}
@@ -60,7 +60,12 @@ func TestTopBarWayBack(t *testing.T) {
 		t.Fatal("Home did not scroll")
 	}
 	a.navigate("/settings/models")
-	back("Home", "/home")
+	none("settings from Home")
+	clickControl(t, tt, "Back")
+	frames(tt)
+	if got := a.shownPath(); got != "/home" {
+		t.Fatalf("sidebar Back went to %s, want /home", got)
+	}
 	if homeY() != at {
 		t.Errorf("Home came back at %v from Settings, was at %v", homeY(), at)
 	}

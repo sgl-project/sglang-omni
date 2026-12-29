@@ -13,6 +13,10 @@ func (host *meetingDemoHost) openRemoteProvider(kind, id string) {
 
 func (host *meetingDemoHost) addCustomProvider() { host.record("addCustomProvider") }
 
+func (host *meetingDemoHost) setRemoteSpeechStreaming(id string, on bool) {
+	host.record("setRemoteSpeechStreaming %s %t", id, on)
+}
+
 func (host *meetingDemoHost) testRemoteProvider(kind, id string) {
 	host.record("testRemoteProvider %s %s", kind, id)
 }

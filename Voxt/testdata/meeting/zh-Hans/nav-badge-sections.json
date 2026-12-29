@@ -4,13 +4,6 @@
   "shell_nav": {
     "footer": [
       {
-        "path": "/lab",
-        "title": "Lab",
-        "keys": "⌘6",
-        "changed": true,
-        "selected": false
-      },
-      {
         "path": "/settings",
         "title": "设置",
         "keys": "⌘,",
@@ -39,6 +32,21 @@
         "id": "Features",
         "title": "功能",
         "pages": [
+          {
+            "path": "/transcribe",
+            "title": "转录",
+            "selected": false
+          },
+          {
+            "path": "/translate",
+            "title": "翻译",
+            "selected": false
+          },
+          {
+            "path": "/rewrite",
+            "title": "改写",
+            "selected": false
+          },
           {
             "path": "/meetings",
             "title": "会议",
@@ -83,10 +91,6 @@
       {
         "path": "/dictionary",
         "num": 5
-      },
-      {
-        "path": "/lab",
-        "num": 6
       }
     ],
     "settings": {

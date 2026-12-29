@@ -38,13 +38,13 @@ func TestKeepIdle(t *testing.T) {
 	}
 }
 
-// TestKeepLoadedRow: AI and speech's select shows the choice and saves
+// TestKeepLoadedRow: Models's select shows the choice and saves
 // another; a choice made elsewhere shows too.
 func TestKeepLoadedRow(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	readyModels(a)                // the features' menus then name the model
-	tt.SetSize(windowWidth, 4800) // the section under every card
+	readyModels(a) // the features' menus then name the model
 	a.navigate(modelsPath)
+	scrollSettingsToText(tt, "Keep speech models loaded")
 	if !hasExact(tt, "Keep speech models loaded") || !hasExact(tt, "Automatic") {
 		t.Fatalf("no row: %q", tt.Texts())
 	}

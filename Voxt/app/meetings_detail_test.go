@@ -71,14 +71,17 @@ func TestMeetingDetailExportsFiles(t *testing.T) {
 	}
 }
 
-// TestMeetingDetailCopiesAndExportsTheSummary: the summary's buttons copy
-// it and save it as Markdown, its to-dos listed with their count; a meeting
-// without a summary has neither button.
+// TestMeetingDetailCopiesAndExportsTheSummary: the summary shows with its
+// takeaways and to-dos, and its buttons copy it and save it as Markdown; a
+// meeting without a summary has neither button.
 func TestMeetingDetailCopiesAndExportsTheSummary(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	repo := a.lib.store.Meetings()
 	ctx := context.Background()
-	blob, err := meeting.Summary{Title: "Release plan", Body: "We ship on Friday.", Todos: []string{"Send the notes", "Book the room"}}.EncodeJSON()
+	blob, err := meeting.Summary{
+		Title: "Release plan", Body: "We talked about the release.",
+		Takeaways: []string{"We ship on Friday", "The login page may slip"}, Todos: []string{"Send the notes", "Book the room"},
+	}.EncodeJSON()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +112,7 @@ func TestMeetingDetailCopiesAndExportsTheSummary(t *testing.T) {
 	a.navigate("/meetings")
 	a.openMeetingDetail("m-sum")
 	frames(tt)
-	want := "# Release plan\n\nWe ship on Friday.\n\n## To-dos\n\n- [ ] Send the notes\n- [ ] Book the room"
+	want := "# Release plan\n\nWe talked about the release.\n\n## Key takeaways\n\n- We ship on Friday\n- The login page may slip\n\n## To-dos\n\n- [ ] Send the notes\n- [ ] Book the room"
 	if err := tt.ClickControl("Copy summary"); err != nil {
 		t.Fatalf("%v (%q)", err, firstTexts(tt))
 	}
@@ -117,8 +120,10 @@ func TestMeetingDetailCopiesAndExportsTheSummary(t *testing.T) {
 	if copied != want {
 		t.Errorf("copied %q", copied)
 	}
-	if !has(tt, "To-dos") || !has(tt, "Book the room") {
-		t.Errorf("the to-dos do not show: %q", tt.Texts())
+	for _, text := range []string{"Key takeaways", "We ship on Friday", "The login page may slip", "To-dos", "Book the room"} {
+		if !has(tt, text) {
+			t.Errorf("%q does not show: %q", text, tt.Texts())
+		}
 	}
 	clickControl(t, tt, "More")
 	if err := tt.ChooseMenuItem("Export…", "Export summary"); err != nil {
@@ -338,7 +343,7 @@ func TestMeetingDetailExplainsSpeakerLabelsWithoutMTD(t *testing.T) {
 				}
 			}
 			if tc.want {
-				if err := tt.ClickControl("Open AI and speech"); err != nil {
+				if err := tt.ClickControl("Open Models"); err != nil {
 					t.Fatal(err)
 				}
 				frames(tt)
