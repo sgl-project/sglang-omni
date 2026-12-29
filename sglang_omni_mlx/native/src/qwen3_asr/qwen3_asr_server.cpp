@@ -286,6 +286,7 @@ int main(int argc, char **argv) {
   double max_segment_seconds = 30.0;
   long long cache_limit_mb = -1;
   int max_batch = 1;
+  std::string keep_weights_resident = "off";
   omni_common::DraftOptions draft;
   draft.policy = omni_common::DraftPolicy::kAdaptive;
   asr_service::ServedKind qwen3_asr;
@@ -306,6 +307,8 @@ int main(int argc, char **argv) {
        [&](const std::string &value) { cache_limit_mb = std::stoll(value); }},
       {"--max-batch",
        [&](const std::string &value) { max_batch = std::stoi(value); }},
+      {"--keep-weights-resident",
+       [&](const std::string &value) { keep_weights_resident = value; }},
   });
   qwen3_asr.check_flags = [&]() {
     const double max_segment_samples =
@@ -323,6 +326,9 @@ int main(int argc, char **argv) {
           "--cache-limit-mb must be 0 to 1073741824, or -1 for MLX's limit");
     } else if (max_batch < 1) {
       throw std::invalid_argument("--max-batch must be at least 1");
+    } else if (keep_weights_resident != "on" &&
+               keep_weights_resident != "off") {
+      throw std::invalid_argument("--keep-weights-resident must be on or off");
     } else {
     }
     draft.Check();
@@ -333,7 +339,10 @@ int main(int argc, char **argv) {
 #if defined(__APPLE__)
     // note (Jiaxuan Huang): macOS lets wired weights go once the GPU is idle
     // unless they are asked for again; MLX reads this when it opens the GPU.
-    mlx::core::config::update("MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS", 500);
+    if (keep_weights_resident == "on") {
+      mlx::core::config::update("MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS", 500);
+    } else {
+    }
 #endif
     auto model = std::make_unique<Qwen3ASRModel>(
         model_directory,
@@ -356,9 +365,12 @@ int main(int argc, char **argv) {
     // stay in memory until the process ends, which Voxt does when it is idle.
     // The buffers loading left in the cache go first, or they would take up
     // part of a limit that has room for the weights only.
-    mlx::core::synchronize();
-    mlx::core::clear_cache();
-    mlx::core::set_wired_limit(mlx::core::get_active_memory());
+    if (keep_weights_resident == "on") {
+      mlx::core::synchronize();
+      mlx::core::clear_cache();
+      mlx::core::set_wired_limit(mlx::core::get_active_memory());
+    } else {
+    }
 #endif
     return model;
   };

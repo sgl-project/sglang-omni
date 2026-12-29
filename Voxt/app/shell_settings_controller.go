@@ -182,6 +182,9 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if old.Models.KeepLoaded != new.Models.KeepLoaded {
 		a.applyKeepLoaded(new.Models) // models_keep.go
 	}
+	if old.Models.KeepResident != new.Models.KeepResident {
+		a.applyKeepResident(new.Models)
+	}
 	if !reflect.DeepEqual(old.Providers, new.Providers) || old.Network != new.Network {
 		a.readUnreadKeys() // remote_link.go: a setup that came over
 		a.syncRemote()

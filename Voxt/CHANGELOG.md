@@ -28,6 +28,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive looks like Voxt**: the floating bar of SGLive opens in the theme, the accent color and the reading font of Settings → Appearance.
 - **SGLive: choose the shortcut that stops it**: Settings → SGLive → Stop takes another shortcut instead of Esc, also the one that opens SGLive. That one stops a running task, or else turns the microphone on or off.
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
+- **Stay fast when memory is short** (#6886, Settings → Models, Macs with Apple silicon, off by default): when memory is short, macOS can swap the loaded Qwen3-ASR out within seconds, and the next dictation waits for it. Turned on, the model stays in memory until Voxt unloads it, by default after 10 minutes unused. Other apps that need a lot of memory may run slower.
 
 ### Changed
 - **Google Gemini preset supports thinking effort and current Gemini models** (#6107): the Model menu now lists Gemini 3.5 Flash-Lite (default), Gemini Helium, Gemini 3.8 Flash, Gemini 4 Neon and Gemini 4 Carbon instead of the retired Gemini 2.5 models. Thinking now offers each model's supported effort levels via `reasoning_effort` (minimal through extra high where supported) while keeping Thinking off and token Budget for Gemini 2.5 models entered manually or kept in existing setups. A setup that kept the default model moves to Gemini 3.5 Flash-Lite; a model you chose stays.
@@ -70,7 +71,6 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **MOSS-Transcribe-Diarize keeps you waiting less after recordings of 30 to 60 seconds**: once you have spoken for 30 seconds, the speech model starts on those 30 seconds while you go on. On 7 test recordings of 36 to 58 seconds on an M4 MacBook Air, the wait after stopping fell from about 1.5 to 1.0 seconds, with the same text.
 - **MOSS-Transcribe-Diarize often has the text ready when you stop**: when you pause for 0.3 seconds, the speech model already recognises everything so far, and if you stop without saying more, Voxt uses that. On 7 test recordings of 22 to 45 seconds on an M4 MacBook Air, stopped 0.6 seconds after the last word, the wait fell from about 0.9 to 0.4 seconds, with the same text; after recordings under 15 seconds there was almost none. The speech model does a little more work while you record.
 - **MOSS-Transcribe-Diarize keeps long English recordings in English**: it sometimes wrote an English recording of more than 30 seconds in Spanish, Russian or another language. On 89 English test recordings of that length this happened in 7 before and in none now. In long Chinese recordings, numbers are now more often written as Chinese characters.
-- **Local Qwen3-ASR stays quick when memory is short** (#6886): macOS could swap the loaded speech model out within seconds, and the next dictation then waited for it. The model now stays in memory until Voxt unloads it, by default after 10 minutes unused (Settings → Models → Keep speech models loaded). Until then, other apps that need a lot of memory may run slower.
 - **Clearer words in Settings**: Settings › AI and speech is now called Models. How it works names the models your features really use, and the full text of the instructions leaves out layers that are off or empty. About the speech says it is context for hearing you, not a prompt for the language model. Each feature’s instructions, dictionary, app rules and test are in its section of Settings, and Lab is no longer a separate part of the sidebar. How it works, App rules, Tasks and Experiments are sections of Settings too.
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
@@ -167,6 +167,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - 在“设置 → SGLive”里开启**大号悬浮条**后，下次打开 SGLive 时会放大文字、按钮和字幕。
 - **SGLive：自定义停止快捷键**：在“设置 → SGLive → 停止”中更换 Esc，也可与打开 SGLive 的快捷键相同：有任务时按下即停止任务，否则开关麦克风。
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
+- **内存紧张时也保持快速**（#6886，设置 → 模型，Apple 芯片的 Mac，默认关闭）：内存紧张时，macOS 可能在几秒内把已加载的 Qwen3-ASR 换出内存，下一次听写要等它换回来。打开后，模型会一直留在内存里，直到 Voxt 卸载它，默认是 10 分钟不用之后。其他很占内存的应用可能会变慢。
 
 #### 变更
 - **Google Gemini 预设支持思考强度与当前主流模型**（#6107）：模型菜单由已退役的 Gemini 2.5 系列更新为 Gemini 3.5 Flash-Lite（默认）、Gemini Helium、Gemini 3.8 Flash、Gemini 4 Neon 与 Gemini 4 Carbon；思考设置按模型提供对应的推理强度（`reasoning_effort`，按模型支持极低至超高），已有配置或手动填写的 Gemini 2.5 模型仍保留关闭思考与预算模式。沿用默认模型的设置会改用 Gemini 3.5 Flash-Lite，自己选过的模型不变。
@@ -209,7 +210,6 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **用 MOSS-Transcribe-Diarize 录 30 到 60 秒，停止后等得更短**：说满 30 秒后，语音识别模型会趁你继续说话，先处理这 30 秒。在 M4 MacBook Air 上用 7 段 36 到 58 秒的录音测试，停止后的等待从约 1.5 秒降到 1.0 秒，文字不变。
 - **用 MOSS-Transcribe-Diarize 录音，停止时文字往往已经好了**：说话停顿 0.3 秒，语音识别模型就先识别到此为止的录音；如果没再说话就停止，Voxt 直接用这份结果。在 M4 MacBook Air 上用 7 段 22 到 45 秒的录音测试，说完 0.6 秒后停止，等待从约 0.9 秒降到 0.4 秒，文字不变；15 秒以内的录音几乎不用等。录音时语音识别模型会多做一点计算。
 - **MOSS-Transcribe-Diarize 不再把较长的英文录音写成别的语言**：以前超过 30 秒的英文录音，有时会被写成西班牙语、俄语等语言。用 89 段这样的英文录音测试，以前有 7 段出错，现在一段也没有。较长的中文录音里，数字会更多地写成汉字。
-- **内存紧张时，本机 Qwen3-ASR 依然很快**（#6886）：以前 macOS 可能在几秒内把已加载的语音识别模型换出内存，下一次听写要等它换回来。现在模型会一直留在内存里，直到 Voxt 卸载它，默认是 10 分钟不用之后（设置 → 模型 → 让语音识别模型保持加载）。在那之前，其他很占内存的应用可能会变慢。
 - **设置里的说法更清楚**：“设置 › AI 与语音”改名为“模型”。“工作原理”显示各功能实际使用的模型，“显示全文”不再列出已关闭或为空的层。“关于说话内容”会说明它是语音识别的上下文，不是语言模型的提示词。每个功能的指令、词典、应用规则和测试都在设置里它自己的那一节，侧边栏不再单独有 Lab。“工作原理”“应用规则”“任务”“实验”也是设置里的节。
 - **指令里只有一节词典**：各功能的提示词把个人词典和词语放在同一节“词典”里，两者都没用上时，全文里没有这一节。发给模型时两者也排在一起，在应用规则之前。
 

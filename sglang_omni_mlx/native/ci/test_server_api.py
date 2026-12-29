@@ -1449,16 +1449,27 @@ def wired_bytes(server: Server) -> int:
     return usage.wired_bytes
 
 
-def test_an_idle_server_keeps_its_weights_in_memory(server: Server) -> None:
-    """Without this a Mac short of memory swaps them out between dictations."""
-    status, _ = server.post_form(
-        {"model": server.ready["model_name"], "language": "English"},
-        clip("0006_en_short"),
-    )
-    assert status == 200
-    time.sleep(IDLE_BEFORE_WIRED_CHECK_SECONDS)
-    weights = (model_directory() / "model.safetensors").stat().st_size
-    assert wired_bytes(server) > weights / 2
+@pytest.mark.parametrize(
+    ("flags", "are_weights_kept"),
+    [((), False), (("--keep-weights-resident", "on"), True)],
+    ids=["by-default", "keep-weights-resident"],
+)
+def test_an_idle_server_keeps_its_weights_in_memory_only_when_asked(
+    flags: tuple[str, ...], are_weights_kept: bool
+) -> None:
+    """Weights not kept can be swapped out between dictations."""
+    server = Server(flags=flags)
+    try:
+        status, _ = server.post_form(
+            {"model": server.ready["model_name"], "language": "English"},
+            clip("0006_en_short"),
+        )
+        assert status == 200
+        time.sleep(IDLE_BEFORE_WIRED_CHECK_SECONDS)
+        weights = (model_directory() / "model.safetensors").stat().st_size
+        assert (wired_bytes(server) > weights / 2) == are_weights_kept
+    finally:
+        server.stop()
 
 
 def test_end_of_stdin_stops_the_server() -> None:
