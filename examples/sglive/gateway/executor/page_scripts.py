@@ -332,33 +332,38 @@ OWN_NAMES_JS = (
     "c.querySelectorAll('select').forEach(s=>s.remove());return c.textContent})]"
     ".map(s=>s.replace(/\\s+/g,' ').replace(/^ | ?[:：*]* ?$/g,'')).filter(Boolean)"
 )
-# The page's text by line, and which boxes are ticked. What is typed into a field is not in it.
-PAGE_LINES_JS = (
-    "()=>[...document.body.innerText.split('\\n'),"
-    f"...[...document.querySelectorAll('{BOXES}')].filter(c=>c.checkVisibility())"
-    ".map(c=>(c.checked||c.getAttribute('aria-checked')==='true'?'ticked: ':'not ticked: ')"
-    "+(c.getAttribute('aria-label')||[...(c.labels||[])].map(l=>l.innerText).join(' ')"
-    f"||{ROW_TEXT}||c.innerText))].map(l=>l.replace(/\\s+/g,' ').trim()).filter(Boolean)"
-)
 EDITABLE = "[contenteditable]:not([contenteditable=false i])"
-# Whether the value of a field is private: only that there is one goes into the prompt. shownText is the text of a part of
-# the page without what is in such fields.
+# Whether the value of a field is private: only that there is one goes into the prompt. Every text of the page passes hide,
+# which takes out what is in private editable parts; shownText is the text of a part of the page without private fields.
 PRIVATE_FIELD_JS = (
     "const labelled=e=>(e.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean)"
     ".map(id=>e.getRootNode().getElementById?.(id)?.textContent||'').join(' ');"
-    "const isPrivate=e=>e.type==='password'||/password|one-time-code|\\bcc-/i.test(e.getAttribute('autocomplete')||'')||"
+    "const isPrivateItself=e=>e.type==='password'||/password|one-time-code|\\bcc-/i.test(e.getAttribute('autocomplete')||'')||"
     "/passw|pwd|passcode|\\b(?:pin|otp|cvv|cvc)\\b|(?:card|account).?n(?:o\\b|um)|(?:verification|security|one.?time|login|sms).?code"
     "|密码|口令|验证码|校验码|安全码|卡号/i.test([e.name,e.id,e.placeholder,e.getAttribute('aria-label'),labelled(e),"
     "...[...(e.labels||[])].map(l=>l.textContent)].join(' '));"
-    f"const inPrivate=e=>{{for(e=e?.closest('{EDITABLE}');e;e=e.parentElement?.closest('{EDITABLE}'))if(isPrivate(e))return true;return false}};"
+    f"const isPrivate=e=>{{for(;e;e=e.parentElement?.closest('{EDITABLE}'))if(isPrivateItself(e))return true;return false}};"
+    f"const inPrivate=e=>isPrivate(e?.closest('{EDITABLE}'));"
+    f"const privateTexts=[...document.querySelectorAll('{EDITABLE}')].filter(isPrivate).flatMap(e=>e.innerText.split('\\n'))"
+    ".map(t=>t.replace(/\\s+/g,' ').trim()).filter(Boolean).sort((a,b)=>b.length-a.length);"
+    # A short one, such as a digit of a code, would also be found inside other words.
+    "const hide=t=>{for(const s of privateTexts)t=t===s?'(filled)':s.length>3?t.split(s).join('(filled)'):t;return t};"
     "const shownText=part=>{const walk=document.createTreeWalker(part,4);let text='';for(let n=walk.nextNode();n;n=walk.nextNode())"
     "if(!n.parentElement.closest('textarea,script,style')&&!inPrivate(n.parentElement))text+=n.data;return text};"
+)
+# The page's text by line, and which boxes are ticked. What is typed into a field is not in it.
+PAGE_LINES_JS = (
+    f"()=>{{{PRIVATE_FIELD_JS}return [...document.body.innerText.split('\\n'),"
+    f"...[...document.querySelectorAll('{BOXES}')].filter(c=>c.checkVisibility())"
+    ".map(c=>(c.checked||c.getAttribute('aria-checked')==='true'?'ticked: ':'not ticked: ')"
+    "+(c.getAttribute('aria-label')||[...(c.labels||[])].map(l=>l.innerText).join(' ')"
+    f"||{ROW_TEXT}||c.innerText))].map(l=>hide(l.replace(/\\s+/g,' ').trim())).filter(Boolean)}}"
 )
 # What can be clicked or filled on the screen, one line for each: its middle, kind, name and state.
 LIST_CONTROLS_JS = (
     f"([most,longest])=>{{{CONTROL_JS}{PRIVATE_FIELD_JS}"
     f"const listed='{CONTROLS},{CLICKABLE_PARENTS},[role=gridcell],[draggable=true],{EDITABLE},video,summary';"
-    "const flat=(t,n=longest)=>{t=String(t||'').replace(/\\s+/g,' ').trim();return t.length>n?t.slice(0,n)+'…':t};"
+    "const flat=(t,n=longest)=>{t=hide(String(t||'').replace(/\\s+/g,' ').trim());return t.length>n?t.slice(0,n)+'…':t};"
     "const points=e=>/pointer|cell|grab/.test(getComputedStyle(e).cursor);"
     "const parent=e=>e.assignedSlot||e.parentElement||e.getRootNode().host;"
     # A script's own control shows itself by the cursor, which what is inside it inherits.
@@ -368,7 +373,7 @@ LIST_CONTROLS_JS = (
     "const kind=e=>e.matches('select')?'dropdown':e.matches('input[type=range]')?'slider':"
     "e.matches('input[type=checkbox],input[type=radio]')?e.type:(e.getAttribute('role')||'').replace(/[^a-z]/g,'')||"
     "(field(e)?'field':e.matches('button,input')?'button':e.matches('a')?'link':e.matches('video')?'video':'item');"
-    "const name=e=>flat(labelled(e))||flat(e.getAttribute('aria-label'))||"
+    "const name=e=>inPrivate(e)&&!field(e)?'':flat(labelled(e))||flat(e.getAttribute('aria-label'))||"
     # The label around a dropdown holds the text of its options too.
     "flat([...(e.labels||[])].map(l=>{const c=l.cloneNode(true);c.querySelectorAll('select,textarea').forEach(n=>n.remove());"
     "return c.textContent}).join(' '))||(field(e)||e.matches('select')?'':flat(renderedText(e)))||"
@@ -393,7 +398,7 @@ LIST_CONTROLS_JS = (
     # Of controls with one name, each is told apart by the largest part of the page that has no other of them.
     "const place=(e,same)=>{let best=null;for(let p=parent(e);p&&p!==document.body;p=parent(p)){"
     "if(same.some(o=>o!==e&&p.contains(o)))break;best=p}"
-    f"if([...(best?.querySelectorAll('{EDITABLE}')||[])].some(isPrivate))return '';"
+    "if(best&&inPrivate(best))return '';"
     "const t=best&&flat(best.innerText,1e4);return t&&t.length<=300&&t!==name(e)?flat(t):''};"
     "const found=[];for(const root of roots())for(const e of root.querySelectorAll('*')){"
     "if(!e.matches(listed)&&!made(e)||e.matches('body,iframe'))continue;"
@@ -485,7 +490,7 @@ BEYOND_JS = (
 # values of its fields; and the text of closed parts, one line for each.
 UNSEEN_JS = (
     f"()=>{{{PRIVATE_FIELD_JS}"
-    "const flat=t=>String(t||'').replace(/\\s+/g,' ').trim();"
+    "const flat=t=>hide(String(t||'').replace(/\\s+/g,' ').trim());"
     "const parts=[...document.querySelectorAll('body *')].filter(e=>e.scrollHeight>e.clientHeight+8&&/auto|scroll/.test(getComputedStyle(e).overflowY));"
     "const walk=document.createTreeWalker(document.body,5),range=document.createRange(),rows={above:[],below:[]};"
     "for(let n=walk.nextNode(),count=0;n&&count<20000;n=walk.nextNode(),count++){let text='',e=n;"

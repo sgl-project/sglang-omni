@@ -122,3 +122,21 @@ def test_the_request_after_a_claim_has_the_claimed_list(
         assert "Later" in await runner.step_text("request", [])
 
     run_script(monkeypatch, ["done"], check, PAGE)
+
+
+def test_nested_and_replaced_private_text_stays_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    content = """<!doctype html><body><div id=view><div contenteditable aria-label=Password>secret1</div></div>
+<div contenteditable aria-label=Password>secret2 <button>Show</button><div><button></button>secret3</div>
+<div contenteditable>secret4</div><input value=secret5></div><button>Show</button><button></button>
+<div style="cursor:pointer">Card <span contenteditable aria-label=PIN>secret6</span></div>
+<div style="cursor:pointer">Code <span contenteditable aria-label=OTP>7</span> of 47</div>
+<button style="position:absolute;top:400px;left:0" onclick="document.body.innerText='Iris'">Next</button>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "Iris" in texts[1] and '"Next"' in texts[1]
+        assert not any("secret" in text for text in texts)
+        assert 'item "Card (filled)"' in texts[0]
+
+    run_script(monkeypatch, ["click 15 515 Next\n", "done"], check, content)
