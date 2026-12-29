@@ -8,6 +8,7 @@ import gc
 import math
 import weakref
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -393,6 +394,35 @@ class FrameCodec:
     def encode(self, waveforms: torch.Tensor) -> torch.Tensor:
         frames = waveforms.shape[-1] // self.hop_length
         return self.latents[None, :frames]
+
+
+def test_shared_reference_is_encoded_once_in_a_cold_batch() -> None:
+    """Chunks sharing a new voice used to send duplicate rows through the speaker encoder."""
+    model = tiny_model()
+    codec = FrameCodec(model.config.latent_dim)
+    generator = LatentGenerator(model, codec, model.config, pad_id=3, device=CPU)
+    plain = request([1, 20, 21], seconds=0.6, seed=7)
+    voiced = dataclasses.replace(
+        plain,
+        reference_waveforms=[torch.zeros(4 * codec.hop_length)],
+        reference_fingerprints=["voice"],
+    )
+    anchored = dataclasses.replace(voiced, reference_latents=codec.latents[5:7])
+    batch = [voiced, plain, anchored, dataclasses.replace(voiced, seed=8)]
+
+    with patch.object(model, "encode_speaker", wraps=model.encode_speaker) as encode:
+        states, mask, lengths = generator.encode_speakers(batch)
+        assert encode.call_count == 1
+        assert encode.call_args.args[0].shape[0] == 2
+        cached, cached_mask, cached_lengths = generator.encode_speakers([voiced])
+        assert encode.call_count == 1
+
+    assert states is not None and mask is not None
+    assert lengths == [3, 0, 4, 3] and cached_lengths == [3]
+    torch.testing.assert_close(states[0], states[3])
+    torch.testing.assert_close(states[:1, :3], cached)
+    torch.testing.assert_close(mask[:1, :3], cached_mask)
+    assert mask.sum(dim=1).tolist() == lengths
 
 
 def continuation(

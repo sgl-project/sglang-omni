@@ -267,10 +267,11 @@ class LatentGenerator:
     def encode_speakers(
         self, requests: list[IrodoriRequest]
     ) -> tuple[torch.Tensor | None, torch.Tensor | None, list[int]]:
-        """Encode speaker references, reusing cached speaker states for repeated reference fingerprints."""
+        """Encode each uncached voice once per batch and return speaker states in request order."""
         batch_size = len(requests)
         encoded: dict[int, torch.Tensor] = {}
-        missing_rows: list[int] = []
+        pending_rows: dict[tuple[str, ...], list[int]] = {}
+        missing_row_groups: list[list[int]] = []
         missing_latents: list[torch.Tensor] = []
         missing_keys: list[tuple[str, ...] | None] = []
         for index, request in enumerate(requests):
@@ -282,21 +283,31 @@ class LatentGenerator:
             if cache_key is not None and cache_key in self.speaker_cache:
                 self.speaker_cache.move_to_end(cache_key)
                 encoded[index] = self.speaker_cache[cache_key]
+            elif cache_key is not None and cache_key in pending_rows:
+                pending_rows[cache_key].append(index)
             elif request.reference_latents is not None or request.reference_waveforms:
                 latents = self.reference_latents(request)
                 if latents is not None:
-                    missing_rows.append(index)
+                    request_rows = [index]
+                    if cache_key is not None:
+                        pending_rows[cache_key] = request_rows
+                    else:
+                        pass
+                    missing_row_groups.append(request_rows)
                     missing_latents.append(latents)
                     missing_keys.append(cache_key)
                 else:
                     pass
             else:
                 pass
-        if missing_rows:
+        if missing_row_groups:
             width = max(latents.shape[0] for latents in missing_latents)
             frame_counts = [latents.shape[0] for latents in missing_latents]
             reference_batch = torch.zeros(
-                len(missing_rows), width, self.config.latent_dim, device=self.device
+                len(missing_row_groups),
+                width,
+                self.config.latent_dim,
+                device=self.device,
             )
             host_mask = torch.arange(width)[None] < torch.tensor(frame_counts)[:, None]
             for position, latents in enumerate(missing_latents):
@@ -307,12 +318,13 @@ class LatentGenerator:
                 frame_counts,
             )
             patch_size = self.config.speaker_patch_size
-            for position, (index, count, cache_key) in enumerate(
-                zip(missing_rows, frame_counts, missing_keys, strict=True)
+            for position, (request_rows, count, cache_key) in enumerate(
+                zip(missing_row_groups, frame_counts, missing_keys, strict=True)
             ):
                 token_count = 1 + -(-count // patch_size)
                 row_states = states[position, :token_count].clone()
-                encoded[index] = row_states
+                for index in request_rows:
+                    encoded[index] = row_states
                 if cache_key is not None:
                     self.speaker_cache[cache_key] = row_states
                     if len(self.speaker_cache) > REFERENCE_CACHE_ENTRIES:
