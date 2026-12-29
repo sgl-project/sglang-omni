@@ -237,6 +237,43 @@ def test_generate_accepts_beam_for_model_with_beam_support() -> None:
     assert client.requests[0].sampling.beam_width == 2
 
 
+def test_generate_accepts_whisper_beam_request() -> None:
+    client = RolloutClient(text_result())
+    tc = TestClient(create_app(client, model_name="whisper", supports_beam_search=True))
+
+    resp = tc.post(
+        "/generate",
+        json={
+            "prompt": "data:audio/wav;base64,UklGRg==",
+            "return_logprob": False,
+            "sampling_params": {"beam_width": 2, "temperature": 0.0},
+        },
+    )
+
+    assert resp.status_code == 200
+    assert client.requests[0].sampling.beam_width == 2
+
+
+def test_generate_rejects_beam_with_audio_output() -> None:
+    client = RolloutClient(text_result())
+    tc = TestClient(
+        create_app(client, model_name="minicpm-o", supports_beam_search=True)
+    )
+
+    resp = tc.post(
+        "/generate",
+        json={
+            "prompt": "hi",
+            "return_logprob": False,
+            "output_modalities": ["text", "audio"],
+            "sampling_params": {"beam_width": 2, "temperature": 0.0},
+        },
+    )
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "beam_width > 1 does not support audio output"
+
+
 def test_generate_echoes_null_weight_version_without_failing() -> None:
     result = text_result()
     result.weight_version = None

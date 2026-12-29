@@ -1132,6 +1132,11 @@ def register_chat_completions(app: FastAPI) -> None:
                 status_code=400,
                 detail="beam_width > 1 does not support logprobs",
             )
+        elif beam_width > 1 and req.modalities and "audio" in req.modalities:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 does not support audio output",
+            )
         elif beam_width > 1 and not app.state.supports_beam_search:
             raise HTTPException(
                 status_code=400,
@@ -1708,6 +1713,15 @@ def register_generate(app: FastAPI) -> None:
             raise HTTPException(
                 status_code=400,
                 detail="beam_width > 1 needs temperature 0; beam search is deterministic",
+            )
+        elif (
+            beam_width > 1
+            and req.output_modalities
+            and "audio" in req.output_modalities
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 does not support audio output",
             )
         elif beam_width > 1 and not app.state.supports_beam_search:
             raise HTTPException(
