@@ -1735,17 +1735,18 @@ console.log(JSON.stringify({passed: true}));
 const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
 activeWs.onopen();
 emit({ type: "ready", screen: "browser" });
-const click = { action: "click", element: "Next" };
-emit({ type: "action", action_id: 1, action: click, status: "succeeded" });
+emit({ type: "task", route: "look", text: "Next slide" });
 emit({ type: "assistant_message", kind: "progress", text: "Checking the slide" });
 const progress = getElement("subtitleText").textContent;
+const click = { action: "click", element: "Next" };
+emit({ type: "action", action_id: 1, action: click, status: "succeeded" });
 emit({ type: "action_started", action_id: 2, action: click });
 emit({ type: "stopped", reason: "button" });
 const statuses = getElement("activity").children.map(row => row.children[1].dataset.status);
-console.log(JSON.stringify([progress, getElement("taskState").dataset.state, statuses]));
+console.log(JSON.stringify([getElement("task").textContent, progress, getElement("taskState").dataset.state, statuses]));
 """
             ),
-            ["Checking the slide", "stopped", ["succeeded", "cancelled"]],
+            ["Next slide", "Checking the slide", "stopped", ["succeeded", "cancelled"]],
         )
 
     def test_browser_disconnect_during_an_action(self) -> None:

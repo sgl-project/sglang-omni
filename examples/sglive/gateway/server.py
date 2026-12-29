@@ -344,6 +344,14 @@ async def client_socket(socket: WebSocket) -> None:
         if not DESKTOP:
             sender = BrowserSender(socket)
             gateway.browser_senders[socket] = sender
+            if (
+                gateway.task
+                and not gateway.task.done()
+                and gateway.task_event is not None
+            ):
+                sender.enqueue("task", json.dumps(gateway.task_event))
+            else:
+                pass
         if DESKTOP:
             gateway.desktop_ending = False
             gateway.composing = False

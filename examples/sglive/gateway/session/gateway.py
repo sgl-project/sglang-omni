@@ -490,6 +490,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             return
         if event["type"] == "task":
             self.task_event = event
+        elif event["type"] in ("done", "stopped", "declined") or event.get("terminal"):
+            self.task_event = None
         else:
             pass
         if self.bar and event["type"] not in (

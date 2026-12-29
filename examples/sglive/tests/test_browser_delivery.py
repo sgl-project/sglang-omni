@@ -74,6 +74,26 @@ class BrowserDeliveryTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(StopAsyncIteration):
                 await self.gateway.frame_loop()
 
+    async def test_only_the_joining_browser_gets_the_running_task(self) -> None:
+        """A page that joined before the first action missed the title and progress."""
+        self.release.set()
+        self.gateway.task = asyncio.current_task()
+        task = {"type": "task", "route": "look", "text": "Next slide"}
+        await self.gateway.broadcast(task)
+        self.assertEqual(await asyncio.wait_for(self.fast.sent.get(), 1), task)
+        joined = await self.connect(slow=False)
+        progress = {"type": "assistant_message", "kind": "progress", "text": "Looking"}
+        await self.gateway.broadcast(progress)
+        self.assertEqual(await asyncio.wait_for(joined.sent.get(), 1), task)
+        self.assertEqual(await asyncio.wait_for(joined.sent.get(), 1), progress)
+        self.assertEqual(await asyncio.wait_for(self.fast.sent.get(), 1), progress)
+
+        await self.gateway.broadcast({"type": "done", "answer": "Slide two"})
+        after = await self.connect(slow=False)
+        speech = {"type": "speech_started"}
+        await self.gateway.broadcast(speech)
+        self.assertEqual(await asyncio.wait_for(after.sent.get(), 1), speech)
+
     async def test_resume_capture_when_the_only_subscriber_drains(self) -> None:
         """A blocked subscriber kept triggering captures while the other viewer opted out."""
         page = AsyncMock(url="about:blank")

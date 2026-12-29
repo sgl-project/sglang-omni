@@ -564,12 +564,6 @@ function setActionStatus(row, status, message = () => "") {
   row.message.hidden = !message();
 }
 function addAction(action, id) {
-  // A page that joins mid-task sees the action without the original task or its start time.
-  if (browserSession && !taskRoute) {
-    taskActive = true;
-    taskRoute = "look";
-    showText($("task"), () => texts.screenTask);
-  }
   const item = document.createElement("li");
   const description = document.createElement("span");
   const status = document.createElement("span");
