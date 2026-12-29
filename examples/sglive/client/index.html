@@ -181,7 +181,7 @@ const TEXTS = {
     questionEnded: "问题已结束，输入已保留，请编辑后重新发送",
     questionChanged: "问题已更新，输入已保留，请检查问题并编辑后发送",
     dictationChanged: "听写状态已变化，输入已保留，请编辑后重新发送",
-    dictationNotHeard: "未能识别上一句，输入已保留，请检查后重新发送",
+    dictationFailed: "上一句听写未完成，输入已保留，请检查后重新发送",
     errorOccurred: "出现错误",
     sessionEndedReload: "会话已结束 · 刷新页面可重新连接",
     waitingForConfirmation: "等待你的确认",
@@ -310,7 +310,7 @@ const TEXTS = {
     questionEnded: "The question is closed. Your text is kept: edit it and send it again.",
     questionChanged: "The question has changed. Your text is kept: check the question, then edit and send it.",
     dictationChanged: "Dictation changed. Your text was kept. Edit it before sending again.",
-    dictationNotHeard: "Could not recognize the last sentence. Your text is kept. Check it and send again.",
+    dictationFailed: "Dictation could not finish the last sentence. Your text is kept. Check it and send again.",
     errorOccurred: "Something went wrong",
     sessionEndedReload: "Session ended · Reload the page to reconnect",
     waitingForConfirmation: "Waiting for your confirmation",
@@ -517,6 +517,7 @@ function showSubtitle(text, kind, id = null) {
   $("subtitleText").textContent = text;
   showText($("subtitleLabel"), () => kind === "question" ? texts.question : kind === "final" ? texts.result : texts.progress);
   if (kind === "question") {
+    if (pendingDictation) pendingDictation.submitted = null;
     pendingQuestionId = id;
     showPlaceholder();
     setTaskState("waiting", () => texts.waitingForAnswer);
@@ -862,9 +863,11 @@ ws.onmessage = (message) => {
     if (!pendingDictation || pendingDictation.turn !== e.dictation_turn) return;
     const { submitted } = pendingDictation;
     pendingDictation = null;
-    if (!submitted || submitted !== $("text").value.trim() || !connected() || pendingQuestionId !== null) return;
+    if (!submitted || submitted !== $("text").value.trim() || !connected()) return;
+    const target = inputTarget();
+    if (target !== "command" && !target.startsWith("dictation:")) return;
     if (e.status === "completed") sendText(submitted);
-    else if (e.status === "failed") showText($("voiceState"), () => texts.dictationNotHeard);
+    else if (e.status === "failed") showText($("voiceState"), () => texts.dictationFailed);
     return;
   }
   if (e.type === "ready") browserSession = e.screen === "browser";
@@ -1040,6 +1043,7 @@ ws.onmessage = (message) => {
   }
   if (e.type === "confirm_request") {
     clearSubtitle();
+    if (pendingDictation) pendingDictation.submitted = null;
     confirmationId = e.id;
     // note (shichangs): A mouse or Space press on the previous question must not finish on the next one.
     for (const id of ["yes", "no"]) {
@@ -1152,6 +1156,8 @@ $("textform").onsubmit = (e) => {
     const changedDictation = target.startsWith("dictation:") || draftTarget.startsWith("dictation:");
     showText($("voiceState"), () => changedDictation ? texts.dictationChanged : target === "command" ? texts.questionEnded : texts.questionChanged);
     return;
+  } else if (pendingDictation && target.startsWith("confirm:")) {
+    showText($("voiceState"), () => texts.waitingForConfirmation);
   } else if (pendingDictation && target.startsWith("dictation:")) {
     pendingDictation.submitted = text;
   } else {

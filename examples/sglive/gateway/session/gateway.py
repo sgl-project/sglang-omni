@@ -153,6 +153,7 @@ class DictationTurn:
     job: asyncio.Task[None]
     generation: int
     completed: bool = False
+    cancelled: bool = False
 
 
 class Gateway(Speech, Routing, Questions, BarControl, Front):
@@ -427,7 +428,11 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if turn is None or turn.job is not job:
             return
         self.dictation_turn = None
-        if job.cancelled() or turn.generation != self.input_generation:
+        if (
+            turn.cancelled
+            or job.cancelled()
+            or turn.generation != self.input_generation
+        ):
             status = "cancelled"
         else:
             status = "completed" if turn.completed else "failed"

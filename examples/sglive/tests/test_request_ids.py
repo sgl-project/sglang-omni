@@ -2204,6 +2204,50 @@ def test_browser_dictation_turn_settles_after_the_mode_change(
     asyncio.run(run())
 
 
+def test_mute_cancels_the_draft_release_before_cleanup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Muting during an editor write must keep that write but never release the next draft."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            gateway.start_connecting = Mock()
+            gateway.transcribe = AsyncMock(return_value="第一句。")
+            socket.send(text("开始听写", "a"))
+            await until(lambda: "a" in socket.ended())
+            writing, finish = asyncio.Event(), asyncio.Event()
+            written = []
+
+            async def type_text(words: str) -> None:
+                writing.set()
+                await finish.wait()
+                written.append(words)
+
+            gateway.tabs.page.keyboard.type = type_text
+            monkeypatch.setattr(
+                Executor, "focused_field_limits", AsyncMock(return_value=[True])
+            )
+            monkeypatch.setattr(Executor, "check_text_length", AsyncMock())
+            for level in [4000] * 3 + [0] * 5:
+                await gateway.on_mic(chunk(level))
+            await asyncio.wait_for(writing.wait(), timeout=2)
+            discard = gateway.discard_speech
+
+            async def cleanup(*, is_recognizing_discarded: bool) -> None:
+                finish.set()
+                await until(lambda: socket.of("dictation_resolved"))
+                await discard(is_recognizing_discarded=is_recognizing_discarded)
+
+            gateway.discard_speech = cleanup
+            await gateway.receive_mic_state({"active": False})
+            assert written == ["第一句。"]
+            [result] = socket.of("dictation_resolved")
+            assert result["status"] == "cancelled"
+
+    asyncio.run(run())
+
+
 def test_a_cancelled_draft_keeps_its_turn_after_ended(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -1580,6 +1580,86 @@ console.log(JSON.stringify({ passed: true }));
             {"passed": True},
         )
 
+    def test_pending_dictation_keeps_text_when_the_browser_target_changes(self) -> None:
+        """A late success sent a draft after another page muted the mic or a prompt took over."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const field = getElement("text");
+const submit = text => {
+  field.value = text;
+  field.oninput();
+  getElement("textform").onsubmit({ preventDefault() {} });
+};
+emit({ type: "ready", screen: "browser" });
+let turn = 0;
+for (const target of ["mic", "question", "prompt"]) {
+  emit({ type: "dictation", on: true, dictation_turn: ++turn });
+  submit("向左");
+  if (target === "mic") {
+    emit({ type: "dictation", on: false });
+    emit({ type: "mic_state", active: false, pending: false });
+  } else if (target === "question") {
+    emit({ type: "assistant_message", kind: "question", id: 1, text: "哪一天？" });
+  } else {
+    emit({ type: "confirm_request", id: 2, action: { action: "click", element: "样例" } });
+  }
+  emit({ type: "dictation_resolved", dictation_turn: turn, status: target === "mic" ? "cancelled" : "completed" });
+  assert.equal(field.value, "向左", target);
+  assert.equal(sent.length, 0, target);
+  if (target === "question") {
+    submit("周五");
+    assert.deepEqual(sent.pop(), { type: "question_response", id: 1, text: "周五" });
+    emit({ type: "question_answered", id: 1 });
+  }
+}
+console.log(JSON.stringify({ passed: true }));
+"""
+            ),
+            {"passed": True},
+        )
+
+    def test_a_prompt_cannot_consume_a_dictation_draft_in_either_order(self) -> None:
+        """A prompt could send the text on Enter or leave a submission armed after the prompt closed."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const field = getElement("text");
+const submit = () => {
+  field.value = "向左";
+  field.oninput();
+  getElement("textform").onsubmit({ preventDefault() {} });
+};
+const results = [];
+emit({ type: "ready", screen: "browser" });
+emit({ type: "dictation", on: true });
+for (const id of [1, 2, 3]) {
+  emit({ type: "speech_stopped", dictation_turn: id });
+  if (id !== 1) submit();
+  if (id === 3) {
+    emit({ type: "assistant_message", kind: "question", id, text: "哪一天？" });
+    emit({ type: "question_answered", id, text: "周五" });
+  } else {
+    emit({ type: "confirm_request", id, action: { action: "click", element: "样例" } });
+    if (id === 1) submit();
+    getElement(id === 1 ? "no" : "yes").onclick();
+  }
+  emit({ type: "dictation_resolved", dictation_turn: id, status: "completed" });
+  results.push([field.value, sent.splice(0)]);
+}
+console.log(JSON.stringify(results));
+"""
+            ),
+            [
+                ["向左", [{"type": "confirm", "id": 1, "ok": False}]],
+                ["向左", [{"type": "confirm", "id": 2, "ok": True}]],
+                ["向左", []],
+            ],
+        )
+
     def test_cancelled_or_failed_dictation_keeps_the_browser_draft(self) -> None:
         self.assertEqual(
             self.run_client_harness(
@@ -1603,6 +1683,10 @@ for (const reason of ["failed", "cancelled", "edit", "unsent", "stop", "restart"
     emit({ type: "dictation", on: false });
     emit({ type: "dictation", on: true });
   }
+  if (reason === "failed") {
+    emit({ type: "user_text", text: "上一句", partial: false, caption_id: 1 });
+    emit({ type: "action", action: { action: "type_text", text: "上一句" }, status: "failed" });
+  }
   if (reason === "cancelled") emit({ type: "user_text", text: "关掉听写", partial: false, caption_id: 2 });
   const status = ["failed", "cancelled"].includes(reason) ? reason : "completed";
   emit({ type: "dictation_resolved", dictation_turn: turn, status });
@@ -1610,7 +1694,10 @@ for (const reason of ["failed", "cancelled", "edit", "unsent", "stop", "restart"
     emit({ type: "dictation", on: false });
     emit({ type: "stopped", reason: "button" });
   }
-  if (reason === "failed") assert.match(getElement("voiceState").textContent, /保留/);
+  if (reason === "failed") {
+    assert.match(getElement("voiceState").textContent, /保留/);
+    assert.doesNotMatch(getElement("voiceState").textContent, /未能识别/);
+  }
   assert.equal(field.value, "保留", reason);
   assert.equal(sent.filter(e => e.type === "text").length, 0, reason);
 }
