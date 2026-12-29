@@ -191,7 +191,7 @@ def load_diarization_model(
             f"Unknown diarization profile {profile!r}, use one of {list(PROFILES)}"
         )
     elif device.type not in ("cuda", "xpu") and not (
-        device.type == platforms.current_platform.device_type == "cpu"
+        device.type == "cpu" and platforms.current_platform.is_cpu()
     ):
         raise ValueError(
             "Nemotron 3 diarization requires a CUDA or XPU device; "
