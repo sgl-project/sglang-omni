@@ -206,6 +206,25 @@ def test_engine_fills_a_pinned_draft_revision_only_when_the_key_is_absent() -> N
     assert "speculative_draft_model_revision" not in unpinned.overrides()
 
 
+def test_naming_only_a_pinned_draft_serves_it_with_its_registry_settings() -> None:
+    draft = next(
+        draft
+        for draft in DRAFT_REGISTRY
+        if draft.engine_settings and draft.draft_model_path != draft.model_path
+    )
+    path_only = {"speculative_draft_model_path": draft.draft_model_path}
+    assert EngineArgs(**path_only).overrides() == draft.engine_overrides()
+
+    setting = next(iter(draft.engine_settings))
+    changed = EngineArgs(**path_only, **{setting: 3}).overrides()
+    assert changed == {**draft.engine_overrides(), setting: 3}
+
+    # An explicit algorithm keeps the block's own settings; only the revision is filled.
+    explicit = EngineArgs(**path_only, speculative_algorithm=draft.algorithm)
+    assert not draft.engine_settings.keys() & explicit.overrides().keys()
+    assert EngineArgs(**path_only, disable_speculative_decoding=True).overrides() == {}
+
+
 def test_a_config_naming_only_speechspecs_cosyvoice3_draft_keeps_its_revision(
     tmp_path: Path,
 ) -> None:

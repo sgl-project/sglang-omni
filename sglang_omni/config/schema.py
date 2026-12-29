@@ -222,6 +222,8 @@ class EngineArgs(BaseModel):
         whichever source wrote them. A separate draft pinned in the draft registry gets
         its pinned revision when this block has no speculative_draft_model_revision
         key, so a revision the block sets, None included, still wins.
+        When the block names such a draft without a speculative_algorithm, it gets the
+        pinned algorithm and engine settings too.
         """
         extra = self.model_extra or {}
         overrides = {
@@ -234,20 +236,19 @@ class EngineArgs(BaseModel):
             )
         }
         draft_model_path = overrides.get("speculative_draft_model_path")
-        pinned_revision = next(
-            (
-                draft.draft_model_revision
-                for draft in DRAFT_REGISTRY
-                if draft.draft_model_path == draft_model_path
-                and draft.draft_model_path != draft.model_path
-            ),
-            None,
-        )
-        if (
-            pinned_revision is not None
-            and "speculative_draft_model_revision" not in overrides
-        ):
-            overrides["speculative_draft_model_revision"] = pinned_revision
+        pinned_drafts = [
+            draft
+            for draft in DRAFT_REGISTRY
+            if draft.draft_model_path == draft_model_path
+            and draft.draft_model_path != draft.model_path
+        ]
+        if pinned_drafts and "speculative_algorithm" not in overrides:
+            overrides = {**pinned_drafts[0].engine_overrides(), **overrides}
+        elif pinned_drafts:
+            overrides.setdefault(
+                "speculative_draft_model_revision",
+                pinned_drafts[0].draft_model_revision,
+            )
         else:
             pass
         return overrides
