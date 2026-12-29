@@ -283,6 +283,7 @@ public struct LocalSpeechEngine: StreamingSpeechEngine {
         let prompt = Qwen3ASRANESpeechEngine.buildSystemPrompt(context: nil, terms: input.terms)
         let r = try await models.run { try models.recognizer().transcribeLong(input.recording.samples, prompt: prompt) }
         guard r.hitEOS else { throw LocalSpeechError.cutBeforeEnd }
+        input.spoken.note(r.language)
         return r.text
     }
 
@@ -302,6 +303,7 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
     /// The take may use the clean-up: off, no early draft or part clean-up runs.
     let cleanup: Bool
     let live: LiveASRSession
+    private let spoken = SpokenLanguage()
     private let lock = NSLock()
     private var seq = 0, earlyQueued = false, cancelled = false, finishing = false, cleaning = false, keeping = false
     /// A chunk the live session refused (out of order, or after the end): the take's transcript is not whole.
@@ -405,8 +407,11 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
             return try live.finish()
         }
         guard r.hitEOS else { throw LocalSpeechError.cutBeforeEnd }
+        spoken.note(r.language)
         return r.text
     }
+
+    var spokenLanguage: String? { spoken.value }
 
     func cancel() async {
         lock.withLock { cancelled = true }

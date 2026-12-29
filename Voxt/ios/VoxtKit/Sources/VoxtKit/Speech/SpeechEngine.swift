@@ -16,6 +16,8 @@ public struct SpeechInput: Sendable {
     public var terms: [Term]
     /// Optional script/language anchor prompt for multilingual remote ASR.
     public var prompt: String?
+    /// Where the engine notes the language it recognised, when it tells.
+    public var spoken = SpokenLanguage()
 
     public init(recording: Recording, language: String?, languageHints: [String]? = nil, terms: [Term], prompt: String? = nil) {
         self.recording = recording
@@ -40,6 +42,8 @@ public protocol StreamingSpeechSession: Sendable {
     func cancel() async
     var latestAudioReport: AudioCleanReport? { get }
     var latestSegments: [KotoSpeakerSegment] { get }
+    /// The language recognised so far (a code or an English name), nil when the engine does not tell.
+    var spokenLanguage: String? { get }
 }
 
 public extension StreamingSpeechSession {
@@ -47,6 +51,7 @@ public extension StreamingSpeechSession {
     func setSegmentsHandler(_ onSegments: @escaping @Sendable ([KotoSpeakerSegment]) -> Void) {}
     var latestAudioReport: AudioCleanReport? { nil }
     var latestSegments: [KotoSpeakerSegment] { [] }
+    var spokenLanguage: String? { nil }
 }
 
 /// Optional live-streaming capability on a `SpeechEngine`. When `startStreaming`
@@ -197,7 +202,7 @@ public struct AppleSpeechEngine: StreamingSpeechEngine {
     static func joinTranscriptParts(_ parts: [String], language: String?) -> String {
         let nonEmpty = parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard nonEmpty.count > 1 else { return nonEmpty.first ?? "" }
-        let isCJK = language?.hasPrefix("zh") == true || language == "ja" || language == "yue"
+        let isCJK = language.map { $0 == "ja" || $0 == "yue" || ChineseScript.applies(to: $0) } ?? false
         if isCJK {
             return nonEmpty.joined()
         }
@@ -300,7 +305,7 @@ public struct AppleSpeechEngine: StreamingSpeechEngine {
         if let exact = supported.first(where: { normalized($0.identifier) == wanted }) {
             return exact
         }
-        let lang = (code?.isEmpty == false ? code! : current.language.languageCode?.identifier ?? "en").lowercased()
+        let lang = (code?.isEmpty == false ? ChineseScript.code(code!) : current.language.languageCode?.identifier ?? "en").lowercased()
         let preferredFallback: String? = switch lang {
         case "en": "en-us"
         case "zh": "zh-cn"
@@ -321,10 +326,15 @@ public struct AppleSpeechEngine: StreamingSpeechEngine {
     }
 
     /// The recognizer's locale for a lang code: the region the device
-    /// uses for it when there is one ("en" → "en-US" on a US device).
+    /// uses for it when there is one ("en" → "en-US" on a US device). A
+    /// Chinese tag with a script takes the locale that writes it, whatever
+    /// the device's: Taiwan's or the mainland's.
     static func localeIdentifier(_ code: String?, current: Locale = .current) -> String {
         guard let code, !code.isEmpty else {
             return current.identifier
+        }
+        if let script = ChineseScript(main: code) {
+            return script == .traditional ? "zh-TW" : "zh-CN"
         }
         switch code {
         case "zh":
@@ -720,16 +730,19 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
     public var model: String
     public var key: String?
     public var appID: String
+    /// The script the core writes Chinese in; nil: as recognised.
+    public var script: ChineseScript?
     public var scratch: URL
 
     public init(core: CoreService, preset: String = "openai", endpoint: String, model: String, key: String?,
-                appID: String = "", scratch: URL = FileManager.default.temporaryDirectory) {
+                appID: String = "", script: ChineseScript? = nil, scratch: URL = FileManager.default.temporaryDirectory) {
         self.core = core
         self.preset = preset
         self.endpoint = endpoint
         self.model = model
         self.key = key
         self.appID = appID
+        self.script = script
         self.scratch = scratch
     }
 
@@ -773,8 +786,10 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
             language: input.language,
             languageHints: input.languageHints,
             prompt: input.prompt,
+            script: script?.rawValue,
             terms: input.terms
         ))
+        input.spoken.note(result.language)
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
             throw SpeechError.noSpeech
@@ -804,6 +819,7 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
             language: language,
             languageHints: languageHints,
             prompt: prompt,
+            script: script?.rawValue,
             terms: terms,
             enableSpeakerDiarization: enableSpeakerDiarization ? true : nil
         ))
@@ -823,6 +839,11 @@ private final class LiveRemoteSpeechSession: StreamingSpeechSession, @unchecked 
     private var lastPartial = ""
     private var segments: [KotoSpeakerSegment] = []
     private var audioReport: AudioCleanReport?
+    private var reported: String?
+
+    var spokenLanguage: String? {
+        lock.withLock { reported }
+    }
 
     var latestAudioReport: AudioCleanReport? {
         lock.withLock { audioReport }
@@ -852,6 +873,7 @@ private final class LiveRemoteSpeechSession: StreamingSpeechSession, @unchecked 
             streamID: streamID,
             pcmBase64: pcm.base64EncodedString()
         ))
+        lock.withLock { reported = res.language ?? reported }
         if let incoming = res.segments, !incoming.isEmpty {
             let coalesced = KotoAdaptiveTimeline.coalesce(incoming)
             let segCallback: (@Sendable ([KotoSpeakerSegment]) -> Void)? = lock.withLock {
@@ -875,6 +897,7 @@ private final class LiveRemoteSpeechSession: StreamingSpeechSession, @unchecked 
     func finish() async throws -> String {
         let res = try await core.streamFinish(StreamFinishRequest(streamID: streamID))
         lock.withLock {
+            reported = res.language ?? reported
             audioReport = res.audioReport
             if let finalSegs = res.segments, !finalSegs.isEmpty {
                 segments = KotoAdaptiveTimeline.coalesce(finalSegs)

@@ -29,6 +29,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive: choose the shortcut that stops it**: Settings → SGLive → Stop takes another shortcut instead of Esc, also the one that opens SGLive. That one stops a running task, or else turns the microphone on or off.
 - **SGLive: start and stop sounds**: the sounds of Settings → Microphone and sound also play when SGLive's microphone turns on and off.
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
+- **Choose Simplified or Traditional Chinese on iOS**: Settings → Languages has “Write Chinese in 简体 / 繁體” when your main language is Chinese, as on the Mac. It starts from the Chinese your iPhone lists. Text appears in the script you chose, live and final, with Apple's recognition, a remote speech service or the models on the iPhone, and clean-up keeps it. Speech recognized as Japanese keeps its own characters.
 
 ### Changed
 - **Google Gemini preset supports thinking effort and current Gemini models** (#6107): the Model menu now lists Gemini 3.5 Flash-Lite (default), Gemini Helium, Gemini 3.8 Flash, Gemini 4 Neon and Gemini 4 Carbon instead of the retired Gemini 2.5 models. Thinking now offers each model's supported effort levels via `reasoning_effort` (minimal through extra high where supported) while keeping Thinking off and token Budget for Gemini 2.5 models entered manually or kept in existing setups. A setup that kept the default model moves to Gemini 3.5 Flash-Lite; a model you chose stays.
@@ -140,6 +141,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Memory in power-saving meetings**: with speaker labels on, Voxt no longer uses more and more memory the longer the meeting lasts.
 - **Switching from a narrow task to a result** no longer widens the window. With sessions on, task and result cards now have the same minimum width.
 - **The task card stays under the pointer**: when a task went on while you dragged its card, the card could jump back. When you resize it past the edge of the screen, its other side now stays where it is, and the card goes back on the screen once you let go, as the other cards do.
+- **Traditional Chinese is no longer converted twice**: text already in Traditional stays as it is (干擾 became 幹擾).
+- **Traditional Chinese has its own clean-up, translation and Rewrite prompts**: with Traditional chosen, the rules are in Traditional with Taiwan's words and examples, apart from the Simplified ones. Clean-up writes Mainland terms as Taiwan says them (視頻 becomes 影片), but not names or quotes. Converted text uses the characters Taiwan writes (裡, 為, 著, not 裏, 爲, 着).
 
 - **An addition while a task writes a text no longer hides the text**: the card could end with “It is done” instead of the finished text.
 ### 中文
@@ -168,6 +171,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive：自定义停止快捷键**：在“设置 → SGLive → 停止”中更换 Esc，也可与打开 SGLive 的快捷键相同：有任务时按下即停止任务，否则开关麦克风。
 - **SGLive：开始和停止提示音**：SGLive 的麦克风打开和关闭时，也会播放“设置 → 麦克风与声音”中的提示音。
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
+- **iOS 可以选择简体或繁體中文**：主要语言是中文时，“设置 → 语言”里会出现“中文写成 简体 / 繁體”，和 Mac 上一样，默认按 iPhone 语言列表里的中文。无论用苹果的语音识别、远程语音服务还是 iPhone 上的本地模型，边说边出的字和最终结果都写成你选的字体，整理后也不会变回去。识别为日语的文字保持不变。
 
 #### 变更
 - **Google Gemini 预设支持思考强度与当前主流模型**（#6107）：模型菜单由已退役的 Gemini 2.5 系列更新为 Gemini 3.5 Flash-Lite（默认）、Gemini Helium、Gemini 3.8 Flash、Gemini 4 Neon 与 Gemini 4 Carbon；思考设置按模型提供对应的推理强度（`reasoning_effort`，按模型支持极低至超高），已有配置或手动填写的 Gemini 2.5 模型仍保留关闭思考与预算模式。沿用默认模型的设置会改用 Gemini 3.5 Flash-Lite，自己选过的模型不变。
@@ -270,6 +274,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **省电会议模式的内存**：打开说话人标注后，会议越长占用内存越多的问题已修复。
 - **从窄任务卡片切到结果卡片时，窗口不再突然变宽**。打开会话后，任务卡片和结果卡片的最小宽度相同。
 - **拖任务卡片时不再跳回去**：拖动时任务还在更新，卡片可能会跳回原处，现在一直跟着指针。拖边改大小超出屏幕时，另一边留在原位，松手后再收回屏幕内，和其他卡片一样。
+- **繁体中文不会再被转换一次**：已经是繁体的文字保持原样（“干擾”曾变成“幹擾”）。
+- **繁体中文有自己的整理、翻译和改写提示词**：选择繁体时，规则用繁体写成，用词和例子按台湾习惯，不再和简体共用。整理时把大陆用语换成台湾的说法（“視頻”写成“影片”），专有名词和引用的原话不改。转换出的文字使用台湾的字形（裡、為、著，不是裏、爲、着）。
 
 - **写文字时中途补充要求，不会再丢掉写好的文字**：卡片上以前可能只剩一句“已经写好了”。
 ## [2.2.0] - 2026-12-09

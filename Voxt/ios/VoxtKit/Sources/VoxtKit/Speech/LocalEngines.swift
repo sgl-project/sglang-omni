@@ -631,6 +631,7 @@ public struct LocalSwitchCore: CoreService {
     public func speechPresets() async throws -> [SpeechPreset] { try await base.speechPresets() }
     public func languages() async throws -> [Language] { try await base.languages() }
     public func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult { try await base.cleanAudio(request) }
+    public func writeScript(_ request: ScriptRequest) async throws -> ScriptResult { try await base.writeScript(request) }
     public func streamStart(_ request: StreamStartRequest) async throws -> StreamStartResult { try await base.streamStart(request) }
     public func streamPush(_ request: StreamPushRequest) async throws -> StreamPushResult { try await base.streamPush(request) }
     public func streamFinish(_ request: StreamFinishRequest) async throws -> SpeechResult { try await base.streamFinish(request) }

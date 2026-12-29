@@ -29,7 +29,7 @@ struct SettingsView: View {
         matches(L("Voxt keyboard"), L("Speak in any app"), L("Keyboard"))
             || matches(L("Siri & Shortcuts"), "siri", "shortcuts", "action button", "control center", "spotlight", "intents", "onboarding", "guide", "快捷指令", "操作按钮", "控制中心", "引导", "系统")
             || matches(L("Writing"), L("Transcribe"), L("Translate"), L("Rewrite"), transcribeSummary)
-            || matches(L("Languages"), L("App language"), L("Main language"), L("Other languages I speak"))
+            || matches(L("Languages"), L("App language"), L("Main language"), L("Write Chinese in"), L("Other languages I speak"))
             || matches(L("Vocabulary"), L("Dictionary"), L("Snippets"), L("Terms"), L("Speech context"), L("Cleanup rules"))
     }
 
@@ -108,13 +108,13 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings.writingStyle")
                     }
 
-                    if matches(L("Languages"), L("App language"), L("Main language"), L("Other languages I speak")) {
+                    if matches(L("Languages"), L("App language"), L("Main language"), L("Write Chinese in"), L("Other languages I speak")) {
                         NavigationLink {
                             LanguagesSettings(model: model)
                         } label: {
                             VoxtSettingRow(
                                 title: L("Languages"),
-                                value: model.languageName(model.settings.mainLanguage())
+                                value: model.languageName(ChineseScript.code(model.settings.mainLanguage()))
                             )
                         }
                         .accessibilityIdentifier("settings.languages")
@@ -1442,6 +1442,28 @@ struct LanguagePickerList: View {
                     .fontWeight(.semibold)
                 }
             }
+        }
+    }
+}
+
+/// 简体 or 繁體, each in its own script. Neither is selected while nothing
+/// says which one the user reads.
+struct ChineseScriptPicker: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        LabeledContent(L("Write Chinese in")) {
+            Picker(L("Write Chinese in"), selection: Binding(
+                get: { model.settings.chineseScript() },
+                set: { if let script = $0 { model.settings.writeChinese(in: script) } }
+            )) {
+                Text(verbatim: "简体").tag(ChineseScript?.some(.simplified))
+                Text(verbatim: "繁體").tag(ChineseScript?.some(.traditional))
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .accessibilityIdentifier("settings.chineseScript")
         }
     }
 }

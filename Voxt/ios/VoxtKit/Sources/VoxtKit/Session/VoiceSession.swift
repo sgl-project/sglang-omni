@@ -277,6 +277,10 @@ public struct SessionEnvironment: Sendable {
         availableMemoryMB: @escaping @Sendable () -> Double? = { Qwen3ASRANEMemory.availableMemoryMB() }
     ) -> @Sendable (AppSettings, KeyStore) -> SpeechEngine {
         { settings, keys in
+            let script = settings.chineseScript()
+            func written(_ engine: SpeechEngine) -> SpeechEngine {
+                script.map { ScriptedSpeechEngine(base: engine, core: core, script: $0) } ?? engine
+            }
             func makeANEEngine() -> SpeechEngine {
                 let bg = isBackground()
                 let avail = availableMemoryMB()
@@ -292,20 +296,20 @@ public struct SessionEnvironment: Sendable {
             case .onDevice:
                 switch settings.speech.effectiveLocalModel {
                 case .appleSpeech:
-                    return AppleSpeechEngine(requireOffline: settings.speech.requireOffline, scratch: scratch)
+                    return written(AppleSpeechEngine(requireOffline: settings.speech.requireOffline, scratch: scratch))
                 case .qwen3ASR17BANE:
-                    return makeANEEngine()
+                    return written(makeANEEngine())
                 }
             case .localANE:
-                return makeANEEngine()
+                return written(makeANEEngine())
             case .local:
                 if settings.speech.uses17B { Self.attachANEChunkCleaner(core: core) }
-                return LocalEngines.speech(settings.speech)
+                return written(LocalEngines.speech(settings.speech))
             case .remote:
                 let canonicalPreset = SavedProviderProfile.canonicalPreset(for: settings.speech.preset)
                 return RemoteSpeechEngine(core: core, preset: canonicalPreset, endpoint: settings.speech.endpoint,
                                           model: settings.speech.model, key: keys.key(KeyAccount.speech(settings.speech.preset)),
-                                          appID: settings.speech.appID, scratch: scratch)
+                                          appID: settings.speech.appID, script: script, scratch: scratch)
             }
         }
     }
@@ -427,6 +431,8 @@ public final class VoiceSession: ObservableObject {
     private var streamSent = 0
     private var speculative: SpeculativeCleaner?
     private var latestNoiseFloorDB: Double?
+    /// The language `speech` was recognised in, when the engine told.
+    private var spokenLanguage: String?
     private var latestSpeechLevelDB: Double?
     private var latestDspMs: Int?
     private var latestRecordingSeconds: Double?
@@ -1235,7 +1241,7 @@ public final class VoiceSession: ObservableObject {
            stopPartial.count <= 260,
            !KotoAdaptiveTimeline.shouldDisableLivePrePolish(elapsedSeconds: recording.duration, speakerCount: detectedSpeakers) {
             env.diagnostics.record(.headstart, "headstart.stop_trigger", fields: ["partial": stopPartial])
-            let req = Self.request(
+            var req = Self.request(
                 feature: .transcribe,
                 speech: stopPartial,
                 source: "",
@@ -1243,6 +1249,7 @@ public final class VoiceSession: ObservableObject {
                 settings: snapshot,
                 keys: env.keys
             )
+            req.spokenLanguage = activeLiveStream?.spokenLanguage
             activeSpeculative.speculate(text: stopPartial, request: req)
         } else {
             activeSpeculative?.cancelAll()
@@ -1302,6 +1309,7 @@ public final class VoiceSession: ObservableObject {
             let stopClock = ContinuousClock.now
             let asrStart = ContinuousClock.now
             var usedPath = "batch"
+            self.spokenLanguage = nil
             do {
                 guard let audio = box.recording else {
                     speculative?.cancelAll()
@@ -1315,6 +1323,7 @@ public final class VoiceSession: ObservableObject {
                     if let streamed {
                         if pausedPrefixText.isEmpty {
                             text = streamed
+                            self.spokenLanguage = liveStream.spokenLanguage
                         } else {
                             text = pausedPrefixText + "\n" + streamed
                         }
@@ -1354,6 +1363,7 @@ public final class VoiceSession: ObservableObject {
                           audio.duration >= 5.0,
                           let diarized = await self.diarizeWithMOSS(recording: audio, settings: snapshot) {
                     text = diarized.text
+                    self.spokenLanguage = diarized.language
                     usedPath = "diarize"
                     if !diarized.segments.isEmpty {
                         self.liveSegments = diarized.segments
@@ -1675,7 +1685,10 @@ public final class VoiceSession: ObservableObject {
     ///   is non-empty so mixed Chinese/English/Cantonese/Japanese speech auto-detects per utterance.
     public nonisolated static func speechLanguage(for settings: AppSettings, feature: Feature = .transcribe) -> String? {
         if settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .appleSpeech {
-            return settings.general.mainLanguage.isEmpty ? nil : settings.general.mainLanguage
+            // Chinese is named even when it follows the iPhone: the app's own locale (Locale.current) is one Voxt is
+            // translated into, so it loses Traditional.
+            let main = settings.mainLanguage()
+            return settings.general.mainLanguage.isEmpty && !ChineseScript.applies(to: main) ? nil : main
         }
         return feature == .rewrite || settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
     }
@@ -1908,7 +1921,10 @@ public final class VoiceSession: ObservableObject {
         let engine = env.speech(settings, env.keys)
         let prepared = await cleanForSpeech(recording)
         do {
-            return try await engine.transcribe(SpeechInput(recording: prepared, language: language, languageHints: languageHints, terms: settings.activeTerms, prompt: prompt))
+            let input = SpeechInput(recording: prepared, language: language, languageHints: languageHints, terms: settings.activeTerms, prompt: prompt)
+            let text = try await engine.transcribe(input)
+            spokenLanguage = input.spoken.value
+            return text
         } catch {
             if let stopWork {
                 let acoustic = await stopWork.value
@@ -2037,7 +2053,7 @@ public final class VoiceSession: ObservableObject {
         let snapshot = settings()
         guard snapshot.transcribe.cleanup && snapshot.developer.speculativeHeadStartEnabled else { return }
         let pauseDelay = env.headStartPauseDuration
-        let req = Self.request(
+        var early = Self.request(
             feature: .transcribe,
             speech: trimmed,
             source: "",
@@ -2045,6 +2061,8 @@ public final class VoiceSession: ObservableObject {
             settings: snapshot,
             keys: env.keys
         )
+        early.spokenLanguage = liveStream?.spokenLanguage
+        let req = early
         headStartTask = Task { [weak self] in
             try? await Task.sleep(for: pauseDelay)
             guard !Task.isCancelled, let self, self.state == .recording else { return }
@@ -2062,7 +2080,8 @@ public final class VoiceSession: ObservableObject {
         asrMs: Int? = nil,
         stopClock: ContinuousClock.Instant? = nil
     ) async {
-        let request = Self.request(feature: feature, speech: text, source: source, turns: turns, settings: settings, keys: env.keys)
+        var request = Self.request(feature: feature, speech: text, source: source, turns: turns, settings: settings, keys: env.keys)
+        request.spokenLanguage = spokenLanguage
         let llmStart = ContinuousClock.now
         let durationSeconds = latestRecordingSeconds ?? max(0, Date().timeIntervalSince(started))
         latestCompletedDurationSeconds = durationSeconds
@@ -2636,7 +2655,7 @@ public final class VoiceSession: ObservableObject {
         return preset == "moss" || model.contains("moss-transcribe-diarize") || endpoint.contains("mosi.cn")
     }
 
-    private func diarizeWithMOSS(recording: Recording, settings snapshot: AppSettings) async -> (text: String, segments: [KotoSpeakerSegment])? {
+    private func diarizeWithMOSS(recording: Recording, settings snapshot: AppSettings) async -> (text: String, language: String?, segments: [KotoSpeakerSegment])? {
         let prepared = await cleanForSpeech(recording)
         let wavURL = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-diarize-\(UUID().uuidString).wav")
         defer { try? FileManager.default.removeItem(at: wavURL) }
@@ -2655,13 +2674,14 @@ public final class VoiceSession: ObservableObject {
                 language: speechLanguage(for: snapshot),
                 languageHints: Self.speechLanguageHints(for: snapshot),
                 prompt: Self.speechPrompt(for: snapshot, resolvedLanguage: speechLanguage(for: snapshot)),
+                script: snapshot.chineseScript()?.rawValue,
                 terms: snapshot.activeTerms
             )
             let res = try await env.core.diarize(req)
             let text = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
             let coalesced = KotoAdaptiveTimeline.coalesce(res.segments ?? [])
-            return (text, coalesced)
+            return (text, res.language, coalesced)
         } catch {
             env.diagnostics.record(.asr, "asr.diarize.fallback", fields: ["err": error.localizedDescription])
             return nil

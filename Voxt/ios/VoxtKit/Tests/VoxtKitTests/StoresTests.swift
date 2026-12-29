@@ -104,7 +104,7 @@ import Testing
 
     @Test func mainLanguageFollowsTheDevice() {
         var s = AppSettings()
-        #expect(s.mainLanguage(preferred: ["zh-Hans-CN"]) == "zh")
+        #expect(s.mainLanguage(preferred: ["zh-Hans-CN"]) == "zh-Hans")
         #expect(s.mainLanguage(preferred: []) == "en")
         s.general.mainLanguage = "ja"
         #expect(s.mainLanguage(preferred: ["zh-Hans-CN"]) == "ja")

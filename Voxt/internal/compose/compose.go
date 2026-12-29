@@ -71,8 +71,9 @@ var ErrInput = errors.New("compose: incomplete input")
 
 // Template sets.
 const (
-	English = "en"
-	Chinese = "zh-Hans"
+	English            = "en"
+	Chinese            = "zh-Hans"
+	TraditionalChinese = "zh-Hant" // in Taiwan's words and characters
 )
 
 // Term is a glossary entry: a term as it must be written and what speech
@@ -121,8 +122,10 @@ type Input struct {
 	// Text).
 	Glossary []Term
 	// MainLanguage and OtherLanguages are lang codes ("zh", "en"):
-	// settings.General's, with "" resolved by the caller. TargetLanguage
-	// is a translation's (M4).
+	// settings.General's, with "" resolved by the caller. A Chinese main
+	// language's tag names the script to write in ("zh-Hant";
+	// lang.WithChineseScript); without one the prompt names none.
+	// TargetLanguage is a translation's (M4).
 	MainLanguage   string
 	OtherLanguages []string
 	TargetLanguage string
@@ -225,9 +228,13 @@ func (o Output) Profile() string {
 	return task + ":" + strings.Join(caps, "+")
 }
 
-// TemplateSet is the set of rules for a main language: Chinese for
-// Chinese and Cantonese, English for every other language.
+// TemplateSet is the set of rules for a main language: Traditional Chinese
+// for Mandarin whose tag names that script, Chinese for other Chinese and
+// Cantonese, English for every other language.
 func TemplateSet(mainLanguage string) string {
+	if lang.MandarinScript(mainLanguage) == TraditionalChinese {
+		return TraditionalChinese
+	}
 	switch lang.Canonical(mainLanguage) {
 	case "zh", "yue":
 		return Chinese
@@ -265,6 +272,10 @@ func Build(in Input) (Output, error) {
 		return Output{}, fmt.Errorf("%w: no instruction", ErrInput)
 	}
 	set := TemplateSet(in.MainLanguage)
+	script := lang.MandarinScript(in.MainLanguage)
+	if in.TargetLanguage = strings.TrimSpace(in.TargetLanguage); lang.Canonical(in.TargetLanguage) == "zh" && lang.ChineseScript(in.TargetLanguage, nil) == "" {
+		in.TargetLanguage = lang.WithChineseScript(in.TargetLanguage, script)
+	}
 	vars := Variables(in, set)
 	if in.KeepVariables {
 		for name, value := range vars {
@@ -295,6 +306,11 @@ func Build(in Input) (Output, error) {
 		"FOR_TRANSLATE":  on(in.Task == Translate),
 		"SELECTED":       on(selected),
 		"TYPED":          on(in.Task == Rewrite && strings.TrimSpace(in.Typed) != ""),
+	}
+	if in.Task != Translate && script == Chinese { // the target language's name says it
+		// The Chinese set also serves speech whose script nothing says; the
+		// Traditional one names its own.
+		flags["SCRIPT"] = "简体中文"
 	}
 	render := func(name string, extra map[string]string) string {
 		x := maps.Clone(flags)
@@ -453,12 +469,12 @@ func UserMessage(text string) string { return wrap("input", text) }
 func Variables(in Input, set string) map[string]string {
 	name := func(code string) string {
 		if l, ok := lang.Lookup(code); ok {
-			return l.NameIn(set)
+			return lang.RenderChineseScript(l.NameIn(set), set)
 		}
 		return code
 	}
 	sep := ", "
-	if set == Chinese {
+	if set != English {
 		sep = "、"
 	}
 	var others []string
@@ -472,6 +488,9 @@ func Variables(in Input, set string) map[string]string {
 		app = strings.TrimSpace(in.Scene.AppName)
 	}
 	main := name(in.MainLanguage)
+	if script := lang.MandarinScript(in.MainLanguage); script != "" {
+		main = LanguageName(script, set)
+	}
 	if strings.TrimSpace(in.MainLanguage) == "" {
 		main = name("en")
 	}

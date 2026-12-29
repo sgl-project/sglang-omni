@@ -316,7 +316,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
         /// The UI language as a BCP-47 tag ("en", "zh-Hans"), or "" to follow the iPhone.
         public var language = ""
-        /// The user's main language ("" follows the device's).
+        /// The user's main language ("" follows the device's). Chinese has
+        /// the script to write in its tag once chosen ("zh-Hant").
         public var mainLanguage = ""
         public var otherLanguages: [String] = []
     }
@@ -673,15 +674,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
 public extension AppSettings {
     /// The main language: the setting, else the device's preferred one
-    /// (a lang code: "zh", "en").
+    /// (a lang code: "ja", "en"). Chinese names the script to write in
+    /// ("zh-Hant") when the setting or the languages the user reads say.
     func mainLanguage(preferred: [String] = Locale.preferredLanguages) -> String {
-        if !general.mainLanguage.isEmpty {
-            return general.mainLanguage
+        var main = general.mainLanguage
+        if main.isEmpty {
+            main = preferred.first.flatMap { Locale(identifier: $0).language.languageCode?.identifier } ?? "en"
         }
-        guard let first = preferred.first else {
-            return "en"
-        }
-        return Locale(identifier: first).language.languageCode?.identifier ?? "en"
+        return ChineseScript(main: main, reads: preferred + [general.language])?.rawValue ?? main
     }
 
     /// The glossary the requests carry: none when the dictionary is off.

@@ -244,6 +244,7 @@ public final class Qwen3ASRANEStreamingSession: StreamingSpeechSession, @uncheck
     private var onPartial: (@Sendable (String) -> Void)?
     private var committedParts: [String] = []
     private var telemetries: [Qwen3ASRANETelemetry] = []
+    private let spoken = SpokenLanguage()
     private var aggregatedAudioReport: AudioCleanReport?
     private var totalDSPProcessMs: Double = 0
     private var totalAppendedSamples: Int = 0
@@ -253,6 +254,10 @@ public final class Qwen3ASRANEStreamingSession: StreamingSpeechSession, @uncheck
 
     public var latestAudioReport: AudioCleanReport? {
         lock.withLock { aggregatedAudioReport }
+    }
+
+    public var spokenLanguage: String? {
+        spoken.value
     }
 
     public init(
@@ -380,6 +385,7 @@ public final class Qwen3ASRANEStreamingSession: StreamingSpeechSession, @uncheck
                         self.telemetries.append(telemetry)
                     }
                     if !cleanedText.isEmpty {
+                        self.spoken.note(telemetry?.language)
                         self.committedParts.append(cleanedText)
                         if emitPartial {
                             let joined = AppleSpeechEngine.joinTranscriptParts(self.committedParts, language: lang)
@@ -663,6 +669,7 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
                 }
                 let cleaned = piece.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !cleaned.isEmpty {
+                    input.spoken.note(telemetry.language)
                     parts.append(cleaned)
                 }
             }

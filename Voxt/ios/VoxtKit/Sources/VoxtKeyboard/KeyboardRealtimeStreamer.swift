@@ -279,7 +279,8 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
             var promptParts: [String] = []
             if self.language == nil {
                 if config.mainLanguage.lowercased().hasPrefix("zh") {
-                    promptParts.append("使用简体中文记录，保留口述中的英文专有名词。")
+                    promptParts.append(config.mainLanguage.lowercased().hasPrefix("zh-hant")
+                        ? "使用繁體中文記錄，保留口述中的英文專有名詞。" : "使用简体中文记录，保留口述中的英文专有名词。")
                 } else {
                     promptParts.append("Transcribe accurately in English.")
                 }

@@ -15,6 +15,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/dsp"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -50,6 +51,7 @@ type StreamStartRequest struct {
 	Language                 string   `json:"language,omitempty"`
 	LanguageHints            []string `json:"languageHints,omitempty"`
 	Prompt                   string   `json:"prompt,omitempty"`
+	Script                   string   `json:"script,omitempty"` // as SpeechRequest's
 	Terms                    []Term   `json:"terms,omitempty"`
 	EnableSpeakerDiarization bool     `json:"enableSpeakerDiarization,omitempty"`
 }
@@ -68,6 +70,8 @@ type StreamPushResult struct {
 	BytesSent int              `json:"bytesSent"`
 	Partial   string           `json:"partial,omitempty"`
 	Segments  []SpeakerSegment `json:"segments,omitempty"`
+	// Language is the one the service reported so far.
+	Language string `json:"language,omitempty"`
 }
 
 type StreamFinishRequest struct {
@@ -101,11 +105,13 @@ type activeStream struct {
 	stream   asr.Stream
 	fe       *dsp.AdaptiveFrontEnd
 	feMu     sync.Mutex
+	writer   lang.ChineseWriter
 	cancel   context.CancelFunc
 	done     chan struct{}
 	mu       sync.Mutex
 	partial  string
 	piece    string
+	said     string // the language the service reported so far
 	segments []asr.SpeakerSegment
 	finalRes asr.Result
 	hasFinal bool
@@ -125,6 +131,7 @@ func (a *activeStream) readLoop() {
 		func() {
 			a.mu.Lock()
 			defer a.mu.Unlock()
+			a.said = cmp.Or(ev.Result.Lang, a.said)
 			switch ev.Kind {
 			case asr.EventPartial, asr.EventCandidate:
 				if strings.TrimSpace(ev.Text) != "" {
@@ -157,10 +164,10 @@ func (a *activeStream) readLoop() {
 	}
 }
 
-func (a *activeStream) latestPartial() (string, []SpeakerSegment) {
+func (a *activeStream) latestPartial() (string, []SpeakerSegment, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return cmp.Or(a.partial, a.piece), toWireSegments(a.segments, false)
+	return a.writer.Write(cmp.Or(a.partial, a.piece), a.said), writeSegments(a.writer, toWireSegments(a.segments, false), a.said), a.said
 }
 
 func toWireSegments(in []asr.SpeakerSegment, forceFinal bool) []SpeakerSegment {
@@ -282,6 +289,7 @@ func (c *Calls) streamStart(ctx context.Context, req StreamStartRequest) (Stream
 		fe:       dsp.NewAdaptiveFrontEnd(asr.SampleRate, dsp.AdaptiveDefaults()),
 		cancel:   streamCancel,
 		done:     make(chan struct{}),
+		writer:   chineseWriter(req.Script, req.Terms),
 	}
 	go as.readLoop()
 
@@ -315,8 +323,8 @@ func (c *Calls) streamPush(req StreamPushRequest) (StreamPushResult, error) {
 			}
 		}
 	}
-	partial, segs := as.latestPartial()
-	return StreamPushResult{BytesSent: len(pcm), Partial: partial, Segments: segs}, nil
+	partial, segs, said := as.latestPartial()
+	return StreamPushResult{BytesSent: len(pcm), Partial: partial, Segments: segs, Language: said}, nil
 }
 
 func (a *activeStream) close(ctx context.Context) {
@@ -379,22 +387,23 @@ func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (Spee
 	hasFinal := as.hasFinal
 	finalRes := as.finalRes
 	finalErr := as.finalErr
+	said := as.said
 	as.mu.Unlock()
 
 	if hasFinal && strings.TrimSpace(finalRes.Text) != "" {
 		return SpeechResult{
-			Text:          strings.TrimSpace(finalRes.Text),
+			Text:          as.writer.Write(strings.TrimSpace(finalRes.Text), finalRes.Lang),
 			Language:      finalRes.Lang,
 			Model:         finalRes.Model,
 			LatencyMillis: time.Since(start).Milliseconds(),
 			AudioReport:   &audioRep,
-			Segments:      toWireSegments(finalRes.Segments, true),
+			Segments:      writeSegments(as.writer, toWireSegments(finalRes.Segments, true), finalRes.Lang),
 		}, nil
 	}
 	if salvaged := as.salvagedText(); salvaged != "" {
-		_, salvagedSegs := as.latestPartial()
+		_, salvagedSegs, _ := as.latestPartial()
 		return SpeechResult{
-			Text:          salvaged,
+			Text:          as.writer.Write(salvaged, said),
 			LatencyMillis: time.Since(start).Milliseconds(),
 			AudioReport:   &audioRep,
 			Segments:      salvagedSegs,

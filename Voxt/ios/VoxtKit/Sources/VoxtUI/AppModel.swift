@@ -1746,10 +1746,12 @@ public final class AppModel: ObservableObject {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("recordings")
         let engine = SessionEnvironment.speechEngine(core: core, scratch: scratch)(snapshot, keys)
         let asrStart = ContinuousClock.now
-        let speechText = try await engine.transcribe(SpeechInput(recording: recording, language: language, languageHints: languageHints, terms: snapshot.activeTerms, prompt: prompt))
+        let input = SpeechInput(recording: recording, language: language, languageHints: languageHints, terms: snapshot.activeTerms, prompt: prompt)
+        let speechText = try await engine.transcribe(input)
         let asrMs = Int(asrStart.duration(to: ContinuousClock.now).components.seconds * 1000
                         + asrStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
-        return try await reprocessHistory(entry, speech: speechText, feature: targetFeature, snapshot: snapshot, asrMs: asrMs)
+        return try await reprocessHistory(entry, speech: speechText, feature: targetFeature, snapshot: snapshot, asrMs: asrMs,
+                                          spokenLanguage: input.spoken.value)
     }
 
     /// Re-runs only the language model step on a history entry's existing transcript text
@@ -2617,9 +2619,10 @@ public final class AppModel: ObservableObject {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("recordings")
         let engine = SessionEnvironment.speechEngine(core: core, scratch: scratch)(snapshot, keys)
         let asrStart = ContinuousClock.now
+        let input = SpeechInput(recording: recording, language: language, languageHints: languageHints, terms: snapshot.activeTerms, prompt: prompt)
         let speechText: String
         do {
-            speechText = try await engine.transcribe(SpeechInput(recording: recording, language: language, languageHints: languageHints, terms: snapshot.activeTerms, prompt: prompt))
+            speechText = try await engine.transcribe(input)
         } catch {
             let problem: SessionProblem = (error as? SpeechError == .noSpeech)
                 ? .noSpeech
@@ -2630,7 +2633,7 @@ public final class AppModel: ObservableObject {
         }
         let asrMs = Int(asrStart.duration(to: ContinuousClock.now).components.seconds * 1000
                         + asrStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
-        let request = VoiceSession.request(
+        var request = VoiceSession.request(
             feature: targetFeature,
             speech: speechText,
             source: take.source,
@@ -2638,6 +2641,7 @@ public final class AppModel: ObservableObject {
             settings: snapshot,
             keys: keys
         )
+        request.spokenLanguage = input.spoken.value
         let llmStart = ContinuousClock.now
         let answer = try await core.process(request)
         persistRotatedLanguageModelKey(answer.rotatedKey, preset: snapshot.languageModel.preset)
@@ -2887,9 +2891,10 @@ public final class AppModel: ObservableObject {
         speech: String,
         feature: Feature,
         snapshot: AppSettings,
-        asrMs: Int? = nil
+        asrMs: Int? = nil,
+        spokenLanguage: String? = nil
     ) async throws -> HistoryEntry {
-        let request = VoiceSession.request(
+        var request = VoiceSession.request(
             feature: feature,
             speech: speech,
             source: entry.source,
@@ -2897,6 +2902,7 @@ public final class AppModel: ObservableObject {
             settings: snapshot,
             keys: keys
         )
+        request.spokenLanguage = spokenLanguage
         let llmStart = ContinuousClock.now
         let answer = try await core.process(request)
         persistRotatedLanguageModelKey(answer.rotatedKey, preset: snapshot.languageModel.preset)

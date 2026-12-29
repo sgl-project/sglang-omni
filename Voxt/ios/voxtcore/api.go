@@ -76,10 +76,16 @@ type ProcessRequest struct {
 	Instruction string `json:"instruction,omitempty"`
 	// TargetLanguage is Translate's (a lang code, "en").
 	TargetLanguage string `json:"targetLanguage,omitempty"`
-	// MainLanguage and OtherLanguages are the user's (lang codes).
+	// MainLanguage and OtherLanguages are the user's (lang codes). A
+	// Chinese main language's tag names the script speech, clean-ups and
+	// translations are written in ("zh-Hant"); without one the text stays
+	// as recognised and answered.
 	MainLanguage   string   `json:"mainLanguage"`
 	OtherLanguages []string `json:"otherLanguages,omitempty"`
-	Feature        Feature  `json:"feature"`
+	// SpokenLanguage is the one the speech model reported ("" when it did
+	// not): the script is only for Chinese.
+	SpokenLanguage string  `json:"spokenLanguage,omitempty"`
+	Feature        Feature `json:"feature"`
 	// Notes are the personal dictionary's Markdown notes; Terms its
 	// glossary.
 	Notes    string    `json:"notes,omitempty"`
@@ -130,6 +136,9 @@ type SpeechRequest struct {
 	Language      string   `json:"language,omitempty"`
 	LanguageHints []string `json:"languageHints,omitempty"`
 	Prompt        string   `json:"prompt,omitempty"`
+	// Script is the one to write Chinese in, "zh-Hans" or "zh-Hant" ("":
+	// as recognised).
+	Script string `json:"script,omitempty"`
 	// Terms become the request's hints.
 	Terms []Term `json:"terms,omitempty"`
 }

@@ -178,6 +178,8 @@ public struct ProcessRequest: Codable, Equatable, Sendable {
     public var targetLanguage: String?
     public var mainLanguage: String
     public var otherLanguages: [String]?
+    /// The language the speech was recognised in, when the engine tells: only Chinese is written in the script.
+    public var spokenLanguage: String?
     public var feature: CoreFeature
     public var notes: String?
     public var terms: [Term]?
@@ -313,12 +315,14 @@ public struct SpeechRequest: Codable, Equatable, Sendable {
     public var language: String?
     public var languageHints: [String]?
     public var prompt: String?
+    /// The script to write Chinese in (ChineseScript); nil: as recognised.
+    public var script: String?
     public var terms: [Term]?
 
     public init(path: String, preset: String? = nil, endpoint: String? = nil, model: String? = nil,
                 key: String? = nil, appID: String? = nil, language: String? = nil,
                 languageHints: [String]? = nil, prompt: String? = nil,
-                terms: [Term]? = nil) {
+                script: String? = nil, terms: [Term]? = nil) {
         self.path = path
         self.preset = preset
         self.endpoint = endpoint
@@ -328,8 +332,21 @@ public struct SpeechRequest: Codable, Equatable, Sendable {
         self.language = language
         self.languageHints = languageHints
         self.prompt = prompt
+        self.script = script
         self.terms = terms
     }
+}
+
+/// Text the app recognised itself, to write in a Chinese script.
+public struct ScriptRequest: Codable, Equatable, Sendable {
+    public var text: String
+    public var script: String
+    public var language: String?
+    public var terms: [Term]?
+}
+
+public struct ScriptResult: Codable, Equatable, Sendable {
+    public var text: String
 }
 
 /// A remote speech service setup for connection testing and portable transfer.
@@ -1305,6 +1322,7 @@ public struct StreamStartRequest: Codable, Equatable, Sendable {
     public var language: String?
     public var languageHints: [String]?
     public var prompt: String?
+    public var script: String?
     public var terms: [Term]?
     public var enableSpeakerDiarization: Bool?
 
@@ -1317,6 +1335,7 @@ public struct StreamStartRequest: Codable, Equatable, Sendable {
         language: String? = nil,
         languageHints: [String]? = nil,
         prompt: String? = nil,
+        script: String? = nil,
         terms: [Term]? = nil,
         enableSpeakerDiarization: Bool? = nil
     ) {
@@ -1328,6 +1347,7 @@ public struct StreamStartRequest: Codable, Equatable, Sendable {
         self.language = language
         self.languageHints = languageHints
         self.prompt = prompt
+        self.script = script
         self.terms = terms
         self.enableSpeakerDiarization = enableSpeakerDiarization
     }
@@ -1357,6 +1377,8 @@ public struct StreamPushResult: Codable, Equatable, Sendable {
     public var bytesSent: Int
     public var partial: String?
     public var segments: [KotoSpeakerSegment]?
+    /// The language the service reported so far.
+    public var language: String?
 
     public init(bytesSent: Int, partial: String? = nil, segments: [KotoSpeakerSegment]? = nil) {
         self.bytesSent = bytesSent

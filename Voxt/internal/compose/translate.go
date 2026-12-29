@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"unicode"
@@ -19,6 +20,9 @@ var TargetLanguages = []string{
 // table's name, with "zh-Hans" and "zh-Hant" as Simplified and
 // Traditional Chinese.
 func LanguageName(code, set string) string {
+	if set == TraditionalChinese {
+		return lang.RenderChineseScript(LanguageName(code, Chinese), set)
+	}
 	zh := set == Chinese || strings.HasPrefix(strings.ToLower(set), "zh")
 	switch strings.ToLower(strings.TrimSpace(code)) {
 	case "zh-hans", "zh-cn", "zh-sg":
@@ -283,7 +287,7 @@ func WrittenIn(text string, codes ...string) string {
 // targetCode is Translate's code (TargetLanguages) for a lang code.
 func targetCode(code string) string {
 	if lang.Canonical(code) == "zh" {
-		return "zh-Hans"
+		return cmp.Or(lang.ChineseScript(code, nil), "zh-Hans")
 	}
 	return code
 }

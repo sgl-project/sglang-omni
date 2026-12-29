@@ -871,6 +871,7 @@
 "When you say a trigger in Transcribe, Voxt puts in its text as you saved it." = "转录时说出触发词，Voxt 会原样填入你保存的文本。";
 "Words spoken" = "累计说了";
 "Words spoken with Voxt" = "用 Voxt 说出的字数";
+"Write Chinese in" = "中文写成";
 "Write rules in plain language (Markdown from Mac's Personal dictionary works too). Used only for cleanup, never sent to speech engines." = "直接用自然语言写即可，也兼容 Mac 端「个人词典」的 Markdown。仅用于识别后校对，不会发给语音引擎。";
 "Writing" = "写作";
 "Yesterday %@" = "昨天 %@";

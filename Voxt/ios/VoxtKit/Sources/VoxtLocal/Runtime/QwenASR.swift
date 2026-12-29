@@ -181,7 +181,8 @@ final class QwenASR {
     func transcribeLong(_ samples: [Float], prompt: String? = nil) throws -> Result {
         let rs = try Self.pieces(samples[...]).map { try transcribe(Array($0), prompt: prompt) }
         return Result(text: Self.join(rs.map(\.text)), hitEOS: rs.allSatisfy(\.hitEOS), tokens: rs.reduce(0) { $0 + $1.tokens }, melS: rs.reduce(0) { $0 + $1.melS },
-                      encS: rs.reduce(0) { $0 + $1.encS }, prefillS: rs.reduce(0) { $0 + $1.prefillS }, decodeS: rs.reduce(0) { $0 + $1.decodeS })
+                      encS: rs.reduce(0) { $0 + $1.encS }, prefillS: rs.reduce(0) { $0 + $1.prefillS }, decodeS: rs.reduce(0) { $0 + $1.decodeS },
+                      language: SpokenLanguage.common(rs.filter { !$0.text.isEmpty }.map(\.language)))
     }
 
     /// Concatenates piece texts; a space goes between two pieces that meet at Latin text.
@@ -191,7 +192,7 @@ final class QwenASR {
         }
     }
 
-    struct Result { let text: String; let hitEOS: Bool; let tokens: Int; let melS: Double, encS: Double, prefillS: Double, decodeS: Double; var ids: [Int] = [] }
+    struct Result { let text: String; let hitEOS: Bool; let tokens: Int; let melS: Double, encS: Double, prefillS: Double, decodeS: Double; var ids: [Int] = []; var language: String? = nil }
 
     /// `cancelled` is polled before the encoder, the prefill and each decode step; a cancel throws `LlamaClean.Cancelled`.
     /// `prompt`: the dictionary's terms, as the model's system message.
@@ -227,9 +228,11 @@ final class QwenASR {
         var r = Result(text: text, hitEOS: eosHit, tokens: out, melS: t1.timeIntervalSince(t0), encS: t2.timeIntervalSince(t1),
                        prefillS: t3.timeIntervalSince(t2), decodeS: Date().timeIntervalSince(t3))
         r.ids = lastIds
+        r.language = lastLanguage
         return r
     }
 
+    private var lastLanguage: String?  // the last decode's "language Japanese", before the text
     private var lastIds: [Int] = []  // ids of the last decode, for draft replays
     /// Ids of an earlier transcript of the same recording so far: with a head that outputs every row's token, decoding
     /// checks up to 16 of them per call. Every draft is checked, so the transcript does not change. Empty: one per call.
@@ -256,6 +259,8 @@ final class QwenASR {
             out += d[..<m]; pos += 1 + m; next = got[m]
         }
         let skip = out.firstIndex(of: asrText).map { $0 + 1 } ?? 0
+        let header = String(decoding: out[..<max(skip - 1, 0)].reduce(into: Data()) { $0.append(vocab[$1]) }, as: UTF8.self)
+        lastLanguage = Qwen3ASRBPE.parseASRResponse(header + Qwen3ASRBPE.asrTextTag).language
         let body = try Self.commaAfterNo(Array(out[skip...])) { i in
             _ = try decoder.decode(embedRow(Self.no), pos: start + skip + i)  // rewrites the same KV row; the ids stay as decoded
             guard let l = decoder.lastLogits([out[skip + i + 1], Self.comma, Self.asciiComma]) else { return nil }

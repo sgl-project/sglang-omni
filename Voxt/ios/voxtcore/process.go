@@ -14,6 +14,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/dict"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/textfmt"
@@ -197,18 +198,22 @@ type ComposePromptsResult struct {
 
 // ComposePrompts builds the exact shared desktop/iOS system prompts for the given settings.
 func ComposePrompts(req ComposePromptsRequest) ComposePromptsResult {
-	buildOne := func(task compose.Task, lang string) string {
+	buildOne := func(task compose.Task, code string) string {
+		main := code
+		if script := lang.MandarinScript(req.MainLanguage); code == "zh" && script != "" {
+			main = lang.WithChineseScript(code, script)
+		}
 		other := append([]string(nil), req.OtherLanguages...)
-		if lang == "zh" && !slices.Contains(other, "en") {
+		if code == "zh" && !slices.Contains(other, "en") {
 			other = append(other, "en")
-		} else if lang == "en" && !slices.Contains(other, "zh") {
+		} else if code == "en" && !slices.Contains(other, "zh") {
 			other = append(other, "zh")
 		}
 		in := compose.Input{
 			Task:           task,
 			Cleanup:        req.TranscribeCleanup,
 			Structure:      req.TranscribeStruct,
-			MainLanguage:   lang,
+			MainLanguage:   main,
 			OtherLanguages: other,
 			TargetLanguage: req.TranslateTarget,
 			Dictionary:     req.Notes,
@@ -249,8 +254,11 @@ func appendRules(out compose.Output, rules string) compose.Output {
 		return out
 	}
 	heading := "Additional rules:"
-	if out.Language == compose.Chinese {
+	switch out.Language {
+	case compose.Chinese:
 		heading = "附加规则："
+	case compose.TraditionalChinese:
+		heading = "附加規則："
 	}
 	out.System = strings.TrimSpace(out.System) + "\n\n" + heading + "\n" + rules
 	return out
@@ -269,6 +277,8 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 	if len(req.Terms) > 0 {
 		text = dict.Replace(text, dictTerms(req.Terms))
 	}
+	written := chineseWriter(lang.MandarinScript(req.MainLanguage), req.Terms)
+	text = written.Write(text, req.SpokenLanguage)
 	list := snippets(req.Snippets)
 	if s, ok := snippet.Whole(text, list); ok { // only a trigger: the snippet as saved
 		return ProcessResult{Text: snippet.Alone(s.Text)}, nil
@@ -284,10 +294,14 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		}
 		return ProcessResult{Text: formatTranscribe(expandSnippets(text, text, list), req.Feature), Degraded: true, Warning: openErr.Error(), WarningField: field}, nil
 	}
+	marked, said := snippet.Mark(text, list)
+	if local {
+		req, marked = forLocalModel(req, marked)
+	}
 	in := baseInput(req)
 	// The rules go in the speech's language: under the Chinese rules the local 4B wrote English speech in Chinese.
 	speech := ""
-	if chinese := compose.TemplateSet(in.MainLanguage) == compose.Chinese; isPredominantlyChinese(text) && !chinese {
+	if chinese := compose.TemplateSet(in.MainLanguage) != compose.English; isPredominantlyChinese(text) && !chinese {
 		speech = "zh"
 	} else if local && chinese && isLatinOnly(text) {
 		speech = "en"
@@ -298,7 +312,6 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		}
 		in.MainLanguage = speech
 	}
-	marked, said := snippet.Mark(text, list)
 	in.Task, in.Cleanup, in.Structure, in.Text, in.Snippets = compose.Transcribe, true, req.Feature.Structure, marked, len(said) > 0
 	in.OnDevice = local
 	build := compose.BuildParts
@@ -361,10 +374,10 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 			if local {
 				raw = rawCase(raw, req.Terms, isPredominantlyChinese(text))
 			}
-			answers = append(answers, raw)
+			answers = append(answers, written.Write(raw, req.SpokenLanguage))
 			continue
 		}
-		answers = append(answers, cleaned)
+		answers = append(answers, written.Write(cleaned, req.SpokenLanguage))
 	}
 	res.Text = formatTranscribe(expandSnippets(text, compose.JoinParts(parts, answers), list), req.Feature)
 	if strings.TrimSpace(res.Text) == "" {
@@ -433,7 +446,7 @@ func translate(ctx context.Context, backend chatter, req ProcessRequest) (Proces
 	if answer.Content == "" {
 		return res, ErrEmptyAnswer
 	}
-	res.Text = answer.Content
+	res.Text = targetWriter(in.TargetLanguage, req).Write(answer.Content, "")
 	return res, nil
 }
 
