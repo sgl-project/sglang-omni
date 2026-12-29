@@ -21,8 +21,13 @@ from benchmarks.duplex.fdx.playback import resample_pcm
 from benchmarks.duplex.fdx.trace import WireDirection
 
 RealtimeProtocol = Literal["native", "turn_based"]
-ProfileName = Literal["minicpmo", "nemotron-voicechat", "personaplex", "turn-based"]
-OutputKind = Literal["audio", "text", "cancel", "end"]
+ProfileName = Literal[
+    "minicpmo", "nemotron-voicechat", "personaplex", "turn-based", "cascade"
+]
+CascadePlayback = Literal["legacy", "priority", "tentative"]
+OutputKind = Literal[
+    "audio", "text", "cancel", "end", "created", "pause", "resume", "stop"
+]
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 HANDSHAKE_RETRY_INTERVAL_S = 0.25
 REPORT_SKIPPED_FIELDS = ("type", "event_id")
@@ -47,6 +52,7 @@ PROFILES: dict[ProfileName, Profile] = {
         protocol="native", output_rate_hz=24000, input_rate_hz=24000
     ),
     "turn-based": Profile(protocol="turn_based", output_rate_hz=24000),
+    "cascade": Profile(protocol="turn_based", output_rate_hz=24000),
 }
 
 
@@ -63,6 +69,7 @@ class OutputEvent:
     sample_rate_hz: int = 0
     response_id: str = ""
     item_id: str = ""
+    content_index: int = 0
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -70,6 +77,7 @@ class EndpointSettings:
     endpoint_url: str
     profile_name: ProfileName
     timeout_s: float
+    cascade_playback: CascadePlayback | None = None
     turn_detection: dict[str, JsonValue] = field(
         default_factory=lambda: {"type": "server_vad"}
     )
@@ -99,6 +107,12 @@ class RealtimeEndpoint:
         self.granted: dict[str, JsonValue] = {}
         self.handshake_retries = 0
         self.endpoint_report: dict[str, JsonValue] | None = None
+        self.requested: dict[str, JsonValue] = {}
+        self.effective: dict[str, JsonValue] = {}
+
+    @property
+    def controlled_playback(self) -> bool:
+        return self.endpoint_settings.cascade_playback in ("priority", "tentative")
 
     def record_wire(
         self, direction: WireDirection, message: dict[str, JsonValue]
@@ -167,7 +181,27 @@ class RealtimeEndpoint:
 
     def handle(self, event_type: str, event: dict[str, JsonValue]) -> None:
         response_id = event.get("response_id", "") or self.response_id
-        if event_type == "response.output_audio.delta":
+        if (
+            event_type == "response.created"
+            and self.endpoint_settings.profile_name == "cascade"
+        ):
+            self.response_id = event["response"]["id"]
+            self.outputs_queue.put_nowait(
+                OutputEvent(kind="created", response_id=self.response_id)
+            )
+        elif event_type in (
+            "sglang.output.pause",
+            "sglang.output.resume",
+            "sglang.output.stop",
+        ):
+            if self.controlled_playback:
+                self.outputs_queue.put_nowait(
+                    OutputEvent(
+                        kind=event_type.rsplit(".", 1)[1],
+                        response_id=event.get("response_id", ""),
+                    )
+                )
+        elif event_type == "response.output_audio.delta":
             self.response_id = response_id
             item_id = event.get("item_id", "")
             self.response_item_ids[response_id] = item_id
@@ -178,15 +212,19 @@ class RealtimeEndpoint:
                     sample_rate_hz=self.output_rate_hz,
                     response_id=response_id,
                     item_id=item_id,
+                    content_index=event.get("content_index", 0),
                 )
             )
         elif event_type in TEXT_DELTAS:
             self.outputs_queue.put_nowait(
                 OutputEvent(kind="text", text=event["delta"], response_id=response_id)
             )
-        elif event_type == "output_audio_buffer.cleared" or (
+        elif (
+            event_type == "output_audio_buffer.cleared"
+            and self.endpoint_settings.profile_name != "cascade"
+        ) or (
             event_type == "input_audio_buffer.speech_started"
-            and self.profile.protocol == "turn_based"
+            and self.endpoint_settings.profile_name == "turn-based"
         ):
             # note (luojiaxuan): turn-based endpoints barge in on user speech, so playback stops at speech_started.
             if self.response_id:
@@ -249,8 +287,23 @@ class RealtimeEndpoint:
     async def open(self) -> None:
         self.websocket = await self.connect_websocket()
         self.receiver = asyncio.create_task(self.receive())
-        await self.wait_for_event("session.created")
+        created = await self.wait_for_event("session.created")
         session_config: dict[str, JsonValue] = dict(output_modalities=["audio"])
+        if self.endpoint_settings.profile_name == "cascade":
+            mode = self.endpoint_settings.cascade_playback
+            if mode is None:
+                raise ValueError("Cascade requires an explicit playback mode")
+            self.requested = dict(
+                priority_output_control=mode != "legacy",
+                tentative_barge_in=mode == "tentative",
+            )
+            support = created["session"].get("sglang") or {}
+            for setting in ("priority_output_control", "tentative_barge_in"):
+                if self.requested[setting] and not support.get(
+                    f"supports_{setting}", False
+                ):
+                    raise RuntimeError(f"Cascade configuration unavailable: {setting}")
+            session_config["sglang"] = self.requested
         if self.profile.protocol == "turn_based":
             session_config["audio"] = {
                 "input": {"turn_detection": self.endpoint_settings.turn_detection}
@@ -260,6 +313,19 @@ class RealtimeEndpoint:
         await self.send_event("session.update", session=session_config)
         session = (await self.wait_for_event("session.updated"))["session"]
         self.granted = (session.get("sglang") or {}).get("granted", {})
+        if self.endpoint_settings.profile_name == "cascade":
+            extension = session.get("sglang") or {}
+            self.effective = dict(
+                priority_output_control=bool(
+                    extension.get("priority_output_control")
+                    and self.granted.get("supports_priority_output_control")
+                ),
+                tentative_barge_in=bool(self.granted.get("tentative_barge_in")),
+            )
+            if self.effective != self.requested:
+                raise RuntimeError(
+                    f"Cascade configuration rejected: requested={self.requested}, effective={self.effective}"
+                )
         audio = session.get("audio", {})
         self.input_rate_hz = (self.granted.get("input_audio_format") or {}).get(
             "rate",
@@ -286,13 +352,15 @@ class RealtimeEndpoint:
             )
             self.input_chunk_index += 1
 
-    async def report_heard(self, item_id: str, item_heard_ms: float) -> None:
+    async def report_heard(
+        self, item_id: str, item_heard_ms: float, content_index: int = 0
+    ) -> None:
         """Tell a turn-based endpoint how much of a cancelled item the user heard; a native one keeps its own account."""
         if self.profile.protocol == "turn_based" and item_id:
             await self.send_event(
                 "conversation.item.truncate",
                 item_id=item_id,
-                content_index=0,
+                content_index=content_index,
                 audio_end_ms=int(item_heard_ms),
             )
         else:
@@ -332,5 +400,7 @@ class RealtimeEndpoint:
             input_rate_hz=self.input_rate_hz,
             output_rate_hz=self.output_rate_hz,
             granted=self.granted,
+            requested=self.requested,
+            effective=self.effective,
             endpoint_report=self.endpoint_report,
         )

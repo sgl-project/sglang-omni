@@ -9,6 +9,7 @@ from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
+from pydantic import JsonValue
 from scipy.signal import resample_poly
 
 from benchmarks.duplex.fdx.items import SAMPLE_RATE_HZ
@@ -64,6 +65,7 @@ class PlayedSegment:
     sample_rate_hz: int
     response_id: str
     item_id: str
+    content_index: int = 0
 
     @property
     def end_s(self) -> float:
@@ -89,6 +91,85 @@ class Playback:
         self.late_packets = 0
         self.late_s = 0.0
         self.packets = 0
+        self.held: dict[str, list[PlayedSegment]] = {}
+        self.retired: set[str] = set()
+        self.active_response_id: str | None = None
+        self.received_samples: dict[str, int] = {}
+
+    def open_response(self, response_id: str, now_s: float) -> str | None:
+        if response_id in self.retired:
+            return None
+        previous = self.active_response_id
+        if previous and previous != response_id:
+            self.stop_response(previous, now_s)
+        self.active_response_id = response_id
+        return previous if previous != response_id else None
+
+    def split_response(self, response_id: str, now_s: float) -> list[PlayedSegment]:
+        """Remove the unplayed suffix of one response at the sample cursor."""
+        remaining: list[PlayedSegment] = []
+        kept: list[PlayedSegment] = []
+        for segment in self.segments:
+            if segment.response_id != response_id or segment.end_s <= now_s:
+                kept.append(segment)
+            else:
+                played = max(
+                    0,
+                    min(
+                        len(segment.samples),
+                        round((now_s - segment.start_s) * segment.sample_rate_hz),
+                    ),
+                )
+                if played:
+                    kept.append(replace(segment, samples=segment.samples[:played]))
+                remaining.append(replace(segment, samples=segment.samples[played:]))
+        self.segments = kept
+        self.cursor_s = max((segment.end_s for segment in kept), default=now_s)
+        self.voiced_frames = []
+        for segment in kept:
+            self.record_voice(segment)
+        return remaining
+
+    def pause_response(self, response_id: str, now_s: float) -> bool:
+        if response_id != self.active_response_id or response_id in self.held:
+            return False
+        self.held[response_id] = self.split_response(response_id, now_s)
+        return True
+
+    def resume_response(self, response_id: str, now_s: float) -> list[PlayedSegment]:
+        if response_id != self.active_response_id or response_id not in self.held:
+            return []
+        retained = self.held.pop(response_id)
+        self.cursor_s = max(self.cursor_s, now_s)
+        resumed = []
+        for segment in retained:
+            scheduled = replace(segment, start_s=self.cursor_s)
+            self.segments.append(scheduled)
+            self.cursor_s = scheduled.end_s
+            self.record_voice(scheduled)
+            resumed.append(scheduled)
+        return resumed
+
+    def stop_response(self, response_id: str, now_s: float) -> int | None:
+        if response_id in self.retired or response_id != self.active_response_id:
+            return None
+        remaining = self.split_response(response_id, now_s)
+        remaining.extend(self.held.pop(response_id, []))
+        self.retired.add(response_id)
+        self.active_response_id = None
+        return sum(len(segment.samples) for segment in remaining)
+
+    def record_voice(self, segment: PlayedSegment) -> None:
+        samples = segment.samples
+        sample_rate_hz = segment.sample_rate_hz
+        frame_samples = max(1, int(round(sample_rate_hz * VOICE_FRAME_SECONDS)))
+        for offset in range(0, len(samples), frame_samples):
+            frame = samples[offset : offset + frame_samples].astype(np.float64)
+            if len(frame) and np.sqrt(np.mean(frame * frame)) >= self.voice_amplitude:
+                frame_start_s = segment.start_s + offset / sample_rate_hz
+                self.voiced_frames.append(
+                    (frame_start_s, frame_start_s + len(frame) / sample_rate_hz)
+                )
 
     def add(
         self,
@@ -97,8 +178,29 @@ class Playback:
         sample_rate_hz: int,
         response_id: str,
         item_id: str,
-    ) -> PlayedSegment:
+        content_index: int = 0,
+    ) -> PlayedSegment | None:
         samples = np.frombuffer(pcm, dtype="<i2").copy()
+        if self.active_response_id is not None or self.retired:
+            self.received_samples[response_id] = self.received_samples.get(
+                response_id, 0
+            ) + len(samples)
+            if response_id in self.retired:
+                return None
+            if response_id != self.active_response_id:
+                return None
+            if response_id in self.held:
+                self.held[response_id].append(
+                    PlayedSegment(
+                        start_s=now_s,
+                        samples=samples,
+                        sample_rate_hz=sample_rate_hz,
+                        response_id=response_id,
+                        item_id=item_id,
+                        content_index=content_index,
+                    )
+                )
+                return None
         previous = self.segments[-1] if self.segments else None
         if (
             previous is not None
@@ -116,20 +218,57 @@ class Playback:
             sample_rate_hz=sample_rate_hz,
             response_id=response_id,
             item_id=item_id,
+            content_index=content_index,
         )
         self.segments.append(segment)
         self.cursor_s = segment.end_s
-        frame_samples = max(1, int(round(sample_rate_hz * VOICE_FRAME_SECONDS)))
-        for offset in range(0, len(samples), frame_samples):
-            frame = samples[offset : offset + frame_samples].astype(np.float64)
-            if len(frame) and np.sqrt(np.mean(frame * frame)) >= self.voice_amplitude:
-                frame_start_s = segment.start_s + offset / sample_rate_hz
-                self.voiced_frames.append(
-                    (frame_start_s, frame_start_s + len(frame) / sample_rate_hz)
-                )
-            else:
-                pass
+        self.record_voice(segment)
         return segment
+
+    def diagnostics(
+        self, events: list[dict[str, JsonValue]], origin_s: float
+    ) -> dict[str, JsonValue]:
+        """Summarize rendered samples and voiced spans after resolving the session."""
+        played: dict[str, int] = {}
+        audible: list[dict[str, JsonValue]] = []
+        for segment in self.segments:
+            response_id = segment.response_id
+            played[response_id] = played.get(response_id, 0) + len(segment.samples)
+            frame_samples = max(1, round(segment.sample_rate_hz * VOICE_FRAME_SECONDS))
+            for offset in range(0, len(segment.samples), frame_samples):
+                frame = segment.samples[offset : offset + frame_samples].astype(
+                    np.float64
+                )
+                if (
+                    len(frame)
+                    and np.sqrt(np.mean(frame * frame)) >= self.voice_amplitude
+                ):
+                    start_s = (
+                        segment.start_s + offset / segment.sample_rate_hz - origin_s
+                    )
+                    end_s = start_s + len(frame) / segment.sample_rate_hz
+                    if (
+                        audible
+                        and audible[-1]["response_id"] == response_id
+                        and abs(audible[-1]["end_s"] - start_s) < 1e-6
+                    ):
+                        audible[-1]["end_s"] = end_s
+                    else:
+                        audible.append(
+                            dict(response_id=response_id, start_s=start_s, end_s=end_s)
+                        )
+        return dict(
+            events=[event | {"t_s": event["t_s"] - origin_s} for event in events],
+            audible_spans=audible,
+            samples={
+                response_id: dict(
+                    received=count,
+                    played=played.get(response_id, 0),
+                    discarded=count - played.get(response_id, 0),
+                )
+                for response_id, count in self.received_samples.items()
+            },
+        )
 
     def cancel(self, now_s: float) -> float:
         """Drop the audio not yet played at now_s; return the seconds dropped."""

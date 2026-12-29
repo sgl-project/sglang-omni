@@ -49,6 +49,7 @@ class SessionResult(TypedDict, total=False):
     system: dict[str, JsonValue]
     responses_heard_ms: dict[str, float]
     repeat: int
+    cascade_diagnostics: dict[str, JsonValue]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -70,19 +71,74 @@ async def collect_outputs(
     playback: Playback,
     trace: Trace,
     heard_ms_by_response: dict[str, float],
+    control_events: list[dict[str, JsonValue]] | None = None,
 ) -> None:
     """Place each output packet on the client clock as it arrives, and cut playback at a cancel."""
     async for output_event in endpoint.outputs():
         now_s = trace.now_s()
         response_id = output_event.response_id
+        if output_event.kind == "created":
+            previous = playback.open_response(response_id, now_s)
+            trace.record(
+                "output_control",
+                command="created",
+                response_id=response_id,
+                previous=previous,
+            )
+            continue
+        if output_event.kind in ("pause", "resume", "stop"):
+            if output_event.kind == "pause":
+                accepted = playback.pause_response(response_id, now_s)
+            elif output_event.kind == "resume":
+                accepted = (
+                    response_id in playback.held
+                    and response_id == playback.active_response_id
+                )
+                resumed = playback.resume_response(response_id, now_s)
+                for segment in resumed:
+                    trace.record(
+                        "output_audio",
+                        response_id=response_id,
+                        play_start_s=segment.start_s,
+                        dur_s=len(segment.samples) / segment.sample_rate_hz,
+                        rate=segment.sample_rate_hz,
+                    )
+            else:
+                accepted = response_id == playback.active_response_id
+            trace.record(
+                "output_control",
+                command=output_event.kind,
+                response_id=response_id,
+                accepted=accepted,
+            )
+            if accepted and control_events is not None:
+                control_events.append(
+                    dict(command=output_event.kind, response_id=response_id, t_s=now_s)
+                )
+            if output_event.kind != "stop" or not accepted:
+                continue
+        if output_event.kind == "cancel" and control_events is not None:
+            control_events.append(
+                dict(command="cancelled", response_id=response_id, t_s=now_s)
+            )
         if output_event.kind == "audio":
+            previous_late_s = playback.late_s
             segment = playback.add(
                 now_s,
                 output_event.audio,
                 output_event.sample_rate_hz,
                 response_id,
                 output_event.item_id,
+                output_event.content_index,
             )
+            if segment is None:
+                continue
+            if control_events is not None and playback.late_s > previous_late_s:
+                trace.record(
+                    "output_stall",
+                    start_s=now_s - (playback.late_s - previous_late_s),
+                    end_s=now_s,
+                )
             trace.record(
                 "output_audio",
                 response_id=response_id,
@@ -94,27 +150,59 @@ async def collect_outputs(
             trace.record("output_text", response_id=response_id, text=output_event.text)
         elif output_event.kind == "end":
             trace.record("output_end", response_id=response_id)
+            if control_events is not None:
+                control_events.append(
+                    dict(command="completed", response_id=response_id, t_s=now_s)
+                )
         elif response_id in heard_ms_by_response:
             # note (luojiaxuan): speech_started and response.done both cancel a response.
             trace.record("output_cancel_repeat", response_id=response_id)
         else:
-            dropped_s = playback.cancel(now_s)
+            pending_segments = [
+                segment
+                for segment in playback.segments
+                if segment.response_id == response_id and segment.end_s > now_s
+            ] + playback.held.get(response_id, [])
+            if control_events is not None:
+                dropped = playback.stop_response(response_id, now_s)
+                if dropped is None:
+                    continue
+                rate_hz = (
+                    pending_segments[0].sample_rate_hz
+                    if pending_segments
+                    else endpoint.output_rate_hz
+                )
+                dropped_s = dropped / rate_hz
+            else:
+                dropped_s = playback.cancel(now_s)
             heard_segments = [
                 segment
                 for segment in playback.segments
                 if segment.response_id == response_id and segment.start_s < now_s
             ]
             heard_ms_by_response[response_id] = 1000 * sum(
-                segment.end_s - segment.start_s for segment in heard_segments
+                len(segment.samples) / segment.sample_rate_hz
+                for segment in heard_segments
             )
             # note (luojiaxuan): a response may hold several items, and the endpoint truncates the one playing at the cut.
-            cut_item_id = (
-                heard_segments[-1].item_id if heard_segments else output_event.item_id
+            cut_segment = (
+                heard_segments[-1]
+                if heard_segments
+                else (
+                    pending_segments[0]
+                    if control_events is not None and pending_segments
+                    else None
+                )
             )
+            cut_item_id = cut_segment.item_id if cut_segment else output_event.item_id
             item_heard_ms = 1000 * sum(
-                segment.end_s - segment.start_s
+                len(segment.samples) / segment.sample_rate_hz
                 for segment in heard_segments
                 if segment.item_id == cut_item_id
+                and (
+                    cut_segment is None
+                    or segment.content_index == cut_segment.content_index
+                )
             )
             trace.record(
                 "output_cancel",
@@ -124,7 +212,14 @@ async def collect_outputs(
                 heard_ms=heard_ms_by_response[response_id],
                 item_heard_ms=item_heard_ms,
             )
-            await endpoint.report_heard(cut_item_id, item_heard_ms)
+            if (
+                control_events is not None
+                or endpoint.endpoint_settings.profile_name == "cascade"
+            ):
+                content_index = cut_segment.content_index if cut_segment else 0
+                await endpoint.report_heard(cut_item_id, item_heard_ms, content_index)
+            else:
+                await endpoint.report_heard(cut_item_id, item_heard_ms)
 
 
 async def stream_item(
@@ -289,12 +384,17 @@ async def run_item(
     )
     trace.record("header", item=item.to_record())
     heard_ms_by_response: dict[str, float] = {}
+    control_events: list[dict[str, JsonValue]] | None = (
+        [] if endpoint.endpoint_settings.profile_name == "cascade" else None
+    )
     collector: asyncio.Task[None] | None = None
     try:
         await endpoint.open()
         trace.record("session_ready", system=endpoint.describe())
         collector = asyncio.create_task(
-            collect_outputs(endpoint, playback, trace, heard_ms_by_response)
+            collect_outputs(
+                endpoint, playback, trace, heard_ms_by_response, control_events
+            )
         )
         input_samples, origin_s = await stream_item(
             item, endpoint, playback, trace, collector, session_settings, result
@@ -302,6 +402,13 @@ async def run_item(
         await endpoint.finish()
         await endpoint.close()
         await collector
+        if control_events is not None:
+            close_s = trace.now_s()
+            if playback.active_response_id is not None:
+                playback.stop_response(playback.active_response_id, close_s)
+            result["cascade_diagnostics"] = playback.diagnostics(
+                control_events, origin_s
+            )
         result.update(
             status="ok" if result["status"] == "running" else result["status"],
             late_unit_rate=(

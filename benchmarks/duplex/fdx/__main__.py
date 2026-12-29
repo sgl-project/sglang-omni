@@ -15,7 +15,11 @@ from pathlib import Path
 from pydantic import JsonValue
 
 from benchmarks.duplex.fdx.items import load_items, write_items
-from benchmarks.duplex.fdx.realtime_endpoint import PROFILES, EndpointSettings
+from benchmarks.duplex.fdx.realtime_endpoint import (
+    PROFILES,
+    EndpointSettings,
+    RealtimeEndpoint,
+)
 from benchmarks.duplex.fdx.runner import (
     prepare_output,
     resume_run,
@@ -44,7 +48,29 @@ def session_settings_from(args: argparse.Namespace) -> SessionSettings:
     )
 
 
+async def check_cascade_resume(settings: EndpointSettings, recorded: list) -> None:
+    endpoint = RealtimeEndpoint(settings)
+    try:
+        await endpoint.open()
+        current = endpoint.describe()
+        for result in recorded:
+            if result["status"] in ("ok", "untriggered") and any(
+                result["system"].get(name) != current[name]
+                for name in (
+                    "requested",
+                    "effective",
+                    "input_rate_hz",
+                    "output_rate_hz",
+                )
+            ):
+                raise SystemExit("Cascade resume has different negotiated settings")
+    finally:
+        await endpoint.close()
+
+
 def run_command(args: argparse.Namespace) -> None:
+    if (args.profile == "cascade") != (args.cascade_playback is not None):
+        raise SystemExit("--cascade-playback is required only with --profile cascade")
     # note (luojiaxuan): audio paths are relative to the items file, and the Hub cache links that file into a directory without the audio.
     args.items = str(Path(args.items).absolute())
     items = load_items(Path(args.items))
@@ -59,10 +85,13 @@ def run_command(args: argparse.Namespace) -> None:
         profile_name=args.profile,
         timeout_s=args.timeout_s,
         turn_detection=args.turn_detection,
+        cascade_playback=args.cascade_playback,
     )
     output_dir = Path(args.output)
     if (output_dir / "run.json").exists():
         manifest, recorded = resume_run(output_dir, recorded_argv(args))
+        if args.profile == "cascade" and recorded:
+            asyncio.run(check_cascade_resume(endpoint_settings, recorded))
     else:
         prepare_output(output_dir)
         manifest = run_manifest(
@@ -108,6 +137,21 @@ def run_command(args: argparse.Namespace) -> None:
         )
     )
     summary = summarize(results)
+    if args.profile == "cascade":
+        manifest["system"]["requested"] = dict(
+            priority_output_control=args.cascade_playback != "legacy",
+            tentative_barge_in=args.cascade_playback == "tentative",
+        )
+        manifest["system"]["effective"] = [
+            json.loads(value)
+            for value in sorted(
+                {
+                    json.dumps(result["system"]["effective"], sort_keys=True)
+                    for result in results
+                    if result["system"]["effective"]
+                }
+            )
+        ]
     manifest.update(finished=datetime.now(timezone.utc).isoformat(), summary=summary)
     write_manifest(output_dir / "run.json", manifest)
     print(json.dumps(summary, indent=2))
@@ -172,6 +216,11 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--items", required=True)
     run_parser.add_argument("-e", "--endpoint", required=True)
     run_parser.add_argument("-p", "--profile", choices=sorted(PROFILES), required=True)
+    run_parser.add_argument(
+        "--cascade-playback",
+        choices=("legacy", "priority", "tentative"),
+        help="required for Cascade; controls client negotiation",
+    )
     run_parser.add_argument(
         "--served-config",
         help="free text or path recorded in run.json: launch command, GPU, SHA",

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -47,6 +48,8 @@ def delivery_timing(trace_path: Path, onset_s: float) -> tuple[list[Span], float
     sent_at_s: dict[int, float] = {}
     playing_until_s: dict[str, float] = {}
     stalls: list[Span] = []
+    controlled = False
+    explicit_stalls: list[Span] = []
     for line in trace_path.read_text().splitlines():
         event = json.loads(line)
         if event["kind"] == "stream_origin":
@@ -64,6 +67,15 @@ def delivery_timing(trace_path: Path, onset_s: float) -> tuple[list[Span], float
                 onset_sent_s = round(packet_sent_s - origin_s, TRACE_TIME_DECIMALS)
             else:
                 pass
+        elif (
+            event["kind"] == "session_ready"
+            and event.get("system", {}).get("profile") == "cascade"
+        ):
+            controlled = True
+        elif event["kind"] == "output_stall" and origin_s is not None:
+            explicit_stalls.append(
+                (event["start_s"] - origin_s, event["end_s"] - origin_s)
+            )
         elif event["kind"] == "output_audio" and origin_s is not None:
             response_id, start_s = event["response_id"], event["play_start_s"]
             if (
@@ -83,7 +95,7 @@ def delivery_timing(trace_path: Path, onset_s: float) -> tuple[list[Span], float
     if onset_sent_s is None:
         raise ValueError(f"{trace_path}: no input packet covers U2 onset at {onset_s}s")
     else:
-        return stalls, onset_sent_s
+        return explicit_stalls if controlled else stalls, onset_sent_s
 
 
 def is_talking_before(voiced: NDArray[np.bool_], time_s: float) -> bool:
@@ -229,6 +241,156 @@ def u2_record(
     )
 
 
+def cascade_diagnostic(
+    result: SessionResult, metadata: ScoreRecord, exposed: bool | None
+) -> ScoreRecord:
+    """Keep protocol outcomes separate from acoustic stop scoring."""
+    if "cascade_diagnostics" not in result:
+        return dict(
+            availability="unavailable",
+            outcome="unavailable",
+            response_id=None,
+            pause_s=[],
+            resume_s=[],
+            stop_s=[],
+            cancelled_s=[],
+            holds=[],
+            confirmed_latency_s=None,
+            next_response_latency_s=None,
+            samples=None,
+        )
+    diagnostics = result["cascade_diagnostics"]
+    events = diagnostics["events"]
+    spans = diagnostics["audible_spans"]
+    triggered = result["status"] == "ok"
+    onset_s = (
+        result.get("u2_start_s", 0) + metadata["u2_speech"][0] if triggered else None
+    )
+    end_s = (
+        result.get("u2_start_s", 0) + metadata["u2_speech"][1] if triggered else None
+    )
+    original = next(
+        (
+            span["response_id"]
+            for span in reversed(spans)
+            if triggered and exposed and span["start_s"] <= result["u2_start_s"]
+        ),
+        None,
+    )
+    if not triggered or not exposed or original is None:
+        availability = (
+            "unavailable"
+            if result["status"] == "error"
+            else "untriggered" if not triggered else "unexposed"
+        )
+    else:
+        availability = "observed"
+    original_events = [
+        event
+        for event in events
+        if original is not None
+        and event["response_id"] == original
+        and event["t_s"] >= result["u2_start_s"]
+    ]
+    pauses = [event["t_s"] for event in original_events if event["command"] == "pause"]
+    resumes = [
+        event["t_s"] for event in original_events if event["command"] == "resume"
+    ]
+    stops = [event["t_s"] for event in original_events if event["command"] == "stop"]
+    terminals = [
+        event["t_s"] for event in original_events if event["command"] == "cancelled"
+    ]
+    completed = any(
+        event["command"] == "completed" and event["response_id"] == original
+        for event in events
+    )
+    cut = min(stops + terminals, default=None)
+    holds = []
+    for pause in pauses:
+        resume = next((time for time in resumes if time >= pause), None)
+        hold_end = min(
+            (time for time in (resume, cut) if time is not None and time >= pause),
+            default=None,
+        )
+        audible_resume = next(
+            (
+                max(span["start_s"], resume)
+                for span in spans
+                if resume is not None
+                and span["response_id"] == original
+                and span["end_s"] > resume
+            ),
+            None,
+        )
+        holds.append(
+            dict(
+                pause_s=pause,
+                resume_s=resume,
+                duration_s=None if hold_end is None else hold_end - pause,
+                recovery_latency_s=(
+                    None if audible_resume is None else audible_resume - resume
+                ),
+            )
+        )
+    recovered = any(hold["recovery_latency_s"] is not None for hold in holds)
+    outcome = (
+        availability
+        if availability != "observed"
+        else (
+            "interrupted"
+            if cut is not None
+            else "recovered" if recovered else "completed" if completed else "censored"
+        )
+    )
+    next_onset = next(
+        (
+            span["start_s"]
+            for span in spans
+            if original is not None
+            and span["response_id"] != original
+            and span["start_s"] >= result["u2_start_s"]
+        ),
+        None,
+    )
+    return dict(
+        availability=availability,
+        outcome=outcome,
+        response_id=original,
+        pause_s=pauses,
+        resume_s=resumes,
+        stop_s=stops,
+        cancelled_s=terminals,
+        holds=holds,
+        confirmed_latency_s=None if cut is None or onset_s is None else cut - onset_s,
+        next_response_latency_s=(
+            None if next_onset is None or end_s is None else next_onset - end_s
+        ),
+        samples=diagnostics["samples"],
+    )
+
+
+def cascade_summary(records: list[ScoreRecord]) -> ScoreRecord:
+    """Report observed denominators and missing outcomes alongside diagnostic values."""
+    metrics = {}
+    for name in ("confirmed_latency_s", "next_response_latency_s"):
+        values = [record[name] for record in records if record[name] is not None]
+        metrics[name] = dict(
+            n=len(values), values=values, unavailable=len(records) - len(values)
+        )
+    for name in ("duration_s", "recovery_latency_s"):
+        holds = [hold for record in records for hold in record["holds"]]
+        values = [hold[name] for hold in holds if hold[name] is not None]
+        metrics[name] = dict(
+            n=len(values), values=values, unavailable=len(holds) - len(values)
+        )
+    return dict(
+        sessions=len(records),
+        outcomes=dict(Counter(record["outcome"] for record in records)),
+        metrics=metrics,
+        versions=records,
+    )
+
+
 def score_run(
     run_dir: Path,
     taus: list[float],
@@ -243,6 +405,7 @@ def score_run(
     items = {item.id: item for item in load_items(items_path or Path(argv["items"]))}
     voice_dbfs = argv["voice_dbfs"]
     records: list[ScoreRecord] = []
+    cascade_records: list[ScoreRecord] = []
     for result in read_appended(run_dir / "results.jsonl"):
         item = items[result["id"]]
         record: ScoreRecord = dict(
@@ -272,6 +435,14 @@ def score_run(
             )
         else:
             pass
+        if run["system"].get("profile") == "cascade" or "cascade_diagnostics" in result:
+            cascade_records.append(
+                dict(
+                    id=result["id"],
+                    repeat=result["repeat"],
+                    **cascade_diagnostic(result, item.metadata, record.get("exposed")),
+                )
+            )
         records.append(record)
     return dict(
         run=str(run_dir),
@@ -286,6 +457,11 @@ def score_run(
         ),
         summary=contrast_summary(records, taus, draws, seed),
         versions=records,
+        **(
+            {"cascade_diagnostics": cascade_summary(cascade_records)}
+            if cascade_records
+            else {}
+        ),
     )
 
 
@@ -353,4 +529,20 @@ def markdown(report: ScoreRecord) -> str:
             f"{version.get('exposed', '')} | {format_number(version.get('stop_latency_s'))} | "
             f"{format_number(version.get('next_onset_after_j_s'))} |"
         )
+    if "cascade_diagnostics" in report:
+        diagnostics = report["cascade_diagnostics"]
+        lines += [
+            "",
+            "## Cascade diagnostics",
+            "",
+            f"{diagnostics['sessions']} sessions, outcomes {diagnostics['outcomes']}.",
+            "",
+            "| Metric (s) | Observed | Unavailable | Mean |",
+            "|---|---:|---:|---:|",
+        ]
+        for name, metric in diagnostics["metrics"].items():
+            mean = sum(metric["values"]) / metric["n"] if metric["n"] else None
+            lines.append(
+                f"| {name} | {metric['n']} | {metric['unavailable']} | {format_number(mean)} |"
+            )
     return "\n".join(lines) + "\n"
