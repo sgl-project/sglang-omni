@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from itertools import groupby
 
 import torch
+from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers.req import Req
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
@@ -109,6 +110,31 @@ class PersonaPlexModelRunner(ModelRunner):
         requests: list[SchedulerRequest],
     ) -> bool:
         return True
+
+    def sample_next_token_ids(
+        self,
+        logits_output: LogitsProcessorOutput,
+        forward_batch: ForwardBatch,
+        schedule_batch: ScheduleBatch | None,
+        requests: list[SchedulerRequest],
+    ) -> torch.Tensor:
+        """Sample the text tokens, then put a session's given words in their place."""
+        next_token_ids = super().sample_next_token_ids(
+            logits_output, forward_batch, schedule_batch, requests
+        )
+        for row, request in enumerate(requests):
+            inputs = request.data.talker_model_inputs
+            given_speech = inputs.get("given_speech")
+            # note (luojiaxuan): Reading the sample waits for the forward, so a session with nothing to say skips it. In a silenced frame no word is spoken, so none is taken.
+            if (
+                given_speech is not None
+                and given_speech.pieces
+                and not inputs.get("silences_agent", False)
+            ):
+                next_token_ids[row] = given_speech.next_token(int(next_token_ids[row]))
+            else:
+                pass
+        return next_token_ids
 
     def lookahead_eligible(self, batch: ScheduleBatch) -> bool:
         if self.model_device.type != "cuda" or not super().lookahead_eligible(batch):
@@ -315,6 +341,11 @@ class PersonaPlexModelRunner(ModelRunner):
             else:
                 pass
             inputs["agent_rows"].append(frames.agent_rows[index])
+            given_speech = inputs.get("given_speech")
+            if given_speech is not None:
+                given_speech.record(int(host_rows[index, 0]))
+            else:
+                pass
             self.decode_feedback(data).audio_rng_state = frames.audio_rng_states[index]
 
     def post_decode_launch(

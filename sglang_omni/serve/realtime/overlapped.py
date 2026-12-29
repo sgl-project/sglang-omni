@@ -31,6 +31,7 @@ class LateOutputClient:
         self.client = client
         self.open_session = client.open_session
         self.append_session = client.append_session
+        self.control_session = client.control_session
         self.close_session = client.close_session
 
     async def session_outputs(

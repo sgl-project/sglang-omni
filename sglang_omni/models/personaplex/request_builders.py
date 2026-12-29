@@ -23,6 +23,7 @@ from sglang_omni.models.personaplex.architecture import (
     TEXT_PAD_ID,
 )
 from sglang_omni.models.personaplex.config import CODE2WAV_STAGE, LM_STAGE
+from sglang_omni.models.personaplex.given_speech import GivenSpeech
 from sglang_omni.models.personaplex.model_runner import DecodeFeedback
 from sglang_omni.models.personaplex.payload_types import PersonaPlexState
 from sglang_omni.models.personaplex.sampling import AudioSampling
@@ -155,13 +156,14 @@ def resolve_sampling(
 class LMInputs(TypedDict, total=False):
     """The model runner's state for one request, or for every unit of one session.
 
-    timeline through pending_frames are set when the request is built, and
-    num_samples for an offline request; silences_agent for each session unit; the
-    runner adds the rest.
+    timeline through pending_frames are set when the request is built, given_speech
+    for a session and num_samples for an offline request; silences_agent for each
+    session unit; the runner adds the rest.
     """
 
     timeline: Timeline
     sampling: RequestSampling
+    given_speech: GivenSpeech
     agent_rows: list[torch.Tensor]
     frames: list[torch.Tensor]
     pending_frames: list[torch.Tensor]

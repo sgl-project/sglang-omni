@@ -360,6 +360,11 @@ class LateClient:
             pass
         await self.outputs.put(replace(output, payload=None, kind="input_done"))
 
+    async def control_session(
+        self, identity: SessionIdentity, event: TimedChunk
+    ) -> None:
+        raise AssertionError("the conversation sends no control")
+
     async def session_outputs(self, identity: SessionIdentity):
         while (output := await self.outputs.get()) is not None:
             yield output

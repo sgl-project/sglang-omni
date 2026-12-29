@@ -33,6 +33,7 @@ from sglang_omni.proto.session import (
     SessionLimits,
     TimedChunk,
 )
+from sglang_omni.proto.streams import CONTROL, INTERRUPT, SAY, SESSION_CONTROL
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
@@ -55,6 +56,7 @@ from sglang_omni.serve.realtime.types import (
     MS_PER_SECOND,
     PCM16_BYTES_PER_SAMPLE,
     Capabilities,
+    ProtocolError,
     Unit,
 )
 from sglang_omni.utils.cpu import shorten_scheduler_slice
@@ -200,6 +202,7 @@ class ReplyRelay:
         self.take_reply = take_reply
         self.open_session = client.open_session
         self.append_session = client.append_session
+        self.control_session = client.control_session
         self.close_session = client.close_session
 
     async def session_outputs(
@@ -212,7 +215,28 @@ class ReplyRelay:
                 yield output
 
 
-class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
+class PersonaPlexAdapter(CoordinatorAdapter):
+    """Hands the LM text to speak in the session's voice."""
+
+    async def say(self, text: str) -> None:
+        if text.strip():
+            await self.control_lm({"type": SAY, "text": text})
+        else:
+            raise ProtocolError("invalid_request", "the text to say is blank", "text")
+
+    async def control_lm(self, payload: dict[str, str]) -> None:
+        assert self.session_identity is not None
+        await self.client.control_session(
+            self.session_identity,
+            TimedChunk(CONTROL, 0, 0, 0, payload, format=SESSION_CONTROL),
+        )
+
+
+class OverlappedPersonaPlexAdapter(PersonaPlexAdapter, OverlappedFramesAdapter):
+    """Speaks given text in a pipeline whose stages work on consecutive units at once."""
+
+
+class PersonaPlexRealtimeAdapter(PersonaPlexAdapter):
     """Keeps at most MAX_UNANSWERED_UNITS units in the pipeline, and cancels a reply without stopping the session: the model hears every caller frame, and its own next frames are silent."""
 
     def __init__(
@@ -260,8 +284,9 @@ class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
         self.has_answered.set()
 
     async def cancel_at_input(self, accepted_samples: int) -> None:
-        """End the open response now; the units already accepted and the silent ones after them are not sent."""
+        """End the open response now; the units already accepted and the silent ones after them are not sent, and given text not yet spoken is dropped."""
         assert self.output_sink is not None
+        await self.control_lm({"type": INTERRUPT})
         cancelled = self.reply.finish("cancelled", "client_cancelled")
         if cancelled:
             self.reply.cancelled_responses += 1
@@ -387,7 +412,7 @@ def create_realtime_deployment(
 
     def create_adapter() -> CoordinatorAdapter:
         if overlaps_units:
-            return OverlappedFramesAdapter(
+            return OverlappedPersonaPlexAdapter(
                 client,
                 request_builder=lambda session: build_session_request(
                     pipeline_config, session, moshi=moshi

@@ -18,6 +18,7 @@ from sglang_omni.models.personaplex import config as personaplex_config
 from sglang_omni.models.personaplex import realtime
 from sglang_omni.models.personaplex.architecture import SAMPLE_RATE, SAMPLES_PER_FRAME
 from sglang_omni.models.personaplex.config import (
+    LM_STAGE,
     PersonaPlexPipelineConfig,
     PersonaPlexSessionPipelineConfig,
     PersonaPlexSessionSampling,
@@ -37,12 +38,14 @@ from sglang_omni.models.personaplex.stages import (
 )
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import (
+    GRAPH_INPUT,
     ChunkPayload,
     OutputChunk,
     SessionIdentity,
     SessionLimits,
     TimedChunk,
 )
+from sglang_omni.proto.streams import INTERRUPT, SAY, control_type
 from sglang_omni.serve.openai_api import create_app
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
 from sglang_omni.serve.realtime.output import (
@@ -219,6 +222,7 @@ class ScriptedPipeline:
         self.confirms_input_first = confirms_input_first
         self.opened: list[OmniRequest] = []
         self.appended: list[TimedChunk] = []
+        self.controls: list[tuple[TimedChunk, list[str] | None]] = []
         self.outputs: asyncio.Queue[OutputChunk | None] = asyncio.Queue()
 
     def health(self) -> dict[str, bool]:
@@ -281,6 +285,16 @@ class ScriptedPipeline:
 
     def reply(self, chunk: TimedChunk, unit: ChunkPayload) -> None:
         self.put(chunk, "audio", unit, eos=chunk.eos)
+
+    async def control_session(
+        self,
+        session_identity: SessionIdentity,
+        event: TimedChunk,
+        *,
+        stages: list[str] | None = None,
+        should_preempt: bool = False,
+    ) -> None:
+        self.controls.append((event, stages))
 
     async def session_outputs(
         self, session_identity: SessionIdentity
@@ -805,3 +819,52 @@ def test_a_call_over_the_websocket_streams_speech_and_its_transcript(
     ]
     assert "".join(transcript) == "w0 w1 "
     assert events[-1]["response"]["status"] == "completed"
+
+
+@pytest.mark.parametrize("platform", ["cuda", "cpu", "xpu"])
+def test_text_to_say_and_its_cancel_reach_the_lm_and_blank_text_is_refused(
+    model_dir: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    for name in ("cpu", "xpu"):
+        monkeypatch.setattr(
+            personaplex_config.current_platform, f"is_{name}", lambda name=name: name == platform
+        )
+    monkeypatch.setattr(realtime, "shorten_scheduler_slice", Mock())
+    can_cancel = platform != "cpu"
+    pipeline = ScriptedPipeline(confirms_input_first=not can_cancel)
+    client = Client(pipeline)
+    config = PersonaPlexSessionPipelineConfig(model_path=model_dir)
+    app = create_app(
+        client,
+        model_name="personaplex",
+        realtime_deployment=create_realtime_deployment(client, config),
+    )
+    with TestClient(app).websocket_connect("/v1/realtime") as websocket:
+        websocket.send_json(
+            {"event_id": "update", "type": "session.update", "session": {}}
+        )
+        while websocket.receive_json()["type"] != "session.updated":
+            pass
+        websocket.send_json(
+            {"event_id": "say", "type": "sglang.say", "text": "It is raining."}
+        )
+        if can_cancel:
+            websocket.send_json({"event_id": "cancel", "type": "response.cancel"})
+        else:
+            pass
+        websocket.send_json({"event_id": "blank", "type": "sglang.say", "text": "  "})
+        error = websocket.receive_json()
+
+    assert error["type"] == "error"
+    assert error["error"]["code"] == "invalid_request"
+    expected = [{"type": SAY, "text": "It is raining."}, {"type": INTERRUPT}]
+    events = [event for event, _ in pipeline.controls]
+    assert [event.payload for event in events] == expected[: 1 + can_cancel]
+    assert all(stages is None for _, stages in pipeline.controls)
+    graph = config.session_graph()
+    if platform == "cuda":
+        assert graph is None
+    else:
+        for event in events:
+            ((target, _),) = graph.control_targets(GRAPH_INPUT, control_type(event))
+            assert LM_STAGE in graph.nodes[target].stages
