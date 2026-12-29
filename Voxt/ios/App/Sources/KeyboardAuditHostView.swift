@@ -71,11 +71,28 @@ struct KeyboardAuditHostView: View {
                 rawSpeech: longText,
                 hadLiveTranscript: true
             )
+        case "demo-long-stream-dark", "demo-long-stream-light":
+            km.configureForVisualAudit(
+                status: .ready,
+                stage: nil
+            )
         default:
             km.configureForVisualAudit(status: .ready, stage: nil)
         }
         _model = StateObject(wrappedValue: km)
     }
+
+    private static let demoChunks: [String] = [
+        "今天", "我们", "把键盘", "里的", "长句子", "实时",
+        "流动", "效果", "完整", "跑一遍。",
+        "短句", "刚出来", "的时候，", "前两行", "保持", "完全清晰，",
+        "没有任何", "系统模糊", "遮挡。",
+        "新到的", "词语会", "立刻落位，", "再用约", "0.18 秒",
+        "柔和", "显现出来，", "不会突然", "闪一下。",
+        "当内容", "超过", "两行后，", "最早的", "那一行",
+        "只会", "在顶部", "轻轻", "淡出，",
+        "下面", "主按钮", "始终", "稳稳停在", "正中央。"
+    ]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -94,6 +111,91 @@ struct KeyboardAuditHostView: View {
         .background(isDark ? Color.black : Color(white: 0.96))
         .ignoresSafeArea(edges: .bottom)
         .preferredColorScheme(isDark ? .dark : .light)
+        .task {
+            guard scene.hasPrefix("demo-long-stream-") else { return }
+            await runLongStreamDemo()
+        }
+    }
+
+    @MainActor
+    private func runLongStreamDemo() async {
+        // 0.0 - 1.0 s: Idle
+        try? await Task.sleep(for: .milliseconds(1000))
+        guard !Task.isCancelled else { return }
+
+        // 1.0 - ~10.0 s: Recording with natural 30 Hz speech envelope + streaming chunks
+        let startDate = Date()
+        let fullChunks = Self.demoChunks
+        var built = ""
+        let tickNS: UInt64 = 33_000_000
+        let totalTicks = Int(8.8 / 0.033)
+        var chunkIdx = 0
+
+        model.configureForVisualAudit(
+            status: .recording(0.22),
+            stage: .listening,
+            asrStreamsPartials: true,
+            liveTranscript: "",
+            hadLiveTranscript: true,
+            startedAt: startDate
+        )
+
+        for tick in 0..<totalTicks {
+            guard !Task.isCancelled else { return }
+            let t = Double(tick) * 0.033
+            let clauseDip = (t.truncatingRemainder(dividingBy: 2.1) > 1.85) ? 0.25 : 1.0
+            let wave = 0.42 + 0.24 * sin(t * 7.3) + 0.16 * sin(t * 13.7) + 0.08 * cos(t * 3.1)
+            let level = Float(min(max(wave * clauseDip, 0.08), 0.88))
+
+            let targetChunk = min(fullChunks.count, Int((t / 8.2) * Double(fullChunks.count)) + 1)
+            if t >= 0.35 && chunkIdx < targetChunk {
+                while chunkIdx < targetChunk {
+                    built += fullChunks[chunkIdx]
+                    chunkIdx += 1
+                }
+            }
+            model.configureForVisualAudit(
+                status: .recording(level),
+                stage: .listening,
+                asrStreamsPartials: true,
+                liveTranscript: built,
+                hadLiveTranscript: true,
+                startedAt: startDate
+            )
+            try? await Task.sleep(nanoseconds: tickNS)
+        }
+        while chunkIdx < fullChunks.count {
+            built += fullChunks[chunkIdx]
+            chunkIdx += 1
+        }
+        model.configureForVisualAudit(
+            status: .recording(0.28),
+            stage: .listening,
+            asrStreamsPartials: true,
+            liveTranscript: built,
+            hadLiveTranscript: true,
+            startedAt: startDate
+        )
+
+        // Processing stage (~1.6 s)
+        model.configureForVisualAudit(
+            status: .processing(translating: false),
+            stage: nil,
+            asrStreamsPartials: true,
+            liveTranscript: built,
+            rawSpeech: built,
+            hadLiveTranscript: true
+        )
+        try? await Task.sleep(for: .milliseconds(1600))
+        guard !Task.isCancelled else { return }
+
+        // Done stage (~1.8 s) showing Undo while orb stays locked at exact same center
+        model.configureForVisualAudit(
+            status: .ready,
+            stage: nil,
+            canUndo: true
+        )
+        try? await Task.sleep(for: .milliseconds(1800))
     }
 }
 #endif

@@ -2276,6 +2276,7 @@ public final class KeyboardModel: ObservableObject {
         rawSpeech: String = "",
         hadLiveTranscript: Bool = false,
         showPausedWhileClosed: Bool = false,
+        canUndo: Bool = false,
         startedAt: Date? = nil
     ) {
         self.isVisualAuditLocked = true
@@ -2288,6 +2289,7 @@ public final class KeyboardModel: ObservableObject {
         self.rawSpeech = rawSpeech
         self.hadLiveTranscriptInCurrentTake = hadLiveTranscript
         self.showPausedWhileClosedPill = showPausedWhileClosed
+        self.canUndo = canUndo
         self.startedAt = startedAt
     }
     #endif

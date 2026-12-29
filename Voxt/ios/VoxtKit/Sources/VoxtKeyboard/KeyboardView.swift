@@ -915,8 +915,8 @@ public struct KeyboardView: View {
         return ZStack(alignment: .top) {
             if isActiveOrProcessing {
                 topReclaimUpperZone(isProcessing: isProcessing, translating: translating)
-                    .frame(height: 44)
-                    .padding(.top, 12)
+                    .frame(height: 58)
+                    .padding(.top, 2)
                     .padding(.horizontal, 16)
                     .transition(.opacity)
             } else {
@@ -2035,7 +2035,7 @@ private struct SettlingTranscriptText: View, Animatable {
         }
         if !fresh.isEmpty {
             var tail = AttributedString(fresh)
-            let alpha = 0.40 + 0.60 * min(max(settleProgress, 0), 1)
+            let alpha = 0.28 + 0.72 * min(max(settleProgress, 0), 1)
             tail.foregroundColor = inkColor.opacity(alpha)
             result.append(tail)
         }
@@ -2063,8 +2063,9 @@ private extension View {
 }
 
 /// Leaf view subscribing directly to `model.$liveTranscript` so streaming tokens never
-/// invalidate the surrounding keyboard controls. Zero blur / zero edge mask so every
-/// visible line stays crisp on iOS 26/27.
+/// invalidate the surrounding keyboard controls. Zero iOS 26/27 Gaussian edge blur;
+/// uses pure-alpha overflow-only top fade-out so short 1–2 line takes stay 100% crisp
+/// and departing lines melt out smoothly above the active 2 lines.
 private struct KeyboardLiveTranscriptView: View {
     let model: KeyboardModel
     let staticText: String?
@@ -2077,6 +2078,8 @@ private struct KeyboardLiveTranscriptView: View {
     @State private var settledText: String = ""
     @State private var freshText: String = ""
     @State private var settleProgress: Double = 1.0
+    @State private var contentHeight: CGFloat = 0
+    @State private var viewportHeight: CGFloat = 58
 
     init(
         model: KeyboardModel,
@@ -2098,28 +2101,92 @@ private struct KeyboardLiveTranscriptView: View {
     @ViewBuilder
     var body: some View {
         let ink = theme.colors.textPrimary.color.opacity(dimmed ? 0.55 : 1.0)
+        let isOverflowing = contentHeight > viewportHeight + 2
 
         Group {
             if text.isEmpty {
                 Text(whisperText ?? "")
                     .font(.system(size: 14, weight: .regular))
                     .foregroundStyle(theme.colors.textMuted.color)
+                    .padding(.top, 12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                ScrollView(.vertical, showsIndicators: false) {
-                    SettlingTranscriptText(
-                        settled: settledText,
-                        fresh: freshText,
-                        inkColor: ink,
-                        settleProgress: settleProgress
-                    )
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            SettlingTranscriptText(
+                                settled: settledText,
+                                fresh: freshText,
+                                inkColor: ink,
+                                settleProgress: settleProgress
+                            )
+                            .padding(.top, 12)
+                            .padding(.bottom, 5)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                                contentHeight = newHeight
+                            }
+
+                            Color.clear
+                                .frame(height: 1)
+                                .id("kbLiveBottom")
+
+                            Spacer(minLength: 0)
+                        }
+                        .frame(minHeight: viewportHeight, alignment: .topLeading)
+                    }
+                    .defaultScrollAnchor(.bottom)
+                    .voxtDisableScrollEdgeEffects()
+                    .clipped()
+                    .mask {
+                        if isOverflowing {
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.0),
+                                    .init(color: .clear, location: 0.16),
+                                    .init(color: .black.opacity(0.30), location: 0.24),
+                                    .init(color: .black, location: 0.30),
+                                    .init(color: .black, location: 0.90),
+                                    .init(color: .clear, location: 1.0),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        } else {
+                            Color.black
+                        }
+                    }
+                    .onAppear {
+                        if isOverflowing {
+                            proxy.scrollTo("kbLiveBottom", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: text) { _, _ in
+                        guard isOverflowing else { return }
+                        if reduceMotion {
+                            proxy.scrollTo("kbLiveBottom", anchor: .bottom)
+                        } else {
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                proxy.scrollTo("kbLiveBottom", anchor: .bottom)
+                            }
+                        }
+                    }
+                    .onChange(of: contentHeight) { _, newHeight in
+                        guard newHeight > viewportHeight + 2 else { return }
+                        if reduceMotion {
+                            proxy.scrollTo("kbLiveBottom", anchor: .bottom)
+                        } else {
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                proxy.scrollTo("kbLiveBottom", anchor: .bottom)
+                            }
+                        }
+                    }
                 }
-                .defaultScrollAnchor(.bottom)
-                .voxtDisableScrollEdgeEffects()
-                .clipped()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+            viewportHeight = max(newHeight, 1)
+        }
         .onReceive(model.$liveTranscript) { next in
             guard staticText == nil else { return }
             let bounded = LiveTranscriptWindow.tailDisplay(next, maxChars: 420)
@@ -2135,7 +2202,7 @@ private struct KeyboardLiveTranscriptView: View {
                 settledText = common
                 freshText = tail
                 settleProgress = 0.0
-                withAnimation(.easeOut(duration: 0.14)) {
+                withAnimation(.easeOut(duration: 0.18)) {
                     settleProgress = 1.0
                 }
             }

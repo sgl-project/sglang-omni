@@ -112,7 +112,7 @@ final class VoxtUITests: XCTestCase {
                 let transcript = kbApp.descendants(matching: .any)[transcriptID].firstMatch
                 XCTAssertTrue(transcript.exists, "\(scene) missing \(transcriptID)")
                 let kbTopY = kbApp.frame.maxY - 248.0
-                XCTAssertGreaterThanOrEqual(transcript.frame.minY, kbTopY + 10.0, "\(scene) transcript too close to keyboard top edge")
+                XCTAssertGreaterThanOrEqual(transcript.frame.minY, kbTopY + 1.0, "\(scene) transcript too close to keyboard top edge")
                 XCTAssertLessThanOrEqual(transcript.frame.maxY, orbFrame.minY - 22.0, "\(scene) transcript too close to primary orb / halo (maxY=\(transcript.frame.maxY), orbMinY=\(orbFrame.minY))")
 
                 if scene == "recording-long-dark" || scene == "recording-long-light", let cgImage = shot.image.cgImage {

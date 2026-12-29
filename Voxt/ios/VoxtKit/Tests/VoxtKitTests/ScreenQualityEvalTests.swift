@@ -235,14 +235,17 @@ import AppKit
             return String(rest)
         }
 
-        // 1. Live transcript MUST disable iOS 26/27 automatic ScrollView edge blur and forbid .blur( / gradient .mask(.
+        // 1. Live transcript MUST disable iOS 26/27 automatic ScrollView edge blur, forbid .blur(,
+        //    and gate any pure-alpha top fade .mask strictly on `isOverflowing`.
         guard let transcriptBody = slice(from: "private struct KeyboardLiveTranscriptView: View", to: "#if os(iOS)", in: kbText) else {
             Issue.record("KeyboardLiveTranscriptView missing from KeyboardView.swift")
             return
         }
         #expect(transcriptBody.contains("scrollEdgeEffectHidden(true, for: .all)") || kbText.contains("scrollEdgeEffectHidden(true, for: .all)"), "KeyboardLiveTranscriptView must disable iOS 26/27 automatic ScrollView edge blur")
         #expect(!transcriptBody.contains(".blur("), "KeyboardLiveTranscriptView must NEVER blur live transcript text")
-        #expect(!transcriptBody.contains(".mask("), "KeyboardLiveTranscriptView must NEVER apply gradient mask blur over transcript lines")
+        if transcriptBody.contains(".mask") {
+            #expect(transcriptBody.contains("if isOverflowing {"), "KeyboardLiveTranscriptView top fade .mask must be strictly gated on isOverflowing so 1–2 line takes stay 100% crisp")
+        }
 
         // 2. pausedWhileClosedPill MUST NOT nest capsules inside capsules.
         guard let pausedBody = slice(from: "private var pausedWhileClosedPill: some View", to: "private func dictionarySuggestionPill", in: kbText) else {
@@ -289,7 +292,7 @@ import AppKit
         let upperTop = extractCGFloat(pattern: #"topReclaimUpperZone\([^\n]*\)\s*\.frame\(height:\s*[0-9.]+\)\s*\.padding\(\.top,\s*([0-9.]+)\)"#, in: bodySlice)
         let orbTop = extractCGFloat(pattern: #"\.padding\(\.top,\s*([0-9.]+)\)\s*//"#, in: bodySlice.components(separatedBy: "topReclaimIdleOrb").last ?? "")
         if let upperHeight, let upperTop, let orbTop {
-            #expect(upperHeight <= 46, "topReclaimUpperZone height must stay <= 46 pt (2 crisp lines), got \(upperHeight) pt")
+            #expect(upperHeight <= 60, "topReclaimUpperZone height must stay <= 60 pt (2 crisp lines + overflow fade zone), got \(upperHeight) pt")
             let gapToOrbCore = orbTop - (upperTop + upperHeight)
             #expect(gapToOrbCore >= 24, "Live transcript bottom must leave >= 24 pt clear margin to primary orb core (got \(gapToOrbCore) pt)")
         } else {
