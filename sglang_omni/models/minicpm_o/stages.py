@@ -80,6 +80,7 @@ from sglang_omni.scheduling.stage_cache import (
 )
 from sglang_omni.scheduling.streaming_detokenizer import StreamingDetokenizeScheduler
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
+from sglang_omni.speculative.draft_checkpoint import resolve_draft_directory
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 from sglang_omni.utils.cpu import automatic_video_decode_threads
 from sglang_omni.utils.device import resolve_concrete_device
@@ -727,6 +728,15 @@ def create_sglang_thinker_executor_from_config(
             pass
         # note (0xtoward): the draft worker verifies whole blocks without mixed-chunk prefill.
         overrides["enable_mixed_chunk"] = False
+        if speculative_algorithm.is_dflash():
+            # note (wilsonzheng0327): SGLang reads a draft's mask_embedding.pt only from a local directory, so a Hub draft becomes its snapshot first.
+            draft_model_path = resolve_draft_directory(
+                str(draft_model_path), overrides.get("speculative_draft_model_revision")
+            )
+            overrides["speculative_draft_model_path"] = draft_model_path
+            overrides["speculative_draft_model_revision"] = None
+        else:
+            pass
     server_args = build_sglang_server_args(
         model_path,
         context_length=max_seq_len,

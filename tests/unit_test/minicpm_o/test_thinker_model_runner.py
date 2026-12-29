@@ -856,6 +856,34 @@ def test_the_thinker_stage_sizes_its_context_and_pool_for_the_draft_reserve(
         pass
 
 
+def test_the_thinker_stage_serves_a_hub_dflash_draft_from_its_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SGLang reads mask_embedding.pt only beside a local draft."""
+    monkeypatch.setattr(
+        "sglang_omni.speculative.draft_checkpoint.snapshot_download",
+        lambda repo_id, revision: f"/snapshots/{repo_id}/{revision}",
+    )
+
+    def stop_with_draft(model_path: str, **kwargs: Any) -> None:
+        raise ServerArgsBuilt(
+            kwargs["speculative_draft_model_path"],
+            kwargs["speculative_draft_model_revision"],
+        )
+
+    monkeypatch.setattr(stages_module, "build_sglang_server_args", stop_with_draft)
+    with pytest.raises(ServerArgsBuilt) as built:
+        stages_module.create_sglang_thinker_executor_from_config(
+            "dummy",
+            server_args_overrides={
+                "speculative_algorithm": "DFLASH",
+                "speculative_draft_model_path": "example/draft",
+                "speculative_draft_model_revision": "pinned",
+            },
+        )
+    assert built.value.args == ("/snapshots/example/draft/pinned", None)
+
+
 @pytest.mark.parametrize(
     ("running_requests", "maximum_draft_tokens", "error", "message"),
     [
