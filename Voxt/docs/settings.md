@@ -178,7 +178,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `audio.devices` | array of strings | `[]` | capture device ids, preferred first; `[]` = the system's input | Order of preference (also the menu bar) |
 | `audio.deviceNames` | object, string → string | `{}` | device id → name, for `audio.devices` only | (kept by Voxt) |
 | `audio.muteOutput` | bool or absent | absent (= off) | true or false | Mute other audio while recording (except during Voxt meetings) |
-| `audio.sounds` | bool | `true` | Start and stop sounds |
+| `audio.sounds` | bool | `true` | Start and stop sounds, of a recording and of SGLive's microphone |
 | `audio.startSound`, `audio.stopSound` | string | `""` | `""` (default), `none`, `system:<macOS sound name>`, a built-in sound's id | Sound: a pair of built-in sounds. macOS sounds are in this file only |
 | `audio.soundVolume` | integer | `0` (= 70) | 1–100 percent; negative = muted | Volume: Quiet, Medium or Loud; a value between them is in this file only |
 | `audio.liveResult` | bool | `false` | `true` keeps the live text instead of recognising the recording again | In this file only: Settings → How it works lists it once changed, and puts it back |
