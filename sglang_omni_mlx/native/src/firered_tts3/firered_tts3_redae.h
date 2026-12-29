@@ -29,7 +29,6 @@ struct RedAEConfig {
   int enc_head_dim = 128;
   int enc_sliding_window = 64;
   bool enc_use_sliding_window = true;
-  int enc_max_window_layers = 0;
   int enc_downsample_num_hidden_layers = 4;
   int enc_extra_downsample_rate = 2;
 
@@ -41,7 +40,6 @@ struct RedAEConfig {
   int dec_head_dim = 128;
   int dec_sliding_window = 64;
   bool dec_use_sliding_window = true;
-  int dec_max_window_layers = 0;
 
   float rms_norm_eps = 1e-6f;
   float rope_theta = 1000000.0f;

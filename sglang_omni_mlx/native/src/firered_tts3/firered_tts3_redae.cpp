@@ -96,7 +96,6 @@ omni_common::Qwen3DecoderConfig MakeEncoderQwen3Config(const RedAEConfig &cfg) {
   qwen.hidden_size = cfg.enc_hidden_size;
   qwen.sliding_window =
       cfg.enc_use_sliding_window ? cfg.enc_sliding_window : -1;
-  qwen.max_window_layers = cfg.enc_max_window_layers;
   return qwen;
 }
 
@@ -113,7 +112,6 @@ MakeDownsampleQwen3Config(const RedAEConfig &cfg) {
   qwen.traditional_rope = false;
   qwen.hidden_size = cfg.enc_hidden_size;
   qwen.sliding_window = -1;
-  qwen.max_window_layers = 0;
   return qwen;
 }
 
@@ -130,7 +128,6 @@ omni_common::Qwen3DecoderConfig MakeDecoderQwen3Config(const RedAEConfig &cfg) {
   qwen.hidden_size = cfg.dec_hidden_size;
   qwen.sliding_window =
       cfg.dec_use_sliding_window ? cfg.dec_sliding_window : -1;
-  qwen.max_window_layers = cfg.dec_max_window_layers;
   return qwen;
 }
 
@@ -186,8 +183,6 @@ RedAEConfig RedAEConfig::FromJson(const nlohmann::json &config) {
       config.value("enc_sliding_window", parsed.enc_sliding_window);
   parsed.enc_use_sliding_window =
       config.value("enc_use_sliding_window", parsed.enc_use_sliding_window);
-  parsed.enc_max_window_layers =
-      config.value("enc_max_window_layers", parsed.enc_max_window_layers);
   parsed.enc_downsample_num_hidden_layers =
       config.value("enc_downsample_num_hidden_layers",
                    parsed.enc_downsample_num_hidden_layers);
@@ -209,8 +204,6 @@ RedAEConfig RedAEConfig::FromJson(const nlohmann::json &config) {
       config.value("dec_sliding_window", parsed.dec_sliding_window);
   parsed.dec_use_sliding_window =
       config.value("dec_use_sliding_window", parsed.dec_use_sliding_window);
-  parsed.dec_max_window_layers =
-      config.value("dec_max_window_layers", parsed.dec_max_window_layers);
 
   parsed.rms_norm_eps = config.value("rms_norm_eps", parsed.rms_norm_eps);
   parsed.rope_theta = config.value("rope_theta", parsed.rope_theta);
@@ -231,8 +224,7 @@ void RedAEConfig::Validate() const {
   } else if (enc_hidden_size <= 0 || enc_intermediate_size <= 0 ||
              enc_num_hidden_layers <= 0 || enc_num_attention_heads <= 0 ||
              enc_num_key_value_heads <= 0 || enc_head_dim <= 0 ||
-             enc_num_attention_heads % enc_num_key_value_heads != 0 ||
-             enc_max_window_layers < 0) {
+             enc_num_attention_heads % enc_num_key_value_heads != 0) {
     throw std::invalid_argument("RedAEConfig encoder dimensions are invalid");
   } else if (enc_use_sliding_window && enc_sliding_window <= 0) {
     throw std::invalid_argument(
@@ -244,8 +236,7 @@ void RedAEConfig::Validate() const {
   } else if (dec_hidden_size <= 0 || dec_intermediate_size <= 0 ||
              dec_num_hidden_layers <= 0 || dec_num_attention_heads <= 0 ||
              dec_num_key_value_heads <= 0 || dec_head_dim <= 0 ||
-             dec_num_attention_heads % dec_num_key_value_heads != 0 ||
-             dec_max_window_layers < 0) {
+             dec_num_attention_heads % dec_num_key_value_heads != 0) {
     throw std::invalid_argument("RedAEConfig decoder dimensions are invalid");
   } else if (dec_use_sliding_window && dec_sliding_window <= 0) {
     throw std::invalid_argument(

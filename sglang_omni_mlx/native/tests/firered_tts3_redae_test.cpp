@@ -107,7 +107,6 @@ RedAEConfig MakeSmallRedAEConfig() {
   cfg.enc_head_dim = 16;
   cfg.enc_sliding_window = 4;
   cfg.enc_use_sliding_window = true;
-  cfg.enc_max_window_layers = 0;
   cfg.enc_downsample_num_hidden_layers = 2;
   cfg.enc_extra_downsample_rate = 2;
 
@@ -119,7 +118,6 @@ RedAEConfig MakeSmallRedAEConfig() {
   cfg.dec_head_dim = 16;
   cfg.dec_sliding_window = 5;
   cfg.dec_use_sliding_window = true;
-  cfg.dec_max_window_layers = 0;
 
   cfg.rms_norm_eps = 1e-6f;
   cfg.rope_theta = 1000000.0f;
@@ -214,8 +212,7 @@ void TestSlidingWindowAttentionLocalityAndStreaming() {
   constexpr int kKvHeads = 2;
   constexpr int kHeadDim = 16;
 
-  auto build_decoder = [&](int layers, int sliding_window,
-                           int max_window_layers, uint32_t seed) {
+  auto build_decoder = [&](int layers, int sliding_window, uint32_t seed) {
     std::mt19937 rng(seed);
     omni_common::WeightMap weights;
     AddQwen3Layers(
@@ -233,7 +230,6 @@ void TestSlidingWindowAttentionLocalityAndStreaming() {
     cfg.has_query_key_norm = true;
     cfg.hidden_size = kHidden;
     cfg.sliding_window = sliding_window;
-    cfg.max_window_layers = max_window_layers;
     return std::make_pair(
         omni_common::Checkpoint(std::move(weights), nlohmann::json::object()),
         cfg);
@@ -250,7 +246,7 @@ void TestSlidingWindowAttentionLocalityAndStreaming() {
   // 1-layer SWA=3: token 0 affects positions [0, 1, 2] and has zero effect on
   // positions [3..7].
   {
-    auto [ckpt, cfg] = build_decoder(1, 3, 0, 101);
+    auto [ckpt, cfg] = build_decoder(1, 3, 101);
     omni_common::Qwen3Decoder decoder(ckpt, "", cfg);
     auto caches_a = decoder.NewCaches();
     auto caches_b = decoder.NewCaches();
@@ -267,7 +263,7 @@ void TestSlidingWindowAttentionLocalityAndStreaming() {
   // 2-layer SWA=3: receptive field is 1 + 2*(3 - 1) = 5 tokens, so token 0
   // affects pos 4 and has zero effect on pos 5..7.
   {
-    auto [ckpt, cfg] = build_decoder(2, 3, 0, 102);
+    auto [ckpt, cfg] = build_decoder(2, 3, 102);
     omni_common::Qwen3Decoder decoder(ckpt, "", cfg);
     auto caches_a = decoder.NewCaches();
     auto caches_b = decoder.NewCaches();
@@ -281,28 +277,10 @@ void TestSlidingWindowAttentionLocalityAndStreaming() {
                  "2-layer SWA=3 outside receptive field (pos 5..7)");
   }
 
-  // Mixed max_window_layers=1: layer 0 is full causal, so token 0 reaches
-  // pos 7.
-  {
-    auto [ckpt, cfg] = build_decoder(2, 3, 1, 103);
-    omni_common::Qwen3Decoder decoder(ckpt, "", cfg);
-    auto caches_a = decoder.NewCaches();
-    auto caches_b = decoder.NewCaches();
-    Require(caches_a[0].window_size() == -1,
-            "layer 0 below max_window_layers must use unbounded cache");
-    Require(caches_a[1].window_size() == 3,
-            "layer 1 at max_window_layers must use sliding-window cache");
-    const mx::array out_a = decoder.Normalize(decoder.Forward(seq_a, caches_a));
-    const mx::array out_b = decoder.Normalize(decoder.Forward(seq_b, caches_b));
-    RequireDiffAbove(mx::slice(out_a, {0, 7, 0}, {1, 8, kHidden}),
-                     mx::slice(out_b, {0, 7, 0}, {1, 8, kHidden}), 1e-4f,
-                     "max_window_layers=1 full attention at layer 0");
-  }
-
   // Streaming chunked Forward with sliding-window KVCache vs full Forward,
   // exercising both qL==1 (sdpa_vector) and qL>1 (steel_attention).
   {
-    auto [ckpt, cfg] = build_decoder(2, 3, 0, 104);
+    auto [ckpt, cfg] = build_decoder(2, 3, 104);
     omni_common::Qwen3Decoder decoder(ckpt, "", cfg);
     const mx::array long_seq = RandomMatrix(input_rng, {1, 11, kHidden}, 1.0f);
     auto full_caches = decoder.NewCaches();
@@ -347,7 +325,7 @@ void TestSlidingWindowAttentionLocalityAndStreaming() {
 
   // Edge case: window_size == 1 (attend only to self, empty retained cache).
   {
-    auto [ckpt, cfg] = build_decoder(1, 1, 0, 105);
+    auto [ckpt, cfg] = build_decoder(1, 1, 105);
     omni_common::Qwen3Decoder decoder(ckpt, "", cfg);
     auto caches_a = decoder.NewCaches();
     auto caches_b = decoder.NewCaches();
@@ -556,27 +534,6 @@ void TestConfigAndValidation() {
               defaults.dec_sliding_window == 64 &&
               defaults.DownsampleRate() == 960 && defaults.FftSize() == 1920,
           "RedAEConfig defaults must match FireRedTTS3 HF config");
-
-  // Qwen3DecoderConfig::FromJson must ignore sliding_window when
-  // use_sliding_window is false, and enable it when true.
-  const nlohmann::json qwen_base = {
-      {"num_hidden_layers", 2},      {"num_attention_heads", 4},
-      {"num_key_value_heads", 2},    {"head_dim", 16},
-      {"rms_norm_eps", 1e-6f},       {"rope_theta", 1000000.0f},
-      {"hidden_size", 24},           {"vocab_size", 32},
-      {"use_sliding_window", false}, {"sliding_window", 64},
-      {"max_window_layers", 1},
-  };
-  const auto qwen_no_swa = omni_common::Qwen3DecoderConfig::FromJson(qwen_base);
-  Require(qwen_no_swa.sliding_window == -1,
-          "use_sliding_window=false must disable sliding_window");
-  nlohmann::json qwen_swa_json = qwen_base;
-  qwen_swa_json["use_sliding_window"] = true;
-  const auto qwen_swa =
-      omni_common::Qwen3DecoderConfig::FromJson(qwen_swa_json);
-  Require(qwen_swa.sliding_window == 64 && qwen_swa.max_window_layers == 1,
-          "use_sliding_window=true must parse sliding_window and "
-          "max_window_layers");
 
   // Bad configs fail validation.
   RequireThrows<std::invalid_argument>(

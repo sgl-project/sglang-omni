@@ -34,11 +34,9 @@ struct Qwen3DecoderConfig {
   // float32 residual stream still multiplies in the weights' dtype (AuK's
   // conditioner).
   std::optional<mlx::core::Dtype> projection_dtype = std::nullopt;
-  // Sliding window attention size; -1 disables sliding window on all layers.
+  // Positions each layer attends to, its own included; -1 for all. Batched
+  // decoding (DecodeBatch) does not take a window.
   int sliding_window = -1;
-  // Layers below max_window_layers keep full causal attention when
-  // sliding_window is positive.
-  int max_window_layers = 0;
 
   static Qwen3DecoderConfig FromJson(const nlohmann::json &text_config);
 };
@@ -162,8 +160,6 @@ private:
                            const std::string &prefix) const;
   // The softmax scale of every layer's attention, 1 / sqrt(head_dim).
   float AttentionScale() const;
-  // Layer's sliding window size, or -1 for full causal attention.
-  int WindowSize(int layer) const;
   // x plus the output projection of attended [batch, heads, length,
   // head_dim], then plus the MLP of that.
   mlx::core::array AttentionOutputAndMlp(const mlx::core::array &x,

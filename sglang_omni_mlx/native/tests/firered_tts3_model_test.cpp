@@ -199,7 +199,6 @@ nlohmann::json MakeSmallModelConfigJson(Variant variant) {
       {"enc_head_dim", 8},
       {"enc_sliding_window", 4},
       {"enc_use_sliding_window", true},
-      {"enc_max_window_layers", 0},
       {"enc_downsample_num_hidden_layers", 1},
       {"enc_extra_downsample_rate", 2},
 
@@ -211,7 +210,6 @@ nlohmann::json MakeSmallModelConfigJson(Variant variant) {
       {"dec_head_dim", 8},
       {"dec_sliding_window", 4},
       {"dec_use_sliding_window", true},
-      {"dec_max_window_layers", 0},
 
       {"generation_defaults",
        {{"n_timesteps", 3},
