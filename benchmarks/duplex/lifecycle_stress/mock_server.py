@@ -404,13 +404,25 @@ def build_mock_app(settings: MockSettings) -> FastAPI:
         pass
     manager = app.state.realtime_manager
     release_session = manager.close
+    open_session = manager.open
+    known_sessions: dict[str, object] = {}
     leaks_remaining = settings.leaked_sessions
+
+    def remember_open(*args: object, **kwargs: object) -> object:
+        session = open_session(*args, **kwargs)
+        known_sessions[session.session_id] = session
+        return session
+
+    manager.open = remember_open
 
     async def close_or_leak(session_id: str) -> None:
         nonlocal leaks_remaining
         if leaks_remaining > 0:
             leaks_remaining -= 1
-            await manager.sessions[session_id].teardown()
+            session = manager.sessions.get(session_id) or known_sessions.get(session_id)
+            if session is not None:
+                await session.teardown()
+                manager.sessions[session_id] = session
         else:
             await release_session(session_id)
 
@@ -447,6 +459,7 @@ async def serve_in_process(
         log_level="warning",
         ws_ping_interval=None,
         ws_ping_timeout=None,
+        ws_per_message_deflate=False,
     )
     server = uvicorn.Server(config)
     serve_task = asyncio.create_task(server.serve())

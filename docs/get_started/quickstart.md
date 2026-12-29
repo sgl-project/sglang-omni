@@ -19,7 +19,7 @@ create a Python 3.12 environment on the host:
 ```bash
 uv venv .venv -p 3.12
 source .venv/bin/activate
-uv pip install --prerelease=allow "sglang-omni==0.2.0"
+uv pip install --prerelease=allow "sglang-omni==0.3.0"
 ```
 
 From either environment, start the server:

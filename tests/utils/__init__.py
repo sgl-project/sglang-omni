@@ -247,8 +247,8 @@ def assert_speed_thresholds(
     """Assert speed benchmark summary meets threshold requirements.
 
     Whether RTF and output token throughput are checked is driven entirely by
-    the thresholds dict: if ``apply_slack`` was fed a baseline that included
-    ``rtf_mean`` or ``output_tok_per_req_s`` the corresponding threshold is
+    the thresholds dict: if apply_slack was fed a baseline that included
+    rtf_mean or output_tok_per_req_s the corresponding threshold is
     present here and enforced.
     """
     checks = metric_collector(collector, "speed thresholds")
@@ -498,10 +498,10 @@ def assert_wer_partitioned(
     """Verify WER results using a partitioned view of the per-sample WER
     distribution, suited to large-scale audio-QA TTS consistency tests:
 
-    - ``max_wer_below_50_corpus``: upper bound on corpus-level WER computed
+    - max_wer_below_50_corpus: upper bound on corpus-level WER computed
       ONLY over samples whose per-sample WER ≤ 50%. Measures transcription
       quality on the "sane" subset, insensitive to catastrophic outliers.
-    - ``max_n_above_50``: upper bound on the count of samples with
+    - max_n_above_50: upper bound on the count of samples with
       per-sample WER > 50% (catastrophic failures).
 
     Together these thresholds bound both the typical-case quality and the

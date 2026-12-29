@@ -34,13 +34,17 @@ from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
 from sglang_omni.proto.session import SessionLimits
 from sglang_omni.serve.launcher import PipelineUvicornServer, launch_server, run_server
-from sglang_omni.serve.openai_api import create_app
+from sglang_omni.serve.openai_api import ServerStatus, create_app
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
     runtime_limits_for_pipeline,
 )
 from sglang_omni.serve.realtime.types import Capabilities, RuntimeLimits
 from sglang_omni.utils.imports import import_string
+from tests.unit_test.fixtures.personaplex_checkpoint import (
+    PERSONAPLEX_DEPFORMER_STEPS,
+    write_lm_weights,
+)
 from tests.unit_test.fixtures.realtime_fakes import ScriptedAdapter
 
 TIMEOUT_FIELDS = ["realtime_session_update_timeout_s", "realtime_idle_timeout_s"]
@@ -187,6 +191,7 @@ def test_timeout_configuration_reaches_served_capabilities(
     assert result.exit_code == 0, result.output
 
     async def check_capabilities(server: PipelineUvicornServer) -> None:
+        server.config.app.state.server_status = ServerStatus.UP
         with TestClient(server.config.app) as client:
             response = client.get("/v1/realtime/capabilities")
         assert response.status_code == 200
@@ -282,6 +287,10 @@ def test_direct_deployment_exposes_pipeline_timeouts(
 ) -> None:
     """Embedded apps must receive configured timeouts without the server launcher."""
     (tmp_path / "voices").mkdir()
+    if config_type is PersonaPlexSessionPipelineConfig:
+        write_lm_weights(tmp_path, PERSONAPLEX_DEPFORMER_STEPS)
+    else:
+        pass
     if config_type is StreamingCascadePipelineConfig:
         pipeline_config = config_type(
             model_path=str(tmp_path),

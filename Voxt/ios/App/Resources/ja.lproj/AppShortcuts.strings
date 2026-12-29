@@ -1,0 +1,13 @@
+"Ask ${applicationName} about ${window}" = "${applicationName} に${window}について聞く";
+"Ask a question about my summary in ${applicationName}" = "${applicationName} の要約について質問";
+"Ask my recent voice memory in ${applicationName}" = "${applicationName} で最近の音声メモリに質問";
+"Get my latest summary from ${applicationName}" = "${applicationName} の最新要約を取得";
+"Get my latest transcript from ${applicationName}" = "${applicationName} の最新テキストを取得";
+"Record a voice note in ${applicationName}" = "${applicationName} でボイスメモを録音";
+"Record with ${applicationName}" = "${applicationName} で録音";
+"Start recording with ${applicationName}" = "${applicationName} で録音を開始";
+"Stop recording in ${applicationName}" = "${applicationName} の録音を停止";
+"Summarize my latest recording in ${applicationName}" = "${applicationName} の最新録音を要約";
+"Summarize today's recordings in ${applicationName}" = "${applicationName} の今日の録音を要約";
+"Toggle recording in ${applicationName}" = "${applicationName} の録音を切り替え";
+"Use ${applicationName} to start recording" = "${applicationName} を使って録音を開始";

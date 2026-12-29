@@ -6,8 +6,9 @@ arithmetic may sample other tokens, so there only the text ids, which the
 tokenizer alone sets, must match.
 
 A golden file of kind cosyvoice3 names its cases (text, optional instructions,
-seed and max_new_tokens; a cloning case also names a corpus clip as reference_clip,
-with its transcript as reference_text unless it is cross-lingual); each chip's
+seed, max_new_tokens and sampling settings; a cloning case also names a corpus
+clip as reference_clip, with its transcript as reference_text unless it is
+cross-lingual); each chip's
 outputs keep one string per speech token, so a divergence reads as the token it
 starts at. A cloning case's first code is the reference's speech tokens, which
 the GPU computes, so only a chip with golden outputs checks them.
@@ -17,6 +18,10 @@ speech tokens a sampling case gave on the chip with golden outputs, so every chi
 runs the flow and HiFT on the same tokens; its mel's mean per band and per frame
 must stay within MEL_TOLERANCE of that chip's, and on that chip its 16-bit PCM
 must hash the same.
+
+A golden whose request names draft_model_path ({"model": repo}) samples with
+that DSpark draft under its draft_policy, fixed unless set; vocode cases sample
+nothing, so they run without it.
 """
 
 from __future__ import annotations
@@ -35,6 +40,13 @@ import speech_golden
 # another chip's kernels.
 MEL_TOLERANCE = 0.05
 
+SAMPLING_FLAGS = {
+    "temperature": "--temperature",
+    "top_p": "--top-p",
+    "top_k": "--top-k",
+    "repetition_penalty": "--repetition-penalty",
+}
+
 
 def reference_device(golden: dict, device: str) -> str | None:
     devices = golden["devices"]
@@ -52,10 +64,30 @@ def golden_tokens(golden: dict, device: str, case_id: str) -> list[int] | None:
     return [int(code) for code in codes if not code.startswith("reference ")]
 
 
+def model_directory(data_root: Path, model: str) -> Path:
+    return data_root / "models" / model.replace("/", "_")
+
+
 def synthesize(
-    runtime_bin: Path, data_root: Path, model: str, case: dict, tokens: list[int] | None
+    runtime_bin: Path,
+    data_root: Path,
+    model: str,
+    case: dict,
+    tokens: list[int] | None,
+    request: dict,
 ) -> dict:
     flags = ["--instructions", case["instructions"]] if "instructions" in case else []
+    for field, flag in SAMPLING_FLAGS.items():
+        if field in case:
+            flags += [flag, str(case[field])]
+        else:
+            pass
+    if "draft_model_path" in request and tokens is None:
+        draft = model_directory(data_root, request["draft_model_path"]["model"])
+        flags += ["--draft-model-path", str(draft)]
+        flags += ["--draft-policy", request.get("draft_policy", "fixed")]
+    else:
+        pass
     if "reference_clip" in case:
         clip = data_root / "corpus" / "v1" / "clips" / f"{case['reference_clip']}.wav"
         flags += ["--reference-audio", str(clip)]
@@ -84,7 +116,7 @@ def synthesize(
             [
                 str(runtime_bin / "cosyvoice3_synthesize"),
                 "--model-path",
-                str(data_root / "models" / model.replace("/", "_")),
+                str(model_directory(data_root, model)),
                 "--text",
                 case["text"],
                 "--seed",
@@ -139,7 +171,12 @@ def synthesize_cases(
             or [int(code) for code in results[source]["codes"] if " " not in code]
         )
         results[case_id] = synthesize(
-            runtime_bin, data_root, golden["model"], case, tokens
+            runtime_bin,
+            data_root,
+            golden["model"],
+            case,
+            tokens,
+            golden.get("request", {}),
         )
     return results
 

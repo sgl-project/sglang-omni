@@ -1,19 +1,38 @@
 // Voice page for a /v1/realtime session (native full duplex or turn based), proxied by playground/realtime/app.py.
-import { DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./session.js";
+import { currentCaptionWord, DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./session.js";
+import { Camera, CameraControl } from "./camera.js";
 import { ReplyMediaGate } from "./reply_media_gate.js";
+import { SMPLH_FLAME_MOTION, MotionView, smplhFlameMotionRenderer } from "./smplh_flame_motion.js";
 import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
+import { CascadeTimeline } from "./timeline.js";
+import { initInterruptFade } from "./interrupt_fade.js";
 
-const JITTER_MS = 300;
+// Keep the production reserve unless a playback comparison explicitly selects a lower one.
+function playbackJitterMs(search) {
+  const params = new URLSearchParams(search);
+  const raw = params.get("jitter_ms");
+  if (raw === null) {
+    const preset = params.get("playbackBufferMs");
+    return ["100", "200"].includes(preset) ? Number(preset) : 300;
+  }
+  const ms = Number(raw);
+  return raw.trim() && Number.isFinite(ms) && ms >= 0 && ms <= 2000 ? ms : 300;
+}
+const playbackBufferMs = playbackJitterMs(location.search);
+function pushPlaybackAudio({ samples, responseId, spanStarts }) {
+  mediaGate.audio(samples, responseId, spanStarts);
+}
 const STATUS_POLL_MS = 5000;
-const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || 600;
+const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || null;
 // RMS below the floor reads as silence; above it the level rises to 1 at about -14 dBFS.
 const LEVEL_FLOOR = 0.008;
 const LEVEL_GAIN = 5;
 const MIC_TALK_LEVEL = 0.12;
 const MODEL_TALK_LEVEL = 0.04;
 const CAPTION_FADE_MS = 5000;
+const COPY_LABEL_MS = 1500;
 // Output quieter than this counts as silence when deciding to end a local interrupt.
 const QUIET_RMS = 0.01;
 const UNMUTE_QUIET_MS = 400;
@@ -23,8 +42,11 @@ const INTERRUPT_WINDOW_MS = 1500;
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "orb", "orbCanvas", "statusLine", "caption", "screen", "note", "startBtn", "dock", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "avatarView"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "orb", "orbCanvas", "statusLine", "caption", "screen", "screenText", "screenCopy", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "stackRow", "setStack", "stackHint", "settingsReset", "avatarView", "motionView", "timelineBtn", "timelinePanel", "timelineClose", "timelineRecord", "interruptFadeChars", "timelineReply", "timelineExport", "timelineStatus", "timelineSpans", "timelineSpanRows", "timelineEvents", "timelineEventRows"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
+const interruptFadeMs = initInterruptFade(ui.interruptFadeChars, location.search);
+let timelineDirty = false;
+const timeline = new CascadeTimeline(() => performance.now(), () => { timelineDirty = true; });
 
 function wsUrl() {
   const base = window.DEMO_WS_URL || "";
@@ -35,7 +57,7 @@ function wsUrl() {
 
 const CLOSE_MESSAGES = {
   4401: "This demo needs an access link with a token.",
-  4408: "The 10-minute limit was reached. Thanks for trying the demo!",
+  4408: "The session time limit was reached. Thanks for trying the demo!",
   4429: "Someone else is talking to the model right now, please try again in a minute.",
 };
 
@@ -52,10 +74,17 @@ let captureNode = null;
 let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
+let activeCaption = null;
+let playbackClock = null;
+const playbackTransitions = [];
 const mediaGate = new ReplyMediaGate({
   post: (message, transfer) => {
     // note (ratish): A reply's first audio reaching the playback is the start of its voice, from which the avatar's frames are timed.
-    if (message.type === "push") videoView.voiceStarted(message.responseId);
+    if (message.type === "push") {
+      session.queued(message.responseId, (message.samples.length * 1000) / playbackContext.sampleRate);
+      videoView.voiceStarted(message.responseId);
+      motionView.voiceStarted(message.responseId);
+    }
     playbackNode.port.postMessage(message, transfer);
   },
   record: (event) => session.record("local", event),
@@ -63,6 +92,8 @@ const mediaGate = new ReplyMediaGate({
 });
 const videoView = new VideoFrameView(ui.avatarView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
 registerPluginRenderer(JPEG_FRAME, jpegFrameRenderer(videoView));
+const motionView = new MotionView(ui.motionView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
+registerPluginRenderer(SMPLH_FLAME_MOTION, smplhFlameMotionRenderer(motionView));
 let playbackAnalyser = null;
 let playbackRate = 24000;
 let eventChain = Promise.resolve();
@@ -80,6 +111,7 @@ let lastModelLoudAt = -Infinity;
 let lastMicLoudAt = -Infinity;
 let lastUserTextAt = -Infinity;
 let warnTimer = null;
+const camera = new CameraControl(new Camera(ui.cameraPreview), ui);
 const orb = new Orb(ui.orbCanvas);
 const capabilitiesUrl = window.DEMO_CAPABILITIES_URL || (window.DEMO_WS_URL || "").replace(/^ws/, "http").replace(/\/v1\/realtime.*$/, "/v1/realtime/capabilities");
 // Note (ruoyu): an empty field is not sent, so a fresh page sends only output_modalities and the profile's prompt and
@@ -132,8 +164,10 @@ function setButtons() {
   ui.muteBtn.setAttribute("aria-pressed", String(muted));
   ui.muteBtn.setAttribute("aria-label", muted ? "Unmute microphone" : "Mute microphone");
   ui.muteBtn.title = muted ? "Unmute microphone" : "Mute microphone";
-  ui.micOn.hidden = muted;
-  ui.micOff.hidden = !muted;
+  // note (wenyao): hidden is an HTML property that SVG elements do not reflect, so the icons toggle the attribute.
+  ui.micOn.toggleAttribute("hidden", muted);
+  ui.micOff.toggleAttribute("hidden", !muted);
+  camera.render(Boolean(session && session.image && isReady()));
   settings.lock(call);
 }
 
@@ -179,6 +213,7 @@ function turnMood(micLevel, modelLevel, now) {
 }
 
 function render(now) {
+  syncPlaybackClock();
   const micLevel = muted ? 0 : levelOf(micAnalyser);
   const modelLevel = levelOf(playbackAnalyser);
   if (modelLevel > MODEL_TALK_LEVEL) lastModelLoudAt = now;
@@ -188,20 +223,25 @@ function render(now) {
   orb.frame(now, state.level, state.mood);
   videoView.draw();
   if (!ui.avatarView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
+  motionView.draw();
+  if (!ui.motionView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
   if (ui.statusLine.textContent !== state.line) ui.statusLine.textContent = state.line;
   ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - Math.max(lastSpokeAt, lastUserTextAt) > CAPTION_FADE_MS);
   requestAnimationFrame(render);
 }
 
 function tick() {
+  if (document.hidden) syncPlaybackClock();
+  if (timelineDirty && ui.timelinePanel.dataset.open === "true") renderTimeline();
   ui.interruptBtn.disabled = mutedResponse || !isOpen() || performance.now() - lastModelLoudAt > INTERRUPT_WINDOW_MS;
   let label;
   let pill;
   if (isOpen() && sessionStart !== null) {
-    const left = Math.max(0, SESSION_CAP_S - Math.floor((performance.now() - sessionStart) / 1000));
-    label = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+    const elapsedSeconds = Math.floor((performance.now() - sessionStart) / 1000);
+    const shownSeconds = SESSION_CAP_S === null ? elapsedSeconds : Math.max(0, SESSION_CAP_S - elapsedSeconds);
+    label = `${Math.floor(shownSeconds / 60)}:${String(shownSeconds % 60).padStart(2, "0")}`;
     pill = "live";
-    if (window.DEMO_SESSION_CAP_S && left === 0) {
+    if (SESSION_CAP_S !== null && shownSeconds === 0) {
       sessionStart = null;
       closeNow().catch((error) => warn(error.message));
       warn("Session time limit reached. Start a new conversation to continue.");
@@ -250,10 +290,11 @@ function renderTranscript() {
   if (!lines.length) {
     ui.transcript.innerHTML = '<p class="empty">The conversation will appear here.</p>';
     ui.caption.textContent = "";
+    activeCaption = null;
     delete ui.caption.dataset.key;
     delete ui.caption.dataset.speaker;
     ui.screen.hidden = true;
-    ui.screen.textContent = "";
+    ui.screenText.textContent = "";
     return;
   }
   ui.transcript.replaceChildren(...lines.map((line) => {
@@ -292,54 +333,208 @@ function renderUserCaption(user) {
   ui.caption.dataset.below = "false";
 }
 
-// The caption shows the latest reply, the part already heard set apart from the rest; a cut reply keeps only the heard part.
-// The screen shows the blocks a played progress point has passed, so it follows playback too.
+// The live caption follows playback. Screen blocks wait for their timed anchors.
 function renderHeard() {
-  const screen = session ? session.screen : "";
-  ui.screen.hidden = !screen;
-  if (ui.screen.textContent !== screen) ui.screen.textContent = screen;
-  const user = session && session.userCaption;
-  if (user) {
-    renderUserCaption(user);
+  const screen = session?.screen;
+  const text = screen && !screen.earlier ? screen.text : "";
+  ui.screen.hidden = !text;
+  if (ui.screenText.textContent !== text) {
+    ui.screenText.textContent = text;
+    ui.screenText.scrollTop = 0;
+  }
+  if (session?.userCaption) {
+    activeCaption = null;
+    renderUserCaption(session.userCaption);
     return;
   }
-  const id = session && session.lastReplyId;
-  const reply = id && session.reply(id);
-  if (!reply || !reply.text) return;
-  const parts = session.captionParts(id);
-  const key = `${id}:${parts.heard.length}:${parts.pending.length}`;
-  if (ui.caption.dataset.key === key) return;
-  const sameReply = (ui.caption.dataset.key || "").startsWith(`${id}:`);
-  ui.caption.dataset.key = key;
   delete ui.caption.dataset.speaker;
-  const heard = document.createElement("span");
-  heard.className = "heard";
-  heard.textContent = parts.heard;
-  const pending = document.createElement("span");
-  pending.className = "pending";
-  pending.textContent = parts.pending;
-  ui.caption.replaceChildren(heard, pending);
-  // Before the server reports progress the whole reply counts as heard, so the caption stays at its start, where playback starts.
-  const lineHeight = parseFloat(getComputedStyle(ui.caption).lineHeight);
-  let heardBottom;
-  if (reply.progress.length || reply.keptEnd !== null) {
-    heardBottom = heard.getBoundingClientRect().bottom - ui.caption.getBoundingClientRect().top + ui.caption.scrollTop;
-  } else {
-    heardBottom = 0;
+  if (ui.caption.dataset.key?.startsWith("user:")) {
+    delete ui.caption.dataset.key;
   }
-  // The line after the heard one stays in view too, unless only two lines fit: then the heard line is the last one, clear of both fades.
-  const lookahead = ui.caption.clientHeight >= 3 * lineHeight ? lineHeight : 0;
-  const lineTop = Math.ceil((heardBottom + lookahead - ui.caption.clientHeight) / lineHeight) * lineHeight;
-  const maxTop = ui.caption.scrollHeight - ui.caption.clientHeight;
-  const top = Math.min(Math.max(0, lineTop), maxTop);
-  ui.caption.scrollTo({ top, behavior: sameReply ? "smooth" : "auto" });
-  ui.caption.dataset.above = String(top > 0);
-  ui.caption.dataset.below = String(lookahead > 0 && top < maxTop - 1);
+  const id = session && session.lastReplyId;
+  if (id && session.screenReplyId === null) {
+    ui.caption.textContent = "";
+    activeCaption = null;
+    delete ui.caption.dataset.key;
+    return;
+  }
+  const { heard, pending } = session
+    ? session.captionParts(id)
+    : { heard: "", pending: "" };
+  const word = currentCaptionWord(session?.reply(id));
+  const key = JSON.stringify([id, heard, pending, word?.start, word?.end]);
+  const fill = word ? `${(word.fill * 100).toFixed(1)}%` : "";
+  if (ui.caption.dataset.key === key) {
+    if (activeCaption) activeCaption.style.setProperty("--caption-fill", fill);
+    return;
+  }
+  const sameReply = ui.caption.dataset.reply === id;
+  if (!sameReply) ui.caption.scrollTop = 0;
+  ui.caption.dataset.reply = id ?? "";
+  ui.caption.dataset.key = key;
+  const spoken = document.createElement("span");
+  const upcoming = document.createElement("span");
+  upcoming.className = "caption-pending";
+  activeCaption = null;
+  if (word) {
+    activeCaption = document.createElement("span");
+    activeCaption.className = "caption-active";
+    activeCaption.style.setProperty("--caption-fill", fill);
+    const text = heard + pending;
+    const spokenEnd = Math.min(heard.length, word.start);
+    spoken.textContent = text.slice(0, spokenEnd);
+    activeCaption.textContent = text.slice(word.start, word.end);
+    upcoming.append(text.slice(spokenEnd, word.start), activeCaption, text.slice(word.end));
+  } else {
+    spoken.textContent = heard;
+    upcoming.textContent = pending;
+  }
+  ui.caption.replaceChildren(spoken, upcoming);
+  // Endpoint-only progress has a heard prefix but no active word.
+  const anchor = activeCaption ?? spoken;
+  if (anchor.textContent) {
+    const overrun = anchor.getBoundingClientRect().bottom - ui.caption.getBoundingClientRect().bottom;
+    if (overrun > 0) ui.caption.scrollTop += overrun;
+  }
+  ui.caption.dataset.above = String(ui.caption.scrollTop > 0);
+}
+
+async function startCamera() {
+  if (!session || !session.image) return;
+  const activeSession = session;
+  const started = camera.start(activeSession, () => session === activeSession && isReady());
+  setButtons();
+  try {
+    await started;
+  } finally {
+    setButtons();
+  }
+}
+
+function stopCamera() {
+  camera.stop();
+  setButtons();
 }
 
 function setSheet(open) {
   ui.sheet.dataset.open = String(open);
   ui.transcriptBtn.setAttribute("aria-expanded", String(open));
+  if (open) setTimelinePanel(false);
+}
+
+function setTimelinePanel(open) {
+  ui.timelinePanel.dataset.open = String(open);
+  ui.timelineBtn.setAttribute("aria-expanded", String(open));
+  if (open) {
+    setSheet(false);
+    setPanel(false);
+    renderTimeline();
+  }
+}
+
+const TIMELINE_LABELS = {
+  "input.speech_stopped": "User speech ended",
+  "response.created": "Reply created",
+  "response.done": "Reply finished",
+  "response.cancel_requested": "Cancel requested",
+  "llm.request": "LLM request",
+  "llm.start": "LLM request",
+  "llm.first_delta": "LLM first delta",
+  "llm.done": "LLM stream ended",
+  "speech.span_ready": "Speech span ready",
+  "tts.request": "TTS request",
+  "tts.first_pcm": "TTS first PCM",
+  "tts.done": "TTS finished",
+  "tts.quiet_trimmed": "TTS leading quiet trimmed",
+  "tts.leading_quiet": "TTS leading quiet",
+  "tts.trailing_quiet": "TTS trailing quiet",
+  "align.start": "Qwen aligner started",
+  "align.done": "Qwen aligner finished",
+  "tts.emit": "Span released to playback",
+  "pcm.first_received": "First PCM received",
+  "pcm.span_received": "Span PCM received",
+  "playback.span_queued": "Span queued in Worklet",
+  "playback.start": "Playback started",
+  "playback.stall": "Playback stalled",
+  "playback.resume": "Playback resumed",
+  "playback.buffer_empty": "Playback buffer empty",
+  "playback.drained": "Playback drained",
+  "playback.stop": "Playback stopped",
+};
+
+function timelineRow(cells) {
+  const row = document.createElement("tr");
+  for (const cell of cells) {
+    const column = document.createElement("td");
+    column.textContent = cell;
+    row.append(column);
+  }
+  return row;
+}
+
+function formatMilliseconds(milliseconds) {
+  return Number.isFinite(milliseconds) ? Math.round(milliseconds).toLocaleString() : "—";
+}
+
+function renderTimeline() {
+  timelineDirty = false;
+  const { events, responses, dropped_events: droppedEvents } = timeline.snapshot();
+  const selected = ui.timelineReply.value ?? "";
+  const responseIds = responses.map((reply) => reply.response_id);
+  const replyOptions = ui.timelineReply.options;
+  if (replyOptions.length !== responses.length + 1 || responseIds.some((id, index) => replyOptions[index + 1].value !== id)) {
+    const latest = document.createElement("option");
+    latest.textContent = "Latest reply";
+    latest.value = "";
+    ui.timelineReply.replaceChildren(latest, ...responseIds.map((responseId, index) => {
+      const option = document.createElement("option");
+      option.value = responseId;
+      option.textContent = `Reply ${index + 1}`;
+      return option;
+    }));
+    ui.timelineReply.value = responseIds.includes(selected) ? selected : "";
+  }
+  const response = responses.find((reply) => reply.response_id === ui.timelineReply.value) ?? responses.at(-1);
+  const replyEvents = events.filter((event) => event.response_id === (response?.response_id ?? null));
+  const sentences = response?.sentences ?? [];
+  const serverTimes = replyEvents.map((event) => event.server_ms).filter(Number.isFinite);
+  const firstServerMs = Math.min(...serverTimes);
+  const firstClientMs = replyEvents[0]?.elapsed_ms ?? 0;
+  const spanNumber = new Map(sentences.map((span, index) => [span.span_text_end, String(index + 1)]));
+
+  ui.timelineReply.disabled = !responses.length;
+  ui.timelineExport.disabled = !events.length;
+  ui.timelineSpans.hidden = !sentences.length;
+  ui.timelineEvents.hidden = !replyEvents.length;
+  const status = [];
+  if (!events.length) status.push(timeline.enabled ? "Waiting for the next turn." : "Enable recording before the next turn.");
+  if (response && !serverTimes.length) status.push("Waiting for server timings. They require server-side tracing.");
+  const stalls = response?.playback_stalls ?? [];
+  if (stalls.length) {
+    const longestMs = Math.max(...stalls.map((stall) => stall.duration_ms));
+    status.push(`Playback stalled ${stalls.length} ${stalls.length === 1 ? "time" : "times"}. Longest stall ${formatMilliseconds(longestMs)} ms.`);
+  }
+  if (replyEvents.length) status.push("Client and server times use separate clocks. Audio ms is the position in the reply for playback and span release. TTS finish and quiet events report durations.");
+  if (droppedEvents) status.push(`Recording limit reached. ${droppedEvents} events omitted.`);
+  ui.timelineStatus.textContent = status.join(" ");
+  ui.timelineSpanRows.replaceChildren(...sentences.map((span, index) => timelineRow([
+    String(index + 1), ...[
+      span.span_ready_to_tts_ms, span.tts_first_pcm_ms, span.tts_duration_ms, span.align_duration_ms,
+      span.emit_interval_ms, span.pcm_arrival_interval_ms, span.worklet_buffer_before_span_ms,
+      span.between_aligned_words_ms, span.inserted_pause_ms,
+    ].map(formatMilliseconds), `${formatMilliseconds(span.leading_quiet_ms)} / ${formatMilliseconds(span.trailing_quiet_ms)}`,
+  ])));
+  ui.timelineEventRows.replaceChildren(...replyEvents.map((event) => {
+    const label = TIMELINE_LABELS[event.stage] ?? event.stage;
+    const row = timelineRow([
+      formatMilliseconds(event.elapsed_ms - firstClientMs), formatMilliseconds(event.server_ms - firstServerMs),
+      event.status ? `${label} (${event.status})` : label, spanNumber.get(event.span_text_end) ?? "—",
+      formatMilliseconds(event.audio_ms), formatMilliseconds(event.queued_audio_ms), formatMilliseconds(event.gap_ms),
+      formatMilliseconds(event.fade_ms),
+    ]);
+    if (event.stage === "playback.stall" || Number.isFinite(event.gap_ms)) row.dataset.stall = "";
+    return row;
+  }));
 }
 
 async function ensurePlayback(rate) {
@@ -348,15 +543,27 @@ async function ensurePlayback(rate) {
     return;
   }
   if (playbackContext) await playbackContext.close().catch(() => {});
+  resetPlaybackClock();
   playbackRate = rate;
   playbackContext = new AudioContext({ sampleRate: rate, latencyHint: "interactive" });
   await playbackContext.audioWorklet.addModule("worklet.js");
   playbackNode = new AudioWorkletNode(playbackContext, "playback-processor", {
     outputChannelCount: [1],
-    processorOptions: { initialSamples: Math.max(1, Math.round(playbackContext.sampleRate * JITTER_MS / 1000)) },
+    processorOptions: { initialSamples: Math.round(playbackContext.sampleRate * playbackBufferMs / 1000) },
   });
+  const context = playbackContext;
+  const hasOutputClock = typeof context.getOutputTimestamp === "function";
   playbackNode.port.onmessage = ({ data }) => {
-    if (data.type === "played" && session) session.played(data.responseId, (data.samples * 1000) / playbackContext.sampleRate, data.cut);
+    if (!session || playbackContext !== context) return;
+    if (data.type === "playback-clock") {
+      timeline.playback(data, context.sampleRate);
+      if (hasOutputClock) playbackTransitions.push(data);
+    }
+    if (data.type === "playback-span-queued") timeline.spanQueued(data, context.sampleRate);
+    if (data.type === "underrun") session.underrun(data.responseId, data.samples * 1000 / context.sampleRate);
+    if (data.type === "played" && (!hasOutputClock || (data.cut && !data.fadeSamples))) {
+      session.played(data.responseId, data.samples * 1000 / context.sampleRate, data.cut);
+    }
   };
   playbackNode.connect(playbackContext.destination);
   // A side tap for the orb; it measures exactly what reaches the speaker.
@@ -364,6 +571,34 @@ async function ensurePlayback(rate) {
   playbackAnalyser.fftSize = 2048;
   playbackNode.connect(playbackAnalyser);
   await playbackContext.resume();
+}
+
+function resetPlaybackClock() {
+  playbackClock = null;
+  playbackTransitions.length = 0;
+}
+
+function syncPlaybackClock() {
+  if (!session || playbackContext?.state !== "running"
+    || (!playbackClock && !playbackTransitions.length)) return;
+  const { contextTime, performanceTime } = playbackContext.getOutputTimestamp();
+  if (!(performanceTime > 0) || !Number.isFinite(contextTime)) return;
+  const outputTime = contextTime + (performance.now() - performanceTime) / 1000;
+  // Worklet transitions map output frames to reply PCM through each underrun.
+  const rate = playbackContext.sampleRate;
+  while (playbackTransitions[0]?.contextTime <= outputTime) {
+    const transition = playbackTransitions.shift();
+    playbackClock = transition.running ? transition : null;
+    if (!transition.running) {
+      session.played(transition.responseId, transition.samples * 1000 / rate, transition.fadeSamples > 0);
+    }
+  }
+  if (!playbackClock) return;
+  const reply = session.reply(playbackClock.responseId);
+  if (!reply || reply.stopped) return;
+  const playedMs = playbackClock.samples * 1000 / rate
+    + (outputTime - playbackClock.contextTime) * 1000;
+  session.played(playbackClock.responseId, Math.min(playedMs, reply.queuedMs), false);
 }
 
 function rmsOf(samples) {
@@ -392,6 +627,7 @@ function pcm16ToFloat(bytes, sourceRate, targetRate) {
 function sessionListeners() {
   return {
     state: (state) => {
+      if (state !== "ready") stopCamera();
       if (state === "closed" || state === "error") stopInput();
       setButtons();
     },
@@ -404,7 +640,9 @@ function sessionListeners() {
       // One tap starts everything: the microphone follows the grant.
       startMic().catch((error) => warn(`Microphone: ${error.message}`, true));
     },
-    audio: ({ bytes, responseId }) => {
+    audio: ({ bytes, responseId, receivedMs }) => {
+      const spanStarts = receivedMs === undefined ? undefined
+        : timeline.audio(responseId, (bytes.byteLength / 2) * 1000 / session.outputRate, receivedMs);
       if (!playbackNode) return;
       awaitingAudio = false;
       const samples = pcm16ToFloat(bytes, session.outputRate, playbackContext.sampleRate);
@@ -417,16 +655,28 @@ function sessionListeners() {
         if (mutedQuietMs < UNMUTE_QUIET_MS) return;
         mutedResponse = false;
       }
-      mediaGate.audio(samples, responseId);
+      const spanSampleOffsets = spanStarts?.map(({ spanTextEnd, offsetMs }) => ({
+        spanTextEnd, offsetSamples: Math.min(samples.length, Math.round(offsetMs * playbackContext.sampleRate / 1000)),
+      }));
+      pushPlaybackAudio({ samples, responseId, spanStarts: spanSampleOffsets });
     },
     response: ({ open, id, status }) => {
-      if (open) mutedResponse = false;
-      if (open) mediaGate.open(id);
+      if (open) {
+        mutedResponse = false;
+        mediaGate.open(id);
+
+      }
       awaitingAudio = open;
       setButtons();
-      // A cancelled reply stops now; a completed one plays out what is buffered.
-      if (playbackNode && !open) mediaGate.end(id, status);
-      if (!open && status === "cancelled") videoView.drop(id);
+      // A completed reply plays out its buffer. An interrupted turn keeps only the fade tail.
+      if (playbackNode && !open) {
+        const fadeMs = status === "cancelled" && session.turnBased ? interruptFadeMs() : undefined;
+        mediaGate.end(id, status, fadeMs);
+      }
+      if (!open && status === "cancelled") {
+        videoView.drop(id);
+        motionView.drop(id);
+      }
       renderTranscript();
     },
     text: renderTranscript,
@@ -434,6 +684,7 @@ function sessionListeners() {
       lastUserTextAt = performance.now();
       renderTranscript();
     },
+    screenDismissed: renderHeard,
     progress: renderHeard,
     played: renderHeard,
     drained: () => {},
@@ -446,14 +697,18 @@ async function connect() {
   if (!window.DEMO_WS_URL) throw new Error("This page is not configured with a server address.");
   connecting = true;
   await stopInput();
+  stopCamera();
   sessionStart = null;
   muted = false;
   session = null;
   renderTranscript();
   warn("");
+  resetPlaybackClock();
   if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
   mediaGate.clear();
   videoView.reset();
+  motionView.reset();
+  ui.motionView.hidden = true;
   ui.avatarView.hidden = true;
   ui.orb.hidden = false;
   setButtons();
@@ -484,9 +739,12 @@ async function connect() {
       setButtons();
     });
     activeSocket.addEventListener("message", (message) => {
+      const receivedMs = timeline.enabled ? performance.now() : undefined;
       eventChain = eventChain.then(async () => {
         if (socket !== activeSocket) return;
-        activeSession.handle(JSON.parse(message.data));
+        const event = JSON.parse(message.data);
+        if (receivedMs !== undefined) timeline.receive(event, receivedMs);
+        activeSession.handle(event, receivedMs);
       }).catch((error) => warn(`Server event: ${error.message}`));
     });
     activeSocket.addEventListener("error", () => {
@@ -497,9 +755,12 @@ async function connect() {
       if (socket !== activeSocket) return;
       connecting = false;
       socket = null;
+      activeSession.dismissScreen();
       await stopInput();
+      stopCamera();
       if (CLOSE_MESSAGES[event.code]) warn(CLOSE_MESSAGES[event.code], true);
       if (event.code === 4429) remoteBusy = true;
+      resetPlaybackClock();
       if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
       mediaGate.clear();
       setButtons();
@@ -581,6 +842,7 @@ async function stopInput() {
 }
 
 async function closeNow() {
+  session?.dismissScreen();
   await stopInput();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
   mediaGate.clear();
@@ -592,9 +854,16 @@ async function closeNow() {
 function interrupt() {
   mutedResponse = true;
   mutedQuietMs = 0;
-  if (session) session.cancelReply();
-  if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
+  const replyId = session?.lastReplyId;
+  if (timeline.enabled && replyId) timeline.mark("response.cancel_requested", replyId);
+  session?.cancelReply();
   mediaGate.clear();
+  if (playbackNode && session?.turnBased && replyId) {
+    playbackNode.port.postMessage({ type: "cancel", responseId: replyId, allQueued: true, fadeMs: interruptFadeMs() });
+    videoView.drop(replyId);
+  } else if (playbackNode) {
+    playbackNode.port.postMessage({ type: "clear" });
+  }
   setButtons();
 }
 
@@ -608,9 +877,20 @@ ui.muteBtn.addEventListener("click", () => {
   muted = !muted;
   setButtons();
 });
+ui.cameraBtn.addEventListener("click", () => (camera.active ? stopCamera() : startCamera().catch((error) => warn(`Camera: ${error.message}`))));
 ui.interruptBtn.addEventListener("click", interrupt);
 ui.endBtn.addEventListener("click", () => closeNow().catch((error) => warn(error.message)));
 ui.transcriptBtn.addEventListener("click", () => setSheet(ui.sheet.dataset.open !== "true"));
+// A browser that refuses the clipboard gets the card's text selected instead, for the user to copy.
+ui.screenCopy.addEventListener("click", () => {
+  navigator.clipboard.writeText(ui.screenText.textContent).then(
+    () => { ui.screenCopy.textContent = "Copied"; },
+    () => {
+      document.getSelection().selectAllChildren(ui.screenText);
+      ui.screenCopy.textContent = "Selected";
+    },
+  ).then(() => setTimeout(() => { ui.screenCopy.textContent = "Copy"; }, COPY_LABEL_MS));
+});
 ui.sheetClose.addEventListener("click", () => setSheet(false));
 ui.themeBtn.addEventListener("click", () => {
   const next = isDark() ? "light" : "dark";
@@ -620,7 +900,10 @@ ui.themeBtn.addEventListener("click", () => {
 function setPanel(open) {
   ui.settingsPanel.dataset.open = String(open);
   ui.settingsBtn.setAttribute("aria-expanded", String(open));
-  if (open) setSheet(false);
+  if (open) {
+    setSheet(false);
+    setTimelinePanel(false);
+  }
 }
 ui.settingsBtn.addEventListener("click", () => setPanel(ui.settingsPanel.dataset.open !== "true"));
 ui.settingsClose.addEventListener("click", () => setPanel(false));
@@ -628,6 +911,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     setSheet(false);
     setPanel(false);
+    setTimelinePanel(false);
   }
 });
 document.addEventListener("visibilitychange", () => {
@@ -649,14 +933,32 @@ pollStatus();
 setButtons();
 tick();
 requestAnimationFrame(render);
-settings.init().catch((error) => warn(`Settings: ${error.message}`));
+settings.init().then(() => {
+  // note (ratish): The 20 MB body loads with the page, since a download that began with a call's first motion took the tunnel the call's stream needs and held its motion back for seconds.
+  const ports = (settings.capabilities && settings.capabilities.plugin_output_ports) || [];
+  if (ports.some((port) => port.format === SMPLH_FLAME_MOTION)) motionView.loadBody();
+}).catch((error) => warn(`Settings: ${error.message}`));
 
-ui.traceBtn.addEventListener("click", () => {
-  if (!lastSession) return;
-  const blob = new Blob([lastSession.exportTrace()], { type: "application/json" });
+function downloadJson(json, filename) {
+  const blob = new Blob([json], { type: "application/json" });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
-  link.download = `duplex-trace-${lastSession.sessionId || "session"}.json`;
+  link.download = filename;
   link.click();
   URL.revokeObjectURL(link.href);
+}
+
+ui.traceBtn.addEventListener("click", () => {
+  if (lastSession) downloadJson(lastSession.exportTrace(), `duplex-trace-${lastSession.sessionId || "session"}.json`);
 });
+ui.timelineBtn.addEventListener("click", () => setTimelinePanel(ui.timelinePanel.dataset.open !== "true"));
+ui.timelineClose.addEventListener("click", () => setTimelinePanel(false));
+ui.timelineReply.addEventListener("change", renderTimeline);
+ui.timelineRecord.addEventListener("change", () => timeline.record(ui.timelineRecord.checked));
+ui.timelineExport.addEventListener("click", () => {
+  downloadJson(JSON.stringify({ ...timeline.snapshot(), playback_buffer_ms: playbackBufferMs }, null, 2), "cascade-timeline.json");
+});
+if (new URLSearchParams(location.search).get("timeline") === "1") {
+  ui.timelineRecord.checked = true;
+  timeline.record(true);
+}

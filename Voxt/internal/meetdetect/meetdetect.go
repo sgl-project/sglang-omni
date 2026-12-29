@@ -147,6 +147,13 @@ func owns(app, id string) bool {
 	return len(id) == len(app) || id[len(app)] == '.'
 }
 
+// IsNative reports whether the bundle belongs to a known meeting app,
+// even before it starts using the microphone.
+func IsNative(bundle string) bool {
+	c, ok := classify(bundle, nil)
+	return ok && c.App != ""
+}
+
 // classify names the candidate a recording process stands for; browsers
 // are the bundle ids of the browsers the app knows.
 func classify(id string, browsers []string) (Candidate, bool) {

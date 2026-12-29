@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import torch
+from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.mem_cache.memory_pool import HybridLinearKVPool
 from sglang.srt.session.session_controller import Session
 from sglang.srt.utils.common import ceil_align
 
@@ -21,6 +23,12 @@ class RetainedKV(Protocol):
     cache_protected_len: int
     kv_committed_len: int
     kv_allocated_len: int
+
+    def set_row_len(self, end: int) -> None:
+        pass
+
+    def truncate_committed(self, end: int) -> None:
+        pass
 
 
 class RequestRows(Protocol):
@@ -46,6 +54,14 @@ class LayerKVCache(Protocol):
 
     def get_value_buffer(self, layer_id: int) -> torch.Tensor:
         pass
+
+
+def attention_kv_cache(kv_cache: LayerKVCache | HybridLinearKVPool) -> LayerKVCache:
+    """Select the full-attention pool without moving the session's recurrent state."""
+    if isinstance(kv_cache, HybridLinearKVPool):
+        return kv_cache.full_kv_pool
+    else:
+        return kv_cache
 
 
 class KeyPositionShifter(Protocol):
@@ -115,11 +131,10 @@ class HistoryCut:
 
 def retained_history_length(native_session: Session) -> int:
     """Tokens Session.create_req puts ahead of the next request: the committed ids, then the last outputs up to max_new_tokens."""
-    if not native_session.req_nodes:
+    if not native_session.turns:
         return 0
     else:
-        [last_node] = native_session.req_nodes.values()
-        last_request = last_node.req
+        [last_request] = native_session.turns.values()
         return native_session.committed_origin_len + len(
             last_request.output_ids[: last_request.sampling_params.max_new_tokens]
         )
@@ -127,8 +142,7 @@ def retained_history_length(native_session: Session) -> int:
 
 def cut_token_ids(native_session: Session, cut: HistoryCut) -> None:
     """Drop the cut from the committed token arrays that the next request extends in place."""
-    [last_node] = native_session.req_nodes.values()
-    last_request = last_node.req
+    [last_request] = native_session.turns.values()
     assert cut.ranges[-1][1] <= min(
         native_session.committed_origin_len,
         native_session.committed_unpadded_len,
@@ -153,16 +167,20 @@ def cut_token_ids(native_session: Session, cut: HistoryCut) -> None:
 
 def cut_retained_kv(
     rows: SessionRows,
-    kv_cache: LayerKVCache,
+    kv_cache: LayerKVCache | HybridLinearKVPool,
     kv: RetainedKV,
     cut: HistoryCut,
     shift_key_positions: KeyPositionShifter,
     *,
     draft_kv: DraftSessionKV | None = None,
+    position_distances: torch.Tensor | None = None,
 ) -> None:
     """Move the KV kept after the cut down the session row, with each key re-encoded at its new position, and free the row tail.
 
     The row keeps its slots, so pages stay whole and captured graphs keep reading the same buffers.
+    A hybrid cache moves only its full-attention layers' rows; its linear-attention state is left
+    as it is, so later tokens keep the state the dropped tokens left, as in the checkpoint's
+    _enforce_text_window.
     """
     first_start = cut.ranges[0][0]
     assert (
@@ -180,9 +198,19 @@ def cut_retained_kv(
             for (_, end), kept_end in zip(cut.ranges, kept_ends)
         ]
     )
-    distances = kept_positions - torch.arange(
-        first_start, kept_length, device=row.device
-    )
+    if position_distances is not None:
+        if position_distances.numel() != kept_positions.numel():
+            raise ValueError(
+                f"history cut has {kept_positions.numel()} retained KV tokens, got "
+                f"{position_distances.numel()} position distances"
+            )
+        else:
+            pass
+        distances = position_distances.to(device=row.device, dtype=torch.long)
+    else:
+        distances = kept_positions - torch.arange(
+            first_start, kept_length, device=row.device
+        )
     source_slots = row[kept_positions].to(torch.int64)
     target_slots = row[first_start:kept_length].to(torch.int64)
     move_retained_kv(
@@ -198,26 +226,32 @@ def cut_retained_kv(
         )
     else:
         pass
-    tail_start = ceil_align(kept_length, rows.page_size)
-    if tail_start < kv.kv_allocated_len:
-        rows.free_kv_row(kv, [(tail_start, kv.kv_allocated_len)])
+    truncate_kv_row(rows, kv, kept_length)
+
+
+def kv_layer_ids(kv_cache: LayerKVCache) -> list[int] | range:
+    """The layer ids whose KV rows a cut moves: only the full-attention layers of a hybrid pool.
+
+    A hybrid pool keeps its full-attention KV in a dense backing pool and its linear-attention
+    recurrent state elsewhere, so only the full-attention layers have token KV rows to move.
+    """
+    mapping = getattr(kv_cache, "full_attention_layer_id_mapping", None)
+    if mapping is None:
+        return range(kv_cache.start_layer, kv_cache.start_layer + kv_cache.layer_num)
     else:
-        pass
-    kv.kv_allocated_len = kept_length
-    kv.kv_committed_len = kept_length
+        return sorted(mapping)
 
 
 def move_retained_kv(
-    kv_cache: LayerKVCache,
+    kv_cache: LayerKVCache | HybridLinearKVPool,
     source_slots: torch.Tensor,
     target_slots: torch.Tensor,
     distances: torch.Tensor,
     shift_key_positions: KeyPositionShifter,
 ) -> None:
     """Move one model's retained keys and values without releasing shared slots."""
-    for layer_id in range(
-        kv_cache.start_layer, kv_cache.start_layer + kv_cache.layer_num
-    ):
+    kv_cache = attention_kv_cache(kv_cache)
+    for layer_id in kv_layer_ids(kv_cache):
         key_buffer = kv_cache.get_key_buffer(layer_id)
         value_buffer = kv_cache.get_value_buffer(layer_id)
         assert (
@@ -236,3 +270,50 @@ def move_retained_kv(
         value_rows.index_copy_(
             0, target_slots, value_rows.index_select(0, source_slots)
         )
+
+
+def truncate_kv_row(rows: SessionRows, kv: RetainedKV, kept_length: int) -> None:
+    """Free the row past kept_length tokens and shrink the row's lengths to it.
+
+    A paged free returns whole pages, so a partial page past the kept tokens stays with the row.
+    """
+    tail_start = ceil_align(kept_length, rows.page_size)
+    if tail_start < kv.kv_allocated_len:
+        rows.free_kv_row(kv, [(tail_start, kv.kv_allocated_len)])
+    else:
+        pass
+    previous_committed = kv.kv_committed_len
+    kv.set_row_len(kept_length)
+    if previous_committed < kept_length:
+        kv.truncate_committed(previous_committed)
+    else:
+        pass
+
+
+def keep_extended_prefix(
+    schedule_batch: ScheduleBatch,
+    row: int,
+    *,
+    prompt_token_count: int,
+    kept_token_count: int,
+) -> None:
+    """Retain verified outputs after a whole-prompt prefill; KV lengths count logical tokens, including in paged allocators.
+
+    It rewrites the native request and its KV record, like the cuts above, and no model state.
+    """
+    request = schedule_batch.reqs[row]
+    assert not request.output_ids, f"extended request {request.rid} already has outputs"
+    assert request.kv.kv_allocated_len == len(request.origin_input_ids)
+    # note (bianyutong): A streaming session's request shares one array as its prompt and its unpadded prompt, and builds its fill ids as a separate prompt plus outputs, so trimming the prompt and the fill ids covers all three.
+    assert request.origin_input_ids_unpadded is request.origin_input_ids
+    request.output_ids.extend(
+        request.origin_input_ids[prompt_token_count:kept_token_count]
+    )
+    del request.full_untruncated_fill_ids[kept_token_count:]
+    del request.origin_input_ids[prompt_token_count:]
+    request.extend_end = kept_token_count
+    truncate_kv_row(schedule_batch.tree_cache, request.kv, kept_token_count)
+    schedule_batch.seq_lens[row] = kept_token_count
+    schedule_batch.seq_lens_cpu[row] = kept_token_count
+    schedule_batch.orig_seq_lens[row] = kept_token_count
+    schedule_batch.seq_lens_sum = int(schedule_batch.seq_lens_cpu.sum())

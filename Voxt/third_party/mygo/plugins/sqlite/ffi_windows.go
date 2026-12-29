@@ -7,7 +7,10 @@ import (
 	"syscall"
 )
 
-const supported = true
+const (
+	supported      = true
+	builtinLibrary = false
+)
 
 func openLibrary(path string) (uintptr, error) {
 	h, err := syscall.LoadLibrary(path)

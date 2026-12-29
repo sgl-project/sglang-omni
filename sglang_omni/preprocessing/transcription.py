@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared audio preparation for ASR request builders.
 
-Resolves the audio source from the ``StagePayload``, decodes/resamples it to
+Resolves the audio source from the StagePayload, decodes/resamples it to
 the model's sample rate, then derives the clip duration and cache fingerprint.
 
 Low-level mechanics (decode, load, resample, fingerprint) stay in
-``sglang_omni.utils.audio``.
+sglang_omni.utils.audio.
 
-Model-specific: ``source_name`` used in error messages, duration limit where
-the model has one, and the custom ``source_resolver`` when the model accepts
+Model-specific: source_name used in error messages, duration limit where
+the model has one, and the custom source_resolver when the model accepts
 sources beyond the default payload keys (e.g. MOSS-Transcribe-Diarize).
 """
 

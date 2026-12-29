@@ -4,13 +4,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 // TranslateTarget is the language Translate writes in: override when
-// set, else Translate.Target, else English, or Chinese for a user whose
+// set, else Translate.Target, else the first of the user's other
+// languages, else English, or Chinese for a user whose
 // main language is English (the main language comes from locale, the UI
 // language, when the settings leave it to follow it). Translating into
 // the language one speaks would change nothing.
@@ -25,29 +25,29 @@ func TranslateTarget(s settings.Settings, locale, override string) string {
 	if main == "" {
 		main = locale
 	}
+	for _, other := range s.General.OtherLanguages {
+		switch code := lang.Canonical(other); code {
+		case lang.Canonical(main):
+		case "zh":
+			return "zh-Hans"
+		default:
+			return other
+		}
+	}
 	if lang.Canonical(main) == "en" {
 		return "zh-Hans"
 	}
 	return "en"
 }
 
-// TranslateInto is the language Translate writes text in when the user
-// did not pick one for this text: target, but the main language when text
-// is already in target's script and not in the main language's (Chinese
-// into English and English into Chinese, #3897). Where both share a
-// script (English and French), common words tell them apart; text they do
-// not tell apart keeps target.
-func TranslateInto(target, main, text string) string {
-	if main == "" || !compose.Written(text, target) {
-		return target
+// TranslateOthers are the languages Translate takes back into the main one
+// (compose.TranslateInto): the user's other languages, or none when they
+// picked a target.
+func TranslateOthers(s settings.Settings) []string {
+	if s.Features.Translate.Target != "" {
+		return nil
 	}
-	if compose.Written(text, main) && (!compose.LanguageMismatch(text, main) || compose.LanguageMismatch(text, target)) {
-		return target
-	}
-	if lang.Canonical(main) == "zh" {
-		return "zh-Hans" // Translate's code for Chinese (compose.TargetLanguages)
-	}
-	return main
+	return s.General.OtherLanguages
 }
 
 // MainLanguage is the user's main language: the settings', else the UI

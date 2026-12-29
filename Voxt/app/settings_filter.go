@@ -1,0 +1,144 @@
+package main
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+)
+
+// settingsSearchQuery is set while a settings section builds; settingRow
+// hides rows that do not match (FB3). settingsSearchHits counts the ones
+// that do, so the section can say when none does.
+var (
+	settingsSearchQuery string
+	settingsSearchHits  int
+)
+
+// settingsFind is Find in settings while a section builds (#3869): the
+// matches of query in the names shown are marked (settingsName), n counts
+// them as they build, cur is the current one (from 1, 0 for none), and
+// reveal brings it into view in this frame.
+var settingsFind struct {
+	query  string
+	n, cur int
+	reveal bool
+}
+
+// settingsSearchIndexing builds another section for global results: matches
+// are collected, but their controls stay hidden and do not join Find's count.
+var (
+	settingsSearchIndexing     bool
+	settingsSearchIndexResults []string
+)
+
+// settingsName is a row's or heading's name, the matches of Find in
+// settings marked.
+func settingsName(c *ui.Context, name string) ui.Element {
+	if settingsSearchIndexing {
+		return ui.Text(c, name)
+	}
+	f := &settingsFind
+	m := len(findFolded(name, f.query))
+	if m == 0 {
+		return ui.Text(c, name)
+	}
+	cur := -1
+	if f.cur > f.n && f.cur <= f.n+m {
+		cur = f.cur - f.n - 1
+	}
+	f.n += m
+	el := markedText(c, name, f.query, cur)
+	if cur >= 0 && f.reveal {
+		el.ScrollIntoView()
+	}
+	return el
+}
+
+// settingsSearchShows reports whether a row or heading with these texts
+// matches settingsSearchQuery, counting it in settingsSearchHits.
+func settingsSearchShows(parts ...string) bool {
+	if !settingsTextMatches(settingsSearchQuery, parts...) {
+		return false
+	}
+	if settingsSearchQuery != "" {
+		if settingsSearchIndexing {
+			settingsSearchIndexResults = append(settingsSearchIndexResults, parts[0])
+		} else {
+			settingsSearchHits++
+		}
+	}
+	return true
+}
+
+// settingsGlobalSearchResults lists matches from every section except the one
+// already showing. Choosing one keeps the query, so the destination shows and
+// locates the same row through the section's own search.
+func settingsGlobalSearchResults(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
+	query := strings.TrimSpace(local.Form.search)
+	// Typing changes the form after this frame's model; the next frame has
+	// every other section's state.
+	if query == "" || state.SearchSectionStates == nil {
+		return
+	}
+	current := strings.TrimPrefix(state.Path, "/")
+	for _, section := range state.Sections {
+		if section.ID == current {
+			continue
+		}
+		savedQuery := settingsSearchQuery
+		settingsSearchQuery = query
+		settingsSearchIndexing = true
+		settingsSearchIndexResults = nil
+		ui.Column(c.Key("settings-search-index-" + section.ID)).Invisible().Height(0).Children(func() {
+			settingsSectionContent(c, section.ID, state, actions, local)
+		})
+		results := settingsSearchIndexResults
+		settingsSearchIndexResults = nil
+		settingsSearchQuery = savedQuery
+		if len(results) != 0 {
+			id := section.ID
+			settingGroup(c, section.Title, func() {
+				for i, title := range results {
+					navRowMark(c, "settings-search-result-"+id+"-"+strconv.Itoa(i), title, "", "", nil, func() {
+						local.Form.find.cur, local.Form.find.step = 0, 1
+						actions.navigate("/settings/" + id)
+					})
+				}
+			})
+		}
+		settingsSearchIndexing = false
+	}
+}
+
+// settingsTextMatches reports whether every word of query is in parts, or
+// in their English source text (a Chinese label is found by its English
+// name too).
+func settingsTextMatches(query string, parts ...string) bool {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return true
+	}
+	var b strings.Builder
+	for _, p := range parts {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(p)
+		if en := i18n.Source(p); en != "" {
+			b.WriteByte(' ')
+			b.WriteString(en)
+		}
+	}
+	hay := strings.ToLower(b.String())
+	for _, term := range strings.Fields(query) {
+		if !strings.Contains(hay, term) {
+			return false
+		}
+	}
+	return true
+}

@@ -1,25 +1,38 @@
 # SPDX-License-Identifier: Apache-2.0
+"""Request lifecycles in the acoustic runner."""
 
 from __future__ import annotations
 
 from collections import deque
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 import torch
 from torch import nn
 
+from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
+from sglang_omni.models.dots_tts.flow_head import DotsFlowStep
 from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
 
 
+def make_runner() -> DotsTTSModelRunner:
+    worker = SimpleNamespace(gpu_id=0, model_runner=SimpleNamespace(model=None))
+    with patch(
+        "sglang_omni.model_runner.base.current_platform.get_device",
+        return_value=torch.device("cpu"),
+    ):
+        return DotsTTSModelRunner(worker, Mock())
+
+
 def test_dots_abort_callback_clears_flow_state() -> None:
-    flow_state = object()
-    released = []
+    flow_state = SimpleNamespace(slot=0)
+    released: list[SimpleNamespace] = []
     request_data = SimpleNamespace(
         pending_feedback_queue=deque([object()]),
         flow_state=flow_state,
     )
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
     runner.model = SimpleNamespace(
         flow=SimpleNamespace(release_request=released.append)
     )
@@ -28,20 +41,20 @@ def test_dots_abort_callback_clears_flow_state() -> None:
     runner.reset_request("req-1")
     runner.reset_request("req-1")
 
-    assert runner.request_data == {}
+    assert not runner.request_data
     assert not request_data.pending_feedback_queue
     assert request_data.flow_state is None
     assert released == [flow_state]
 
 
 def test_dots_finish_callback_releases_flow_state_once() -> None:
-    flow_state = object()
-    released = []
+    flow_state = SimpleNamespace(slot=0)
+    released: list[SimpleNamespace] = []
     request_data = SimpleNamespace(
         pending_feedback_queue=deque([object()]),
         flow_state=flow_state,
     )
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
     runner.model = SimpleNamespace(
         flow=SimpleNamespace(release_request=released.append)
     )
@@ -55,7 +68,7 @@ def test_dots_finish_callback_releases_flow_state_once() -> None:
 
 
 def test_dots_post_prefill_skips_prefill_only_batch() -> None:
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
 
     runner.post_prefill(
         result=object(),
@@ -66,21 +79,31 @@ def test_dots_post_prefill_skips_prefill_only_batch() -> None:
 
 
 def test_dots_prefill_batches_request_embeddings_in_scheduler_order() -> None:
-    old_flow_state = object()
-    suspended = []
-    restored_rng = []
+    old_flow_state = SimpleNamespace(slot=0)
+    suspended: list[SimpleNamespace] = []
+    restored_rng: list[int | torch.Tensor | None] = []
 
     class Flow:
-        def suspend_request(self, state):
+        def suspend_request(self, state: SimpleNamespace) -> torch.Tensor:
             suspended.append(state)
             return torch.tensor([7], dtype=torch.uint8)
 
-        def new_request(self, *, speaker_scale: float, rng, **_kwargs):
+        def new_request(
+            self,
+            *,
+            max_audio_patch_count: int,
+            prompt_latents: torch.Tensor | None,
+            speaker_embedding: torch.Tensor | None,
+            speaker_scale: float,
+            rng: int | torch.Tensor | None,
+        ) -> tuple[SimpleNamespace, torch.Tensor | None]:
             restored_rng.append(rng)
             prompt = torch.full((1, 1, 4), speaker_scale)
-            return object(), prompt
+            return SimpleNamespace(slot=1), prompt
 
-        def replay_feedback(self, state, decoded_latent_patches):
+        def replay_feedback(
+            self, state: SimpleNamespace, decoded_latent_patches: list[torch.Tensor]
+        ) -> torch.Tensor:
             return torch.full((len(decoded_latent_patches), 4), 33.0)
 
     model = SimpleNamespace(
@@ -89,10 +112,10 @@ def test_dots_prefill_batches_request_embeddings_in_scheduler_order() -> None:
             torch.arange(40, dtype=torch.float32).reshape(10, 4)
         ),
     )
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
     runner.model = model
 
-    def request(request_id: str, speaker_scale: float):
+    def request(request_id: str, speaker_scale: float) -> SimpleNamespace:
         retracted = request_id == "a"
         data = SimpleNamespace(
             flow_state=old_flow_state if retracted else None,
@@ -120,43 +143,68 @@ def test_dots_prefill_batches_request_embeddings_in_scheduler_order() -> None:
     requests = [request("a", 11.0), request("b", 22.0)]
     runner.request_data = {"a": requests[0].data}
     forward_batch = SimpleNamespace(
-        input_ids=torch.tensor([1, 2, 3, 1, 2, 3]), input_embeds=None
+        input_ids=torch.tensor([1, 2, 3, 3, 1, 2, 3]),
+        input_embeds=None,
+        replace_embeds=None,
+        mm_inputs=None,
     )
 
-    runner.before_prefill(forward_batch, object(), requests)
+    runner.retain_prefill_input_embeds = True
 
-    assert forward_batch.input_embeds.shape == (7, 4)
-    torch.testing.assert_close(forward_batch.input_embeds[1], torch.full((4,), 11.0))
-    torch.testing.assert_close(forward_batch.input_embeds[3], torch.full((4,), 33.0))
-    torch.testing.assert_close(forward_batch.input_embeds[5], torch.full((4,), 22.0))
+    def forward(batch: SimpleNamespace) -> SimpleNamespace:
+        assert batch.input_embeds is None
+        assert batch.mm_inputs is None
+        assert get_omni_prefill_inputs(batch) is not None
+        return SimpleNamespace()
+
+    runner.tp_worker = SimpleNamespace(forward_batch_generation=forward)
+    runner.prepare_and_forward(
+        forward_batch, SimpleNamespace(is_prefill_only=True), requests, is_prefill=True
+    )
+
+    assert get_omni_prefill_inputs(forward_batch) is None
+    embeddings = runner.retained_prefill_input_embeds
+    assert embeddings is not None
+    assert embeddings.shape == (7, 4)
+    torch.testing.assert_close(embeddings[1], torch.full((4,), 11.0))
+    torch.testing.assert_close(embeddings[3], torch.full((4,), 33.0))
+    torch.testing.assert_close(embeddings[5], torch.full((4,), 22.0))
     assert suspended == [old_flow_state]
     torch.testing.assert_close(restored_rng[0], torch.tensor([7], dtype=torch.uint8))
     assert restored_rng[1] == 42
 
 
 def test_dots_prefill_failure_releases_materialized_slots() -> None:
-    flow_state = object()
-    released = []
+    flow_state = SimpleNamespace(slot=0)
+    released: list[SimpleNamespace] = []
 
     class Flow:
         calls = 0
 
-        def new_request(self, **_kwargs):
+        def new_request(
+            self,
+            *,
+            max_audio_patch_count: int,
+            prompt_latents: torch.Tensor | None,
+            speaker_embedding: torch.Tensor | None,
+            speaker_scale: float,
+            rng: int | torch.Tensor | None,
+        ) -> tuple[SimpleNamespace, torch.Tensor | None]:
             self.calls += 1
             if self.calls == 2:
                 raise RuntimeError("materialize failed")
-            return flow_state, None
+            else:
+                return flow_state, None
 
         release_request = released.append
 
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
     runner.model = SimpleNamespace(
         flow=Flow(),
         get_input_embeddings=lambda: nn.Embedding(10, 4),
     )
-    runner.request_data = {}
 
-    def request(request_id: str):
+    def request(request_id: str) -> SimpleNamespace:
         data = SimpleNamespace(
             flow_state=None,
             generation_schedule=torch.tensor([[1, 2, 3]]),
@@ -189,11 +237,11 @@ def test_dots_prefill_failure_releases_materialized_slots() -> None:
         runner.before_prefill(forward_batch, object(), requests)
 
     assert released == [flow_state]
-    assert runner.request_data == {}
+    assert not runner.request_data
     assert requests[0].data.flow_state is None
 
 
-def decode_request(request_id: str, fill: float):
+def decode_request(request_id: str, fill: float) -> SimpleNamespace:
     feedback = torch.full((1, 4), fill)
     return SimpleNamespace(
         request_id=request_id,
@@ -202,18 +250,12 @@ def decode_request(request_id: str, fill: float):
 
 
 def test_dots_before_decode_writes_graph_feedback_buffer_in_batch_order(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     buffer = torch.zeros(4, 4)
-    stack_outputs = []
-    stack = torch.stack
-
-    def record_stack(values, *args, **kwargs):
-        stack_outputs.append(kwargs.get("out"))
-        return stack(values, *args, **kwargs)
-
-    monkeypatch.setattr(torch, "stack", record_stack)
-    runner = object.__new__(DotsTTSModelRunner)
+    stack = Mock(wraps=torch.stack)
+    monkeypatch.setattr(torch, "stack", stack)
+    runner = make_runner()
     runner.model = SimpleNamespace(
         graph_feedback_buffer=buffer,
         parameters=lambda: iter([torch.zeros(1, dtype=torch.float32)]),
@@ -227,13 +269,13 @@ def test_dots_before_decode_writes_graph_feedback_buffer_in_batch_order(
     torch.testing.assert_close(buffer[0], torch.full((4,), 5.0))
     torch.testing.assert_close(buffer[1], torch.full((4,), 6.0))
     torch.testing.assert_close(buffer[2], torch.zeros(4))
-    assert len(stack_outputs) == 1
-    assert stack_outputs[0].data_ptr() == buffer.data_ptr()
+    assert stack.call_count == 1
+    assert stack.call_args.kwargs["out"].data_ptr() == buffer.data_ptr()
     assert forward_batch.input_embeds is None
 
 
 def test_dots_before_decode_without_buffer_sets_forward_batch_embeds() -> None:
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
     runner.model = SimpleNamespace(
         graph_feedback_buffer=None,
         parameters=lambda: iter([torch.zeros(1, dtype=torch.float32)]),
@@ -251,33 +293,34 @@ def test_dots_post_decode_resolve_applies_batched_eos_finish() -> None:
     class Flow:
         is_batched = True
 
-        def decode_batch(self, *args, **_kwargs):
-            return [
-                SimpleNamespace(
+        decode_batch = Mock(
+            return_value=[
+                DotsFlowStep(
                     feedback_embedding=torch.zeros(4),
                     latent_patch=torch.zeros(1, 2, 2),
                     finished=False,
                     emit=True,
                 ),
-                SimpleNamespace(
+                DotsFlowStep(
                     feedback_embedding=torch.ones(4),
                     latent_patch=torch.ones(1, 2, 2),
                     finished=False,
                     emit=True,
                 ),
             ]
+        )
 
-        def resolve_batched_eos(self):
+        def resolve_batched_eos(self) -> list[bool]:
             return [False, True]
 
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
     runner.model = SimpleNamespace(flow=Flow())
 
-    def request(request_id: str, control_token_id: int):
+    def request(request_id: str, control_token_id: int) -> SimpleNamespace:
         return SimpleNamespace(
             request_id=request_id,
             data=SimpleNamespace(
-                flow_state=object(),
+                flow_state=SimpleNamespace(slot=0),
                 pending_feedback_queue=deque(),
                 decoded_latent_patches=[],
                 latent_patches=[],
@@ -319,25 +362,26 @@ def test_dots_post_decode_resolve_uses_step_finished_for_single_request() -> Non
     class Flow:
         is_batched = False
 
-        def decode_batch(self, *args, **_kwargs):
-            return [
-                SimpleNamespace(
+        decode_batch = Mock(
+            return_value=[
+                DotsFlowStep(
                     feedback_embedding=torch.zeros(4),
                     latent_patch=torch.zeros(1, 2, 2),
                     finished=True,
                     emit=True,
                 )
             ]
+        )
 
-        def resolve_batched_eos(self):
+        def resolve_batched_eos(self) -> list[bool]:
             raise AssertionError("single-request path must not resolve batched EOS")
 
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
     runner.model = SimpleNamespace(flow=Flow())
     request = SimpleNamespace(
         request_id="a",
         data=SimpleNamespace(
-            flow_state=object(),
+            flow_state=SimpleNamespace(slot=0),
             pending_feedback_queue=deque(),
             decoded_latent_patches=[],
             latent_patches=[],

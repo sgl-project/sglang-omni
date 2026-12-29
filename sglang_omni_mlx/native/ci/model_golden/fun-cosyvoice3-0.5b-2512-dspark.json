@@ -1,0 +1,54 @@
+{
+ "model": "mlx-community/Fun-CosyVoice3-0.5B-2512-fp16",
+ "kind": "cosyvoice3",
+ "tool": "cosyvoice3_synthesize",
+ "request": {
+  "draft_model_path": {
+   "model": "wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark"
+  },
+  "draft_policy": "fixed"
+ },
+ "cases": {
+  "en": {
+   "text": "Please remember to bring your passport and boarding pass to the airport.",
+   "seed": 1,
+   "max_new_tokens": 400
+  },
+  "zh": {
+   "text": "请记得带上你的护照和登机牌去机场。",
+   "seed": 2,
+   "max_new_tokens": 400
+  },
+  "zh_instructions": {
+   "text": "今天天气很好，我们一起去公园散步吧。",
+   "instructions": "请用广东话表达。",
+   "seed": 3,
+   "max_new_tokens": 400
+  },
+  "en_length": {
+   "text": "Please remember to bring your passport and boarding pass to the airport.",
+   "seed": 4,
+   "max_new_tokens": 10
+  },
+  "en_clone": {
+   "text": "The weather is lovely today, so let us take a walk in the park.",
+   "reference_clip": "0000_en_short",
+   "reference_text": "Socrates begins the Timaeus with a summary of the Republic.",
+   "seed": 5,
+   "max_new_tokens": 400
+  },
+  "zh_clone_crosslingual": {
+   "text": "今天天气很好，我们一起去公园散步吧。",
+   "reference_clip": "0001_en_short",
+   "seed": 6,
+   "max_new_tokens": 400
+  },
+  "en_greedy": {
+   "text": "Please remember to bring your passport and boarding pass to the airport.",
+   "temperature": 0,
+   "seed": 8,
+   "max_new_tokens": 400
+  }
+ },
+ "devices": {}
+}

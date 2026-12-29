@@ -38,7 +38,7 @@ Five stages run under `MultiProcessPipelineRunner` (preprocessing, Mimi encode, 
 - Prompt plus reply must fit the LM context, 8192 positions by default (about 10.8 minutes); a longer recording is rejected with the limit in the message and needs `--lm.engine.context_length`.
 - The reply text is the model's inner monologue with the frame markers (`PAD`, `EPAD`, `BOS`, `EOS`) removed.
 
-For Intel GPUs, follow the [PersonaPlex XPU recipe](../other_platforms/installation_xpu.md#personaplex-speech-to-speech-single-xpu).
+For Intel GPUs, follow the [PersonaPlex XPU recipe](../other_platforms/installation_xpu.md#personaplex-speech-to-speech-single-xpu). For Intel CPUs, see [Intel CPU](#intel-cpu).
 
 ## Serving over HTTP
 
@@ -61,6 +61,45 @@ curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -
 ## Native Full-Duplex Ability
 
 PersonaPlex also serves live full-duplex voice sessions on `/v1/realtime` with its `session` variant. Launching, settings and the protocol are in [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-personaplex).
+
+## Kyutai Moshi
+
+The ungated [Kyutai Moshi](moshi.md) base checkpoints (`kyutai/moshiko-pytorch-bf16` and `kyutai/moshika-pytorch-bf16`) are detected automatically and served on the same `session` and offline pipelines without a voice or role prompt. See the [Moshi Cookbook](moshi.md) for commands and framing differences.
+
+## Intel CPU
+
+PersonaPlex and Moshi run on Intel Xeon CPUs with AMX, and refuse to start without it. Install `sglang-omni` as in the [Intel CPU installation guide](../other_platforms/installation_cpu.md); no extra packages are needed. A manual install also needs the [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload).
+
+Serve recordings over HTTP, with the requests of [Serving over HTTP](#serving-over-http):
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 python -m sglang_omni.cli serve \
+  --model-path nvidia/personaplex-7b-v1 --port 8000
+```
+
+Or hold a live conversation, with the protocol of the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-personaplex):
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 python -m sglang_omni.cli serve \
+  --model-path nvidia/personaplex-7b-v1 --variant session \
+  --enable-realtime --port 8000
+```
+
+The LM and the Depformer run in bf16 and Mimi in fp32, without graphs. For live conversations the LM's backbone runs in INT8, converted from the checkpoint at startup, and each stage works on its own 80 ms unit at the same time as the others. `--lm.engine.quantization unquant` restores bf16 there, and `--lm.engine.quantization w8a8_int8` selects INT8 for recordings.
+
+Tested with `kyutai/moshiko-pytorch-bf16`, which has the same architecture; the PersonaPlex weights themselves have not been run on CPU yet. On one otherwise idle socket of an Intel Xeon 6980P (128 cores) with PyTorch 2.14.0+cpu and SGLang 1.0.0:
+
+| Metric | bf16 | INT8 |
+|---|---:|---:|
+| Recording of 10 to 22 s, time per second of reply | 1.0-1.3 s | 0.7-0.8 s |
+| Live conversation, time per 80 ms unit | 91 ms | 63 ms |
+| Resident memory, live conversation server | 25 GiB | 19 GiB |
+
+With INT8 one conversation keeps up on that socket: over a 4.5 minute call its speech stayed about 120 ms behind the input, 180 ms at most, using about 95 cores. It does not keep up with two conversations at once (1.6 times as long as the audio), with 48 cores (1.3 times), or when other jobs use the same cores. The first conversation after startup starts up to 2 s behind and catches up.
+
+INT8 can word a reply differently: given the same history, it picked the same most likely text token as bf16 on all of 150 frames, and a different most likely audio code in 17 of 1200.
+
+The KV pool holds `max_running_requests` contexts of `context_length` positions, 0.5 GiB per 1024 positions, instead of a share of host memory. `--lm.engine.max_total_tokens` or `--lm.engine.kv_cache_bytes` overrides it. Each model stage takes a quarter of a NUMA node's cores as OpenMP threads, at most 32; `--lm.env.OMP_NUM_THREADS`, or the same flag for `mimi_encode` or `code2wav`, changes it.
 
 ## Request parameters
 
@@ -127,6 +166,10 @@ These results cover offline requests, not full-duplex sessions. FP8 KV was teste
 
 - On Ascend NPU the backbone graph is off by default; pass `--lm.engine.disable_cuda_graph false` to replay the backbone's NPU graph.
 - On Ascend NPU, the platform enables the same Mimi graph ladder; the capture temporarily disables internal formats so Mimi's convolutions run through [aclnn](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850/API/aolapi/context/ops-math/op_api_list.md).
+
+### Intel XPU
+
+- On Intel XPU the backbone's decode step and all 8 Depformer steps replay XPU graphs, with the same buckets and the same flags to disable them as on CUDA.
 
 ## Tests
 

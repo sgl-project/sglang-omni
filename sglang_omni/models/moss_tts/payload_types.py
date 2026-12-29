@@ -40,7 +40,7 @@ def moss_tts_special_token_defaults(
     audio_vocab_size: int = 1024,
 ) -> tuple[tuple[str, int], ...]:
     """Default MOSS-TTS special-token ids, shared by model- and processor-side
-    config normalization. ``audio_pad_code`` follows ``audio_vocab_size``."""
+    config normalization. audio_pad_code follows audio_vocab_size."""
     return (
         ("audio_start_token_id", 151652),
         ("audio_end_token_id", 151653),

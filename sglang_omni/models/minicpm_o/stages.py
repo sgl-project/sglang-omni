@@ -3,16 +3,19 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
+from functools import lru_cache
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
-from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from transformers import AutoConfig, AutoTokenizer
@@ -25,10 +28,21 @@ from sglang_omni.models.minicpm_o.bootstrap import (
     create_thinker_scheduler,
 )
 from sglang_omni.models.minicpm_o.components.audio_encoder import MiniCPMOAudioEncoder
-from sglang_omni.models.minicpm_o.components.code2wav import MiniCPMOCode2Wav
+from sglang_omni.models.minicpm_o.components.code2wav import (
+    MiniCPMOCode2Wav,
+    resolve_token2wav_assets,
+)
 from sglang_omni.models.minicpm_o.components.image_encoder import MiniCPMOImageEncoder
 from sglang_omni.models.minicpm_o.components.preprocessor import MiniCPMOPreprocessor
-from sglang_omni.models.minicpm_o.hf_config import register_minicpm_o_hf_config
+from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
+    SpeakerReferenceEncoder,
+)
+from sglang_omni.models.minicpm_o.hf_config import (
+    checkpoint_uses_hybrid_backbone,
+    is_qwen3_5_moe_backbone,
+    load_checkpoint_config,
+    register_minicpm_o_hf_config,
+)
 from sglang_omni.models.minicpm_o.merge import build_decode_result
 from sglang_omni.models.minicpm_o.native_config import (
     DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS,
@@ -36,7 +50,12 @@ from sglang_omni.models.minicpm_o.native_config import (
 )
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.request_builders import build_encoder_request
-from sglang_omni.models.minicpm_o.routing import TALKER_STAGE, code2wav_reference_audio
+from sglang_omni.models.minicpm_o.routing import (
+    IMAGE_STAGE,
+    TALKER_STAGE,
+    code2wav_reference_audio,
+)
+from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.platforms import current_platform
 from sglang_omni.profiler.event_recorder import emit as emit_event
 from sglang_omni.proto import StagePayload
@@ -48,12 +67,17 @@ from sglang_omni.scheduling.generation_batch_policy import (
     validate_generation_batch_policy,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.reference_encoder import ReferenceEncodeService
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     build_sglang_server_args,
 )
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
-from sglang_omni.scheduling.stage_cache import StageOutputCache
+from sglang_omni.scheduling.stage_cache import (
+    PROCESS_STAGE_CACHES,
+    StageOutputCache,
+    stage_cache_scope,
+)
 from sglang_omni.scheduling.streaming_detokenizer import StreamingDetokenizeScheduler
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from sglang_omni.utils.audio_payload import audio_waveform_payload
@@ -64,6 +88,24 @@ from sglang_omni.utils.misc import avail_gpu_mem
 logger = logging.getLogger(__name__)
 
 
+ENCODER_CACHE_MAX_ENTRIES = 64
+ENCODER_CACHE_MAX_BYTES = 4 * 1024**3
+
+
+@lru_cache(maxsize=None)
+def encoder_output_cache(
+    stage_name: str,
+) -> StageOutputCache[dict[str, torch.Tensor]]:
+    """Return the process-wide encoder cache, so every stage sees the same entries."""
+    with stage_cache_scope(PROCESS_STAGE_CACHES):
+        return StageOutputCache(
+            max_size=ENCODER_CACHE_MAX_ENTRIES,
+            max_bytes=ENCODER_CACHE_MAX_BYTES,
+            cache_device="cpu",
+            name=f"{stage_name}_outputs",
+        )
+
+
 def create_preprocessing_executor(
     model_path: str,
     *,
@@ -72,6 +114,7 @@ def create_preprocessing_executor(
     gpu_id: int | None = None,
     max_concurrency: int,
     video_decode_threads: int | None = None,
+    downsample_mode: str = "16x",
 ) -> (
     SimpleScheduler[StagePayload, StagePayload]
     | ThreadedSimpleScheduler[StagePayload, StagePayload]
@@ -86,6 +129,8 @@ def create_preprocessing_executor(
         speech_enabled=speech_enabled,
         device=resolve_concrete_device(device, gpu_id),
         video_decode_threads=video_decode_threads,
+        downsample_mode=downsample_mode,
+        image_cache=encoder_output_cache(IMAGE_STAGE),
     )
 
     async def preprocess_with_events(payload: StagePayload) -> StagePayload:
@@ -111,8 +156,28 @@ def create_preprocessing_executor(
         )
 
 
-ENCODER_CACHE_MAX_ENTRIES = 64
-ENCODER_CACHE_MAX_BYTES = 4 * 1024**3
+def create_reference_executor(
+    model_path: str, *, max_concurrency: int, cache_entries: int, cache_bytes: int
+) -> SimpleScheduler[StagePayload, StagePayload]:
+    asset_directory, _ = resolve_token2wav_assets(str(resolve_model_path(model_path)))
+    encoder = SpeakerReferenceEncoder(Path(asset_directory))
+    service = ReferenceEncodeService(
+        encoder, max_items=cache_entries, max_bytes=cache_bytes
+    )
+
+    def prepare_reference(payload: StagePayload) -> StagePayload:
+        reference = code2wav_reference_audio(payload)
+        assert reference is not None
+        payload.data = MiniCPMOPipelineState(
+            reference_features=service.get_or_encode(reference)
+        ).to_dict()
+        return payload
+
+    return SimpleScheduler(
+        prepare_reference,
+        max_concurrency=max_concurrency,
+        shutdown_callback=service.close,
+    )
 
 
 def create_encoder_executor(
@@ -130,11 +195,7 @@ def create_encoder_executor(
         encoder_stream.wait_stream(device_module.current_stream(encoder.device))
     else:
         encoder_stream = None
-    cache = StageOutputCache(
-        max_size=ENCODER_CACHE_MAX_ENTRIES,
-        max_bytes=ENCODER_CACHE_MAX_BYTES,
-        cache_device="cpu",
-    )
+    cache = encoder_output_cache(stage_name)
 
     @contextmanager
     def encoder_context() -> Iterator[None]:
@@ -214,9 +275,13 @@ def create_image_encoder_executor(
     device: str | None = None,
     gpu_id: int | None = None,
     dtype: str | None = None,
+    downsample_mode: str = "16x",
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     encoder = MiniCPMOImageEncoder(
-        model_path, device=str(resolve_concrete_device(device, gpu_id)), dtype=dtype
+        model_path,
+        device=str(resolve_concrete_device(device, gpu_id)),
+        dtype=dtype,
+        downsample_mode=downsample_mode,
     )
     return create_encoder_executor(
         encoder,
@@ -262,8 +327,6 @@ def prepare_talker_draft(
     Returns the KV tokens each request reserves past its own for verify windows, and the
     copy, which the caller removes once the talker has loaded the draft.
     """
-    from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
-
     algorithm = SpeculativeAlgorithm.from_string(overrides["speculative_algorithm"])
     draft_model_path = overrides.get("speculative_draft_model_path")
     if not algorithm.is_dspark():
@@ -338,6 +401,23 @@ def create_sglang_talker_executor_from_config(
         ),
     )
     overrides.setdefault("trust_remote_code", False)
+    # note (MayDomine): the talker backbone is a plain Llama, but a MiniCPM-o 5.5
+    # checkpoint's outer config reports the thinker's hybrid text backbone.
+    # SGLang keys its hybrid linear-attention backend on get_text_config(), so
+    # the talker engine would route Llama attention to the GDN backend.
+    # attention_bias=True makes MiniCPMOConfig.get_text_config() return the
+    # outer config, which is not a hybrid backbone class; the talker model
+    # builds its own LlamaConfig, so the override does not reach its weights.
+    if is_qwen3_5_moe_backbone(load_checkpoint_config(model_path)):
+        model_overrides = json.loads(overrides.get("json_model_override_args") or "{}")
+        if not isinstance(model_overrides, dict):
+            raise ValueError("json_model_override_args must decode to a JSON object")
+        else:
+            pass
+        model_overrides["attention_bias"] = True
+        overrides["json_model_override_args"] = json.dumps(model_overrides)
+    else:
+        pass
     if session_mode:
         overrides.update(
             enable_streaming_session=True,
@@ -511,7 +591,11 @@ def create_code2wav_executor(
             reference = code2wav_reference_audio(payload)
         except ValueError:
             return
-        model.prefetch_reference(payload.request_id, reference)
+        model.prefetch_reference(
+            payload.request_id,
+            reference,
+            features=MiniCPMOPipelineState.from_dict(payload.data).reference_features,
+        )
 
     def vocode_and_release(payloads: list[StagePayload]) -> list[StagePayload]:
         try:
@@ -553,7 +637,7 @@ def create_decode_executor(model_path: str) -> StreamingDetokenizeScheduler:
 def speculative_reserve_tokens(server_args: ServerArgs) -> int:
     """KV slots SGLang reserves past a request's tokens at each speculative step, for a chain draft."""
     cfg = resolved_view(server_args)
-    # note (wilsonzheng0327): get_alloc_reserve_per_decode needs the published config,
+    # note (wilsonzheng0327): get_decode_reserve needs the published config,
     # which exists only once the worker starts; this is its page-size-1 or top-1 case,
     # and the thinker checks the two agree once its scheduler is built.
     return 2 * max(
@@ -592,6 +676,22 @@ def create_sglang_thinker_executor_from_config(
         sampling_backend="pytorch",
     )
     overrides.setdefault("trust_remote_code", False)
+    if checkpoint_uses_hybrid_backbone(model_path):
+        if (server_args_overrides or {}).get("disable_radix_cache") is False:
+            raise ValueError(
+                "MiniCPM-o hybrid backbone needs disable_radix_cache=True: "
+                "SGLang's radix cache restores attention KV but not linear-attention state"
+            )
+        else:
+            pass
+        overrides["disable_radix_cache"] = True
+        logger.info(
+            "MiniCPM-o thinker: hybrid linear-attention backbone detected; "
+            "setting disable_radix_cache=True because radix cache cannot restore "
+            "linear-attention state"
+        )
+    else:
+        pass
     overrides["tp_size"] = tp_size
     draft_model_path = overrides.get("speculative_draft_model_path")
     speculative_algorithm = SpeculativeAlgorithm.from_string(
@@ -695,10 +795,10 @@ def create_sglang_thinker_executor_from_config(
     )
     if speculative_algorithm.is_none():
         pass
-    elif get_alloc_reserve_per_decode() != speculative_reserve:
+    elif get_decode_reserve() != speculative_reserve:
         raise RuntimeError(
             f"MiniCPM-o thinker sized its context for a {speculative_reserve}-token "
-            f"speculative reserve, but the scheduler reserves {get_alloc_reserve_per_decode()}"
+            f"speculative reserve, but the scheduler reserves {get_decode_reserve()}"
         )
     else:
         pass

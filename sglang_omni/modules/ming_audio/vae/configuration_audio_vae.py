@@ -5,8 +5,8 @@ class AudioVAEconfig(PretrainedConfig):
     def __init__(
         self,
         sample_rate: int = 16000,
-        enc_kwargs: dict = None,
-        dec_kwargs: dict = None,
+        enc_kwargs: dict | None = None,
+        dec_kwargs: dict | None = None,
         init_method="normal",
         patch_size=-1,
         **kwargs,

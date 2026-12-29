@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Calendar</title>
+<link rel="stylesheet" href="common.css">
+<style>
+  html { --accent: #1f7a68; --soft: #dff1ec; }
+  header { display: flex; align-items: center; gap: 28px; height: 60px; padding: 0 24px; border-bottom: 1px solid var(--line); }
+  header b { width: 172px; font-size: 21px; }
+  header span:not(.avatar) { flex: 1; font-size: 18px; }
+  main { display: grid; grid-template-columns: 216px 1fr; }
+  nav { padding: 18px 16px; }
+  nav button.primary { width: 100%; margin-bottom: 20px; padding: 11px; }
+  nav h2 { margin: 26px 0 8px; font-size: 13px; color: var(--muted); }
+  nav label { display: flex; align-items: center; gap: 10px; padding: 7px 0; cursor: pointer; }
+  #days, #grid { display: grid; grid-template-columns: 62px repeat(7, 1fr); margin-right: 16px; }
+  #days { height: 58px; align-items: center; text-align: center; }
+  #days b { display: block; font-size: 19px; line-height: 1.2; }
+  #days .today { color: var(--accent); }
+  #hours div { height: 60px; padding-right: 10px; text-align: right; font-size: 12px; color: var(--muted); transform: translateY(-8px); }
+  .column { position: relative; border-left: 1px solid var(--line); }
+  .column, #hours { border-bottom: 1px solid var(--line); }
+  #hours { border-color: transparent; }
+  .column.today { background: #f6fbf9; }
+  .slot { height: 30px; border-top: 1px solid #f1f3f6; }
+  .slot:nth-child(odd) { border-top-color: var(--line); }
+  .event { position: absolute; padding: 3px 7px; overflow: hidden; border: 1px solid #fff; border-radius: 6px; color: #fff; font-size: 13px; line-height: 1.3; cursor: pointer; user-select: none; touch-action: none; }
+  .event b, .event span { display: block; }
+  .event b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .event.dragged { z-index: 8; opacity: .85; box-shadow: 0 6px 18px rgb(16 24 40 / 30%); }
+  .shade { position: fixed; inset: 0; z-index: 12; background: rgb(16 24 40 / 38%); }
+  .dialog { position: absolute; top: 84px; left: 50%; width: 560px; padding: 22px 26px; transform: translateX(-50%); border-radius: 14px; background: #fff; box-shadow: 0 16px 48px rgb(16 24 40 / 30%); }
+  .dialog.small { top: 210px; width: 470px; }
+  .dialog h2 { margin: 0 0 16px; font-size: 20px; }
+  .field { display: grid; grid-template-columns: 84px 1fr; align-items: center; margin-bottom: 14px; }
+  .field > span:first-child { color: var(--muted); }
+  .field .times { display: flex; align-items: center; gap: 12px; }
+  .times span { white-space: nowrap; }
+  .guest { display: flex; align-items: center; gap: 12px; padding: 5px 0; }
+  .buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+</style>
+</head>
+<body>
+<header><b id="brand"></b><span id="week"></span><i id="me"></i></header>
+<main>
+  <nav id="nav"></nav>
+  <div><div id="days"></div><div id="grid"></div></div>
+</main>
+<div id="dialogs"></div>
+<p id="toast" role="status" hidden></p>
+<script src="common.js"></script>
+<script src="calendar_data.js"></script>
+<script src="calendar.js"></script>
+</body>
+</html>

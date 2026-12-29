@@ -1,6 +1,6 @@
 {"to":"helper","msg":{"id":"c2","method":"capture.devices"}}
 {"to":"app","msg":{"id":"c2","result":{"devices":[{"id":"BuiltInMicrophoneDevice","name":"MacBook Air Microphone","channels":1,"sampleRate":48000,"default":true,"transport":"builtin"},{"id":"AirPodsPro:input","name":"AirPods Pro","channels":1,"sampleRate":24000,"default":false,"transport":"bluetooth"},{"id":"VirtualMic","name":"Loopback Audio","channels":2,"sampleRate":48000,"default":false}]}}}
-{"to":"helper","msg":{"id":"01JB0C1000000000000000000A","method":"capture.start","params":{"devices":["AirPodsPro:input"],"frameMs":100,"levelHz":20,"maxSeconds":300}}}
+{"to":"helper","msg":{"id":"01JB0C1000000000000000000A","method":"capture.start","params":{"devices":["AirPodsPro:input"],"frameMs":100,"levelHz":20,"maxSeconds":300,"holdSeconds":20}}}
 {"to":"app","msg":{"method":"log","params":{"level":"warning","message":"capture: AirPods Pro did not start (-10868): recording from the default input","job":"01JB0C1000000000000000000A"}}}
 {"to":"app","msg":{"method":"capture.started","params":{"job":"01JB0C1000000000000000000A","device":"BuiltInMicrophoneDevice","deviceName":"MacBook Air Microphone","fellBack":true,"fallbackReason":"AirPods Pro did not start (-10868)","deviceSampleRate":48000,"deviceChannels":1,"sampleRate":16000,"startMs":118.4}}}
 {"to":"app","msg":{"method":"capture.level","params":{"job":"01JB0C1000000000000000000A","seconds":0.05,"rms":-52.3,"peak":-40.1}}}

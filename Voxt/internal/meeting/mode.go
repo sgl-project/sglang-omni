@@ -17,13 +17,18 @@ func (m Mode) Sources() []Source {
 // Diarize is true only in full meeting mode (speaker labels, C1-3b).
 func (m Mode) Diarize() bool { return m == "" || m == ModeMeeting }
 
-// KeepsAudio is true in recording-only mode (always keep WAVs).
+// KeepsAudio is true in recording-only mode (always keeps the recording).
 func (m Mode) KeepsAudio() bool { return m == ModeRecording }
 
-func toStoreMode(m Mode) store.MeetingMode {
+// StoreMode is the stored form of m.
+func StoreMode(m Mode) store.MeetingMode {
 	switch m {
 	case ModeSubtitles:
 		return store.MeetingModeSubtitles
+	case ModeCaptions:
+		// The captions' sources are a meeting's; the store keeps the three
+		// modes it always had, so stored captions reprocess as a meeting.
+		return store.MeetingModeMeeting
 	case ModeRecording:
 		return store.MeetingModeRecording
 	default:

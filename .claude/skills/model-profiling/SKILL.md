@@ -19,7 +19,7 @@ Whisper-ASR, Qwen3-ASR, and moss_transcribe_diarize:
 5. When the agent reports back, verify its completion claim before trusting
    it, then route findings into the right docs.
 
-This is **not** a fully autonomous runner like `running-eval-suite`. Layer 2
+This is **not** a fully autonomous runner. Layer 2
 (which leaf frame to chase) and Layer 4 (which variable to A/B) require
 judgment that this skill cannot make on its own — its job stops at producing
 a plan a human can approve or redirect, matching how this methodology has
@@ -100,7 +100,7 @@ so if the tracking issue ever moves, update only this section.
 - `/model-profiling <model> --resume` — same, but explicitly scoped to only
   the layers missing from the existing `.profiling-runs/<model>/profile.md`.
 
-Unlike `running-eval-suite`, this skill **does** pause for a human decision
+This skill **does** pause for a human decision
 before the GPU-touching step — that pause is the point, not an oversight.
 A fresh run (no prior Layer 2 evidence) pauses **twice**: once before any
 GPU work starts, and again after Layer 2 surfaces a candidate Layer 4

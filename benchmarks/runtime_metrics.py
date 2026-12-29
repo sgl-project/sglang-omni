@@ -482,7 +482,6 @@ def collect_benchmark_provenance(
                 "sglang",
                 "sglang-omni",
                 "transformers",
-                "flash-attn-4",
                 "flashinfer-python",
                 "sglang-kernel",
             )

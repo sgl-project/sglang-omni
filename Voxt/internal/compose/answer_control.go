@@ -221,12 +221,6 @@ func structuralControlToken(token, after string) bool {
 	return false
 }
 
-// controlTokenStart is the start of the first model control token in s
-// that did not occur in the user's input; -1 when s has only answer text.
-func controlTokenStart(s string, inputs ...string) int {
-	return controlTokenStartSkipping(s, "", inputs...)
-}
-
 func controlTokenStartSkipping(s, literalOpen string, inputs ...string) int {
 	input := ""
 	var previous []string

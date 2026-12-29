@@ -106,7 +106,6 @@ def test_construct_scheduler_without_budget_opens_no_scope() -> None:
 
 
 def test_total_reserve_cap_accumulates_across_colocated_stages(monkeypatch):
-    import sys
     from types import SimpleNamespace
 
     import sglang_omni.pipeline.stage_workers as stage_workers
@@ -119,7 +118,7 @@ def test_total_reserve_cap_accumulates_across_colocated_stages(monkeypatch):
             (round(fraction, 4), device)
         ),
     )
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=fake_cuda))
+    monkeypatch.setattr(stage_workers, "torch", SimpleNamespace(cuda=fake_cuda))
     monkeypatch.setattr(stage_workers, "_process_reserve_bytes", {})
 
     first = StageLaunchConfig(stage_name="a", total_reserve_bytes=30)
@@ -131,7 +130,6 @@ def test_total_reserve_cap_accumulates_across_colocated_stages(monkeypatch):
 
 
 def test_total_reserve_cap_respects_opt_out_and_absence(monkeypatch):
-    import sys
     from types import SimpleNamespace
 
     import sglang_omni.pipeline.stage_workers as stage_workers
@@ -144,7 +142,7 @@ def test_total_reserve_cap_respects_opt_out_and_absence(monkeypatch):
             (fraction, device)
         ),
     )
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=fake_cuda))
+    monkeypatch.setattr(stage_workers, "torch", SimpleNamespace(cuda=fake_cuda))
     monkeypatch.setattr(stage_workers, "_process_reserve_bytes", {})
 
     opted_out = StageLaunchConfig(

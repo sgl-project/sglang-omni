@@ -13,13 +13,18 @@ from pydantic import Field, model_validator
 from sglang_omni.config.schema import FactoryArgs, PipelineConfig, StageConfig
 from sglang_omni.models.auk import constants as C
 from sglang_omni.platforms import current_platform
-from sglang_omni.scheduling.stage_residency import offload_environment
+from sglang_omni.scheduling.stage_residency import (
+    OFFLOAD_DEVICE_TYPES,
+    offload_environment,
+)
+from sglang_omni.utils.cpu import bounded_intraop_threads
 
 _PKG = "sglang_omni.models.auk"
 PREPROCESSING_STAGE = "preprocessing"
 CONDITIONING_STAGE = "conditioning"
 ENGINE_STAGE = "auk_engine"
 DECODE_STAGE = "decode"
+CPU_MAX_INTRAOP_THREADS = 64  # measured on Xeon 6980P: a compiled AuK DiT step takes 105 ms with 64 threads and 160 ms with the 128 a NUMA node offers
 
 
 class AuKFactoryArgs(FactoryArgs):
@@ -92,7 +97,7 @@ class AuKPipelineConfig(PipelineConfig):
                 max_batch_wait_ms=10,
                 weight_dtype="bfloat16",
                 enable_dit_torch_compile=True,
-                enable_dit_cuda_graph=True,
+                enable_dit_cuda_graph=current_platform.device_type != "xpu",
             ),
             gpu=0,
             next=DECODE_STAGE,
@@ -140,8 +145,10 @@ class AuKPipelineConfig(PipelineConfig):
             raise ValueError("AuK offload requires every stage in the same process")
         elif any(process.num_replicas != 1 for process in self.processes.values()):
             raise ValueError("AuK offload requires a single process replica")
-        elif any(stage.factory.device != "cuda" for stage in gpu_stages):
-            raise ValueError("AuK offload requires CUDA devices")
+        elif any(
+            stage.factory.device not in OFFLOAD_DEVICE_TYPES for stage in gpu_stages
+        ):
+            raise ValueError("AuK offload requires CUDA or XPU devices")
         elif any(
             stage.factory.max_batch_size != 1
             or stage.factory.max_concurrency is not None
@@ -186,6 +193,17 @@ class AuKPipelineConfig(PipelineConfig):
 
     def resolved_env_defaults(self) -> dict[str, str]:
         environment = super().resolved_env_defaults()
+        if current_platform.is_cpu():
+            environment.setdefault(
+                "OMP_NUM_THREADS",
+                str(
+                    bounded_intraop_threads(
+                        worker_count=1, max_threads=CPU_MAX_INTRAOP_THREADS
+                    )
+                ),
+            )
+        else:
+            pass
         if any(
             isinstance(stage.factory, AuKFactoryArgs)
             and stage.factory.enable_serial_offload

@@ -41,7 +41,8 @@ var (
 )
 
 // Capabilities are the request settings language model service id takes,
-// for model (StepFun's effort depends on it).
+// for model (Gemini's and StepFun's thinking options depend on it; empty
+// model resolves to the preset's default).
 func Capabilities(id, model string) GenCaps {
 	if id == ChatGPT {
 		return GenCaps{} // the ChatGPT backend takes none of them (Voxt 1.x's)
@@ -50,6 +51,11 @@ func Capabilities(id, model string) GenCaps {
 	var toggle, effort, budget bool
 	if llm.IsCustom(id) {
 		id = llm.Custom // an added custom server's are Custom's
+	}
+	if strings.TrimSpace(model) == "" {
+		if pr, ok := llm.LookupPreset(id); ok {
+			model = pr.DefaultModel
+		}
 	}
 	switch id {
 	case "openai", llm.Custom:
@@ -63,7 +69,10 @@ func Capabilities(id, model string) GenCaps {
 		budget, c.TopK = true, true
 		c.APIFormats = []string{"", llm.APIMessages}
 	case "gemini":
-		budget, c.TopK, c.ResponseFormat = true, true, true
+		c.TopK, c.ResponseFormat = true, true
+		caps := llm.GeminiThinking(model)
+		c.ThinkModes, c.Efforts = caps.Modes, caps.Efforts
+		return c
 	case "ollama":
 		toggle, effort, c.TopK, c.MinP, c.Seed, c.Penalties, c.Logprobs, c.ResponseFormat, c.JSONSchema = true, true, true, true, true, true, true, true, true
 		c.KeepAlive = true
@@ -87,8 +96,11 @@ func Capabilities(id, model string) GenCaps {
 			c.Efforts = []string{"low", "high"}
 		}
 		return c
-	case "openrouter", "xai", "moonshot":
+	case "openrouter", "moonshot":
 		effort, budget, c.Penalties, c.Logprobs, c.ResponseFormat = true, true, true, true, true
+		c.Efforts = effortsOpenAI
+	case "xai":
+		effort, c.Penalties, c.Logprobs, c.ResponseFormat = true, true, true, true
 		c.Efforts = effortsOpenAI
 	case "minimax":
 		c.Penalties, c.ResponseFormat = true, true
@@ -117,7 +129,7 @@ func Generation(g settings.Generation) llm.Generation {
 		RepetitionPenalty: g.RepetitionPenalty, Logprobs: g.Logprobs, TopLogprobs: g.TopLogprobs,
 		ResponseFormat: g.ResponseFormat, Verbosity: g.Verbosity, KeepAlive: g.KeepAlive, IncludeUsage: g.IncludeUsage,
 		Thinking: llm.Thinking{Mode: g.Thinking, Effort: g.ThinkingEffort, Budget: g.ThinkingBudget}, ThinkOffUnder: g.ThinkingOffUnder,
-		PromptCache: g.PromptCache,
+		PromptCache: g.PromptCache, OutputPerInput: max(g.OutputCapRatio, 0), WarmUp: g.WarmUp,
 	}
 	out.JSONSchema, _ = jsonObject(g.JSONSchema)
 	out.ExtraBody, _ = jsonObject(g.ExtraBodyJSON)
