@@ -72,6 +72,8 @@ class DllmScheduler:
         inbox, outbox, start(), stop(), abort(request_id)
     """
 
+    stop_requested: bool = False
+
     def __init__(
         self,
         tp_worker: ModelWorker,
@@ -123,14 +125,18 @@ class DllmScheduler:
         pass
 
     def start(self) -> None:
-        self.running = True
+        with self.abort_lock:
+            self.running = not self.stop_requested
+        # note (Shichang Liao): Even an early stop needs the first broadcast to keep all ranks in sync.
         self._event_loop()
 
     def event_loop(self) -> None:
         self.start()
 
     def stop(self) -> None:
-        self.running = False
+        with self.abort_lock:
+            self.stop_requested = True
+            self.running = False
 
     def abort(self, request_id: str) -> None:
         with self.abort_lock:

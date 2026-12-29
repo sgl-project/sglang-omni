@@ -134,6 +134,15 @@ def test_dllm_scheduler_owns_tp_work_broadcast(
     assert scheduler.requires_tp_work_fanout is False
 
 
+def test_stop_before_start_prevents_scheduling() -> None:
+    """A delayed scheduler thread started processing work after stage shutdown."""
+    scheduler = make_scheduler(fdfo=False)
+    scheduler.staging_queue = []
+    scheduler.schedule_next_batch = lambda: pytest.fail("scheduled after stop")
+    scheduler.stop()
+    scheduler.start()
+
+
 def test_model_worker_fdfo_forwards_carried_states_and_all_result_fields() -> None:
     carried_states = [{"round": 1}, None]
     next_states = [{"round": 2}, None]
