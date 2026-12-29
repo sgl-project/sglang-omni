@@ -961,15 +961,16 @@ class BrowserActions:
     async def enter_text(self, text: str, inserted: bool = False) -> None:
         """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
         # note (Songyi Li): Chromium drops U+2212 in number fields, turning negative numbers positive.
-        if not DESKTOP and ("−" in text or "," in text):
+        has_separator = "," in text or "，" in text or "。" in text
+        if not DESKTOP and ("−" in text or has_separator):
             page, generation = self.page, self.may_act.generation
             number = await self.answered(
                 self.read_pressed("e=>[!!e?.matches('input[type=number]:read-write')]")
             )
             self.check_typing(page, generation)
-            if number == [True] and "," in text:
+            if number == [True] and has_separator:
                 raise PlaywrightError(
-                    f"{NOT_TYPED}, a comma in a number field could change the amount. "
+                    f"{NOT_TYPED}, this separator in a number field could change the amount. "
                     "Use a decimal point and no thousands separators."
                 )
             elif number == [True]:
