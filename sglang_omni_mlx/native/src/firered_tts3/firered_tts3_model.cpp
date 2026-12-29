@@ -15,7 +15,6 @@
 #include "common/kv_cache.h"
 #include "common/reference_audio.h"
 #include "common/text.h"
-#include "firered_tts3/firered_tts3_campp.h"
 
 namespace firered_tts3 {
 
@@ -624,19 +623,16 @@ FireRedTTS3Model::LoadBundle(const std::filesystem::path &model_directory) {
       nlohmann::json::object(), kQuantizationGroupSize, RedAELayerBits);
   std::optional<omni_common::WeightMap> campp_weights;
   if (cfg.side_path.spk_in_dim.has_value()) {
-    const std::filesystem::path campp_dir = model_directory / "campp";
-    const std::filesystem::path bin_path = campp_dir / "campplus_voxceleb.bin";
-    const std::filesystem::path safetensors_path =
-        campp_dir / "model.safetensors";
-    if (std::filesystem::is_regular_file(bin_path)) {
-      campp_weights = LoadFireRedCamPlusWeights(bin_path);
-    } else if (std::filesystem::is_regular_file(safetensors_path)) {
-      campp_weights = LoadFireRedCamPlusWeights(safetensors_path);
-    } else {
+    const std::filesystem::path campp_path =
+        model_directory / "campp" / "model.safetensors";
+    if (!std::filesystem::is_regular_file(campp_path)) {
       throw std::runtime_error(
-          "FireRedTTS3 Base model requires CAM++ weights at " +
-          bin_path.string() + " or " + safetensors_path.string());
+          "FireRedTTS3-Base has no " + campp_path.string() +
+          "; make it from campplus_voxceleb.bin with "
+          "sglang_omni_mlx/native/ci/convert_firered_tts3_campp.py");
+    } else {
     }
+    campp_weights = mx::load_safetensors(campp_path.string()).first;
   } else {
   }
   return LoadedBundle{std::move(cfg), std::move(root_ckpt),
@@ -786,9 +782,6 @@ FireRedTTS3Model::PreparedPrompt FireRedTTS3Model::BuildPrompt(
       reference.has_value()
           ? reference->latents.shape(1) / config_.side_path.patch_size
           : 0;
-  const auto encode = [&](const std::string &prompt) {
-    return tokenizer_.Encode(prompt);
-  };
   const auto embed = [&](const std::vector<int> &token_ids) {
     return backbone_.EmbedTokens(
         mx::array(token_ids.data(), {1, static_cast<int>(token_ids.size())},
@@ -801,8 +794,8 @@ FireRedTTS3Model::PreparedPrompt FireRedTTS3Model::BuildPrompt(
         {mx::expand_dims(
              mx::astype(heads_.ProjectSpeakerForLlm(speaker), backbone_dtype_),
              1),
-         embed(encode("<|" + options.language + "|><|sot|>" + reference_text +
-                      text + "<|eot|>")),
+         embed(tokenizer_.Encode("<|" + options.language + "|><|sot|>" +
+                                 reference_text + text + "<|eot|>")),
          mx::astype(patch_encoder_.Encode(reference->latents),
                     backbone_dtype_)},
         1);
@@ -847,7 +840,7 @@ FireRedTTS3Model::PreparedPrompt FireRedTTS3Model::BuildPrompt(
     break;
   }
 
-  const std::vector<int> token_ids = encode(prompt);
+  const std::vector<int> token_ids = tokenizer_.Encode(prompt);
   mx::array embeddings = embed(token_ids);
   if (reference.has_value()) {
     embeddings = ReplacePads(token_ids, embeddings, pad_token_id,

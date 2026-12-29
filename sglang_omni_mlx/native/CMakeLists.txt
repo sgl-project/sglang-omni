@@ -796,7 +796,6 @@ set_target_properties(arkasr_probe PROPERTIES
 # FireRedTTS3 acoustic components, model, CLI, and /v1/audio/speech server on
 # shared Qwen3 sliding-window attention.
 add_library(firered_tts3 STATIC
-  src/firered_tts3/firered_tts3_campp.cpp
   src/firered_tts3/firered_tts3_redae.cpp
   src/firered_tts3/firered_tts3_dit.cpp
   src/firered_tts3/firered_tts3_model.cpp)
@@ -836,11 +835,4 @@ add_executable(firered_tts3_model_test EXCLUDE_FROM_ALL
 target_link_libraries(firered_tts3_model_test PRIVATE firered_tts3)
 target_compile_options(firered_tts3_model_test PRIVATE ${OMNI_WARNINGS})
 set_target_properties(firered_tts3_model_test PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
-
-add_executable(firered_tts3_campp_test EXCLUDE_FROM_ALL
-  tests/firered_tts3_campp_test.cpp)
-target_link_libraries(firered_tts3_campp_test PRIVATE firered_tts3)
-target_compile_options(firered_tts3_campp_test PRIVATE ${OMNI_WARNINGS})
-set_target_properties(firered_tts3_campp_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")

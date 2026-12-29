@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "common/audio.h"
+#include "common/campplus.h"
 #include "common/generation.h"
 #include "common/layers.h"
 #include "common/text.h"
@@ -581,7 +582,7 @@ void TestBaseVariantEndToEndAndDiskLoader() {
   mx::save_safetensors((dir.path() / "redae" / "model.safetensors").string(),
                        data.redae_weights);
 
-  // Build synthetic 6-dim PyTorch CAM++ state_dict for campp/model.safetensors.
+  // A 6-dim CAM++ as convert_firered_tts3_campp.py writes it.
   omni_common::WeightMap campp;
   auto add_bn = [&](const std::string &p, int c, bool affine) {
     campp.emplace(p + ".running_mean", mx::zeros({c}, mx::float32));
@@ -593,62 +594,61 @@ void TestBaseVariantEndToEndAndDiskLoader() {
     }
   };
   campp.emplace("head.conv1.weight",
-                mx::full({32, 1, 3, 3}, 0.02f, mx::float32));
+                mx::full({32, 3, 3, 1}, 0.02f, mx::float32));
   add_bn("head.bn1", 32, true);
   for (const std::string &layer : {"head.layer1", "head.layer2"}) {
     campp.emplace(layer + ".0.conv1.weight",
-                  mx::full({32, 32, 3, 3}, 0.01f, mx::float32));
+                  mx::full({32, 3, 3, 32}, 0.01f, mx::float32));
     add_bn(layer + ".0.bn1", 32, true);
     campp.emplace(layer + ".0.conv2.weight",
-                  mx::full({32, 32, 3, 3}, 0.01f, mx::float32));
+                  mx::full({32, 3, 3, 32}, 0.01f, mx::float32));
     add_bn(layer + ".0.bn2", 32, true);
     campp.emplace(layer + ".0.shortcut.0.weight",
-                  mx::full({32, 32, 1, 1}, 0.01f, mx::float32));
+                  mx::full({32, 1, 1, 32}, 0.01f, mx::float32));
     add_bn(layer + ".0.shortcut.1", 32, true);
     campp.emplace(layer + ".1.conv1.weight",
-                  mx::full({32, 32, 3, 3}, 0.01f, mx::float32));
+                  mx::full({32, 3, 3, 32}, 0.01f, mx::float32));
     add_bn(layer + ".1.bn1", 32, true);
     campp.emplace(layer + ".1.conv2.weight",
-                  mx::full({32, 32, 3, 3}, 0.01f, mx::float32));
+                  mx::full({32, 3, 3, 32}, 0.01f, mx::float32));
     add_bn(layer + ".1.bn2", 32, true);
   }
   campp.emplace("head.conv2.weight",
-                mx::full({32, 32, 3, 3}, 0.01f, mx::float32));
+                mx::full({32, 3, 3, 32}, 0.01f, mx::float32));
   add_bn("head.bn2", 32, true);
-  campp.emplace("xvector.tdnn.linear.weight",
-                mx::full({128, 320, 5}, 0.005f, mx::float32));
-  add_bn("xvector.tdnn.nonlinear.batchnorm", 128, true);
+  campp.emplace("tdnn.linear.weight",
+                mx::full({128, 5, 320}, 0.005f, mx::float32));
+  add_bn("tdnn.nonlinear.0", 128, true);
   int ch = 128;
   for (int b = 0; b < 3; ++b) {
     for (int l = 0; l < omni_common::kCamPlusBlockLayerCounts[b]; ++l) {
-      const std::string p = "xvector.block" + std::to_string(b + 1) + ".tdnnd" +
-                            std::to_string(l + 1);
-      add_bn(p + ".nonlinear1.batchnorm", ch, true);
+      const std::string p = omni_common::CamPlusLayerPrefix(b, l);
+      add_bn(p + ".nonlinear1.0", ch, true);
       campp.emplace(p + ".linear1.weight",
-                    mx::full({128, ch, 1}, 0.005f, mx::float32));
-      add_bn(p + ".nonlinear2.batchnorm", 128, true);
+                    mx::full({128, 1, ch}, 0.005f, mx::float32));
+      add_bn(p + ".nonlinear2.0", 128, true);
       campp.emplace(p + ".cam_layer.linear_local.weight",
-                    mx::full({32, 128, 3}, 0.005f, mx::float32));
+                    mx::full({32, 3, 128}, 0.005f, mx::float32));
       campp.emplace(p + ".cam_layer.linear1.weight",
-                    mx::full({64, 128, 1}, 0.005f, mx::float32));
+                    mx::full({64, 1, 128}, 0.005f, mx::float32));
       campp.emplace(p + ".cam_layer.linear1.bias",
                     mx::zeros({64}, mx::float32));
       campp.emplace(p + ".cam_layer.linear2.weight",
-                    mx::full({32, 64, 1}, 0.005f, mx::float32));
+                    mx::full({32, 1, 64}, 0.005f, mx::float32));
       campp.emplace(p + ".cam_layer.linear2.bias",
                     mx::zeros({32}, mx::float32));
       ch += 32;
     }
-    const std::string t = "xvector.transit" + std::to_string(b + 1);
-    add_bn(t + ".nonlinear.batchnorm", ch, true);
+    const std::string t = "transits." + std::to_string(b);
+    add_bn(t + ".nonlinear.0", ch, true);
     campp.emplace(t + ".linear.weight",
-                  mx::full({ch / 2, ch, 1}, 0.005f, mx::float32));
+                  mx::full({ch / 2, 1, ch}, 0.005f, mx::float32));
     ch /= 2;
   }
-  add_bn("xvector.out_nonlinear.batchnorm", ch, true);
-  campp.emplace("xvector.dense.linear.weight",
-                mx::full({6, ch * 2, 1}, 0.01f, mx::float32));
-  add_bn("xvector.dense.nonlinear.batchnorm", 6, false);
+  add_bn("out_nonlinear.0", ch, true);
+  campp.emplace("dense.linear.weight",
+                mx::full({6, 1, ch * 2}, 0.01f, mx::float32));
+  add_bn("dense.nonlinear.0", 6, false);
   mx::save_safetensors((dir.path() / "campp" / "model.safetensors").string(),
                        campp);
 
