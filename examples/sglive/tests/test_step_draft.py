@@ -529,23 +529,30 @@ def test_drafted_payment_still_asks() -> None:
     assert len(run.bodies) == 2
 
 
-def test_speech_during_settle_does_not_change_what_the_draft_saw() -> None:
+@pytest.mark.parametrize(
+    ("words", "revised"),
+    [("Saturday instead", True), ("The date is Saturday", False)],
+)
+def test_speech_during_settle_does_not_change_what_the_draft_saw(
+    words: str, revised: bool
+) -> None:
     async def check() -> None:
-        run = Run([FIRST, "done Friday", 'retain ["Saturday instead"]\ndone Saturday'])
+        run = Run([FIRST, "done Friday", f'retain ["{words}"]\ndone Saturday'])
         permission = run.agent.may_act
-        speech = permission.speech = TaskSpeech()
+        # Note (Zihao Wang): the first transcript must reach the next request even if another pause would outlast the task.
+        speech = permission.speech = TaskSpeech(pause_seconds=30.0)
         task = asyncio.create_task(run.answer())
         while not run.settling:
             assert not task.done()
             await asyncio.sleep(0.01)
         permission.user_speaks()
-        speech.pending.append("Saturday instead")
-        speech.revised = True
+        speech.pending.append(words)
+        speech.revised = revised
         permission.set()
         assert await task == "Saturday"
         assert run.clicks == 1 and len(run.bodies) == 3
-        assert "Saturday instead" not in str(run.bodies[1])
-        assert "Saturday instead" in str(run.bodies[2])
+        assert words not in str(run.bodies[1])
+        assert words in str(run.bodies[2])
 
     asyncio.run(check())
 

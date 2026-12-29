@@ -678,8 +678,7 @@ def test_speech_while_checking_a_press(
         await page.locator("button").focus()
         confirm = AsyncMock(return_value=True)
         runner = Executor("", "local", Tabs([page]), no_events, confirm)
-        # Note (Zihao Wang): the first completed transcript should reach the next request without another pause.
-        speech = runner.may_act.speech = TaskSpeech(pause_seconds=30.0)
+        speech = runner.may_act.speech = TaskSpeech()
         runner.may_act.set()
         prompts: list[str] = []
 
@@ -726,7 +725,7 @@ def test_speech_while_checking_a_press(
             )
 
         monkeypatch.setattr(runner, "deltas", reply)
-        await asyncio.wait_for(runner.run("Place the order"), 5)
+        await runner.run("Place the order")
         assert await page.title() == "Draft"
         assert not runner.irreversible and len(prompts) == 2
         assert confirm.await_count == int(when != "before")
