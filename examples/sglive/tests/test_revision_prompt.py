@@ -13,7 +13,10 @@ from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind
 
 
-def test_revision_keeps_the_unchanged_part_of_the_earlier_request() -> None:
+@pytest.mark.parametrize("speculate", [False, True])
+def test_revision_keeps_the_unchanged_part_of_the_earlier_request(
+    speculate: bool,
+) -> None:
     # "等等，改搜 vLLM" after "search SGLang and read me the first paragraph": Qwen searched vLLM, then stopped on the
     # results page without reading anything.
     tasks: list[str] = []
@@ -30,6 +33,7 @@ def test_revision_keeps_the_unchanged_part_of_the_earlier_request() -> None:
         )
         route = AsyncMock(return_value={"action": "look"})
         with (
+            patch.object(routing, "SPECULATE", speculate),
             patch.object(routing, "route_request", route),
             patch.object(Executor, "run", run),
         ):
@@ -39,6 +43,7 @@ def test_revision_keeps_the_unchanged_part_of_the_earlier_request() -> None:
 
     asyncio.run(body())
     assert "keep every part of it the new words do not change" in tasks[0]
+    assert "(Speech transcript;" not in tasks[0]
     assert (
         'revise an earlier request ("在这个百科里搜索 SGLang，把第一段读给我听。")'
         in tasks[0]
@@ -86,8 +91,11 @@ def test_stopped_task_keeps_context_without_carrying_over_actions(
         f'The user now says: "{request_text}"'
     ) in prompt
     assert (
-        "Do not carry out unfinished steps unless explicitly asked to resume" in prompt
+        "The user stopped the previous task. You can still use its facts and the actions already taken. "
+        "Do only what the user now asks. Do not carry out unfinished steps unless explicitly asked to resume."
+        in prompt
     )
+    assert "(Speech transcript;" not in prompt
     assert "keep every part" not in prompt
 
 
@@ -115,8 +123,19 @@ def test_revision_ignores_quoted_speakers_in_a_result(prompt_gateway: Gateway) -
 
 
 def test_first_request_keeps_the_old_wording(prompt_gateway: Gateway) -> None:
-    note = prompt_gateway.look_task("Find the first paragraph.")
+    text = "Find the first paragraph about SGLang."
+    note = prompt_gateway.look_task(text, from_text=True)
     assert "carry on from the current state" in note and "keep every part" not in note
+    assert (
+        note
+        == f'{prompt_gateway.look_head()}{text}"\n({prompt_gateway.revision_note([])})'
+    )
+    voice = prompt_gateway.look_task(text)
+    assert voice.startswith(
+        f'{prompt_gateway.look_head()}{text}"\n(Speech transcript; fix misheard names, '
+    )
+    assert "already spelled right: SGLang" in voice
+    assert voice.endswith(f". {prompt_gateway.revision_note([])})")
 
 
 def test_actions_of_this_request_are_told_apart_from_the_session() -> None:
@@ -208,7 +227,7 @@ def test_a_request_of_its_own_gets_the_prompt_of_a_first_one() -> None:
 
 async def prompt_of_a_first_request(words: str) -> str:
     gateway = Gateway()
-    prompt = gateway.look_task(words)
+    prompt = gateway.look_task(words, from_text=True)
     await gateway.http.aclose()
     return prompt
 
