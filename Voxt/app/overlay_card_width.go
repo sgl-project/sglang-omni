@@ -102,6 +102,20 @@ func workingCapsuleW(pill *sessionPillViewState, measure func(ovSized) (float32,
 	return int(math.Ceil(float64(row))), exact
 }
 
+func cardResultMainKeyText(shortcut string) ovSized { return ovSized{shortcut, 10, 500, 0, "", 0} }
+
+// cardResultMainShortcut is the persistently visible key cap cardFooter draws
+// after the main action. A Replace result shows Return even before the preview
+// becomes the answer, so its width must be reserved with the Replace label.
+// Other actions' caps appear only on hover and do not change the reserved size.
+func cardResultMainShortcut(card *sessionCardViewState) string {
+	key, _, _, _ := cardMain(card)
+	if key == "ov-card-insert" && card.Replace {
+		return "↵"
+	}
+	return ""
+}
+
 func sessionCardResultFooterTexts(card *sessionCardViewState) []ovSized {
 	if card == nil {
 		return nil
@@ -110,6 +124,9 @@ func sessionCardResultFooterTexts(card *sessionCardViewState) []ovSized {
 	var texts []ovSized
 	if key, label, _, _ := cardMain(&finished); key != "" {
 		texts = append(texts, cardResultMainText(label))
+	}
+	if shortcut := cardResultMainShortcut(&finished); shortcut != "" {
+		texts = append(texts, cardResultMainKeyText(shortcut))
 	}
 	if sessionCardLanguageCapsule(&finished) {
 		texts = append(texts, cardResultLanguageText(finished.LanguageLabel))
@@ -138,6 +155,12 @@ func sessionCardResultMinWidth(card *sessionCardViewState, measure func(ovSized)
 	var main float32
 	if key, label, _, _ := cardMain(card); key != "" {
 		main = textWidth(cardResultMainText(label)) + 2*12
+	}
+	if shortcut := cardResultMainShortcut(card); shortcut != "" {
+		// cardGreen adds (6 + width) around its key cap, where the cap is at
+		// least 16 wide and grows with the shortcut text and its two borders.
+		keyW := max(16, float32(math.Ceil(float64(textWidth(cardResultMainKeyText(shortcut)))))+2*(3+vLineWidth))
+		main += 6 + keyW
 	}
 
 	var controls float32
