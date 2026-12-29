@@ -134,10 +134,12 @@ func (server *helperServer) paste(automation *comObject, params proto.PasteParam
 		result.MS = millisecondsSince(started)
 		return result, nil
 	}
-	var focusedID int
-	if focusErr == nil {
-		focusedID, _ = runtimeElementID(watched)
+	// Without a control to compare, do not even stage the user's text.
+	if focusErr != nil {
+		result.MS = millisecondsSince(started)
+		return result, nil
 	}
+	focusedID, _ := runtimeElementID(watched)
 	snapshot, err := snapshotAndSetClipboard(params.Text, !params.KeepClipboard)
 	if err != nil {
 		return result, err
@@ -150,7 +152,7 @@ func (server *helperServer) paste(automation *comObject, params proto.PasteParam
 	}()
 	// Preparing the clipboard can block behind another application.
 	// Recheck the actual control just before issuing the paste.
-	if (bound || focusedID != 0) && !stillFocusedID(automation, watched, identity, params.TaskField, focusedID) {
+	if !stillFocusedID(automation, watched, identity, params.TaskField, focusedID) {
 		result.MS = millisecondsSince(started)
 		return result, nil
 	}

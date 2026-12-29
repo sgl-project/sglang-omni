@@ -148,6 +148,9 @@ func checkPasteClipboard(t *testing.T, want string, private bool) {
 
 func TestFocusedIDMustSurvivePaste(t *testing.T) {
 	lost := fmt.Errorf("synthetic missing id")
+	if matchesFocusedID(0, 8, nil) || !matchesFocusedID(0, 0, lost) {
+		t.Fatal("a control gaining an ID must be reselected before paste")
+	}
 	if matchesFocusedID(7, 0, lost) || matchesFocusedID(7, 0, nil) || matchesFocusedID(7, 8, nil) || matchesFocusedID(7, 7, lost) || !matchesFocusedID(7, 7, nil) {
 		t.Fatal("focus verification must reject a missing, unreadable or replaced id")
 	}

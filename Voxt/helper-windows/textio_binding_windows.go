@@ -34,11 +34,14 @@ func bindSelection(pid, id int, window uintptr, selection selectionReading) stri
 }
 
 func stillFocused(automation, original *comObject, identity elementIdentity, token string) bool {
-	return stillFocusedID(automation, original, identity, token, 0)
+	id, _ := runtimeElementID(original)
+	return stillFocusedID(automation, original, identity, token, id)
 }
 
 func matchesFocusedID(before, after int, err error) bool {
-	return before == 0 || (err == nil && before == after)
+	// Some providers have no runtime IDs. Only accept that fallback
+	// when both readings agree and CompareElements already succeeded.
+	return before == after && (before == 0 || err == nil)
 }
 
 func stillFocusedID(automation, original *comObject, identity elementIdentity, token string, before int) bool {
@@ -55,11 +58,9 @@ func stillFocusedID(automation, original *comObject, identity elementIdentity, t
 	if err != nil || active.isPassword || active.processID != identity.processID {
 		return false
 	}
-	if before != 0 {
-		after, err := runtimeElementID(current)
-		if !matchesFocusedID(before, after, err) {
-			return false
-		}
+	after, err := runtimeElementID(current)
+	if !matchesFocusedID(before, after, err) {
+		return false
 	}
 	return token == "" || fieldToken(current, active, readField(current).selection) == token
 }
