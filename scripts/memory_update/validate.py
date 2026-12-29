@@ -272,6 +272,7 @@ def new_findings(
                     "commit": case["head_commit_sha"],
                     "file_path": f["file_path"],
                     "line_start": f["line_start"],
+                    "quote": f["quote"],
                     "claim": f["claim"],
                 }
                 for f in kept

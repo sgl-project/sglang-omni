@@ -37,6 +37,10 @@ current memory and 3 times with the proposed one, each as it was when a maintain
 - **Left to a person**: findings that at least 2 runs with the proposed memory share and no run with
   the current one has. A maintainer may have missed them, so they are not counted as errors.
 
+- **Dropped automatically**: a new rule that at least 3 of these pull requests still break in their
+  merged version, when no maintainer asked for it there. It is not a shared convention. A model
+  matches the new findings to the rules, code counts, and the remaining rules are validated again.
+
 This is a check of one update. The pull requests change every time, so the numbers of two updates
 cannot be compared. Use the benchmark in `scripts/docs_review/REPLAY_CASES.md` to measure the reviewer.
 

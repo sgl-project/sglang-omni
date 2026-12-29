@@ -27,7 +27,7 @@ MODEL = ModelSettings(
 
 def place(line: int, path: str = "docs/a.md", **changes) -> dict:
     values = {"file_path": path, "line_start": line, "line_end": line + 2}
-    return {**values, "rule_id": "R", "claim": f"claim {line}", **changes}
+    return {**values, "rule_id": "R", "quote": "q", "claim": f"claim {line}", **changes}
 
 
 def case(name: str = "a", **changes) -> dict:

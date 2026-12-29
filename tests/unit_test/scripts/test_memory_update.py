@@ -327,7 +327,7 @@ def test_delete_reasons():
 def test_the_validation_uses_later_pull_requests_and_decides(
     run_cli, tmp_path, monkeypatch, passed
 ):
-    result = {"passed": passed}
+    result = {"passed": passed, "new_findings": []}
     periods: list[tuple] = []
     monkeypatch.setattr(cli, "make_cases", lambda *_: [])
     monkeypatch.setattr(cli, "validate", lambda *_: result)
@@ -350,7 +350,7 @@ def test_the_validation_uses_later_pull_requests_and_decides(
         ("2026-11-25", "2026-12-18", [2], {9}),
         ("2026-12-19", "2026-12-28", [], {9, 2}),
     ]
-    assert trace[0]["validation"] == result
+    assert trace[0]["validation"]["passed"] is passed
     assert trace[1]["status"] == ("applied" if passed else "blocked")
     assert trace[1]["maintainers"] == ["r1", "r2", "r3"]
 
@@ -396,3 +396,38 @@ def test_the_model_can_see_and_submit_an_ablated_rule(run_cli, tmp_path):
     path.write_text('["first-rule"]')
     *_, sender = run_cli([], "--ablation-file", str(path))
     assert "# Rules not needed\n\nfirst-rule\n" in sender.user_text
+
+
+def test_a_dropped_rule_is_traced_and_the_rest_is_validated_again(
+    run_cli, tmp_path, monkeypatch
+):
+    validated: list[str] = []
+    result = {"passed": True, "new_findings": [{}]}
+
+    def fake_validate(validation, root, before, after, model, cases):
+        validated.append(after)
+        return result
+
+    def judge(sender, validation, rules, findings, cases):
+        found = [rule.rule_id for rule in rules]
+        return [
+            {"rule_id": i, "not_followed": [7, 8, 9], "dropped": i == "bad-rule"}
+            for i in found
+        ]
+
+    monkeypatch.setattr(cli, "make_cases", lambda *_: [])
+    monkeypatch.setattr(cli, "validate", fake_validate)
+    monkeypatch.setattr(cli, "judge_practice", judge)
+    options: list[str] = []
+    for name in cli.VALIDATION_ARGUMENTS:
+        options = [*options, f"--{name}", str(tmp_path / name)]
+    changes = [json.loads(add(t).model_dump_json()) for t in ("Bad rule", "Good rule")]
+    code, memory, trace, _ = run_cli(changes, *options)
+    assert code == 0 and "Good rule" in memory and "Bad rule" not in memory
+    assert len(validated) == 2 and validated[-1] == memory
+    assert [line["status"] for line in trace[1:]] == ["rejected", "applied"]
+    assert "#7, #8, #9" in trace[1]["rejected_because"]
+    assert len(trace[0]["validation"]["earlier_rounds"]) == 1
+    validated.clear()
+    _, unchanged, trace, _ = run_cli(changes[:1], *options)
+    assert unchanged == memory and trace[-2]["applied"] == 0 and len(validated) == 1

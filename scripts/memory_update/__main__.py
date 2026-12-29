@@ -15,8 +15,14 @@ from scripts.docs_review.models import ModelSettings
 from scripts.docs_review.transport import ChatSender, HttpChatSender, ReviewerError
 from scripts.memory_update.check import check_changes
 from scripts.memory_update.collect import CollectError, collect
-from scripts.memory_update.memory_file import Memory, MemoryFormatError, parse_memory
+from scripts.memory_update.memory_file import (
+    Memory,
+    MemoryFormatError,
+    parse_memory,
+    slug,
+)
 from scripts.memory_update.models import CheckedChange
+from scripts.memory_update.practice import judge_practice
 from scripts.memory_update.propose import PROMPT_PATH, propose, render_input
 from scripts.memory_update.publish import PublishError, check_ready, publish
 from scripts.memory_update.trace import (
@@ -38,6 +44,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LEARNING_DAYS = 30
 # The latest days are kept for the validation and never learned from.
 VALIDATION_DAYS = 10
+APPLIED_ADD = ("applied", "add")
 MEMORY_PATH = ROOT / "scripts" / "docs_review" / "memory.md"
 
 
@@ -134,15 +141,10 @@ def block(changes: list[dict]) -> list[dict]:
     ]
 
 
-def run_validation(
-    arguments: argparse.Namespace,
-    validation: Validation,
-    before: str,
-    after: str,
-    model: ModelSettings,
-    excluded: set[int],
-) -> dict:
-    """Use the approved pull requests merged after the learning period."""
+def recent_cases(
+    arguments: argparse.Namespace, validation: Validation, excluded: set[int]
+) -> list[dict]:
+    """The approved pull requests merged after the learning period."""
     recent = collect(
         arguments.repository,
         arguments.learn_until + timedelta(days=1),
@@ -150,8 +152,64 @@ def run_validation(
         [],
         excluded | set(arguments.include_pr),
     )
-    cases = make_cases(validation, ROOT, arguments.repository, recent.pull_requests)
-    return validate(validation, ROOT, before, after, model, cases)
+    return make_cases(validation, ROOT, arguments.repository, recent.pull_requests)
+
+
+def drop_rules(
+    checked: tuple[CheckedChange, ...], practice: list[dict]
+) -> tuple[CheckedChange, ...]:
+    dropped = {p["rule_id"]: p["not_followed"] for p in practice if p["dropped"]}
+
+    def decide(item: CheckedChange) -> CheckedChange:
+        rule_id = slug(item.change.title or "")
+        applies = item.rejected_because is None and item.change.action == "add"
+        if not applies or rule_id not in dropped:
+            return item
+        numbers = ", ".join(f"#{number}" for number in dropped[rule_id])
+        reason = f"merged without following it, and no maintainer asked: {numbers}"
+        return item.model_copy(update={"rejected_because": reason})
+
+    return tuple(decide(item) for item in checked)
+
+
+def validate_changes(
+    arguments: argparse.Namespace,
+    validation: Validation,
+    sender: ChatSender,
+    model: ModelSettings,
+    memory: Memory,
+    checked: tuple[CheckedChange, ...],
+    excluded: set[int],
+) -> tuple[str, list[dict], dict | None]:
+    """Repeat after a rule is dropped, so the published memory is the one that was validated."""
+    before = arguments.memory_path.read_text(encoding="utf-8")
+    until = str(arguments.learn_until)
+    updated, changes = apply_all(memory, checked, until)
+    cases = (
+        recent_cases(arguments, validation, excluded) if has_applied(changes) else []
+    )
+    rounds: list[dict] = []
+    while has_applied(changes):
+        after = updated.render()
+        result = validate(validation, ROOT, before, after, model, cases)
+        if not result["passed"]:
+            rounds = [*rounds, result]
+            changes = block(changes)
+            break
+        ids = {
+            c["rule_id"] for c in changes if (c["status"], c["action"]) == APPLIED_ADD
+        }
+        added = tuple(rule for rule in updated.rules if rule.rule_id in ids)
+        practice = judge_practice(
+            sender, validation, added, result["new_findings"], cases
+        )
+        rounds = [*rounds, {**result, "practice": practice}]
+        if not any(p["dropped"] for p in practice):
+            break
+        checked = drop_rules(checked, practice)
+        updated, changes = apply_all(memory, checked, until)
+    final = {**rounds[-1], "earlier_rounds": rounds[:-1]} if rounds else None
+    return (updated.render() if has_applied(changes) else before), changes, final
 
 
 def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettings):
@@ -172,14 +230,15 @@ def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettin
         raise CollectError("no maintainer commented on documentation in this period")
     proposals = propose(sender, render_input(memory, pull_requests, ablated))
     checked = check_changes(proposals.changes, memory, pull_requests, ablated)
-    updated, changes = apply_all(memory, checked, str(arguments.learn_until))
-    after = updated.render() if has_applied(changes) else before
     validation = read_validation(arguments)
-    result = None
-    if validation is not None and has_applied(changes):
-        result = run_validation(arguments, validation, before, after, model, excluded)
-        if not result["passed"]:
-            changes, after = block(changes), before
+    if validation is None:
+        updated, changes = apply_all(memory, checked, str(arguments.learn_until))
+        after = updated.render() if has_applied(changes) else before
+        result = None
+    else:
+        after, changes, result = validate_changes(
+            arguments, validation, sender, model, memory, checked, excluded
+        )
     run = RunInfo(
         run_id=started.strftime("%Y%m%dT%H%M%SZ"),
         started_at=started.isoformat(timespec="seconds"),
