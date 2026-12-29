@@ -3491,7 +3491,9 @@ public final class AppModel: ObservableObject {
         let existing = channel.experimentalMicConfig()
 
         let cfg = ExperimentalKeyboardMicConfig(
-            enabled: settings.developer.experimentalInKeyboardMic,
+            // The experimental keyboard transport only supports server VAD
+            // for OpenAI. Keep manual turns on the app's Go bridge.
+            enabled: settings.developer.experimentalInKeyboardMic && resolvedSpeechModel != RemoteSpeechEngine.openAILiveModel,
             speechEngine: settings.speech.engine.rawValue,
             speechPreset: settings.speech.preset,
             speechEndpoint: resolvedSpeechEndpoint,

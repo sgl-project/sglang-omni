@@ -228,6 +228,9 @@ func SpeechRoutes(p settings.Provider) (stream, file bool) {
 			endpoint = pr.Endpoint
 		}
 		stream = stream || openai.SupportsRealtime(endpoint, model)
+		if model == openai.LiveModel {
+			return stream, false
+		}
 	}
 	file = !pr.Streams(model) || pr.ID == soniox.ID || pr.ID == muse.ID
 	return stream, file

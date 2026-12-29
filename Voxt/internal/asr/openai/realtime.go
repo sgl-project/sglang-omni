@@ -32,7 +32,7 @@ func SupportsRealtime(endpoint, model string) bool {
 		return false
 	}
 	switch model {
-	case "gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1":
+	case LiveModel, "gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1":
 		return true
 	default:
 		return false
@@ -87,51 +87,24 @@ func (c *Client) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, e
 	headers := http.Header{
 		"Authorization": []string{"Bearer " + c.key},
 	}
-	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
-		HTTPClient: asr.WSClient(c.http),
-		HTTPHeader: headers,
-	})
-	if err != nil {
-		return nil, asr.HideKey(&asr.Error{Kind: asr.KindNetwork, Provider: ID, Retryable: true, Detail: "realtime dial", Err: err}, c.key)
+	client := asr.WSClient(c.http)
+	if c.model == LiveModel {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
-	conn.SetReadLimit(4 << 20)
+	conn, _, err := asr.Dial(ctx, ID, wsURL, asr.WSOptions{Client: client, Header: headers})
+	if err != nil {
+		// Keep the classification and retry policy, never the server's refusal body.
+		if e, ok := err.(*asr.Error); ok && e.Status != 0 {
+			e.Code, e.Detail = "", "realtime handshake refused"
+		}
+		return nil, asr.HideKey(err, c.key)
+	}
 
 	inRate := req.SampleRate
 	if inRate <= 0 {
 		inRate = asr.SampleRate
 	}
-	prompt := Prompt(req.Prompt, req.Hints)
-	transcriptionCfg := map[string]any{
-		"model": c.model,
-	}
-	if lang := isoLanguage(req.Lang); lang != "" {
-		transcriptionCfg["language"] = lang
-	}
-	if prompt != "" {
-		transcriptionCfg["prompt"] = prompt
-	}
-	updatePayload := map[string]any{
-		"type": "session.update",
-		"session": map[string]any{
-			"type": "transcription",
-			"audio": map[string]any{
-				"input": map[string]any{
-					"format": map[string]any{
-						"type": "audio/pcm",
-						"rate": realtimeSampleRate,
-					},
-					"transcription": transcriptionCfg,
-					"turn_detection": map[string]any{
-						"type":                "server_vad",
-						"threshold":           0.45,
-						"prefix_padding_ms":   250,
-						"silence_duration_ms": 450,
-					},
-				},
-			},
-		},
-	}
-	initBytes, err := json.Marshal(updatePayload)
+	initBytes, err := c.sessionUpdate(req)
 	if err != nil {
 		conn.Close(websocket.StatusInternalError, "marshal")
 		return nil, err
@@ -139,6 +112,13 @@ func (c *Client) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, e
 	if err := conn.Write(ctx, websocket.MessageText, initBytes); err != nil {
 		conn.Close(websocket.StatusAbnormalClosure, "init")
 		return nil, asr.HideKey(&asr.Error{Kind: asr.KindNetwork, Provider: ID, Retryable: true, Detail: "realtime init", Err: err}, c.key)
+	}
+
+	if c.model == LiveModel {
+		if err := awaitLiveSession(ctx, conn); err != nil {
+			_ = conn.CloseNow()
+			return nil, err
+		}
 	}
 
 	readCtx, readCancel := context.WithCancel(ctx)
@@ -179,8 +159,9 @@ type realtimeStream struct {
 	done       chan struct{}
 	abandoned  chan struct{}
 
-	writeMu sync.Mutex
-	mu      sync.Mutex
+	pendingPCM []byte // sender only
+	writeMu    sync.Mutex
+	mu         sync.Mutex
 	// Ordered item IDs as seen from server VAD / commits.
 	itemOrder      []string
 	seenItem       map[string]bool
@@ -208,7 +189,7 @@ var _ asr.Salvager = (*realtimeStream)(nil)
 
 func (s *realtimeStream) Events() <-chan asr.Event { return s.events }
 
-func (s *realtimeStream) Send(pcm []byte) error {
+func (s *realtimeStream) sendPCM(pcm []byte) error {
 	if len(pcm) < 2 {
 		return nil
 	}
@@ -228,6 +209,9 @@ func (s *realtimeStream) Send(pcm []byte) error {
 	ctx, cancel := context.WithTimeout(s.writeBaseCtx(), 5*time.Second)
 	defer cancel()
 	if err := s.conn.Write(ctx, websocket.MessageText, payload); err != nil {
+		if s.model == LiveModel {
+			err = privateClose(err)
+		}
 		if s.parent != nil && s.parent.Err() != nil {
 			return asr.HideKey(asr.WSError(s.parent, ID, err), s.key)
 		}
@@ -241,6 +225,16 @@ func (s *realtimeStream) Send(pcm []byte) error {
 }
 
 func (s *realtimeStream) Finish() error {
+	if len(s.pendingPCM) > 0 {
+		tail := s.pendingPCM
+		s.pendingPCM = nil
+		if len(tail)%2 != 0 {
+			return asr.Errorf(ID, asr.KindAudio, "incomplete PCM sample")
+		}
+		if err := s.sendPCM(tail); err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
 	if s.finishing || s.closed || s.ended {
 		s.mu.Unlock()
@@ -336,6 +330,10 @@ func (s *realtimeStream) Close() {
 func (s *realtimeStream) Salvage() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Never recover an unacknowledged completion as a preview.
+	if s.model == LiveModel && s.commitPending {
+		return ""
+	}
 	return strings.TrimSpace(s.joinedLocked())
 }
 
@@ -417,10 +415,10 @@ func (s *realtimeStream) tryEmit(ev asr.Event) {
 }
 
 type rtServerEvent struct {
-	Type       string `json:"type"`
-	ItemID     string `json:"item_id"`
-	Delta      string `json:"delta"`
-	Transcript string `json:"transcript"`
+	Type       string  `json:"type"`
+	ItemID     string  `json:"item_id"`
+	Delta      string  `json:"delta"`
+	Transcript *string `json:"transcript"`
 	Error      *struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
@@ -469,6 +467,9 @@ func (s *realtimeStream) readLoop(ctx context.Context) {
 				return
 			}
 			if parent.Err() != nil {
+				if s.model == LiveModel {
+					err = parent.Err()
+				}
 				s.emitTerminal(asr.Event{
 					Kind: asr.EventError,
 					Err:  asr.HideKey(asr.WSError(parent, ID, err), s.key),
@@ -476,6 +477,10 @@ func (s *realtimeStream) readLoop(ctx context.Context) {
 				return
 			}
 			st := websocket.CloseStatus(err)
+			if s.model == LiveModel {
+				err = privateClose(err)
+				commitErr = privateClose(commitErr)
+			}
 			switch {
 			case finishNow && commitErr != nil:
 				s.emitTerminal(asr.Event{
@@ -484,14 +489,14 @@ func (s *realtimeStream) readLoop(ctx context.Context) {
 				}, abandoned)
 			case finishNow:
 				s.deliverFinal(abandoned)
-			case timedOut && (text != "" || (!commitPending && allDone)):
+			case timedOut && s.model != LiveModel && (text != "" || (!commitPending && allDone)):
 				s.deliverFinal(abandoned)
 			case timedOut:
 				s.emitTerminal(asr.Event{
 					Kind: asr.EventError,
 					Err:  &asr.Error{Kind: asr.KindNetwork, Provider: ID, Detail: "no final result in time", Retryable: true},
 				}, abandoned)
-			case finishing && !commitPending && allDone && (st == websocket.StatusNormalClosure || st == websocket.StatusGoingAway):
+			case s.model != LiveModel && finishing && !commitPending && allDone && (st == websocket.StatusNormalClosure || st == websocket.StatusGoingAway):
 				s.deliverFinal(abandoned)
 			default:
 				s.emitTerminal(asr.Event{
@@ -503,6 +508,18 @@ func (s *realtimeStream) readLoop(ctx context.Context) {
 		}
 		var ev rtServerEvent
 		if err := json.Unmarshal(data, &ev); err != nil {
+			continue
+		}
+		if s.model == LiveModel {
+			done, err := s.liveEvent(ev)
+			if err != nil {
+				s.emitTerminal(asr.Event{Kind: asr.EventError, Err: err}, abandoned)
+				return
+			}
+			if done {
+				s.deliverFinal(abandoned)
+				return
+			}
 			continue
 		}
 		switch ev.Type {
@@ -517,19 +534,15 @@ func (s *realtimeStream) readLoop(ctx context.Context) {
 			s.mu.Unlock()
 
 		case "conversation.item.input_audio_transcription.delta":
-			s.mu.Lock()
-			s.trackItemLocked(ev.ItemID)
-			s.deltas[ev.ItemID] += ev.Delta
-			full := strings.TrimSpace(s.joinedLocked())
-			s.mu.Unlock()
-			if full != "" {
-				s.tryEmit(asr.Event{Kind: asr.EventPartial, Text: full})
-			}
+			s.partial(ev)
 
 		case "conversation.item.input_audio_transcription.completed":
 			s.mu.Lock()
 			s.trackItemLocked(ev.ItemID)
-			s.completed[ev.ItemID] = strings.TrimSpace(ev.Transcript)
+			s.completed[ev.ItemID] = ""
+			if ev.Transcript != nil {
+				s.completed[ev.ItemID] = strings.TrimSpace(*ev.Transcript)
+			}
 			piece := strings.TrimSpace(s.completedPrefixLocked())
 			shouldFinish := s.finishing && !s.commitPending && s.allItemsCompletedLocked() && (s.awaitingItemID == "" || s.awaitingItemID == ev.ItemID)
 			s.mu.Unlock()
@@ -541,31 +554,9 @@ func (s *realtimeStream) readLoop(ctx context.Context) {
 				return
 			}
 
-		case "conversation.item.input_audio_transcription.failed":
-			code, msg := "transcription_failed", "realtime transcription failed"
-			if ev.Error != nil {
-				if ev.Error.Code != "" {
-					code = ev.Error.Code
-				}
-				if ev.Error.Message != "" {
-					msg = ev.Error.Message
-				}
-			}
-			s.emitTerminal(asr.Event{
-				Kind: asr.EventError,
-				Err:  asr.HideKey(asr.Errorf(ID, asr.KindProtocol, "%s: %s", code, msg), s.key),
-			}, abandoned)
-			return
-
-		case "error":
-			code := ""
-			msg := "realtime error"
-			if ev.Error != nil {
-				code = ev.Error.Code
-				msg = ev.Error.Message
-			}
+		case "error", "conversation.item.input_audio_transcription.failed":
 			// Ignore harmless commit-empty error at Finish when earlier VAD turns already finished.
-			if code == "input_audio_buffer_commit_empty" {
+			if ev.Type == "error" && ev.Error != nil && ev.Error.Code == "input_audio_buffer_commit_empty" {
 				s.mu.Lock()
 				s.commitPending = false
 				canFinish := s.allItemsCompletedLocked()
@@ -578,7 +569,7 @@ func (s *realtimeStream) readLoop(ctx context.Context) {
 			}
 			s.emitTerminal(asr.Event{
 				Kind: asr.EventError,
-				Err:  asr.HideKey(asr.Errorf(ID, asr.KindProtocol, "%s: %s", code, msg), s.key),
+				Err:  asr.HideKey(ev.rejection(s.model), s.key),
 			}, abandoned)
 			return
 		}

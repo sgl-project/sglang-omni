@@ -5,6 +5,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- **OpenAI live dictation** (#6025) lets you select `gpt-live-transcribe` on Mac or iPhone to preview speech and give the model multiple language hints. History → Retry on Mac streams saved audio with the current languages, dictionary hints and context. OpenAI Realtime now distinguishes key and quota errors from network failures when connecting.
 - **Pure black appearance**: Settings → Appearance → Theme offers a neutral black dark palette and keeps the chosen accent colour.
 - **Switch features while recording** (#5577): press another feature's shortcut, or Tab, and the recording goes on as Translate, Rewrite or Transcribe, with nothing to say again. The shortcut that started it, the current feature's and Transcribe's all end it. With Strict shortcuts on, other shortcuts still do nothing.
 - **Personal dictionary from the command line**: `Voxt dictionary notes` prints the personal dictionary's Markdown and `Voxt dictionary notes set FILE` replaces it while Voxt runs, so a script or an agent can update it without a restart. The next dictation uses the new text. An unsaved edit in the Dictionary page is never overwritten.
@@ -144,6 +145,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **OpenAI 实时听写**（#6025）支持在 Mac 或 iPhone 上选择 `gpt-live-transcribe`，边说边看转录预览，并同时提供多种语言提示。Mac 在「历史记录」中重试时，会按当前语言、词典提示和上下文流式发送已保存的录音。连接 OpenAI Realtime 时，密钥或额度问题会与网络故障分开提示。
 - **命令行转录录音时标出说话人**（#5822）：`Voxt transcribe panel.m4a --speakers -o panel.srt` 在每条字幕前写上说话人（`Speaker 1: …`），SRT 和纯文本都一样。转录功能的语音识别模型要选 MOSS-Transcribe-Diarize；录音按每段最多两分钟识别，和会议结束后的转录一样。选的是别的模型时，命令会停下并说明需要哪个模型。用法见 docs/transcribe.md。
 - **纯黑外观**：设置 → 外观 → 主题新增真正中性的纯黑深色配色，并保留用户选择的强调色。
 - **录音中切换功能**（#5577）：按另一个功能的快捷键或 Tab，录音继续，改按翻译、改写或转录处理，不用重说。开始录音的快捷键、当前功能的快捷键和转录的快捷键都能结束录音。打开“快捷键严格模式”后，其他快捷键照旧不起作用。

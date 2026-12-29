@@ -191,6 +191,29 @@ struct StreamingAndScenarioTests {
         #expect(core.streamPushedBytes == samples.count * 2)
     }
 
+    @Test func openAILiveRetryKeepsLanguagesAndPCM() async throws {
+        var settings = AppSettings()
+        settings.speech.engine = .remote
+        settings.general.mainLanguage = "zh"
+        settings.general.otherLanguages = ["en", "yue", "en"]
+        let hints = VoiceSession.speechLanguageHints(for: settings)
+        let core = StreamingTrackingCore(answer: "", supportsRemoteStream: true)
+        let engine = RemoteSpeechEngine(core: core, preset: "openai", endpoint: "",
+                                        model: "gpt-live-transcribe", key: "test-key")
+        let live = try await engine.startStreaming(language: nil, languageHints: hints, terms: [], prompt: nil)
+        let samples = Self.makeTone(seconds: 16, amplitude: 0.2)
+        try await live?.append(samples[...])
+        do {
+            _ = try await live?.finish()
+            Issue.record("Expected an empty stream to require a retry")
+        } catch SpeechError.noSpeech {}
+        let input = SpeechInput(recording: Recording(samples: samples), language: nil, languageHints: hints, terms: [])
+        _ = try await engine.transcribe(input)
+        #expect(core.started?.languageHints == ["zh", "en", "yue"])
+        #expect(core.retried?.languageHints == core.started?.languageHints)
+        #expect(core.retried?.path.hasSuffix(".wav") == true)
+    }
+
     // MARK: - Real Multi-Component End-to-End Scenarios
 
     @MainActor
@@ -429,6 +452,8 @@ private final class StreamingTrackingCore: CoreService, @unchecked Sendable {
     private let remoteStreamText: String
     private(set) var warmupCount = 0
     private(set) var streamPushedBytes = 0
+    private(set) var started: StreamStartRequest?
+    private(set) var retried: SpeechRequest?
 
     init(answer: String, supportsRemoteStream: Bool = false, remoteStreamText: String = "") {
         self.answer = answer
@@ -441,7 +466,8 @@ private final class StreamingTrackingCore: CoreService, @unchecked Sendable {
     }
 
     func transcribe(_ request: SpeechRequest) async throws -> SpeechResult {
-        SpeechResult(text: "batch", latencyMillis: 5)
+        lock.withLock { retried = request }
+        return SpeechResult(text: "batch", latencyMillis: 5)
     }
 
     func testProvider(_ provider: CoreProvider) async throws -> TestResult { TestResult(latencyMillis: 1) }
@@ -456,6 +482,7 @@ private final class StreamingTrackingCore: CoreService, @unchecked Sendable {
     }
 
     func streamStart(_ request: StreamStartRequest) async throws -> StreamStartResult {
+        lock.withLock { started = request }
         guard supportsRemoteStream else { return StreamStartResult(streaming: false) }
         return StreamStartResult(streaming: true, streamID: "s-test-1")
     }

@@ -714,6 +714,7 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
 /// A remote speech service, through the Go core (internal/providers.NewASR:
 /// OpenAI-compatible uploads and WebSocket streams such as Aliyun Qwen3-ASR).
 public struct RemoteSpeechEngine: StreamingSpeechEngine {
+    public static let openAILiveModel = "gpt-live-transcribe"
     public var core: CoreService
     public var preset: String
     public var endpoint: String
@@ -739,7 +740,9 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
         "openai", "siliconflow", "openrouter", "soniox", "minimax", "moss", "stepfun", "zhipu",
     ]
 
-    public static func shouldCompressToM4A(preset: String, durationSeconds: Double) -> Bool {
+    public static func shouldCompressToM4A(preset: String, model: String = "", durationSeconds: Double) -> Bool {
+        // A retry replays PCM through Realtime. This model cannot upload a file.
+        guard model.trimmingCharacters(in: .whitespacesAndNewlines) != openAILiveModel else { return false }
         guard durationSeconds >= 15.0 else { return false }
         let normalized = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let effective = normalized.isEmpty ? "openai" : normalized
@@ -749,7 +752,7 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
     public func transcribe(_ input: SpeechInput) async throws -> String {
         let trimmedRecording = AudioTrimmer.trimSilence(input.recording)
         let url: URL
-        if Self.shouldCompressToM4A(preset: preset, durationSeconds: trimmedRecording.duration) {
+        if Self.shouldCompressToM4A(preset: preset, model: model, durationSeconds: trimmedRecording.duration) {
             let pcm16 = WAV.encodePCM16(trimmedRecording.samples[...])
             if let m4a = AudioCompressor.compressPCM16ToM4A(pcm16: pcm16) {
                 try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)

@@ -47,6 +47,8 @@ type fakeStreamer struct {
 	firstSendOnce    sync.Once
 	firstPartialOnce sync.Once
 	finalOnce        sync.Once
+	languageHints    []string
+	multilingual     bool
 	hints            []string
 	prompt           string // the last stream's prompt
 	// liveResult is the last stream's StreamRequest.LiveResult.
@@ -77,7 +79,9 @@ func (f *fakeStreamer) ensureSignals() {
 	}
 }
 
-func (f *fakeStreamer) Caps() asr.Caps { return asr.Caps{Stream: true, Hints: true, Start: f.start} }
+func (f *fakeStreamer) Caps() asr.Caps {
+	return asr.Caps{Stream: true, Hints: true, LanguageHints: f.multilingual, Start: f.start}
+}
 
 func (f *fakeStreamer) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, error) {
 	f.ensureSignals()
@@ -108,6 +112,7 @@ func (f *fakeStreamer) Open(ctx context.Context, req asr.StreamRequest) (asr.Str
 	}
 	f.mu.Lock()
 	f.streams = append(f.streams, s)
+	f.languageHints = req.LanguageHints
 	f.hints, f.prompt, f.liveResult, f.earlyPieces, f.keepSilence = req.Hints, req.Prompt, req.LiveResult, req.EarlyPieces, req.KeepSilence
 	f.mu.Unlock()
 	return s, nil

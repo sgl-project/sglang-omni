@@ -506,6 +506,7 @@ import Testing
 
     @Test func remoteSpeechEngineCompressesLongM4APresetsOnly() {
         #expect(RemoteSpeechEngine.shouldCompressToM4A(preset: "openai", durationSeconds: 20.0) == true)
+        #expect(!RemoteSpeechEngine.shouldCompressToM4A(preset: "openai", model: "gpt-live-transcribe", durationSeconds: 60))
         #expect(RemoteSpeechEngine.shouldCompressToM4A(preset: "siliconflow", durationSeconds: 15.0) == true)
         #expect(RemoteSpeechEngine.shouldCompressToM4A(preset: "soniox", durationSeconds: 60.0) == true)
         #expect(RemoteSpeechEngine.shouldCompressToM4A(preset: "openrouter", durationSeconds: 25.0) == true)

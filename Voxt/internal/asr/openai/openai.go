@@ -1,8 +1,5 @@
-// Package openai is the OpenAI-compatible file transcriber: one
-// multipart upload to …/audio/transcriptions after the recording stops.
-// OpenAI itself, and the services that speak its API (StepFun, Zhipu's
-// GLM-ASR) with their endpoint and model. The ASR prompt goes in the
-// "prompt" field, with the dictionary's terms folded into it.
+// Package openai supports OpenAI Realtime transcription and compatible
+// file transcription services. LiveModel only supports Realtime.
 package openai
 
 import (
@@ -30,13 +27,15 @@ const (
 	// DefaultEndpoint and DefaultModel are OpenAI's.
 	DefaultEndpoint = "https://api.openai.com/v1/audio/transcriptions"
 	DefaultModel    = "gpt-4o-mini-transcribe"
+	// LiveModel only accepts audio over a manual-turn Realtime session.
+	LiveModel = "gpt-live-transcribe"
 	// MaxBytes is OpenAI's upload limit (25 MB).
 	MaxBytes  = 25 << 20
 	maxPrompt = 800 // Whisper reads its last 224 tokens only.
 )
 
 // Models are the models offered in the model menu (any id may be typed).
-var Models = []string{"gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"}
+var Models = []string{"gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1", LiveModel}
 
 // Client is a configured transcriber. Goroutine-safe.
 type Client struct {
@@ -69,6 +68,9 @@ func New(cfg asr.Config) (*Client, error) {
 	}
 	if key == "" && !core.IsLoopback(u.Hostname()) {
 		return nil, asr.Errorf(ID, asr.KindConfig, "no API key")
+	}
+	if model == LiveModel && !SupportsRealtime(ep, model) {
+		return nil, asr.Errorf(ID, asr.KindConfig, "%s requires the OpenAI Realtime endpoint", LiveModel)
 	}
 	client := cfg.HTTPClient
 	if client == nil {
@@ -141,10 +143,14 @@ func isChatAudioModel(model string) bool {
 		strings.Contains(m, "qwen-audio") || strings.Contains(m, "audio-preview")
 }
 
-// Caps: an upload of at most 25 MB with a prompt, plus live Realtime
-// Transcription WebSocket streaming when targeting OpenAI's own host.
+// Caps allows up to 25 MB per upload. The live model accepts both fresh
+// and saved speech only over OpenAI's Realtime WebSocket.
 func (c *Client) Caps() asr.Caps {
-	return asr.Caps{File: true, Stream: c.supportsRealtime(), Prompt: true, MaxBytes: MaxBytes}
+	stream := c.supportsRealtime()
+	if c.model == LiveModel {
+		return asr.Caps{Stream: stream, StreamRetry: stream, Prompt: true, Hints: true, LanguageHints: true}
+	}
+	return asr.Caps{File: true, Stream: stream, Prompt: true, MaxBytes: MaxBytes}
 }
 
 // Model is the model the client asks for.
@@ -173,6 +179,9 @@ func (c *Client) transcribe(ctx context.Context, req asr.FileRequest) (asr.Resul
 }
 
 func (c *Client) transcribeWithFormat(ctx context.Context, req asr.FileRequest, responseFormat string, keepDiarize bool) (asr.Result, error) {
+	if c.model == LiveModel {
+		return asr.Result{}, asr.Errorf(ID, asr.KindConfig, "%s requires streaming", LiveModel)
+	}
 	audio, name := req.Audio, "audio.wav"
 	switch req.Format {
 	case "", "wav":

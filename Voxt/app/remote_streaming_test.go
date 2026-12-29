@@ -20,6 +20,7 @@ func TestRemoteSpeechCardStreamingStates(t *testing.T) {
 	}{
 		{"soniox default", settings.Provider{ID: "soniox"}, true, true, true},
 		{"soniox off", settings.Provider{ID: "soniox", Stream: &off}, true, false, true},
+		{"openai live", settings.Provider{ID: "openai", Model: "gpt-live-transcribe"}, true, true, false},
 		{"openai default", settings.Provider{ID: "openai"}, true, true, true},
 		{"openai local upload", settings.Provider{ID: "openai", Endpoint: "http://127.0.0.1:8000/v1"}, false, false, false},
 		{"muse off", settings.Provider{ID: "muse", Stream: &off}, true, false, true},
@@ -93,6 +94,12 @@ func TestRemoteSpeechOpenAIDialog(t *testing.T) {
 		state.Endpoint.Info != platformText("Leave it empty for the service's own. Only https://, or http:// to this Mac.") {
 		t.Errorf("OpenAI address: %+v", state.Endpoint)
 	}
+	a.provDlg.stream = new(false)
+	a.provDlg.model = "gpt-live-transcribe"
+	if p := a.provDlg.setup(); !providers.SpeechStreaming(p) {
+		t.Fatalf("saved upload choice blocks live model: %+v", p)
+	}
+	a.provDlg.model = "gpt-4o-mini-transcribe"
 	a.provDlg.endpoint = "http://127.0.0.1:8000/v1"
 	if state := a.remoteDialogModel(); state.Subtitle != "Online speech recognition once you stop" {
 		t.Errorf("upload-only endpoint: %q", state.Subtitle)

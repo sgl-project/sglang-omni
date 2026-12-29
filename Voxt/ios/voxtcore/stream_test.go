@@ -119,6 +119,9 @@ func TestStreamingASRStartPushFinishLifecycle(t *testing.T) {
 	live := newFakeLiveStream()
 	streamer := &fakeStreamer{
 		onOpen: func(ctx context.Context, req asr.StreamRequest) (asr.Stream, error) {
+			if strings.Join(req.LanguageHints, ",") != "zh,en,yue" {
+				t.Errorf("stream language hints %q", req.LanguageHints)
+			}
 			if req.SampleRate != asr.SampleRate {
 				t.Errorf("unexpected sample rate %d", req.SampleRate)
 			}
@@ -131,7 +134,7 @@ func TestStreamingASRStartPushFinishLifecycle(t *testing.T) {
 		return streamer, nil
 	}
 
-	startParams, _ := json.Marshal(StreamStartRequest{Preset: "doubao", Language: "zh"})
+	startParams, _ := json.Marshal(StreamStartRequest{Preset: "doubao", Language: "zh", LanguageHints: []string{"zh", "en", "yue"}})
 	startRes, startErr := decodeReply[StreamStartResult](t, calls.Call("s1", MethodStreamStart, startParams))
 	if startErr != nil {
 		t.Fatalf("stream start error: %+v", startErr)

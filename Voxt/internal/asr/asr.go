@@ -37,11 +37,15 @@ type Caps struct {
 	// File: FileTranscriber (the whole recording after it stops).
 	Stream bool
 	File   bool
+	// StreamRetry accepts a saved recording over a stream on History Retry
+	// when the model has no file endpoint.
+	StreamRetry bool
 	// Prompt: it takes a free-text prompt (context, spelling, style),
 	// FileRequest.Prompt / StreamRequest.Prompt. Hints: it takes a list
 	// of words to favour (hot words), the dictionary's terms.
-	Prompt bool
-	Hints  bool
+	Prompt        bool
+	Hints         bool
+	LanguageHints bool // accepts additional speech languages in StreamRequest
 	// MaxBytes bounds one upload (0: no bound known); MaxDuration a
 	// recording (0: none known). A PCM recording over MaxBytes goes in
 	// pieces (TranscribeInPieces); others fail with KindAudio before

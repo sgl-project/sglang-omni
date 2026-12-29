@@ -178,6 +178,72 @@ func retryHarness(t *testing.T, prov asr.Provider, model LLM, keepAudio bool) (*
 	return h, e
 }
 
+// The client has a file method for its other models, but this one only streams.
+type retryStreamModel struct {
+	*fakeFile
+	stream  fakeStreamer
+	request asr.StreamRequest
+}
+
+func (*retryStreamModel) Caps() asr.Caps {
+	return asr.Caps{Stream: true, StreamRetry: true, LanguageHints: true, Hints: true, Prompt: true}
+}
+
+func (m *retryStreamModel) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, error) {
+	m.request = req
+	return m.stream.Open(ctx, req)
+}
+
+func TestRetryStreamRecording(t *testing.T) {
+	t.Run("current languages, dictionary and context", func(t *testing.T) {
+		m := &retryStreamModel{fakeFile: &fakeFile{}}
+		m.stream.final = "hello aura link"
+		h, e := retryHarness(t, m, nil, false)
+		h.m.cfg.Resolve = func(context.Context, Kind, settings.Settings, bool) (Services, error) {
+			return Services{ASR: m, ASRInfo: Model{ID: "openai", Model: "gpt-live-transcribe"}}, nil
+		}
+		s := h.m.cfg.Settings()
+		s.General.MainLanguage, s.General.OtherLanguages = "zh", []string{"en", "yue"}
+		s.Dictionary.ASRHints, s.Dictionary.SpeechContext = true, "Project notes"
+		s.Providers.ASR = []settings.Provider{{ID: "openai", RecognitionPrompt: "Terms: {{DICTIONARY_TERMS}}"}}
+		s.Audio.Clean.Off, s.Audio.VAD.Off = true, true
+		h.m.cfg.Settings = func() settings.Settings { return s }
+
+		out, err := h.m.Retry(context.Background(), RetryRequest{Entry: e})
+		if err != nil || m.calls != 0 || len(m.stream.streams) != 1 {
+			t.Fatalf("retry error %v, file calls %d, streams %d", err, m.calls, len(m.stream.streams))
+		}
+		st, req := m.stream.streams[0], m.request
+		if req.SampleRate != asr.SampleRate || st.bytes != asr.BytesPerSecond || !st.closed || !req.KeepSilence {
+			t.Errorf("rate %d, sent %d bytes, closed %v, keep silence %v", req.SampleRate, st.bytes, st.closed, req.KeepSilence)
+		}
+		if req.Lang != "zh" || !slices.Equal(req.LanguageHints, []string{"en", "yue"}) ||
+			!slices.Equal(req.Hints, []string{"VoxtNew"}) || req.Prompt != "Project notes\n\nTerms: VoxtNew" {
+			t.Errorf("request %+v", req)
+		}
+		if out.ID != e.ID || out.Status != store.StatusDone || out.Result != "hello VoxtNew" || out.Audio != "" || len(h.text.pastes()) != 0 {
+			t.Errorf("entry %+v, pasted %q", out, h.text.pastes())
+		}
+	})
+	t.Run("failed stream keeps the recording without an upload", func(t *testing.T) {
+		m := &retryStreamModel{fakeFile: &fakeFile{}}
+		m.stream.finalErr = &asr.Error{Kind: asr.KindQuota}
+		h, e := retryHarness(t, m, nil, false)
+		out, err := h.m.Retry(context.Background(), RetryRequest{Entry: e})
+		if asr.KindOf(err) != asr.KindQuota || m.calls != 0 || out.Status != store.StatusFailed || out.Audio != e.Audio || !writeFileForTest(t, h.hist.dir, e.Audio) {
+			t.Fatalf("entry %+v, error %v, file calls %d", out, err, m.calls)
+		}
+	})
+	t.Run("live streaming alone does not allow replay", func(t *testing.T) {
+		m := &fakeStreamer{multilingual: true}
+		h, e := retryHarness(t, m, nil, false)
+		_, err := h.m.Retry(context.Background(), RetryRequest{Entry: e})
+		if asr.KindOf(err) != asr.KindConfig || len(m.streams) != 0 {
+			t.Fatalf("error %v, streams %d", err, len(m.streams))
+		}
+	})
+}
+
 // TestRetry: Retry makes a failed entry again from its recording, in
 // place, without inserting anything; a success drops a recording kept
 // only for it when the settings keep none.

@@ -11,7 +11,7 @@ import Testing
         #expect(presets.contains { $0.id == "openai" })
         #expect(presets.contains { $0.id == "codex" && $0.signIn == true })
         let speechPresets = try await core.speechPresets()
-        #expect(speechPresets.contains { $0.id == "openai" })
+        #expect(speechPresets.first { $0.id == "openai" }?.models?.contains("gpt-live-transcribe") == true)
         #expect(speechPresets.first { $0.id == "soniox" }?.models?.contains("stt-rt-v6") == true)
         #expect(speechPresets.first { $0.id == "aliyun" }?.models?.contains("qwen3-asr-flash-realtime") == true)
         #expect(speechPresets.first { $0.id == "aliyun" }?.models?.contains("qwen3-asr-flash") == true)

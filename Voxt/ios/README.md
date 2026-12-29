@@ -42,6 +42,8 @@ The session (`VoxtKit/Session/VoiceSession.swift`) is the iOS counterpart of `in
 - **On this iPhone**: Apple's speech recognition (`SFSpeechRecognizer`), with "Only on this iPhone" on by default, so the audio never leaves the device; a language the iPhone cannot recognise offline fails with a message instead of going to Apple.
 - **Remote speech service**: built-in presets through the Go core (`OpenAI Transcribe`, `Aliyun Bailian ASR` including `qwen3-asr-flash-realtime`, `Doubao`, `Zhipu GLM-ASR`, `StepFun`, `Xiaomi MiMo`, `Google Gemini`, `Meta Muse Voice`), with connection testing.
 
+For live OpenAI dictation, choose **OpenAI Transcribe** under **Settings → Speech models → Remote speech service**. Keep the default address, enter an OpenAI API key and select `gpt-live-transcribe`. The app sends microphone audio, language hints, the recognition prompt and enabled dictionary terms to OpenAI. A retry can replay the recording over a new Realtime connection. Use the app or the app-backed keyboard for this model. The experimental in-keyboard microphone lacks manual turn support.
+
 To use [Muse Voice Transcribe](https://dev.meta.ai/docs/speech-to-text), open **Settings → Speech models → Remote speech service** and choose **Meta Muse Voice** under **Service**. Enter a Meta Model API key, leave the address and model blank for the defaults, and tap **Test connection**. Voxt sends audio and active dictionary terms to Meta when you use this service.
 
 Keys stay in the Keychain (`llm.<preset>`, `asr.remote` / `asr.<preset>`, the macOS app's account names), readable after the first unlock and never synced off the device. Settings and history are JSON files in Application Support with file protection.

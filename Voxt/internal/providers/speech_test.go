@@ -45,11 +45,15 @@ func TestSpeechPresets(t *testing.T) {
 				continue
 			}
 			caps := c.Caps()
-			if pr.Streams(model) && !caps.Stream {
-				t.Errorf("%s %s: expected Stream capability, got caps %+v", pr.ID, model, caps)
+			stream, file := SpeechRoutes(settings.Provider{ID: pr.ID, Model: model})
+			if stream != caps.Stream {
+				t.Errorf("%s %s: want Stream=%t, got caps %+v", pr.ID, model, stream, caps)
 			}
-			if !pr.Streams(model) && !caps.File {
-				t.Errorf("%s %s: expected File capability, got caps %+v", pr.ID, model, caps)
+			if file != caps.File {
+				t.Errorf("%s %s: want File=%t, got caps %+v", pr.ID, model, file, caps)
+			}
+			if caps.StreamRetry != (pr.ID == "openai" && model == "gpt-live-transcribe") {
+				t.Errorf("%s %s: unexpected StreamRetry=%t", pr.ID, model, caps.StreamRetry)
 			}
 			bad := "http://example.com/x"
 			if pr.Streams(model) {
@@ -82,6 +86,9 @@ func TestSpeechStreamingChoice(t *testing.T) {
 		{"explicit stream", settings.Provider{ID: "soniox", Stream: &on}, true, true, false},
 		{"explicit upload", settings.Provider{ID: "soniox", Stream: &off}, false, true, false},
 		{"muse upload", settings.Provider{ID: "muse", Stream: &off}, false, true, false},
+		{"openai live", settings.Provider{ID: "openai", Model: "gpt-live-transcribe"}, true, false, false},
+		{"openai live cannot upload", settings.Provider{ID: "openai", Model: "gpt-live-transcribe", Stream: &off}, false, false, true},
+		{"openai live wrong host", settings.Provider{ID: "openai", Model: "gpt-live-transcribe", Endpoint: "https://example.org/v1"}, false, false, true},
 		{"openai upload", settings.Provider{ID: "openai", Stream: &off}, false, true, false},
 		{"openai stream", settings.Provider{ID: "openai", Stream: &on}, true, true, false},
 		{"stream only cannot upload", settings.Provider{ID: "gemini", Stream: &off}, false, false, true},

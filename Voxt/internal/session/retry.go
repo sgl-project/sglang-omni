@@ -164,8 +164,14 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 	if p := r.lacks(); p != nil {
 		return e, p.Err
 	}
-	ft, ok := svc.ASR.(asr.FileTranscriber)
-	if !ok {
+	// A client may implement both methods for different models. Keep file
+	// retries first and only replay saved audio on streams that opt in.
+	caps := svc.ASR.Caps()
+	ft, file := svc.ASR.(asr.FileTranscriber)
+	st, stream := svc.ASR.(asr.Streamer)
+	canUpload := caps.File && file
+	canReplay := caps.StreamRetry && caps.Stream && stream
+	if !canUpload && !canReplay {
 		return e, &asr.Error{Kind: asr.KindConfig, Detail: "the speech model does not take a whole recording"}
 	}
 	stage(Recognizing)
@@ -181,9 +187,16 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 	e.SentMS = asr.Duration(upload, asr.SampleRate).Milliseconds()
 	r.asrLimit = cfg.asrLimit(asr.Duration(pcm, asr.SampleRate))
 	actx, acancel := context.WithTimeout(r.ctx, r.asrLimit)
-	request := r.fileRequest(upload)
-	request.KeepSilence = request.KeepSilence || !speech
-	res, err := ft.Transcribe(actx, request)
+	var res asr.Result
+	if canUpload {
+		request := r.fileRequest(upload)
+		request.KeepSilence = request.KeepSilence || !speech
+		res, err = ft.Transcribe(actx, request)
+	} else {
+		request := r.streamRequest()
+		request.KeepSilence = request.KeepSilence || !speech
+		res, err = asr.StreamAll(actx, st, request, upload, asr.Feed{})
+	}
 	if err != nil && actx.Err() != nil {
 		err = r.ctxErr(actx)
 	}

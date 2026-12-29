@@ -21,6 +21,7 @@ asr/muse asr
 asr/muse lang
 asr/openai asr
 asr/openai core
+asr/openai lang
 asr/soniox asr
 compose lang
 compose snippet

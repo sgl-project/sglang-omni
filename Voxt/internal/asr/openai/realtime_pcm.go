@@ -121,3 +121,17 @@ func resamplePCM16(pcm []byte, inRate, outRate int) []byte {
 	}
 	return out
 }
+
+// Two 16 kHz samples produce three 24 kHz samples. Send accepts arbitrary
+// byte boundaries, including a frame ending halfway through a sample.
+func (s *realtimeStream) Send(pcm []byte) error {
+	if s.model == LiveModel && s.inRate == 16000 {
+		if len(s.pendingPCM) > 0 {
+			pcm = append(s.pendingPCM, pcm...)
+		}
+		n := len(pcm) / 4 * 4
+		s.pendingPCM = append([]byte(nil), pcm[n:]...)
+		pcm = pcm[:n]
+	}
+	return s.sendPCM(pcm)
+}

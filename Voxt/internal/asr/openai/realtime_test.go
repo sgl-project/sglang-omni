@@ -3,6 +3,7 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,64 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/asrtest"
 )
+
+func TestRealtimeHandshakeRefused(t *testing.T) {
+	for _, tc := range []struct {
+		model, code string
+		status      int
+		kind        asr.Kind
+		retry       bool
+	}{
+		{LiveModel, "invalid_api_key", 401, asr.KindAuth, false},
+		{LiveModel, "rate_limit_exceeded", 429, asr.KindQuota, true},
+		{LiveModel, "insufficient_quota", 429, asr.KindQuota, false},
+		{DefaultModel, "private-code", 403, asr.KindAuth, false},
+		{DefaultModel, "server_error", 503, asr.KindServer, true},
+	} {
+		t.Run(tc.model+"/"+tc.code, func(t *testing.T) {
+			c, err := New(asr.Config{Model: tc.model, Key: "test-key"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := `{"error":{"code":"` + tc.code + `","message":"private text test-key"}}`
+			c.realtimeEndpoint = asrtest.RefuseServer(t, tc.status, body)
+			_, err = c.Open(t.Context(), asr.StreamRequest{})
+			var e *asr.Error
+			if !errors.As(err, &e) || e.Kind != tc.kind || e.Status != tc.status || e.Retryable != tc.retry {
+				t.Fatalf("want %s, status %d, retry %t, got %#v", tc.kind, tc.status, tc.retry, err)
+			}
+			if strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), c.key) {
+				t.Error("handshake error exposed the refusal body")
+			}
+		})
+	}
+}
+
+func TestRealtimeServiceRejection(t *testing.T) {
+	for _, tc := range []struct {
+		event string
+		kind  asr.Kind
+	}{
+		{`{"type":"error","error":{"code":"invalid_api_key","message":"private text"}}`, asr.KindAuth},
+		{`{"type":"conversation.item.input_audio_transcription.failed","error":{"code":"insufficient_quota","message":"private text"}}`, asr.KindQuota},
+	} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			srv := newTestWSServer(t, func(ctx context.Context, conn *websocket.Conn) {
+				if _, _, err := conn.Read(ctx); err == nil {
+					_ = conn.Write(ctx, websocket.MessageText, []byte(tc.event))
+					drainUntilClose(ctx, conn)
+				}
+			})
+			stream, _ := openTestStream(t, srv, time.Second)
+			finals, errs := collectTerminals(stream)
+			if len(finals) != 0 || len(errs) != 1 || asr.KindOf(errs[0]) != tc.kind || strings.Contains(errs[0].Error(), "private") {
+				t.Fatalf("want one redacted %s error, got finals=%v errors=%v", tc.kind, finals, errs)
+			}
+		})
+	}
+}
 
 func TestRealtimeTranscriptionStreamsPartialsAndFinishesFast(t *testing.T) {
 	var gotAuth, gotBeta, gotPath, gotQuery string

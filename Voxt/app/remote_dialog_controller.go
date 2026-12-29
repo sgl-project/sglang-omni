@@ -171,6 +171,10 @@ func (d *providerDialog) setup() settings.Provider {
 	case local.ASR:
 		p.RecognitionPrompt = strings.TrimSpace(d.recognitionPrompt)
 		p.Stream = d.stream
+		// A saved upload preference cannot apply to a streaming-only model.
+		if stream, file := providers.SpeechRoutes(p); stream && !file {
+			p.Stream = nil
+		}
 	}
 	return p
 }

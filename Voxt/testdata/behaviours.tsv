@@ -155,6 +155,8 @@ Local speech models	L	TestModelsViewStateNoRuntime	none
 Local speech models	M	TestMacE2EOmni	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechUpload	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechStreaming	none
+OpenAI live dictation with multiple language hints	L	TestLiveTranscribe	Spoken mixed-language dictation on Mac and iPhone
+Retry a saved recording with OpenAI live dictation on Mac	L	TestRetryStreamRecording	none
 Remote speech recognition and system dictation	L	TestMuseDictation	none
 Remote speech recognition and system dictation	L	TestSessionSystemDictation	none
 Remote language models	L	TestRemoteModelEndToEnd	none
