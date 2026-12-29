@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 STATE_BACKUP = Path(
     os.environ.get("DUPLEX_STATE_BACKUP_DIR", str(ROOT / "state_backup"))
 )
-CONFIG = json.loads((ROOT / "config/protocol.json").read_text())
+CONFIG = json.loads((Path(__file__).resolve().parents[1] / "protocol.json").read_text())
 
 
 class Session:

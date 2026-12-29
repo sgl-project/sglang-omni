@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 with tempfile.TemporaryDirectory(prefix="duplex-web-access-") as temporary:
     root = Path(temporary)
@@ -25,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix="duplex-web-access-") as temporary:
             "DUPLEX_UI_PUBLIC_BASE": "https://duplex.test/proxy/test/",
         },
     ):
-        from duplex_live.web_gateway import BACKEND, app, application
+        from sglang_omni.models.llada3_live.duplex_live.web_gateway import BACKEND, app, application
 
         with TestClient(application, base_url="https://duplex.test") as client:
             rid = "a" * 32

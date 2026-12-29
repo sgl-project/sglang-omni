@@ -5,8 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from duplex_live.mapped_tts import load_router
+from sglang_omni.models.llada3_live.duplex_live.mapped_tts import load_router
 
 
 class BundledRouterTest(unittest.TestCase):

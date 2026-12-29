@@ -7,9 +7,8 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from duplex_live import recordings
-from duplex_live import web_gateway as gateway
+from sglang_omni.models.llada3_live.duplex_live import recordings
+from sglang_omni.models.llada3_live.duplex_live import web_gateway as gateway
 from fastapi.testclient import TestClient
 
 

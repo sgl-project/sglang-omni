@@ -11,11 +11,10 @@ from types import SimpleNamespace
 
 import httpx
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from duplex_live.llada_live_frontend import LLaDA3LiveAdapter
-from duplex_live.thinker_api import DelegationStream
-from duplex_live.server import Harness, Session
-from duplex_live.tasks import TaskManager
+from sglang_omni.models.llada3_live.duplex_live.llada_live_frontend import LLaDA3LiveAdapter
+from sglang_omni.models.llada3_live.duplex_live.thinker_api import DelegationStream
+from sglang_omni.models.llada3_live.duplex_live.server import Harness, Session
+from sglang_omni.models.llada3_live.duplex_live.tasks import TaskManager
 
 
 class TextTokenizer:

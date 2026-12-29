@@ -8,8 +8,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from duplex_live.mtp_speech import MTPSpeech, Speech
+from sglang_omni.models.llada3_live.duplex_live.mtp_speech import MTPSpeech, Speech
 
 
 class SpeechTests(unittest.IsolatedAsyncioTestCase):
@@ -39,7 +38,7 @@ class SpeechTests(unittest.IsolatedAsyncioTestCase):
         service = object.__new__(MTPSpeech)
         with (
             ThreadPoolExecutor(1) as executor,
-            patch("duplex_live.mtp_speech.gc") as gc,
+            patch("sglang_omni.models.llada3_live.duplex_live.mtp_speech.gc") as gc,
         ):
             service.executor = executor
             service.initialize = Mock()

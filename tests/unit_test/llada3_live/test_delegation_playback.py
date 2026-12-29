@@ -8,8 +8,7 @@ from types import SimpleNamespace
 
 import httpx
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from duplex_live.server import Harness, Session
+from sglang_omni.models.llada3_live.duplex_live.server import Harness, Session
 
 
 def result(text="", **values):

@@ -3,8 +3,7 @@
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from duplex_live.qwen_token_stream import QwenTokenStream
+from sglang_omni.models.llada3_live.duplex_live.qwen_token_stream import QwenTokenStream
 
 WORDS = ["你", "好", "你好", "今天", "我们", "今天我们", "。", "!"]
 TABLE = {i: word.encode() for i, word in enumerate(WORDS)}

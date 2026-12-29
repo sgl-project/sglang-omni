@@ -3,8 +3,7 @@
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from duplex_live.thinker_api import DelegationStream
+from sglang_omni.models.llada3_live.duplex_live.thinker_api import DelegationStream
 
 ids = dict(silence=1, response=2, backchannel=3, listen=4, turn_eos=5, im_end=6)
 attrs = {7: "喜悦", 8: "语速慢"}

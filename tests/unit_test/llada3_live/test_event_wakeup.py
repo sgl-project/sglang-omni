@@ -7,9 +7,8 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from duplex_live import server
-from duplex_live.tasks import TaskManager
+from sglang_omni.models.llada3_live.duplex_live import server
+from sglang_omni.models.llada3_live.duplex_live.tasks import TaskManager
 
 
 async def check():

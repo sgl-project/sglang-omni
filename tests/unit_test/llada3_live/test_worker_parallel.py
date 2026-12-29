@@ -10,9 +10,8 @@ from unittest.mock import patch
 
 import httpx
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from duplex_live import worker
-from duplex_live.tasks import TaskManager
+from sglang_omni.models.llada3_live.duplex_live import worker
+from sglang_omni.models.llada3_live.duplex_live.tasks import TaskManager
 
 
 async def main():

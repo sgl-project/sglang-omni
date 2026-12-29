@@ -9,8 +9,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from duplex_live.server import Harness, Session
+from sglang_omni.models.llada3_live.duplex_live.server import Harness, Session
 
 
 async def run(

@@ -5,7 +5,7 @@ from copy import deepcopy
 
 from transformers import PretrainedConfig
 from sglang.srt.configs.bailing_hybrid import BailingHybridConfig
-from sglang.srt.configs.llada_live_contract import validate_llada_live_contract
+from sglang_omni.models.llada3_live.sglang_ext.configs.llada_live_contract import validate_llada_live_contract
 
 
 class LLaDA3LiveConfig(BailingHybridConfig):

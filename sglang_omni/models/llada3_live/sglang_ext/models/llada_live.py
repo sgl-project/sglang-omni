@@ -5,7 +5,7 @@ import os
 
 import torch
 
-from sglang.srt.layers.llada_live_audio import (
+from sglang_omni.models.llada3_live.sglang_ext.layers.llada_live_audio import (
     LLaDA3LiveAudioEncoder,
     LLaDA3LiveMultiModalProjector,
 )

@@ -16,7 +16,7 @@ from sglang.srt.managers.schedule_batch import (
     MultimodalDataItem,
     MultimodalProcessorOutput,
 )
-from sglang.srt.models.llada_live import LLaDA3LiveForConditionalGeneration
+from sglang_omni.models.llada3_live.sglang_ext.models.llada_live import LLaDA3LiveForConditionalGeneration
 from sglang.srt.multimodal.processors.base_processor import BaseMultimodalProcessor
 
 

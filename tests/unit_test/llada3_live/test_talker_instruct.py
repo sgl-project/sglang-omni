@@ -4,9 +4,8 @@ import itertools
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from duplex_live.thinker_api import ATTRIBUTES
-from duplex_live.talker_instruct import DIALECTS, EMOTIONS, STYLES, select_instruct
+from sglang_omni.models.llada3_live.duplex_live.thinker_api import ATTRIBUTES
+from sglang_omni.models.llada3_live.duplex_live.talker_instruct import DIALECTS, EMOTIONS, STYLES, select_instruct
 
 assert select_instruct(None) == select_instruct([]) == ""
 for attribute in ATTRIBUTES:

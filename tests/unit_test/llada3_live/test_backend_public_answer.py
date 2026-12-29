@@ -7,8 +7,8 @@ import httpx
 import jsonschema
 
 from test_responses_failover import response, run_case
-from duplex_live.backend_result import SCHEMA
-from duplex_live.no_links import public_answer, strip_links
+from sglang_omni.models.llada3_live.duplex_live.backend_result import SCHEMA
+from sglang_omni.models.llada3_live.duplex_live.no_links import public_answer, strip_links
 
 
 async def main():

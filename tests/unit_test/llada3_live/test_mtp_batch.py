@@ -10,8 +10,7 @@ from unittest.mock import patch
 
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from duplex_live.mtp_batch import BatchStage, pack, unpack
+from sglang_omni.models.llada3_live.duplex_live.mtp_batch import BatchStage, pack, unpack
 
 
 class Stage:

@@ -11,12 +11,11 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from duplex_live.duplex_protocol import MAX_DUPLEX_TOKENS
-from duplex_live.llada_live_stream import LLaDA3LivePromptMixin
-from duplex_live.selfspec_frontend import SelfSpecFrontend
-from duplex_live.speech_decode import SpeechDecoding
-from duplex_live.thinker_api import DelegationStream, session_prompt
+from sglang_omni.models.llada3_live.duplex_live.duplex_protocol import MAX_DUPLEX_TOKENS
+from sglang_omni.models.llada3_live.duplex_live.llada_live_stream import LLaDA3LivePromptMixin
+from sglang_omni.models.llada3_live.duplex_live.selfspec_frontend import SelfSpecFrontend
+from sglang_omni.models.llada3_live.duplex_live.speech_decode import SpeechDecoding
+from sglang_omni.models.llada3_live.duplex_live.thinker_api import DelegationStream, session_prompt
 
 
 class DuplexBudgetTest(unittest.TestCase):
