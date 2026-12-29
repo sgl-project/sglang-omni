@@ -141,6 +141,45 @@ func TestGenerationThinking(t *testing.T) {
 	}
 }
 
+// TestOpenRouterClaudeBudget checks the final Chat Completions limit,
+// including a per-request override and the one-token warm-up.
+func TestOpenRouterClaudeBudget(t *testing.T) {
+	const claude = "anthropic/claude-sonnet-4.5"
+	budget := Thinking{Mode: ThinkBudget, Budget: 8192}
+	for _, tc := range []struct {
+		name, model           string
+		req                   Request
+		extra                 map[string]any
+		wantLimit, wantBudget any
+	}{
+		{"below", claude, Request{MaxTokens: 4096}, nil, 4096.0, 4095.0},
+		{"equal", claude, Request{MaxTokens: 8192}, nil, 8192.0, 8191.0},
+		{"above", claude, Request{MaxTokens: 16384}, nil, 16384.0, 8192.0},
+		{"no limit", claude, Request{}, nil, nil, 8192.0},
+		{"per-request budget", claude, Request{MaxTokens: 2048, Thinking: &Thinking{Mode: ThinkBudget, Budget: 4096}}, nil, 2048.0, 2047.0},
+		{"minimum fits", claude, Request{MaxTokens: 1025}, nil, 1025.0, 1024.0},
+		{"minimum cannot fit", claude, Request{MaxTokens: 1024}, nil, 1024.0, nil},
+		{"warm-up", claude, Request{warmUp: true}, nil, 1.0, nil},
+		{"alias", "~anthropic/claude-sonnet-latest", Request{MaxTokens: 2048}, nil, 2048.0, 2047.0},
+		{"other route", "google/gemini-2.5-flash", Request{MaxTokens: 4096}, nil, 4096.0, 8192.0},
+		{"override", claude, Request{MaxTokens: 4096, Thinking: &Thinking{Mode: ThinkBudget, Budget: 2048}}, nil, 4096.0, 2048.0},
+		{"extra limit", claude, Request{}, map[string]any{"max_tokens": 4096.0}, 4096.0, 4095.0},
+		{"extra budget wins", claude, Request{MaxTokens: 4096}, map[string]any{"reasoning": map[string]any{"max_tokens": 5000}}, 4096.0, 5000.0},
+	} {
+		tc.req.Messages = msgs("hi")
+		b := bodyFor(t, "openrouter", tc.model, Generation{Thinking: budget, ExtraBody: tc.extra}, tc.req)
+		r, _ := b["reasoning"].(map[string]any)
+		if b["max_tokens"] != tc.wantLimit || r["max_tokens"] != tc.wantBudget || r["exclude"] != true {
+			t.Errorf("%s: max_tokens %v, reasoning %v", tc.name, b["max_tokens"], r)
+		}
+	}
+	g := Generation{MaxOutputTokens: ptr(4096), Thinking: budget}
+	b := bodyFor(t, "openrouter", claude, g, Request{Messages: msgs("hi")})
+	if b["max_tokens"] != 4096.0 || js(b["reasoning"]) != `{"exclude":true,"max_tokens":4095}` {
+		t.Errorf("saved limits: %v", b)
+	}
+}
+
 // TestAnthropicBudgetRaisesMaxTokens: Voxt 1.x kept max_tokens above the
 // budget; below it the request would be refused.
 func TestAnthropicBudgetRaisesMaxTokens(t *testing.T) {
