@@ -68,8 +68,16 @@ func sessionFace(c *ui.Context, e ui.Element, radius, alpha float32, height int,
 // sessionCardTheme is the one appearance source shared by the transcription,
 // translation, Rewrite and Vocode cards. hideScrollbar is for cards that fade
 // overflowing content instead; the live recording preview keeps its scrollbar.
-func sessionCardTheme(palette string, dark, black, hideScrollbar bool) *ui.Theme {
+func sessionCardTheme(palette, tint string, dark, black, hideScrollbar bool) *ui.Theme {
 	theme := overlayThemeMode(palette, dark, black)
+	if tint != "" {
+		k := tok(theme)
+		strength := float32(.16)
+		if theme.Dark {
+			strength = .21
+		}
+		theme.Panel = popAt(k, 1).Mix(ui.Hex(tint), strength)
+	}
 	if hideScrollbar {
 		theme.Scrollbar = ui.Transparent
 	}

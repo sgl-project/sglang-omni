@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import Darwin
 import Foundation
 
@@ -7,7 +8,40 @@ let frameBytes = 2_048 * MemoryLayout<Int16>.size
 let tapFrames: AVAudioFrameCount = 1_024
 let maximumQueuedBuffers = 8
 let startupTimeoutSeconds: Double = 4
-let voiceProcessingEnabled = !CommandLine.arguments.contains("--no-voice-processing")
+
+func shouldEnableVoiceProcessing(requested: Bool, inputTransportType: UInt32?) -> Bool {
+    // VPIO's virtual-device uplink is silent; physical inputs retain echo cancellation.
+    requested && inputTransportType != kAudioDeviceTransportTypeVirtual
+}
+
+func defaultInputTransportType() -> UInt32? {
+    var defaultInputAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDefaultInputDevice,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var input = AudioDeviceID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    guard AudioObjectGetPropertyData(
+        AudioObjectID(kAudioObjectSystemObject), &defaultInputAddress, 0, nil, &size, &input
+    ) == noErr else { return nil }
+    var transportAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyTransportType,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var transport = UInt32(0)
+    size = UInt32(MemoryLayout<UInt32>.size)
+    guard AudioObjectGetPropertyData(input, &transportAddress, 0, nil, &size, &transport) == noErr else {
+        return nil
+    }
+    return transport
+}
+
+let voiceProcessingEnabled = shouldEnableVoiceProcessing(
+    requested: !CommandLine.arguments.contains("--no-voice-processing"),
+    inputTransportType: defaultInputTransportType()
+)
 
 func report(_ message: String) {
     _ = try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))

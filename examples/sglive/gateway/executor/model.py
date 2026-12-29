@@ -29,6 +29,7 @@ from gateway.executor.actions import (
 from gateway.executor.browser import is_another_view
 from gateway.executor.click_review import ClickReview
 from gateway.executor.options import (
+    ANNOTATE,
     CHECKS,
     CLIENT,
     DESKTOP,
@@ -46,6 +47,7 @@ from gateway.executor.page_scripts import (
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
     CONTROLS_HELP,
+    DESKTOP_ANNOTATE_RULE,
     DRAW_LINE_HELP,
     DRAW_PROMPT,
     GRID_COORDS,
@@ -442,6 +444,10 @@ class ModelCalls:
         prompt += self.hold_help
         if not DESKTOP:
             prompt += WHOLE_PAGE_RULES
+        if ANNOTATE:
+            prompt += DESKTOP_ANNOTATE_RULE
+        else:
+            pass
         if not self.pixel_coordinates:
             return prompt
         elif model_profile(self.model).anthropic_api:

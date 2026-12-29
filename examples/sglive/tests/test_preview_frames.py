@@ -113,7 +113,8 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_tab_switch_while_reading_titles_drops_the_old_frame(self) -> None:
         """Two tabs can share a URL while showing different content."""
-        other = AsyncMock(url=self.page.url)
+        self.page.is_closed = Mock(return_value=False)
+        other = AsyncMock(url=self.page.url, is_closed=Mock(return_value=False))
         other.title.return_value = "Draft"
         other.screenshot.return_value = b"draft"
         self.gateway.tabs.pages.append(other)

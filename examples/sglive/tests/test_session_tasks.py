@@ -3018,6 +3018,51 @@ def test_browser_dictation_retries_focus_after_navigation(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("typed_request", [True, False])
+def test_waiting_request_keeps_its_input_source(
+    monkeypatch: pytest.MonkeyPatch, typed_request: bool
+) -> None:
+    """A spoken yes labeled typed names as misheard, and a typed yes hid speech guidance."""
+    request = "Read the status of sGLive-CoreX"
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def submit(words: str, typed: bool) -> None:
+                if typed:
+                    await ask(gateway, words)
+                else:
+                    gateway.transcribe = AsyncMock(return_value=words)
+                    await hear(gateway)
+                    await gateway.pending
+
+            async def reply(prompt: str, step: int) -> str:
+                if 'now says: "Read the clock"' in prompt:
+                    await submit(request, typed_request)
+                    return "done 14:25"
+                else:
+                    assert f'The user now says: "{request}"' in prompt
+                    return (
+                        "done speech"
+                        if "(Speech transcript;" in prompt
+                        else "done text"
+                    )
+
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(
+                routing, "judge_for_task", AsyncMock(return_value="other")
+            )
+            await ask(gateway, "Read the clock")
+            assert request in client.of("done")[-1]["answer"]
+            await submit("yes", not typed_request)
+            assert client.of("task")[-1]["text"] == request
+            assert client.of("done")[-1]["answer"] == (
+                "text" if typed_request else "speech"
+            )
+
+    asyncio.run(run())
+
+
 def test_every_waiting_request_is_asked_about(monkeypatch: pytest.MonkeyPatch) -> None:
     """Starting the first one used to drop the others."""
 
@@ -3026,7 +3071,10 @@ def test_every_waiting_request_is_asked_about(monkeypatch: pytest.MonkeyPatch) -
 
             async def reply(prompt: str, step: int) -> str:
                 if 'now says: "press"' in prompt and step == 1:
-                    gateway.waiting.extend(["放首歌", "截个屏", "查天气"])
+                    gateway.waiting.extend(
+                        routing.WaitingRequest(text, from_text=False)
+                        for text in ("放首歌", "截个屏", "查天气")
+                    )
                 else:
                     pass
                 return "done ok"
@@ -3061,7 +3109,7 @@ def test_a_yes_said_before_the_question_starts_nothing(
                 return "好的"
 
             gateway.transcribe = transcribe
-            gateway.waiting.append("放首歌")
+            gateway.waiting.append(routing.WaitingRequest("放首歌", from_text=False))
             await hear(gateway)
             gateway.with_offer("Done.")
             asked.set()
@@ -3199,11 +3247,13 @@ def test_every_change_keeps_the_first_request(monkeypatch: pytest.MonkeyPatch) -
 def test_a_stop_forgets_the_requests_that_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     async def run() -> None:
         async with session(STEPS_PAGE) as (gateway, client, page):
-            gateway.waiting.append("放首歌")
+            gateway.waiting.append(routing.WaitingRequest("放首歌", from_text=False))
             assert "放首歌" in gateway.with_offer("Done.")
-            gateway.waiting.append("截个屏")
+            gateway.waiting.append(routing.WaitingRequest("截个屏", from_text=False))
             gateway.speech_offer = gateway.offer
-            assert gateway.accepted_offer("确认") == "放首歌"
+            assert gateway.accepted_offer("确认") == routing.WaitingRequest(
+                "放首歌", from_text=False
+            )
             await gateway.stop("voice")
             assert not gateway.waiting and gateway.accepted_offer("确认") is None
 

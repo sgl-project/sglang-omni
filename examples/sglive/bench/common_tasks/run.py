@@ -532,7 +532,7 @@ def measured(
     questions = client.questions
     return {
         "ending": last.get("status") or last["type"],
-        "first_action_ms": requests[0]["first_action_ms"],
+        "first_action_ms": milliseconds(start, acted[0]) if acted else None,
         "requests": requests,
         "gaps_ms": gaps_ms,
         "total_ms": milliseconds(start, last_at),

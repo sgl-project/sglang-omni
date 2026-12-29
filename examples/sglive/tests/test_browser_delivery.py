@@ -94,6 +94,30 @@ class BrowserDeliveryTest(unittest.IsolatedAsyncioTestCase):
         await self.gateway.broadcast(speech)
         self.assertEqual(await asyncio.wait_for(after.sent.get(), 1), speech)
 
+    async def test_a_joining_page_never_gets_the_task_being_stopped(self) -> None:
+        """A page joining during a handoff showed the stopped task as running."""
+        self.release.set()
+        session = self.gateway
+        session.task = asyncio.create_task(asyncio.Event().wait())
+        session.executor = session.make_executor(True, session.on_executor_event)
+        await session.broadcast(
+            {"type": "task", "route": "look", "text": "First slide"}
+        )
+        replacement = {"type": "task", "route": "look", "text": "Last slide"}
+
+        async def replace_during_cleanup() -> bool:
+            session.pending = asyncio.current_task()
+            await session.begin_task(replacement["text"], None, vision=True)
+            joined = await self.connect(slow=False)
+            await session.broadcast(replacement)
+            self.assertEqual(await asyncio.wait_for(joined.sent.get(), 1), replacement)
+            return False
+
+        with patch.object(session.executor, "stop_loading", replace_during_cleanup):
+            await session.stop("button")
+        after = await self.connect(slow=False)
+        self.assertEqual(await asyncio.wait_for(after.sent.get(), 1), replacement)
+
     async def test_resume_capture_when_the_only_subscriber_drains(self) -> None:
         """A blocked subscriber kept triggering captures while the other viewer opted out."""
         page = AsyncMock(url="about:blank")

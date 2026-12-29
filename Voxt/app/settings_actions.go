@@ -24,6 +24,7 @@ type settingsAppearanceActions interface {
 	setFeatureOn(id string, on bool)
 	setTasksFeatureOn(on bool)
 	setSGLiveOn(on bool)
+	setCardTint(color string)
 	setPaletteColor(color string) // "#0d9384"
 }
 

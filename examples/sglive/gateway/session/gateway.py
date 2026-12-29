@@ -40,7 +40,7 @@ from gateway.session.options import (
 from gateway.session.phrases import is_stop
 from gateway.session.progress import TaskProgress
 from gateway.session.questions import Questions
-from gateway.session.routing import Routing
+from gateway.session.routing import Routing, WaitingRequest
 from gateway.session.speech import (
     LISTEN_PREFILL,
     NOISE_WINDOW_CHUNKS,
@@ -169,9 +169,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.bar_cleanup: asyncio.Task | None = None
         # In browser mode: the pages on this computer, oldest first; the bar opens the microphone of the first.
         self.local_pages: list[WebSocket] = []
-        self.open_microphones: set[WebSocket] = set()
-        # The page that the bar asked to open its microphone, until it answers or leaves.
-        self.asked_page: WebSocket | None = None
+        # The page opening or using the microphone. All pages share one speech clock.
+        self.microphone_page: WebSocket | None = None
+        # A rejected page can still have audio in flight until it reports that it stopped.
+        self.refused_microphones: set[WebSocket] = set()
         self.task_event: dict[str, object] | None = None
         # The height of the browser's own bars above the page, where the bar can show the pointer of the agent.
         self.page_top: float | None = None
@@ -189,12 +190,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # What the task did, without the actions that failed.
         self.task_steps: list[dict[str, object]] = []
         # Requests heard during a task that have nothing to do with it, and the one the user was asked about last.
-        self.waiting: collections.deque[str] = collections.deque(
+        self.waiting: collections.deque[WaitingRequest] = collections.deque(
             maxlen=WAITING_REQUESTS
         )
-        self.offer: tuple[str, float] | None = None
+        self.offer: tuple[WaitingRequest, float] | None = None
         # The question that was open when the user began to speak: a yes to anything else must not start a request.
-        self.speech_offer: tuple[str, float] | None = None
+        self.speech_offer: tuple[WaitingRequest, float] | None = None
         self.pending: asyncio.Task | None = None
         self.checking_stop = False
         # The language of the native bar, for what the user reads there when a request fails.
@@ -841,7 +842,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if self.pending_confirm and not self.pending_confirm.done():
             self.pending_confirm.set_result(False)
         active = self.task
-        self.task = self.task_text = self.task_request = None
+        self.task = self.task_text = self.task_request = self.task_event = None
         self.is_unheard = False
         self.paused_change = False
         self.task_words, self.task_actions, self.task_steps = [], [], []

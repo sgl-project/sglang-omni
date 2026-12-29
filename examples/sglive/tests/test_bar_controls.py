@@ -1220,6 +1220,60 @@ def test_the_microphone_button_of_the_bar_opens_one_microphone_and_closes_all(
     on_browser_gateway(monkeypatch, check)
 
 
+@pytest.mark.parametrize("opening", ["active", "pending", "bar"])
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_only_one_browser_microphone_advances_the_audio_clock(
+    monkeypatch: pytest.MonkeyPatch, opening: str, disconnect: bool
+) -> None:
+    """Silence from a second page made one short pause end a dictated sentence."""
+
+    async def check(gateway: Gateway) -> None:
+        first = await connected_page(gateway)
+        second = await connected_page(gateway)
+        gateway.on_mic = AsyncMock()
+        if opening == "bar":
+            await gateway.handle_bar_command("toggle_mic")
+            await until(lambda: first.received("mic_control"))
+        else:
+            first.tell(
+                type="mic_state",
+                active=opening == "active",
+                pending=opening == "pending",
+            )
+            await until(lambda: gateway.mic_active or gateway.mic_pending)
+        second.tell(type="mic_state", active=False, pending=True)
+        second.tell(type="mic_state", active=True)
+        second.inbox.put_nowait({"type": "websocket.receive", "bytes": b"silent"})
+        second.tell(type="hello", frames=False)
+        await until(lambda: second.socket in gateway.without_frames)
+        gateway.on_mic.assert_not_awaited()
+        await until(lambda: second.received("mic_control"))
+        assert second.received("mic_control") == [
+            {"type": "mic_control", "active": False, "reason": "microphone_in_use"}
+        ]
+        assert [event["active"] for event in first.received("mic_control")] == (
+            [True] if opening == "bar" else []
+        )
+        first.tell(type="mic_state", active=True)
+        first.inbox.put_nowait({"type": "websocket.receive", "bytes": b"first"})
+        if disconnect:
+            await first.leave()
+        else:
+            first.tell(type="mic_state", active=False)
+            await until(lambda: not gateway.mic_active and not gateway.mic_pending)
+        second.inbox.put_nowait({"type": "websocket.receive", "bytes": b"late"})
+        second.tell(type="mic_state", active=False)
+        second.tell(type="mic_state", active=True)
+        second.inbox.put_nowait({"type": "websocket.receive", "bytes": b"second"})
+        await second.leave()
+        assert [call.args[0] for call in gateway.on_mic.await_args_list] == [
+            b"first",
+            b"second",
+        ]
+
+    on_browser_gateway(monkeypatch, check)
+
+
 def test_the_bar_does_not_open_the_microphone_of_another_computer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
