@@ -17,7 +17,7 @@ from gateway.bar.state import Bar
 from gateway.executor import browser as executor_browser
 from gateway.executor import executor, options, prefill, wait
 from gateway.executor.executor import Executor
-from gateway.executor.requests import data_url
+from gateway.executor.requests import LineImages, data_url
 from gateway.executor.tabs import Tabs
 from gateway.session import listen_ahead, routing
 from gateway.session.gateway import Gateway
@@ -406,6 +406,54 @@ def test_a_draft_click_counts_as_the_first_step(
             assert session.of("done")[0]["reason"] == "action_limit"
             count = "1 step" if limit == 1 else f"{limit} steps"
             assert f"Stopped after {count}," in bar.view().notice
+
+    run(check, None, deltas=deltas)
+
+
+@pytest.mark.parametrize("speculate", [False, True], ids=["fresh", "replan"])
+def test_repeat_review_after_a_draft_click(speculate: bool) -> None:
+    """The first click of a plan after a draft was repeated without visual review."""
+    replies = [
+        "click 250 500 Red",
+        "click 750 500 Blue",
+        "click 750 500 Blue",
+        "done Blue",
+    ]
+    reviews = []
+
+    async def deltas(
+        self: Executor, client: httpx.AsyncClient, image: LineImages, text: str
+    ) -> AsyncIterator[str]:
+        if self.drafted is not None:
+            await self.page.wait_for_function("window.clicks.length > 0")
+            raise httpx.ReadError("Interrupted after the draft click")
+        elif isinstance(image, tuple):
+            reviews.append(image)
+        else:
+            pass
+        yield replies.pop(0)
+
+    async def check(session: Session) -> None:
+        await session.page.set_content(
+            "<style>body{margin:0}button{width:50vw;height:100vh}</style>"
+            "<button id=red>Red</button><button id=blue>Blue</button>"
+            "<script>window.clicks=[];document.onclick=e=>{clicks.push(e.target.id);"
+            "e.target.style.background=e.target.id}</script>"
+        )
+        request = "Click Red and Blue once each"
+        await session.draft(request)
+        with (
+            patch.object(executor, "MAX_STEPS", 4),
+            patch.object(executor, "REVIEW_REPEAT", True),
+            patch.object(routing, "SPECULATE", speculate),
+            patch.object(executor_browser, "DRAFT_STEPS", False),
+        ):
+            await session.say_final(request)
+
+        assert session.of("action")[0].get("from_draft")
+        assert await session.clicks() == ["red", "blue"]
+        assert len(reviews) == 1
+        assert session.of("done")[0]["answer"] == "Blue"
 
     run(check, None, deltas=deltas)
 

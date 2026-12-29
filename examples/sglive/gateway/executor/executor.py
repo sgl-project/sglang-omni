@@ -490,9 +490,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         rows: list[str] = []
         list_asked_again = False
         questioned_sent = False
-        review_enabled = (
-            REVIEW_REPEAT and STYLE == "line" and not self.claude and MAX_STEPS >= 3
-        )
         clicked_at = None
         outcome = ""
         guessed = ""
@@ -523,11 +520,18 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             lost_replies = 0
             # A speculative run reconciles the draft in step zero. A new plan resumes at the first unused step.
             first_step = self.draft_resume_step if self.drafted is None else 0
+            review_enabled = (
+                REVIEW_REPEAT
+                and STYLE == "line"
+                and not self.claude
+                and MAX_STEPS - first_step >= 3
+            )
             terminal_eligible = first_step > 0
             steps_left = list(reversed(range(first_step, MAX_STEPS + 1)))
             while steps_left:
                 await self.drop_drawing()
                 step = steps_left.pop()
+                step_in_run = step - first_step
                 if self.drafted and self.draft_resume_step and step:
                     self.draft_resume_step = step
                 else:
@@ -758,7 +762,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     focus = None
                     review_before = (
                         previous_shot.data
-                        if review_enabled and step == 1 and previous_shot is not None
+                        if review_enabled
+                        and step_in_run == 1
+                        and previous_shot is not None
                         else None
                     )
                     observed_at = None
@@ -929,9 +935,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     self.expected_clicks = self.expected_round(pattern, fence)
                 else:
                     self.expected_clicks = ()
-                if review_enabled and step <= 2:
+                if review_enabled and step_in_run <= 2:
                     context = (self.page, fence if DESKTOP else self.page.url)
-                    if step == 0:
+                    if step_in_run == 0:
                         review_context = context
                     elif context != review_context:
                         review_enabled = False
