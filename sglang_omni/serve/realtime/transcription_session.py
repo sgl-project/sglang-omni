@@ -14,7 +14,7 @@ from typing import Protocol
 import numpy as np
 from fastapi import WebSocket
 from pydantic import ValidationError
-from starlette.websockets import WebSocketState
+from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from sglang_omni.audio.vad import (
     VAD_FRAME_SAMPLES,
@@ -205,10 +205,17 @@ class RealtimeTranscriptionSession:
 
     async def run(self) -> None:
         await self.send(TranscriptionSessionCreated(session=self.session_object()))
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                await self.receive_events(tasks)
+        except* WebSocketDisconnect:
+            pass
+
+    async def receive_events(self, tasks: asyncio.TaskGroup | None = None) -> None:
         while True:
             message = await self.websocket.receive()
             if message["type"] == "websocket.disconnect":
-                break
+                raise WebSocketDisconnect()
             else:
                 pass
             if message["type"] != "websocket.receive":
@@ -231,9 +238,15 @@ class RealtimeTranscriptionSession:
                 continue
             else:
                 pass
-            await self.dispatch(payload)
+            await self.dispatch(payload, tasks=tasks)
+            if tasks is not None and self.state is SessionState.INPUT_DONE:
+                return
+            else:
+                pass
 
-    async def dispatch(self, payload: dict[str, object]) -> None:
+    async def dispatch(
+        self, payload: dict[str, object], *, tasks: asyncio.TaskGroup | None = None
+    ) -> None:
         if self.state is SessionState.CLOSED:
             return
         else:
@@ -259,6 +272,11 @@ class RealtimeTranscriptionSession:
                 f"{event.type} is not accepted after transcription.done.",
             )
             return
+        else:
+            pass
+        if tasks is not None and isinstance(event, TranscriptionDone):
+            # note (shichangs): Transfer the sole reader before waiting on the final decode so a disconnect cancels the wait.
+            tasks.create_task(self.receive_events())
         else:
             pass
         try:

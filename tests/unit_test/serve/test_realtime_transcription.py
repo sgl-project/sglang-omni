@@ -29,9 +29,20 @@ class RecordingWebSocket:
 
     def __init__(self) -> None:
         self.events: list[dict[str, Any]] = []
+        self.incoming: asyncio.Queue[dict[str, str]] = asyncio.Queue()
+        self.sent_types: asyncio.Queue[str] = asyncio.Queue()
+
+    async def receive(self) -> dict[str, str]:
+        return await self.incoming.get()
 
     async def send_text(self, payload: str) -> None:
         self.events.append(json.loads(payload))
+        self.sent_types.put_nowait(self.events[-1]["type"])
+
+    async def wait_for_event(self, event_type: str) -> None:
+        async with asyncio.timeout(2):
+            while await self.sent_types.get() != event_type:
+                pass
 
     async def close(self) -> None:
         self.application_state = WebSocketState.DISCONNECTED
@@ -279,6 +290,50 @@ async def test_events_after_done_are_rejected(monkeypatch: pytest.MonkeyPatch) -
     assert session.decode_worker_task is worker
     assert len(client.calls) == 1
     await session.teardown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect_early", [True, False])
+async def test_receive_during_final_decode(
+    monkeypatch: pytest.MonkeyPatch, disconnect_early: bool
+) -> None:
+    """A blocked final decode prevented the session from seeing disconnects or late input."""
+    session, websocket, _ = await make_session(monkeypatch)
+    client = BlockingClient()
+    monkeypatch.setattr(session, "client", client)
+    audio = audio_event(make_pcm(0.25))
+    done = {"type": "websocket.receive", "text": '{"type":"transcription.done"}'}
+    websocket.incoming.put_nowait(
+        {"type": "websocket.receive", "text": json.dumps(audio)}
+    )
+    websocket.incoming.put_nowait(done)
+
+    running = asyncio.create_task(session.run())
+    try:
+        await asyncio.wait_for(client.started.wait(), timeout=2)
+        if not disconnect_early:
+            websocket.incoming.put_nowait(done)
+            await websocket.wait_for_event("error")
+            assert websocket.events[-1]["error"]["code"] == "input_already_done"
+            client.release.set()
+            await websocket.wait_for_event("transcription.completed")
+            websocket.incoming.put_nowait(done)
+            await websocket.wait_for_event("error")
+            assert websocket.events[-1]["error"]["code"] == "input_already_done"
+        else:
+            pass
+        websocket.incoming.put_nowait({"type": "websocket.disconnect"})
+        await asyncio.wait_for(running, timeout=2)
+    finally:
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+        await session.teardown()
+
+    assert len(client.calls) == 1
+    assert client.aborted == (client.calls if disconnect_early else [])
+    assert session.decode_worker_task.done()
+    sent_types = [event["type"] for event in websocket.events]
+    assert sent_types.count("transcription.completed") == (0 if disconnect_early else 1)
 
 
 @pytest.mark.asyncio
