@@ -1143,6 +1143,49 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e["text"] for e in finals], ["Read this.", "Next."])
         self.assertNotEqual(finals[0]["caption_id"], finals[1]["caption_id"])
 
+    async def test_stop_mid_continuation_keeps_completed_words(self) -> None:
+        """Stopping a continuation lost the finished words when ASR beat the endpoint."""
+        gateway = self.gateway
+        first = "Read the title."
+        joined = "Read the title. Then read the date."
+
+        with (
+            patched("session", "SPECULATE", False),
+            patch.object(gateway, "start_connecting"),
+            patch.object(
+                gateway,
+                "transcribe",
+                side_effect=[
+                    first,
+                    "Then read the date.",
+                    joined,
+                    "And",
+                    joined + " And",
+                    "Next.",
+                ],
+            ) as transcribe,
+        ):
+            for finished in (True, True, False, True):
+                self.started.clear()
+                await self.start_partial_utterance()
+                await asyncio.wait_for(self.started.wait(), 2)
+                if finished:
+                    for _ in range(3):
+                        await gateway.on_mic(bytes(4096))
+                else:
+                    await gateway.stop("button")
+                    await gateway.stop("button")
+            await gateway.stop("button")
+        finals = [
+            event
+            for call in gateway.broadcast.await_args_list
+            if (event := call.args[0])["type"] == "user_text" and not event["partial"]
+        ]
+        self.assertEqual(transcribe.await_count, 6)
+        self.assertEqual([event["text"] for event in finals], [first, joined, "Next."])
+        self.assertEqual(finals[0]["caption_id"], finals[1]["caption_id"])
+        self.assertNotEqual(finals[1]["caption_id"], finals[2]["caption_id"])
+
     async def test_carried_caption_keeps_the_id_of_the_interrupted_route(self) -> None:
         gateway = self.gateway
         routing_started = asyncio.Event()

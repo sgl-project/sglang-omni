@@ -131,6 +131,18 @@ class Speech:
         else:
             pass
 
+    def finished_caption(self) -> dict[str, object] | None:
+        """Return the unsent transcript only if its own utterance reached silence."""
+        if (
+            self.utterance_final is not None
+            and self.utterance_final.is_set()
+            and self.pending_caption
+            and self.pending_caption[0] is self.pending
+        ):
+            return self.pending_caption[1]
+        else:
+            return None
+
     async def report_interrupted_text(self, text: str) -> None:
         event = {"type": "ignored", "text": text, "reason": "interrupted_by_speech"}
         if self.pending_request is not None:
@@ -582,6 +594,7 @@ class Speech:
                 self.tts_barge_in_speech_seconds = 0.0
                 self.is_tts_interrupted_by_voice = False
                 interrupted_text = self.pending_text
+                carried_caption = self.finished_caption()
                 self.hold(
                     source=None if self.hooks.hears_user else "speech", is_sound=True
                 )
@@ -593,6 +606,7 @@ class Speech:
                 # Only a transcript of the full previous audio can revise its conversation row.
                 if not self.carried or len(self.carried) != len(self.pending_audio):
                     self.speech_caption = self.input_generation
+                    carried_caption = None
                 if not self.carried:
                     self.speech_offer = self.offer
                 else:
@@ -639,8 +653,14 @@ class Speech:
             else:
                 pass
             utterance = self.speech
-            if starting and interrupted_text is not None and self.held_change is None:
-                await self.report_interrupted_text(interrupted_text)
+            if starting:
+                if interrupted_text is not None and self.held_change is None:
+                    await self.report_interrupted_text(interrupted_text)
+                elif carried_caption is not None:
+                    # The joined transcript revises this row only if the continuation finishes.
+                    await self.broadcast(carried_caption)
+                else:
+                    pass
                 if not utterance or self.speech is not utterance:
                     return
                 else:

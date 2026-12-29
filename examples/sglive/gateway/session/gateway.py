@@ -804,7 +804,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.cancel_question()
         stopped_dictation = self.dictating and reason != "superseded"
         plans = []
-        final = self.utterance_final
+        caption = self.finished_caption() if reason == "button" else None
         if reason == "superseded":
             pending = None
         else:
@@ -879,15 +879,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.memory.record(EventKind.INTERRUPTION, reason)
         else:
             pass
-        # The button cancels routing but keeps a finished sentence, even if ASR beat the endpoint.
-        if (
-            reason == "button"
-            and final is not None
-            and final.is_set()
-            and self.pending_caption
-            and self.pending_caption[0] is pending
-        ):
-            await self.broadcast(self.pending_caption[1])
+        if caption is not None:
+            await self.broadcast(caption)
         elif typed_stop is not None:
             # Note (guoeho): A desktop writes directly to the socket. Cancel the task before that write can block.
             await self.broadcast(
