@@ -340,6 +340,69 @@ PAGE_LINES_JS = (
     "+(c.getAttribute('aria-label')||[...(c.labels||[])].map(l=>l.innerText).join(' ')"
     f"||{ROW_TEXT}||c.innerText))].map(l=>l.replace(/\\s+/g,' ').trim()).filter(Boolean)"
 )
+# Whether the value of a field is private: only that there is one goes into the prompt.
+PRIVATE_FIELD_JS = (
+    "const isPrivate=e=>e.type==='password'||/password|one-time-code|\\bcc-/.test(e.getAttribute('autocomplete')||'')||"
+    "/passw|pwd|passcode|\\b(?:pin|otp|cvv|cvc)\\b|(?:card|account).?n(?:o\\b|um)|(?:verification|security|one.?time|login|sms).?code"
+    "|密码|口令|验证码|校验码|安全码|卡号/i.test([e.name,e.id,e.placeholder,e.getAttribute('aria-label'),"
+    "...[...(e.labels||[])].map(l=>l.textContent)].join(' '));"
+)
+# What can be clicked or filled on the screen, one line for each: its middle, kind, name and state.
+LIST_CONTROLS_JS = (
+    f"([most,longest])=>{{{CONTROL_JS}{PRIVATE_FIELD_JS}"
+    f"const listed='{CONTROLS},{CLICKABLE_PARENTS},[role=gridcell],[draggable=true],[contenteditable],video,summary';"
+    "const flat=(t,n=longest)=>{t=String(t||'').replace(/\\s+/g,' ').trim();return t.length>n?t.slice(0,n)+'…':t};"
+    "const points=e=>/pointer|cell|grab/.test(getComputedStyle(e).cursor);"
+    "const parent=e=>e.assignedSlot||e.parentElement||e.getRootNode().host;"
+    # A script's own control shows itself by the cursor, which what is inside it inherits.
+    "const made=e=>points(e)&&parent(e)&&!points(parent(e))&&!up(e,listed);"
+    "const field=e=>e.matches('textarea,[contenteditable],input:not([type=checkbox],[type=radio],[type=button],"
+    "[type=submit],[type=reset],[type=image],[type=range],[type=color],[type=file])');"
+    "const kind=e=>e.matches('select')?'dropdown':e.matches('input[type=range]')?'slider':"
+    "e.matches('input[type=checkbox],input[type=radio]')?e.type:(e.getAttribute('role')||'').replace(/[^a-z]/g,'')||"
+    "(field(e)?'field':e.matches('button,input')?'button':e.matches('a')?'link':e.matches('video')?'video':'item');"
+    "const labelled=e=>(e.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean)"
+    ".map(id=>e.getRootNode().getElementById?.(id)?.textContent||'').join(' ');"
+    "const name=e=>flat(labelled(e))||flat(e.getAttribute('aria-label'))||"
+    # The label around a dropdown holds the text of its options too.
+    "flat([...(e.labels||[])].map(l=>{const c=l.cloneNode(true);c.querySelectorAll('select,textarea').forEach(n=>n.remove());"
+    "return c.textContent}).join(' '))||(field(e)||e.matches('select')?'':flat(renderedText(e)))||"
+    "(e.matches('input[type=button],input[type=submit],input[type=reset]')?flat(e.value):'')||"
+    "flat(e.placeholder||e.title||e.querySelector('[alt],[aria-label]')?.getAttribute('alt')||"
+    "e.querySelector('[aria-label]')?.getAttribute('aria-label')||e.querySelector('svg title')?.textContent||e.name);"
+    "const state=e=>{const s=[],on=a=>e.getAttribute('aria-'+a),box=e.matches('input[type=checkbox],input[type=radio]');"
+    "if(e.matches('select')){s.push('now '+JSON.stringify(flat(e.selectedOptions[0]?.label)));"
+    "const most=100,left=e.options.length-most;"
+    "s.push('options '+[...e.options].slice(0,most).map(o=>flat(o.label)).join(' | ')+(left>0?` | and ${left} more`:''))}"
+    "else if(e.matches('input[type=range]'))s.push(`now ${e.value} (${e.min||0} to ${e.max||100})`);"
+    "else if(field(e)){const v=e.value??e.innerText;"
+    "s.push(isPrivate(e)?(v?'filled':'empty'):flat(v)?'now '+JSON.stringify(flat(v)):'empty')}"
+    "if(box?e.checked:on('checked')==='true')s.push('checked');else if(box||on('checked')==='false')s.push('not checked');"
+    "if(on('pressed'))s.push(on('pressed')==='true'?'on':'off');"
+    "if(on('selected')==='true'||(on('current')||'false')!=='false')s.push('selected');"
+    "if(e.matches('details>summary'))s.push(e.parentElement.open?'open':'closed');"
+    "if(on('expanded'))s.push(on('expanded')==='true'?'open':'closed');"
+    "let focus=document.activeElement;while(focus?.shadowRoot?.activeElement)focus=focus.shadowRoot.activeElement;"
+    "if(focus===e&&e!==document.body)s.push('focused');"
+    "if(e.matches(':disabled')||e.closest('[aria-disabled=\"true\"],[inert]'))s.push('greyed out');return s.join(', ')};"
+    # Of controls with one name, each is told apart by the largest part of the page that has no other of them.
+    "const place=(e,same)=>{let best=null;for(let p=parent(e);p&&p!==document.body;p=parent(p)){"
+    "if(same.some(o=>o!==e&&p.contains(o)))break;best=p}"
+    "const t=best&&flat(best.innerText,1e4);return t&&t.length<=300&&t!==name(e)?flat(t):''};"
+    "const found=[];for(const root of roots())for(const e of root.querySelectorAll('*')){"
+    "if(!e.matches(listed)&&!made(e)||e.matches('body,iframe'))continue;"
+    # A label stands for its box only where the box itself is hidden.
+    "let of=e;if(e.matches('label')){of=e.control;if(!of)continue;const b=rect(of);if(b.width>4&&b.height>4&&open(of,b))continue}"
+    "const r=rect(e);if(r.width<4||r.height<4)continue;const x=r.x+r.width/2,y=r.y+r.height/2;"
+    "if(x<0||y<0||x>=innerWidth||y>=innerHeight||!open(e,r)||found.some(f=>f.of===of))continue;"
+    "const called=name(of)||name(e);"
+    "found.push({of,x,y,name:called})}"
+    "found.sort((a,b)=>Math.abs(a.y-b.y)>8?a.y-b.y:a.x-b.x);const names=new Map();"
+    "for(const f of found)names.set(f.name,[...(names.get(f.name)||[]),f.of]);"
+    "return found.slice(0,most).map(f=>{"
+    "const same=names.get(f.name);const by=same.length>1||!f.name?place(f.of,same):'';"
+    "return [f.x,f.y,kind(f.of),f.name,by,state(f.of)]})}"
+)
 # The kind of control that a click gave the focus to, and where a slider stands, as numbers only: a page must not write into the prompt.
 CLICKED_CONTROL_JS = (
     "point=>{let root=document,e=document.activeElement,hit=document.elementFromPoint(...point);const roots=[];"
@@ -399,6 +462,41 @@ ANY_OPEN_SELECT_JS = (
 AREA_PLACES_JS = (
     f"p=>{{{BIG_JS}const areas=document.elementsFromPoint(...p).map(n=>n.closest('canvas,svg')).filter(n=>n&&big(n));"
     "return [performance.timeOrigin,areas.map(n=>n.getBoundingClientRect()).map(r=>[r.x,r.y,r.width,r.height])]}"
+)
+# How far the page goes on below and above the screen: the page itself, or a part of it that scrolls. That is the part under
+# the pointer, else the one in the middle, else the first that has more; its middle comes last, for the wheel.
+BEYOND_JS = (
+    "()=>{const page=document.scrollingElement,middle=e=>{const r=e.getBoundingClientRect();"
+    "return e===page?[innerWidth/2,innerHeight/2]:[(Math.max(r.left,0)+Math.min(r.right,innerWidth))/2,(Math.max(r.top,0)+Math.min(r.bottom,innerHeight))/2]};"
+    "const more=e=>e.scrollHeight>e.clientHeight+40&&(e===page||/auto|scroll/.test(getComputedStyle(e).overflowY));"
+    "const up=e=>{for(;e&&e!==page;e=e.parentElement)if(more(e))return e;return more(page)?page:null};"
+    "const at=up([...document.querySelectorAll(':hover')].pop()),mid=up(document.elementFromPoint(innerWidth/2,innerHeight/2));"
+    "const e=at&&at!==page?at:mid||[...document.querySelectorAll('body *')].find(n=>more(n)&&n.checkVisibility()"
+    "&&n.contains(document.elementFromPoint(...middle(n))))||page;"
+    "return [Math.round(e.scrollHeight-e.clientHeight-e.scrollTop),Math.round(e.scrollTop),...middle(e)]}"
+)
+# The text above and below what the screen shows of the page and of its parts that scroll, a line for each row, with the
+# values of its fields; and the text of closed parts, one line for each.
+UNSEEN_JS = (
+    f"()=>{{{PRIVATE_FIELD_JS}"
+    "const flat=t=>String(t||'').replace(/\\s+/g,' ').trim();"
+    "const parts=[...document.querySelectorAll('body *')].filter(e=>e.scrollHeight>e.clientHeight+8&&/auto|scroll/.test(getComputedStyle(e).overflowY));"
+    "const walk=document.createTreeWalker(document.body,5),range=document.createRange(),rows={above:[],below:[]};"
+    "for(let n=walk.nextNode(),count=0;n&&count<20000;n=walk.nextNode(),count++){let text='',e=n;"
+    "if(n.nodeType===3){e=n.parentElement;if(!n.data.trim()||e.closest('select,textarea,script,style')||e.closest('details:not([open])')&&!e.closest('summary'))continue;text=flat(n.data)}"
+    "else if(n.matches('select'))text=flat(n.selectedOptions[0]?.label);"
+    "else if(n.matches('input[type=checkbox],input[type=radio]'))text=n.checked?'(checked)':'(not checked)';"
+    "else if(n.matches('textarea,input:not([type=password],[type=hidden])'))text=isPrivate(n)&&n.value?'(filled)':flat(n.value)||'(empty)';else continue;"
+    "if(!text)continue;if(e===n)range.selectNode(n);else range.selectNodeContents(n);const r=range.getBoundingClientRect(),y=r.y+r.height/2;"
+    "if(!r.height||!r.width)continue;let side=y<0?'above':y>=innerHeight?'below':'';"
+    "for(const p of parts)if(!side&&p.contains(e)){const c=p.getBoundingClientRect();side=y<c.top?'above':y>c.bottom?'below':''}"
+    "if(!side||!e.checkVisibility({visibilityProperty:true,opacityProperty:true}))continue;"
+    "const last=rows[side].at(-1);if(last&&Math.abs(last.y-y)<=8)last.text+=' | '+text;else rows[side].push({y,text})}"
+    "const closed=[...document.querySelectorAll('details:not([open])>summary,[aria-expanded=false][aria-controls]')].filter(e=>e.checkVisibility())"
+    ".map(e=>{const part=e.matches('summary')?e.parentElement:document.getElementById(e.getAttribute('aria-controls'));"
+    "const name=flat(e.textContent),text=flat(part?.textContent);return [name,e.matches('summary')?flat(text.slice(name.length)):text]})"
+    ".filter(([,text])=>text).map(([name,text])=>`${name}: ${text.slice(0,400)}`);"
+    "return [...[rows.above,rows.below].map(part=>part.map(r=>r.text)),closed]}"
 )
 # Which of draw, hold and select the page needs. The names of buttons that show only a picture count as its words.
 OFFERS_JS = (

@@ -1604,7 +1604,8 @@ def test_maxlength_stops_typing_before_selection_and_the_next_key(
         assert await page.locator("input,textarea").first.input_value() == "Old"
         assert await page.evaluate("keys") == []
         assert "FAILED:" in texts[1] and "maxlength" in texts[1]
-        assert "key Tab" not in texts[1] and "Old" not in texts[1]
+        done = texts[1].partition("Actions already done")[2]
+        assert "key Tab" not in done and "Old" not in done
 
     run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
 
@@ -1736,7 +1737,8 @@ def test_maxlength_stops_at_a_partial_entry(
         )
         assert values == expected
         assert "FAILED:" in texts[1] and progress in texts[1]
-        assert "key Tab" not in texts[1] and "Keep" not in texts[1]
+        done = texts[1].partition("Actions already done")[2]
+        assert "key Tab" not in done and "Keep" not in done
         actions = [event for event in events if event["type"] == "action"]
         assert [event["status"] for event in actions] == ["failed"]
         assert progress in actions[0]["message"]
