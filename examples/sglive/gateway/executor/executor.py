@@ -354,6 +354,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     is_superseded: bool = field(default=False, init=False)
     # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
     drafted: asyncio.Future[dict | None] | None = None
+    draft_resume_step: int = field(default=0, init=False)
     key_variable: str = "EXECUTOR_API_KEY"
     # A reasoning model's effort level; its thinking comes out of the same max_tokens budget.
     reasoning: str | None = None
@@ -520,11 +521,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             settle_until: float | None = None
             skipped_step, skips = None, 0
             lost_replies = 0
-            terminal_eligible = False
-            steps_left = list(range(MAX_STEPS, -1, -1))
+            # A speculative run reconciles the draft in step zero. A new plan resumes at the first unused step.
+            first_step = self.draft_resume_step if self.drafted is None else 0
+            terminal_eligible = first_step > 0
+            steps_left = list(reversed(range(first_step, MAX_STEPS + 1)))
             while steps_left:
                 await self.drop_drawing()
                 step = steps_left.pop()
+                if self.drafted and self.draft_resume_step and step:
+                    self.draft_resume_step = step
+                else:
+                    pass
                 terminal_only = step == MAX_STEPS
                 self.may_act.be_careful(False)
                 if terminal_only:
@@ -549,7 +556,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     await self.emit(
                         {
                             "type": "phase",
-                            "phase": "verifying" if self.metrics else "observing",
+                            "phase": (
+                                "verifying"
+                                if self.metrics or self.draft_resume_step
+                                else "observing"
+                            ),
                         }
                     )
                 else:
@@ -1517,6 +1528,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 results.append(
                                     f"{line}   SKIPPED: {history[-1]} was done first, look again"
                                 )
+                                terminal_result_count = len(results)
                                 break
                         if (
                             action["action"] in ("progress", "question")
@@ -1790,7 +1802,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             break
                         if action["action"] == "ignore" and (
                             self.accept_request is not None
-                            or (step == 0 and len(calls) == communication_results + 1)
+                            or (
+                                step == first_step
+                                and len(calls) == communication_results + 1
+                            )
                         ):
                             return IGNORED
                         if action["action"] == "cannot":
