@@ -295,7 +295,7 @@ class Front:
         last_front = 0.0
         gate = ChangeGate()
         gated_front = None
-        sent_mic_ms: float | None = None
+        gated_mic_ms: float | None = None
         while True:
             await asyncio.sleep(0.2)
             if not self.clients:
@@ -346,18 +346,18 @@ class Front:
             elif settings.front_frames_on_change:
                 if self.front is not gated_front:
                     # A new session has not seen any screen yet.
-                    gate, gated_front, sent_mic_ms = ChangeGate(), self.front, None
+                    gate, gated_front, gated_mic_ms = ChangeGate(), self.front, None
                 else:
                     pass
-                # Frames are placed on the timeline of the microphone, and a paused one would collect more than the session accepts.
-                is_front_due = self.mic_ms != sent_mic_ms and gate.should_send(
-                    shot, time.monotonic()
+                # The session takes a few frames per second of audio, so frames wait while the microphone is paused.
+                is_front_due = self.mic_ms != gated_mic_ms and gate.should_send(
+                    shot, self.mic_ms / 1000
                 )
+                gated_mic_ms = self.mic_ms
             else:
                 is_front_due = time.monotonic() - last_front >= FRONT_FRAME_PERIOD_S
             if is_front_due:
                 last_front = time.monotonic()
-                sent_mic_ms = self.mic_ms
                 async with screen_upload(self.broadcast):
                     await self.front_send(
                         {

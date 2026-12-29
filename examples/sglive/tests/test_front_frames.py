@@ -70,6 +70,35 @@ def test_a_caret_does_not_hide_a_message() -> None:
     assert len([time for time in times if 8 <= time <= 9]) == 1
 
 
+def test_a_message_beside_a_caret_is_sent() -> None:
+    beside: Box = (106, 284, 118, 318)
+    caret = [screen(CARET), screen(CARET), screen(), screen()]
+    with_message = [
+        screen(CARET, beside),
+        screen(CARET, beside),
+        screen(beside),
+        screen(beside),
+    ]
+    times = sent_at(caret * 10 + with_message * 3)
+    assert len([time for time in times if 8 <= time <= 10]) == 1
+
+
+@pytest.mark.parametrize("captures", [2, 3, 5])
+def test_a_message_that_fades_in_is_sent_before_it_is_gone(captures: int) -> None:
+    fade = [
+        screen(MESSAGE, color=f"#ff{level:02x}{level:02x}")
+        for level in (255 - 255 * step // captures for step in range(1, captures + 1))
+    ]
+    screens = [screen()] * 30 + fade + [fade[-1]] * (13 - captures) + [screen()] * 20
+    gate = ChangeGate()
+    sent = [
+        screenshot
+        for tick, screenshot in enumerate(screens)
+        if gate.should_send(screenshot, tick * TICK_S)
+    ]
+    assert fade[-1] in sent
+
+
 def test_a_screen_that_never_rests_sends_no_more_than_the_timer() -> None:
     moving = [
         screen((tick * 97 % 1100, tick * 61 % 700, tick * 97 % 1100 + 150, 780))
@@ -167,7 +196,20 @@ def test_a_change_during_a_pause_of_the_microphone_is_sent_after_it(
     for left in range(100, 700, 100):
         screens += [screen((left, 100, left + 90, 200))] * 10
     asyncio.run(play(gateway, screens, (10, "pause"), (75, "resume")))
-    first, waiting, latest = images(front)
-    assert first == screen()
-    assert waiting in screens[20:30]
-    assert latest == screens[-1]
+    assert images(front) == [screen(), screens[-1]]
+
+
+@pytest.mark.parametrize("gateway", [True], indirect=True)
+def test_short_resumes_do_not_fill_a_second_of_audio(gateway: Gateway) -> None:
+    """The session accepts four frames per second of audio, however long that second takes."""
+    front = gateway.front
+    screens = [
+        screen((left, 100, left + 90, 200))
+        for left in range(0, 1000, 100)
+        for _ in range(40)
+    ]
+    pauses = [(tick, "pause") for tick in range(1, 400, 5)]
+    resumes = [(tick, "resume") for tick in range(5, 400, 5)]
+    asyncio.run(play(gateway, screens, *pauses, *resumes))
+    audio_seconds = gateway.mic_ms / 1000
+    assert 5 < len(images(front)) <= audio_seconds + 1
