@@ -442,6 +442,7 @@ class FlowBatcher:
             self.slots[request.slot, : request.frames] = request.noise
             self.table_offset(request.num_steps)
             self.active.append(request)
+        self.layout = None
         self.layout_key = None
 
     def remove(self, request_ids: set[str]) -> list[FlowRequest]:
@@ -454,6 +455,7 @@ class FlowBatcher:
             self.free_condition(request.condition_start, int(request.segments.shape[0]))
             request.condition_start = 0
         if removed:
+            self.layout = None
             self.layout_key = None
         else:
             pass

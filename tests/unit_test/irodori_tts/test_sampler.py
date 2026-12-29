@@ -276,6 +276,38 @@ def test_requests_of_very_different_lengths_pack_without_padding() -> None:
     torch.testing.assert_close(finished["short"], alone["short"], atol=1e-4, rtol=1e-4)
 
 
+def test_eager_layout_storage_is_released_when_requests_join_or_leave() -> None:
+    """A changed or idle batch must not keep the previous batch's page tables alive."""
+    model = tiny_model("meanflow")
+    generator = generator_for(model)
+    clip = request([1, 20, 21, 22], seconds=0.6, seed=1, num_steps=4)
+    first, second = generator.prepare([clip, clip], ["first", "second"])
+    batcher = FlowBatcher(
+        model=model, max_requests=2, device=CPU, graph_max_row_frames=0
+    )
+    batcher.admit([first.flow])
+    batcher.step()
+    assert batcher.layout is not None
+    first_pages = weakref.ref(batcher.layout.context.page_tables.untyped_storage())
+    batcher.admit([second.flow])
+    assert first_pages() is None
+
+    batcher.step()
+    assert batcher.layout is not None
+    mixed_pages = weakref.ref(batcher.layout.context.page_tables.untyped_storage())
+    batcher.remove({"unknown"})
+    assert mixed_pages() is not None
+    batcher.remove({"second"})
+    assert mixed_pages() is None
+
+    batcher.step()
+    assert batcher.layout is not None
+    last_pages = weakref.ref(batcher.layout.context.page_tables.untyped_storage())
+    (finished,) = batcher.step()
+    assert finished.request is first.flow
+    assert last_pages() is None
+
+
 def test_persistent_pool_growth_preserves_active_request_outputs() -> None:
     model = tiny_model()
     generator = generator_for(model)
