@@ -335,7 +335,8 @@
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/openbmb.html">OpenBMB</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
-<li class="toctree-l2"><a class="reference internal" href="../cookbook/minicpm_o.html">MiniCPM-o</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/minicpm_o_4_5.html">MiniCPM-o 4.5</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/minicpm_o_5_5.html">MiniCPM-o 5.5</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/voxcpm.html">VoxCPM speech synthesis</a></li>
 </ul>
 </details></li>
@@ -734,10 +735,15 @@
 <td><p>Text, or text and speech</p></td>
 <td><p>Transcription, audio question answering, and speech synthesis</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/minicpm_o.html"><span class="std std-doc">MiniCPM-o</span></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/minicpm_o_4_5.html"><span class="std std-doc">MiniCPM-o 4.5</span></a></p></td>
 <td><p>Text, image, audio, video</p></td>
 <td><p>Text, or text and speech</p></td>
 <td><p>Chat here; live full-duplex calls use <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/minicpm_o_5_5.html"><span class="std std-doc">MiniCPM-o 5.5</span></a></p></td>
+<td><p>Text, image, audio, video</p></td>
+<td><p>Text, or text and speech</p></td>
+<td><p>35B-A3B hybrid backbone; chat, speech, and full-duplex Agent (FC) modes</p></td>
 </tr>
 </tbody>
 </table>
@@ -993,7 +999,7 @@
 <ul class="simple">
 <li><p><a class="reference internal" href="../cookbook/qwen3_omni.html#realtime-speech-with-server-side-turn-detection"><span class="std std-ref">Qwen3-Omni standard speech pipeline</span></a>: turn-based conversation events and server-side turn detection.</p></li>
 <li><p><a class="reference internal" href="../cookbook/qwen3_omni.html#qwen3-omni-persistent-session-stages"><span class="std std-ref">Qwen3-Omni persistent session profile</span></a>: the shared session protocol with persistent KV state.</p></li>
-<li><p><a class="reference internal" href="../cookbook/minicpm_o.html"><span class="std std-doc">MiniCPM-o</span></a>: model-specific full-duplex setup and the shared session protocol.</p></li>
+<li><p><a class="reference internal" href="../cookbook/minicpm_o_4_5.html#full-duplex"><span class="std std-ref">MiniCPM-o 4.5</span></a>: model-specific full-duplex setup and the shared session protocol. <a class="reference internal" href="../cookbook/minicpm_o_5_5.html"><span class="std std-doc">MiniCPM-o 5.5</span></a> adds the Omni Agent (FC) protocol.</p></li>
 </ul>
 <p>Where supported, audio arrives as base64 PCM16 in <code class="docutils literal notranslate"><span class="pre">input_audio_buffer.append</span></code>; client commits or server-side turn detection delimit turns. Native full-duplex deployments have their own turn controls. Setting <code class="docutils literal notranslate"><span class="pre">stream:</span> <span class="pre">true</span></code> on a chat request creates an SSE response, not a realtime session.</p>
 <p>Models that take camera input during a session, such as MiniCPM-o and the Qwen3-Omni session profile, receive frames in <code class="docutils literal notranslate"><span class="pre">sglang.input_image.append</span></code> events. Each event carries a base64 JPEG or PNG in <code class="docutils literal notranslate"><span class="pre">image</span></code> and the frame’s position on the audio timeline in <code class="docutils literal notranslate"><span class="pre">sglang.t_ms</span></code>.</p>

@@ -335,7 +335,8 @@
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/openbmb.html">OpenBMB</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
-<li class="toctree-l2"><a class="reference internal" href="../cookbook/minicpm_o.html">MiniCPM-o</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/minicpm_o_4_5.html">MiniCPM-o 4.5</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/minicpm_o_5_5.html">MiniCPM-o 5.5</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/voxcpm.html">VoxCPM speech synthesis</a></li>
 </ul>
 </details></li>
@@ -850,7 +851,7 @@
 <p>A session server accepts only realtime sessions; serve the model’s default pipeline for chat completions, <code class="docutils literal notranslate"><span class="pre">/generate</span></code> or offline recordings.</p>
 <section id="native-full-duplex-minicpm-o">
 <h3>Native Full Duplex: MiniCPM-o<a class="headerlink" href="#native-full-duplex-minicpm-o" title="Link to this heading">#</a></h3>
-<p><a class="reference external" href="https://huggingface.co/openbmb/MiniCPM-o-4_5">MiniCPM-o 4.5</a> is served for full duplex with its <code class="docutils literal notranslate"><span class="pre">session</span></code> variant; <a class="reference internal" href="../cookbook/minicpm_o.html"><span class="std std-doc">MiniCPM-o</span></a> covers its installation and chat usage.</p>
+<p><a class="reference external" href="https://huggingface.co/openbmb/MiniCPM-o-4_5">MiniCPM-o 4.5</a> is served for full duplex with its <code class="docutils literal notranslate"><span class="pre">session</span></code> variant; <a class="reference internal" href="../cookbook/minicpm_o_4_5.html"><span class="std std-doc">MiniCPM-o 4.5</span></a> covers its installation and chat usage.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
@@ -933,7 +934,7 @@
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">speech.enable_chunk_npu_graph</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
-<td><p>Opt-in Ascend graph replay for FP32 Speech; requires the graph-compatible Host queues in the <a class="reference internal" href="../cookbook/minicpm_o.html#ascend-npu"><span class="std std-ref">Ascend NPU recipe</span></a></p></td>
+<td><p>Opt-in Ascend graph replay for FP32 Speech; requires the graph-compatible Host queues in the <a class="reference internal" href="../cookbook/minicpm_o_4_5.html#ascend-npu"><span class="std std-ref">Ascend NPU recipe</span></a></p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">speech.chunk_npu_graph_max_streams</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
