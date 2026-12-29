@@ -2363,8 +2363,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 action, number, look
                             )
                             if client_outcome == "declined":
-                                self.declined = True
-                                await self.emit({"type": "declined", "action": action})
+                                await self.decline(action)
                                 return None
                             elif client_outcome in ("stopped", "user_input"):
                                 return None

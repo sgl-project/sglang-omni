@@ -734,6 +734,10 @@ class PageChecks:
         else:
             return True
 
+    async def decline(self, action: dict[str, str | int | float]) -> None:
+        self.declined = True
+        await self.emit({"type": "declined", "action": action})
+
     async def allowed(
         self,
         action: dict,
@@ -840,8 +844,7 @@ class PageChecks:
             )
         )
         if protected and speech is not None and speech.refused:
-            self.declined = True
-            await self.emit({"type": "declined", "action": action})
+            await self.decline(action)
             return False
         elif (
             protected
@@ -974,8 +977,7 @@ class PageChecks:
             else:
                 pass
             if not repeated and not await self.confirm(prompt):
-                self.declined = True
-                await self.emit({"type": "declined", "action": action})
+                await self.decline(action)
                 return False
             else:
                 self.confirmed = True
