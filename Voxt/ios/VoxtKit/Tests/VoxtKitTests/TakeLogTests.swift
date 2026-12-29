@@ -28,6 +28,7 @@ extension LocalEnginesTests {
         await session.start()
         session.cancel()
         await session.settled()
+        log.flush()
 
         let text = try String(contentsOf: file, encoding: .utf8)
         #expect(!text.contains("private"))
