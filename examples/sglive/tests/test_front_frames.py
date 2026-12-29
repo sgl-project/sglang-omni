@@ -355,3 +355,37 @@ def test_short_resumes_do_not_fill_a_second_of_audio(gateway: Gateway) -> None:
     audio_seconds = gateway.mic_ms / 1000
     # Every change here is small, so each frame after the first has a close-up.
     assert 10 < len(images(front)) <= 2 * (audio_seconds + 1)
+
+
+@pytest.mark.parametrize("gateway", [True], indirect=True)
+def test_change_mode_skips_screenshots_while_the_microphone_is_paused(
+    gateway: Gateway,
+) -> None:
+    """With no preview viewer, change mode must not keep taking discarded screenshots while muted."""
+    asyncio.run(play(gateway, [screen()] * 30, (2, "pause")))
+    assert gateway.tabs.page.screenshot.await_count == 2
+
+
+@pytest.mark.parametrize("gateway", [False], indirect=True)
+@pytest.mark.parametrize("failure", ["error", "url_change"])
+def test_the_timer_retries_a_due_frame_after_capture_failure_or_url_change(
+    gateway: Gateway, failure: str
+) -> None:
+    """A failed or stale capture right before pausing must retry instead of dropping the due frame."""
+    page = gateway.tabs.page
+    shot = screen(MESSAGE)
+    calls = 0
+
+    async def capture(**_: object) -> bytes:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            if failure == "error":
+                raise RuntimeError("capture failed")
+            page.url = "https://example.com"
+        return shot
+
+    page.screenshot.side_effect = capture
+    asyncio.run(play(gateway, [shot] * 5, (1, "pause")))
+    assert images(gateway.front) == [shot]
+    assert page.screenshot.await_count == 2

@@ -321,15 +321,21 @@ class Front:
                 gate, gated_mic_ms = ChangeGate(), None
             else:
                 pass
+            sample_mic_ms = self.mic_ms
             is_timer_due = (
                 time.monotonic() - last_front >= FRONT_FRAME_PERIOD_S
-                and self.mic_ms != heard_mic_ms
-                and self.mic_ms > next_frame_after_ms
+                and sample_mic_ms != heard_mic_ms
+                and sample_mic_ms > next_frame_after_ms
             )
-            heard_mic_ms = self.mic_ms
+            if not is_timer_due:
+                heard_mic_ms = sample_mic_ms
             if not preview and (
                 not self.front
-                or (not settings.front_frames_on_change and not is_timer_due)
+                or (
+                    sample_mic_ms == gated_mic_ms
+                    if settings.front_frames_on_change
+                    else not is_timer_due
+                )
             ):
                 continue
             try:
@@ -358,13 +364,14 @@ class Front:
                 images = []
             elif settings.front_frames_on_change:
                 # The session takes a few frames per second of audio, so frames wait while the microphone is paused.
-                if self.mic_ms != gated_mic_ms:
-                    images = gate.frames_to_send(shot, self.mic_ms / 1000)
+                if sample_mic_ms != gated_mic_ms:
+                    images = gate.frames_to_send(shot, sample_mic_ms / 1000)
                 else:
                     images = []
-                gated_mic_ms = self.mic_ms
+                gated_mic_ms = sample_mic_ms
             elif is_timer_due:
                 images = [shot]
+                heard_mic_ms = sample_mic_ms
             else:
                 images = []
             if images:
