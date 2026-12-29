@@ -32,6 +32,16 @@ func scaledCardFrame(frame mygo.Rectangle, scale float64) mygo.Rectangle {
 	return frame
 }
 
+// cardScreenDelta converts native screen-point pointer travel to the card
+// units scaledCardFrame and scaledCardView use. Content drags are already in
+// card units; only native cursor travel needs this inverse conversion.
+func cardScreenDelta(delta int, scale float64) int {
+	if scale <= 0 || scale == 1 {
+		return delta
+	}
+	return int(math.Round(float64(delta) / scale))
+}
+
 // scaledCardView draws view at Appearance.Scale. The native window is
 // scaledCardFrame; this lays the base card out at windowSize/scale and then
 // scales it back. MyGo applies the transform to drawing and hit testing.

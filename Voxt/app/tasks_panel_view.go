@@ -121,7 +121,8 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 			actions.endTaskPanelDrag()
 		}
 		actions.panelHovered(face.Hovered())
-		if b := face.Bounds(); !state.Open && b.W > 0 {
+		// The native window is scaled for drawing; the measured base size is not.
+		if b := face.LayoutBounds(); !state.Open && b.W > 0 {
 			actions.measureTaskCapsule(b.W, b.H)
 		}
 	})

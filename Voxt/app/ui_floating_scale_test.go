@@ -1,9 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -82,5 +84,149 @@ func TestSessionCardsFollowAppearanceScale(t *testing.T) {
 	large := textAt(1.25)
 	if large.H < base.H*1.2 {
 		t.Fatalf("the card text did not follow Appearance scale: base %.2f, 125%% %.2f", base.H, large.H)
+	}
+}
+
+var scaleGeometryScales = []float64{0.9, 1, 1.25}
+
+// scaleGeometryCard isolates the shared native resize path without creating
+// platform windows. Its frame is in card units, as every real floatingCard's is.
+type scaleGeometryCard struct {
+	resize cardResize
+	base   mygo.Rectangle
+}
+
+func (c *scaleGeometryCard) resizing() *cardResize { return &c.resize }
+func (c *scaleGeometryCard) face() (mygo.Rectangle, int, int) {
+	return c.base, c.base.Width, c.base.Height
+}
+func (c *scaleGeometryCard) minFace() (int, int)   { return 0, 0 }
+func (c *scaleGeometryCard) sizeKey() string       { return "" }
+func (c *scaleGeometryCard) placed(mygo.Rectangle) {}
+func (c *scaleGeometryCard) sync()                 {}
+
+// TestScaledCardNativeResizeSync: a native cursor travels in screen points;
+// the size stored for a card is in card units. The scaled edge must follow the
+// pointer by the same number of screen points at every Appearance scale.
+func TestScaledCardNativeResizeSync(t *testing.T) {
+	for _, scale := range scaleGeometryScales {
+		t.Run(fmt.Sprintf("scale-%.2f", scale), func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			a.prefs.Appearance.Scale = scale
+			a.ov.native = true
+			cursor := mygo.Point{X: 500, Y: 400}
+			oldCursor := overlayCursor
+			overlayCursor = func() mygo.Point { return cursor }
+			t.Cleanup(func() { overlayCursor = oldCursor })
+
+			for _, edges := range []uint8{cardEdgeRight | cardEdgeBottom, cardEdgeLeft | cardEdgeTop} {
+				cursor = mygo.Point{X: 500, Y: 400}
+				card := &scaleGeometryCard{base: mygo.Rectangle{X: 100, Y: 100, Width: 400, Height: 300}}
+				a.resizeCardBy(card, edges, 0, 0)
+				cursor.X, cursor.Y = 600, 440
+				if edges&cardEdgeLeft != 0 {
+					cursor.X, cursor.Y = 400, 360
+				}
+				a.resizeCardBy(card, edges, 0, 0)
+				from := scaledCardFrame(card.base, scale)
+				resized := card.base
+				resized.Width, resized.Height = card.resize.frame.W, card.resize.frame.H
+				got := scaledCardFrame(card.resize.resizedFrame(resized), scale)
+				if abs(got.Width-from.Width-100) > 1 || abs(got.Height-from.Height-40) > 1 ||
+					edges&cardEdgeLeft == 0 && (got.X != from.X || got.Y != from.Y) {
+					t.Errorf("edges %d: native frame %+v -> %+v, want a 100 x 40 point resize (base %+v)", edges, from, got, card.base)
+				}
+			}
+		})
+	}
+}
+
+// TestScaledCardMenuStaysClearOfCard: the language menu is its own unscaled
+// native window, but its visible face is placed from the card's scaled frame.
+func TestScaledCardMenuStaysClearOfCard(t *testing.T) {
+	for _, scale := range scaleGeometryScales {
+		t.Run(fmt.Sprintf("scale-%.2f", scale), func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			a.updateSettings(func(s *settings.Settings) {
+				s.Appearance.Scale = scale
+				s.Overlay.Position = "top"
+			})
+			snap(a, session.Snapshot{ID: "menu-scale", Kind: store.KindTranslate, State: session.Done, Card: true,
+				Delivery: deliver.ReasonCard, TargetLanguage: "zh-Hans", Result: "菜单不应遮挡卡片。"})
+			a.toggleLangMenu()
+			if !a.voiceOpensDown(a.ov.area) || !a.ov.lang.shown {
+				t.Fatalf("the test needs a card opening down with its menu shown: down=%t shown=%t", a.voiceOpensDown(a.ov.area), a.ov.lang.shown)
+			}
+			card := scaledCardFrame(a.ov.frame, scale)
+			pad := scaledCardFrame(mygo.Rectangle{Width: layout.Pad, Height: layout.Pad}, scale)
+			visibleBottom := card.Y + card.Height - pad.Height
+			menu := a.ov.lang.frame
+			visibleTop := menu.Y + layout.Pad
+			if visibleTop < visibleBottom {
+				t.Errorf("menu face starts at y=%d, before the scaled card face bottom %d (card %+v, menu %+v)", visibleTop, visibleBottom, card, menu)
+			}
+			if menu.Width != ovLangW+2*layout.Pad {
+				t.Errorf("menu width = %d, want its own unscaled width %d", menu.Width, ovLangW+2*layout.Pad)
+			}
+		})
+	}
+}
+
+// TestScaledCardsStayOnScreen: clamping uses the size the native window will
+// actually have, including the result stack's top-right anchor and a card that
+// opens up from the bottom of the display.
+func TestScaledCardsStayOnScreen(t *testing.T) {
+	area := mygo.Rectangle{Y: 25, Width: 1440, Height: 875}
+	for _, scale := range scaleGeometryScales {
+		t.Run(fmt.Sprintf("scale-%.2f", scale), func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			a.prefs.Appearance.Scale = scale
+			for _, test := range []struct {
+				name  string
+				frame mygo.Rectangle
+			}{
+				{name: "result-stack", frame: a.onScreen(taskResultFrame(area, 1), area)},
+				{name: "bottom-card", frame: a.voiceFrame(area, 372, 600)},
+			} {
+				native := scaledCardFrame(test.frame, scale)
+				if native.X < area.X-layout.Pad || native.Y < area.Y-layout.Pad ||
+					native.X+native.Width > area.X+area.Width+layout.Pad || native.Y+native.Height > area.Y+area.Height+layout.Pad {
+					t.Errorf("%s at scale %.2f is outside the work area: native %+v, area %+v (logical %+v)", test.name, scale, native, area, test.frame)
+				}
+			}
+		})
+	}
+}
+
+// TestScaledFoldedCapsuleUsesLayoutBounds: measureTaskCapsule stores a base
+// size for panelFrame, so the production view must measure before MyGo's scale
+// transform, not after it.
+func TestScaledFoldedCapsuleUsesLayoutBounds(t *testing.T) {
+	for _, scale := range scaleGeometryScales {
+		t.Run(fmt.Sprintf("scale-%.2f", scale), func(t *testing.T) {
+			r := newPanelRig(t)
+			a := r.a
+			a.updateSettings(func(s *settings.Settings) { s.Appearance.Scale = scale })
+			state := a.taskPanelModel(r.clock)
+			base := hudTester(func(c *ui.Context) {
+				taskPanelView(c, &state, a, &a.tasksUI, taskPanelLook{Radius: 16, Alpha: 0.92})
+			}, 600, 200)
+			frames(base)
+			wantW, wantH := a.panel.win.capsuleW, a.panel.win.capsuleH
+			if wantW <= 0 || wantH <= 0 {
+				t.Fatalf("the unscaled capsule was not measured: %d x %d", wantW, wantH)
+			}
+
+			a.panel.win.capsuleW, a.panel.win.capsuleH = 0, 0
+			scaled := hudTester(func(c *ui.Context) {
+				scaledCardView(scale, func(c *ui.Context) {
+					taskPanelView(c, &state, a, &a.tasksUI, a.taskPanelLook())
+				})(c)
+			}, 600, 200)
+			frames(scaled)
+			if a.panel.win.capsuleW != wantW || a.panel.win.capsuleH != wantH {
+				t.Errorf("scaled measurement stored %d x %d, want the base %d x %d", a.panel.win.capsuleW, a.panel.win.capsuleH, wantW, wantH)
+			}
+		})
 	}
 }
