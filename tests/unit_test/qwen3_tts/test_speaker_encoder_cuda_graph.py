@@ -175,7 +175,7 @@ def test_runner_reports_why_it_has_no_graphs(
     disable_reason: str,
 ) -> None:
     monkeypatch.setattr(
-        speaker_encoder_cuda_graph, "supports_device_streams", lambda device: True
+        speaker_encoder_cuda_graph, "has_device_streams", lambda device: True
     )
     monkeypatch.setattr(
         speaker_encoder_cuda_graph.current_platform,

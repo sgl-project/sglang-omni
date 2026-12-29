@@ -19,7 +19,7 @@ from sglang_omni.models.qwen3_tts.reference_encoder_cuda_graph import (
 )
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import ReplayableGraph
-from sglang_omni.utils.device import device_guard, supports_device_streams
+from sglang_omni.utils.device import device_guard, has_device_streams
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +203,7 @@ class Qwen3TTSSpeakerEncoderCudaGraphRunner:
         graph_backend = current_platform.get_device_graph_backend(param.device)
         if not buckets:
             return
-        elif not supports_device_streams(param.device) or graph_backend is None:
+        elif not has_device_streams(param.device) or graph_backend is None:
             self.disable_reason = f"no graph backend on {param.device.type}"
             return
         else:

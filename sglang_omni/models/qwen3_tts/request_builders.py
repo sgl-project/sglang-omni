@@ -1056,7 +1056,7 @@ class Qwen3TTSAdhocReferenceInput:
 
 
 def new_encode_stream(device: torch.device) -> torch.Stream | None:
-    if not supports_device_streams(device):
+    if not has_device_streams(device):
         return None
     else:
         pass
@@ -1067,7 +1067,7 @@ def record_ref_code_consumer_stream(ref_code: torch.Tensor) -> torch.Tensor:
     # note (luojiaxuan): reference codes may be allocated on the batcher's
     # private stream; register the consumer stream with the caching allocator
     # so a later batch cannot recycle the block while reads are still queued.
-    if isinstance(ref_code, torch.Tensor) and supports_device_streams(ref_code.device):
+    if isinstance(ref_code, torch.Tensor) and has_device_streams(ref_code.device):
         ref_code.record_stream(
             torch.get_device_module(ref_code.device).current_stream(ref_code.device)
         )

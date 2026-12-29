@@ -7,6 +7,7 @@ import sys
 import types
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -23,6 +24,7 @@ from transformers.models.mimi.modeling_mimi import (
 from sglang_omni.models.qwen3_tts import request_builders as qwen3_request_builders
 from sglang_omni.models.qwen3_tts import stages as qwen3_stages
 from sglang_omni.models.qwen3_tts.reference_encoder_cuda_graph import (
+    CapturedEncoderGraph,
     Qwen3TTSReferenceEncoderCudaGraphRunner,
     exact_length_encode,
     pad_convs_by_integers,
@@ -284,6 +286,31 @@ def test_smallest_bucket_picks_the_first_bucket_that_fits() -> None:
     assert smallest_bucket(1, (32, 48, 64)) == 32
     assert smallest_bucket(65, (32, 48, 64)) is None
     assert smallest_bucket(3, ()) is None
+
+
+def test_npu_reference_replay_requires_exact_frames_and_clears_partial_frames(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shorter clip must not inherit samples from the previous reference."""
+    runner = Qwen3TTSReferenceEncoderCudaGraphRunner(
+        MimiModel(small_mimi_config()),
+        hop=HOP,
+        num_quantizers=1,
+        bucket_frames=(4,),
+        stream=torch.cpu.Stream(),
+    )
+    monkeypatch.setattr(runner, "device", SimpleNamespace(type="npu"))
+    waveform = torch.zeros(1, 1, 4 * HOP)
+    codes = torch.zeros(1, 1, 4)
+    graph = Mock()
+    graph.replay.side_effect = lambda: codes.copy_(waveform[..., HOP - 1 :: HOP])
+    runner.graphs[4] = CapturedEncoderGraph(graph, waveform, codes)
+
+    assert runner.encode(torch.ones(3 * HOP)) is None
+    full = runner.encode(torch.ones(4 * HOP))
+    partial = runner.encode(torch.ones(3 * HOP + 1))
+    assert torch.equal(full, torch.ones(4, 1))
+    assert torch.equal(partial, torch.tensor([[1.0], [1.0], [1.0], [0.0]]))
 
 
 @pytest.mark.accelerator

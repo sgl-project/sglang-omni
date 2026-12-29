@@ -954,7 +954,7 @@ class Qwen3TTSStreamingVocoderScheduler(
             and self.enable_stateful_codec_decoder
             and incremental_codec_cuda_graph
             and incremental_codec_cuda_graph_window_frames
-            and self.device.type == "cuda"
+            and self.device.type in {"cuda", "npu"}
         )
         full_decode_graphs_enabled = bool(
             initial_cuda_graph
