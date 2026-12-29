@@ -321,7 +321,7 @@ def test_drafted_wait_uses_adaptive_observation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
-    run = Run([FIRST, "wait\n", "done fresh"])
+    run = Run([FIRST, "wait\n", "done stale", "done fresh"])
     run.page.is_closed.return_value = False
     adaptive_wait = wait.WaitPace.wait
     released_frames: list[bytes] = []
@@ -338,12 +338,14 @@ def test_drafted_wait_uses_adaptive_observation(
 
     assert asyncio.run(run.answer()) == "fresh"
     assert run.clicks == 1
-    assert len(run.bodies) == 3
+    assert len(run.bodies) == 4
     assert [event["action"]["action"] for event in run.actions] == ["click", "wait"]
     assert [event["drafted"] for event in run.actions] == [False, True]
     assert len(released_frames) == 1
-    actual_image = run.bodies[-1]["messages"][1]["content"][0]["image_url"]["url"]
+    actual_image = run.bodies[-2]["messages"][1]["content"][0]["image_url"]["url"]
     assert actual_image == executor_requests.data_url(released_frames[0])
+    refreshed_image = run.bodies[-1]["messages"][1]["content"][0]["image_url"]["url"]
+    assert refreshed_image == executor_requests.data_url(jpeg(80))
     assert [event["drafted"] for event in run.events("done")] == [False]
 
 

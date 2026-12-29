@@ -25,6 +25,7 @@ from gateway.executor.screen import (
     spatial_visual_change,
 )
 from gateway.executor.targets import changed_under
+from patching import patch_all
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Locator, Page, async_playwright
@@ -1433,7 +1434,7 @@ def test_releasing_frame_is_handed_to_next_decision_once(
                 first_count, second_count = wait_capture_counts
                 assert first_count in (1, 2) and second_count == 1
                 assert captured[0] == frames[0]
-                assert captured[first_count:] == released
+                assert captured[first_count:] == released + [released[-1]]
                 assert accelerated_delays == [0]
             elif invalidation == "quiet":
                 assert released == []
@@ -1885,5 +1886,166 @@ def test_a_scroll_on_a_page_that_hangs_still_succeeds():
             started = time.perf_counter()
             await runner.execute({"action": "scroll", "dy": 300})
             assert time.perf_counter() - started < 3
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "unchanged",
+        "changed",
+        "navigation",
+        "permission",
+        "unavailable",
+        "stop",
+        "slow-unchanged",
+        "slow-changed",
+        "popup-before",
+        "popup-during",
+    ],
+)
+def test_pure_wait_terminal_freshness(monkeypatch, scenario):
+    async def run():
+        html = """<body style="margin:0;background:red">
+        <button style="position:absolute;left:45%;top:45%;width:10%;height:10%"
+        onclick="window.finished=true;document.body.style.background='white'">Finish</button>
+        </body>"""
+        async with browser_page(html) as page:
+            runner = runner_for(page)
+            frames, releases, refreshes, events, normal_shots = [], [], [], [], []
+            capture = browser.WaitCapture.capture
+            adaptive = wait.WaitPace.wait
+            screenshot = runner.screenshot
+            proposing = False
+            popup = None
+            if scenario in ("popup-before", "popup-during"):
+                popup = await page.context.new_page()
+                await popup.set_content("<body style='background:lime'>Popup")
+
+            async def normal_screenshot():
+                if popup is not None and popup in runner.tabs.opening:
+                    runner.tabs.opening.remove(popup)
+                    runner.tabs.opened.append(popup)
+                    runner.tabs.follow()
+                shot = await screenshot()
+                if len(frames) == 2:
+                    normal_shots.append(shot)
+                return shot
+
+            async def emit(event):
+                events.append(event)
+
+            async def observe(self, capture):
+                first = True
+
+                async def capture_transition(deadline):
+                    nonlocal first
+                    sample = await capture(deadline)
+                    if first:
+                        first = False
+                        await page.evaluate("document.body.style.background = 'blue'")
+                    return sample
+
+                result = await adaptive(self, capture_transition)
+                releases.append(result)
+                return result
+
+            async def probe(self, deadline):
+                nonlocal proposing
+                if proposing or (scenario == "changed" and len(frames) == 2):
+                    proposing = False
+                    if scenario == "unavailable":
+                        refreshes.append(None)
+                        return None
+                    sample = await capture(self, deadline)
+                    assert sample is not None
+                    if scenario in ("slow-unchanged", "slow-changed"):
+                        self.started_at -= 0.2
+                        assert not self.reusable(
+                            page, runner.tabs.generation, runner.may_act.generation
+                        )
+                        assert time.monotonic() < deadline
+                    elif scenario == "popup-during":
+                        runner.tabs.opening.add(popup)
+                    refreshes.append(sample)
+                    return sample
+                return await capture(self, deadline)
+
+            async def deltas(self, client, image, text):
+                nonlocal proposing
+                proposing = False
+                frames.append(base64.b64decode(image.split(",", 1)[1]))
+                if len(frames) == 1:
+                    yield "wait\n"
+                elif len(frames) == 2:
+                    assert frames[-1] == releases[0].data
+                    if scenario in ("changed", "slow-changed"):
+                        await page.evaluate("document.body.style.background = 'lime'")
+                    elif scenario == "navigation":
+                        await page.goto(
+                            "data:text/html,<body style='background:lime'>New"
+                        )
+                    elif scenario == "permission":
+                        runner.may_act.clear()
+                        runner.may_act.set()
+                    elif scenario == "stop":
+                        runner.stopped.set()
+                    elif scenario == "popup-before":
+                        runner.tabs.opening.add(popup)
+                    proposing = True
+                    yield (
+                        "progress Checking the result\nnote Finish button appeared\ndone old answer\n"
+                        if scenario in ("changed", "slow-changed")
+                        else "done old answer\n"
+                    )
+                elif scenario in ("changed", "slow-changed") and len(frames) == 3:
+                    if scenario == "slow-changed":
+                        assert len(normal_shots) == 1
+                        assert frames[-1] == normal_shots[0]
+                    else:
+                        assert frames[-1] == refreshes[0].data
+                    assert any(
+                        text == "Finish button appeared" for _, text in runner.notes
+                    )
+                    assert any(
+                        e.get("kind") == "progress"
+                        and e.get("text") == "Checking the result"
+                        for e in events
+                    )
+                    assert not any(e.get("status") == "completed" for e in events)
+                    yield "click 500 500 Finish\n"
+                else:
+                    if scenario in ("changed", "slow-changed"):
+                        assert await page.evaluate("window.finished === true")
+                    yield "done new answer\n"
+
+            runner.emit = emit
+            monkeypatch.setattr(executor, "CHECKS", False)
+            patch_all(monkeypatch, "executor", "NOTES", True)
+            monkeypatch.setattr(wait.WaitPace, "wait", observe)
+            monkeypatch.setattr(browser.WaitCapture, "capture", probe)
+            monkeypatch.setattr(runner, "screenshot", normal_screenshot)
+            monkeypatch.setattr(Executor, "deltas", deltas)
+            result = await runner.run("Finish when ready")
+            if scenario in ("unchanged", "slow-unchanged"):
+                assert result == "old answer" and len(frames) == 2
+                assert len(refreshes) == 1
+                assert not normal_shots
+            elif scenario == "stop":
+                assert result is None and len(frames) == 2 and not refreshes
+                assert not any(e.get("status") == "completed" for e in events)
+            else:
+                assert result == "new answer" and len(frames) >= 3
+                assert not any(
+                    e.get("status") == "completed" and e.get("answer") == "old answer"
+                    for e in events
+                )
+                assert len(refreshes) == int(
+                    scenario
+                    in ("changed", "slow-changed", "unavailable", "popup-during")
+                )
+                if scenario in ("slow-changed", "popup-before", "popup-during"):
+                    assert len(normal_shots) == 1 and frames[2] == normal_shots[0]
 
     asyncio.run(run())

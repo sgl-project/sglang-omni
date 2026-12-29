@@ -670,13 +670,18 @@ class WaitCapture:
         self.started_at, self.capture_revision = started_at, revision
         return ScreenSample(jpeg)
 
-    def reusable(self, page: Page, tab_generation: int, permission: int) -> bool:
+    def matches_surface(self, page: Page, tab_generation: int, permission: int) -> bool:
         return (
             page is self.page
             and not page.is_closed()
             and self.tab_generation == tab_generation
             and self.permission == permission
             and self.revision == self.capture_revision
+        )
+
+    def reusable(self, page: Page, tab_generation: int, permission: int) -> bool:
+        return (
+            self.matches_surface(page, tab_generation, permission)
             and 0 <= time.monotonic() - self.started_at <= 0.1
         )
 
