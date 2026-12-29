@@ -160,7 +160,7 @@ def tiny_audio_mm_model() -> FunAsrNanoForConditionalGeneration:
 def audio_item(
     feature: torch.Tensor, length: int, *, hash_id: int
 ) -> MultimodalDataItem:
-    # feature: [1, D, T]; mask marks the first ``length`` frames valid.
+    # feature: [1, D, T]; mask marks the first length frames valid.
     t = feature.shape[-1]
     mask = torch.zeros((1, t), dtype=torch.long)
     mask[0, :length] = 1

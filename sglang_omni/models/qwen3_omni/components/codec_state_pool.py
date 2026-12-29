@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import torch
-from sglang.srt.utils.common import is_pin_memory_available
+from sglang.srt.utils import is_pin_memory_available
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -21,6 +21,16 @@ class CodecStateSpec:
     num_key_value_heads: int
     head_dim: int
     retained_context: int
+
+    def bytes_per_slot(self, *, ring_frames: int, dtype: torch.dtype) -> int:
+        history_elements = sum(
+            channels * length
+            for _, channels, length in (*self.conv_histories, *self.transconv_overlaps)
+        )
+        ring_elements = (
+            2 * self.num_layers * ring_frames * self.num_key_value_heads * self.head_dim
+        )
+        return (history_elements + ring_elements) * dtype.itemsize + torch.long.itemsize
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -108,11 +118,7 @@ class CodecStatePool:
         ]
         self.values = [torch.zeros_like(ring) for ring in self.keys]
         self.frame_positions = torch.zeros(total_slots, device=device, dtype=torch.long)
-        self.bytes_per_slot = dtype.itemsize * (
-            sum(pool[0].numel() for pool in self.histories.values())
-            + sum(pool[0].numel() for pool in self.overlaps.values())
-            + 2 * spec.num_layers * ring_frames * ring_width
-        )
+        self.bytes_per_slot = spec.bytes_per_slot(ring_frames=ring_frames, dtype=dtype)
 
     def available_size(self) -> int:
         return len(self.free_slots)

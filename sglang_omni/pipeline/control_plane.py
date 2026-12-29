@@ -52,10 +52,34 @@ def serialize_message(msg: ControlMessage) -> bytes:
     return msgpack.packb(msg.to_dict(), use_bin_type=True)
 
 
-def deserialize_message(data: bytes) -> ControlMessage:
+def deserialize_message(data: bytes | memoryview) -> ControlMessage:
     """Deserialize bytes to a message."""
     d = msgpack.unpackb(data, raw=False)
     return parse_message(d)
+
+
+def decode_frames(frames: list[zmq.Frame]) -> ControlMessage:
+    """Restore an optional PCM attachment from the same atomic ZeroMQ message."""
+    message = deserialize_message(frames[0].buffer)
+    if len(frames) == 1:
+        return message
+    elif len(frames) != 2:
+        raise ValueError("Expected one control frame and one audio frame")
+    elif isinstance(message, CompleteMessage):
+        payload = message.result
+    elif isinstance(message, StreamMessage):
+        payload = message.chunk
+    else:
+        raise ValueError("Unexpected audio frame for a control message")
+    if (
+        not isinstance(payload, dict)
+        or "audio_data" not in payload
+        or payload["audio_data"] is not None
+    ):
+        raise ValueError("Missing audio frame placeholder")
+    else:
+        payload["audio_data"] = frames[1].bytes
+        return message
 
 
 class ControlPlaneContext:
@@ -108,8 +132,26 @@ class PushSocket:
             raise RuntimeError("Socket not connected")
         else:
             pass
-        data = serialize_message(msg)
-        pending = self.socket.send(data)
+        if isinstance(msg, CompleteMessage):
+            payload = msg.result
+        elif isinstance(msg, StreamMessage):
+            payload = msg.chunk
+        else:
+            payload = None
+        audio = payload.get("audio_data") if isinstance(payload, dict) else None
+        if (
+            isinstance(audio, (bytes, memoryview))
+            and len(audio) >= zmq.COPY_THRESHOLD
+            and (isinstance(audio, bytes) or (audio.readonly and audio.c_contiguous))
+        ):
+            # note (XXXXRT666): the original PCM buffer stays alive through the send. Only the small envelope goes through MessagePack.
+            envelope = msg.to_dict()
+            field = "result" if isinstance(msg, CompleteMessage) else "chunk"
+            envelope[field] = dict(payload, audio_data=None)
+            header = msgpack.packb(envelope, use_bin_type=True)
+            pending = self.socket.send_multipart((header, audio), copy=False)
+        else:
+            pending = self.socket.send(serialize_message(msg))
         try:
             await pending
         finally:
@@ -173,8 +215,7 @@ class PullSocket:
             raise RuntimeError("Socket not started")
         else:
             pass
-        data = await self.socket.recv()
-        msg = deserialize_message(data)
+        msg = decode_frames(await self.socket.recv_multipart(copy=False))
         logger.debug("PULL received %s", type(msg).__name__)
         return msg
 
@@ -185,9 +226,9 @@ class PullSocket:
         else:
             pass
         try:
-            data = await asyncio.wait_for(self.socket.recv(), timeout=0)
-            return deserialize_message(data)
-        except asyncio.TimeoutError:
+            frames = await self.socket.recv_multipart(flags=zmq.DONTWAIT, copy=False)
+            return decode_frames(frames)
+        except zmq.Again:
             return None
 
     def close(self) -> None:

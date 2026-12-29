@@ -1,0 +1,58 @@
+diff --git a/ui/sidebar.go b/ui/sidebar.go
+index fb00e4c..b38df85 100644
+--- a/ui/sidebar.go
++++ b/ui/sidebar.go
+@@ -111,7 +111,7 @@ func coreSidebarSection(c *context, title string, open *bool, fn func()) *node {
+ 	}
+ 	shown := open == nil || *open
+ 	sec.Children(func() {
+-		head := coreRow(c).AlignItems(Center).Padding(t.Space(1), t.Space(2)).Radius(t.Radius).Role(RoleTreeItem)
++		head := coreRow(c).AlignItems(Center).Padding(t.Space(1), t.Space(3.2)).Radius(t.Radius).Role(RoleTreeItem)
+ 		head.level = 1
+ 		if open != nil {
+ 			head.flags |= flagClickable | flagHover
+@@ -131,7 +131,7 @@ func coreSidebarSection(c *context, title string, open *bool, fn func()) *node {
+ 			})
+ 		}
+ 		head.Children(func() {
+-			coreText(c, title).FontSize(t.FontSize - 1).FontWeight(600).TextColor(t.TextMuted).Grow(1).SingleLine()
++			coreText(c, title).FontSize(t.FontSize - 2).FontWeight(600).TextColor(t.TextMuted).Grow(1).SingleLine()
+ 			if open != nil {
+ 				arrow := disclosureArrow(c, 0)
+ 				turn := arrow.Animate("open", 90*b2f(shown), 150*time.Millisecond)
+diff --git a/ui/widgets.go b/ui/widgets.go
+index 8e9c64f..abefedb 100644
+--- a/ui/widgets.go
++++ b/ui/widgets.go
+@@ -632,10 +632,10 @@ func coreSelect(c *context, selected *string, options []string) *node {
+ 	sel := coreSelectBase(c, selected)
+ 	b := sel.Trigger
+ 	styleButton(c, b, false)
+-	b.Justify(SpaceBetween).MinWidth(t.Space(35))
++	b.Justify(SpaceBetween).MinWidth(t.Space(35)).Padding(t.Space(1.5), t.Space(2.4), t.Space(1.5), t.Space(4))
+ 	b.Children(func() {
+ 		coreText(c, *selected).SingleLine()
+-		chevron(c)
++		selectArrows(c)
+ 	})
+ 	sel.Popup(func(panel *node) {
+ 		stylePanel(c, panel)
+@@ -664,6 +664,18 @@ func coreSelect(c *context, selected *string, options []string) *node {
+ 	return b
+ }
+ 
++// selectArrows draws a drop-down's arrows, up and down on the accent, as macOS does.
++func selectArrows(c *context) {
++	t := c.theme
++	coreBox(c).Size(t.Space(5.6), t.Space(6.4)).Radius(t.Space(1.6)).Background(t.Accent).Shrink(0).Draw(func(p *Painter, r Rect) {
++		var path Path
++		x, w := r.X+r.W/2, r.W*0.2
++		path.MoveTo(x-w, r.Y+r.H*0.41).LineTo(x, r.Y+r.H*0.25).LineTo(x+w, r.Y+r.H*0.41)
++		path.MoveTo(x-w, r.Y+r.H*0.59).LineTo(x, r.Y+r.H*0.75).LineTo(x+w, r.Y+r.H*0.59)
++		p.StrokePath(&path, t.Space(0.5), t.AccentText)
++	})
++}
++
+ // chevron draws the arrow of a button opening something below it.
+ func chevron(c *context) {
+ 	t := c.theme

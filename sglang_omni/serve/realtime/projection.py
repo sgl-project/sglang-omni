@@ -21,12 +21,15 @@ from sglang_omni.serve.realtime.control import (
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
+    FunctionCallFinished,
     InputTranscription,
     OutputEvent,
+    PlaybackControl,
     PluginChunk,
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
+    ResponseScreen,
     ResponseStarted,
     ResponseStatus,
     SpeechStarted,
@@ -34,13 +37,16 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
     TextFinished,
     TurnFailure,
+    UnitDecision,
 )
 from sglang_omni.serve.realtime.schema import (
     AudioConfig,
+    FunctionTool,
     GrantedCapabilities,
     SessionExtension,
     SessionType,
     TailPolicy,
+    ToolChoice,
 )
 
 
@@ -83,6 +89,8 @@ class WireSession(TypedDict, total=False):
     instructions: str
     output_modalities: list[str]
     audio: AudioConfig
+    tools: list[FunctionTool]
+    tool_choice: ToolChoice
     sglang: GrantedSessionExtension
 
 
@@ -134,6 +142,9 @@ class ServerEvent(TypedDict, total=False):
     tail_policy: TailPolicy
     text_end: int
     audio_ms: float
+    call_id: str
+    name: str
+    arguments: str
     modality: str
     format: str
     t_start_ms: float
@@ -157,6 +168,13 @@ def project_output(
                 output=[],
             ),
         )
+    elif isinstance(event, PlaybackControl):
+        event_type = {
+            "yield_output": "sglang.output.pause",
+            "resume_output": "sglang.output.resume",
+            "interrupt": "sglang.output.stop",
+        }[event.command]
+        return dict(type=event_type, response_id=event.response_id)
     elif isinstance(event, ResponseFinished):
         if output_modalities is not None and "text" not in output_modalities:
             content: list[ResponseContent] = []
@@ -214,6 +232,30 @@ def project_output(
         else:
             pass
         return server_event
+    elif isinstance(event, FunctionCallFinished):
+        return dict(
+            type="response.function_call_arguments.done",
+            response_id=event.response_id,
+            item_id=event.item_id,
+            output_index=event.output_index,
+            call_id=event.call_id,
+            name=event.name,
+            arguments=event.arguments,
+        )
+    elif isinstance(event, UnitDecision):
+        server_event = dict(
+            type="sglang.unit.decision",
+            speak_probability=event.speak_probability,
+        )
+        if event.is_listen is not None:
+            server_event["is_listen"] = event.is_listen
+        else:
+            pass
+        if event.end_of_turn is not None:
+            server_event["end_of_turn"] = event.end_of_turn
+        else:
+            pass
+        return server_event
     elif isinstance(event, ResponseProgress):
         return dict(
             type="sglang.response.progress",
@@ -223,6 +265,14 @@ def project_output(
             content_index=0,
             text_end=event.text_end,
             audio_ms=event.audio_ms,
+            **({"aligned": True} if event.aligned else {}),
+        )
+    elif isinstance(event, ResponseScreen):
+        return dict(
+            type="sglang.response.screen",
+            response_id=event.response_id,
+            item_id=event.item_id,
+            text=event.text,
         )
     elif isinstance(event, ResponseHeard):
         return dict(
@@ -295,7 +345,11 @@ def project_control(event: ControlEvent) -> ServerEvent:
                 object="realtime.session",
                 type=event.session_type,
                 model=event.model,
-                sglang=dict(granted=None),
+                sglang=dict(
+                    granted=None,
+                    supports_priority_output_control=event.supports_priority_output_control,
+                    supports_tentative_barge_in=event.supports_tentative_barge_in,
+                ),
             ),
         )
     elif isinstance(event, Updated):

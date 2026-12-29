@@ -11,6 +11,7 @@ from sglang_omni.config import (
     PlacementConfig,
     StageConfig,
 )
+from sglang_omni.config.schema import ServiceConfig
 
 FACTORY = "tests.unit_test.fixtures.pipeline_fakes.dummy_factory"
 
@@ -44,6 +45,23 @@ def engine_stage(**kwargs) -> EngineStageConfig:
 def test_invalid_gpu_memory_fraction_raises() -> None:
     with pytest.raises(ValueError, match="gpu_memory_fraction"):
         make_stage(gpu_memory_fraction=0.0)
+
+
+def test_services_require_distinct_names_and_ports() -> None:
+    def config(services):
+        return PipelineConfig(
+            model_path="m",
+            stages=[StageConfig(name="s", factory_path=FACTORY)],
+            services=services,
+        )
+
+    service = {"command": ["true"], "port": 9000}
+    with pytest.raises(ValueError, match="distinct names and ports"):
+        config([{"name": "a", **service}, {"name": "a", **service, "port": 9001}])
+    with pytest.raises(ValueError, match="distinct names and ports"):
+        config([{"name": "a", **service}, {"name": "b", **service}])
+    with pytest.raises(ValueError):
+        ServiceConfig(name="a", command=[], port=9000)
 
 
 def test_invalid_engine_mem_fraction_static_raises() -> None:
@@ -180,3 +198,10 @@ def test_engine_kv_cache_bytes_rejects_max_total_tokens() -> None:
 
     with pytest.raises(ValueError, match="cannot be set together"):
         EngineArgs(kv_cache_bytes="2GiB", max_total_tokens=4096)
+
+
+def test_engine_ep_size_above_one_requires_stage_tp_size() -> None:
+    with pytest.raises(ValueError, match="requires tp_size > 1"):
+        engine_stage(gpu=0, engine=EngineArgs(ep_size=2))
+    stage = engine_stage(gpu=[0, 1], tp_size=2, engine=EngineArgs(ep_size=2))
+    assert stage.engine.overrides()["ep_size"] == 2

@@ -373,3 +373,27 @@ func Merge(a, b Analysis) Analysis {
 	m.Speech = len(m.Segments) > 0
 	return m
 }
+
+// LongestPause is the middle of the longest pause of at least minPause
+// samples around the speech segs in audio of n samples (before the
+// first, between two, after the last; all of it when there is no
+// speech). atEnd: the audio ends at the newest sample, so the pause after
+// the last speech may be the end of the recording, and a cut there would
+// leave a piece of silence that the model fills with words ("Okay.").
+func LongestPause(segs []Segment, n, minPause int, atEnd bool) (int, bool) {
+	best, at := 0, 0
+	consider := func(from, to int) {
+		if to-from >= minPause && to-from > best {
+			best, at = to-from, from+(to-from)/2
+		}
+	}
+	prev := 0
+	for _, sg := range segs {
+		consider(prev, min(sg.Start, n))
+		prev = max(prev, sg.End)
+	}
+	if !atEnd {
+		consider(prev, n)
+	}
+	return at, best > 0
+}

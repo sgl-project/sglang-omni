@@ -7,6 +7,7 @@ import asyncio
 import base64
 import struct
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -154,7 +155,7 @@ def test_qwen_thinker_stream_builder_sends_the_token_id_to_each_target(
         speech_enabled=speech_enabled, prompt_hidden_store=None
     )
     req_data = SimpleNamespace(
-        req=SimpleNamespace(inflight_middle_chunks=0),
+        req=SimpleNamespace(),
         stage_payload=thinker_stage_payload(output_modalities, stream=stream),
     )
 
@@ -168,24 +169,16 @@ def test_qwen_thinker_stream_builder_sends_the_token_id_to_each_target(
         assert message.metadata == {"token_id": 11}
 
 
-@pytest.mark.parametrize(
-    ("token_id", "inflight_middle_chunks"),
-    [(None, 0), (11, 1)],
-    ids=["no-sampled-token", "middle-prefill-chunk"],
-)
-def test_qwen_thinker_stream_builder_emits_nothing_without_an_answer_token(
-    token_id: int | None,
-    inflight_middle_chunks: int,
-):
+def test_qwen_thinker_stream_builder_emits_nothing_without_an_answer_token():
     builder = make_thinker_stream_output_builder(
         speech_enabled=True, prompt_hidden_store=None
     )
     req_data = SimpleNamespace(
-        req=SimpleNamespace(inflight_middle_chunks=inflight_middle_chunks),
+        req=SimpleNamespace(),
         stage_payload=thinker_stage_payload(["text", "audio"]),
     )
 
-    assert builder("req-1", req_data, SimpleNamespace(data=token_id)) == []
+    assert builder("req-1", req_data, SimpleNamespace(data=None)) == []
 
 
 @pytest.mark.accelerator
@@ -194,7 +187,6 @@ def test_the_first_talker_chunk_carries_the_prompt_rows_once():
     req_to_token = torch.tensor([[0, 6, 0, 0, 7]], dtype=torch.int32, device="cuda")
     hidden_states = torch.arange(4.0, device="cuda").view(2, 2)
     request = object.__new__(PromptHiddenRequest)
-    request.inflight_middle_chunks = 0
     request.kv = SimpleNamespace(req_pool_idx=0)
     request.prompt_hidden_positions = torch.tensor([1, 4])
     req_data = SimpleNamespace(
@@ -244,7 +236,7 @@ def test_qwen_talker_conditions_on_streamed_token_ids():
         speech_enabled=True, prompt_hidden_store=None
     )
     req_data = SimpleNamespace(
-        req=SimpleNamespace(inflight_middle_chunks=0),
+        req=SimpleNamespace(),
         stage_payload=thinker_stage_payload(["audio"], stream=False),
     )
 
@@ -441,8 +433,8 @@ def test_special_tokens_emit_no_delta():
 
 
 def test_zero_token_stream_done_does_not_deadlock():
-    """``stream_done`` arriving before any chunk and before ``new_request``
-    must still let ``new_request`` finalize the streaming request."""
+    """stream_done arriving before any chunk and before new_request
+    must still let new_request finalize the streaming request."""
     tok = ByteTokenizer(vocab={})
     sched = StreamingDetokenizeScheduler(tokenizer=tok, eos_token_id=None)
 
@@ -454,7 +446,7 @@ def test_zero_token_stream_done_does_not_deadlock():
 
 
 def test_non_streaming_finalizes_on_new_request():
-    """``stream=False`` must finalize immediately on ``new_request``."""
+    """stream=False must finalize immediately on new_request."""
     tok = ByteTokenizer(vocab={})
     sched = StreamingDetokenizeScheduler(tokenizer=tok, eos_token_id=None)
 
@@ -704,7 +696,7 @@ def bare_stage(*, is_terminal: bool, owns_io: bool = True) -> Stage:
     s.name = "decode" if is_terminal else "thinker"
     s.is_terminal = is_terminal
     s.owns_external_io = owns_io
-    s.aborted = set()
+    s.aborted = OrderedDict()
     s.active_requests = set()
     s.replica_bindings = {}
     s.stream_queue = None
@@ -751,7 +743,7 @@ def test_send_stream_to_coordinator_short_circuits_for_followers():
 def test_queue_stream_error_aborted_request_no_op():
     """An aborted request must not surface another failure to the coordinator."""
     s = bare_stage(is_terminal=True)
-    s.aborted.add("req-1")
+    s.record_aborted_request_id("req-1")
     asyncio.run(
         s.queue_stream_error("req-1", from_stage="thinker", error=RuntimeError("late"))
     )
@@ -889,7 +881,7 @@ class FakeCoordinatorForClient:
 def test_client_completion_stream_does_not_duplicate_full_text():
     """Two text deltas + a slim completion must yield a chunk sequence whose
     concatenated text equals the response once, not twice. Covers the
-    `_default_stream_builder` / `_default_result_builder` translation path
+    _default_stream_builder / _default_result_builder translation path
     that scheduler-level tests can't reach.
     """
     from sglang_omni.client.client import Client
@@ -963,7 +955,7 @@ def test_client_completion_stream_does_not_duplicate_full_text():
 
 def test_client_completion_stream_non_streaming_keeps_full_text():
     """Regression guard: when the scheduler does NOT slim (non-streaming
-    path), `Client.completion_stream()` must surface the full text on
+    path), Client.completion_stream() must surface the full text on
     the terminal chunk so callers using the unified API still receive it.
     """
     from sglang_omni.client.client import Client

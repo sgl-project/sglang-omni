@@ -17,6 +17,11 @@ func (r *run) polishInstruction(text string) string {
 	clip, shot, images := r.clip, r.shot, r.req.Images
 	r.clip, r.shot, r.req.Images = nil, nil, nil
 	cleaned, _, err := r.cleanUp(text, nil)
+	// A failed model gives way to the next one, as Transcribe's clean-up
+	// and the rewrite itself do; the rewrite then asks the one that answered.
+	for r.useFallback(err) && r.swapFallback(err) {
+		cleaned, _, err = r.cleanUp(text, nil)
+	}
 	r.clip, r.shot, r.req.Images = clip, shot, images
 	cleaned = strings.TrimSpace(cleaned)
 	failed := err != nil || cleaned == ""

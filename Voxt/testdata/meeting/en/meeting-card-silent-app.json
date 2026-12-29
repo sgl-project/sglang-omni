@@ -1,0 +1,227 @@
+{
+  "name": "meeting-card-silent-app",
+  "kind": "overlay",
+  "overlay": {
+    "visible": true,
+    "shape": "chat",
+    "id": "fixture-live",
+    "state": "recording",
+    "mode": "meeting",
+    "dot": "problem",
+    "elapsed_text": "1:05:02",
+    "collapsed": false,
+    "starting": false,
+    "paused": false,
+    "controls": true,
+    "time_stays": false,
+    "mode_title": "Meeting",
+    "modes": [
+      {
+        "id": "meeting",
+        "title": "Meeting",
+        "hint": "A call on Zoom, Meet or Teams",
+        "selected": true
+      },
+      {
+        "id": "captions",
+        "title": "Subtitles",
+        "hint": "Captions for a talk, a video or your own slides",
+        "selected": false
+      },
+      {
+        "id": "recording",
+        "title": "Voice memo",
+        "hint": "Thinking out loud, or a talk in the room",
+        "selected": false
+      }
+    ],
+    "translates": true,
+    "target_title": "",
+    "targets": [
+      {
+        "id": "",
+        "title": "Don’t translate",
+        "selected": true
+      },
+      {
+        "id": "auto",
+        "title": "Automatic (now: )",
+        "selected": false
+      },
+      {
+        "id": "en",
+        "title": "English",
+        "selected": false
+      },
+      {
+        "id": "zh-Hans",
+        "title": "Simplified Chinese",
+        "selected": false
+      },
+      {
+        "id": "zh-Hant",
+        "title": "Traditional Chinese",
+        "selected": false
+      },
+      {
+        "id": "ja",
+        "title": "Japanese",
+        "selected": false
+      },
+      {
+        "id": "ko",
+        "title": "Korean",
+        "selected": false
+      },
+      {
+        "id": "es",
+        "title": "Spanish",
+        "selected": false
+      },
+      {
+        "id": "fr",
+        "title": "French",
+        "selected": false
+      },
+      {
+        "id": "de",
+        "title": "German",
+        "selected": false
+      },
+      {
+        "id": "it",
+        "title": "Italian",
+        "selected": false
+      },
+      {
+        "id": "pt",
+        "title": "Portuguese",
+        "selected": false
+      },
+      {
+        "id": "ru",
+        "title": "Russian",
+        "selected": false
+      },
+      {
+        "id": "nl",
+        "title": "Dutch",
+        "selected": false
+      },
+      {
+        "id": "tr",
+        "title": "Turkish",
+        "selected": false
+      },
+      {
+        "id": "pl",
+        "title": "Polish",
+        "selected": false
+      },
+      {
+        "id": "uk",
+        "title": "Ukrainian",
+        "selected": false
+      },
+      {
+        "id": "ar",
+        "title": "Arabic",
+        "selected": false
+      },
+      {
+        "id": "he",
+        "title": "Hebrew",
+        "selected": false
+      },
+      {
+        "id": "hi",
+        "title": "Hindi",
+        "selected": false
+      },
+      {
+        "id": "th",
+        "title": "Thai",
+        "selected": false
+      },
+      {
+        "id": "vi",
+        "title": "Vietnamese",
+        "selected": false
+      },
+      {
+        "id": "id",
+        "title": "Indonesian",
+        "selected": false
+      },
+      {
+        "id": "ms",
+        "title": "Malay",
+        "selected": false
+      }
+    ],
+    "more_items": [
+      {
+        "id": "fold",
+        "label": "Fold into a pill"
+      },
+      {
+        "id": "copy",
+        "label": "Copy transcript",
+        "rule": true
+      },
+      {
+        "id": "context",
+        "label": "Context for this meeting…",
+        "rule": true
+      },
+      {
+        "id": "dictionary",
+        "label": "Dictionary…"
+      },
+      {
+        "id": "discard",
+        "label": "Discard meeting…",
+        "danger": true,
+        "rule": true
+      }
+    ],
+    "problem": {
+      "key": "meeting.system.silent",
+      "text": "No sound from Zoom for 30 seconds. If others are talking, Voxt needs permission to hear them",
+      "short": "No sound from Zoom",
+      "action": "Allow…"
+    },
+    "rows": [
+      {
+        "key": "segment-system",
+        "who": "",
+        "speaker_id": "s1",
+        "text": "A complete answer.",
+        "me": false,
+        "live": false,
+        "first": true,
+        "source": "system"
+      },
+      {
+        "key": "live/mic",
+        "who": "You",
+        "speaker_id": "me",
+        "text": "still listening",
+        "me": true,
+        "live": true,
+        "first": true,
+        "source": "mic"
+      },
+      {
+        "key": "live/system",
+        "who": "",
+        "speaker_id": "",
+        "text": "system live",
+        "me": false,
+        "live": true,
+        "first": true,
+        "source": "system"
+      }
+    ]
+  }
+}

@@ -8,9 +8,16 @@ import shutil
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from pydantic import ValidationError
+
 from sglang_omni.config.patch import ConfigPatch
 from sglang_omni.config.path import ConfigPath
+from sglang_omni.config.placement import build_stage_placement_plan
 from sglang_omni.config.schema import PipelineConfig, StageConfig, stage_process_name
+from sglang_omni.config.topology import (
+    build_process_topology_plan,
+    compile_logical_processes,
+)
 from sglang_omni.mps.manager import MpsControlClient, MpsManager
 from sglang_omni.mps.runtime import (
     UNSUPPORTED_PROCESS_ENV,
@@ -18,6 +25,7 @@ from sglang_omni.mps.runtime import (
     default_state_root,
 )
 from sglang_omni.mps.state import MpsGpuPaths
+from sglang_omni.pipeline.replicas import expand_replica_stages
 from sglang_omni.platforms import current_platform
 from sglang_omni.utils.checkpoint import names_hub_repo
 
@@ -54,6 +62,7 @@ class ReplicaProfile:
     num_replicas: int
     replicated_processes: tuple[str, ...]
     settings: Mapping[str, int | float | str]
+    fill_requests: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -293,21 +302,94 @@ REPLICA_PROFILES: tuple[ReplicaProfile, ...] = (
             "stages.asr.factory.session_max_concurrency": 16,
         },
     ),
-    # note (Jiaxin Deng): measured with sglang-omni a385eac6 against the model's own config; every stage keeps its B200 budget in GB.
+    # note (XXXXRT666): preprocessing, engine and vocoder each hold an interpreter, so an engine launches its next step on time. Two such replicas on the engine's own request limits served as much as three, and more than the 6 and 3 replicas with preprocessing inside the engine's process that they replace. Filling one replica to 32 requests first keeps a small load in one batch.
     ReplicaProfile(
         config_cls="Qwen3TTSPipelineConfig",
         model_path="Qwen/Qwen3-TTS-12Hz-1.7B-Base",
         gpu=H200,
-        num_replicas=6,
-        replicated_processes=("pipeline", "vocoder"),
+        num_replicas=2,
+        replicated_processes=("frontend", "pipeline", "vocoder"),
+        fill_requests=32,
         settings={
-            "stages.tts_engine.gpu_memory_fraction": 0.0851,
+            "stages.preprocessing.gpu": 0,
+            "stages.preprocessing.gpu_memory_fraction": 0.03,
+            "stages.preprocessing.process": "frontend",
+            "stages.tts_engine.gpu_memory_fraction": 0.2,
             "stages.tts_engine.engine.mem_fraction_static": 0.8865,
-            "stages.tts_engine.engine.max_running_requests": 16,
-            "stages.tts_engine.engine.max_queued_requests": 16,
-            "stages.tts_engine.engine.cuda_graph_max_bs": 32,
-            "stages.tts_engine.engine.max_total_tokens": 32768,
-            "stages.vocoder.gpu_memory_fraction": 0.0227,
+            "stages.tts_engine.engine.max_total_tokens": 98304,
+            "stages.vocoder.gpu_memory_fraction": 0.08,
+            "stages.vocoder.process": "vocoder",
+        },
+    ),
+    ReplicaProfile(
+        config_cls="Qwen3TTSPipelineConfig",
+        model_path="Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        gpu=H200,
+        num_replicas=2,
+        replicated_processes=("frontend", "pipeline", "vocoder"),
+        fill_requests=32,
+        settings={
+            "stages.preprocessing.gpu": 0,
+            "stages.preprocessing.gpu_memory_fraction": 0.03,
+            "stages.preprocessing.process": "frontend",
+            "stages.tts_engine.gpu_memory_fraction": 0.28,
+            "stages.tts_engine.engine.mem_fraction_static": 0.8865,
+            "stages.tts_engine.engine.max_total_tokens": 262144,
+            "stages.vocoder.gpu_memory_fraction": 0.08,
+            "stages.vocoder.process": "vocoder",
+        },
+    ),
+    ReplicaProfile(
+        config_cls="Qwen3TTSPipelineConfig",
+        model_path="Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+        gpu=H200,
+        num_replicas=2,
+        replicated_processes=("frontend", "pipeline", "vocoder"),
+        fill_requests=32,
+        settings={
+            "stages.preprocessing.gpu": 0,
+            "stages.preprocessing.gpu_memory_fraction": 0.03,
+            "stages.preprocessing.process": "frontend",
+            "stages.tts_engine.gpu_memory_fraction": 0.28,
+            "stages.tts_engine.engine.mem_fraction_static": 0.8865,
+            "stages.tts_engine.engine.max_total_tokens": 262144,
+            "stages.vocoder.gpu_memory_fraction": 0.08,
+            "stages.vocoder.process": "vocoder",
+        },
+    ),
+    ReplicaProfile(
+        config_cls="Qwen3TTSPipelineConfig",
+        model_path="Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+        gpu=H200,
+        num_replicas=2,
+        replicated_processes=("frontend", "pipeline", "vocoder"),
+        fill_requests=32,
+        settings={
+            "stages.preprocessing.gpu": 0,
+            "stages.preprocessing.gpu_memory_fraction": 0.03,
+            "stages.preprocessing.process": "frontend",
+            "stages.tts_engine.gpu_memory_fraction": 0.2,
+            "stages.tts_engine.engine.mem_fraction_static": 0.8865,
+            "stages.tts_engine.engine.max_total_tokens": 98304,
+            "stages.vocoder.gpu_memory_fraction": 0.08,
+            "stages.vocoder.process": "vocoder",
+        },
+    ),
+    ReplicaProfile(
+        config_cls="Qwen3TTSPipelineConfig",
+        model_path="Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+        gpu=H200,
+        num_replicas=2,
+        replicated_processes=("frontend", "pipeline", "vocoder"),
+        fill_requests=32,
+        settings={
+            "stages.preprocessing.gpu": 0,
+            "stages.preprocessing.gpu_memory_fraction": 0.03,
+            "stages.preprocessing.process": "frontend",
+            "stages.tts_engine.gpu_memory_fraction": 0.28,
+            "stages.tts_engine.engine.mem_fraction_static": 0.8865,
+            "stages.tts_engine.engine.max_total_tokens": 262144,
+            "stages.vocoder.gpu_memory_fraction": 0.08,
             "stages.vocoder.process": "vocoder",
         },
     ),
@@ -325,7 +407,7 @@ REPLICA_PROFILES: tuple[ReplicaProfile, ...] = (
             "stages.asr.engine.max_total_tokens": 157670,
         },
     ),
-    # note (Yuanfan Chen): measured with sglang-omni d36c1c37a against the model's own config. MOSS-TTS Local and Nemotron keep each stage's B200 budget in GB and the B200 limits; Qwen3-TTS CustomVoice keeps the engine's own request limits, which beat 6 replicas at the B200 limits, and its 3 replicas split the GPU's memory.
+    # note (Yuanfan Chen): measured with sglang-omni d36c1c37a against the model's own config. MOSS-TTS Local and Nemotron keep each stage's B200 budget in GB and the B200 limits.
     ReplicaProfile(
         config_cls="MossTTSLocalPipelineConfig",
         model_path="OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5",
@@ -361,18 +443,45 @@ REPLICA_PROFILES: tuple[ReplicaProfile, ...] = (
             "stages.asr.env.OPENBLAS_NUM_THREADS": "4",
         },
     ),
+    # note (Jiaxin Deng): measured with sglang-omni 2748ec0b3 against the model's own config. Whisper and Qwen3-ASR keep the engine's own request limits, and their 2 replicas split the GPU's memory; Drama 3 keeps each stage's B200 budget in GB and the B200 limits.
     ReplicaProfile(
-        config_cls="Qwen3TTSPipelineConfig",
-        model_path="Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        config_cls="WhisperASRPipelineConfig",
+        model_path="openai/whisper-large-v3",
         gpu=H200,
-        num_replicas=3,
-        replicated_processes=("pipeline", "vocoder"),
+        num_replicas=2,
+        replicated_processes=("asr",),
         settings={
-            "stages.tts_engine.gpu_memory_fraction": 0.2421,
-            "stages.tts_engine.engine.mem_fraction_static": 0.8865,
-            "stages.tts_engine.engine.max_total_tokens": 93217,
-            "stages.vocoder.gpu_memory_fraction": 0.0646,
-            "stages.vocoder.process": "vocoder",
+            "stages.asr.gpu_memory_fraction": 0.46,
+            "stages.asr.engine.mem_fraction_static": 0.966,
+            "stages.asr.engine.max_running_requests": 64,
+            "stages.asr.engine.max_total_tokens": 73816,
+        },
+    ),
+    ReplicaProfile(
+        config_cls="Qwen3ASRPipelineConfig",
+        model_path="Qwen/Qwen3-ASR-1.7B",
+        gpu=H200,
+        num_replicas=2,
+        replicated_processes=("asr",),
+        settings={
+            "stages.asr.gpu_memory_fraction": 0.46,
+            "stages.asr.engine.mem_fraction_static": 0.966,
+            "stages.asr.engine.max_running_requests": 64,
+            "stages.asr.engine.max_total_tokens": 157670,
+        },
+    ),
+    ReplicaProfile(
+        config_cls="Drama3PipelineConfig",
+        model_path="fishaudio/drama-3",
+        gpu=H200,
+        num_replicas=2,
+        replicated_processes=("preprocessing", "pipeline"),
+        settings={
+            "stages.tts_engine.gpu_memory_fraction": 0.3687,
+            "stages.tts_engine.engine.max_running_requests": 16,
+            "stages.tts_engine.engine.max_queued_requests": 16,
+            "stages.tts_engine.engine.cuda_graph_max_bs": 32,
+            "stages.vocoder.gpu_memory_fraction": 0.0851,
         },
     ),
 )
@@ -407,7 +516,7 @@ def decide_replica_profile(
 ) -> ReplicaProfileDecision:
     """Return the writes of this model's profile for the detected GPU, or why the launch keeps its own config.
 
-    It applies when no source sizes or places the replicas, the pipeline sits on one idle GPU of the measured model, and MPS can start there: no state left by an earlier run blocks a new launch from joining the GPU's daemon.
+    It applies when no source sizes or places the replicas, the pipeline sits on one idle GPU of the measured model, MPS can start there (no state left by an earlier run blocks a new launch from joining the GPU's daemon), and the launch accepts the profiled config.
     """
     candidates = [
         profile
@@ -514,9 +623,14 @@ def decide_replica_profile(
     else:
         pass
     (profile,) = matching
+    # note (XXXXRT666): a stage GPU in the settings stands for the detected GPU, as the replica devices do.
+    settings = {
+        path: gpu_id if path.endswith(".gpu") else value
+        for path, value in profile.settings.items()
+    }
 
     profiled_data = config.model_dump()
-    for path_text, value in profile.settings.items():
+    for path_text, value in settings.items():
         ConfigPath.parse(path_text, type(config)).write(profiled_data, value)
     profiled = type(config)(**profiled_data)
     process_names = {stage_process_name(stage) for stage in profiled.stages}
@@ -579,16 +693,48 @@ def decide_replica_profile(
     else:
         pass
 
-    writes: dict[str, ProfileValue] = dict(profile.settings)
+    writes: dict[str, ProfileValue] = dict(settings)
     for process_name in profile.replicated_processes:
         writes[f"processes.{process_name}.num_replicas"] = profile.num_replicas
         writes[f"processes.{process_name}.replica_devices"] = [
             gpu_id
         ] * profile.num_replicas
+        if profile.fill_requests is not None:
+            writes[f"processes.{process_name}.fill_requests"] = profile.fill_requests
+        else:
+            pass
     if not any(patch.key == "mps" for patch in user_patches):
         writes["mps"] = "on"
     else:
         pass
+    # note (Yuanfan Chen): a config the launch would refuse with the profile applied, such as a model that needs one replica, keeps serving as it is.
+    launch_data = config.model_dump()
+    for path_text, value in writes.items():
+        ConfigPath.parse(path_text, type(config)).write(launch_data, value)
+    try:
+        launch_config = type(config)(**launch_data)
+        logical_plan, launch_stages = compile_logical_processes(launch_config)
+        launch_stages, replica_topology = expand_replica_stages(
+            launch_stages, logical_plan
+        )
+        placement_plan = build_stage_placement_plan(
+            launch_config,
+            stages_cfg=launch_stages,
+            replica_instances=replica_topology.replicas,
+        )
+        build_process_topology_plan(
+            launch_config, placement_plan, stages_cfg=launch_stages
+        )
+    except ValidationError as exc:
+        return not_applied(
+            config,
+            "the launch would refuse the profiled config: "
+            + "; ".join(error["msg"] for error in exc.errors()),
+        )
+    except ValueError as exc:
+        return not_applied(
+            config, f"the launch would refuse the profiled config: {exc}"
+        )
     return ReplicaProfileDecision(
         profile=profile,
         writes=writes,

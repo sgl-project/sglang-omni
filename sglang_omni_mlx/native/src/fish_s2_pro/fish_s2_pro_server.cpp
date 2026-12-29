@@ -39,6 +39,7 @@
 #include "common/asr_service.h"
 #include "common/generation.h"
 #include "common/reference_audio.h"
+#include "common/reference_cache.h"
 #include "common/speech_service.h"
 #include "common/text.h"
 #include "fish_s2_pro/fish_s2_pro_model.h"
@@ -54,6 +55,8 @@ constexpr size_t kMaxInputCharacters = 4096;
 constexpr size_t kMaxReferences = 4;
 constexpr double kMaxReferenceSeconds = 60.0;
 constexpr size_t kMaxReferenceCharacters = 2048;
+// Four voices of kMaxReferences recordings; 60 s of codes take 52 KB.
+constexpr size_t kReferenceCacheSize = 4 * kMaxReferences;
 // Room for 60 s of 48 kHz stereo 16-bit reference audio in base64.
 constexpr size_t kMaxRequestBodyBytes = 16 * 1024 * 1024;
 constexpr int kMaxTopK = 30;
@@ -231,7 +234,7 @@ public:
                    int max_queued_requests, double request_timeout_seconds)
       : SpeechServedModel(kMaxRequestBodyBytes, max_queued_requests,
                           request_timeout_seconds),
-        model_(model_directory) {
+        model_directory_(model_directory), model_(model_directory) {
     mlx::core::set_cache_limit(fish_s2_pro::kCacheLimitBytes);
   }
 
@@ -404,9 +407,13 @@ private:
     return job;
   }
 
-  speech_service::SpeechResult
-  Synthesize(const SpeechRequest &request,
-             const speech_service::SpeechContext &context) const {
+  // The request's references as codes. A recording not cached loads the
+  // codec's encoder, once for them all; it is freed on return, before the
+  // speech is generated.
+  std::vector<fish_s2_pro::VoiceReference>
+  EncodeReferences(const SpeechRequest &request,
+                   const speech_service::SpeechContext &context) {
+    fish_dac::AudioEncoder encoder(model_directory_);
     std::vector<fish_s2_pro::VoiceReference> references;
     for (const ParsedReference &reference : request.references) {
       context.check_deadline();
@@ -415,11 +422,14 @@ private:
       } else {
       }
       if (reference.codes.empty()) {
+        const std::vector<float> samples = omni_common::Resample(
+            reference.wav.samples, reference.wav.sample_rate,
+            fish_dac::kSampleRate);
         references.push_back(
             {reference.text,
-             model_.codec().Encode(omni_common::Resample(
-                 reference.wav.samples, reference.wav.sample_rate,
-                 fish_dac::kSampleRate))});
+             reference_codes_.Get(
+                 omni_common::ReferenceKey({omni_common::BytesOf(samples)}),
+                 [&] { return encoder.Encode(samples); })});
       } else {
         references.push_back(
             {reference.text,
@@ -428,8 +438,14 @@ private:
                               mlx::core::int32)});
       }
     }
+    return references;
+  }
+
+  speech_service::SpeechResult
+  Synthesize(const SpeechRequest &request,
+             const speech_service::SpeechContext &context) {
     const fish_s2_pro::SpeechPrompt prompt =
-        model_.BuildPrompt(request.text, references);
+        model_.BuildPrompt(request.text, EncodeReferences(request, context));
     fish_s2_pro::VocoderStream stream(model_.codec());
     std::vector<mlx::core::array> frames;
     int frame_count = 0;
@@ -464,7 +480,10 @@ private:
                                         frame_count};
   }
 
+  const std::filesystem::path model_directory_;
   fish_s2_pro::FishS2ProModel model_;
+  omni_common::ReferenceCache<mlx::core::array> reference_codes_{
+      kReferenceCacheSize};
 };
 
 } // namespace

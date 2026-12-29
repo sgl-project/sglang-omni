@@ -61,6 +61,22 @@ sgl-omni serve \
 The voice-cloning examples below use local reference clips from
 `docs/_static/audio`.
 
+### FP8 Decoder on SM120
+
+On SM120 GPUs such as the RTX 5080 and RTX 5090 the server converts the decoder weights to FP8 when it loads the model. This takes 4.2 GB instead of 7.6 GB for the weights and leaves more memory for the KV cache. Other GPUs keep BF16, and so do `cpu_offload_gb` and same-GPU weight sharing. An explicit `quantization` skips this automatic conversion, and the selected quantizer determines the weight format.
+
+Online weight updates need the BF16 weights, so the server refuses them while the FP8 decoder is on. To keep BF16 on a 16 GB RTX 5080:
+
+```bash
+sgl-omni serve \
+  --model-path bosonai/higgs-audio-v3-tts-4b \
+  --tts_engine.factory.enable_fp8_decoder false \
+  --mem-fraction-static 0.72 \
+  --port 8000
+```
+
+`--mem-fraction-static 0.72` gives the engine a smaller share of memory. A 16 GB card needs it with FP8 too.
+
 CUDA reference encoding temporarily disables cuDNN convolutions and cuDNN
 attention. These settings affect the whole process, so `audio_encoder` must
 run in a separate process from CUDA stages such as `tts_engine` and `vocoder`,
@@ -69,6 +85,32 @@ CPU preprocessing and the audio encoder share `tts_frontend`, while the
 engine and vocoder share `pipeline` on the same GPU. Custom layouts that
 combine the CUDA encoder with another CUDA stage are rejected at configuration
 validation; CPU encoding does not have this restriction.
+
+## Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md). Run the server from the repository root on one Ascend 910B so it can read the [voice cloning](#voice-cloning) clips in `docs/_static/audio`.
+
+```bash
+sgl-omni serve \
+  --model-path bosonai/higgs-audio-v3-tts-4b \
+  --allowed-local-media-path docs/_static/audio \
+  --port 8000
+```
+
+## Intel CPU
+
+Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md) and run the server from the repository root so it can read the [voice cloning](#voice-cloning) clips in `docs/_static/audio`. Every stage runs on CPU; the codec decode graphs and the AR engine's graph capture stay off, and the AR engine decodes synchronously because async decode only pays for a device-to-host copy the CPU engine does not have.
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path bosonai/higgs-audio-v3-tts-4b \
+  --allowed-local-media-path docs/_static/audio \
+  --port 8000
+```
+
+The CPU engine sizes its KV pool in bytes rather than as a fraction of host RAM, defaulting to 8 GiB — about 58,000 tokens, or 14 sequences at the engine's context length. Resize it with `--tts_engine.engine.kv_cache_bytes`, which accepts a byte count or a binary size such as `4GiB`. The byte budget is mutually exclusive with the other ways of sizing the pool, so `--mem-fraction-static` or `--tts_engine.engine.max_total_tokens` needs `--tts_engine.engine.kv_cache_bytes null` beside it.
+
+Every request below works unchanged against the CPU server, streaming included. Generation runs slower than real time, so send one request at a time when latency matters.
 
 ## Synthesizing Speech
 
@@ -587,7 +629,7 @@ Pair each token with the matching onomatopoeia immediately after it.
 
 ### Performance
 
-Throughput on Seed-TTS EN (full set, **N=1088** per run). Client `--max-concurrency` sweep against a Higgs server (`max_running_requests=16`, bf16, CUDA Graph on). Each row is the **mean of 3 runs**. Hardware: **1× H100**.
+Throughput on Seed-TTS EN (full set, **N=1088** per run). Client `--concurrency` sweep against a Higgs server (`max_running_requests=16`, bf16, CUDA Graph on). Each row is the **mean of 3 runs**. Hardware: **1× H100**.
 
 | Concurrency | Throughput (req/s) | Mean latency | RTF (per-req) | audio_s/s |
 |---:|---:|---:|---:|---:|
@@ -598,10 +640,10 @@ Throughput on Seed-TTS EN (full set, **N=1088** per run). Client `--max-concurre
 | 16 | 14.74 | 1079 ms | 0.262 | 61.84 |
 
 
-- **Concurrency** — Maximum number of in-flight client requests (`--max-concurrency`).
+- **Concurrency** — Maximum number of in-flight client requests (`--concurrency`).
 - **Throughput (req/s)** — Completed requests divided by total benchmark wall-clock time.
 - **Mean latency** — Average end-to-end time per request (send to full response received).
 - **RTF (per-req)** — Average ratio of processing time to generated audio duration per request. `<1` is faster than real time.
 - **audio_s/s** — Total seconds of audio produced divided by total benchmark wall-clock time.
 
-To reproduce the results, follow the instructions in [this script](https://github.com/sgl-project/sglang-omni/blob/main/benchmarks/eval/benchmark_tts_seedtts.py).
+To reproduce the results, run `python -m benchmarks run tts/seedtts-en` as described in the [benchmarks README](https://github.com/sgl-project/sglang-omni/blob/main/benchmarks/README.md).

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Fused multi-codebook modules for HiggsMultimodalQwen3 (discrete TTS path).
 
-Standalone ``nn.Module``s with no framework dependencies — the full
+Standalone nn.Modules with no framework dependencies — the full
 sglang-integrated model class composes these with a Qwen3 backbone.
 """
 
@@ -13,10 +13,10 @@ from torch import nn
 
 
 class HiggsFusedMultiTextEmbedding(nn.Module):
-    """Fused multi-codebook embedding: one ``[N*V, D]`` weight + offset lookup.
+    """Fused multi-codebook embedding: one [N*V, D] weight + offset lookup.
 
-    Equivalent to an ensemble of ``N`` per-codebook embeddings but stored
-    contiguously. ``codes_LN[..., N]`` → ``[..., D]`` summed across the
+    Equivalent to an ensemble of N per-codebook embeddings but stored
+    contiguously. codes_LN[..., N] → [..., D] summed across the
     codebook axis.
     """
 
@@ -35,9 +35,9 @@ class HiggsFusedMultiTextEmbedding(nn.Module):
 
 
 class HiggsFusedMultiTextHead(nn.Module):
-    """Fused multi-codebook head: ``[L, D]`` → ``[L, N, V]`` via one linear.
+    """Fused multi-codebook head: [L, D] → [L, N, V] via one linear.
 
-    Tied with :class:`HiggsFusedMultiTextEmbedding` when ``tie_word_embeddings``.
+    Tied with HiggsFusedMultiTextEmbedding when tie_word_embeddings.
     """
 
     def __init__(self, num_codebooks: int, vocab_size: int, hidden_size: int):

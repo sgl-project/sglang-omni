@@ -35,7 +35,7 @@ PRISTINE = {
 
 @pytest.fixture(autouse=True)
 def restore_transformers_globals():
-    """Undo every global ``apply_...()`` touches, so tests cannot leak into
+    """Undo every global apply_...() touches, so tests cannot leak into
     the rest of the pytest process."""
     saved_masks = {
         name: getattr(masking_utils, name)
@@ -85,7 +85,7 @@ def supported_kwargs(config: LlamaConfig) -> dict:
 
 
 def documented_install_commands(markdown: Path) -> list[str]:
-    """The `uv pip install` lines from a page's qwen-tts prerequisites block."""
+    """The uv pip install lines from a page's qwen-tts prerequisites block."""
     for block in re.findall(r"```bash\n(.*?)```", markdown.read_text(), re.S):
         if "qwen-tts==" in block:
             return [
@@ -198,7 +198,7 @@ def test_shim_is_a_no_op_when_transformers_already_accepts_input_embeds(
 
 def test_documented_install_commands_keep_no_deps() -> None:
     """Resolving sox or onnxruntime lifts numpy past the numba==0.65.1 ceiling,
-    which breaks librosa and so `import qwen_tts`. Dropping --no-deps here has
+    which breaks librosa and so import qwen_tts. Dropping --no-deps here has
     regressed twice."""
     for command in documented_install_commands(INSTALL_DOC):
         assert "--no-deps" in command, command

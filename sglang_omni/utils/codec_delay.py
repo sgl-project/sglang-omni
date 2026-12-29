@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Shared reverse (de-delay) transform: ``[L, N]`` delayed -> ``[L-(N-1), N]`` raw codes.
+"""Shared reverse (de-delay) transform: [L, N] delayed -> [L-(N-1), N] raw codes.
 
 Forward (delay) direction is model-specific and stays in each model.
 """
@@ -12,7 +12,7 @@ import torch
 def reverse_delay_pattern(
     delayed: torch.Tensor, *, allow_short: bool = False
 ) -> torch.Tensor:
-    """``[L, N]`` delayed -> ``[L-(N-1), N]`` raw. When L<N: allow_short raises (False) / returns [0,N] (True)."""
+    """[L, N] delayed -> [L-(N-1), N] raw. When L<N: allow_short raises (False) / returns [0,N] (True)."""
     if delayed.ndim != 2:
         raise ValueError(
             f"delayed codes must be 2-D [L, N], got shape {tuple(delayed.shape)}"

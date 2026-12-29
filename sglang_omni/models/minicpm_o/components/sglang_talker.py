@@ -4,16 +4,25 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import nullcontext
+from dataclasses import replace
 
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_context import (
+    forward_context,
+    get_forward_context,
+)
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.llama import LlamaForCausalLM
 from torch import nn
 from transformers import LlamaConfig, PretrainedConfig
 
+from sglang_omni.models.minicpm_o.components.npu_talker_attention import (
+    TalkerPagedAttention,
+)
 from sglang_omni.models.minicpm_o.components.talker import (
     MiniCPMTTSProjector,
     build_tts_condition,
@@ -24,6 +33,7 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
     """MiniCPM-o TTS llama backbone emitting s3tokenizer codec tokens."""
 
     capture_aux_hidden_states: bool = False
+    use_device_lengths: bool = False
 
     def __init__(
         self,
@@ -57,6 +67,14 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
         self.normalize_projected_hidden = bool(
             cfg.get("normalize_projected_hidden", True)
         )
+        # note (MayDomine): only the learned-LayerNorm variant consumes the
+        # projector norm tensors; the released checkpoints train with l2_norm.
+        self.normalize_projected_hidden_type = str(
+            cfg.get("normalize_projected_hidden_type", "l2_norm")
+        )
+        # note (MayDomine): the released checkpoints drop the speaker channel.
+        self.num_spk_embs = int(cfg.get("num_spk_embs", 0) or 0)
+        self.disable_spk_emb = bool(cfg.get("disable_spk_emb", False))
         hidden_size = int(cfg["hidden_size"])
 
         # note (MayDomine): unspecified Llama fields must retain checkpoint HF defaults.
@@ -96,13 +114,18 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
     def build_condition_embeddings(
         self, tts_token_ids: torch.Tensor, tts_hidden: torch.Tensor
     ) -> torch.Tensor:
-        """Return (T+2, hidden) condition embeddings, including boundary tokens."""
+        """Return (T+boundary, hidden) condition embeddings, including boundary tokens."""
+        # note (MayDomine): the text end marker is part of the condition even when
+        # the checkpoint names the layout tokens_and_hidden_merge. Without it the
+        # MiniCPM-o 5.5 talker stops at the first clause and drops the sentence tail
+        # (measured by ASR against the thinker text).
+        boundary_tokens = (self.text_eos_token_id, self.audio_bos_token_id)
         return build_tts_condition(
             tts_token_ids,
             tts_hidden,
             text_embedding=self.emb_text,
             semantic_projector=self.projector_semantic,
-            boundary_tokens=(self.text_eos_token_id, self.audio_bos_token_id),
+            boundary_tokens=boundary_tokens,
             normalize_projected_hidden=self.normalize_projected_hidden,
         )
 
@@ -125,12 +148,27 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
         else:
             pass
 
-        hidden_states = self.llama.model(
-            input_ids=input_ids,
-            positions=positions,
-            forward_batch=forward_batch,
-            input_embeds=input_embeds,
-        )
+        if (
+            self.use_device_lengths
+            and forward_mode.is_decode()
+            and get_forward_context().attn_backend.graph_mode
+        ):
+            active_context = get_forward_context()
+            paged_attention = TalkerPagedAttention(
+                active_context.attn_backend, input_ids.shape[0]
+            )
+            attention_scope = forward_context(
+                replace(active_context, attn_backend=paged_attention)
+            )
+        else:
+            attention_scope = nullcontext()
+        with attention_scope:
+            hidden_states = self.llama.model(
+                input_ids=input_ids,
+                positions=positions,
+                forward_batch=forward_batch,
+                input_embeds=input_embeds,
+            )
         if self.capture_aux_hidden_states:
             hidden_states, aux_hidden_states = hidden_states
             captured_hidden_states = torch.cat(aux_hidden_states, dim=-1)
@@ -153,8 +191,9 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
             pass
 
         logits = self.head_code(hidden_states)
+        # note (ratish): every draw of the talker samples from fp32 logits, as its sample graphs do.
         return LogitsProcessorOutput(
-            next_token_logits=logits,
+            next_token_logits=logits.float(),
             hidden_states=(
                 hidden_states
                 if captured_hidden_states is None
@@ -180,8 +219,18 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
                 continue
             else:
                 pass
-            # note (MayDomine): the speaker projector is only used for streaming TTS.
-            if stripped.startswith("projector_spk."):
+            # note (MayDomine): the speaker channel is disabled in the shipped
+            # checkpoints (num_spk_embs=0); its projector and norm stay unused.
+            if stripped.startswith("projector_spk.") or stripped.startswith(
+                "projector_spk_norm."
+            ):
+                if self.num_spk_embs > 0 and not self.disable_spk_emb:
+                    raise ValueError(
+                        "MiniCPM-o talker config enables the speaker embedding "
+                        "channel, which this loader does not implement"
+                    )
+                else:
+                    pass
                 continue
             else:
                 pass
@@ -193,6 +242,18 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
             elif stripped == "head_code.0.parametrizations.weight.original1":
                 head_v = tensor
                 continue
+            else:
+                pass
+            # note (MayDomine): trained LayerNorms over the projector output exist in
+            # every checkpoint but only run when the config selects layer_norm.
+            if stripped.startswith("projector_semantic_norm."):
+                if self.normalize_projected_hidden_type == "layer_norm":
+                    raise ValueError(
+                        "MiniCPM-o talker config selects layer_norm normalization, "
+                        "which this loader does not implement"
+                    )
+                else:
+                    continue
             else:
                 pass
             parameter = direct_params.get(stripped)

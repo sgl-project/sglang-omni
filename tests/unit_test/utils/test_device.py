@@ -45,6 +45,15 @@ def test_the_audio_paths_stage_through_cuda_musa_and_xpu() -> None:
         assert not dev.supports_device_streams(SimpleNamespace(type=device_type))
 
 
+def test_has_device_streams_also_covers_the_npu_sync_path() -> None:
+    """The Nemotron streaming runner gates on has_device_streams, so NPU must be
+    included even though the audio paths do not stage through it yet."""
+    for device_type in ("cuda", "musa", "xpu", "npu"):
+        assert dev.has_device_streams(SimpleNamespace(type=device_type))
+    for device_type in ("cpu", "mps"):
+        assert not dev.has_device_streams(SimpleNamespace(type=device_type))
+
+
 @pytest.mark.parametrize("device_type", ["cpu", "mps", "cuda", "musa", "xpu", "npu"])
 def test_device_guard_selects_the_accelerator(
     monkeypatch: pytest.MonkeyPatch, device_type: str

@@ -17,7 +17,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeGuard
 
 import torch
-from sglang.srt.managers.schedule_batch import MultimodalDataItem, MultimodalInputFormat
+from sglang.srt.managers.schedule_batch import MultimodalDataItem
+from sglang.srt.multimodal.modality import MultimodalInputFormat
 
 from sglang_omni.scheduling.pre_lm_encoder import (
     PreLMEncoderService,
@@ -123,6 +124,9 @@ class FunASRPreLMEncoderService(
             max_size=cache_max_entries,
             max_bytes=cache_max_bytes,
             cache_device="cpu",
+            name="pre_lm_audio_embeddings",
+            counter_source=self.stats,
+            can_clear=self.can_clear_cache,
         )
         self.cache_enabled = cache_max_entries != 0 and cache_max_bytes != 0
         self.namespace = cache_namespace
@@ -174,9 +178,9 @@ class FunASRPreLMEncoderService(
             )
 
     def encode_item(self, item: MultimodalDataItem) -> None:
-        """Block until ``item.precomputed_embeddings`` holds the LM embedding.
+        """Block until item.precomputed_embeddings holds the LM embedding.
 
-        On success ``item.feature`` is cleared to release the CPU fbank/LFR
+        On success item.feature is cleared to release the CPU fbank/LFR
         tensor. Raises on encode failure; the request must not be admitted
         without the complete embedding.
         """

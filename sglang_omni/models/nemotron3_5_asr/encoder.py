@@ -7,16 +7,20 @@ import logging
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from types import ModuleType
 
 import torch
 from torch.nn import functional as F
 
-from sglang_omni.models.nemotron3_5_asr.encoder_state_pool import (
+from sglang_omni.audio.encoder_state_pool import (
+    EncoderGraphCapture,
+    EncoderStatePool,
     EncoderStateSlot,
+    encode_pooled_encoder_windows,
+)
+from sglang_omni.models.nemotron3_5_asr.encoder_state_pool import (
     NemotronEncoderStatePool,
-    PooledAttentionCache,
-    PooledPaddingCache,
 )
 from sglang_omni.platforms.device_graph import DeviceGraphBackend, ReplayableGraph
 from sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron3_5_asr import (
@@ -24,7 +28,6 @@ from sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron3_5_asr import (
 )
 
 logger = logging.getLogger(__name__)
-CAPTURE_WARMUP_STEPS = 3
 
 
 def encode_pooled_streaming_batch(
@@ -86,46 +89,27 @@ def encode_pooled_windows(
     input_features: torch.Tensor,
     prompt_ids: torch.Tensor,
     slot_ids: torch.Tensor,
-    pool: NemotronEncoderStatePool,
+    pool: EncoderStatePool,
     *,
     is_first_chunk: bool,
     num_lookahead_tokens: int,
 ) -> torch.Tensor:
     """Encode equal-shaped windows and update pool state through tensor slot IDs."""
-    padding_cache = PooledPaddingCache(
-        pool=pool, slot_ids=slot_ids, is_first_chunk=is_first_chunk
+    hidden_states = encode_pooled_encoder_windows(
+        model.encoder,
+        input_features,
+        slot_ids,
+        pool,
+        is_first_chunk=is_first_chunk,
+        num_lookahead_tokens=num_lookahead_tokens,
+        use_linear_pointwise=True,
     )
-    hidden_states = model.encoder.subsampling(
-        input_features, attention_mask=None, padding_cache=padding_cache
-    )
-    hidden_states *= model.encoder.input_scale
-    attention_cache = PooledAttentionCache(pool=pool, slot_ids=slot_ids)
-    chunk_frames = hidden_states.shape[1]
-    attention_mask = attention_cache.create_mask(chunk_frames, num_lookahead_tokens)
-    position_embeddings = model.encoder.encode_positions(
-        hidden_states, cached_frames=attention_mask.shape[-1] - hidden_states.shape[1]
-    )
-    all_masked_rows = torch.all(~attention_mask, dim=-1)
-    for encoder_layer in model.encoder.layers:
-        hidden_states = encoder_layer(
-            hidden_states,
-            attention_mask=attention_mask,
-            all_masked_rows=all_masked_rows,
-            position_embeddings=position_embeddings,
-            past_key_values=attention_cache,
-            padding_cache=padding_cache,
-            use_cache=True,
-            use_linear_pointwise=True,
-        )
-
     one_hot = F.one_hot(
         prompt_ids.to(hidden_states.device), num_classes=model.config.num_prompts
     ).to(hidden_states.dtype)
     one_hot = one_hot[:, None, :].expand(-1, hidden_states.shape[1], -1)
     fused = model.prompt_projector(torch.cat([hidden_states, one_hot], dim=-1))
-    encoded_frames = model.encoder_projector(fused)
-    pool.seen_frames.index_add_(0, slot_ids, torch.full_like(slot_ids, chunk_frames))
-    return encoded_frames
+    return model.encoder_projector(fused)
 
 
 @dataclass(kw_only=True)
@@ -155,11 +139,9 @@ class NemotronStreamingEncoderGraphRunner:
         self.device_module: ModuleType = torch.get_device_module(self.device)
         self.subsequent_mel_frames: int = subsequent_mel_frames
         self.captured_batches: dict[int, CapturedEncoderBatch] = {}
-        graph_pool = graph_backend.graph_pool_handle()
-        capture_stream = self.device_module.Stream(device=self.device)
+        capture = EncoderGraphCapture(self.device, graph_backend)
         max_batch_size = min(max_batch_size, pool.capacity_slots)
-        capture_slots = [pool.acquire() for _ in range(max_batch_size)]
-        try:
+        with pool.capture_slots(max_batch_size) as capture_slots:
             for batch_size in range(max_batch_size, 0, -1):
                 input_features = torch.zeros(
                     batch_size,
@@ -175,27 +157,9 @@ class NemotronStreamingEncoderGraphRunner:
                     [slot.slot_id for slot in capture_slots[:batch_size]],
                     device=self.device,
                 )
-                current_stream = self.device_module.current_stream(self.device)
-                capture_stream.wait_stream(current_stream)
-                with self.device_module.stream(capture_stream):
-                    for _ in range(CAPTURE_WARMUP_STEPS):
-                        encode_pooled_windows(
-                            model,
-                            input_features,
-                            prompt_ids,
-                            slot_ids,
-                            pool,
-                            is_first_chunk=False,
-                            num_lookahead_tokens=num_lookahead_tokens,
-                        )
-                current_stream.wait_stream(capture_stream)
-                self.device_module.synchronize(self.device)
-                with graph_backend.capture(
-                    pool=graph_pool,
-                    stream=capture_stream,
-                    thread_local_errors=True,
-                ) as graph:
-                    encoded_frames = encode_pooled_windows(
+                encoded_frames, graph = capture.capture(
+                    partial(
+                        encode_pooled_windows,
                         model,
                         input_features,
                         prompt_ids,
@@ -204,6 +168,7 @@ class NemotronStreamingEncoderGraphRunner:
                         is_first_chunk=False,
                         num_lookahead_tokens=num_lookahead_tokens,
                     )
+                )
                 self.captured_batches[batch_size] = CapturedEncoderBatch(
                     input_features=input_features,
                     prompt_ids=prompt_ids,
@@ -212,10 +177,6 @@ class NemotronStreamingEncoderGraphRunner:
                     graph=graph,
                 )
                 logger.info(f"Captured Nemotron streaming encoder batch={batch_size}")
-        finally:
-            self.device_module.synchronize(self.device)
-            for slot in capture_slots:
-                slot.release()
 
     def close(self) -> None:
         self.device_module.synchronize(self.device)

@@ -32,6 +32,7 @@ from sglang_omni.models.zonos2.streaming_contract import (
     DEFAULT_ZONOS2_PRODUCER_FIRST_FLUSH_ROWS,
 )
 from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.proto import OmniRequest, StagePayload
@@ -308,7 +309,7 @@ def test_zonos2_bf16_experts_keep_the_stage_default_where_no_floor_is_measured(
 def test_zonos2_fp8_experts_leave_the_stage_default_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(eb, "current_platform", CPUOmniPlatform())
+    monkeypatch.setattr(eb, "current_platform", CUDAOmniPlatform())
     builder = Zonos2EngineBuilder(fp8=True)
 
     defaults = builder.generation_defaults(dtype="bfloat16")
@@ -317,7 +318,10 @@ def test_zonos2_fp8_experts_leave_the_stage_default_alone(
     assert defaults["mem_fraction_static"] == ZONOS2_DEFAULT_MEM_FRACTION_STATIC
 
 
-def test_zonos2_engine_builder_keeps_power_of_two_cuda_graph_buckets() -> None:
+def test_zonos2_engine_builder_keeps_power_of_two_cuda_graph_buckets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(eb, "current_platform", CUDAOmniPlatform())
     overrides = {"cuda_graph_max_bs": 16}
     Zonos2EngineBuilder(cuda_graph_max_bs=16).adjust_overrides(overrides)
     assert overrides["cuda_graph_bs"] == [1, 2, 4, 8, 16]

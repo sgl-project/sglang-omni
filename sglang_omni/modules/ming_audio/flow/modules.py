@@ -155,7 +155,7 @@ class Attention(nn.Module):
 
         batch_size = x.shape[0]
 
-        # `sample` projections
+        # sample projections
         if self.to_qkv is None:
             query = self.to_q(x)
             key = self.to_k(x)

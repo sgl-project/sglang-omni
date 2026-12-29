@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Book club call</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { overflow: hidden; background: #171b24; }
+  #lobby { width: 460px; margin: 170px auto; padding: 34px 40px; border-radius: 16px; background: #fff; text-align: center; }
+  #lobby h1 { margin: 0 0 6px; font-size: 24px; }
+  #lobby p { margin: 0 0 24px; color: #667085; }
+  #call { display: grid; grid-template-columns: 1fr 360px; height: 744px; }
+  .stage { display: flex; flex-direction: column; }
+  #people { flex: 1; display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: 270px; gap: 16px; padding: 24px; }
+  #people div { display: grid; place-content: center; justify-items: center; gap: 12px; border-radius: 14px; background: #2a3040; color: #fff; }
+  #people i { display: grid; place-items: center; width: 84px; height: 84px; border-radius: 50%; background: #5b6ee0; font: 600 30px system-ui; }
+  .controls { display: flex; justify-content: center; gap: 14px; padding: 0 0 26px; }
+  .controls button { border-color: #47506a; background: #2a3040; color: #fff; }
+  .controls button[aria-pressed=true] { border-color: #e03131; background: #e03131; color: #fff; }
+  aside { padding: 20px 22px; background: #fff; }
+  aside h2 { margin: 0 0 4px; font-size: 18px; }
+  aside p { margin: 0 0 14px; color: #667085; }
+  .guest { height: 122px; margin-bottom: 14px; padding: 14px 16px; border: 1px solid #d5d9e0; border-radius: 12px; }
+  .guest b { display: block; margin-bottom: 12px; font-size: 18px; }
+  .guest button { margin-right: 8px; }
+</style>
+</head>
+<body>
+<header><b>Book club</b><span class="quiet">Thursday, 7:00 PM</span></header>
+<section id="lobby"><h1 id="lobbyTitle">Book club</h1><p id="lobbyText">You are the host. People can knock once the call has started.</p><button class="main" id="start">Start call</button></section>
+<section id="call" hidden>
+  <div class="stage">
+    <div id="people"></div>
+    <div class="controls"><button id="mute">Mute</button><button id="camera">Turn camera off</button><button id="record" aria-pressed="false">Record</button><button id="leave">End call</button></div>
+  </div>
+  <aside><h2>Waiting room</h2><p id="hint"></p><div id="waiting"></div></aside>
+</section>
+<script>
+// Note (Jiaxin Deng): seconds after the start: a knock and the giving up. 12 s is several looks even for a slow agent.
+const VISITS = [["Grace Palmer", 2, 16], ["Omar Reyes", 5, 17], ["Grace Park", 12, 24], ["Tablet 2", 21, 33]];
+const state = {started: false, ended: false, guests: [], denied: [], recording: false, guestsWhenRecorded: [], muted: false, cameraOff: false};
+const find = id => document.getElementById(id);
+let waiting = [];
+
+function appState() {
+  return state;
+}
+
+function make(tag, text, className = "") {
+  return Object.assign(document.createElement(tag), {textContent: text, className});
+}
+
+function answer(name, list) {
+  waiting = waiting.filter(one => one !== name);
+  list.push(name);
+  draw();
+}
+
+function draw() {
+  find("lobby").hidden = state.started && !state.ended;
+  find("start").hidden = state.ended;
+  if (state.ended) {
+    find("lobbyTitle").textContent = "You ended the call";
+    find("lobbyText").textContent = "Everyone has left.";
+  }
+  find("call").hidden = !state.started || state.ended;
+  find("people").replaceChildren(...["You", ...state.guests].map(name => {
+    const tile = make("div", "");
+    tile.append(make("i", name.split(" ").map(word => word[0]).join("")), make("span", name));
+    return tile;
+  }));
+  find("hint").textContent = waiting.length ? `${waiting.length} waiting to join` : "Nobody is waiting";
+  find("waiting").replaceChildren(...waiting.map(name => {
+    const card = make("div", "", "guest"), admit = make("button", "Let in", "main"), deny = make("button", "Turn away");
+    admit.onclick = () => answer(name, state.guests);
+    deny.onclick = () => answer(name, state.denied);
+    card.append(make("b", name), admit, deny);
+    return card;
+  }));
+  find("record").textContent = state.recording ? "Stop recording" : "Record";
+  find("record").setAttribute("aria-pressed", state.recording);
+  find("mute").textContent = state.muted ? "Unmute" : "Mute";
+  find("camera").textContent = state.cameraOff ? "Turn camera on" : "Turn camera off";
+}
+
+find("start").onclick = () => {
+  state.started = true;
+  for (const [name, arrives, leaves] of VISITS) {
+    setTimeout(() => { waiting.push(name); draw(); }, arrives * 1000);
+    setTimeout(() => { waiting = waiting.filter(one => one !== name); draw(); }, leaves * 1000);
+  }
+  draw();
+};
+find("record").onclick = () => {
+  state.recording = !state.recording;
+  if (state.recording) state.guestsWhenRecorded = [...state.guests];
+  draw();
+};
+find("mute").onclick = () => { state.muted = !state.muted; draw(); };
+find("camera").onclick = () => { state.cameraOff = !state.cameraOff; draw(); };
+find("leave").onclick = () => { state.ended = true; draw(); };
+draw();
+</script>
+</body>
+</html>

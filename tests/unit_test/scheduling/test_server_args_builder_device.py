@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from sglang.srt.server_args import ServerArgs
 
 import sglang_omni.platforms as platforms
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
@@ -20,6 +21,8 @@ from sglang_omni.scheduling.sglang_backend import server_args_builder
 class CapturedServerArgs:
     """Stands in for ServerArgs so no HF checkpoint is needed."""
 
+    __struct_fields__ = ServerArgs.__struct_fields__
+
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
         self.attn_dp_size = 1
@@ -27,6 +30,7 @@ class CapturedServerArgs:
         self.enable_symm_mem = kwargs.get("enable_symm_mem", False)
         self.startup_weight_load_mode = kwargs.get("startup_weight_load_mode", "serial")
         self.weight_cache_mode = kwargs.get("weight_cache_mode", "off")
+        self.enable_unified_memory = kwargs.get("enable_unified_memory", False)
         self._resolution_finished = False  # noqa: leading-underscore  # upstream name
 
     def resolve_once(self) -> None:
@@ -70,6 +74,12 @@ def test_ipc_weight_cache_modes_are_rejected(monkeypatch) -> None:
             build(monkeypatch, weight_cache_mode=mode)
 
     assert build(monkeypatch, weight_cache_mode="off")["weight_cache_mode"] == "off"
+
+
+def test_the_unified_memory_pool_is_rejected(monkeypatch) -> None:
+    """A stage on the unified pool fails the first prefill of a windowed model that keeps a prefix cache."""
+    with pytest.raises(ValueError, match="enable_unified_memory"):
+        build(monkeypatch, enable_unified_memory=True)
 
 
 def test_nvls_and_symmetric_memory_engine_flags_are_rejected(monkeypatch) -> None:
