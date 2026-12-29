@@ -842,7 +842,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if self.pending_confirm and not self.pending_confirm.done():
             self.pending_confirm.set_result(False)
         active = self.task
-        self.task = self.task_text = self.task_request = None
+        self.task = self.task_text = self.task_request = self.task_event = None
         self.is_unheard = False
         self.paused_change = False
         self.task_words, self.task_actions, self.task_steps = [], [], []
