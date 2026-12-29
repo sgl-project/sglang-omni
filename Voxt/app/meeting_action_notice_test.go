@@ -80,7 +80,13 @@ func TestMeetingModeFailureIsOnTheCard(t *testing.T) {
 		t.Fatalf("Retry on the card: %v", err)
 	}
 	s.pump("the retried mode change and cleared failure", func() bool {
-		return s.meetSnap.Mode == meeting.ModeCaptions && s.meetOvView.Problem == nil
+		if s.meetSnap.Mode != meeting.ModeCaptions {
+			return false
+		}
+		// The caption worker can separately report that the fake model returned
+		// no caption. Only the mode-switch failure belongs to this test.
+		problem := s.meetOvView.Problem
+		return problem == nil || problem.Key == "caption_missed"
 	})
 }
 

@@ -16,12 +16,13 @@ import httpx
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
     ANNOTATE_JS,
+    ANY_OPEN_SELECT_JS,
     AREA_PLACES_JS,
     CLICKED_CONTROL_JS,
+    FRAME_POINT_JS,
     INNERMOST_JS,
     MARK_JS,
     ON_AREA_JS,
-    OPEN_SELECT_JS,
     OWN_NAMES_JS,
     PAGE_LINES_JS,
     SAME_ICON_JS,
@@ -376,6 +377,26 @@ async def fill_time_field(
                 await owned_handle.dispose()
 
 
+async def find_open_select(page: Page) -> ElementHandle | None:
+    """Return an open native select in any frame or open shadow root, if any."""
+    try:
+        async with asyncio.timeout(1):
+            for frame in page.frames:
+                try:
+                    handle = await frame.evaluate_handle(ANY_OPEN_SELECT_JS)
+                except PlaywrightError:
+                    continue
+                element = handle.as_element()
+                if element is not None:
+                    return element
+                else:
+                    with suppress(PlaywrightError):
+                        await handle.dispose()
+    except TimeoutError:
+        return None
+    return None
+
+
 async def press_shortcut(page: Page, shortcut: str) -> str | None:
     """Release keys Playwright pressed before it rejected an unknown key. Returns go_back, go_forward or reload when the key did that."""
     shortcut = normalize_shortcut(shortcut, desktop=DESKTOP)
@@ -398,16 +419,19 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
     else:
         pass
     try:
-        if not DESKTOP and key == "Escape":
-            field = await page.evaluate_handle(f"()=>({OPEN_SELECT_JS})(document)")
-            field = field.as_element()
+        if not DESKTOP and not held and key == "Escape":
+            field = await find_open_select(page)
             if field is not None:
-                # On macOS Escape leaves a native picker open; Tab dismisses it without
-                # firing the editor's Escape keyup handler. Focus the select again so
-                # Enter cannot activate the control after it.
-                await page.keyboard.press("Tab")
-                await field.evaluate("e=>e.focus()")
-                await field.dispose()
+                try:
+                    # On macOS Escape leaves a native picker open; Tab dismisses it without
+                    # firing the editor's Escape keyup handler. Focus the select again so
+                    # Enter cannot activate the control after it.
+                    await field.press("Tab")
+                    with suppress(PlaywrightError):
+                        await field.focus()
+                finally:
+                    with suppress(PlaywrightError):
+                        await field.dispose()
             else:
                 await page.keyboard.press(shortcut)
         else:
@@ -1616,6 +1640,40 @@ class BrowserActions:
             except PlaywrightError:
                 return None
 
+    async def clicked_control(self, point: tuple[int, int]) -> list[str] | None:
+        """Identify the focused control at point, descending into shadow roots and frames."""
+        frame = self.page
+        x, y = float(point[0]), float(point[1])
+        try:
+            async with asyncio.timeout(1):
+                if len(self.page.frames) <= 1:
+                    return await frame.evaluate(CLICKED_CONTROL_JS, [x, y])
+                while True:
+                    handle = await frame.evaluate_handle(
+                        f"([x,y])=>{{const e=({INNERMOST_JS})([]),hit=({INNERMOST_JS})([x,y]);"
+                        "return e&&e===hit&&e.matches('iframe,frame')?e:null}",
+                        [x, y],
+                    )
+                    element = handle.as_element()
+                    if element is None:
+                        with suppress(PlaywrightError):
+                            await handle.dispose()
+                        return await frame.evaluate(CLICKED_CONTROL_JS, [x, y])
+                    try:
+                        inner = await element.content_frame()
+                        if inner is None:
+                            return None
+                        coords = await element.evaluate(FRAME_POINT_JS, [x, y])
+                        if coords is None:
+                            return None
+                        x, y = coords
+                    finally:
+                        with suppress(PlaywrightError):
+                            await handle.dispose()
+                    frame = inner
+        except (PlaywrightError, TimeoutError):
+            return None
+
     async def screen_note(
         self,
         sample: ScreenSample,
@@ -1636,9 +1694,7 @@ class BrowserActions:
         if observed_wait and note == WAITED_NOTE:
             note = ""
         clicked_control = (
-            await self.page.evaluate(CLICKED_CONTROL_JS, list(clicked_at))
-            if note and clicked_at
-            else None
+            await self.clicked_control(clicked_at) if note and clicked_at else None
         )
         if clicked_control:
             control, position = clicked_control
