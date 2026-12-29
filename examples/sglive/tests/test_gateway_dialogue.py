@@ -2267,3 +2267,61 @@ def test_the_bar_shows_the_answer_as_a_result() -> None:
     bar.apply({"type": "task", "text": "你是谁", "route": "reply"})
     view = bar.apply({"type": "done", "status": "completed", "answer": "我是小助手。"})
     assert view.phase is Phase.IDLE and "我是小助手。" in str(view)
+
+
+def test_cancelled_question_does_not_clear_next_prompt_client_process_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unwinding a cancelled ask_user must not wipe client_process_id owned by a newer question or confirmation."""
+
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            patch_all(monkeypatch, "session", "MACOS", True)
+            monitor = Mock(client_process_id=None)
+            gateway.tabs = Mock(page=Mock(monitor=monitor))
+            gateway.client_process_id = 77
+
+            first = asyncio.create_task(gateway.ask_user("Old?", gateway.executor))
+            await asyncio.sleep(0)
+            assert monitor.client_process_id == 77
+
+            # Cancel the first question and start the next before the cancelled task unwinds.
+            gateway.cancel_question()
+            assert monitor.client_process_id is None
+            second = asyncio.create_task(gateway.ask_user("New?", gateway.executor))
+            await asyncio.sleep(0)
+            await asyncio.gather(first, return_exceptions=True)
+
+            assert monitor.client_process_id == 77
+            await gateway.answer_question(gateway.question_id, "answer")
+            assert await second == "answer"
+            assert monitor.client_process_id is None
+
+    asyncio.run(run())
+
+
+def test_cancel_question_preserves_active_confirmation_client_process_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Calling cancel_question with no active question must keep client_process_id owned by ask_confirm."""
+
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            patch_all(monkeypatch, "session", "MACOS", True)
+            monitor = Mock(client_process_id=None)
+            gateway.tabs = Mock(page=Mock(monitor=monitor))
+            gateway.client_process_id = 77
+
+            confirm = asyncio.create_task(gateway.ask_confirm({"action": "click"}))
+            await asyncio.sleep(0)
+            assert monitor.client_process_id == 77
+
+            gateway.cancel_question()
+            assert monitor.client_process_id == 77
+
+            gateway.pending_confirm.set_result(True)
+            assert await confirm is True
+            assert monitor.client_process_id is None
+
+    asyncio.run(run())
+
