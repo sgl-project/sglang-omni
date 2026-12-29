@@ -86,6 +86,7 @@ from gateway.executor.screen import (
     no_effect,
     reacted_to_send,
     screen_change,
+    with_page_change,
 )
 from gateway.executor.tabs import Tabs
 from gateway.executor.targets import control_key
@@ -1014,7 +1015,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         pass
                     if change:
                         lines = history[: last_screen_history_index + 1]
-                        history[len(lines) + changed_line(lines)] += "   " + change
+                        index = len(lines) + changed_line(lines)
+                        history[index] = with_page_change(history[index], change)
                     else:
                         pass
                     result_message = next(

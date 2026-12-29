@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from gateway.executor.executor import Executor
+from gateway.executor.screen import with_page_change
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
@@ -156,6 +157,48 @@ def test_actions_of_this_request_are_told_apart_from_the_session() -> None:
     session, actions = text.split("Actions already done for what the user now says:\n")
     assert "you: click Green" in session
     assert actions == "click 190 108 Green"
+
+
+def test_only_repeated_native_changes_in_visible_history_are_projected() -> None:
+    async def run() -> None:
+        executor = Executor("", "local", Tabs([AsyncMock()]), None, None)
+        change = "NEW ON THE PAGE: Saved"
+        original = [
+            with_page_change("old outside window", change),
+            with_page_change("click 1 2   NO EFFECT: unchanged", change),
+            'type_json "NEW ON THE PAGE: Saved"',
+            "wait   NOTHING HAPPENED",
+            "progress Checking",
+            with_page_change("key Enter   FAILED: blocked", "GONE FROM THE PAGE: Old"),
+            "SKIPPED: click",
+            with_page_change("click 3 4", change),
+        ]
+        original += ["wait"] * 6
+        snapshot = original.copy()
+        text = await executor.step_text("task", original)
+        actions = text.split("Actions already done for what the user now says:\n")[1]
+        assert actions.splitlines() == [
+            "click 1 2   NO EFFECT: unchanged",
+            'type_json "NEW ON THE PAGE: Saved"',
+            "wait   NOTHING HAPPENED",
+            "progress Checking",
+            "key Enter   FAILED: blocked   GONE FROM THE PAGE: Old",
+            "click 3 4   NEW ON THE PAGE: Saved",
+            *(["wait"] * 6),
+        ]
+        assert original == snapshot
+        unique = [with_page_change("click 1 2", change), "wait"]
+        text = await executor.step_text("task", unique)
+        assert text.endswith("\n".join(unique))
+        outside = [
+            with_page_change("old", change),
+            *["wait"] * 11,
+            with_page_change("new", change),
+        ]
+        text = await executor.step_text("task", outside)
+        assert text.endswith("\n".join(outside[-12:]))
+
+    asyncio.run(run())
 
 
 def test_a_skipped_action_is_told_only_until_the_next_one() -> None:

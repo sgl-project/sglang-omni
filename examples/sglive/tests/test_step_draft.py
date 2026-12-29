@@ -347,6 +347,51 @@ def test_drafted_wait_uses_adaptive_observation(
     assert [event["drafted"] for event in run.events("done")] == [False]
 
 
+def test_drafted_wait_projects_repeated_page_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repeated page feedback must not make the preview differ from the next request."""
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
+    run = Run(
+        [FIRST, "click 20 20 second\n", "click 30 30 third\n", "done fresh"],
+        draft="wait\n",
+    )
+    previews = run.agent.prefill_previews
+
+    async def preview(*args, **kwargs):
+        if run.clicks < 3:
+            return None
+        return await previews(*args, **kwargs)
+
+    async def page_lines():
+        return ["base", "Saved"] if run.clicks % 2 else ["base"]
+
+    monkeypatch.setattr(run.agent, "prefill_previews", preview)
+    monkeypatch.setattr(run.agent, "read_page_lines", page_lines)
+    adaptive_wait = wait.WaitPace.wait
+    released_frames = []
+
+    async def observe(self, capture, **options):
+        run.shades = itertools.repeat(40)
+        released = await adaptive_wait(self, capture, **options)
+        assert released is not None
+        released_frames.append(released.data)
+        run.shades = itertools.repeat(80)
+        return released
+
+    monkeypatch.setattr(wait.WaitPace, "wait", observe)
+    assert asyncio.run(run.answer()) == "fresh"
+    assert run.clicks == 3
+    assert len(run.bodies) == 5
+    assert [event["drafted"] for event in run.actions] == [False, False, False, True]
+    text = run.bodies[3]["messages"][-1]["content"][1]["text"]
+    assert text.count("NEW ON THE PAGE: Saved") == 1
+    assert "GONE FROM THE PAGE: Saved" in text
+    assert len(released_frames) == 1
+    image = run.bodies[4]["messages"][-1]["content"][0]["image_url"]["url"]
+    assert image == executor_requests.data_url(released_frames[0])
+
+
 @pytest.mark.parametrize("event_driven", [False, True])
 def test_changed_frame_gets_a_fresh_reply(
     monkeypatch: pytest.MonkeyPatch, event_driven: bool

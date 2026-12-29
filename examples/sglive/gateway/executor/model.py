@@ -63,6 +63,7 @@ from gateway.executor.requests import (
     with_more_room,
     with_reasoning,
 )
+from gateway.executor.screen import project_latest_page_changes
 from gateway.executor.speculation import Speculation, Usage
 from gateway.model_profiles import model_profile
 from gateway.tool_calls import ToolCall, ToolCallDelta, action_choices
@@ -1085,10 +1086,13 @@ class ModelCalls:
         # With the SKIPPED line of a save still in sight after the save was done, the model saved and typed again.
         shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]
         shown += history[-1:]
+        visible = shown[-12:]
+        if not DESKTOP and STYLE == "line":
+            visible = project_latest_page_changes(visible)
         return (
             f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor(self.coordinate_range)}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
-            + ("\n".join(shown[-12:]) or "none")
+            + ("\n".join(visible) or "none")
         )
 
     async def step_request(

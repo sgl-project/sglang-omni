@@ -23,6 +23,35 @@ ACTION_TO_BACKGROUND_RATIO = 2.0
 NormalizedRegion = tuple[float, float, float, float]
 
 
+class PageChangeLine(str):
+    """A history line with feedback from a native page observation."""
+
+    before_change: str
+    change: str
+
+
+def with_page_change(line: str, change: str) -> PageChangeLine:
+    result = PageChangeLine(f"{line}   {change}")
+    result.before_change = str(line)
+    result.change = change
+    return result
+
+
+def project_latest_page_changes(lines: list[str]) -> list[str]:
+    """Keep the latest occurrence of each native page change in visible history."""
+    projected = lines.copy()
+    seen: set[str] = set()
+    for index in range(len(lines) - 1, -1, -1):
+        line = lines[index]
+        if not isinstance(line, PageChangeLine):
+            continue
+        if line.change in seen:
+            projected[index] = line.before_change
+        else:
+            seen.add(line.change)
+    return projected
+
+
 class VisualChange(Enum):
     UNCHANGED = auto()
     WEAK = auto()

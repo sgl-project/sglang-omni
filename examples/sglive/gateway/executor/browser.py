@@ -55,6 +55,7 @@ from gateway.executor.screen import (
     no_effect,
     ordinary_settle_ready,
     sequence_feedback,
+    with_page_change,
 )
 from gateway.executor.tabs import Tabs
 from playwright.async_api import ElementHandle
@@ -1796,7 +1797,8 @@ class BrowserActions:
             else:
                 pass
             if seen and change:
-                seen[changed_line(seen)] += f"   {change}"
+                index = changed_line(seen)
+                seen[index] = with_page_change(seen[index], change)
             else:
                 pass
             # Feedback belongs to the screen action, but the next step also sees later progress and skips.
