@@ -132,9 +132,7 @@ class LLaDA3LiveAudio:
         self.projector.to(device).eval()
         self.extractor = WhisperFeatureExtractor.from_pretrained(source)
         self.device = device
-        self.mode = os.environ.get("DUPLEX_LLADA_LIVE_AUDIO_MODE", "chunk")
-        if self.mode not in {"chunk", "raw_waveform_left8", "cnn_left8"}:
-            raise ValueError(f"Unsupported LLaDA-Live audio mode: {self.mode}")
+        self.mode = "cnn_left8"
         self.contexts = {}
         self.context_audit = {}
         if self.mode == "raw_waveform_left8":
