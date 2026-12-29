@@ -168,3 +168,4 @@ report	fix	symptom	level	check
 #6048	#6815	Windows shows macOS words such as Keychain, the menu bar, the Dock, this Mac and Show in Finder	L	TestWindowsTextsHaveWindowsWords
 #6048	#6815	Translate on Windows ignores a selection in WPS Writer and starts recording over it	M	TestWPSWriterSelectionLive
 #6048	#6815	On Windows a Ctrl+C saved before the fix still takes copy from every app after the update	L	TestBuildLeavesWindowsEditingKeys
+#6840	#6842	Paste the last result is empty after restart with history off	L	TestPasteLastAfterRestart
