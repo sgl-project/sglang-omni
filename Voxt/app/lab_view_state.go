@@ -136,7 +136,8 @@ func buildLabViewState(translator *i18n.Translator, input labViewStateInput) lab
 	}
 	state.Hears = labModelUses(translator, input, func(_ string, model labModels) (string, bool) { return model.ASR, true })
 	state.Polishes = labModelUses(translator, input, func(feature string, model labModels) (string, bool) {
-		return model.LLM, feature != hotkey.Transcribe || prefs.Features.Transcribe.Enhance
+		// Notes shares Transcribe's clean-up switch with Transcribe itself.
+		return model.LLM, (feature != hotkey.Transcribe && feature != labNotes) || prefs.Features.Transcribe.Enhance
 	})
 	return state
 }
