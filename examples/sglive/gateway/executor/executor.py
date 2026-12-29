@@ -273,6 +273,11 @@ class ActionPermission(asyncio.Event):
         self.understood.set()
         super().set()
 
+    def release_waiting(self) -> None:
+        """Let the steps that are waiting run without claiming the words are understood."""
+        self.is_held = True
+        super().set()
+
     def clear(self) -> None:
         self.is_held = True
         if self.is_set():

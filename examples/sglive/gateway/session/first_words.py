@@ -29,11 +29,15 @@ class FirstWords(AsrPartials):
     def __init__(self, gateway) -> None:
         self.sources: list[AsrPartials] = []
         self.judging: asyncio.Task | None = None
+        self.version = 0
+        self.last_text = None
         super().__init__(gateway, self, FIRST_WORDS_EVERY_S, FIRST_WORDS_LONGEST_S)
         gateway.samples.setdefault("partial_asr_ms", [])
 
     def reset(self) -> None:
         super().reset()
+        self.version = getattr(self, "version", 0) + 1
+        self.last_text = None
         self.drop_verdict()
 
     def drop_verdict(self) -> None:
@@ -48,7 +52,10 @@ class FirstWords(AsrPartials):
         gateway = self.gateway
         if gateway.locked_task() is None or not gateway.may_go_on():
             return
-        elif any(is_stop(part.strip()) for part in re.split(r"[^\w\s']+", text)):
+        if text != getattr(self, "last_text", None):
+            self.version = getattr(self, "version", 0) + 1
+            self.last_text = text
+        if any(is_stop(part.strip()) for part in re.split(r"[^\w\s']+", text)):
             gateway.executor.may_act.clear()
         elif self.judging is None or self.judging.done():
             self.judging = asyncio.create_task(self.judge(text))
@@ -59,6 +66,7 @@ class FirstWords(AsrPartials):
         gateway = self.gateway
         may_act = gateway.executor.may_act
         generation = may_act.generation
+        version = getattr(self, "version", 0)
         try:
             verdict = await judge_for_task(
                 gateway.http,
@@ -73,14 +81,14 @@ class FirstWords(AsrPartials):
             )
         except (httpx.HTTPError, ValueError, PlaywrightError):
             return
-        if generation != may_act.generation:
+        if generation != may_act.generation or version != getattr(self, "version", 0):
             return
         if verdict in ("stop", "change") and not may_act.understood.is_set():
             may_act.clear()
-        elif not may_act.understood.is_set():
+        elif not may_act.understood.is_set() and gateway.may_go_on():
             # A side remark, an unrelated request, or a progress question is
-            # not a stop or a change: the steps that were waiting may go on.
-            # A failed judgement returns above and never releases a dangerous step.
-            may_act.set()
+            # not a stop or a change: only the steps that were waiting go on.
+            # The words are still unjudged, so a later stop or change can hold them.
+            may_act.release_waiting()
         else:
             pass
