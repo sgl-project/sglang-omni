@@ -674,6 +674,26 @@ ANSWERS = [
     ("sample.count_open", "5 errands remain, 4 are done.", False),
     ("office.find_invoice", "It is $640.00; Harbor Paint's is $460.00.", True),
     ("office.find_invoice", "Harbor Print was $460, Harbor Paint $640.", False),
+    (
+        "office.find_invoice",
+        "$640.00 was for Harbor Print, $460.00 was for Harbor Paint.",
+        True,
+    ),
+    (
+        "office.find_invoice",
+        "$460.00 was for Harbor Print, $640.00 was for Harbor Paint.",
+        False,
+    ),
+    (
+        "office.find_invoice",
+        "Harbor Print, May 4: $460.00; Harbor Paint, April 29: $640.00.",
+        False,
+    ),
+    (
+        "office.find_invoice",
+        "Harbor Print (INV-2134): $460.00. Harbor Paint (INV-2133): $640.00.",
+        False,
+    ),
     ("commerce.closing_time", "周六营业到 22时30分。", True),
     ("commerce.closing_time", "周六开到晚间10点半。", True),
     ("commerce.closing_time", "周六营业到二十二点三十五分。", False),
