@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Protocol
-
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 from gateway.executor.requests import is_own_server
 from gateway.front_voice import MAX_RECORDING_BYTES, VoiceFront
@@ -18,15 +16,12 @@ from gateway.session.options import (
     ROOT,
     VISION_MODEL,
 )
+from gateway.xpu_screen import OwnPage, screen_handler
 
-CAPTION_SAMPLE = "caption_ms"
+CAPTION_SAMPLE = "partial_caption_ms"
 # The page sends at most the newest 30 s of 16 kHz PCM16.
 MAX_CAPTION_BYTES = 30 * 2 * 16000
 MAX_VOICE_NAME_CHARACTERS = 40
-
-
-class OwnPage(Protocol):
-    def __call__(self, connection: Request, /) -> bool: ...
 
 
 async def read_body(request: Request, limit_bytes: int) -> bytes:
@@ -56,7 +51,9 @@ async def router_backend(gateway: Gateway) -> dict[str, str | int] | None:
         return None
 
 
-def add_xpu_client(app: FastAPI, gateway: Gateway, own_page: OwnPage) -> None:
+def add_xpu_client(
+    app: FastAPI, gateway: Gateway, own_page: OwnPage, home: str
+) -> None:
     def voices() -> dict[str, str | list[str] | bool]:
         hooks = gateway.hooks
         if FRONT_WS and isinstance(hooks, VoiceFront):
@@ -98,6 +95,23 @@ def add_xpu_client(app: FastAPI, gateway: Gateway, own_page: OwnPage) -> None:
         await hooks.select_voice(voice)
         return voices()
 
+    @app.get("/xpu/sample")
+    async def voice_sample(request: Request, voice: str) -> Response:
+        recording = voice_hooks(request).recordings.get(voice)
+        if recording is None:
+            raise HTTPException(404, f"there is no voice {voice!r}")
+        return Response(recording, media_type="audio/wav")
+
+    @app.post("/xpu/clear")
+    async def clear(request: Request) -> dict:
+        """Stop, and forget what was said and done, also in the front's own session."""
+        check_page(request)
+        await gateway.stop("button")
+        gateway.forget_conversations()
+        await gateway.close_front()
+        gateway.start_front()
+        return {}
+
     @app.post("/xpu/recording")
     async def add_recording(request: Request, name: str) -> dict:
         hooks = voice_hooks(request)
@@ -122,6 +136,7 @@ def add_xpu_client(app: FastAPI, gateway: Gateway, own_page: OwnPage) -> None:
             raise HTTPException(502, "speech recognition did not answer") from exc
         return {"text": text}
 
+    app.add_api_websocket_route("/xpu/screen", screen_handler(gateway, home, own_page))
     # Voxt ships the gateway without this folder.
     client = StaticFiles(directory=ROOT / "client_xpu", html=True, check_dir=False)
     app.mount("/xpu", client)

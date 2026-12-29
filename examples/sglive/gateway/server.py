@@ -325,7 +325,7 @@ DUPLICATE_PAGE = 4001
 
 
 if not NATIVE_CLIENT:
-    add_xpu_client(app, gateway, own_page)
+    add_xpu_client(app, gateway, own_page, START_URL.split(",")[0])
 
 
 @app.websocket("/ws")
@@ -414,10 +414,17 @@ async def client_socket(socket: WebSocket) -> None:
             else:
                 event = json.loads(message["text"])
                 received = time.perf_counter()
-                if event["type"] == "mic_state":
+                if event["type"] == "voice_page":
+                    await gateway.give_voice(socket, str(event["page"]))
+                elif event["type"] == "mic_state":
                     await gateway.receive_mic_state(
                         event, page=None if DESKTOP else socket
                     )
+                    if gateway.voice_pages and gateway.microphone_page is socket:
+                        page = gateway.voice_pages.get(socket, "")
+                        await gateway.give_voice(socket, page)
+                    else:
+                        pass
                 elif event["type"] == "stop":
                     await gateway.stop("button", received)
                 elif (
@@ -507,6 +514,7 @@ async def client_socket(socket: WebSocket) -> None:
         gateway.clients.discard(socket)
         gateway.without_frames.discard(socket)
         gateway.browser_senders.pop(socket, None)
+        await gateway.drop_voice(socket)
         if socket in gateway.local_pages:
             gateway.local_pages.remove(socket)
         else:

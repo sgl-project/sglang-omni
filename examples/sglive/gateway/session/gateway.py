@@ -93,6 +93,7 @@ if not DESKTOP:
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
 MEMORY_RECENT_EVENTS = 16
 WAITING_REQUESTS = 5
+VOICE_EVENTS = ("front_audio", "tts_audio")
 
 
 def native_listen_policy(prefill: bool, ahead: bool, url: str) -> tuple[bool, bool]:
@@ -163,6 +164,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.clients: set[WebSocket] = set()
         self.without_frames: set[WebSocket] = set()
         self.browser_senders: dict[WebSocket, BrowserSender] = {}
+        # The pages that asked to be the only one with a voice, by their own names; the last one has it. Empty: every page plays it.
+        self.voice_pages: dict[WebSocket, str] = {}
         self.desktop_connected = False
         self.desktop_ending = False
         self.mic_active = False
@@ -381,6 +384,34 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             budget_characters=MEMORY_BUDGET_CHARACTERS,
         )
 
+    async def give_voice(self, client: WebSocket, page: str) -> None:
+        """Two pages that play the same reply sound like two speakers, and each hears the other as the user."""
+        self.voice_pages.pop(client, None)
+        self.voice_pages[client] = page
+        if self.microphone_page not in (None, client):
+            release = {
+                "type": "mic_control",
+                "active": False,
+                "reason": "microphone_in_use",
+            }
+            self.browser_senders[self.microphone_page].enqueue(
+                "mic_control", json.dumps(release)
+            )
+        else:
+            pass
+        await self.broadcast({"type": "voice_page", "page": page})
+
+    def has_voice(self, client: WebSocket) -> bool:
+        return not self.voice_pages or client is next(reversed(self.voice_pages))
+
+    async def drop_voice(self, client: WebSocket) -> None:
+        had_voice = self.has_voice(client)
+        if self.voice_pages.pop(client, None) is not None and had_voice:
+            for page in list(self.voice_pages.values())[-1:]:
+                await self.broadcast({"type": "voice_page", "page": page})
+        else:
+            pass
+
     async def open_conversation(
         self, conversation: str | None, *, client: WebSocket | None = None
     ) -> bool:
@@ -582,6 +613,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         for client in list(self.clients):
             if event["type"] == "frame" and client in self.without_frames:
                 continue
+            elif event["type"] in VOICE_EVENTS and not self.has_voice(client):
+                continue
+            else:
+                pass
             sender = self.browser_senders.get(client)
             if sender is not None:
                 writable = sender.enqueue(event["type"], text, event.get("speech_id"))
