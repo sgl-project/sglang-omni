@@ -13,7 +13,7 @@ The model weights are released under the Apache-2.0 license, and the audio codec
 
 ### Installation requirements
 
-Follow the [CUDA installation guide](../get_started/installation.md) on Linux with NVIDIA CUDA GPUs. Haru needs no extra packages. Run the commands below from the repository root when referencing `examples/haru/session_122b_h100.yaml` or `playground/realtime/app.py`.
+Follow the [CUDA installation guide](../get_started/installation.md) on Linux with NVIDIA CUDA GPUs. Native source installs need no Haru extra; older released wheels still require the `haru` extra. Run the commands below from the repository root when referencing `examples/haru/session_122b_h100.yaml` or `playground/realtime/app.py`.
 
 On Intel XPU, follow [Haru on Intel XPU](../other_platforms/installation_xpu.md#haru-full-duplex-speech-to-speech-single-xpu) instead.
 
