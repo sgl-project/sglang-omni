@@ -726,11 +726,14 @@ ANSWERS = [
 
 
 def test_answers_are_judged_by_what_they_say() -> None:
+    (invitation,) = select_tasks("", "recall.open_invitation")
+    cases = [*ANSWERS, (invitation.id, invitation.history[-1].answer, False)]
+
     async def judge_all() -> list[tuple[str, str, bool]]:
         found = []
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch()
-            for task_id, answer, _ in ANSWERS:
+            for task_id, answer, _ in cases:
                 (task,) = select_tasks("", task_id)
                 async with open_task(browser, task) as env:
                     env.answer = answer
@@ -738,7 +741,7 @@ def test_answers_are_judged_by_what_they_say() -> None:
             await browser.close()
         return found
 
-    assert asyncio.run(judge_all()) == ANSWERS
+    assert asyncio.run(judge_all()) == cases
 
 
 def test_held_keys_select_several_files() -> None:
