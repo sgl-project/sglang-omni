@@ -197,6 +197,11 @@ class Routing:
                 question_id=self.current_question_id(),
                 request_id=request_id,
                 answer_only=answer_only,
+                confirmation_only=(
+                    request_id is None
+                    and self.pending_confirm is not None
+                    and not self.pending_confirm.done()
+                ),
                 conversation_generation=self.conversation_generation,
             )
         )
@@ -672,6 +677,7 @@ class Routing:
         question_id: int | None = None,
         request_id: str | None = None,
         answer_only: bool = False,
+        confirmation_only: bool = False,
         conversation_generation: int | None = None,
     ) -> None:
         REQUEST_ID.set(request_id)
@@ -752,6 +758,7 @@ class Routing:
                     question_id=question_id,
                     from_text=from_text,
                     answer_only=answer_only,
+                    confirmation_only=confirmation_only,
                 )
                 if self.pending is asyncio.current_task() and not self.paused_change:
                     self.is_unheard = False
@@ -1019,6 +1026,7 @@ class Routing:
         question_id: int | None = None,
         from_text: bool = False,
         answer_only: bool = False,
+        confirmation_only: bool = False,
     ) -> None:
         recovery = self.pending_question if self.resume_question else None
         stopping = is_stop(text)
@@ -1089,6 +1097,10 @@ class Routing:
             # Note (Jiaxin Deng): a client that names its requests answers with confirm. The open action may belong to
             # another client, so its words only decline and then run as a request.
             pending.set_result(False)
+        elif confirmation_only:
+            return
+        else:
+            pass
         if self.resume_question:
             pending = self.pending_question
             if pending is None or not self.owns_question(question_id, pending):

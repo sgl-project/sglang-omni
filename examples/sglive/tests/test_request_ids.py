@@ -511,6 +511,47 @@ def test_typed_confirmation_only_answers_the_action_that_was_shown(
     asyncio.run(run())
 
 
+def test_an_answered_typed_confirmation_starts_no_task(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A click that settled the action while its typed reply was queued turned the reply into a new command."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("send", "request"))
+            await until(lambda: socket.of("confirm_request"))
+            socket.send(
+                {**text("yes"), "confirmation_id": 1},
+                {"type": "confirm", "id": 1, "ok": False},
+            )
+            await until(
+                lambda: "request" in socket.ended() and session.gateway.pending is None
+            )
+            assert session.acted == []
+            assert len(socket.of("task")) == 1
+
+    asyncio.run(run())
+
+
+def test_a_typed_confirmation_with_a_request_id_cannot_start_a_task(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A reply tagged as both a confirmation and a named command declined the pending action and ran as a command."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("send", "request"))
+            await until(lambda: socket.of("confirm_request"))
+            socket.send({**text("yes", "reply"), "confirmation_id": 1})
+            await until(lambda: "reply" in socket.ended())
+            socket.send({"type": "confirm", "id": 1, "ok": True})
+            await until(lambda: "request" in socket.ended())
+            assert session.acted == ["send"]
+            assert socket.ended() == ["reply", "request"]
+
+    asyncio.run(run())
+
+
 def test_a_stale_typed_confirmation_can_still_stop(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

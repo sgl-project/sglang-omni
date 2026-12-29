@@ -420,9 +420,10 @@ async def client_socket(socket: WebSocket) -> None:
                             :MAX_APP_CHARACTERS
                         ]
                     if "confirmation_id" in event:
-                        accepted = current_confirmation(
-                            event["confirmation_id"]
-                        ) or is_stop(event["text"])
+                        accepted = is_stop(event["text"]) or (
+                            current_confirmation(event["confirmation_id"])
+                            and valid_request_id(event.get("id")) is None
+                        )
                     else:
                         accepted = await gateway.open_conversation(
                             valid_request_id(event.get("conversation")), client=socket
