@@ -24,6 +24,7 @@ from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
 from gateway.session.front import valid_request_id
 from gateway.session.gateway import Gateway, ModelClient
 from gateway.session.options import ASR_URL, FRONT_WS, ROOT, VOCABULARY
+from gateway.session.phrases import is_stop
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
@@ -344,6 +345,11 @@ async def client_socket(socket: WebSocket) -> None:
         if not DESKTOP:
             sender = BrowserSender(socket)
             gateway.browser_senders[socket] = sender
+            if gateway.dictating:
+                state = {"type": "dictation", "on": True}
+                if gateway.dictation_turn is not None:
+                    state["dictation_turn"] = gateway.dictation_turn.generation
+                sender.enqueue("dictation", json.dumps(state))
             if (
                 gateway.task
                 and not gateway.task.done()
@@ -425,14 +431,35 @@ async def client_socket(socket: WebSocket) -> None:
                         gateway.tabs.page.app = str(event.get("app") or "")[
                             :MAX_APP_CHARACTERS
                         ]
-                    if await gateway.open_conversation(
+                    text = event["text"]
+                    # A reply belongs to the question's conversation, even if the page has no conversation id.
+                    target = event.get("question_id") if sender is not None else None
+                    if target is not None and is_stop(text):
+                        target = None
+                    if target:
+                        accepted = await gateway.answer_question(target, text)
+                    elif target == 0 and gateway.current_question_id() is not None:
+                        accepted = False
+                    elif await gateway.open_conversation(
                         valid_request_id(event.get("conversation")), client=socket
                     ):
-                        gateway.start_text(event["text"], received, event.get("id"))
-                    elif request := valid_request_id(event.get("id")):
-                        await gateway.broadcast({"type": "ended", "request": request})
+                        # A question can also appear while we switch conversations.
+                        accepted = (
+                            target is None or gateway.current_question_id() is None
+                        )
+                        if accepted:
+                            gateway.start_text(text, received, event.get("id"))
                     else:
-                        pass
+                        if request := valid_request_id(event.get("id")):
+                            await gateway.broadcast(
+                                {"type": "ended", "request": request}
+                            )
+                        continue
+                    if not accepted:
+                        notice = {"type": "question_changed", "text": text}
+                        writable = sender.enqueue(notice["type"], json.dumps(notice))
+                        if writable is not None:
+                            await writable.wait()
                 elif event["type"] == "composing":
                     if event.get("on") is True:
                         gateway.composing_clients.add(socket)

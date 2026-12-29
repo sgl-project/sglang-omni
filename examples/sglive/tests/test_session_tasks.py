@@ -740,6 +740,88 @@ def test_a_page_cannot_approve_what_it_asks_for(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "active, timing", [(1, "before"), (2, "before"), (2, "speaking"), (1, "finishing")]
+)
+def test_switch_to_tab_after_a_detail_closes_before_the_next_preview(
+    monkeypatch: pytest.MonkeyPatch, active: int, timing: str
+) -> None:
+    """A numbered switch still targeted a closed tab until the next preview."""
+
+    async def run() -> None:
+        content = '<a target="_blank" href="about:blank">Details</a>'
+        async with session(content) as (gateway, client, page):
+            tabs = gateway.tabs
+            tabs.watch(page.context)
+            for _ in range(2):
+                await ask(gateway, "switch to tab 1")
+                async with page.expect_popup() as opening:
+                    await page.locator("a").click()
+                detail = await opening.value
+                await detail.set_content("<title>Details</title>")
+                async with asyncio.timeout(5):
+                    while detail not in tabs.opened:
+                        await asyncio.sleep(0)
+                tabs.follow()
+            first, second = tabs.pages[1:]
+            await ask(gateway, f"switch to tab {active}")
+            if timing == "finishing":
+                switch = None
+
+                def on_answer(event: dict) -> None:
+                    nonlocal switch
+                    if event["type"] == "done" and switch is None:
+                        gateway.start_text("switch to tab 2", 0)
+                        switch = gateway.pending
+                    else:
+                        pass
+
+                async def judge(*args) -> str:
+                    await first.close()
+                    await original
+                    return "other"
+
+                async def route(http, url, model, text, *args, **kwargs) -> dict:
+                    return router.instant(text) or {"action": "look"}
+
+                script_models(monkeypatch, AsyncMock(return_value="done Catalog"))
+                monkeypatch.setattr(routing, "route_request", route)
+                monkeypatch.setattr(routing, "judge_for_task", judge)
+                gateway.observer = on_answer
+                gateway.start_text("Read the catalog title", 0)
+                original = gateway.pending
+                await asyncio.wait_for(original, timeout=5)
+                await asyncio.wait_for(switch, timeout=5)
+                assert first.is_closed()
+            elif timing == "speaking":
+                routed = asyncio.Event()
+
+                def observe(event: dict) -> None:
+                    if event["type"] == "routing_timing":
+                        routed.set()
+                    else:
+                        pass
+
+                gateway.observer = observe
+                gateway.transcribe = AsyncMock(return_value="切换到第二个标签页")
+                await gateway.on_mic(array("h", [2000] * 2048).tobytes())
+                for _ in range(2):
+                    await gateway.on_mic(bytes(4096))
+                await asyncio.wait_for(routed.wait(), timeout=5)
+                await first.close()
+                pending = gateway.pending
+                for _ in range(4):
+                    await gateway.on_mic(bytes(4096))
+                await asyncio.wait_for(pending, timeout=5)
+            else:
+                await first.close()
+                await ask(gateway, "switch to tab 2")
+            assert client.of("error") == []
+            assert tabs.index == 1 and tabs.page is second
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("index", [0, 3])
 def test_a_switch_to_a_missing_tab_is_answered_from_the_screen(
     monkeypatch: pytest.MonkeyPatch, index: int
@@ -2363,6 +2445,67 @@ def test_dictation_inserts_crlf_as_one_line_break() -> None:
             await ask(gateway, ", 10 AM\r\nTuesday, 2 PM. Stop dictation.")
             assert await page.input_value("textarea") == "Monday, 10 AM\nTuesday, 2 PM."
             assert not gateway.dictating
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("utterance", "expected", "ended"),
+    [
+        ("换行，结束听写。", "\n", True),
+        ("New line, stop dictation.", "\n", True),
+        ("这里需要换行，结束听写。", "这里需要换行，", True),
+        ("“换行”，结束听写。", "“换行”，", True),
+        ("换行？结束听写。", "换行？", True),
+        ("Undo,", "Undo,", False),
+        ("换行，", "换行，", False),
+    ],
+)
+def test_dictation_newline_before_stop(
+    utterance: str, expected: str, ended: bool
+) -> None:
+    """A comma before the stop command made the browser type the newline command literally."""
+
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, _, page):
+            await page.focus("textarea")
+            await ask(gateway, "开始听写，正文。")
+            gateway.transcribe = AsyncMock(return_value=utterance)
+            await hear(gateway)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+            assert await page.input_value("textarea") == "正文。" + expected
+            assert gateway.dictating is not ended
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("utterance", "expected", "selected"),
+    [
+        ("撤销，结束听写。", "明天见。", ""),
+        ("Undo, stop dictation.", "明天见。", ""),
+        ("全选，结束听写。", "明天见面。", "明天见面。"),
+        ("Select all, stop dictation.", "明天见面。", "明天见面。"),
+    ],
+)
+def test_dictation_edit_before_stop(
+    utterance: str, expected: str, selected: str
+) -> None:
+    """The browser typed the last edit command instead of applying it before leaving dictation."""
+
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, _, page):
+            await page.focus("textarea")
+            await ask(gateway, "开始听写，明天见。")
+            await page.keyboard.press("ArrowLeft")
+            await page.keyboard.type("面")
+            assert await page.input_value("textarea") == "明天见面。"
+            gateway.transcribe = AsyncMock(return_value=utterance)
+            await hear(gateway)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+            assert not gateway.dictating
+            assert await page.input_value("textarea") == expected
+            assert await page.evaluate("getSelection().toString()") == selected
 
     asyncio.run(run())
 

@@ -444,7 +444,7 @@ func TestMigrateShortcuts(t *testing.T) {
 		"pasteLast":{"keys":"Control+Command+V","trigger":"tap"}}}`
 	s, err := Migrate([]byte(old))
 	want := Defaults().Features
-	want.Task = Hotkey{} // Existing installs keep their own shortcuts.
+	want.Task = Hotkey{}         // Existing installs keep their own shortcuts.
 	want.Meeting.Speakers = true // kept for an existing install (version 8)
 	if err != nil || !reflect.DeepEqual(s.Features, want) || s.Version != Version {
 		t.Fatalf("old defaults: %+v %v", s.Features, err)

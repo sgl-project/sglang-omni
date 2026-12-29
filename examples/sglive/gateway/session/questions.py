@@ -218,9 +218,11 @@ class Questions:
         text: str,
         *,
         publish_text: bool = True,
+        from_text: bool = True,
         request_id: object = None,
         resume_decision: bool | None = None,
-    ) -> None:
+    ) -> bool:
+        """Whether the reply was accepted before another answer or task took over."""
         pending = self.pending_question
         if (
             type(question_id) is not int
@@ -230,13 +232,13 @@ class Questions:
             or not self.owns_question(question_id, pending)
             or self.pending_confirm is not None
         ):
-            return
+            return False
         text = text.strip()
         if is_stop(text):
             await self.stop("voice")
-            return
+            return True
         if self.question_replying is pending:
-            return
+            return False
         if self.resume_question:
             answer = resume_answer(text) if resume_decision is None else resume_decision
             if answer is None or (publish_text and self.pending_change is not None):
@@ -248,7 +250,7 @@ class Questions:
                     request,
                     answer_only=request is None and self.question_request is not None,
                 )
-                return
+                return True
             else:
                 pass
             self.question_replying = pending
@@ -260,7 +262,7 @@ class Questions:
                 else:
                     pass
                 if not self.owns_question(question_id, pending):
-                    return
+                    return False
                 else:
                     pass
                 await self.broadcast_resume_question_event(
@@ -271,7 +273,7 @@ class Questions:
                     }
                 )
                 if not self.owns_question(question_id, pending):
-                    return
+                    return False
                 else:
                     pass
                 self.cancel_held_change()
@@ -285,12 +287,12 @@ class Questions:
                     self.question_replying = None
                 else:
                     pass
-            return
+            return True
         else:
             pass
         if question_replacement(text) and valid_request_id(request_id):
             self.start_text(text, time.perf_counter(), request_id)
-            return
+            return True
         else:
             pass
         self.question_replying = pending
@@ -300,7 +302,7 @@ class Questions:
                     {"type": "user_text", "text": text, "partial": False}
                 )
                 if not self.owns_question(question_id, pending):
-                    return
+                    return False
             replacement = question_replacement(text)
             if replacement and self.question_request is not None:
                 # Note (Jiaxin Deng): this reply has no request id, so its client could not follow a task that it started.
@@ -321,7 +323,7 @@ class Questions:
                     self.start_text(replacement, time.perf_counter())
                 else:
                     pass
-                return
+                return True
             else:
                 pass
             await self.broadcast(
@@ -331,6 +333,12 @@ class Questions:
                 self.memory.record(EventKind.REPLY, text)
                 pending.set_result(text)
                 self.resume_unheard()
+                if from_text and self.tts is not None:
+                    await self.tts.stop_answered_question(pending)
+                else:
+                    pass
+                return True
+            return False
         finally:
             if self.question_replying is pending:
                 self.question_replying = None

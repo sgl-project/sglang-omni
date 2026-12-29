@@ -148,7 +148,11 @@ func buildSettingsShortcutRow(translator *i18n.Translator, feature string, index
 		case settings.TriggerLong:
 			row.Hint = translator.T("Hold to record a task. Release to finish and review the draft.")
 		case settings.TriggerDouble:
-			row.Hint = translator.T("Double-tap to record a task. Double-tap again to finish and review the draft.")
+			if taskStopsWithSingleTap(binding.Keys) {
+				row.Hint = translator.T("Double-tap to record a task. Press once to finish and review the draft.")
+			} else {
+				row.Hint = translator.T("Double-tap to record a task. Double-tap again to finish and review the draft.")
+			}
 		default:
 			row.Hint = translator.T("Press once to record a task. Press again to finish and review the draft.")
 		}

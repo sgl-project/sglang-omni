@@ -117,19 +117,12 @@ func TestSidebarAndShortcuts(t *testing.T) {
 	if len(shortcutPages) != 5 {
 		t.Errorf("%d shortcut pages", len(shortcutPages))
 	}
-	// Settings, the System section's last item, opens the dialog over the
-	// page, and is the chosen item while it shows.
+	// Settings' directory is an ordinary page, and Settings is its selected
+	// sidebar item rather than a dialog over the previous page.
 	tt.Key(ui.Cmd, ui.KeyComma)
 	frames(tt)
-	if !a.settingsOpen || a.shownPath() != "/settings/general" || a.router.Path() != "/dictionary" || a.nav != "/settings/general" {
-		t.Fatalf("settings: %v %s over %s, chosen %s", a.settingsOpen, a.shownPath(), a.router.Path(), a.nav)
-	}
-	clickControl(t, tt, "Close")
-	if a.nav != "/dictionary" {
-		t.Errorf("the sidebar chose %s once the settings closed", a.nav)
-	}
-	if a.settingsOpen {
-		t.Error("Close left the settings open")
+	if a.settingsOpen || a.shownPath() != settingsPath || a.router.Path() != settingsPath || a.nav != settingsPath {
+		t.Fatalf("settings: %v %s, chosen %s", a.settingsOpen, a.shownPath(), a.nav)
 	}
 	// The rail keeps the pages.
 	click(t, tt, "Show icons only")
@@ -211,14 +204,14 @@ func TestPaletteAndDeepLinks(t *testing.T) {
 	// Chinese words find commands too, through their translation.
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
 	a.paletteQuery = "翻译"
-	if items := a.paletteItems(); len(items) == 0 || !slices.ContainsFunc(items, func(c command) bool { return c.id == "go/settings/translate" }) {
+	if items := a.paletteItems(); len(items) == 0 || !slices.ContainsFunc(items, func(c command) bool { return c.id == "go/translate" }) {
 		t.Errorf("zh palette %+v", items)
 	}
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "en" })
 
 	for link, want := range map[string]string{
 		"voxtnew://history":           "/history",
-		"voxtnew:///translate":        "/settings/translate",
+		"voxtnew:///translate":        "/translate",
 		"voxtnew://settings/audio":    "/settings/audio",
 		"/settings/privacy":           "/settings/privacy",
 		"VOXTNEW://app-enhancement/x": appRulesPath,
@@ -268,7 +261,11 @@ func TestSettingsPersistAndApply(t *testing.T) {
 	for _, s := range settingsSections(settings.Features{}) {
 		a.navigate("/settings/" + s.id)
 		frames(tt)
-		if a.shownPath() != "/settings/"+s.id || !has(tt, s.title) {
+		wantPath := "/settings/" + s.id
+		if to, ok := movedPaths[wantPath]; ok {
+			wantPath = to
+		}
+		if a.shownPath() != wantPath || !has(tt, s.title) {
 			t.Errorf("section %s: %s", s.id, a.shownPath())
 		}
 	}
@@ -374,8 +371,8 @@ func TestProblemCards(t *testing.T) {
 		t.Errorf("dismissed: %+v", a.notices)
 	}
 	click(t, tt, "Settings")
-	if !a.settingsOpen {
-		t.Error("Settings without notifications")
+	if a.shownPath() != settingsPath || !has(tt, "General") {
+		t.Error("Settings directory without notifications")
 	}
 }
 
