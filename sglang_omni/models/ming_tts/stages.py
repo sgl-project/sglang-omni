@@ -244,6 +244,8 @@ def process_memory_bytes(device: torch.device) -> int | None:
 
     if device.type == "cuda":
         return get_process_gpu_memory_bytes(device.index)
+    elif device.type == "cpu":
+        return None
     else:
         return int(torch.get_device_module(device).memory_reserved(device))
 
@@ -347,33 +349,35 @@ def create_audio_decode_executor(
     from sglang_omni.utils.device import resolve_concrete_device
 
     resolved_device = resolve_concrete_device(device, gpu_id)
-    if (
+    if resolved_device.type == "cpu" and current_platform.is_cpu():
+        required_dtype = torch.float32
+    elif (
         resolved_device.type not in ("cuda", "musa", "xpu", "npu")
         or not torch.get_device_module(resolved_device).is_available()
     ):
         raise ValueError(
             "Ming-Omni-TTS fixed AudioVAE serving requires an available "
-            "CUDA, MUSA, XPU or NPU device"
+            "CUDA, MUSA, XPU or NPU device, or SGLANG_USE_CPU_ENGINE=1 on a CPU host"
         )
-    else:
-        pass
-    logical_gpu_id = resolved_device.index
-    if logical_gpu_id >= torch.get_device_module(resolved_device).device_count():
+    elif (
+        resolved_device.index >= torch.get_device_module(resolved_device).device_count()
+    ):
         raise ValueError(
-            f"Ming-Omni-TTS audio decode GPU {logical_gpu_id} is not visible"
+            f"Ming-Omni-TTS audio decode GPU {resolved_device.index} is not visible"
         )
     else:
-        pass
+        required_dtype = torch.bfloat16
 
     resolved_dtype = resolve_audio_vae_dtype(dtype)
-    if resolved_dtype != torch.bfloat16:
+    if resolved_dtype != required_dtype:
         raise ValueError(
-            "Ming-Omni-TTS fixed AudioVAE serving requires bfloat16, "
-            f"got {resolved_dtype}"
+            "Ming-Omni-TTS fixed AudioVAE serving requires "
+            f"{str(required_dtype).removeprefix('torch.')} on "
+            f"{resolved_device.type}, got {resolved_dtype}"
         )
     else:
         pass
-    device_info = get_gpu_device_info(logical_gpu_id)
+    device_info = get_gpu_device_info(resolved_device.index or 0)
     pre_process_bytes = process_memory_bytes(resolved_device)
 
     checkpoint_dir = _resolve_checkpoint(model_path)

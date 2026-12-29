@@ -15,10 +15,19 @@ if os.environ.get("SGLANG_USE_CPU_ENGINE") != "1":
         allow_module_level=True,
     )
 else:
-    from sglang_omni.models.ming_tts import sglang_model
+    from sglang_omni.models.ming_tts import sglang_model, stages
+    from sglang_omni.models.ming_tts.config import (
+        AUDIO_DECODE_STAGE,
+        REFERENCE_ENCODE_STAGE,
+        MingTTSPipelineConfig,
+    )
     from sglang_omni.modules.ming_audio.flow.aggregator import Aggregator
     from sglang_omni.modules.ming_audio.flow.flow_loss import FlowLoss
     from sglang_omni.modules.ming_audio.flow.rotary import CachedRotaryEmbedding
+    from sglang_omni.modules.ming_audio.vae.configuration_audio_vae import (
+        AudioVAEconfig,
+    )
+    from sglang_omni.modules.ming_audio.vae.modeling_audio_vae import AudioVAE
 
 HIDDEN_SIZE = 128
 HEAD_COUNT = 2
@@ -195,3 +204,76 @@ def test_cpu_tail_step_matches_float32_reference(
     torch.testing.assert_close(
         outputs.feedback_embeddings.float(), feedback, rtol=0, atol=0.05
     )
+
+
+def test_cpu_audio_decode_stage_streams_and_decodes_float32(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backbone = {
+        "hidden_size": 8,
+        "intermediate_size": 16,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "max_position_embeddings": 256,
+        "max_window_layers": 0,
+        "sliding_window": 64,
+        "use_sliding_window": True,
+        "vocab_size": 1,
+    }
+    audio_config = AudioVAEconfig(
+        sample_rate=44100,
+        patch_size=PATCH_SIZE,
+        enc_kwargs={
+            "backbone": {**backbone, "num_hidden_layers": 4},
+            "input_dim": 4,
+            "latent_dim": LATENT_SIZE,
+        },
+        dec_kwargs={
+            "backbone": {**backbone, "num_hidden_layers": 1},
+            "output_dim": 4,
+            "latent_dim": LATENT_SIZE,
+        },
+    )
+    monkeypatch.setattr(stages, "_resolve_checkpoint", lambda model_path: model_path)
+    monkeypatch.setattr(
+        stages,
+        "load_ming_tts_config",
+        lambda model_path: SimpleNamespace(
+            audio_tokenizer_config=None,
+            audio_patch_size=PATCH_SIZE,
+            latent_dim=LATENT_SIZE,
+        ),
+    )
+    monkeypatch.setattr(
+        stages,
+        "resolve_ming_tts_audio_vae_config",
+        lambda config, attn_implementation: audio_config,
+    )
+    monkeypatch.setattr(
+        stages,
+        "load_ming_tts_audio_vae",
+        lambda checkpoint, config, device, dtype: AudioVAE(config)
+        .eval()
+        .to(device=device, dtype=dtype),
+    )
+    pipeline = MingTTSPipelineConfig(model_path="unused")
+    stage_dtype = pipeline.stage_named(AUDIO_DECODE_STAGE).factory.dtype
+    patches = tuple(torch.randn(3, PATCH_SIZE, LATENT_SIZE))
+
+    scheduler = stages.create_audio_decode_executor(
+        "unused", gpu_id=0, dtype=stage_dtype, process_total_gpu_memory_fraction=0.5
+    )
+    complete = scheduler.decoder.decode_full(torch.stack(patches))
+    opening = scheduler.decoder.run_streaming(
+        slot_ids=(0,), patch_groups=(patches[:2],), terminal_flags=(False,)
+    )
+    closing = scheduler.decoder.run_streaming(
+        slot_ids=(0,), patch_groups=(patches[2:],), terminal_flags=(True,)
+    )
+
+    assert pipeline.stage_named(REFERENCE_ENCODE_STAGE).factory.dtype == "float32"
+    torch.testing.assert_close(
+        torch.cat((*opening, *closing)), complete, rtol=1e-3, atol=1e-3
+    )
+    with pytest.raises(ValueError, match="requires float32 on cpu"):
+        stages.create_audio_decode_executor("unused", gpu_id=0, dtype="bfloat16")
