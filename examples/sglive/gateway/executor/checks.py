@@ -559,16 +559,18 @@ class PageChecks:
         if element is None:
             return None
         else:
-            # A chat can use one Send button for a whole conversation. Keep the draft in
-            # the page and only compare it when there is one unambiguous message field.
+            # note (shichangs): Only a single editor identifies a new chat message, but any edit to the form invalidates approval.
             enter = presses_enter(action)
             return await self.answered(
                 element.evaluate_handle(
                     f"e=>{{{PRESS_TARGET_JS}const {{target:b}}=pressTarget(e,{json.dumps(enter)},{json.dumps('x' in action)});"
-                    "if(!b)return null;const fields=(b.form||b.parentElement)?.querySelectorAll("
-                    "'input:not([type]),input[type=text],textarea,[contenteditable=true]');"
-                    "const field=fields?.length===1?fields[0]:null;"
-                    "return {b,form:b.form,label:t(b),field,text:field?.value??field?.innerText??''}}"
+                    "if(!b)return null;const inputs='input:not([type]),input[type=text],textarea';"
+                    "const editors='[contenteditable=true]';"
+                    "const fields=b.form?[...b.form.elements].filter(field=>field.matches(inputs))"
+                    ".concat(...b.form.querySelectorAll(editors)):b.parentElement?.querySelectorAll(inputs+','+editors);"
+                    "const draft=b.form||fields?.length===1?Array.from(fields,field=>[field,field.value??field.innerText??'']):[];"
+                    "const [field,text]=draft.length===1?draft[0]:[null,''];"
+                    "return {b,form:b.form,label:t(b),field,text,draft}}"
                 )
             )
 
@@ -958,7 +960,8 @@ class PageChecks:
                     unchanged = await self.answered(
                         current.evaluate(
                             "(now,old)=>!old||!!now&&now.b===old.b&&now.form===old.form&&now.label===old.label&&"
-                            "now.field===old.field&&now.text===old.text",
+                            "now.draft.length===old.draft.length&&now.draft.every(([field,text],i)=>"
+                            "field===old.draft[i][0]&&text===old.draft[i][1])",
                             self.send_buttons[-1][1],
                         )
                     )
