@@ -122,6 +122,8 @@ class StateSlotAdmissionMixin:
             mark_refused = getattr(self, "mark_kv_admission_refused", None)
             if mark_refused is not None:
                 mark_refused(req, verdict)
+            else:
+                pass
             return verdict
         else:
             pass

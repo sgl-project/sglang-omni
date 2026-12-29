@@ -214,6 +214,8 @@ class BargeInDetector:
                 self.speech_frames += 1
                 if self.speech_frames >= self.min_frames:
                     return True
+                else:
+                    pass
             else:
                 self.speech_frames = 0
         return False
@@ -1711,6 +1713,8 @@ class RealtimeAdapter(CoordinatorAdapter):
                 if detector.hears_user(unit.pcm, unit.start_sample):
                     detector.reset()
                     await self.cancel()
+                else:
+                    pass
             else:
                 detector.reset()
         else:
@@ -1974,6 +1978,8 @@ def build_realtime_deployment(
         sglang = session.get("sglang") or {}
         if not isinstance(sglang, dict):
             sglang = {}
+        else:
+            pass
         sampling = {
             **duplex_sampling_defaults(config),
             **(sglang.get("sampling") or {}),
@@ -2020,6 +2026,8 @@ def build_realtime_deployment(
         )
         if config.sampling.duplex_protocol == "fc":
             adapter.barge_in_detector = BargeInDetector()
+        else:
+            pass
         return adapter
 
     image_frames_per_unit = tuple(
