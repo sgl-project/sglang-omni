@@ -181,6 +181,10 @@ class BarControl:
         )
 
     def on_input(self, is_escape: bool, is_bar_input: bool = False) -> None:
+        if is_escape and self.bar is not None:
+            self.bar.send({"type": "clear_annotations"})
+        else:
+            pass
         if is_bar_input and not is_escape:
             return
         # Note (Jinyan): without native controls, a browser client without hello.pid receives the clicks and keys used to answer.

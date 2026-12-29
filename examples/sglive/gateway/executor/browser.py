@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import json
 import os
 import re
 import sys
@@ -13,7 +14,7 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from typing import Protocol
 
 import httpx
-from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
+from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
     ANNOTATE_JS,
     ANY_OPEN_SELECT_JS,
@@ -1248,6 +1249,53 @@ class BrowserActions:
                     await self.page.mouse.move(end_x, end_y, steps=16)
         elif kind == "annotate" and not DESKTOP:
             await self.page.evaluate(ANNOTATE_JS, action)
+        elif kind == "annotate" and ANNOTATE:
+            if action["kind"] == "clear":
+                self.annotated_in_run = False
+                annotated_keys = getattr(self, "annotated_keys", None)
+                if isinstance(annotated_keys, set):
+                    annotated_keys.clear()
+                else:
+                    pass
+                await self.emit({"type": "clear_annotations"})
+            else:
+                item: dict[str, object] = {
+                    "kind": action["kind"],
+                    "label": action.get("note", ""),
+                }
+                if action["kind"] == "arrow":
+                    if "to_x" in action and "to_y" in action:
+                        item["from"] = [action["x"], action["y"]]
+                        item["to"] = [action["to_x"], action["to_y"]]
+                    else:
+                        item["to"] = [action["x"], action["y"]]
+                else:
+                    item["bbox"] = [
+                        action["x"],
+                        action["y"],
+                        action["to_x"],
+                        action["to_y"],
+                    ]
+                key = json.dumps(item, sort_keys=True, ensure_ascii=False)
+                annotated_keys = getattr(self, "annotated_keys", None)
+                if isinstance(annotated_keys, set):
+                    if key in annotated_keys:
+                        return {"duplicate_annotation": True}
+                    else:
+                        annotated_keys.add(key)
+                else:
+                    pass
+                append = getattr(self, "annotated_in_run", False)
+                self.annotated_in_run = True
+                await self.emit(
+                    {
+                        "type": "annotate",
+                        "items": [item],
+                        "seconds": 12.0,
+                        "append": append,
+                    }
+                )
+            return
         elif kind == "draw":
             await self.draw(action["path"])
         elif kind == "long_press":

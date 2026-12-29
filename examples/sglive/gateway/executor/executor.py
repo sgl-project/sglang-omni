@@ -466,6 +466,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
+        self.annotated_in_run = False
+        self.annotated_keys: set[str] = set()
         # A run that was cancelled between two looks leaves these.
         self.bad_replies, self.retry_note, self.has_more_room = 0, "", False
         self.retry_rows = ()
@@ -1502,7 +1504,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     last_screen_tool_id = (
                                         call["id"] if isinstance(call, dict) else None
                                     )
-                                    if action["action"] in ENDS_STEP:
+                                    if action["action"] in ENDS_STEP and not (
+                                        DESKTOP and action["action"] == "annotate"
+                                    ):
                                         break
                                     started = time.perf_counter()
                                     continue
@@ -2354,7 +2358,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     status, message = "uncertain", client_message
                                 elif client_outcome != "done":
                                     raise PlaywrightError(client_message)
-                            elif MACOS and action["action"] != "wait":
+                            elif MACOS and action["action"] not in ("wait", "annotate"):
                                 if self.stopped.is_set() or not self.may_act.is_set():
                                     raise PlaywrightError(
                                         "Action interrupted by user input"
@@ -2488,6 +2492,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                                 execution_method = observation.get(
                                                     "execution_method"
                                                 )
+                                                if observation.get(
+                                                    "duplicate_annotation"
+                                                ):
+                                                    line += "   ALREADY SHOWN ON SCREEN; do not repeat it, finish with done"
+                                                else:
+                                                    pass
                                         except TextTooLong:
                                             # note (Songyi Li): A draft can be retried and a streamed command must stay in its original field.
                                             if (
@@ -2571,9 +2581,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             successful_actions += 1
                             terminal_result_count = len(results)
                         if (
+                            status == "succeeded"
+                            and DESKTOP
+                            and action["action"] == "annotate"
+                        ):
+                            # Desktop overlays are excluded from screenshots, so a same-turn done needs no follow-up look.
+                            communication_results += 1
+                        if (
                             MACOS
                             and status == "succeeded"
-                            and action["action"] != "wait"
+                            and action["action"] not in ("wait", "annotate")
                         ):
                             settle_origin = action_origin
                             started = monotonic()
@@ -2755,7 +2772,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         # A field that was rebuilt can be another conversation's: nothing is sent before the next look.
                         if (
                             execution_method == "taskbar_button"
-                            or action["action"] in ENDS_STEP
+                            or (
+                                action["action"] in ENDS_STEP
+                                and not (DESKTOP and action["action"] == "annotate")
+                            )
                             or typed_in_rebuilt_field
                             or any(
                                 history_parts(history[-1])[1].startswith(word)

@@ -187,6 +187,16 @@ MOUSE_HOLD_HELP = (
     "A modifier click needs no separate hold or key command."
 )
 HOLD_WORDS = r"\bhold(?:ing)?\b|\blong[- ]?press|按住|长按"
+DESKTOP_ANNOTATE_RULE = (
+    " When asked to point out, highlight, circle, annotate, or visually explain something on screen without clicking it, "
+    "annotate the current screenshot directly in one step: do NOT click, scroll, zoom, drag, or press any keys, and never reply in plain prose. "
+    "Write one annotate line per mark (keep marks focused, at most 8 marks) so each appears immediately as you stream it, and always end with done ANSWER "
+    "(overlays are excluded from screenshots, so never re-check or re-annotate because the screenshot looks unchanged). "
+    "Use highlight X1 Y1 X2 Y2, circle X1 Y1 X2 Y2, ring X1 Y1 X2 Y2, or arrow X1 Y1 X2 Y2 (or arrow X Y to point at one spot), "
+    'with an optional short label after " | " in the user\'s language, e.g. '
+    "annotate circle 120 260 200 360 | VGA port or annotate arrow 240 820 160 880 | GPU port here. "
+    "Use annotate clear to remove all marks."
+)
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (

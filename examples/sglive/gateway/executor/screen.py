@@ -11,7 +11,7 @@ from enum import Enum, auto
 from functools import cached_property
 from math import ceil, floor
 
-from gateway.executor.options import STYLE
+from gateway.executor.options import DESKTOP, STYLE
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 REPEATED_BATCHES = 3
@@ -422,6 +422,7 @@ def no_effect(
         and history
         and not history_parts(history[-1])[1]
         and not history[-1].startswith("SKIPPED")
+        and not (DESKTOP and history[-1].startswith("annotate "))
         and looks_same(sample, previous)
     ):
         return ""
