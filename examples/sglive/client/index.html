@@ -393,6 +393,7 @@ let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dicta
 let hasSpeechText = false;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
+let resumeQuestionOpen = false;
 let firstTaskSubtitle = false;
 let confirmationId = null, draftTarget = null;
 let browserSession = false, nativeControls = false;
@@ -493,6 +494,7 @@ function clearSubtitle() {
   subtitleTimer = null;
   subtitleRevision++;
   pendingQuestionId = null;
+  resumeQuestionOpen = false;
   $("subtitle").hidden = true;
   $("subtitleText").textContent = "";
   showPlaceholder();
@@ -518,6 +520,7 @@ function showSubtitle(text, kind, id = null, resume = false) {
   showText($("subtitleLabel"), () => kind === "question" ? texts.question : kind === "final" ? texts.result : texts.progress);
   if (kind === "question") {
     pendingQuestionId = id;
+    resumeQuestionOpen = resume;
     // The resume question takes over the gateway's pause notice. A separate front error has no code.
     if (resume && $("taskResult").errorCode) setResult(() => "");
     showPlaceholder();
@@ -1110,9 +1113,10 @@ ws.onmessage = (message) => {
       finishPending("failed", () => friendlyMessage(e.message));
     }
     if (terminal || pendingQuestionId === null) clearSubtitle();
+    const repeatedPause = resumeQuestionOpen && e.terminal === false && e.code;
     // A transcription error can occur while another task is still running.
     if (terminal || !hasLiveWork) finishTask("failed", () => texts.failed, () => friendlyMessage(e.message) || texts.tryAgain);
-    else setResult(() => texts.failedBecause(friendlyMessage(e.message)), e.code);
+    else if (!repeatedPause) setResult(() => texts.failedBecause(friendlyMessage(e.message)), e.code);
     showText($("voiceState"), () => texts.errorOccurred);
     pendingSpeech = false;
   }

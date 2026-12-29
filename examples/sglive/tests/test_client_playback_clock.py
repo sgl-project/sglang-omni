@@ -1080,6 +1080,7 @@ const pause = {type: "error", terminal: false, code: "internal", message: "指�
 emit(pause);
 assert.equal(result.hidden, false);
 emit({...resume, id: 2});
+emit(pause);
 progress();
 getElement("languages").onclick({target: {lang: "en"}});
 assert.equal(getElement("subtitleText").textContent, resume.text);
@@ -1092,6 +1093,7 @@ begin();
 emit(pause);
 emit({type: "error", message: "front: " + resume.text});
 emit({...resume, id: 3});
+emit(pause);
 assert.equal(result.textContent, "Error: front: " + resume.text);
 emit({type: "done", status: "completed", answer: "Counter: 2"});
 emit({type: "question_answered", id: 3, text: "继续"});
@@ -1101,6 +1103,8 @@ begin();
 emit({type: "error", terminal: false, code: "screen", message: "Page unavailable"});
 emit({type: "assistant_message", kind: "question", id: 4, text: "Which page?"});
 assert.equal(result.textContent, "Error: Page unavailable");
+emit({type: "error", terminal: false, code: "model", message: "Model unavailable"});
+assert.equal(result.textContent, "Error: Model unavailable");
 
 for (const status of ["completed", undefined]) {
   begin();
