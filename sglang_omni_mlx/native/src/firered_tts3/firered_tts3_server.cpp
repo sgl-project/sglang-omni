@@ -252,11 +252,7 @@ ParsedSpeechRequest ParseRequest(const Json &body,
       request.options.instructions.has_value() &&
       !omni_common::StripUnicodeWhitespace(*request.options.instructions)
            .empty();
-  if (cfg.variant == firered_tts3::Variant::kSpeaker) {
-    throw std::invalid_argument(
-        "FireRedTTS3 Speaker variant is not yet supported by the native MLX "
-        "runtime");
-  } else if (cfg.variant == firered_tts3::Variant::kBase) {
+  if (cfg.variant == firered_tts3::Variant::kBase) {
     if (request.options.task_type != firered_tts3::TaskType::kTts) {
       throw std::invalid_argument(
           "FireRedTTS3-Base supports only task_type=Base");

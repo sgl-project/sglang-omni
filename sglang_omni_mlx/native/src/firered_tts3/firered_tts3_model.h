@@ -26,7 +26,7 @@
 
 namespace firered_tts3 {
 
-enum class Variant { kBase, kInstruct, kSpeaker };
+enum class Variant { kBase, kInstruct };
 
 enum class TaskType { kTts, kVoiceDesign, kSemanticEdit, kAcousticEdit };
 
@@ -122,6 +122,17 @@ std::string FormatChatMlPrompt(const std::string &input_text,
 // "Volume") and numeric value.
 std::string FormatAcousticInstruction(std::string_view attribute, double value);
 
+// The Instruct tokenizer's ids of the tokens the model handles itself; throws
+// std::invalid_argument when the tokenizer has no such token.
+struct InstructTokens {
+  explicit InstructTokens(const omni_common::Tokenizer &tokenizer);
+
+  int latent_in_pad = 0;
+  int latent_out_pad = 0;
+  int audio_start = 0;
+  int text_end = 0;
+};
+
 class FireRedTTS3Model {
 public:
   // Computes in bfloat16 with 8-bit layers, or in float32 as stored without
@@ -198,8 +209,6 @@ private:
     std::optional<mlx::core::array> speaker_dit_conditioning;
   };
 
-  void ResolveSpecialTokenIds();
-  int ResolveTokenId(const std::string &token, int fallback) const;
   PreparedPrompt
   BuildPrompt(const GenerationOptions &options,
               const std::optional<ReferenceConditioning> &reference) const;
@@ -216,10 +225,8 @@ private:
   RedAEAudioDecoder redae_decoder_;
   std::optional<omni_common::CamPlusEncoder> campp_;
   mlx::core::Dtype backbone_dtype_;
-  int latent_in_pad_id_ = 151655;
-  int latent_out_pad_id_ = 151656;
-  int audio_sos_id_ = 151669;
-  int text_eot_id_ = 151677;
+  // Only Instruct prompts and text phases use these.
+  std::optional<InstructTokens> instruct_tokens_;
 };
 
 } // namespace firered_tts3

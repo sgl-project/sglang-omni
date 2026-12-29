@@ -26,10 +26,6 @@ namespace {
 constexpr const char *kBackbonePrefix = "backbone_llm";
 constexpr const char *kChatMlLatentInPad = "<|image_pad|>";
 constexpr const char *kChatMlLatentOutPad = "<|video_pad|>";
-constexpr int kDefaultLatentInPadId = 151655;
-constexpr int kDefaultLatentOutPadId = 151656;
-constexpr int kDefaultAudioSosId = 151669;
-constexpr int kDefaultTextEotId = 151677;
 // Quantize backbone Qwen3, DiT block projections (including unfolded Conv1d),
 // PatchEncoder blocks, and RedAE Qwen3 layers to 8-bit at load while keeping
 // embeddings, AdaLN, stop/conditioning heads, and RedAE spectral heads
@@ -75,7 +71,9 @@ int RedAELayerBits(const std::string &name) {
 Variant DetectVariant(const nlohmann::json &config) {
   if (config.contains("text_latent_interleave_ratio") &&
       !config.at("text_latent_interleave_ratio").is_null()) {
-    return Variant::kSpeaker;
+    throw std::invalid_argument(
+        "FireRedTTS3-Speaker checkpoints are not supported; use "
+        "FireRedTTS3-Base or FireRedTTS3-Instruct");
   } else if (config.contains("spk_in_dim") &&
              !config.at("spk_in_dim").is_null()) {
     return Variant::kBase;
@@ -83,8 +81,8 @@ Variant DetectVariant(const nlohmann::json &config) {
     return Variant::kInstruct;
   } else {
     throw std::invalid_argument(
-        "unrecognized FireRedTTS3 checkpoint: none of "
-        "text_latent_interleave_ratio, spk_in_dim, or use_lm_head is set");
+        "unrecognized FireRedTTS3 checkpoint: neither spk_in_dim nor "
+        "use_lm_head is set");
   }
 }
 
@@ -373,14 +371,28 @@ private:
 
 } // namespace
 
+InstructTokens::InstructTokens(const omni_common::Tokenizer &tokenizer) {
+  const auto id = [&](const char *token) {
+    const int added_id = tokenizer.AddedTokenId(token);
+    if (added_id < 0) {
+      throw std::invalid_argument(
+          std::string("FireRedTTS3-Instruct tokenizer has no ") + token);
+    } else {
+      return added_id;
+    }
+  };
+  latent_in_pad = id(kChatMlLatentInPad);
+  latent_out_pad = id(kChatMlLatentOutPad);
+  audio_start = id("<|sosp|>");
+  text_end = id("<|eot|>");
+}
+
 std::string VariantName(Variant variant) {
   switch (variant) {
   case Variant::kBase:
     return "base";
   case Variant::kInstruct:
     return "instruct";
-  case Variant::kSpeaker:
-    return "speaker";
   }
   return "unknown";
 }
@@ -636,12 +648,14 @@ FireRedTTS3Model::FireRedTTS3Model(LoadedBundle bundle,
       heads_(root_checkpoint_, config_.side_path),
       redae_encoder_(redae_checkpoint_, config_.redae, "encoder"),
       redae_decoder_(redae_checkpoint_, config_.redae, "decoder"),
-      backbone_dtype_(EmbeddingDtype(root_checkpoint_)) {
+      backbone_dtype_(EmbeddingDtype(root_checkpoint_)),
+      instruct_tokens_(config_.variant == Variant::kInstruct
+                           ? std::optional(InstructTokens(tokenizer_))
+                           : std::nullopt) {
   if (bundle.campp_weights.has_value()) {
     campp_.emplace(std::move(*bundle.campp_weights));
   } else {
   }
-  ResolveSpecialTokenIds();
 }
 
 FireRedTTS3Model::FireRedTTS3Model(const std::filesystem::path &model_directory)
@@ -661,26 +675,14 @@ FireRedTTS3Model::FireRedTTS3Model(
       heads_(root_checkpoint_, config_.side_path),
       redae_encoder_(redae_checkpoint_, config_.redae, "encoder"),
       redae_decoder_(redae_checkpoint_, config_.redae, "decoder"),
-      backbone_dtype_(EmbeddingDtype(root_checkpoint_)) {
+      backbone_dtype_(EmbeddingDtype(root_checkpoint_)),
+      instruct_tokens_(config_.variant == Variant::kInstruct
+                           ? std::optional(InstructTokens(tokenizer_))
+                           : std::nullopt) {
   if (campp_weights.has_value()) {
     campp_.emplace(std::move(*campp_weights));
   } else {
   }
-  ResolveSpecialTokenIds();
-}
-
-void FireRedTTS3Model::ResolveSpecialTokenIds() {
-  latent_in_pad_id_ = ResolveTokenId(kChatMlLatentInPad, kDefaultLatentInPadId);
-  latent_out_pad_id_ =
-      ResolveTokenId(kChatMlLatentOutPad, kDefaultLatentOutPadId);
-  audio_sos_id_ = ResolveTokenId("<|sosp|>", kDefaultAudioSosId);
-  text_eot_id_ = ResolveTokenId("<|eot|>", kDefaultTextEotId);
-}
-
-int FireRedTTS3Model::ResolveTokenId(const std::string &token,
-                                     int fallback) const {
-  const int id = tokenizer_.AddedTokenId(token);
-  return id >= 0 ? id : fallback;
 }
 
 ReferenceConditioning FireRedTTS3Model::EncodeReferenceAudio(
@@ -778,11 +780,7 @@ FireRedTTS3Model::PreparedPrompt FireRedTTS3Model::BuildPrompt(
           ? omni_common::StripUnicodeWhitespace(*options.reference_text)
           : "";
 
-  if (config_.variant == Variant::kSpeaker) {
-    throw std::invalid_argument(
-        "FireRedTTS3 Speaker variant is not yet supported by the native MLX "
-        "runtime");
-  } else if (config_.variant == Variant::kBase) {
+  if (config_.variant == Variant::kBase) {
     if (options.task_type != TaskType::kTts) {
       throw std::invalid_argument(
           "FireRedTTS3-Base supports only task_type=Base/tts");
@@ -865,7 +863,7 @@ FireRedTTS3Model::PreparedPrompt FireRedTTS3Model::BuildPrompt(
     prompt_patch_count = frames / config_.side_path.patch_size;
     prompt_latents = reference->latents;
     scatter_latents = reference->latents;
-    scatter_pad_id = latent_out_pad_id_;
+    scatter_pad_id = instruct_tokens_->latent_out_pad;
     scatter_label = "ICL audio";
     prompt_str = StripSuffix(
         FormatChatMlPrompt("Convert text to speech.\n" + ref_text + text, 0, "",
@@ -913,7 +911,7 @@ FireRedTTS3Model::PreparedPrompt FireRedTTS3Model::BuildPrompt(
     }
     has_text_phase = true;
     scatter_latents = reference->latents;
-    scatter_pad_id = latent_in_pad_id_;
+    scatter_pad_id = instruct_tokens_->latent_in_pad;
     scatter_label = "audio input";
     prompt_str = StripSuffix(
         FormatChatMlPrompt("Identify the content of the audio. " + instructions,
@@ -938,7 +936,7 @@ FireRedTTS3Model::PreparedPrompt FireRedTTS3Model::BuildPrompt(
     } else {
     }
     scatter_latents = reference->latents;
-    scatter_pad_id = latent_in_pad_id_;
+    scatter_pad_id = instruct_tokens_->latent_in_pad;
     scatter_label = "audio input";
     prompt_str = StripSuffix(
         FormatChatMlPrompt(resolved_instruction,
@@ -1028,7 +1026,7 @@ SynthesisResult FireRedTTS3Model::Synthesize(
       const int sampled =
           SampleTextToken(logits, options.text_sampling, text_rng);
       feed_token(sampled);
-      if (sampled == text_eot_id_) {
+      if (sampled == instruct_tokens_->text_end) {
         break;
       } else {
         generated_text_ids.push_back(sampled);
@@ -1040,9 +1038,9 @@ SynthesisResult FireRedTTS3Model::Synthesize(
     } else {
     }
     check_active();
-    feed_token(audio_sos_id_);
+    feed_token(instruct_tokens_->audio_start);
     check_active();
-    feed_token(audio_sos_id_);
+    feed_token(instruct_tokens_->audio_start);
   } else {
   }
 

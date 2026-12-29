@@ -731,6 +731,14 @@ void TestCancellationAndValidation() {
         model->Synthesize(vd_opts, ref, active, [](std::vector<float>) {});
       },
       "VoiceDesign rejects reference audio");
+  // A Speaker checkpoint fails when its config is read.
+  RequireThrows<std::invalid_argument>(
+      [] {
+        nlohmann::json speaker = MakeSmallModelConfigJson(Variant::kInstruct);
+        speaker["text_latent_interleave_ratio"] = {1, 2};
+        FireRedTTS3Config::FromJson(speaker);
+      },
+      "Speaker checkpoint");
   // Invalid task_type strings and HTTP rejection of "tts" alias.
   RequireThrows<std::invalid_argument>(
       [] { (void)ParseTaskType("InvalidTask"); }, "unknown task_type");
