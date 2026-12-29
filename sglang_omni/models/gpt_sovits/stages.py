@@ -29,6 +29,7 @@ from sglang_omni.models.gpt_sovits.config import (
     DEFAULT_BLOCK_CACHE_WARMUP_STEPS,
     DEFAULT_FLOW_STEPS,
     ModelDtype,
+    graph_pool,
 )
 from sglang_omni.models.gpt_sovits.encoders.bert import ChineseBertEncoder
 from sglang_omni.models.gpt_sovits.encoders.bert_graph import capture_bert_graphs
@@ -175,7 +176,7 @@ def create_preprocessing_executor(
         )
     ):
         # note (XXXXRT666): a single frontend worker consumes each replay before reusing the shared graph pool.
-        pool = torch.get_device_module(resolved_device).graph_pool_handle()
+        pool = graph_pool(resolved_device)
         if reference_encoder.speaker_encoder is not None:
             reference_encoder.speaker_encoder.capture_graphs(preprocessor.stream, pool)
         else:
@@ -534,6 +535,12 @@ def pcm16_samples(waveform: torch.Tensor) -> torch.Tensor:
     return waveform.float().clamp(-1, 1).mul_(32767).to(torch.int16)
 
 
+def supports_device_batches(device: torch.device) -> bool:
+    return device.type == "npu" or (
+        device.type == "cuda" and current_platform.is_cuda()
+    )
+
+
 class HostAudioCopy:
     """Bring a vocoder batch's audio to the host with one non-blocking copy per sample format and one wait.
 
@@ -628,10 +635,7 @@ class VocoderRequest:
         first = state.sentences[0]
         reference = VoiceReference(
             key=(
-                state.vocoder_reference_key
-                if device.type == "npu"
-                or (device.type == "cuda" and current_platform.is_cuda())
-                else None
+                state.vocoder_reference_key if supports_device_batches(device) else None
             ),
             spectrogram=state.reference_spectrogram,
             speaker_embedding=state.speaker_embedding,
@@ -696,10 +700,9 @@ class VocoderRequest:
         return waveforms
 
     def accepts_pcm16(self, waveform: torch.Tensor) -> bool:
-        return (
-            waveform.device.type == "npu"
-            or (waveform.is_cuda and current_platform.is_cuda())
-        ) and bool(self.payload.request.metadata.get("accept_pcm16"))
+        return supports_device_batches(waveform.device) and bool(
+            self.payload.request.metadata.get("accept_pcm16")
+        )
 
     def waveform_payload(
         self, waveforms: list[torch.Tensor], sample_rate: int
@@ -820,9 +823,7 @@ def create_vocoder_executor(
         downsample=block_cache_downsample,
     )
     device_module = torch.get_device_module(resolved_device)
-    use_device_batches = resolved_device.type == "npu" or (
-        resolved_device.type == "cuda" and current_platform.is_cuda()
-    )
+    use_device_batches = supports_device_batches(resolved_device)
     if max_batch_size is not None:
         sentence_batch_size = max_batch_size
     elif use_device_batches:

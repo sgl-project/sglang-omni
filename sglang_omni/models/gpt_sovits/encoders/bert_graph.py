@@ -13,6 +13,7 @@ from torch.nn.attention.varlen import varlen_attn
 from transformers import BertModel
 
 from sglang_omni.models.gpt_sovits.attention import CUDNN_ATTENTION_OFF
+from sglang_omni.models.gpt_sovits.config import capture_graph
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import ReplayableGraph
 
@@ -475,8 +476,6 @@ def capture_bert_graphs(
 ) -> list[BertGraph]:
     """Capture independent text rows on the frontend's serving stream."""
     graphs = []
-    backend = current_platform.get_device_graph_backend(stream.device)
-    assert backend is not None
     with torch.get_device_module(stream.device).stream(stream):
         for rows in (1, 4, 8):
             input_ids = torch.zeros(
@@ -486,9 +485,7 @@ def capture_bert_graphs(
             attention_bias = torch.zeros_like(input_ids, dtype=model.dtype)
             mask = attention_bias[:, None, None, :]
             model(input_ids=input_ids, attention_mask=mask)
-            with backend.capture(
-                stream=stream, pool=pool, thread_local_errors=True
-            ) as graph:
+            with capture_graph(stream, pool) as graph:
                 hidden_states = model(
                     input_ids=input_ids, attention_mask=mask
                 ).last_hidden_state

@@ -10,6 +10,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from sglang_omni.models.gpt_sovits.config import capture_graph, graph_pool
 from sglang_omni.models.gpt_sovits.sovits.waveform import (
     WaveformGraph,
     fused_conv_post_tanh,
@@ -380,10 +381,8 @@ class Generator(nn.Module):
             block.convs1[0].dilation[0] == 1 for block in self.resblocks
         )
         device_module = torch.get_device_module(weight.device)
-        backend = current_platform.get_device_graph_backend(weight.device)
-        assert backend is not None
         stream = device_module.Stream(device=weight.device)
-        pool = backend.graph_pool_handle()
+        pool = graph_pool(weight.device)
         stream.wait_stream(device_module.current_stream(weight.device))
         with device_module.stream(stream):
             # note (XXXXRT666): Capture the largest activations first so smaller shapes reuse their blocks in the shared pool.
@@ -398,23 +397,12 @@ class Generator(nn.Module):
                 lengths = torch.full(
                     (rows,), frames, dtype=torch.int32, device=weight.device
                 )
-                if self.uses_channels_last:
-                    self.forward_channels_last(
-                        latent, bias, None, frame_lengths=lengths
-                    )
-                else:
-                    self.forward_uncaptured(latent, bias, lengths)
-                with backend.capture(
-                    stream=stream, pool=pool, thread_local_errors=True
-                ) as graph:
-                    if self.uses_channels_last:
-                        # A single row is already zero-padded by WaveformGraph.replay.
-                        valid_mask = frame_mask(lengths, frames) if rows > 1 else None
+                self.forward_uncaptured(latent, bias, lengths)
+                with capture_graph(stream, pool) as graph:
+                    if self.uses_channels_last and rows == 1:
+                        # note (celestial-micha): WaveformGraph.replay already zero-pads a single row.
                         waveform = self.forward_channels_last(
-                            mask_padding(latent, valid_mask),
-                            bias,
-                            valid_mask,
-                            frame_lengths=lengths,
+                            latent, bias, None, frame_lengths=lengths
                         )
                     else:
                         waveform = self.forward_uncaptured(latent, bias, lengths)

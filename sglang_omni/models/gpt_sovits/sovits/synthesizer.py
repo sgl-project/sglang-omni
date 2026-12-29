@@ -13,6 +13,7 @@ from safetensors.torch import load_file
 from torch import nn
 from torch.nn.utils.rnn import pad_sequence
 
+from sglang_omni.models.gpt_sovits.config import capture_graph, graph_pool
 from sglang_omni.models.gpt_sovits.frontend.symbols import SYMBOLS
 from sglang_omni.models.gpt_sovits.sovits.config import (
     SEMANTIC_FRAME_STRIDE,
@@ -31,7 +32,6 @@ from sglang_omni.models.gpt_sovits.sovits.text_encoder import (
     TextEncoder,
     speed_adjusted_lengths,
 )
-from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.stage_cache import StageOutputCache
 from sglang_omni.utils.channels_last_conv import is_channels_last_conv_device
 
@@ -144,6 +144,17 @@ class SemanticQuantizer(nn.Module):
     def decode(self, semantic_ids: torch.Tensor) -> torch.Tensor:
         """Ids [1, batch, frames] to codewords [batch, 768, frames]."""
         return F.embedding(semantic_ids[0], self.codebook).transpose(1, 2)
+
+
+def requires_single_row_decode(
+    semantic_ids: list[torch.Tensor], generators: list[torch.Generator | None]
+) -> bool:
+    """On Ascend, padded vocoder batches can change the waveform even with a fixed seed."""
+    return (
+        len(semantic_ids) > 1
+        and semantic_ids[0].device.type == "npu"
+        and any(generator is not None for generator in generators)
+    )
 
 
 class SemanticCodec(nn.Module):
@@ -260,7 +271,7 @@ class SoVITSSynthesizer(SemanticCodec):
                 device_module = torch.get_device_module(device)
                 stream = device_module.Stream(device=device)
                 stream.wait_stream(device_module.current_stream(device))
-                pool = device_module.graph_pool_handle()
+                pool = graph_pool(device)
                 model.prior_graphs = [
                     PriorGraph(model, rows, frames, stream, pool)
                     for rows in (16, 8, 4, 1)
@@ -315,14 +326,7 @@ class SoVITSSynthesizer(SemanticCodec):
         generators: list[torch.Generator | None],
     ) -> list[torch.Tensor]:
         """Decode one waveform per sentence, broadcasting conditioning for a shared voice."""
-        # On Ascend the prior can round the same seeded sentence differently
-        # across graph shapes. Replay its own shape on the vocoder stream,
-        # keeping request scheduling, AR batching and host copies batched.
-        if (
-            len(semantic_ids) > 1
-            and semantic_ids[0].device.type == "npu"
-            and any(generator is not None for generator in generators)
-        ):
+        if requires_single_row_decode(semantic_ids, generators):
             return [
                 self.decode(
                     [codes],
@@ -405,8 +409,6 @@ class PriorGraph:
         pool: tuple[int, int],
     ) -> None:
         weight = model.enc_p.ssl_proj.weight
-        backend = current_platform.get_device_graph_backend(weight.device)
-        assert backend is not None
         with torch.get_device_module(weight.device).stream(stream):
             self.codes = weight.new_zeros(
                 (1, rows, frames // SEMANTIC_FRAME_STRIDE), dtype=torch.long
@@ -443,9 +445,7 @@ class PriorGraph:
                 )
 
             decode()
-            with backend.capture(
-                stream=stream, pool=pool, thread_local_errors=True
-            ) as graph:
+            with capture_graph(stream, pool) as graph:
                 self.latent = decode()
             self.graph = graph
 

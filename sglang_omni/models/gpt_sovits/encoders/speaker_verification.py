@@ -15,7 +15,7 @@ import torch.nn.functional as F
 from safetensors.torch import load_file
 from torch import nn
 
-from sglang_omni.platforms import current_platform
+from sglang_omni.models.gpt_sovits.config import capture_graph
 from sglang_omni.platforms.device_graph import ReplayableGraph
 from sglang_omni.utils.audio_features import cached_fbank
 
@@ -273,8 +273,6 @@ class ERes2NetV2(nn.Module):
     def capture_graphs(self, stream: torch.Stream, pool: tuple[int, int]) -> None:
         """Record single-reference graphs on the frontend's serial stream."""
         self.graphs.clear()
-        backend = current_platform.get_device_graph_backend(stream.device)
-        assert backend is not None
         with torch.get_device_module(stream.device).stream(stream):
             for frames in SPEAKER_GRAPH_FRAMES:
                 features = self.conv1.weight.new_zeros(
@@ -282,9 +280,7 @@ class ERes2NetV2(nn.Module):
                 )
                 valid = features.new_ones(frames)
                 self.frame_features(features, valid)
-                with backend.capture(
-                    stream=stream, pool=pool, thread_local_errors=True
-                ) as graph:
+                with capture_graph(stream, pool) as graph:
                     hidden_states = self.frame_features(features, valid)
                 self.graphs.insert(
                     0,

@@ -355,9 +355,7 @@ class GPTSoVITSEngineBuilder(TtsEngineBuilder[GPTSoVITSRequestData]):
             compile_sampler=self.compile_sampler and is_cuda,
             sampler_graph_batch_sizes=(
                 sampler_graph_batch_sizes(self.max_running_requests)
-                if self.sampler_cuda_graph
-                and self.cuda_graph
-                and (is_cuda or current_platform.is_npu())
+                if self.sampler_cuda_graph and (is_cuda or current_platform.is_npu())
                 else ()
             ),
         )

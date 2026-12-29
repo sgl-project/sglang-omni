@@ -37,6 +37,7 @@ from sglang_omni.models.gpt_sovits.sovits.synthesizer import (
     SemanticCodec,
     VoiceReference,
     batch_content,
+    requires_single_row_decode,
     shared_voice,
 )
 from sglang_omni.models.gpt_sovits.sovits.text_encoder import (
@@ -428,12 +429,7 @@ class SoVITSV5Synthesizer(SemanticCodec):
     ) -> list[torch.Tensor]:
         """Decode each sentence with its voice and return 48 kHz float32 waveforms in input order."""
         assert len(semantic_ids) == len(phone_ids) == len(generators) == len(references)
-        # On Ascend, the padded V5 batch shape affects the waveform even with a fixed seed.
-        if (
-            len(semantic_ids) > 1
-            and semantic_ids[0].device.type == "npu"
-            and any(generator is not None for generator in generators)
-        ):
+        if requires_single_row_decode(semantic_ids, generators):
             return [
                 self.decode(
                     [codes],

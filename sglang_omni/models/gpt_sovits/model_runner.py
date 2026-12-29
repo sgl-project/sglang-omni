@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from itertools import product
 
 import torch
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.sampler import multinomial_with_seed
 from sglang.srt.managers.schedule_batch import ScheduleBatch
@@ -20,6 +21,7 @@ from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
+from sglang_omni.models.gpt_sovits.config import capture_graph, graph_pool
 from sglang_omni.models.gpt_sovits.decode_kernels import (
     DECODE_BURST_STEPS,
     HAS_TRITON_GDC,
@@ -45,7 +47,6 @@ from sglang_omni.models.gpt_sovits.sglang_model import (
     padded_prefix_mask,
 )
 from sglang_omni.models.gpt_sovits.top_k import SEMANTIC_VOCAB_SIZE, draw_top_k
-from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import ReplayableGraph
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
@@ -287,14 +288,10 @@ class PrefillGraph:
             )
 
         device_module = torch.get_device_module(device)
-        backend = current_platform.get_device_graph_backend(device)
-        assert backend is not None
         stream.wait_stream(device_module.current_stream(device))
         with device_module.stream(stream):
             prefill()
-        with backend.capture(
-            stream=stream, pool=pool, thread_local_errors=True
-        ) as graph:
+        with capture_graph(stream, pool) as graph:
             self.logits = prefill()
         self.graph = graph
 
@@ -331,8 +328,7 @@ def prefill_npu(
     lengths: list[int],
     locations: torch.Tensor,
 ) -> tuple[torch.Tensor, bool]:
-    # A long neighbour or a full batch must not change a prompt from
-    # fixed-width graph attention to a different packed FP16 computation.
+    """Keep a prompt's graph width and FP16 rounding independent of its neighbours."""
     widths = [
         next((n for n in PREFILL_TOKEN_CAPACITIES if length <= n), None)
         for length in lengths
@@ -357,14 +353,10 @@ def prefill_npu(
                 locations[offset : offset + size],
             )
         else:
-            # Uncaptured prompts keep their own matrix shapes and KV range.
             size = lengths[start]
+            slots = locations[offset : offset + size]
             output = model.prefill(
-                embeddings[start],
-                [phones[start]],
-                [size],
-                kv_pool,
-                locations[offset : offset + size],
+                embeddings[start], [phones[start]], [size], kv_pool, slots
             )
             all_captured = False
         outputs.append(output)
@@ -421,17 +413,20 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             pool_row_count, dtype=torch.int64, device=device
         )
         self.seen_marker = torch.ones((), dtype=torch.bool, device=device)
-        self.sampler_graph_batch_sizes = tuple(sorted(sampler_graph_batch_sizes))
+        graphs_enabled = not resolved_view(model_worker.server_args).disable_cuda_graph
+        self.sampler_graph_batch_sizes = (
+            sampler_graph_batch_sizes if graphs_enabled else ()
+        )
         self.sampler_graphs: dict[int, ReplayableGraph] = {}
         self.top_k_graphs: dict[int, ReplayableGraph] = {}
         self.decode_graphs: dict[int, ReplayableGraph] = {}
         self.prefill_graphs: dict[tuple[int, int], PrefillGraph] = {}
         self.prefill_pool: MHATokenToKVPool | None = None
         kv_pool = model_worker.model_runner.token_to_kv_pool
-        # note (XXXXRT666): decode_norm is installed only for NVIDIA FP16 with model graphs enabled. The prefix writer requires the standard NHD pool.
+        # note (celestial-micha): prefill and sampling have independent graph paths.
         if (
             device.type == "npu"
-            and self.sampler_graph_batch_sizes
+            and graphs_enabled
             and getattr(kv_pool, "use_triton_prefix_kv_cache_store", False)
             and kv_pool.dtype == torch.float16
         ) or (
@@ -444,7 +439,7 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             self.prefill_pool = kv_pool
             device_module = torch.get_device_module(device)
             capture_stream = device_module.Stream(device=device)
-            pool = device_module.graph_pool_handle()
+            pool = graph_pool(device)
             self.prefill_graphs = {
                 (rows, tokens): PrefillGraph(
                     model, kv_pool, rows, tokens, capture_stream, pool
@@ -503,10 +498,8 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             for _ in range(2)
         ]
         self.burst_host_slot = 0
-        backend = current_platform.get_device_graph_backend(device)
-        assert backend is not None
         device_module = torch.get_device_module(device)
-        memory_pool = backend.graph_pool_handle()
+        memory_pool = graph_pool(device)
         capture_stream = device_module.Stream(device=device)
         # note (XXXXRT666): the top-k kernel applies every top_k and top_p, so the sorted sampler is captured only where the kernel is not
         if compile_sampler and vocab_size == SEMANTIC_VOCAB_SIZE:
@@ -527,9 +520,7 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
                         draw(batch_size)
                 device_module.current_stream(device).wait_stream(capture_stream)
                 # note (XXXXRT666): the other stages share the process, so only this thread's capture is checked
-                with backend.capture(
-                    pool=memory_pool, stream=capture_stream, thread_local_errors=True
-                ) as graph:
+                with capture_graph(capture_stream, memory_pool) as graph:
                     draw(batch_size)
                 graphs[batch_size] = graph
         if self.decode_graphs:
@@ -823,9 +814,8 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         model.request_phone_counts[pool_rows] = phones
         self.generated_counts[pool_rows] = generated
         self.max_new_tokens[pool_rows] = max_tokens
-        # Only the CUDA burst decoder reads this uint8 buffer. Ascend
-        # does not support index_fill_ on uint8 tensors.
-        if device.type != "npu":
+        # note (celestial-micha): only burst decoding reads this uint8 buffer.
+        if self.decode_graphs:
             self.row_finished.index_fill_(0, pool_rows, 0)
         else:
             pass
@@ -852,11 +842,6 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
         self.seeds[pool_rows] = seeds
         self.seeded_rows[pool_rows] = seeded.bool()
         kv_pool = self.tp_worker.model_runner.token_to_kv_pool
-        count = len(embeddings)
-        rows = next((n for n in PREFILL_ROW_CAPACITIES if count <= n), count)
-        longest = max(sequence_lengths)
-        tokens = next((n for n in PREFILL_TOKEN_CAPACITIES if longest <= n), longest)
-        graph = self.prefill_graphs.get((rows, tokens))
         if device.type == "npu":
             logits, used_graph = prefill_npu(
                 model,
@@ -867,30 +852,36 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
                 sequence_lengths,
                 forward_batch.out_cache_loc,
             )
-        elif graph is not None and self.prefill_pool is kv_pool:
-            logits = graph.replay(
-                embeddings, phone_counts, sequence_lengths, forward_batch.out_cache_loc
+        elif self.prefill_pool is not None and self.prefill_pool is kv_pool:
+            count = len(embeddings)
+            rows = next((n for n in PREFILL_ROW_CAPACITIES if count <= n), count)
+            longest = max(sequence_lengths)
+            tokens = next(
+                (n for n in PREFILL_TOKEN_CAPACITIES if longest <= n), longest
             )
-            used_graph = True
-        elif (
-            self.prefill_pool is not None
-            and self.prefill_pool is kv_pool
-            and device.type == "cuda"
-        ):
-            # note (XXXXRT666): larger batches keep packed input order, with no padded copies or quadratic attention mask. Use int32 metadata to reuse PrefillGraph's compiled kernel.
-            prompt_lengths = (lengths + phones).to(torch.int32)
-            starts = prompt_lengths.cumsum(0, dtype=torch.int32) - prompt_lengths
-            logits = prefill_rows(
-                model,
-                kv_pool,
-                torch.cat(embeddings),
-                forward_batch.out_cache_loc,
-                starts,
-                prompt_lengths,
-                phones.to(torch.int32),
-                longest,
-            )
-            used_graph = False
+            graph = self.prefill_graphs.get((rows, tokens))
+            used_graph = graph is not None
+            if graph is not None:
+                logits = graph.replay(
+                    embeddings,
+                    phone_counts,
+                    sequence_lengths,
+                    forward_batch.out_cache_loc,
+                )
+            else:
+                # note (XXXXRT666): larger batches keep packed input order, with no padded copies or quadratic attention mask. Use int32 metadata to reuse PrefillGraph's compiled kernel.
+                prompt_lengths = (lengths + phones).to(torch.int32)
+                starts = prompt_lengths.cumsum(0, dtype=torch.int32) - prompt_lengths
+                logits = prefill_rows(
+                    model,
+                    kv_pool,
+                    torch.cat(embeddings),
+                    forward_batch.out_cache_loc,
+                    starts,
+                    prompt_lengths,
+                    phones.to(torch.int32),
+                    longest,
+                )
         else:
             logits = model.prefill(
                 torch.cat(embeddings),

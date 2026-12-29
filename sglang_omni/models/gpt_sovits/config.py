@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from typing import ClassVar, Literal
 
+import torch
 from pydantic import Field
 
 from sglang_omni.config.schema import (
@@ -17,6 +19,8 @@ from sglang_omni.models.gpt_sovits.hf_config import ARCHITECTURE, MAX_SEMANTIC_T
 from sglang_omni.models.gpt_sovits.sovits.config import SoVITSVersion
 from sglang_omni.models.gpt_sovits.sovits_v5.block_cache import BlockCacheMode
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import DeviceGraphPool, ReplayableGraph
+from sglang_omni.platforms.npu import validate_npu_graph_environment
 
 PACKAGE = "sglang_omni.models.gpt_sovits"
 MAX_REQUEST_CHARACTERS = 10_000
@@ -30,6 +34,23 @@ CUDA_V5DEV_CACHE_WARMUP_STEPS = 1
 # note (XXXXRT666): with 32-wide heads Triton decodes as fast as FA3 at small batches and faster from 32 requests (measured on H200)
 ATTENTION_BACKEND = "triton"
 ModelDtype = Literal["float32", "float16", "bfloat16"]
+
+
+def graph_pool(device: torch.device) -> DeviceGraphPool:
+    if device.type == "npu":
+        validate_npu_graph_environment("GPT-SoVITS")
+    else:
+        pass
+    return torch.get_device_module(device).graph_pool_handle()
+
+
+def capture_graph(
+    stream: torch.Stream, pool: DeviceGraphPool
+) -> AbstractContextManager[ReplayableGraph]:
+    """Capture on the stage's own stream without checking other serving threads."""
+    backend = current_platform.get_device_graph_backend(stream.device)
+    assert backend is not None
+    return backend.capture(stream=stream, pool=pool, thread_local_errors=True)
 
 
 class GPTSoVITSPreprocessingFactoryArgs(FactoryArgs):

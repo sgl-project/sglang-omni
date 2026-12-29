@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import inspect
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from pydantic import ValidationError
@@ -17,6 +17,7 @@ from sglang_omni.models.gpt_sovits.config import (
     GPTSoVITSEngineFactoryArgs,
     GPTSoVITSPipelineConfig,
     GPTSoVITSVocoderFactoryArgs,
+    graph_pool,
 )
 from sglang_omni.models.gpt_sovits.hf_config import ARCHITECTURE
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
@@ -74,6 +75,14 @@ def test_sentence_streaming_requires_a_shared_stage_process_and_device(
         vocoder.gpu = 0
         vocoder.process = "separate"
         assert config.stage_factory_kwargs("tts_engine") == {}
+
+
+def test_npu_graph_rejects_blocking_host_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PER_STREAM_QUEUE", "1")
+    monkeypatch.setenv("TASK_QUEUE_ENABLE", "1")
+    monkeypatch.setenv("ASCEND_LAUNCH_BLOCKING", "1")
+    with pytest.raises(ValueError, match="ASCEND_LAUNCH_BLOCKING"):
+        graph_pool(Mock(type="npu"))
 
 
 def test_npu_prefix_graph_uses_stage_local_kv_writer_and_respects_overrides() -> None:
