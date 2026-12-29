@@ -73,7 +73,12 @@ func (a *app) verifyAccessibility() {
 		granted, err := probe()
 		a.post(func() {
 			w.checking = false
-			if err == nil && w.generation == generation && !a.quitting {
+			if w.generation != generation {
+				// A new grant could not start its own check while this one ran.
+				if w.revoked && !w.watching {
+					a.verifyAccessibility()
+				}
+			} else if err == nil && !a.quitting {
 				w.revoked = !granted
 				a.perms.access = granted
 			}

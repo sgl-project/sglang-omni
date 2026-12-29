@@ -93,8 +93,9 @@ func TestPermissionsAccessibilityPendingCheck(t *testing.T) {
 		if len(pending) != 1 {
 			t.Fatalf("expected one outstanding check, got %d", len(pending))
 		}
-		pending[0]()
+		fn := pending[0]
 		pending = nil
+		fn()
 	}
 	a.accessWatch.probe = func() (bool, error) { return true, nil }
 	a.reportAccessibility(true)
@@ -119,6 +120,19 @@ func TestPermissionsAccessibilityPendingCheck(t *testing.T) {
 	finish()
 	if a.perms.access || !a.accessWatch.revoked {
 		t.Fatal("repeated grant report masked a fresh denial")
+	}
+	// Outside the permission pages there is no timer to verify a new grant.
+	a.reportAccessibility(true)
+	a.reportAccessibility(false)
+	a.accessWatch.probe = func() (bool, error) { return true, nil }
+	a.reportAccessibility(true)
+	finish()
+	if a.perms.access {
+		t.Fatal("accepted a new grant before checking it")
+	}
+	finish()
+	if !a.perms.access || a.accessWatch.revoked {
+		t.Fatal("lost the grant reported during the previous check")
 	}
 	a.quitting = true
 	a.reportAccessibility(true)
