@@ -378,12 +378,11 @@ func settingsSectionContent(c *ui.Context, id string, state settingsDialogViewSt
 		labMeetings(c, state.Lab, actions, local.Lab, state.Test, local.Test)
 	case labTasks:
 		settingGroup(c, "", func() {
-			if len(state.Tasks.Models) > 0 {
-				taskModelRow(c, state.Tasks, actions)
-			}
 			tasksSettings(c, *state.Tasks, actions, &local.Form.settingsTasksLocalUI)
 		})
-		labHear(c, state.Lab, actions, local.Lab, nil)
+		if state.Tasks.On {
+			labHear(c, state.Lab, actions, local.Lab, nil)
+		}
 	case "how-it-works":
 		labOverview(c, state.Lab, actions, local.Lab)
 	case "app-enhancement":

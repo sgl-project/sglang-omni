@@ -246,13 +246,13 @@ func TestSettingsDirectoryAndFeatureDeepLinks(t *testing.T) {
 // TestSGLiveOffStillHasSettingsEntry keeps SGLive discoverable when its
 // primary sidebar item is off, without changing that sidebar.
 func TestSGLiveOffStillHasSettingsEntry(t *testing.T) {
-	testOffFeatureSettingsEntry(t, "SGLive", sglivePath, func(s *settings.Settings) { s.Features.SGLive.On = false })
+	testOffFeatureSettingsEntry(t, "SGLive", sglivePath, "Use SGLive", func(s *settings.Settings) { s.Features.SGLive.On = false }, func(f settings.Features) bool { return f.SGLive.On })
 }
 
 // TestVocodeOffStillHasSettingsEntry keeps Vocode discoverable and openable
 // in Settings while its primary sidebar item is off.
 func TestVocodeOffStillHasSettingsEntry(t *testing.T) {
-	testOffFeatureSettingsEntry(t, "Vocode", tasksPath, func(s *settings.Settings) { s.Features.TasksOn = false })
+	testOffFeatureSettingsEntry(t, "Vocode", tasksPath, "Use Vocode", func(s *settings.Settings) { s.Features.TasksOn = false }, func(f settings.Features) bool { return f.TasksOn })
 }
 
 func sidebarLayoutWithoutPath(layout sidebarInvariantLayout, path string) sidebarInvariantLayout {
@@ -264,7 +264,7 @@ func sidebarLayoutWithoutPath(layout sidebarInvariantLayout, path string) sideba
 	return layout
 }
 
-func testOffFeatureSettingsEntry(t *testing.T, title, featurePath string, disable func(*settings.Settings)) {
+func testOffFeatureSettingsEntry(t *testing.T, title, featurePath, switchLabel string, disable func(*settings.Settings), isOn func(settings.Features) bool) {
 	a, _, tt := newTestApp(t)
 	shipSGLive(t)
 	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn, s.Features.SGLive.On = true, true })
@@ -293,5 +293,18 @@ func testOffFeatureSettingsEntry(t *testing.T, title, featurePath string, disabl
 	}
 	if selected := sidebarInvariantSelected(a.navModel()); !slices.Equal(selected, []string{settingsPath}) {
 		t.Errorf("selection at %s = %v, want only Settings", a.shownPath(), selected)
+	}
+	if title == "Vocode" && tt.HasText("Task folder") {
+		t.Errorf("Vocode is off, but its configuration rows are still on the page: %q", tt.Texts())
+	}
+
+	// The page itself must be enough to turn the feature back on.
+	clickControl(t, tt, switchLabel)
+	frames(tt)
+	if !isOn(a.prefs.Features) {
+		t.Fatalf("%s is still off after using %q on its Settings page", title, switchLabel)
+	}
+	if a.pageHidden(featurePath) {
+		t.Errorf("%s is on but its sidebar item is still hidden", title)
 	}
 }
