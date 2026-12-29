@@ -52,6 +52,13 @@ def load_weights(
     module.load_state_dict(weights, strict=True, assign=True)
 
 
+def release_cached_memory(device: torch.device) -> None:
+    if device.type == "cpu":
+        pass
+    else:
+        torch.get_device_module(device).empty_cache()
+
+
 class Yue2Runtime:
     def __init__(
         self,
@@ -74,7 +81,7 @@ class Yue2Runtime:
         else:
             pass
         self.vae = vae
-        self.device_module = torch.get_device_module(next(vae.parameters()).device)
+        self.device = next(vae.parameters()).device
         self.vae_core_frames = vae_core_frames
         self.vae_halo_frames = vae_halo_frames
         if vae_core_frames < 1 or vae_halo_frames < vae.required_halo(vae_core_frames):
@@ -153,7 +160,7 @@ class Yue2Runtime:
         )
         model.to(device=device, dtype=torch.bfloat16).eval().requires_grad_(False)
         vae.to(device=device, dtype=torch.float32).eval().requires_grad_(False)
-        torch.get_device_module(device).empty_cache()
+        release_cached_memory(device)
         return cls(
             model,
             vae,
@@ -191,13 +198,13 @@ class Yue2Runtime:
             cancelled,
         )
         # note (ruiling): flow matching and decoding cache blocks the other cannot reuse.
-        self.device_module.empty_cache()
+        release_cached_memory(self.device)
         audio = self.vae.decode_tiled(
             latents.T[None],
             self.vae_core_frames,
             self.vae_halo_frames,
             cancelled,
         )[0]
-        self.device_module.empty_cache()
+        release_cached_memory(self.device)
         check_cancelled(cancelled)
         return audio
