@@ -92,6 +92,13 @@ func TestGenerationThinking(t *testing.T) {
 		{"mimo", "mimo-v2-flash", Thinking{Mode: ThinkOn}, map[string]string{"thinking": `{"type":"enabled"}`}},
 		{"openrouter", "x/y", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning": `{"effort":"high","exclude":true}`}},
 		{"openrouter", "x/y", Thinking{Mode: ThinkOff, ExposeReasoning: true}, map[string]string{"reasoning": `{"enabled":false,"exclude":false}`}},
+		{"xai", "grok-4.3", Thinking{Mode: ThinkEffort, Effort: "none"}, map[string]string{"reasoning_effort": `"none"`}},
+		{"xai", "grok-4.3", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning_effort": `"medium"`}},
+		{"xai", "grok-4.5", Thinking{Mode: ThinkEffort, Effort: "xhigh"}, map[string]string{"reasoning_effort": `"high"`}},
+		{"xai", "grok-4.6", Thinking{Mode: ThinkEffort, Effort: "none"}, map[string]string{"reasoning_effort": `"low"`}},
+		{"xai", "grok-4.6", Thinking{Mode: ThinkEffort, Effort: "minimal"}, map[string]string{"reasoning_effort": `"low"`}},
+		{"xai", "grok-4.7", Thinking{Mode: ThinkEffort, Effort: "xhigh"}, map[string]string{"reasoning_effort": `"xhigh"`}},
+		{"xai", "grok-4-1-fast-non-reasoning", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning_effort": ""}},
 		{"xai", "grok-4", Thinking{Mode: ThinkEffort, Effort: "low"}, map[string]string{"reasoning_effort": `"low"`}},
 		{"custom-2", "m", Thinking{Mode: ThinkEffort, Effort: "low"}, map[string]string{"reasoning_effort": `"low"`}},
 		{"stepfun", "step-3.5-flash-2603", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning_effort": `"high"`}},
@@ -187,6 +194,15 @@ func TestRequestThinkingOverrides(t *testing.T) {
 	b = bodyFor(t, "anthropic", "m", Generation{MaxOutputTokens: ptr(512)}, Request{Messages: msgs("hi"), Thinking: &Thinking{Mode: ThinkBudget, Budget: 4096}})
 	if js(b["thinking"]) != `{"budget_tokens":4096,"type":"enabled"}` || b["max_tokens"] != 4097.0 {
 		t.Errorf("budget: %s", js(b))
+	}
+	g := Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "high"}}
+	req := Request{Messages: msgs("hi"), Thinking: &Thinking{Mode: ThinkEffort, Effort: "none"}}
+	if got := bodyFor(t, "xai", "grok-4.6", g, req)["reasoning_effort"]; got != "low" {
+		t.Errorf("Grok 4.6 override = %v, want low", got)
+	}
+	g.ExtraBody = map[string]any{"reasoning_effort": "medium"}
+	if got := bodyFor(t, "xai", "grok-4.6", g, req)["reasoning_effort"]; got != "medium" {
+		t.Errorf("explicit extra effort = %v, want medium", got)
 	}
 	if b = bodyFor(t, "deepseek", "deepseek-chat", off, Request{Messages: msgs("hi")}); js(b["thinking"]) != `{"type":"disabled"}` || b["reasoning_effort"] != nil {
 		t.Errorf("no override: %s", js(b))

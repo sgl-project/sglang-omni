@@ -24,7 +24,12 @@ func TestCapabilities(t *testing.T) {
 		{"openai", "", []string{"", "effort"}, effortsOpenAI, func(c GenCaps) bool { return c.Verbosity && c.Logprobs && c.ResponseFormat && !c.TopK }},
 		{"custom", "", []string{"", "effort"}, effortsCustom, func(c GenCaps) bool { return c.Verbosity && slices.Contains(c.Efforts, "max") }},
 		{"custom-2", "", []string{"", "effort"}, effortsCustom, func(c GenCaps) bool { return c.Verbosity && slices.Contains(c.Efforts, "max") }},
-		{"xai", "", []string{"", "effort"}, effortsOpenAI, func(c GenCaps) bool { return c.Penalties && c.Logprobs && c.ResponseFormat }},
+		{"xai", "", []string{"", "effort"}, []string{"none", "low", "medium"}, func(c GenCaps) bool { return c.Penalties && c.Logprobs && c.ResponseFormat }},
+		{"xai", "grok-4.5", []string{"", "effort"}, []string{"low", "medium", "high"}, nil},
+		{"xai", "grok-4.6", []string{"", "effort"}, []string{"low", "medium", "high", "xhigh"}, nil},
+		{"xai", " GROK-4.7 ", []string{"", "effort"}, []string{"low", "medium", "high", "xhigh"}, nil},
+		{"xai", "grok-4-1-fast-non-reasoning", nil, nil, nil},
+		{"xai", "proxy-alias", []string{"", "effort"}, effortsOpenAI, nil},
 		{"anthropic", "", []string{"", "budget"}, nil, func(c GenCaps) bool { return c.TopK && !c.ResponseFormat }},
 		{"gemini", "", []string{"", "effort"}, []string{"minimal", "low", "medium", "high"}, func(c GenCaps) bool { return c.TopK && c.ResponseFormat }},
 		{"gemini", "gemini-3.5-flash-lite", []string{"", "effort"}, []string{"minimal", "low", "medium", "high"}, nil},
@@ -152,6 +157,7 @@ func TestCapabilitiesMatchRequestMapping(t *testing.T) {
 	}
 	targets = append(targets,
 		target{"custom-2", "test-model"},
+		target{"xai", "grok-4.6"},
 		target{"stepfun", "step-3.5-flash-2603"},
 	)
 

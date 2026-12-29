@@ -135,7 +135,16 @@ func (a *app) llmService(id string) (settings.Provider, bool) {
 
 func (a *app) llmGeneration(id string) settings.Generation {
 	provider, _ := a.llmService(id)
-	return provider.Generation
+	return sessionGeneration(provider)
+}
+
+// Show the effective effort without changing the stored setting.
+func sessionGeneration(provider settings.Provider) settings.Generation {
+	g := provider.Generation
+	if provider.ID == "xai" && g.Thinking == llm.ThinkEffort {
+		g.ThinkingEffort = llm.XAIEffort(providers.Model(provider), g.ThinkingEffort)
+	}
+	return g
 }
 
 func (a *app) pillThinks(mode overlayMode) bool {
@@ -357,7 +366,7 @@ func (a *app) sessionMenuProjectionInput() (sessionMenuProjectionInput, settings
 			input.CurrentLanguage = a.answer.redoLang
 		}
 	}
-	input.Generation = provider.Generation
+	input.Generation = sessionGeneration(provider)
 	return input, provider
 }
 

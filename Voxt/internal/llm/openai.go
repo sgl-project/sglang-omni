@@ -547,6 +547,9 @@ func thinks(p Preset, model string, req Request) bool {
 	if req.Thinking != nil && !(req.Thinking.Cap && thinksOff(p, model)) {
 		t = *req.Thinking
 	}
+	if p.ID == "xai" && XAIEfforts(model) != nil {
+		return xaiThinks(model, t)
+	}
 	switch t.Mode {
 	case ThinkOn, ThinkBudget:
 		return true

@@ -256,3 +256,39 @@ func TestGeminiGenerationDialogAndMenu(t *testing.T) {
 		t.Errorf("default Gemini card menu efforts = %v", efforts)
 	}
 }
+
+// TestXAIEffortSelection checks a saved effort and a model switch in the
+// settings dialog. The session menu should offer the same choices.
+func TestXAIEffortSelection(t *testing.T) {
+	useKeys(t, &memKeys{m: map[string]string{}})
+	a, _, tt := newTestApp(t)
+	a.navigate(remotePath)
+	frames(tt)
+	a.openProviderDialog(local.LLM, "xai")
+	d := &a.provDlg
+	d.gen.think, d.gen.effort = thinkTitle(llm.ThinkEffort), "xhigh"
+	frames(tt)
+	if d.gen.effort != "medium" {
+		t.Errorf("Grok 4.3 effort %q, want medium", d.gen.effort)
+	}
+	d.model, d.customModel = otherModel(), "grok-4.6"
+	d.gen.effort = "none"
+	frames(tt)
+	if d.gen.effort != "low" {
+		t.Errorf("Grok 4.6 effort %q, want low", d.gen.effort)
+	}
+	saved := settings.Provider{ID: "xai", Model: "grok-4.6", Generation: settings.Generation{Thinking: llm.ThinkEffort, ThinkingEffort: "none"}}
+	a.prefs.Providers.LLM = []settings.Provider{saved}
+	if g := a.llmGeneration("xai"); g.ThinkingEffort != "low" || a.prefs.Providers.LLM[0].Generation.ThinkingEffort != "none" {
+		t.Errorf("session default effort %q, want low without changing the saved setting", g.ThinkingEffort)
+	}
+	var efforts []string
+	for _, level := range thinkLevels(saved) {
+		if level != nil {
+			efforts = append(efforts, level.Effort)
+		}
+	}
+	if !slices.Equal(efforts, []string{"low", "medium", "high", "xhigh"}) {
+		t.Errorf("Grok 4.6 session menu %v", efforts)
+	}
+}

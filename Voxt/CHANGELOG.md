@@ -80,6 +80,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Tasks about a Chrome extension’s code can run commands**: “In the Chrome extension, add a button” was taken as a request to browse, so the task could not run the tests.
 - **Commands in a task use the Mac's time zone**: `date` and scripts used to get the time in UTC, so for several hours a day the date was off by one.
 - **Tasks that hand work to helpers**: a helper now starts when the task folder is not a Git repository. The task used to say that it had started one, but the helper never ran.
+- **xAI thinking effort** (#6115) now follows the selected Grok model. Switching models also adjusts saved levels that the new model rejects.
 - **Tasks see more of a web page**: rows that open something, tabs, menu items and drop-down lists can be used, links come with their addresses, and a long page can be read to the end after one approval.
 - **Tasks can read a page that redirects.** The task is told the final address and asks to read that one. An address that no longer matches the page is refused before you are asked, so it no longer costs an approval each time.
 - **The Models card on Home keeps its text readable**: a long button, such as Download the recommended model, goes under the model’s name when there is no room beside it. It used to cover the names of both models in a narrow window.
@@ -218,6 +219,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **改 Chrome 扩展代码的任务可以运行命令了**：“在 Chrome 扩展里加一个按钮”以前会被当成上网任务，结果无法运行测试。
 - **任务里的命令使用 Mac 的时区**：`date` 和脚本以前按 UTC 取时间，每天有几个小时日期会差一天。
 - **把工作分给子任务的任务**：任务文件夹不是 Git 仓库时，子任务现在也能启动。以前任务会说已经启动，但子任务从未运行。
+- **xAI 思考强度**（#6115）会根据所选的 Grok 模型提供可用档位。切换模型时，Voxt 会调整新模型不支持的旧档位。
 - **任务能看到的网页内容更全了**：可点开的表格行、标签页、菜单项和下拉框都能用，链接带有网址，长网页允许一次就能读到末尾。
 - **任务可以读会跳转的网页了**。任务会得知跳转后的网址，并就那个网址请求读取。网址和页面对不上时会直接退回，不再每次都让你白点一次允许。
 - **首页“模型”卡片的文字不再被按钮挤掉**：“下载推荐模型”这样的长按钮在旁边放不下时，会移到模型名称下面。以前窗口较窄时，它会盖住两个模型的名称。

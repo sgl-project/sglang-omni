@@ -2,6 +2,7 @@ package llm
 
 import (
 	"maps"
+	"slices"
 	"strings"
 )
 
@@ -77,6 +78,9 @@ func thinksOff(p Preset, model string) bool {
 	case ThinkOff:
 		return true
 	case ThinkEffort:
+		if p.ID == "xai" && XAIEfforts(model) != nil {
+			return !xaiThinks(model, p.Generation.Thinking)
+		}
 		e := p.Generation.Thinking.Effort
 		return e == "none" || e == "minimal"
 	case ThinkDefault:
@@ -243,7 +247,10 @@ func applyThinking(b map[string]any, id, model string, t Thinking) {
 		id = Custom
 	}
 	switch id {
-	case "openai", Custom, "xai":
+	case "openai", Custom:
+		effort()
+	case "xai":
+		t.Effort = XAIEffort(model, t.Effort)
 		effort()
 	case "openrouter":
 		r := map[string]any{"exclude": !t.ExposeReasoning}
@@ -405,6 +412,48 @@ func claudeThinkingOff(b map[string]any, model string) {
 	case strings.HasPrefix(m, "claude-opus-5-5"), strings.HasPrefix(m, "claude-fable-"), strings.HasPrefix(m, "claude-mythos-"):
 		delete(b, "thinking")
 	}
+}
+
+// XAIEfforts lists the effort levels for xAI's Chat Completions models.
+// An empty list means no effort control. For unknown models and aliases,
+// nil keeps the existing pass-through behavior.
+// https://docs.x.ai/developers/model-capabilities/text/reasoning
+func XAIEfforts(model string) []string {
+	switch strings.ToLower(strings.TrimSpace(model)) {
+	case "grok-4.3":
+		return []string{"none", "low", "medium"}
+	case "grok-4.5":
+		return []string{"low", "medium", "high"}
+	case "grok-4.6", "grok-4.7":
+		return []string{"low", "medium", "high", "xhigh"}
+	case "grok-4-1-fast-non-reasoning":
+		return []string{}
+	}
+	return nil
+}
+
+// XAIEffort fits a saved or per-request effort to the selected model.
+// An unset value keeps the model's own default.
+func XAIEffort(model, effort string) string {
+	levels := XAIEfforts(model)
+	if levels == nil || effort == "" || slices.Contains(levels, effort) {
+		return effort
+	}
+	if len(levels) == 0 {
+		return ""
+	}
+	switch effort {
+	case "none", "minimal":
+		return "low"
+	case "high", "xhigh":
+		return levels[len(levels)-1]
+	}
+	return ""
+}
+
+// Known reasoning models think by default. Only Grok 4.3 can opt out.
+func xaiThinks(model string, t Thinking) bool {
+	return len(XAIEfforts(model)) > 0 && (t.Mode != ThinkEffort || XAIEffort(model, t.Effort) != "none")
 }
 
 // GeminiThinkingCaps describes the thinking choices and lowest default

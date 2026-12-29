@@ -38,6 +38,12 @@ func TestOutputPerInput(t *testing.T) {
 	if got := bodyFor(t, "gemini", "gemini-3.5-flash-lite", Generation{OutputPerInput: 1.5}, clean(long))["max_tokens"]; got != 750.0 {
 		t.Errorf("gemini minimal default: max_tokens %v, want 750", got)
 	}
+	if got := bodyFor(t, "xai", "grok-4.6", Generation{OutputPerInput: 1.5, Thinking: Thinking{Mode: ThinkEffort, Effort: "none"}}, clean(long))["max_tokens"]; got != nil {
+		t.Errorf("Grok 4.6 still thinks: max_tokens %v, want nil", got)
+	}
+	if got := bodyFor(t, "xai", "grok-4.3", Generation{OutputPerInput: 1.5, Thinking: Thinking{Mode: ThinkEffort, Effort: "none"}}, clean(long))["max_tokens"]; got != 750.0 {
+		t.Errorf("Grok 4.3 can turn thinking off: max_tokens %v, want 750", got)
+	}
 	if got := bodyFor(t, "gemini", "gemini-4-neon", Generation{OutputPerInput: 1.5}, clean(long))["max_tokens"]; got != nil {
 		t.Errorf("gemini low default thinks: max_tokens %v, want nil", got)
 	}
