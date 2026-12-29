@@ -37,7 +37,7 @@ func familyValue(t *testing.T, a *app, key string) string {
 func TestNetworkSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.famStarted = true // familySettingsChanged writes the shared settings
-	a.openURL("voxtnew://models/network")
+	a.openURL(testLinkPrefix + "models/network")
 	if a.shownPath() != "/settings/storage" {
 		t.Fatalf("deep link: page %q", a.shownPath())
 	}

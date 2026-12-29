@@ -1,24 +1,47 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
-	"slices"
-	"strings"
+	"runtime"
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/hehehai/actnowkit/family"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/edition"
 )
 
-// TestNameApp: the app is Voxt, and its data, logs and cache stay in the
-// VoxtNew folders, where testers' libraries are.
+// The stable build keeps its existing folders and custom family root.
+// Preview has a separate name and isolates even a custom family location.
 func TestNameApp(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "local"))
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("XDG_CACHE_HOME", "")
-	paths := []mygo.PathName{mygo.PathUserData, mygo.PathLogs, mygo.PathCache}
+	wantFamily := filepath.Join(home, "custom", "ActNow")
+	t.Setenv(family.EnvDir, wantFamily)
+	config, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := map[mygo.PathName]string{
+		mygo.PathUserData: filepath.Join(config, edition.Profile),
+		mygo.PathLogs:     filepath.Join(config, edition.Profile, "logs"),
+		mygo.PathCache:    filepath.Join(cache, edition.Profile),
+	}
+	if runtime.GOOS == "darwin" {
+		paths[mygo.PathLogs] = filepath.Join(home, "Library", "Logs", edition.Profile)
+	}
 	old := mygo.App.Name()
 	t.Cleanup(func() {
-		for _, p := range paths {
+		for p := range paths {
 			mygo.App.SetPath(p, "")
 		}
 		mygo.App.SetName(old)
@@ -26,14 +49,19 @@ func TestNameApp(t *testing.T) {
 	if err := nameApp(); err != nil {
 		t.Fatal(err)
 	}
-	if n := mygo.App.Name(); n != "Voxt" {
+	if n := mygo.App.Name(); n != edition.Name {
 		t.Errorf("named %q", n)
 	}
-	for _, p := range paths {
+	if edition.Preview {
+		wantFamily = filepath.Join(config, "VoxtPreviewFamily", "ActNow")
+	}
+	if got := family.DefaultRoot(); got != wantFamily {
+		t.Errorf("family root %q, want %q", got, wantFamily)
+	}
+	for p, want := range paths {
 		dir, err := mygo.App.Path(p)
-		parts := strings.Split(dir, string(filepath.Separator))
-		if err != nil || !slices.Contains(parts, "VoxtNew") || slices.Contains(parts, "Voxt") {
-			t.Errorf("%s: %q %v", p, dir, err)
+		if err != nil || dir != want {
+			t.Errorf("%s: %q %v, want %q", p, dir, err, want)
 		}
 	}
 }

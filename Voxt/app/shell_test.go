@@ -101,7 +101,7 @@ func TestSidebarAndShortcuts(t *testing.T) {
 		}
 		switch {
 		case p.path == "/logs": // a link's
-			a.openURL("voxtnew://logs")
+			a.openURL(testLinkPrefix + "logs")
 		default:
 			click(t, tt, pageTitle(p.path))
 		}
@@ -213,11 +213,11 @@ func TestPaletteAndDeepLinks(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "en" })
 
 	for link, want := range map[string]string{
-		"voxtnew://history":           "/history",
-		"voxtnew:///translate":        "/translate",
-		"voxtnew://settings/audio":    "/settings/audio",
-		"/settings/privacy":           "/settings/privacy",
-		"VOXTNEW://app-enhancement/x": appRulesPath,
+		testLinkPrefix + "history":                            "/history",
+		testLinkPrefix + "/translate":                         "/translate",
+		testLinkPrefix + "settings/audio":                     "/settings/audio",
+		"/settings/privacy":                                   "/settings/privacy",
+		strings.ToUpper(testLinkPrefix) + "app-enhancement/x": appRulesPath,
 	} {
 		a.settingsOpen = false
 		a.openURL(link)
@@ -226,7 +226,7 @@ func TestPaletteAndDeepLinks(t *testing.T) {
 		}
 	}
 	a.toasts = nil
-	a.openURL("voxtnew://studio")
+	a.openURL(testLinkPrefix + "studio")
 	a.openURL("https://example.com/history")
 	if len(a.toasts) != 2 || !strings.Contains(a.toasts[0], "Unknown link") {
 		t.Errorf("unknown links: %q", a.toasts)
@@ -485,8 +485,8 @@ func TestPermissionsMoved(t *testing.T) {
 	}
 	for _, open := range []func(){
 		func() { a.navigate("/permissions") },
-		func() { a.openURL("voxtnew://permissions") },
-		func() { a.openURL("voxtnew://settings/permissions") },
+		func() { a.openURL(testLinkPrefix + "permissions") },
+		func() { a.openURL(testLinkPrefix + "settings/permissions") },
 	} {
 		a.settingsOpen = false
 		a.navigate("/home")
@@ -515,9 +515,9 @@ func TestModelsMovedToSettings(t *testing.T) {
 		want string
 	}{
 		{func() { a.navigate("/models") }, "/settings/models"},
-		{func() { a.openURL("voxtnew://models") }, "/settings/models"},
+		{func() { a.openURL(testLinkPrefix + "models") }, "/settings/models"},
 		{func() { a.navigate("/language-models") }, "/settings/language-models"},
-		{func() { a.openURL("voxtnew://language-models") }, "/settings/language-models"},
+		{func() { a.openURL(testLinkPrefix + "language-models") }, "/settings/language-models"},
 	} {
 		a.settingsOpen = false
 		a.navigate("/home")
@@ -530,7 +530,7 @@ func TestModelsMovedToSettings(t *testing.T) {
 			t.Errorf("page under the dialog %s", a.router.Path())
 		}
 	}
-	for _, link := range []string{"voxtnew://models/network", "voxtnew://settings/models/network"} {
+	for _, link := range []string{testLinkPrefix + "models/network", testLinkPrefix + "settings/models/network"} {
 		a.openURL(link)
 		if a.shownPath() != "/settings/storage" { // Proxy and Download models from
 			t.Errorf("%s → %s", link, a.shownPath())

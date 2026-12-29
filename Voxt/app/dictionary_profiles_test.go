@@ -91,7 +91,7 @@ func TestDictionaryProfileExternalSwitch(t *testing.T) {
 	}
 	a.navigate("/history")
 	// This is the URL opened by the documented `open -g` shell command.
-	a.openURL("voxtnew://dictionary/profile?name=Research%20%26%20Writing")
+	a.openURL(testLinkPrefix + "dictionary/profile?name=Research%20%26%20Writing")
 	profiles, err := repo.Profiles(context.Background())
 	if err != nil || len(profiles) != 2 || !profiles[1].Active {
 		t.Fatalf("external switch: %+v, %v", profiles, err)
@@ -102,7 +102,7 @@ func TestDictionaryProfileExternalSwitch(t *testing.T) {
 	if a.router.Path() != "/history" {
 		t.Errorf("the switch opened the Dictionary page: %s", a.router.Path())
 	}
-	a.openURL("voxtnew://dictionary/profile?name=Missing")
+	a.openURL(testLinkPrefix + "dictionary/profile?name=Missing")
 	profiles, _ = repo.Profiles(context.Background())
 	if !profiles[1].Active || len(a.toasts) == 0 {
 		t.Errorf("unknown profile changed the active one or showed no error: %+v, %q", profiles, a.toasts)
@@ -178,7 +178,7 @@ func TestDictionaryProfileDefaultTranslated(t *testing.T) {
 	if !has(tt, "默认") {
 		t.Errorf("the built-in profile is not translated: %q", firstTexts(tt))
 	}
-	a.openURL("voxtnew://dictionary/profile?name=默认")
+	a.openURL(testLinkPrefix + "dictionary/profile?name=默认")
 	for _, toast := range a.toasts {
 		t.Errorf("switch by the translated name toasted %q", toast)
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/edition"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/historyapi"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
@@ -188,7 +189,7 @@ func (a *app) historyAudit(documents store.Documents) func(historyapi.Read) {
 			a.histAccess.reads = document.Reads
 			if isNew {
 				a.notify(core.SeverityInfo, i18n.T("%s read the history", readerLabel(read)),
-					i18n.T("Settings › Privacy shows the last program that read it."), "voxtnew://settings/privacy")
+					i18n.T("Settings › Privacy shows the last program that read it."), edition.Scheme+"://settings/privacy")
 			}
 		})
 	}

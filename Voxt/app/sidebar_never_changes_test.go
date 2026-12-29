@@ -235,7 +235,7 @@ func TestSettingsDirectoryAndFeatureDeepLinks(t *testing.T) {
 		"settings/sglive":     "/settings/sglive",
 		"settings":            settingsPath,
 	} {
-		a.openURL("voxtnew://" + link)
+		a.openURL(testLinkPrefix + link)
 		frames(tt)
 		if got := a.shownPath(); got != want {
 			t.Errorf("deep link %q opened %q, want %q", link, got, want)
