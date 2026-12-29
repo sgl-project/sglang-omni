@@ -168,12 +168,13 @@ func settingGroupBy(c *ui.Context, title string, trailing, rows func()) {
 	saved := groupRows
 	box := ui.Column(c).Shrink(0)
 	box.Children(func() {
+		matched := title != "" && settingsSearchShows(title)
 		if title != "" {
 			groupTitle(c, title, trailing)
 		}
 		groupRows = 0
 		query := settingsSearchQuery
-		if title != "" && settingsSearchShows(title) {
+		if matched {
 			settingsSearchQuery = "" // its title matching shows the group whole
 		}
 		groupCard(c).Children(rows)

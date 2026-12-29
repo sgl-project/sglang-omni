@@ -31,6 +31,7 @@ var settingsFind struct {
 // one description or value with the match when the title itself has none.
 type settingsSearchResult struct {
 	title, text string
+	first       int // first visible match in the destination, zero for a search-only hit
 }
 
 // settingsSearchIndexing builds another section invisibly for global results:
@@ -42,12 +43,21 @@ var (
 
 // settingsName is a row's, heading's or value's text, with Find's matches marked.
 func settingsName(c *ui.Context, name string) ui.Element {
-	if settingsSearchIndexing {
-		return ui.Text(c, name)
-	}
 	f := &settingsFind
 	m := len(findFolded(name, f.query))
 	if m == 0 {
+		return ui.Text(c, name)
+	}
+	if settingsSearchIndexing {
+		// A result shows at most one matching field. Count all visible
+		// matches on the destination page, including those in earlier rows.
+		if n := len(settingsSearchIndexResults); n > 0 {
+			result := &settingsSearchIndexResults[n-1]
+			if result.first == 0 && (name == result.title || name == result.text) {
+				result.first = f.n + 1
+			}
+		}
+		f.n += m
 		return ui.Text(c, name)
 	}
 	cur := -1
@@ -109,6 +119,8 @@ func settingsGlobalSearchResults(c *ui.Context, state settingsDialogViewState, a
 		}
 		savedQuery := settingsSearchQuery
 		settingsSearchQuery = query
+		savedCount := settingsFind.n
+		settingsFind.query, settingsFind.n = query, 0
 		settingsSearchIndexing = true
 		settingsSearchIndexResults = nil
 		ui.Column(c.Key("settings-search-index-" + section.ID)).Invisible().Height(0).Children(func() {
@@ -118,13 +130,13 @@ func settingsGlobalSearchResults(c *ui.Context, state settingsDialogViewState, a
 		settingsSearchIndexResults = nil
 		settingsSearchQuery = savedQuery
 		settingsSearchIndexing = false
-		settingsFind.query = query
+		settingsFind.n = savedCount
 		if len(results) != 0 {
 			id := section.ID
 			settingGroup(c, section.Title, func() {
 				for i, result := range results {
 					navRowMark(c, "settings-search-result-"+id+"-"+strconv.Itoa(i), result.title, result.text, "", nil, func() {
-						local.Form.find.cur, local.Form.find.step = 0, 1
+						local.Form.find, local.Form.findJump = finder{}, result.first
 						actions.navigate("/settings/" + id)
 					})
 				}
