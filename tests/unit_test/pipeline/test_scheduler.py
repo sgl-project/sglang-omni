@@ -2045,6 +2045,54 @@ def test_omni_scheduler_custom_runner_stamps_upstream_launch_metadata() -> None:
     assert async_batch.reqs[0].inflight_steps == 1
 
 
+@pytest.mark.parametrize(
+    ("forward_mode", "streamed"),
+    [(ForwardMode.EXTEND, ["req-new"]), (ForwardMode.DECODE, [])],
+)
+def test_a_launched_prefill_streams_what_needs_no_host_read(
+    forward_mode: ForwardMode, streamed: list[str]
+) -> None:
+    class FakeModelRunner:
+        def execute_launch(self, sched_output):
+            return SimpleNamespace()
+
+        def requests_streaming_at_launch(self, sched_output):
+            return sched_output.requests[:1]
+
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.model_runner = FakeModelRunner()
+    scheduler.outbox = Queue()
+    scheduler.aborted_request_ids = set()
+    scheduler.first_emit_done = set()
+    scheduler.session_bridge = None
+    scheduler.stream_output_builder = lambda rid, data, output: [
+        SimpleNamespace(request_id=rid, type="stream")
+    ]
+    scheduler.prefill_start_done = set()
+    scheduler.forward_ct = 0
+    scheduler._sched_idled = False  # noqa: leading-underscore  # production name
+    scheduler.processed_tokens_counter = 0
+    bind_step_launch(scheduler)
+    batch = launchable_batch(
+        reqs=[
+            SimpleNamespace(
+                rid=rid, omni_data=SimpleNamespace(req=object()), inflight_steps=0
+            )
+            for rid in ("req-new", "req-running")
+        ],
+        is_prefill_only=False,
+        is_extend_in_batch=False,
+        extend_num_tokens=5,
+        spec_algorithm=SpeculativeAlgorithm.NONE,
+        forward_mode=forward_mode,
+        chunked_req=None,
+    )
+
+    scheduler.run_batch_launch(batch)
+
+    assert [message.request_id for message in scheduler.outbox.queue] == streamed
+
+
 def test_a_failed_lookahead_step_leaves_no_step_in_flight() -> None:
     """A lookahead step that fails at its launch or at its resolve leaves its requests counted with a step in flight."""
 
