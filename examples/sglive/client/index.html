@@ -497,7 +497,7 @@ function clearSubtitle() {
   $("subtitleText").textContent = "";
   showPlaceholder();
 }
-function showSubtitle(text, kind, id = null) {
+function showSubtitle(text, kind, id = null, resume = false) {
   if (typeof text !== "string" || !text.trim() || ended) return;
   if (kind !== "final" && (!taskActive || subtitlesBlocked || $("confirm").style.display === "block")) return;
   if (pendingQuestionId !== null && kind !== "question") return;
@@ -518,6 +518,8 @@ function showSubtitle(text, kind, id = null) {
   showText($("subtitleLabel"), () => kind === "question" ? texts.question : kind === "final" ? texts.result : texts.progress);
   if (kind === "question") {
     pendingQuestionId = id;
+    // The resume question takes over the gateway's pause notice. A separate front error has no code.
+    if (resume && $("taskResult").errorCode) setResult(() => "");
     showPlaceholder();
     setTaskState("waiting", () => texts.waitingForAnswer);
   } else {
@@ -560,7 +562,8 @@ function setTaskState(state, label) {
   showText($("taskState"), label);
   $("taskState").dataset.state = state;
 }
-function setResult(text) {
+function setResult(text, errorCode = null) {
+  $("taskResult").errorCode = errorCode;
   showText($("taskResult"), text);
   $("taskResult").hidden = !text();
 }
@@ -942,7 +945,7 @@ ws.onmessage = (message) => {
       return;
     }
     if (e.kind === "progress" || e.kind === "question") {
-      showSubtitle(e.text, e.kind, e.id);
+      showSubtitle(e.text, e.kind, e.id, e.resume);
       if (taskActive && !subtitlesBlocked && typeof e.text === "string") caption(() => texts.modelSaid(e.text), "front");
     }
     return;
@@ -1109,7 +1112,7 @@ ws.onmessage = (message) => {
     if (terminal || pendingQuestionId === null) clearSubtitle();
     // A transcription error can occur while another task is still running.
     if (terminal || !hasLiveWork) finishTask("failed", () => texts.failed, () => friendlyMessage(e.message) || texts.tryAgain);
-    else setResult(() => texts.failedBecause(friendlyMessage(e.message)));
+    else setResult(() => texts.failedBecause(friendlyMessage(e.message)), e.code);
     showText($("voiceState"), () => texts.errorOccurred);
     pendingSpeech = false;
   }
