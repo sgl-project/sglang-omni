@@ -7,9 +7,11 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+from sglang_omni.admission import QueueFullError
 from sglang_omni.models.qwen3_omni.session_node import SESSION_PORTS as QWEN3_OMNI_PORTS
 from sglang_omni.pipeline.session_delivery import DeliveryPacer
 from sglang_omni.proto import OmniRequest
@@ -405,6 +407,30 @@ async def test_a_client_route_paces_the_reply_without_appends_and_returns_its_tu
         await wait_for_turn_done_returned(events)
         await outputs.aclose()
         await wait_until(lambda: not coordinator.sessions)
+
+
+@pytest.mark.asyncio
+async def test_only_the_returned_turn_done_bypasses_full_admission(
+    tmp_path: Path,
+) -> None:
+    async with pipeline(tmp_path) as (coordinator, events, _):
+        coordinator.max_in_flight = 1
+        identity, outputs = await open_client_route(coordinator, 100)
+        other = await coordinator.open_session(OmniRequest(None, {"delay": 3}))
+        await coordinator.append_session(identity, chunk(0))
+        await wait_until(lambda: coordinator.sessions[identity.id].pending_count == 0)
+        await coordinator.append_session(other, chunk(0))
+        await wait_until(lambda: bool(coordinator.sessions[other.id].submitted_appends))
+        received = await receive_reply(outputs)
+        assert control_type(received[-1][0]) == "turn.done"
+        await wait_for_turn_done_returned(events)
+        assert coordinator.sessions[other.id].submitted_appends
+        with pytest.raises(QueueFullError):
+            await coordinator.control_session(
+                identity, control_chunk("turn.done", turn=1)
+            )
+        await outputs.aclose()
+        await coordinator.close_session(other)
 
 
 @pytest.mark.asyncio

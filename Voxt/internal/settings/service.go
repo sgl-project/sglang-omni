@@ -182,6 +182,12 @@ func normalize(s Settings) Settings {
 			ap.Background = ""
 		}
 	}
+	ap.CardTint = strings.ToLower(strings.TrimSpace(ap.CardTint))
+	if len(ap.CardTint) != 7 || ap.CardTint[0] != '#' {
+		ap.CardTint = ""
+	} else if _, err := strconv.ParseUint(ap.CardTint[1:], 16, 24); err != nil {
+		ap.CardTint = ""
+	}
 	ap.WindowTransparency = min(max(ap.WindowTransparency, MinWindowTransparency), MaxWindowTransparency)
 	best := 1.0 // snap the scale to the nearest offered one
 	for _, v := range Scales {

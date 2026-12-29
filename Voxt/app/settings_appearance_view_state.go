@@ -29,6 +29,7 @@ type settingsAppearanceViewState struct {
 	Sidebar      []sidebarSetting                     `json:"sidebar"`
 	// Palette is the saved colour ("#0d9384"), DefaultPalette the one
 	// Reset color restores.
+	CardTint       string                   `json:"card_tint,omitempty"`
 	Palette        string                   `json:"palette"`
 	DefaultPalette string                   `json:"default_palette"`
 	Background     string                   `json:"background"`
@@ -133,7 +134,7 @@ func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance se
 		ReduceMotion: appearance.ReduceMotion,
 		Sidebar:      sidebar,
 		Features:     sidebarFeatureStates(translator, features),
-		Palette:      appearance.Palette, DefaultPalette: settings.DefaultPalette,
+		CardTint:     appearance.CardTint, Palette: appearance.Palette, DefaultPalette: settings.DefaultPalette,
 		Background: appearance.Background, Presets: palettePresetStates(translator),
 	}
 }

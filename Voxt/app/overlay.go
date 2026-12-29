@@ -53,6 +53,7 @@ type sessionOverlayLocal struct {
 type sessionOverlayLayout struct {
 	Width, Height int
 	Radius, Alpha float32
+	CardTint      string
 	Palette       string
 	Background    string
 	ReadingFont   string
@@ -116,7 +117,7 @@ func sessionOverlayView(
 	onMeasured func([]sessionOverlayMeasurement),
 	onReveal func(),
 ) {
-	context.SetTheme(sessionCardThemeWithBackground(layoutState.Palette, layoutState.Background, layoutState.DarkFace, layoutState.BlackFace, state.Mode == ovAnswer))
+	context.SetTheme(sessionCardThemeWithBackground(layoutState.Palette, layoutState.Background, layoutState.CardTint, layoutState.DarkFace, layoutState.BlackFace, state.Mode == ovAnswer))
 	defer context.Root().Background(ui.Transparent)
 	sessionOverlayMeasure(context, state, layoutState, onMeasured)
 	if layoutState.Reveal && onReveal != nil {
@@ -142,7 +143,7 @@ func sessionOverlayView(
 	root.Children(func() {
 		switch state.Mode {
 		case ovAnswer:
-			face := voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha)
+			face := sessionFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha, layoutState.Height, state)
 			hover := face.Hovered()
 			drawn := layoutState
 			drawn.Height, drawn.Moving = paperFace(context, face, &local.Overlay.face, state.SessionID, layoutState.Width, layoutState.Height,
@@ -155,7 +156,7 @@ func sessionOverlayView(
 			overlayNotice(context, state.Notice, layoutState.Radius, layoutState.Alpha, actions)
 		default:
 			local.Overlay.face.pillFor = state.SessionID // the card that comes next rises from here (sheetFace)
-			face := voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetVoicePlace))
+			face := sessionFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha, layoutState.Height, state).DragWindow().ContextMenu(placeMenu(actions.resetVoicePlace))
 			if layoutState.LiveLines { // it grows by a line as the cards do
 				paperFace(context, face, &local.Overlay.face, "bar "+state.SessionID, layoutState.Width, layoutState.Height, false, local.Overlay.cardResizing, animation.Motion)
 			}

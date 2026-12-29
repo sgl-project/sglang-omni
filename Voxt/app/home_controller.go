@@ -280,7 +280,11 @@ func (a *app) fixHomeReadiness(fix string) {
 	case homeFixSpeechModels:
 		a.navigate(modelsPath)
 	case homeFixLanguageModels:
-		a.completeSetup(local.LLM, llm.Custom) // the cloud API setup, without a second click on its card
+		id := llm.Custom
+		if p, _, ok := a.pendingSetup(local.LLM); ok {
+			id = p.ID
+		}
+		a.completeSetup(local.LLM, id) // the cloud API setup, without a second click on its card
 	case homeFixMicrophone:
 		a.askPermission(proto.PermissionMicrophone, nil)
 	case homeFixPermissions:

@@ -332,6 +332,231 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 2)
         self.assertEqual(self.says(), ["名字已经填好了。"])  # only the new task reports
 
+    async def pending_replacement(self) -> tuple[asyncio.Task[None], asyncio.Event]:
+        stopping, resume = asyncio.Event(), asyncio.Event()
+
+        async def previous_task() -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopping.set()
+                await resume.wait()
+
+        self.gateway.task = asyncio.create_task(previous_task())
+        self.addCleanup(resume.set)
+        replacement = asyncio.create_task(
+            self.hooks.on_call(
+                {
+                    "type": "response.function_call_arguments.done",
+                    "response_id": "r1",
+                    "call_id": "older",
+                    "name": "computer_task",
+                    "arguments": {"instruction": "send email"},
+                }
+            )
+        )
+        await asyncio.wait_for(stopping.wait(), 2)
+        return replacement, resume
+
+    async def test_cancelled_replacement_does_not_start(self) -> None:
+        """A cancelled reply could still send email after the previous task stopped."""
+        replacement, resume = await self.pending_replacement()
+        await self.hooks.on_front_event(
+            {"type": "response.done", "response": {"id": "r1", "status": "cancelled"}}
+        )
+        resume.set()
+        await asyncio.wait_for(replacement, 2)
+        self.assertIsNone(self.gateway.task_text)
+        self.assertNotIn("older", self.results())
+
+    async def test_older_replacement_cannot_stop_a_newer_task(self) -> None:
+        """A replacement that finished waiting last used to cancel the newer task."""
+        older, resume = await self.pending_replacement()
+        FakeExecutor.block = True
+        newer = await self.call("newer", "computer_task", {"instruction": "open mail"})
+        self.addCleanup(newer.cancel)
+        self.assertIs(self.gateway.task, newer)
+        self.gateway.pending = asyncio.current_task()
+        FakeExecutor.block = False
+        resume.set()
+        await asyncio.wait_for(older, 2)
+        self.assertFalse(newer.done())
+        self.assertIs(self.gateway.task, newer)
+        self.assertIs(self.gateway.pending, asyncio.current_task())
+        self.assertNotIn("older", self.results())
+
+    async def test_cancelled_empty_task_stays_silent(self) -> None:
+        """A cancelled empty reply could speak again or leave the running task paused."""
+        FakeExecutor.block = True
+        running = await self.call("running", "computer_task", {"instruction": "search"})
+        self.addCleanup(running.cancel)
+        self.sent.clear()
+        await self.speak()
+        permission = self.gateway.executor.may_act
+        self.assertFalse(permission.is_set())
+        timer = self.hooks.decide_timer
+        self.assertIsNotNone(timer)
+
+        async def cancel_on_send(raw: str) -> None:
+            self.sent.append(json.loads(raw))
+            self.gateway.remember_cancelled_response("reply")
+
+        self.gateway.front.send.side_effect = cancel_on_send
+        for call_id in ("empty", "late"):
+            await self.hooks.on_call(
+                {
+                    "type": "response.function_call_arguments.done",
+                    "response_id": "reply",
+                    "call_id": call_id,
+                    "name": "computer_task",
+                    "arguments": {},
+                }
+            )
+        self.assertEqual(list(self.results()), ["empty"])
+        self.assertEqual(self.says(), [])
+        self.assertTrue(timer.cancelled())
+        self.assertIsNone(self.hooks.decide_timer)
+        self.assertTrue(permission.is_set())
+        self.assertIs(self.gateway.task, running)
+
+        permission.clear()
+        await self.hooks.run_task("already-cancelled", "", self.gateway.front, "reply")
+        self.assertEqual(list(self.results()), ["empty"])
+        self.assertEqual(self.says(), [])
+        self.assertTrue(permission.is_set())
+
+    async def test_empty_reply_cannot_resume_a_newer_task(self) -> None:
+        """A delayed empty result must not release a pause belonging to a later call."""
+        empty, resume = await self.pause_before_execution("empty")
+        FakeExecutor.block = True
+        newer = await self.call("newer", "computer_task", {"instruction": "search"})
+        self.addCleanup(newer.cancel)
+        self.gateway.executor.may_act.clear()
+        resume.set()
+        await asyncio.wait_for(empty, 2)
+        self.assertIs(self.gateway.task, newer)
+        self.assertFalse(self.gateway.executor.may_act.is_set())
+        self.assertEqual(self.says(), [])
+
+    async def pause_before_execution(
+        self, stage: str
+    ) -> tuple[asyncio.Task[None], asyncio.Event]:
+        paused, resume = asyncio.Event(), asyncio.Event()
+
+        async def hold(event: str | Mapping[str, object]) -> None:
+            if isinstance(event, str):
+                self.sent.append(json.loads(event))
+            elif event["type"] != stage:
+                return
+            else:
+                pass
+            paused.set()
+            try:
+                await resume.wait()
+            except asyncio.CancelledError:
+                # A write can finish after stop has detached the old task.
+                await resume.wait()
+
+        if stage in ("sophon_call", "task"):
+            delay = patch.object(self.gateway, "broadcast", hold)
+        else:
+            delay = patch.object(self.gateway.front, "send", hold)
+        with (
+            delay,
+            patch.object(self.gateway, "front_supports_inject", stage == "begin"),
+        ):
+            older = asyncio.create_task(
+                self.hooks.on_call(
+                    {
+                        "response_id": stage,
+                        "call_id": "older",
+                        "name": "computer_task",
+                        "arguments": (
+                            {} if stage == "empty" else {"instruction": "send email"}
+                        ),
+                    }
+                )
+            )
+            self.addCleanup(resume.set)
+            await asyncio.wait_for(paused.wait(), 2)
+        return older, resume
+
+    async def test_cancelled_handoff_never_executes(self) -> None:
+        """A cancelled or disconnected reply could still execute and record send email."""
+        for stage in ("begin", "handoff", "task", "cancelled", "disconnect"):
+            with self.subTest(stage=stage):
+                self.sent.clear()
+                connection = self.gateway.front
+                history = self.gateway.memory.lines()
+                with patch.object(FakeExecutor, "run") as run:
+                    older, resume = await self.pause_before_execution(stage)
+                    if stage == "disconnect":
+                        self.lose_front()
+                    elif stage == "cancelled":
+                        await self.hooks.on_front_event(
+                            {"type": "response.cancelled", "response_id": stage}
+                        )
+                    else:
+                        await self.hooks.on_front_event(
+                            {
+                                "type": "response.done",
+                                "response": {"id": stage, "status": "cancelled"},
+                            }
+                        )
+                    resume.set()
+                    await asyncio.wait_for(older, 2)
+                    run.assert_not_awaited()
+                self.assertIsNone(self.gateway.pending)
+                self.assertIsNone(self.gateway.task)
+                self.assertIsNone(self.gateway.task_text)
+                self.assertTrue(self.gateway.executor.stopped.is_set())
+                self.assertFalse(self.hooks.running())
+                self.assertEqual(self.gateway.memory.lines(), history)
+                self.assertEqual(self.says(), [])
+                if stage == "begin":
+                    self.assertEqual(len(self.sent), 1)
+                    self.assertEqual(self.sent[0]["item"]["type"], "message")
+                else:
+                    pass
+                await self.front_ready(connection)
+                next_task = await self.call(
+                    "next", "computer_task", {"instruction": "open mail"}
+                )
+                await asyncio.wait_for(next_task, 2)
+                self.assertEqual(self.says(), ["名字已经填好了。"])
+
+    async def test_superseded_handoff_leaves_the_newer_task_alone(self) -> None:
+        """A late hand-off could run send email on the newer executor."""
+        for stage in ("sophon_call", "begin", "handoff", "task"):
+            with self.subTest(stage=stage):
+                older, resume = await self.pause_before_execution(stage)
+                stopping = asyncio.create_task(self.gateway.stop("superseded"))
+                await asyncio.sleep(0)
+                self.assertIsNone(self.gateway.task)
+                FakeExecutor.block = True
+                newer = await self.call(
+                    "newer", "computer_task", {"instruction": "open mail"}
+                )
+                self.addCleanup(newer.cancel)
+                executor = self.gateway.executor
+                self.gateway.pending = asyncio.current_task()
+                waiter = self.hooks.outcome_waiter = (
+                    asyncio.get_running_loop().create_future()
+                )
+                with patch.object(FakeExecutor, "run") as run:
+                    resume.set()
+                    await asyncio.wait_for(asyncio.gather(older, stopping), 2)
+                    run.assert_not_awaited()
+                self.assertIs(self.gateway.task, newer)
+                self.assertIs(self.gateway.executor, executor)
+                self.assertIs(self.gateway.pending, asyncio.current_task())
+                self.assertFalse(waiter.done())
+                self.assertFalse(executor.stopped.is_set())
+                self.assertFalse(newer.done())
+                self.assertNotIn("send email", "\n".join(self.gateway.memory.lines()))
+                self.gateway.pending = None
+                await self.gateway.stop("superseded")
+
     async def test_confirmation_by_voice(self) -> None:
         for approve, answer in ((False, "表单没有提交。"), (True, "名字已经填好了。")):
             self.sent.clear()

@@ -27,6 +27,7 @@ type settingsOverlayViewState struct {
 	// Dark, Palette and Font are the preview's: the bar's appearance,
 	// accent and reading font.
 	Dark       bool   `json:"dark,omitempty"`
+	CardTint   string `json:"card_tint,omitempty"`
 	Palette    string `json:"palette,omitempty"`
 	Background string `json:"background,omitempty"`
 	Font       string `json:"font,omitempty"`

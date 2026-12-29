@@ -173,6 +173,7 @@ async def test_next_input_is_accepted_while_one_unit_is_in_flight(
         owner: str | None = None,
         chunk: TimedChunk | None = None,
         request_id: str | None = None,
+        is_returned_turn_end: bool = False,
         should_preempt: bool = False,
     ) -> str:
         if operation == "append" and chunk is not None:
@@ -186,6 +187,7 @@ async def test_next_input_is_accepted_while_one_unit_is_in_flight(
             owner=owner,
             chunk=chunk,
             request_id=request_id,
+            is_returned_turn_end=is_returned_turn_end,
             should_preempt=should_preempt,
         )
 
@@ -331,6 +333,7 @@ async def test_a_control_stops_at_the_owners_a_close_overtakes(
         owner: str | None = None,
         chunk: TimedChunk | None = None,
         request_id: str | None = None,
+        is_returned_turn_end: bool = False,
         should_preempt: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
     ) -> None:
@@ -340,6 +343,7 @@ async def test_a_control_stops_at_the_owners_a_close_overtakes(
             owner=owner,
             chunk=chunk,
             request_id=request_id,
+            is_returned_turn_end=is_returned_turn_end,
             should_preempt=should_preempt,
             preempted_request_ids=preempted_request_ids,
         )
@@ -443,3 +447,25 @@ async def test_a_control_follows_the_appends_accepted_before_it(linear_pair) -> 
             "configure",
             2,
         ]
+
+
+@pytest.mark.asyncio
+async def test_clean_session_close_releases_its_read_without_an_abort_log(
+    tmp_path, caplog
+) -> None:
+    """Closing a session after a completed turn is a normal release, not an abort."""
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="sglang_omni.pipeline.coordinator"):
+        async with pipeline(tmp_path) as (coordinator, _, _):
+            session_identity = await coordinator.open_session(OmniRequest(None))
+            outputs = coordinator.session_outputs(session_identity)
+            await coordinator.append_session(session_identity, chunk(0))
+            data = await asyncio.wait_for(anext(outputs), STAGE_REPLY_TIMEOUT_S)
+            receipt = await asyncio.wait_for(anext(outputs), STAGE_REPLY_TIMEOUT_S)
+            assert data.kind == "data" and receipt.kind == "input_done"
+            await outputs.aclose()
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert not any("Coordinator aborted" in message for message in messages)
+    assert any("released req=" in message for message in messages)

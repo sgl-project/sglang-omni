@@ -528,6 +528,23 @@ async function run() {
   emit({ type: "stopped", reason: "button" });
   assert.equal(taskState(), "completed");
 
+  emit({ type: "task", text: "输入示例", route: "type_text" });
+  const typing = { action_id: 1, action: { action: "type_text", text: "示例" } };
+  emit({ type: "action_started", ...typing });
+  emit({ type: "action", ...typing, status: "uncertain" });
+  assert.equal(taskState(), "working");
+  assert.equal(getElement("taskState").textContent, "结果待确认");
+  emit({ type: "error", terminal: true, message: "请检查输入框。" });
+  assert.equal(taskState(), "failed");
+  assert.equal(status(0), "uncertain");
+  assert.equal(getElement("taskResult").textContent, "请检查输入框。");
+
+  emit({ type: "task", text: "打开计算器", route: "open_app" });
+  emit({ type: "action", action: { action: "open_app", name: "Calculator" }, status: "uncertain", message: "应用仍在启动" });
+  emit({ type: "done", status: "completed", answer: "" });
+  assert.equal(taskState(), "completed");
+  assert.equal(getElement("taskResult").textContent, "应用仍在启动");
+
   emit({ type: "task", text: "向下滚动", route: "look" });
   emit({ type: "assistant_message", kind: "progress", text: "向下滚动中" });
   emit({ type: "speech_started" });
@@ -964,6 +981,22 @@ assert.equal(getElement("subtitleText").textContent, "请选择一份报告。")
 input("修改后的草稿");
 assert.deepEqual(sent.pop(), {type: "question_response", id: 4, text: "修改后的草稿"});
 emit({type: "question_answered", id: 4});
+
+// Another client approved Send while this browser still held a typed yes.
+const sendAction = {action: "click", element: "Send"};
+emit({type: "confirm_request", id: 5, action: sendAction});
+input("yes", false);
+emit({type: "action", action_id: 1, action: sendAction});
+emit({type: "confirm_request", id: 6, action: {action: "click", element: "Delete"}});
+const beforeConfirmation = sent.length;
+getElement("textform").onsubmit({preventDefault() {}});
+assert.equal(sent.length, beforeConfirmation);
+assert.equal(getElement("text").value, "yes");
+assert.match(getElement("voiceState").textContent, /问题已更新.*输入已保留/);
+input("no");
+assert.deepEqual(sent.pop(), {type: "text", text: "no"});
+emit({type: "declined"});
+begin();
 
 // Clarification never replaces the independent dangerous-action confirmation.
 emit({type: "confirm_request", id: 7, action: {action: "click", target: "删除"}});
@@ -1559,6 +1592,24 @@ console.log(JSON.stringify([listening, getElement("voiceState").textContent,
             ["正在听你说话…", "正在识别语音…", [True, False, False]],
         )
 
+    def test_next_waiting_request_replaces_the_declined_one(self) -> None:
+        """The subtitle still asked to start the first request when yes would start the second."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+emit({ type: "task", text: "Read the clock", route: "look" });
+emit({ type: "done", status: "completed", answer: '14:25\nYou also said "Click Amber". Do it now? Say yes to start.' });
+emit({ type: "ignored", text: "No thanks" });
+const next = 'You also said "Click Orion". Do it now? Say yes to start.';
+emit({ type: "assistant_message", kind: "progress", offer: true, text: next });
+console.log(JSON.stringify([getElement("taskResult").textContent === next,
+    getElement("subtitleText").textContent === next, getElement("subtitle").hidden]));
+"""
+            ),
+            [True, True, False],
+        )
+
     def test_only_requested_progress_finishes_the_voice_query(self) -> None:
         """The page kept saying it was processing the question after showing the answer."""
         self.assertEqual(
@@ -1694,6 +1745,46 @@ console.log(JSON.stringify({passed: true}));
     def test_task_status_and_microphone_cleanup(self) -> None:
         self.assertEqual(self.run_client_harness(UX_SCENARIO_JS), {"passed": True})
 
+    def test_stop_after_joining_a_running_task(self) -> None:
+        """After a reload, the page lost progress and still showed a pending action after Stop."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+activeWs.onopen();
+emit({ type: "ready", screen: "browser" });
+emit({ type: "task", route: "look", text: "Next slide" });
+emit({ type: "assistant_message", kind: "progress", text: "Checking the slide" });
+const progress = getElement("subtitleText").textContent;
+const click = { action: "click", element: "Next" };
+emit({ type: "action", action_id: 1, action: click, status: "succeeded" });
+emit({ type: "action_started", action_id: 2, action: click });
+emit({ type: "stopped", reason: "button" });
+const statuses = getElement("activity").children.map(row => row.children[1].dataset.status);
+console.log(JSON.stringify([getElement("task").textContent, progress, getElement("taskState").dataset.state, statuses]));
+"""
+            ),
+            ["Next slide", "Checking the slide", "stopped", ["succeeded", "cancelled"]],
+        )
+
+    def test_browser_disconnect_during_an_action(self) -> None:
+        """The page reported cancellation even though the browser task could continue."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+activeWs.onopen();
+emit({ type: "ready", screen: "browser" });
+emit({ type: "task", route: "look", text: "Next slide" });
+emit({ type: "action_started", action_id: 1, action: { action: "click", element: "Next" } });
+activeWs.close(1006);
+console.log(JSON.stringify([getElement("taskResult").textContent,
+  getElement("activity").children[0].children[1].dataset.status]));
+"""
+            ),
+            ["结果待确认", "uncertain"],
+        )
+
     def test_a_finished_task_shows_its_steps_and_time(self) -> None:
         self.assertEqual(
             self.run_client_harness(TASK_TIME_SCENARIO_JS), {"passed": True}
@@ -1702,6 +1793,34 @@ console.log(JSON.stringify({passed: true}));
     def test_native_microphone_state_and_pending_cleanup(self) -> None:
         self.assertEqual(
             self.run_client_harness(MIC_CONTROL_SCENARIO_JS), {"passed": True}
+        )
+
+    def test_a_second_microphone_stops_opening_and_explains_why(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({data: JSON.stringify(event)});
+let finish;
+const track = { stopped: false, stop() { this.stopped = true; } };
+sandbox.navigator = { mediaDevices: { getUserMedia: () => new Promise(resolve => { finish = resolve; }) } };
+async function run() {
+  activeWs.onopen();
+  const opening = getElement("mic").onclick();
+  emit({type: "mic_control", active: false, reason: "microphone_in_use"});
+  finish({getTracks: () => [track]});
+  await opening;
+  assert.equal(track.stopped, true);
+  assert.match(getElement("micStatus").textContent, /另一个页面/);
+  assert.equal(getElement("mic").disabled, false);
+  assert.equal(getElement("text").disabled, false);
+  assert.equal(sent.at(-1).active, false);
+  console.log(JSON.stringify({passed: true}));
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+            ),
+            {"passed": True},
         )
 
     def test_microphone_pause_clears_pending_speech_and_preserves_task(self) -> None:

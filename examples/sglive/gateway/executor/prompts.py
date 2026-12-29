@@ -54,8 +54,9 @@ tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; key Alt+ArrowLeft goes back a page, key Alt+ArrowRight forward, key F5 reloads; games such as 2048 are played with the arrow keys, never by clicking tiles
 progress TEXT        a short, important update for the user, not routine clicks; then continue
 question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
-done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
+done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something, with each of several items on a new line)
 ignore               the user's words are not a request for the browser
+cannot WHY       every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
     + HOLD_RULE
 )
@@ -74,8 +75,9 @@ scroll X Y DY        scrolls what is at X Y by DY pixels (positive down, negativ
 wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
-done ANSWER          the request is finished; ANSWER is one short sentence for the user
+done ANSWER          the request is finished; ANSWER is one short sentence for the user, or a list with each item on a new line
 ignore               the user's words are not a request for the computer
+cannot WHY           every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 Prefer keyboard shortcuts to clicking menus.
 Asked to play, you play: opening the game is not the end. Playing has no natural end, so it is never done: every turn
 write {calls} key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play
@@ -87,8 +89,9 @@ click #N             click control N of the Controls list
 wait                 the screen is busy (loading, an animation); you look again in a moment
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
-done ANSWER          the request is finished; ANSWER is one short sentence for the user
+done ANSWER          the request is finished; ANSWER is one short sentence for the user, or a list with each item on a new line
 ignore               the user's words are not a request for the computer
+cannot WHY           every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 You can only click what the Controls list has. You cannot type, press keys, scroll, drag or open applications yet. If the
 request needs that and no click does the same, write done and tell the user what you could not do."""
 # After every other line, like hold: a form in the command list makes Qwen fail ordinary tasks.
@@ -184,6 +187,16 @@ MOUSE_HOLD_HELP = (
     "A modifier click needs no separate hold or key command."
 )
 HOLD_WORDS = r"\bhold(?:ing)?\b|\blong[- ]?press|按住|长按"
+DESKTOP_ANNOTATE_RULE = (
+    " When asked to point out, highlight, circle, annotate, or visually explain something on screen without clicking it, "
+    "annotate the current screenshot directly in one step: do NOT click, scroll, zoom, drag, or press any keys, and never reply in plain prose. "
+    "Write one annotate line per mark (keep marks focused, at most 8 marks) so each appears immediately as you stream it, and always end with done ANSWER "
+    "(overlays are excluded from screenshots, so never re-check or re-annotate because the screenshot looks unchanged). "
+    "Use highlight X1 Y1 X2 Y2, circle X1 Y1 X2 Y2, or arrow X1 Y1 X2 Y2 (or arrow X Y to point at one spot), "
+    'with an optional short label after " | " in the user\'s language, e.g. '
+    "annotate circle 120 260 200 360 | VGA port or annotate arrow 240 820 160 880 | GPU port here. "
+    "Use annotate clear to remove all marks."
+)
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -234,7 +247,8 @@ TOOLS_PROMPT = (
     + "Typing replaces the content of the focused field, so click the field first. Call answer when the request is "
     "finished, with what to tell the user (the full text when asked to read something). A request with no natural end, "
     "such as playing a game, is never finished: keep acting. Call ignore when the user's words are not a request for "
-    "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. "
+    "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. Call cannot with a reason "
+    "only after trying and failing, never use answer for that. "
     + COMMUNICATION_RULES
     + " "
     + EFFECT_RULE
@@ -250,7 +264,8 @@ DESKTOP_PROMPT = (
     + "Typing goes to the focused window. Call answer "
     "when the request is finished, with one short sentence for the user. A request with no natural end, such as playing "
     "a game, is never finished: keep acting. Call ignore when the user's words are not a request for the computer: a "
-    "remark, thanks, agreement such as OK or good, or speech to someone else. "
+    "remark, thanks, agreement such as OK or good, or speech to someone else. Call cannot with a reason only after "
+    "trying and failing, never use answer for that. "
     + COMMUNICATION_RULES
     + " "
     + EFFECT_RULE
@@ -334,6 +349,11 @@ TOOLS = [
         {"content": {"type": "string", "description": "The answer content"}},
     ),
     tool("ignore", "The user's words are not a request for the browser", {}),
+    tool(
+        "cannot",
+        "Every method tried still cannot finish the request; explain why to the user instead of calling answer",
+        {"text": {"type": "string"}},
+    ),
 ]
 if DESKTOP:
     ELEMENT = {
@@ -358,7 +378,8 @@ if DESKTOP:
         *[
             entry
             for entry in TOOLS
-            if entry["function"]["name"] in ("type", "key", "answer", "ignore")
+            if entry["function"]["name"]
+            in ("type", "key", "answer", "ignore", "cannot")
             or (not CLIENT and entry["function"]["name"] == "hold")
         ],
     ]

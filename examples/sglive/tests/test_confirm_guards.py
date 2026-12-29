@@ -3,6 +3,7 @@
 import asyncio
 import html
 import time
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
@@ -273,6 +274,36 @@ def test_the_question_before_send_shows_the_address(fields: str, asked: str) -> 
     )
 
 
+@pytest.mark.parametrize("enter", [False, True])
+def test_send_asks_about_the_recipient_of_its_form(enter: bool) -> None:
+    """Send showed a search address while the actual recipient changed."""
+
+    async def check(page: Page) -> None:
+        async def confirm(question: dict[str, str]) -> bool:
+            assert question["target"] == "Send (nora@example.org)"
+            await page.fill("#to", "other@example.org")
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        if enter:
+            await page.focus("#subject")
+            action = {"action": "enter", "ask": True}
+        else:
+            action = {"action": "click", "x": 40, "y": 40, "ask": True}
+        with pytest.raises(PlaywrightError, match="confirmation target changed"):
+            await runner.allowed(action, None)
+
+    run_on_page(
+        "<input id=to type=email form=mail value=nora@example.org>"
+        "<form id=mail><input id=subject value=Plans><input name=elements>"
+        "<div><input form=search value=find@example.org>"
+        f'<button style="{PLACE}">Send</button></div></form>'
+        "<form id=search></form>",
+        check,
+    )
+
+
 @pytest.mark.parametrize("recipient", ["a@b.c", ""])
 def test_send_rechecks_the_address_after_confirmation(recipient: str) -> None:
     """A recipient added or replaced during confirmation could receive the message."""
@@ -324,6 +355,264 @@ def test_confirmation_cannot_send_a_changed_message(change: str) -> None:
         "<form><textarea>Red</textarea><button>Send</button></form><form id=other></form>",
         check,
     )
+
+
+@pytest.mark.parametrize(
+    "edited,extra",
+    [
+        ("subject", ""),
+        ("message", ""),
+        ("recipient", ""),
+        ("message", "<input name=elements disabled>"),
+        ("subject", "<input id=elements><input name=elements disabled>"),
+        ("recipient", "<input id=querySelectorAll>"),
+    ],
+)
+def test_send_rechecks_a_form_with_several_text_fields(edited: str, extra: str) -> None:
+    """Edits went out under the old approval when several fields or a field named elements were present."""
+    content = f"""
+    <form id=lookup></form>
+    <input name=recipient value=Nora form=mail>
+    <form id=mail onsubmit="event.preventDefault();window.sent.push(Object.fromEntries(new FormData(this)))">
+      {extra}
+      <input id=search form=lookup>
+      <input name=subject value=Plans>
+      <textarea name=message>Friday</textarea>
+      <button>Send</button>
+    </form>
+    <script>window.sent=[]</script>"""
+
+    async def check(page: Page) -> None:
+        selectors = iter((f"[name={edited}]", "#search"))
+
+        async def confirm(question: dict[str, str]) -> bool:
+            assert question["target"] == "Send"
+            await page.eval_on_selector(
+                next(selectors), "field => field.value = 'Changed'"
+            )
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({"action": "enter", "ask": True}, None)
+            action = {"action": "enter", "ask": True}
+            assert await runner.allowed(action, None)
+            await runner.execute(action)
+        expected = {"recipient": "Nora", "subject": "Plans", "message": "Friday"}
+        expected[edited] = "Changed"
+        assert await page.evaluate("sent") == [expected]
+
+    run_on_page(content, check)
+
+
+@pytest.mark.parametrize(
+    "action", [{"action": "click", "x": 40, "y": 40}, {"action": "enter"}]
+)
+def test_send_rechecks_an_external_email_recipient(
+    action: dict[str, str | int]
+) -> None:
+    """A recipient outside the form could change while the user approved the message."""
+    content = f"""
+    <form id=lookup><input type=email id=search></form>
+    <input form=mail type=email name=recipient value=a@example.org>
+    <form id=mail onsubmit="event.preventDefault();window.sent.push(new FormData(this).get('recipient'))">
+      <input name=subject value=Plans>
+      <textarea>Friday</textarea>
+      <button style="{PLACE}">Send</button>
+    </form>
+    <script>window.sent=[]</script>"""
+
+    async def check(page: Page) -> None:
+        selectors = iter(("[name=recipient]", "#search"))
+
+        async def confirm(question: dict[str, str]) -> bool:
+            assert "Send" in question["target"]
+            await page.eval_on_selector(
+                next(selectors), "field => field.value = 'b@example.org'"
+            )
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({**action, "ask": True}, None)
+            retry = {**action, "ask": True}
+            assert await runner.allowed(retry, None)
+            await runner.execute(retry)
+        assert await page.evaluate("sent") == ["b@example.org"]
+
+    run_on_page(content, check)
+
+
+def test_changing_only_the_email_address_still_requires_repeat_confirmation() -> None:
+    """A different recipient alone cannot identify a new chat message."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            assert await runner.allowed({"action": "enter"}, None)
+            await page.eval_on_selector(
+                "input", "field => field.value = 'b@example.org'"
+            )
+            assert not await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(
+        "<form><input type=email value=a@example.org><button>Send</button></form>",
+        check,
+    )
+
+
+def test_a_new_message_in_a_contenteditable_textarea_is_not_a_repeat() -> None:
+    """A second message in one editable textarea was mistaken for a duplicate."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            assert await runner.allowed({"action": "enter"}, None)
+            await page.eval_on_selector("textarea", "field => field.value = 'Blue'")
+            assert await runner.allowed({"action": "enter"}, None)
+            assert not await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(
+        "<form><textarea contenteditable=true>Red</textarea><button>Send</button></form>",
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["testpage_subject", "testpage_body", "toolbar_subject", "toolbar_body"],
+)
+def test_send_rechecks_standalone_mail_composer_without_form(case: str) -> None:
+    """Edits to a non-form mail composer or toolbar-wrapped Send must invalidate confirmation."""
+    if case.startswith("testpage_"):
+        content = (
+            Path(__file__).resolve().parents[1] / "testpage" / "mail.html"
+        ).read_text(encoding="utf-8")
+        edited = "#subject" if case == "testpage_subject" else "#body"
+        unrelated = None
+    else:
+        content = (
+            "<header><input id=search value=query></header>"
+            "<section id=compose>"
+            "<div class=line><input id=to type=email value=a@example.org></div>"
+            "<div class=line><input id=subject value=Plans></div>"
+            "<textarea id=msg>Red</textarea>"
+            "<div class=actions><button id=send type=button "
+            'onclick="window.sent.push([to.value,subject.value,msg.value])">Send</button></div>'
+            "</section><script>window.sent=[]</script>"
+        )
+        edited = "#subject" if case == "toolbar_subject" else "#msg"
+        unrelated = "#search"
+
+    async def check(page: Page) -> None:
+        if case.startswith("testpage_"):
+            await page.fill("#to", "a@example.org")
+            await page.fill("#subject", "Plans")
+            await page.fill("#body", "Red")
+        edits = iter(
+            (
+                (edited, "Blue"),
+                *((unrelated, "other") for _ in [0] if unrelated),
+            )
+        )
+
+        async def confirm(question: dict[str, str]) -> bool:
+            assert "Send" in question["target"]
+            next_edit = next(edits, None)
+            if next_edit is not None:
+                selector, value = next_edit
+                await page.eval_on_selector(
+                    selector, "(field, value) => { field.value = value }", value
+                )
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("#send")
+        async with runner.reading():
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({"action": "enter", "ask": True}, None)
+            retry = {"action": "enter", "ask": True}
+            assert await runner.allowed(retry, None)
+            await runner.execute(retry)
+        if case.startswith("testpage_"):
+            result = await page.locator("#result").inner_text()
+            assert "Blue" in result
+        else:
+            expected = (
+                ["a@example.org", "Blue", "Red"]
+                if case == "toolbar_subject"
+                else ["a@example.org", "Plans", "Blue"]
+            )
+            assert await page.evaluate("window.sent") == [expected]
+
+    run_on_page(content, check)
+
+
+@pytest.mark.parametrize(
+    "attr", ["contenteditable", 'contenteditable="plaintext-only"']
+)
+def test_send_rechecks_and_distinguishes_shorthand_contenteditable(attr: str) -> None:
+    """Standalone contenteditable composers without =true must recheck edits and track new drafts."""
+    content = (
+        f"<section><div id=msg {attr}>Red</div>"
+        "<div class=actions><button id=send type=button>Send</button></div></section>"
+    )
+
+    async def check(page: Page) -> None:
+        async def confirm(question: dict[str, str]) -> bool:
+            await page.eval_on_selector("#msg", "e => e.textContent = 'Edited'")
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("#send")
+        async with runner.reading():
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({"action": "enter", "ask": True}, None)
+            runner.confirm = decline
+            assert await runner.allowed({"action": "enter"}, None)
+            await page.eval_on_selector("#msg", "e => e.textContent = 'Blue'")
+            assert await runner.allowed({"action": "enter"}, None)
+            assert not await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(content, check)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "<header><input id=search value=first></header>"
+        "<main><button id=send type=button>Send</button></main>",
+        "<div id=root><header><input id=search value=first></header>"
+        "<main><button id=send type=button>Send</button></main></div>",
+    ],
+)
+def test_standalone_send_without_composer_ignores_unrelated_header_input(
+    content: str,
+) -> None:
+    """An unrelated header search field must not bypass repeat-send confirmation."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        await page.focus("#send")
+        async with runner.reading():
+            assert await runner.allowed({"action": "enter"}, None)
+            await page.eval_on_selector("#search", "e => e.value = 'second'")
+            assert not await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(content, check)
 
 
 def test_an_approved_repeat_on_a_row_goes_through() -> None:

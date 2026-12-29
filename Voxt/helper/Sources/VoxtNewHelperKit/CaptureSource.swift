@@ -108,6 +108,21 @@ public func bindsChosenInput(_ device: UInt32, defaultInput: UInt32) -> Bool {
     device != defaultInput
 }
 
+/// Whether a chosen non-default input should be read directly through an
+/// IOProc before falling back to a bound AVAudioEngine (#5406). When the
+/// macOS default input is a Bluetooth headset, binding AVAudioEngine to a
+/// different device (such as BuiltInMicrophoneDevice) via CurrentDevice can
+/// stall past the 1.2 s watchdog twice and escalate to silent Bluetooth HFP.
+/// On a watchdog retry after a silent direct read (allowDirect == false),
+/// fall back to the bound engine instead of repeating the same direct read.
+public func prefersDirectChosenInput(
+    bound: Bool,
+    defaultInputTransport: String?,
+    allowDirect: Bool = true
+) -> Bool {
+    allowDirect && bound && defaultInputTransport == "bluetooth"
+}
+
 /// An IOProc remains bound to its original device and format. A chosen
 /// input passes nil for defaultInput; a default of zero has no replacement yet.
 public func directInputNeedsRestart(device: UInt32, defaultInput: UInt32?, initialRate: Double, currentRate: Double) -> Bool {

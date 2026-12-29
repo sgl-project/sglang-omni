@@ -68,26 +68,57 @@ func paletteTokensFor(accent, background string, dark, black bool) *tokens {
 	return makeTokensBackground(dark, brand, black, &backgroundColor)
 }
 
-// customAccent is the user's colour toned to serve as the green does: dark
-// enough for white text in the light appearance, bright in the dark one.
+// Preserve the chosen fill unless it would disappear into the window.
 func customAccent(hex string, dark bool) ui.Color {
-	lightness, chroma, hue := ui.Hex(hex).Oklch()
-	accentLightness := 0.48 + (lightness-0.55)*0.10
+	accent := ui.Hex(hex)
+	surface, target := defaultLightTokens.Bg, ui.Hex("#000000")
 	if dark {
-		accentLightness = max(0.73, 0.76+(lightness-0.55)*0.12)
+		surface, target = defaultDarkTokens.Raised, ui.Hex("#FFFFFF")
 	}
-	return ui.Oklch(accentLightness, min(0.14, chroma*0.85), hue).SRGB()
+	for contrastRatio(accent, surface) < 1.5 {
+		accent = accent.Mix(target, .10)
+	}
+	return accent
 }
 
-// customBrand derives the rest of the family from accent, as far apart as
-// the default's.
+// Links need more contrast than a fill. Keep button labels readable
+// through hover and press by moving the fill away from the label colour.
 func customBrand(accent ui.Color, dark bool) brand {
-	black, white := ui.Hex("#000000"), ui.Hex("#FFFFFF")
+	on := textOnFill(accent)
+	target, surface := ui.Hex("#000000"), defaultLightTokens.Sidebar
 	if dark {
-		bright := accent.Mix(white, .3)
-		return brand{accent, accent.Mix(white, .08), accent.Mix(black, .11), accent.Mix(black, .86), bright, bright, accent.Alpha(.18)}
+		target, surface = ui.Hex("#FFFFFF"), defaultDarkTokens.Raised
 	}
-	return brand{accent, accent.Mix(black, .1), accent.Mix(black, .19), white, accent, accent.Mix(white, .25), accent.Alpha(.13)}
+	ink := accent
+	for contrastRatio(ink, surface) < 4.5 {
+		ink = ink.Mix(target, .08)
+	}
+	away := ui.Hex("#000000")
+	if on == away {
+		away = ui.Hex("#FFFFFF")
+	}
+	soft := float32(.13)
+	if dark {
+		soft = .18
+	}
+	return brand{accent, accent.Mix(away, .09), accent.Mix(away, .18), on, ink, accent, accent.Alpha(soft)}
+}
+
+// textOnFill picks the more legible ink for an opaque status colour.
+func textOnFill(fill ui.Color) ui.Color {
+	black, white := ui.Hex("#000000"), ui.Hex("#FFFFFF")
+	if contrastRatio(black, fill) > contrastRatio(white, fill) {
+		return black
+	}
+	return white
+}
+
+func contrastRatio(a, b ui.Color) float64 {
+	luminance := func(c ui.Color) float64 {
+		return 0.2126*linearSRGB[c.R] + 0.7152*linearSRGB[c.G] + 0.0722*linearSRGB[c.B]
+	}
+	x, y := luminance(a), luminance(b)
+	return (max(x, y) + 0.05) / (min(x, y) + 0.05)
 }
 
 var linearSRGB = func() [256]float64 {
@@ -102,14 +133,6 @@ var linearSRGB = func() [256]float64 {
 	}
 	return linear
 }()
-
-func contrastRatio(a, b ui.Color) float64 {
-	luminance := func(c ui.Color) float64 {
-		return 0.2126*linearSRGB[c.R] + 0.7152*linearSRGB[c.G] + 0.0722*linearSRGB[c.B]
-	}
-	x, y := luminance(a), luminance(b)
-	return (max(x, y) + 0.05) / (min(x, y) + 0.05)
-}
 
 func readableInk(background ui.Color, dark bool) ui.Color {
 	design := ui.RGB(14, 28, 25)
