@@ -924,16 +924,21 @@ def test_draft_held_by_new_speech_never_runs() -> None:
     run(check, lambda text: state["line"])
 
 
-def test_typed_literal_keeps_its_punctuation() -> None:
+@pytest.mark.parametrize("partial, final", [("1.50", "150"), ("150", "-150")])
+def test_typed_literal_keeps_its_punctuation(partial: str, final: str) -> None:
+    """A draft typed a positive amount when the final transcript added a minus sign."""
+
     async def check(session: Session) -> None:
         await session.page.focus("#name")
-        await session.draft("type 1.50")
-        session.verdict = "no"
-        await session.say_final("type 150")
+        await session.draft(f"type {partial}")
+        await session.say_final(f"type {final}")
         assert not any(event.get("from_draft") for event in session.of("action"))
-        assert await session.page.input_value("#name") != "1.50"
+        assert await session.page.input_value("#name") == final
 
-    run(check, lambda text: "type 1.50" if "1.50" in text else "type 150")
+    run(
+        check,
+        lambda text: f"type {final}" if f"type {final}" in text else f"type {partial}",
+    )
 
 
 @pytest.mark.parametrize(

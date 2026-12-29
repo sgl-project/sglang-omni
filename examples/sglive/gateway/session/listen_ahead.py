@@ -382,7 +382,10 @@ class ListenAhead:
         ):
             return False, "option not in the final transcript"
         if norm(draft.text) == norm(text):
-            return True, "same transcript"
+            if action["action"] == "type" and literal(draft.text) != literal(text):
+                return False, "typed request changed"
+            else:
+                return True, "same transcript"
         # Note (Jiaxin Deng): one draft from a few words can be a guess, so the rule needs two in a row that agree;
         # words that only continue the sentence add later steps, which the text verifier wrongly refused.
         if (
