@@ -89,6 +89,9 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 				})
 			})
 		}
+		if canTransfer && state.Transfer != nil {
+			transferSettings(c, state.Transfer, transfers, local)
+		}
 	})
 	settingGroup(c, "", func() {
 		clearHistory()

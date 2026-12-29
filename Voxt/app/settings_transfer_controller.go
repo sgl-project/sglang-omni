@@ -379,6 +379,9 @@ func (a *app) importSettings(path string, pass []byte, unencrypted bool) {
 				x.message("", err)
 				return
 			}
+			if x.legacyPath == path {
+				opt.Sections = slices.Clone(doc.Sections)
+			}
 			a.reviewTransfer(transferDraft{kind: "import", file: filepath.Base(path), document: doc, options: opt, unencrypted: unencrypted})
 		})
 	})

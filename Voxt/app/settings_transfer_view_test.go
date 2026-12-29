@@ -16,8 +16,8 @@ func (h *transferPanelHost) manageTransfer(in settingsTransferIntent) {
 	h.calls = append(h.calls, in)
 }
 
-// Exercise the legacy transfer panel directly, without a real library,
-// file chooser or keychain. Storage only opens it for an older settings import.
+// Exercise the transfer panel directly, without a real library,
+// file chooser or keychain.
 func TestSettingsTransferPanel(t *testing.T) {
 	defer i18n.SetLocale(i18n.Locale())
 	i18n.SetLocale("en")
