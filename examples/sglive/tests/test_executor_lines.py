@@ -2221,6 +2221,30 @@ def test_clicked_control_detects_controls_in_shadow_root_or_iframe(
     run_script(monkeypatch, [click, click, "done"], check, content)
 
 
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<input id=t type=file style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=color style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=reset value=Reset style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=image alt=Go src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=text readonly value=locked style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<textarea id=t readonly style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">locked</textarea>',
+    ],
+    ids=["file", "color", "reset", "image", "readonly_input", "readonly_textarea"],
+)
+def test_clicked_control_ignores_non_text_and_readonly_inputs(
+    monkeypatch: pytest.MonkeyPatch, html: str
+) -> None:
+    """Clicking a non-text input or readonly field must not tell the model it focused a text field."""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "NO EFFECT" in texts[2]
+        assert all("that is the focused text field" not in text for text in texts)
+
+    run_script(monkeypatch, ["click 90 25\n", "click 90 25\n", "done"], check, html)
+
+
 @pytest.mark.parametrize("case", ["confirm_pay", "select_option", "clicked_control"])
 def test_padded_scaled_iframe_point_translation(
     monkeypatch: pytest.MonkeyPatch, case: str
