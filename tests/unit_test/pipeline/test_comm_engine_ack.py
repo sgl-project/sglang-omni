@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import sys
+from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 import torch
@@ -12,6 +14,9 @@ import torch
 from sglang_omni.comm.data_ref import DataRef, TransportKind
 from sglang_omni.comm.engine import CommEngine, PendingTransfer, pending_transfer_bytes
 from sglang_omni.comm.router import CommRouter
+from sglang_omni.comm.stage_io import read_stream_chunk
+from sglang_omni.config.schema import CommConfig, StageConfig
+from sglang_omni.pipeline.runtime_config import build_comm_config
 from sglang_omni.proto import DataAckMessage, DataReadyMessage
 from sglang_omni.relay.cuda_ipc import (
     ContiguousSlotAllocator,
@@ -601,3 +606,116 @@ def test_data_ref_rejects_bool_int_fields() -> None:
     data_ref["shape"] = [True]
     with pytest.raises(TypeError, match="shape must be list\\[int\\]"):
         DataRef.from_dict(data_ref)
+
+
+def pooled_stream_engine() -> CommEngine:
+    stage = StageConfig(
+        name="producer",
+        factory_path="test.producer",
+        comm=CommConfig(credits=1, shm_stream_slot_mb=1),
+    )
+    return CommEngine(
+        CommRouter(
+            stage_name=stage.name,
+            gpu_id=None,
+            same_process_targets=set(),
+            gpu_stage_names=set(),
+            comm_config=build_comm_config(stage),
+        )
+    )
+
+
+async def send_pooled_chunk(engine: CommEngine, value: int) -> tuple[DataRef, Path]:
+    control = RecordingStageControlPlane()
+    async with asyncio.timeout(5):
+        await engine.send_stream_chunk(
+            relay=engine.relay(TransportKind.SHM),
+            control_plane=control,
+            request_id="repeat",
+            data=torch.full((65536,), value, dtype=torch.uint8),
+            target_stage="consumer",
+            target_endpoint="inproc://consumer",
+            from_stage="producer",
+            chunk_id=0,
+            metadata={"modality": "audio", "sample_rate": 24000},
+            transport=TransportKind.SHM,
+        )
+    reference = DataRef.from_dict(control.sent_to_stage[-1][2].data_ref)
+    name = reference.buffer.info["transfer_info"]["slot_name"]
+    return reference, Path("/dev/shm") / name
+
+
+async def read_and_ack_chunk(engine: CommEngine, reference: DataRef) -> torch.Tensor:
+    tensor, metadata = await read_stream_chunk(
+        engine.relay(TransportKind.SHM), reference
+    )
+    assert metadata == {"modality": "audio", "sample_rate": 24000}
+    engine.ack_transfer(stream_ack(request_id="repeat", object_id=reference.object_id))
+    await wait_until(lambda: reference.object_id not in engine.pending)
+    return tensor
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Checks Linux SHM slot lifetime")
+def test_shm_stream_reuse_rejects_stale_reads_and_unrelated_acks() -> None:
+    async def run() -> None:
+        engine = pooled_stream_engine()
+        try:
+            first, slot = await send_pooled_chunk(engine, 11)
+            original = await read_and_ack_chunk(engine, first)
+            with pytest.raises(RuntimeError, match="stale"):
+                await read_stream_chunk(engine.relay(TransportKind.SHM), first)
+
+            second, reused = await send_pooled_chunk(engine, 22)
+            assert slot == reused and slot.exists()
+            assert first.object_id != second.object_id
+            with pytest.raises(RuntimeError, match="stale"):
+                await read_stream_chunk(engine.relay(TransportKind.SHM), first)
+            current_id = second.object_id
+            old_ack = stream_ack(request_id="repeat", object_id=first.object_id)
+            engine.ack_transfer(old_ack)
+            engine.ack_transfer(stream_ack(request_id="wrong", object_id=current_id))
+            wrong_peer = stream_ack(request_id="repeat", object_id=current_id)
+            wrong_peer.from_stage = "other"
+            engine.ack_transfer(wrong_peer)
+            assert not engine.pending[current_id].ack.done()
+
+            current = await read_and_ack_chunk(engine, second)
+            assert torch.all(current == 22) and torch.all(original == 11)
+        finally:
+            await engine.close()
+        assert not slot.exists()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Checks Linux SHM slot lifetime")
+@pytest.mark.parametrize("before_start", [True, False])
+def test_cancelled_shm_watcher_retires_slot_and_returns_credit(
+    before_start: bool,
+) -> None:
+    async def run() -> None:
+        engine = pooled_stream_engine()
+        arm = engine.arm_pending
+
+        def cancel_watcher(object_id: str) -> asyncio.Task[bool]:
+            watcher = arm(object_id)
+            if before_start:
+                watcher.cancel()
+            else:
+                asyncio.get_running_loop().call_soon(watcher.cancel)
+            return watcher
+
+        try:
+            with patch.object(engine, "arm_pending", cancel_watcher):
+                first, abandoned = await send_pooled_chunk(engine, 11)
+            await wait_until(lambda: first.object_id not in engine.pending)
+            assert not abandoned.exists()
+            second, fresh = await send_pooled_chunk(engine, 22)
+            assert fresh != abandoned and fresh.exists()
+            current = await read_and_ack_chunk(engine, second)
+            assert torch.all(current == 22)
+        finally:
+            await engine.close()
+        assert not fresh.exists()
+
+    asyncio.run(run())

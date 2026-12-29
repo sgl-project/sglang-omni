@@ -624,6 +624,7 @@ async def write_tensor(
     request_id: str | None = None,
     from_stage: str | None = None,
     to_stage: str | None = None,
+    allow_shm_slot: bool = False,
 ) -> tuple[DataRef, RelayOperation]:
     if not isinstance(tensor, torch.Tensor):
         raise TypeError(
@@ -645,11 +646,20 @@ async def write_tensor(
         )
     else:
         pass
-    op = await relay.put_async(
-        packed,
-        request_id=object_id,
-        receiver_id=to_stage,
-    )
+    if (
+        allow_shm_slot
+        and isinstance(relay, ShmRelay)
+        and tensor.device.type == "cpu"
+        and 0 < packed.nbytes <= relay.stream_slot_bytes
+    ):
+        op = await relay.put_stream_slot(packed, object_id)
+        object_id = op.metadata["transfer_info"]["req_id"]
+    else:
+        op = await relay.put_async(
+            packed,
+            request_id=object_id,
+            receiver_id=to_stage,
+        )
     return (
         DataRef(
             version=1,
@@ -710,6 +720,13 @@ async def write_stream_chunk(
     metadata: dict[str, object] | None = None,
     transport: TransportKind,
 ) -> tuple[DataRef, list[RelayOperation]]:
+    allow_shm_slot = (
+        object_id is not None
+        and isinstance(relay, ShmRelay)
+        and relay.stream_slot_bytes > 0
+        and not contains_cpu_tensor(metadata)
+        and not contains_cuda_tensor(metadata)
+    )
     if object_id is None:
         object_id = f"{request_id}:stream:{from_stage}:{target_stage}:{chunk_id}"
     else:
@@ -723,6 +740,7 @@ async def write_stream_chunk(
         request_id=request_id,
         from_stage=from_stage,
         to_stage=target_stage,
+        allow_shm_slot=allow_shm_slot,
     )
     pending_ops = [op]
     data_ref = await with_stream_metadata(

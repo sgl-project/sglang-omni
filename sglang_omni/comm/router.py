@@ -401,6 +401,7 @@ class CommRouter:
                 device="cpu",
                 slot_size_mb=slot_size_mb,
                 credits=credits,
+                shm_stream_slot_mb=cfg.get("shm_stream_slot_mb", 0),
             )
         else:
             pass

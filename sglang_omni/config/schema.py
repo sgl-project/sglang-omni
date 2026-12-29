@@ -137,6 +137,11 @@ class CommConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     slot_size_mb: int = 512
     credits: int = 2
+    shm_stream_slot_mb: int = Field(
+        default=0,
+        ge=0,
+        description="Maximum MiB per reusable Linux SHM stream slot, one per credit. Zero disables reuse.",
+    )
     cuda_ipc_slot_size_kb: int = 64
     cuda_ipc_pool_size_mb: int | None = None
     mooncake_protocol: str = "rdma"

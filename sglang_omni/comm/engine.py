@@ -45,6 +45,7 @@ from sglang_omni.proto import (
 )
 from sglang_omni.proto.session import SessionIdentityDict
 from sglang_omni.relay.base import Relay, RelayOperation
+from sglang_omni.relay.shm import ShmPutOperation
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,7 @@ class PendingTransfer(msgspec.Struct):
     retain_pending_on_failure: bool = False
     receiver_terminal: bool = False
     cleanup_requested: bool = False
+    expected_ack: tuple[str, str] | None = None
 
 
 def pending_transfer_bytes(pending: PendingTransfer) -> int | None:
@@ -955,7 +957,12 @@ class CommEngine:
             return
         else:
             pass
-        if ack.success:
+        if pending.expected_ack is not None and pending.expected_ack != (
+            ack.request_id,
+            ack.from_stage,
+        ):
+            return
+        elif ack.success:
             pending.receiver_terminal = True
             if not pending.ack.done():
                 pending.ack.set_result(None)
@@ -1154,6 +1161,14 @@ class CommEngine:
 
         object_id = data_ref.object_id
         self.register_pending(object_id, ops)
+        if (
+            len(ops) == 1
+            and isinstance(ops[0], ShmPutOperation)
+            and ops[0].slot is not None
+        ):
+            self.pending[object_id].expected_ack = (request_id, to_stage)
+        else:
+            pass
         return await self.publish_registered_data_ready(
             control_plane=control_plane,
             request_id=request_id,
@@ -1225,6 +1240,22 @@ class CommEngine:
         pending = self.pending[object_id]
         assert pending.task is None
         pending.task = asyncio.create_task(self.watch_pending(object_id, pending))
+        if pending.expected_ack is not None:
+            # note (Sh-Gao): A watcher cancelled before its first step never enters its finally block.
+            def retire_cancelled_slot(task: asyncio.Task[bool]) -> None:
+                if task.cancelled():
+                    operation = pending.ops[0]
+                    assert isinstance(operation, ShmPutOperation)
+                    try:
+                        operation.finish(False)
+                    finally:
+                        self.pending.pop(object_id, None)
+                else:
+                    pass
+
+            pending.task.add_done_callback(retire_cancelled_slot)
+        else:
+            pass
         self.track_task(pending.task, f"comm ack {object_id}")
         return pending.task
 
@@ -1255,6 +1286,9 @@ class CommEngine:
             if pending.retain_pending_on_failure and not pending.receiver_terminal:
                 # A local failure is not proof that the peer stopped reading.
                 self.retain_pending_kv_transfer(object_id, pending, exc)
+                retained = True
+            elif pending.expected_ack is not None:
+                # note (Sh-Gao): Remove the entry only once the cancellation callback has retired the slot.
                 retained = True
             else:
                 pass

@@ -10,13 +10,23 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import uuid
 from collections.abc import Mapping
 from multiprocessing import shared_memory as _shm
-from typing import Callable, TypedDict
+from typing import TypedDict
 
 import numpy as np
 import torch
+
+from sglang_omni.relay.shm_slot import (
+    EMPTY_LEASE,
+    LEASE_BYTES,
+    ShmStreamSlotInfo,
+    acquire_slot,
+    read_slot,
+    retire_slot,
+)
 
 from .base import Relay, RelayOperation, register_relay
 
@@ -31,7 +41,7 @@ class ShmTransferInfo(TypedDict):
 
 class ShmPutMetadata(TypedDict):
     engine_id: str
-    transfer_info: ShmTransferInfo
+    transfer_info: ShmTransferInfo | ShmStreamSlotInfo
 
 
 def shm_create_from_tensor(tensor: torch.Tensor) -> _shm.SharedMemory:
@@ -88,33 +98,55 @@ class ShmPutOperation(ShmOperation):
         metadata: ShmPutMetadata,
         shm_obj: _shm.SharedMemory,
         *,
-        shm_name: str,
-        release_cb: Callable[[], None],
+        relay: ShmRelay,
+        reusable: bool = False,
     ) -> None:
         super().__init__(metadata)
-        self.shm_name = shm_name
-        self.release_cb = release_cb
+        self.shm_name = shm_obj.name
+        self.relay = relay
+        self.slot = shm_obj if reusable else None
         self.receiver_done = asyncio.get_running_loop().create_future()
-        shm_obj.close()
+        if self.slot is None:
+            shm_obj.close()
+        else:
+            relay.leased_slots.add(self)
 
     async def wait_for_completion(self, timeout: float = 30.0) -> None:
         if self.completed:
             return
         else:
             pass
+        acknowledged = False
         try:
             await asyncio.wait_for(self.receiver_done, timeout=timeout)
+            acknowledged = True
         except TimeoutError as exc:
-            self.unlink_if_present()
             raise TimeoutError(
                 f"SHM block {self.shm_name} was not consumed in time"
             ) from exc
-        except Exception:
-            self.unlink_if_present()
-            raise
         finally:
+            self.finish(acknowledged)
+
+    def finish(self, acknowledged: bool) -> None:
+        if self.completed:
+            return
+        else:
             self.completed = True
-            self.release_cb()
+        self.receiver_done.cancel()
+        try:
+            if self.slot is not None:
+                self.relay.leased_slots.remove(self)
+                self.slot.buf[:LEASE_BYTES] = EMPTY_LEASE
+                if acknowledged:
+                    self.relay.idle_slots.append(self.slot)
+                else:
+                    retire_slot(self.slot)
+            elif not acknowledged:
+                self.unlink_if_present()
+            else:
+                pass
+        finally:
+            self.relay.sem.release()
 
     def mark_receiver_done(self) -> None:
         if not self.receiver_done.done():
@@ -155,10 +187,14 @@ class ShmGetOperation(ShmOperation):
         else:
             pass
 
-        shm_name = self.transfer_info["shm_name"]
         size = self.transfer_info["size"]
 
         try:
+            if "slot_name" in self.transfer_info:
+                read_slot(self.transfer_info, self.dest_tensor)
+                return
+            else:
+                shm_name = self.transfer_info["shm_name"]
             try:
                 existing_shm = _shm.SharedMemory(name=shm_name)
             except FileNotFoundError as exc:
@@ -197,11 +233,53 @@ class ShmRelay(Relay):
         slot_size_mb: int = 64,
         credits: int = 2,
         device: str = "cpu",
+        shm_stream_slot_mb: int = 0,
     ):
         self.engine_id = engine_id
         self.device = device
         self.sem = asyncio.Semaphore(credits)
         self.slot_size_bytes = slot_size_mb * 1024 * 1024
+        self.stream_slot_bytes = (
+            shm_stream_slot_mb * 1024 * 1024 if sys.platform == "linux" else 0
+        )
+        self.idle_slots: list[_shm.SharedMemory] = []
+        self.leased_slots: set[ShmPutOperation] = set()
+        self.closed = False
+
+    async def put_stream_slot(
+        self, tensor: torch.Tensor, object_id: str
+    ) -> ShmPutOperation:
+        """Publish a packed CPU stream tensor under a fresh lease."""
+        size = tensor.nbytes
+        assert 0 < size <= self.stream_slot_bytes
+        lease_id = uuid.uuid4().hex
+        await self.sem.acquire()
+        slot = None
+        try:
+            if self.closed:
+                raise RuntimeError("SHM relay closed")
+            else:
+                pass
+            slot = acquire_slot(self.idle_slots, size)
+            slot.buf[LEASE_BYTES:] = tensor.numpy()
+            slot.buf[:LEASE_BYTES] = bytes.fromhex(lease_id)
+            metadata: ShmPutMetadata = {
+                "engine_id": self.engine_id,
+                "transfer_info": {
+                    "slot_name": slot.name,
+                    "lease_id": lease_id,
+                    "size": size,
+                    "req_id": f"{object_id}:{lease_id}",
+                },
+            }
+            return ShmPutOperation(metadata, slot, relay=self, reusable=True)
+        except BaseException:
+            self.sem.release()
+            if slot is not None:
+                retire_slot(slot)
+            else:
+                pass
+            raise
 
     async def put_async(
         self,
@@ -251,12 +329,7 @@ class ShmRelay(Relay):
                 "req_id": request_id,
             },
         }
-        return ShmPutOperation(
-            metadata,
-            shm,
-            shm_name=shm.name,
-            release_cb=self.sem.release,
-        )
+        return ShmPutOperation(metadata, shm, relay=self)
 
     async def get_async(
         self,
@@ -271,8 +344,11 @@ class ShmRelay(Relay):
         pass
 
     def close(self) -> None:
-        pass
+        self.closed = True
+        for operation in tuple(self.leased_slots):
+            operation.finish(False)
+        self.reset_pool()
 
-    # Optional hook for tests
-    def reset_pool(self):
-        pass
+    def reset_pool(self) -> None:
+        while self.idle_slots:
+            retire_slot(self.idle_slots.pop())

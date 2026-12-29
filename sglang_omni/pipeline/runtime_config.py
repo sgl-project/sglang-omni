@@ -180,6 +180,7 @@ def build_comm_config(
         return {
             "slot_size_mb": comm_cfg.slot_size_mb,
             "credits": comm_cfg.credits,
+            "shm_stream_slot_mb": comm_cfg.shm_stream_slot_mb,
             "cuda_ipc_slot_size_kb": comm_cfg.cuda_ipc_slot_size_kb,
             "cuda_ipc_pool_size_mb": comm_cfg.cuda_ipc_pool_size_mb,
             "mooncake_protocol": comm_cfg.mooncake_protocol,
