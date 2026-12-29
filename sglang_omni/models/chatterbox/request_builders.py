@@ -154,24 +154,30 @@ def parse_request(request: OmniRequest) -> ChatterboxSpeechRequest:
             )
         else:
             reference = references[0]
-            audio_sources.extend(
-                reference[field_name]
-                for field_name in REFERENCE_AUDIO_FIELDS
-                if isinstance(reference.get(field_name), str)
-            )
-            data_uri = audio_data_uri_from_reference(reference)
-            if data_uri is not None:
-                audio_sources.append(data_uri)
-            else:
-                pass
+            for field_name in REFERENCE_AUDIO_FIELDS:
+                value = reference.get(field_name)
+                if isinstance(value, str) and value:
+                    audio_sources.append(value)
+                    break
+                else:
+                    pass
+            if not audio_sources:
+                data_uri = audio_data_uri_from_reference(reference)
+                if data_uri is not None:
+                    audio_sources.append(data_uri)
+                else:
+                    pass
     else:
         pass
     speech_parameters = mapping_parameter(request.metadata, "tts_params")
     ref_audio = speech_parameters.get("ref_audio")
-    if isinstance(ref_audio, str):
+    if isinstance(ref_audio, str) and ref_audio:
         audio_sources.append(ref_audio)
     else:
         pass
+    # note: the HTTP layer mirrors ref_audio into both inputs.references and
+    # tts_params, so deduplicate identical sources before enforcing the limit.
+    audio_sources = list(dict.fromkeys(audio_sources))
     if len(audio_sources) > 1:
         raise ValueError(
             f"{REQUEST_ERROR_PREFIX} at most one reference audio is supported"

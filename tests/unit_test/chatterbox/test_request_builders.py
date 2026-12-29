@@ -224,3 +224,13 @@ def test_drop_invalid_tokens_matches_upstream_vocab_limit() -> None:
     tokens = [6561, 10, 7742, 6560, 6562, 3]
     assert drop_invalid_tokens(tokens) == [10, 6560]
     assert drop_invalid_tokens([6561, 7742, 6562]) == []
+
+
+def test_http_ref_audio_mirrored_into_references_and_tts_params_is_accepted() -> None:
+    uri = "data:audio/wav;base64,UklGRg=="
+    request = speech_request(
+        inputs={"text": "Hi", "references": [{"audio": uri, "text": "Hi"}]},
+        tts_params={"ref_audio": uri},
+    )
+    parsed = parse_request(request)
+    assert parsed.audio_source == uri
