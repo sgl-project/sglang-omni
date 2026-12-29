@@ -8,7 +8,7 @@
 | Text to speech | `/v1/audio/speech` | Generate speech from text |
 | Full duplex | `/v1/realtime` (WebSocket) | A live voice or video call where the model listens and speaks at the same time |
 
-For the MiniCPM-o 5.5 Omni Agent (FC) tool-calling protocol, see [MiniCPM-o 5.5](minicpm_o_5_5.md#full-duplex-agent-fc). For the shared cookbook overview, see [MiniCPM-o](minicpm_o.md).
+For the MiniCPM-o 5.5 Omni Agent (FC) tool-calling protocol, see [MiniCPM-o 5.5](minicpm_o_5_5.md#full-duplex-agent-fc).
 
 ## Quick start
 
