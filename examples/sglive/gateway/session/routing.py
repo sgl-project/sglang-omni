@@ -28,6 +28,7 @@ from gateway.router import (
     ENGLISH_UNDO,
     KEYS,
     answer_side_question,
+    answer_when_spoken_to,
     instant,
     is_dictating,
     judge_for_task,
@@ -636,6 +637,18 @@ class Routing:
         else:
             self.executor.may_act.set()
         await self.front_inject(f"Current task: {text}")
+
+    async def answer_when_spoken_to(self, text: str, log: list[str]) -> str | None:
+        return await answer_when_spoken_to(
+            self.http, EXECUTOR_URL, EXECUTOR_MODEL, text, log, EXECUTOR_REASONING
+        )
+
+    async def finish_with(self, answer: str) -> None:
+        # Note (Jiaxin Deng): like any end of a task, it waits for words being spoken, which may replace it.
+        await self.executor.may_act.understood.wait()
+        await self.on_executor_event(
+            {"type": "done", "status": "completed", "answer": answer}
+        )
 
     async def handle_utterance(
         self,
@@ -1598,6 +1611,42 @@ class Routing:
                     return
                 elif route["action"] == "ignore":
                     self.pending_text = None
+                    # Note (Jiaxin Deng): never during a task, where answering words for someone else would disturb it.
+                    if (
+                        STYLE != "tick"
+                        and not is_busy
+                        and locked is None
+                        and recovery is None
+                        and not is_offered
+                        and not from_offer
+                        and not self.paused_change
+                        and not (is_same_window and is_dictating(recent))
+                        and self.pending_confirm is None
+                        and self.pending_question is None
+                    ):
+                        if run:
+                            executor.stopped.set()
+                            run.cancel()
+                        else:
+                            pass
+                        answer = await self.answer_when_spoken_to(text, recent)
+                        if (
+                            self.pending is not asyncio.current_task()
+                            or not self.is_same_conversation()
+                        ):
+                            return
+                        elif answer:
+                            await self.begin_task(text, since, vision=False)
+                            self.memory.record(EventKind.INSTRUCTION, text)
+                            await self.broadcast(
+                                {"type": "task", "text": text, "route": "reply"}
+                            )
+                            await self.finish_with(answer)
+                            return
+                        else:
+                            pass
+                    else:
+                        pass
                     await self.broadcast({"type": "ignored", "text": text})
                     if (
                         is_offered
@@ -1814,7 +1863,20 @@ class Routing:
                             outcome = await executor.run(task)
                     else:
                         pass
-                    if outcome is IGNORED:
+                    # The router can take a question to SGLive for one about the screen, and the executor then ignores it.
+                    answer = (
+                        await self.answer_when_spoken_to(text, recent)
+                        if outcome is IGNORED
+                        and not staged
+                        and not earlier
+                        and not (draft and draft.used)
+                        and not (is_same_window and is_dictating(recent))
+                        and STYLE != "tick"
+                        else None
+                    )
+                    if answer:
+                        await self.finish_with(answer)
+                    elif outcome is IGNORED:
                         if (
                             self.task is asyncio.current_task()
                             and previous_memory is not None
