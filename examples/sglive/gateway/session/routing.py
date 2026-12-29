@@ -643,6 +643,13 @@ class Routing:
             self.http, EXECUTOR_URL, EXECUTOR_MODEL, text, log, EXECUTOR_REASONING
         )
 
+    async def finish_with(self, answer: str) -> None:
+        # Note (Jiaxin Deng): like any end of a task, it waits for words being spoken, which may replace it.
+        await self.executor.may_act.understood.wait()
+        await self.on_executor_event(
+            {"type": "done", "status": "completed", "answer": answer}
+        )
+
     async def handle_utterance(
         self,
         utterance: str | bytes,
@@ -1634,13 +1641,7 @@ class Routing:
                             await self.broadcast(
                                 {"type": "task", "text": text, "route": "reply"}
                             )
-                            await self.on_executor_event(
-                                {
-                                    "type": "done",
-                                    "status": "completed",
-                                    "answer": answer,
-                                }
-                            )
+                            await self.finish_with(answer)
                             return
                         else:
                             pass
@@ -1874,9 +1875,7 @@ class Routing:
                         else None
                     )
                     if answer:
-                        await self.on_executor_event(
-                            {"type": "done", "status": "completed", "answer": answer}
-                        )
+                        await self.finish_with(answer)
                     elif outcome is IGNORED:
                         if (
                             self.task is asyncio.current_task()
