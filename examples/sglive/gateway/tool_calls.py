@@ -104,8 +104,8 @@ def validate_tool_call(
         raise ValueError(f"Unexpected or missing arguments for {name}")
     else:
         validated: dict[str, str | int] = {}
-        # History lists values positionally, so use the tool's declared parameter order.
-        for key in fields:
+        # History puts the optional desktop label after the coordinates, even though the schema lists it first.
+        for key in sorted(fields, key=lambda field: field not in required):
             if key not in arguments:
                 continue
             else:
