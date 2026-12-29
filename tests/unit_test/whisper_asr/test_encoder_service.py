@@ -353,6 +353,29 @@ def test_no_fingerprint_does_not_cache() -> None:
     assert len(service.cache) == 0
 
 
+def test_timeout_keeps_identical_audio_from_encoding_twice() -> None:
+    """A caller timeout queued a second encode while the first was still running."""
+    model = StubModel()
+    release_encoder = threading.Event()
+    model.encoder.encode_gate = release_encoder
+    service = make_service(model, cache_max_entries=0, max_batch_size=1)
+    timeout_seconds = service.ENCODE_TIMEOUT_S
+    service.ENCODE_TIMEOUT_S = 0
+    try:
+        for _ in range(2):
+            with pytest.raises(concurrent.futures.TimeoutError):
+                service.encode_item(make_item())
+    finally:
+        service.ENCODE_TIMEOUT_S = timeout_seconds
+        release_encoder.set()
+
+    # note (shichangs): A different clip drains the worker before we retry without a cache.
+    service.encode_item(make_item(fingerprint="other"))
+    assert model.encode_calls == 2
+    service.encode_item(make_item())
+    assert model.encode_calls == 3
+
+
 def test_close_rejects_new_encodes() -> None:
     service = make_service()
     service.close()

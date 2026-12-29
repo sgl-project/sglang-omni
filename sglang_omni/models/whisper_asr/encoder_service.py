@@ -375,11 +375,17 @@ class WhisperPreLMEncoderService(
             raise
         finally:
             if leader:
-                with self.lock:
-                    if self.inflight.get(key) is future:
-                        del self.inflight[key]
-                    else:
-                        pass
+                # note (shichangs): The worker can outlive the caller's timeout.
+                def clear_inflight(
+                    completed: concurrent.futures.Future[torch.Tensor],
+                ) -> None:
+                    with self.lock:
+                        if self.inflight.get(key) is completed:
+                            self.inflight.pop(key)
+                        else:
+                            pass
+
+                future.add_done_callback(clear_inflight)
             else:
                 pass
         if leader:
