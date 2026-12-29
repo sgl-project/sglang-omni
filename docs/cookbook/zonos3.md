@@ -242,6 +242,33 @@ For Small, replace the model path in the command above; the GPU layout rules in 
 
 A server started with the [DFlash draft](#text-only-serving-with-a-dflash-draft) flags exits during startup on CPU with `DFLASH speculative decoding is not supported by CpuSRTPlatform on device 'cpu'`.
 
+### Measured on CPU
+
+Measured on one NUMA node (128 cores) of a two-socket Intel Xeon 6980P with 1 TiB of RAM, PyTorch 2.14.0+cpu, SGLang 1.0.0 and the preload above. The host was shared with other jobs, so treat these as indicative. RTF is request latency divided by audio duration.
+
+| Metric | ZONOS3-Mini | ZONOS3-Small |
+|---|---:|---:|
+| Server ready | 25-46 s | 65-75 s |
+| RTF, 3-5 s clip, default voice | 0.52-0.60 | 1.7-2.1 |
+| RTF, 24 s clip, default voice | 0.38-0.41 | 1.5-1.8 |
+| RTF, voice cloning | 0.51-0.67 | 1.9-2.1 |
+| Time to first audio, streaming | 0.9-1.0 s | 2.5-2.8 s |
+| Peak resident memory of the pipeline process | 13.1 GiB | 157 GiB |
+
+Mini generates faster than real time: four requests sent at once returned 14.4 s of audio in 3.2 s, and eight returned 26.7 s in 4.8 s. Small decodes about 10 rows per second against the 15 rows per second of its audio, so it runs slower than real time on this host.
+
+Speech was checked by transcribing the output with Whisper-large-v3: English, Chinese, German, Spanish and Japanese on Mini, and English, Chinese and German on Small. On Mini, 24 seeded requests over eight short English sentences came back with 2 word errors in 252 words, both in one two-word clip.
+
+A request with a `seed` returns byte-identical audio when repeated, also after a server restart. The same seed can give different audio at a different OpenMP thread count or when the request shares a batch with other requests.
+
+### CPU troubleshooting
+
+- **Slow generation:** check that `LD_PRELOAD` holds tcmalloc and `libiomp5.so`. Without the preload, a 3 s Mini clip took 1.9 s instead of 1.55 s.
+- **Slow streaming or slow concurrent requests:** keep the default thread count. With `OMP_NUM_THREADS=128`, one team per stage on a 128-core node, a streamed Mini request took 16 s instead of 2.8 s, and without the preload a 4 s clip took 22 s.
+- **`0 active drivers` on the first request:** the checkout does not include Zonos3 CPU support.
+- **Not enough memory for Small:** the BF16 weights alone take about 114 GiB. Use Mini on smaller hosts.
+- **A short phrase comes out unclear:** Mini can garble a very short input, such as a two-word phrase, for some seeds. Retry with another `seed`.
+
 ## Next steps
 
 Use the shared [Python requests](../basic_usage/tts.md#python), [OpenAI Python SDK](../basic_usage/tts.md#openai-python-sdk), and [Python streaming client](../basic_usage/tts.md#python-streaming-client) examples with the ID of the model you launched. Remove the Qwen-specific `language` field; omit `voice` in HTTP requests or use `voice="default"` in the SDK.
