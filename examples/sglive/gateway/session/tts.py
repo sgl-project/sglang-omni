@@ -123,6 +123,8 @@ def speech_text_for_event(event: dict[str, object]) -> tuple[SpeechKind, str] | 
     if event_type == "done":
         answer = event.get("answer")
         text = answer.strip() if isinstance(answer, str) else ""
+        if event.get("status") == "failed" and event.get("reason") == "cannot" and text:
+            return "done", text
         if (
             event.get("status") in ("failed", "stuck")
             or not text
