@@ -97,10 +97,12 @@ func navRow(c *ui.Context, key, title, note, value string, open func()) {
 	navRowMark(c, key, title, note, value, nil, open)
 }
 
-// navRowMark is navRow with mark, when it is set, after the title.
-func navRowMark(c *ui.Context, key, title, note, value string, mark *ui.Color, open func()) {
-	if !settingsSearchShows(title, note, value) {
-		return
+// navRowMark is navRow with mark, when it is set, after the title. extra holds
+// search-only texts, such as a model family name. It reports whether the row shows.
+func navRowMark(c *ui.Context, key, title, note, value string, mark *ui.Color, open func(), extra ...string) bool {
+	parts := append([]string{title, note, value}, extra...)
+	if !settingsSearchShows(parts...) {
+		return false
 	}
 	t := c.Theme()
 	k := tok(t)
@@ -128,4 +130,5 @@ func navRowMark(c *ui.Context, key, title, note, value string, mark *ui.Color, o
 	if row.Clicked() {
 		open()
 	}
+	return true
 }
