@@ -438,6 +438,7 @@ class SophonFront(FrontHooks):
         )
         self.task_lang = "zh"  # language of the running task's instruction, for the prompts the gateway speaks itself
         self.task_instruction = ""
+        self.latest_task_call_id: str | None = None
         self.task_call_generation: int = 0
         self.task_said_from = 0.0
         self.decide_timer: asyncio.TimerHandle | None = None
@@ -775,6 +776,13 @@ class SophonFront(FrontHooks):
             args = {}
         else:
             pass
+        instruction = args.get("instruction")
+        instruction = instruction.strip() if isinstance(instruction, str) else ""
+        is_new_task = name == "computer_task" and bool(instruction)
+        if is_new_task:
+            self.latest_task_call_id = call_id
+        else:
+            pass
         call_generation = self.task_call_generation
         await gateway.broadcast(
             {"type": "sophon_call", "name": name, "arguments": args}
@@ -782,6 +790,7 @@ class SophonFront(FrontHooks):
         if (
             voice_connection is not gateway.front
             or response_id in gateway.cancelled_response_ids
+            or (is_new_task and call_id != self.latest_task_call_id)
             or (
                 name == "computer_task" and call_generation != self.task_call_generation
             )
@@ -799,14 +808,8 @@ class SophonFront(FrontHooks):
             self.decide_timer.cancel()
             self.decide_timer = None
         if name == "computer_task":
-            instruction = args.get("instruction")
             try:
-                await self.run_task(
-                    call_id,
-                    instruction.strip() if isinstance(instruction, str) else "",
-                    voice_connection,
-                    response_id,
-                )
+                await self.run_task(call_id, instruction, voice_connection, response_id)
             except asyncio.CancelledError:
                 pass
             return

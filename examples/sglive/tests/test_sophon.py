@@ -385,6 +385,22 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.gateway.pending, asyncio.current_task())
         self.assertNotIn("older", self.results())
 
+    async def test_newer_task_wins_when_both_broadcasts_resume_in_order(self) -> None:
+        """A slow browser could leave the first task running and drop its replacement."""
+        resume = asyncio.Event()
+
+        async def blocked(event: Mapping[str, object]) -> None:
+            await resume.wait()
+
+        self.gateway.broadcast.side_effect = blocked
+        older = await self.call("older", "computer_task", {"instruction": "open red"})
+        newer = await self.call("newer", "computer_task", {"instruction": "open blue"})
+        resume.set()
+        await asyncio.wait_for(asyncio.gather(older, newer), 2)
+
+        self.assertEqual(list(self.results()), ["newer"])
+        self.assertIn("open blue", "\n".join(self.gateway.memory.lines()))
+
     async def test_cancelled_empty_task_stays_silent(self) -> None:
         """A cancelled empty reply could speak again or leave the running task paused."""
         FakeExecutor.block = True
