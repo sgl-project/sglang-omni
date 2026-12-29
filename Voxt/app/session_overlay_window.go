@@ -18,15 +18,22 @@ type overlayState struct {
 		// other is the window kept hidden: the ordinary one while win is
 		// the panel shown over another app's full screen, or that panel
 		// (overlayOnSpace); otherFront is its overlayFront.
-		other        *mygo.Window
-		otherFront   overlayFront
-		panel        bool // win is the panel
-		shown        bool
-		visible      bool
-		mode         overlayMode
-		w, h         int
-		frame        mygo.Rectangle
-		live         liveFace
+		other      *mygo.Window
+		otherFront overlayFront
+		panel      bool // win is the panel
+		shown      bool
+		visible    bool
+		mode       overlayMode
+		w, h       int
+		frame      mygo.Rectangle
+		live       liveFace
+		// resultLeft keeps a compact preview's left edge when its result grows
+		// to fit the controls. It belongs to one session and ends on a drag.
+		resultLeft struct {
+			session string
+			x       int
+			ok      bool
+		}
 		textW        map[ovSized]ovMeasured
 		area         mygo.Rectangle
 		cardHover    bool // the pointer is over the answer card: its letter keys bind
@@ -93,6 +100,10 @@ func (a *app) overlayModeNow() overlayMode {
 		return ovHidden
 	case card && a.answer.inserting:
 		return ovHidden
+	case live && !a.answer.open && !a.box.open && !a.writingAnswer() && usesRecordingPreview(snapshot):
+		// Translate and Rewrite write over the transcription preview. Do not
+		// close it for a working capsule or a streaming card too early.
+		return ovRecording
 	case card, live && (a.writingAnswer() || a.boxWriting()): // the Rewrite card draws the sent turn
 		return ovAnswer
 	case live && (snapshot.ID == a.boxDictationID || snapshot.State == session.Delivering && snapshot.Pasting || a.taskVoiceOnCard()):
@@ -199,10 +210,14 @@ func spaceSwap[W interface {
 
 func (a *app) overlaySync() {
 	defer a.syncHotkeys()
-	defer a.syncTaskPanel() // tasks_panel.go: it gives way to a recording and a card
-	a.keepSessions()        // session_keep.go: every change of the sessions ends here
-	if a.box.open {
-		defer a.boxSync() // the Rewrite card draws the answer card's state
+	// Show the incoming window before hiding the outgoing one.
+	if a.box.open && a.taskInFront() {
+		defer a.boxSync()
+	}
+	defer a.syncTaskPanel()
+	a.keepSessions()
+	if a.box.open && !a.taskInFront() {
+		defer a.boxSync()
 	}
 	a.paceDraft()
 	a.refreshSessionOverlay(time.Now())
@@ -211,6 +226,7 @@ func (a *app) overlaySync() {
 	if mode == ovHidden {
 		a.ov.mode, a.ov.shown = mode, false
 		a.ov.live = liveFace{}
+		a.ov.resultLeft.ok = false
 		a.ov.resize = cardResize{} // nor a resize it cut short
 		if was {
 			a.releaseVoice()
@@ -299,9 +315,38 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
 	frame := a.voiceFrame(a.ov.area, width, height)
 	if r := a.ov.resize; r.edges != 0 && r.key == (answerCardWindow{a}).sizeKey() {
+		a.ov.resultLeft.ok = false
 		return a.ov.resize.resizedFrame(frame) // on the screen once let go
 	}
-	return frame
+	if mode != ovAnswer || a.prefs.Overlay.LiveLines {
+		a.ov.resultLeft.ok = false
+		return frame
+	}
+	sessionID := a.ov.projection.view.SessionID
+	if a.ov.resultLeft.ok && a.ov.resultLeft.session != sessionID {
+		a.ov.resultLeft.ok = false
+	}
+	if a.hold.on {
+		a.ov.resultLeft.ok = false
+		return frame
+	}
+	switch {
+	case a.ov.resultLeft.ok:
+		frame.X = a.ov.resultLeft.x
+	case a.ov.shown && a.ov.w > 0 && width > a.ov.w && (a.ov.mode == ovRecording || a.ov.mode == ovAnswer):
+		// The measured controls can widen a compact result once. Grow from its
+		// preview's left edge instead of recentering the whole card.
+		frame.X = a.ov.frame.X
+		a.ov.resultLeft = struct {
+			session string
+			x       int
+			ok      bool
+		}{sessionID, frame.X, true}
+	}
+	// resultLeft replaces the centred frame after voiceFrame kept it on the
+	// screen. Apply that rule again: a card at the right edge moves left when
+	// its content needs more room.
+	return a.onScreen(frame, a.ov.area)
 }
 
 // overlayDraggedTo takes the window the user holds at bounds.

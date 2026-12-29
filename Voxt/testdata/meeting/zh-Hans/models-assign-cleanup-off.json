@@ -260,6 +260,29 @@
             ]
           }
         ]
+      },
+      {
+        "key": "model-asr.xasr",
+        "rows": [
+          {
+            "id": "asr.xasr",
+            "kind": "asr",
+            "name": "X-ASR Zipformer (int8, CPU)",
+            "default": false,
+            "installed": false,
+            "size_text": "需下载 173.6 MB",
+            "status_text": "未下载",
+            "languages": "中文和英语 · 纯 CPU，不支持自定义词表",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.xasr",
+                "label": "下载",
+                "accessibility_label": "下载 X-ASR Zipformer (int8, CPU)"
+              }
+            ]
+          }
+        ]
       }
     ],
     "dictation": {
@@ -362,8 +385,8 @@
       "rows": [
         {
           "key": "transcribe",
-          "title": "转录整理",
-          "label": "将模型应用到转录整理",
+          "title": "转录",
+          "label": "将模型应用到转录",
           "current": "当前：自动（现在用：Fixture language model）",
           "note": "整理已关闭，开启后才会使用此模型"
         },

@@ -44,9 +44,10 @@ type Client struct {
 	stream               *bool
 	http                 *http.Client
 	// Basic sends file, model and prompt only (Zhipu GLM-ASR).
-	Basic            bool
-	Sleep            func(time.Duration)
-	realtimeEndpoint string // test override for the Realtime WebSocket URL
+	Basic              bool
+	Sleep              func(time.Duration)
+	realtimeEndpoint   string        // test override for the Realtime WebSocket URL
+	realtimeFinishWait time.Duration // test override for the Finish wait ceiling
 }
 
 var (

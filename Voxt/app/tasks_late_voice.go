@@ -86,7 +86,7 @@ func (a *app) parkTaskSpeech(slot **waitingTaskDraft, said taskSpeech) {
 		*slot = &waitingTaskDraft{}
 	}
 	(*slot).appendSpeech(said)
-	a.showNotice(sessionNotice{text: i18n.T("Draft kept in Tasks"), info: true})
+	a.showNotice(sessionNotice{text: i18n.T("Draft kept in Vocode"), info: true})
 }
 
 // The idle panel already shows its input. Bind the editor on the first edit,

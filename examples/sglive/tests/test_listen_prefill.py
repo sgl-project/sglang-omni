@@ -515,6 +515,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: self.steps)
         held = self.gateway.executor
         await self.gateway.on_mic(LOUD)
+        held.may_act.clear()
         sent = len(self.warm)
         self.step_gate.set()
         await self.until(lambda: len(self.warm) == sent + 2 and not self.running)
@@ -597,10 +598,14 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
             await self.gateway.on_mic(LOUD)
             await self.until(lambda: "end 1" in self.log)
             await self.finish()
+        system = self.steps[0]["messages"][0]
+        self.assertEqual(system["content"].count(executor.WAIT_INSTRUCTION), 1)
         self.assertNotEqual(
-            self.warm[0]["messages"][0]["content"], prompts.SYSTEM_PROMPT
+            system["content"].replace(executor.WAIT_INSTRUCTION + "\n", ""),
+            prompts.SYSTEM_PROMPT,
         )
-        self.assertEqual(self.steps[0]["messages"][0], self.warm[0]["messages"][0])
+        for warm in self.warm:
+            self.assertEqual(warm["messages"][0], system)
 
     async def test_the_screen_is_sent_with_the_help_that_step_0_gets(self) -> None:
         for offered, heard, shared in (
@@ -622,7 +627,10 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
                     bodies[0]["messages"][0] for bodies in (self.warm, self.steps)
                 )
                 self.assertEqual(warm == step, shared)
-                self.assertNotEqual(step["content"], prompts.SYSTEM_PROMPT)
+                self.assertNotEqual(
+                    step["content"].replace(executor.WAIT_INSTRUCTION + "\n", ""),
+                    prompts.SYSTEM_PROMPT,
+                )
                 self.assertEqual(self.prefilled()[0], shared)
                 await self.gateway.stop("button")
                 self.gateway.memory.reset()

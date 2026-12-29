@@ -11,19 +11,15 @@ func TestTaskBrowserPreflight(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
 	t.Setenv("HOME", t.TempDir())
 	for _, tc := range []struct {
-		enabled, ext bool
-		words, hint  string
+		enabled              bool
+		account, words, hint string
 	}{
-		{false, false, "Use Firefox to check Gmail", "Turn on"},
-		{true, false, "Check my Chrome tabs", "Isolated Chrome"},
-		{true, true, "Read my Chrome tabs", "bridge unavailable"},
-		{true, true, "用 Chrome 打开我的订单", "bridge unavailable"},
-		{true, true, "Use Chrome to click Archive", "bridge unavailable"},
-
-		{true, true, "Open https://example.org/ and click Next", "bridge unavailable"},
-		{true, true, "打开 https://example.org/?q=x", "only read"},
+		{false, "", "Use Firefox to check Gmail", "Turn on"},
+		{true, "", "Check my orders in my Chrome", "not connected to your Chrome"},
+		{true, "chrome", "用我的 Chrome 看看订单", "not connected to your Chrome"},
+		{true, "chrome", "Check my Outlook inbox", "not connected to your Chrome"},
 	} {
-		a.prefs.Features.TaskComputer, a.prefs.Features.TaskExtension = tc.enabled, tc.ext
+		a.prefs.Features.TaskComputer, a.prefs.Features.TaskAccount = tc.enabled, tc.account
 		a.tasksUI.draft = tc.words
 		a.sendTask()
 		frames(tt)
@@ -42,14 +38,14 @@ func TestTaskBrowserSettingsFromSpokenDraft(t *testing.T) {
 	r := newPanelRig(t)
 	t.Setenv("HOME", t.TempDir())
 	a := r.a
-	a.prefs.Features.TaskComputer, a.prefs.Features.TaskExtension = true, true
+	a.prefs.Features.TaskComputer, a.prefs.Features.TaskAccount = true, "chrome"
 	const words = "Check my Outlook inbox"
 	r.speak(words)
 	r.key(0, ui.KeyEnter)
 	if a.tasks.problem == nil {
 		t.Fatal("missing bridge did not block the inbox request")
 	}
-	click(t, r.tt, "Task settings")
+	click(t, r.tt, "Vocode settings")
 	if a.shownPath() != tasksSettingsPath || a.panel.open {
 		t.Fatal("did not reach task settings")
 	}
@@ -59,7 +55,7 @@ func TestTaskBrowserSettingsFromSpokenDraft(t *testing.T) {
 			t.Fatal("sent a blocked draft")
 		}
 	}
-	if a.tasksUI.draft != words || a.tasks.selection.Text != "the selected words" || !a.prefs.Features.TaskExtension {
+	if a.tasksUI.draft != words || a.tasks.selection.Text != "the selected words" || a.prefs.Features.TaskAccount != "chrome" {
 		t.Fatal("opening settings lost the draft, submitted it or switched browsers")
 	}
 }

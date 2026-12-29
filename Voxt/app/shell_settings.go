@@ -42,9 +42,9 @@ type settingsForm struct {
 func settingsSectionIcon(id string) icons.Icon {
 	switch id {
 	case "languages":
-		return icons.LineGlobe
+		return icons.Settings
 	case "general":
-		return icons.LineList
+		return icons.ClipboardList
 	case "models":
 		return modelsIcon
 	case "language-models":
@@ -52,9 +52,9 @@ func settingsSectionIcon(id string) icons.Icon {
 	case "permissions":
 		return permissionsIcon
 	case "audio":
-		return icons.LineMicrophone
+		return icons.VoxtMicrophone
 	case "shortcuts":
-		return icons.LineKeyboard
+		return icons.Keyboard
 	case "transcribe":
 		return transcribeIcon
 	case "translate":
@@ -68,19 +68,19 @@ func settingsSectionIcon(id string) icons.Icon {
 	case "sglive":
 		return sgliveIcon
 	case "how-it-works":
-		return icons.LineFlask
+		return icons.TestTube
 	case "app-enhancement":
 		return appEnhancementIcon
 	case "experiments":
-		return icons.LineSliders
+		return icons.Tuning2
 	case "appearance":
-		return icons.LineContrast
+		return icons.Pallete2
 	case "privacy":
-		return icons.LineLock
+		return icons.ShieldCheck
 	case "storage":
-		return icons.LineStorage
+		return icons.Database
 	}
-	return icons.LineInfo
+	return icons.InfoCircle
 }
 
 // applyTheme sets the frame's theme from the appearance settings: a
@@ -165,7 +165,6 @@ func settingsPage(c *ui.Context, state settingsDialogViewState, actions settings
 			}
 		})
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			settingsNav(c, state, actions)
 			// The section's name matching shows it whole; else its rows that match.
 			query := f.search
 			if settingsTextMatches(query, title, sectionEn) {
@@ -211,7 +210,7 @@ func settingsGroups() []struct {
 	}{
 		{"", []string{"general", "shortcuts", "languages", "appearance"}},
 		{i18n.T("Features"), []string{"transcribe", "translate", "rewrite", "meetings", labTasks, "sglive"}},
-		{i18n.T("Voice and AI"), []string{"how-it-works", "audio", "models", "app-enhancement", "experiments"}},
+		{i18n.T("ASR and LLM"), []string{"how-it-works", "audio", "models", "app-enhancement", "experiments"}},
 		{i18n.T("Your data"), []string{"privacy", "storage"}},
 		{i18n.Platform("This Mac", "This PC"), []string{"permissions", "about"}},
 	}
@@ -223,7 +222,7 @@ func settingsSectionNote(id string) string {
 	case "language-models":
 		return i18n.T("Connect one, and set the order to try them in")
 	case "models":
-		return i18n.T("Every feature uses these: a speech model hears, an AI service polishes")
+		return i18n.T("A speech model transcribes your voice and an LLM polishes the text")
 	case "general":
 		return i18n.T("How Voxt starts, and where it shows")
 	case "shortcuts":
@@ -264,57 +263,36 @@ func settingsSectionNote(id string) string {
 	return ""
 }
 
-// settingsNav is the column of sections, narrower in a small window.
-func settingsNav(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions) {
-	t := c.Theme()
-	k := tok(t)
-	w, _ := c.Size()
-	cur := strings.TrimPrefix(state.Path, "/")
+// settingsSidebarGroups replaces the app's sidebar with the way back and
+// the settings sections, in the same groups and rows as the main sidebar.
+func settingsSidebarGroups(translator *i18n.Translator, sections []settingsSectionCatalogEntry, settingsPath, appPath string) []navGroupViewState {
+	titles := map[string]string{}
+	for _, section := range sections {
+		titles[section.id] = section.title
+	}
+	cur := strings.TrimPrefix(settingsPath, "/")
 	cur, _, _ = strings.Cut(cur, "/")
 	if cur == "language-models" {
 		cur = "models"
 	}
-	ui.Scroll(c.Key("settings-nav")).Width(min(px(t, settingsNavW), w*0.24)).Shrink(0).BorderWidth(0, hairline, 0, 0).BorderColor(k.Line).Children(func() {
-		ui.Column(c).Padding(px(t, 14), px(t, sp2)).Gap(px(t, 10)).Children(func() {
-			for i, group := range settingsGroups() {
-				ui.Column(c.Key(i)).Gap(1).Children(func() {
-					if group.title != "" {
-						ui.Text(c, group.title).FontSize(px(t, fsMicro)).FontWeight(600).TextColor(k.Text3).SingleLine().Padding(0, px(t, sp2), px(t, sp1))
-					}
-					for _, id := range group.ids {
-						name := ""
-						for _, s := range state.Sections {
-							if s.ID == id {
-								name = s.Title
-							}
-						}
-						if name == "" {
-							continue
-						}
-						b := ui.ButtonBase(c.Key("settings-"+id)).Height(px(t, 26)).Padding(0, px(t, sp2)).Gap(px(t, sp2)).Radius(px(t, radiusControl)).
-							Justify(ui.Start).Label(name).Checked(cur == id)
-						switch {
-						case cur == id:
-							b.Background(k.Pressed)
-						case b.Hovered():
-							b.Background(k.Hover)
-						}
-						b.Children(func() {
-							ui.Icon(c, settingsSectionIcon(id).Linear).Size(px(t, 16), px(t, 16)).TextColor(k.Ink(.6)).Shrink(0)
-							ui.Text(c, name).TextColor(k.Ink(.86)).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
-						})
-						if b.Clicked() {
-							actions.navigate("/settings/" + id)
-						}
-					}
-				})
+	groups := []navGroupViewState{{Pages: []navPageViewState{{Path: appPath, Title: translator.T("Back")}}}}
+	for _, group := range settingsGroups() {
+		items := navGroupViewState{ID: "settings-" + group.ids[0], Title: group.title}
+		for _, id := range group.ids {
+			title := titles[id]
+			if title == "" {
+				continue
 			}
-		})
-	})
+			items.Pages = append(items.Pages, navPageViewState{
+				Path: "/settings/" + id, Title: title, Selected: cur == id,
+			})
+		}
+		if len(items.Pages) > 0 {
+			groups = append(groups, items)
+		}
+	}
+	return groups
 }
-
-// settingsNavW is the width of the column of sections.
-const settingsNavW = 214
 
 // settingsContentMaxW is the widest a section's settings read.
 const settingsContentMaxW = 640
@@ -363,7 +341,7 @@ func settingsSectionContent(c *ui.Context, id string, state settingsDialogViewSt
 		if saved := state.SearchSectionStates[id]; saved.Choice != nil {
 			choice = saved.Choice
 		}
-		meetingSettings(c, *state.Meeting, *choice, actions, local.Meeting, func() { actions.navigate("/settings/shortcuts") })
+		meetingSettings(c, *state.Meeting, *choice, actions, local.Meeting)
 		labMeetings(c, state.Lab, actions, local.Lab, state.Test, local.Test)
 	case labTasks:
 		settingGroup(c, "", func() {

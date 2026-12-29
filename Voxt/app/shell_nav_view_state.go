@@ -6,6 +6,8 @@ package main
 // sidebar's width.
 
 import (
+	"slices"
+
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -60,8 +62,12 @@ type navViewStateInput struct {
 	Features     settings.Features
 	Current      string // the router's section ("/home")
 	SettingsOpen bool
-	Notices      int
-	Badges       map[string]string
+	// SettingsSections and SettingsPath describe the settings sidebar while
+	// SettingsOpen. SettingsPath is the settings router's path ("/general").
+	SettingsSections []settingsSectionCatalogEntry
+	SettingsPath     string
+	Notices          int
+	Badges           map[string]string
 }
 
 // buildNavViewState decides the sidebar's content in translator's language.
@@ -79,6 +85,11 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 	}
 	if input.Appearance.Theme == settings.ThemeTransparent {
 		state.Transparency = float32(input.Appearance.WindowTransparency) / 100
+	}
+	if input.SettingsOpen {
+		state.Groups = settingsSidebarGroups(translator, input.SettingsSections, input.SettingsPath, input.Current)
+		state.Footer = append(state.Footer, state.Settings)
+		return state
 	}
 	if input.Notices > 0 {
 		state.NoticesLabel = translator.N(input.Notices, "%d notification", "%d notifications", input.Notices)
@@ -102,6 +113,11 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 			if pageHiddenIn(input.Features, p.path) {
 				continue
 			}
+			// Keep approvals and the open SGLive bar reachable until they finish.
+			urgent := (p.path == tasksPath || p.path == sglivePath) && input.Badges[p.path] != ""
+			if !urgent && sidebarOptional(p.path) && slices.Contains(input.Appearance.SidebarHidden, p.path[1:]) {
+				continue
+			}
 			group.Pages = append(group.Pages, navPageViewState{
 				Path:     p.path,
 				Title:    pageTitleFor(translator, p.path),
@@ -110,7 +126,9 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 				Selected: !input.SettingsOpen && input.Current == p.path,
 			})
 		}
-		state.Groups = append(state.Groups, group)
+		if len(group.Pages) > 0 {
+			state.Groups = append(state.Groups, group)
+		}
 	}
 	return state
 }

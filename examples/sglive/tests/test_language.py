@@ -1,10 +1,12 @@
 """The page in both languages, in a real browser without a gateway."""
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Browser, Page, sync_playwright
 
 CLIENT_HTML = Path(__file__).resolve().parent.parent / "client" / "index.html"
 CHINESE = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
@@ -61,17 +63,72 @@ def check_both_languages(page: Page, step: object) -> None:
     assert page.evaluate(SHOWN_TEXTS) == chinese, step
 
 
-def test_every_shown_text_changes_with_the_language() -> None:
+@contextmanager
+def client_browser() -> Iterator[Browser]:
     with sync_playwright() as playwright:
         try:
             browser = playwright.chromium.launch()
         except Exception as exc:
             pytest.skip(f"no Chromium for Playwright: {exc}")
+        with browser:
+            yield browser
+
+
+def open_client(browser: Browser, locale: str) -> Page:
+    page = browser.new_page(locale=locale)
+    page.route_web_socket("**/ws", lambda socket: None)
+    page.route("**/*", lambda route: route.fulfill(path=CLIENT_HTML))
+    page.goto("http://localhost/")
+    return page
+
+
+@pytest.mark.parametrize("button_id,use_mouse", [("yes", True), ("no", False)])
+def test_releasing_a_button_cannot_answer_the_next_confirmation(
+    button_id: str, use_mouse: bool
+) -> None:
+    """Releasing Confirm on Send approved Delete when another client answered first."""
+    with client_browser() as browser:
+        page = open_client(browser, "en-US")
+        page.wait_for_function("ws.readyState === WebSocket.OPEN")
+        page.evaluate(
+            """() => {
+            window.replies = [];
+            ws.send = message => replies.push(JSON.parse(message));
+        }"""
+        )
+        send = {"action": "click", "element": "Send"}
+        delete = {"action": "click", "element": "Delete"}
+        emit = "event => ws.onmessage({data: JSON.stringify(event)})"
+        page.evaluate(emit, {"type": "confirm_request", "id": 1, "action": send})
+        button = page.locator(f"#{button_id}")
+        if use_mouse:
+            button.hover()
+            page.mouse.down()
+        else:
+            button.focus()
+            page.keyboard.down("Space")
+        page.evaluate(emit, {"type": "action", "action_id": 1, "action": send})
+        page.evaluate(emit, {"type": "confirm_request", "id": 2, "action": delete})
+        if use_mouse:
+            page.mouse.up()
+        else:
+            page.keyboard.up("Space")
+        assert page.evaluate("replies") == []
+        assert page.locator("#confirm").is_visible()
+        assert "Delete" in page.inner_text("#confirmText")
+        page.click("#languages [lang=zh]")
+        label = "确认执行" if button_id == "yes" else "取消"
+        page.get_by_role("button", name=label, exact=True).press("Enter")
+        assert page.locator("#confirm").is_hidden()
+        assert page.evaluate("replies.filter(reply => reply.type === 'confirm')") == [
+            {"type": "confirm", "id": 2, "ok": button_id == "yes"}
+        ]
+
+
+def test_every_shown_text_changes_with_the_language() -> None:
+    with client_browser() as browser:
         for locale, language in (("zh-TW", "zh"), ("en-US", "en"), ("fr-FR", "en")):
-            page = browser.new_page(locale=locale)
-            page.route_web_socket("**/ws", lambda socket: None)
-            page.route("**/*", lambda route: route.fulfill(path=CLIENT_HTML))
-            page.goto("http://localhost/")
+            page = open_client(browser, locale)
             assert page.get_attribute("html", "lang") == language
             page.click("#languages [lang=zh]")
             page.reload()
@@ -91,4 +148,3 @@ def test_every_shown_text_changes_with_the_language() -> None:
         for code in (1000, 4001):
             page.evaluate("code => ws.onclose({code})", code)
             check_both_languages(page, code)
-        browser.close()

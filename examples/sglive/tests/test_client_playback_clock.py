@@ -47,6 +47,8 @@ const makeElement = (id) => ({
   prepend(child) { this.children.unshift(child); },
   appendChild(child) { this.children.push(child); },
   replaceChildren(...children) { this.children = children; },
+  cloneNode() { return makeElement(this.id); },
+  replaceWith(button) { elements.set(this.id, button); },
   get firstChild() {
     const arr = this.children;
     return arr.length ? { remove() { arr.shift(); } } : null;
@@ -476,6 +478,12 @@ async function run() {
   emit({ type: "user_text", text: "打开文档", partial: true });
   assert.equal(getElement("heard").textContent, "打开文档");
   assert.equal(getElement("captions").children.length, 0);
+  emit({ type: "phase", phase: "routing" });
+  emit({ type: "speech_stopped" });
+  assert.equal(getElement("voiceState").textContent, "正在理解指令…");
+  emit({ type: "stopped", reason: "button", new_speech: true });
+  assert.equal(getElement("voiceState").textContent, "正在理解指令…");
+  assert.equal(vm.runInNewContext("pendingSpeech", sandbox), true);
   emit({ type: "user_text", text: "打开文档", partial: false });
   assert.equal(getElement("captions").children.length, 1);
   emit({ type: "task", text: "打开文档", route: "look" });
@@ -497,6 +505,8 @@ async function run() {
   assert.equal(taskState(), "working");
   emit({ type: "ignored", text: "打开日历", reason: "interrupted_by_speech" });
   emit({ type: "speech_started" });
+  emit({ type: "speech_stopped" });
+  assert.equal(getElement("voiceState").textContent, "正在识别语音…");
   emit({ type: "ignored", text: "", reason: "no_speech" });
   assert.match(getElement("captions").children.at(-1).textContent, /麦克风.*打开日历/);
   assert.equal(taskState(), "working");
@@ -517,6 +527,34 @@ async function run() {
   assert.equal(getElement("taskResult").textContent, "打开 Calculator");
   emit({ type: "stopped", reason: "button" });
   assert.equal(taskState(), "completed");
+
+  emit({ type: "task", text: "输入示例", route: "type_text" });
+  const typing = { action_id: 1, action: { action: "type_text", text: "示例" } };
+  emit({ type: "action_started", ...typing });
+  emit({ type: "action", ...typing, status: "uncertain" });
+  assert.equal(taskState(), "working");
+  assert.equal(getElement("taskState").textContent, "结果待确认");
+  emit({ type: "error", terminal: true, message: "请检查输入框。" });
+  assert.equal(taskState(), "failed");
+  assert.equal(status(0), "uncertain");
+  assert.equal(getElement("taskResult").textContent, "请检查输入框。");
+
+  emit({ type: "task", text: "打开计算器", route: "open_app" });
+  emit({ type: "action", action: { action: "open_app", name: "Calculator" }, status: "uncertain", message: "应用仍在启动" });
+  emit({ type: "done", status: "completed", answer: "" });
+  assert.equal(taskState(), "completed");
+  assert.equal(getElement("taskResult").textContent, "应用仍在启动");
+
+  emit({ type: "task", text: "向下滚动", route: "look" });
+  emit({ type: "assistant_message", kind: "progress", text: "向下滚动中" });
+  emit({ type: "speech_started" });
+  emit({ type: "stopped", reason: "button", new_speech: true });
+  assert.equal(taskState(), "stopped");
+  assert.equal(getElement("subtitle").hidden, true);
+  assert.equal(getElement("voiceState").textContent, "正在听你说话…");
+  assert.equal(vm.runInNewContext("pendingSpeech", sandbox), true);
+  emit({ type: "speech_stopped" });
+  assert.equal(getElement("voiceState").textContent, "正在识别语音…");
 
   sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => makeStream() } };
   await getElement("mic").onclick();
@@ -732,6 +770,17 @@ emitAt(9.1, { type: "ignored", text: "嗯" });
 emitAt(10.64, { type: "done", status: "completed", answer: "" });
 assert.equal(shown(), "任务完成 · 2 步 · 8.6 秒");
 
+// Listen-ahead performs the first action without an id. Feedback updates the second row in place.
+emitAt(20, { type: "user_text", text: "点击两盏灯" });
+emitAt(21, { type: "task", text: "点击两盏灯", route: "look" });
+emitAt(22, { type: "action", from_draft: true, step: -1, action: click, status: "succeeded" });
+emitAt(23, { type: "action_started", action_id: 1, action: click });
+emitAt(24, { type: "action", action_id: 1, action: click, status: "succeeded" });
+emitAt(25, { type: "action_feedback", action_id: 1, status: "no_effect" });
+emitAt(26, { type: "done", status: "completed", answer: "" });
+assert.equal(getElement("activity").children.length, 2);
+assert.equal(shown(), "任务完成 · 2 步 · 6.0 秒");
+
 // The next task counts from its own words, and an answer without an action has no steps to show.
 emitAt(60, { type: "user_text", text: "几点了", partial: false });
 emitAt(60.2, { type: "task", text: "几点了", route: "look" });
@@ -835,7 +884,7 @@ async function run() {
   assert.equal(contexts[0].disconnected, 2);
   assert.equal(worklet.port.onmessage, null);
   assert.equal(getElement("mic").disabled, true);
-  assert.match(getElement("status").textContent, /另一个 SGLive 页面正在使用/);
+  assert.match(getElement("status").textContent, /SGLive 正在另一个页面中使用/);
   deliverAudio({ data: { pcm: new Int16Array(2048).buffer, silentSeconds: 0 } });
   assert.equal(sentPcm.length, 1);
   console.log(JSON.stringify({ passed: true }));
@@ -1334,7 +1383,7 @@ async function run() {
 
   await choose("microphone", "busy");
   assert.deepEqual(states(), []);
-  assert.match(getElement("micStatus").textContent, /新选的麦克风打不开/);
+  assert.match(getElement("micStatus").textContent, /无法打开所选麦克风/);
   assert.deepEqual([getElement("microphone").value, getElement("microphone").disabled, sandbox.localStorage.microphone, tracks[1].stopped], ["usb", false, "usb", 0]);
 
   await start();
@@ -1430,6 +1479,29 @@ class ClientPlaybackClockTest(unittest.TestCase):
             self.run_client_harness(DIALOGUE_SCENARIO_JS), {"passed": True}
         )
 
+    def test_carried_caption_replaces_only_its_own_final_text(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const say = (text, caption_id, partial = false) => emit({type: "user_text", text, caption_id, partial});
+const rows = () => getElement("captions").children.map(line => line.textContent);
+say("往上。", 1);
+emit({type: "front_text", text: "…"});
+say("往上，改成往下。", 1, true);
+const first = rows();
+say("往上，改成往下。", 1);
+say("往上，改成往下。", 2);
+say("往上。");
+console.log(JSON.stringify([first, rows()]));
+"""
+            ),
+            [
+                ["你：往上。", "…"],
+                ["你：往上，改成往下。", "…", "你：往上，改成往下。", "你：往上。"],
+            ],
+        )
+
     def test_dictation_returns_to_listening_without_losing_new_speech(self) -> None:
         self.assertEqual(
             self.run_client_harness(
@@ -1447,7 +1519,7 @@ const begin = (action_id, text) => {
 };
 emit({ type: "dictation", on: true });
 const first = begin(1, "旧句。");
-const message = "页面变了，这句没有输入。";
+const message = "页面已变化，这句话未输入。";
 emit({ type: "action", ...first, status: "failed", message });
 emit({ type: "done", dictation: true, status: "stuck", answer: message });
 assert.equal(getElement("activity").children[0].children[2].textContent, message);
@@ -1484,6 +1556,24 @@ console.log(JSON.stringify({ passed: true }));
 """
             ),
             {"passed": True},
+        )
+
+    def test_dictation_end_keeps_the_next_utterance(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+emit({ type: "dictation", on: true });
+emit({ type: "speech_started" });
+emit({ type: "dictation", on: false, new_speech: true });
+emit({ type: "stopped", reason: "button", new_speech: true });
+const listening = getElement("voiceState").textContent;
+emit({ type: "speech_stopped" });
+console.log(JSON.stringify([listening, getElement("voiceState").textContent,
+  vm.runInNewContext("[pendingSpeech, taskActive, dictating]", sandbox)]));
+"""
+            ),
+            ["正在听你说话…", "正在识别语音…", [True, False, False]],
         )
 
     def test_only_requested_progress_finishes_the_voice_query(self) -> None:

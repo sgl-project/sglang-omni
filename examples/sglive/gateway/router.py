@@ -15,13 +15,21 @@ from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
 from gateway.executor.requests import (
+    MODEL_TIMING,
     executor_headers,
+    least_reasoning,
     model_call,
     with_call_id,
     with_reasoning,
 )
 from gateway.model_profiles import model_profile
-from gateway.session.phrases import DICTATION_MENTION, DICTATION_THANKS, in_simplified
+from gateway.session.phrases import (
+    DICTATION_MENTION,
+    DICTATION_THANKS,
+    OWN_NAME,
+    in_simplified,
+    split_last_sentence,
+)
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 
 # Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
@@ -316,7 +324,14 @@ def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
                 {"index": {"type": "integer", "description": "Tab number"}},
             ),
         )
-    if desktop and not macos and sys.platform == "win32":
+    if (
+        desktop
+        and not CLIENT
+        and (
+            (not macos and sys.platform == "win32")
+            or (macos and sys.platform == "darwin")
+        )
+    ):
         tools.append(SYSTEM_VOLUME_TOOL)
     else:
         pass
@@ -593,6 +608,9 @@ async def ask_router(
                 json=with_call_id(body, call_id, base_url),
                 headers=executor_headers(),
             )
+            timing = MODEL_TIMING.get()
+            if timing is not None:
+                timing.text_received()
     except TimeoutError as exc:
         raise httpx.ReadTimeout(
             f"The model did not finish its answer in {ROUTE_LIMIT_S} s"
@@ -602,7 +620,7 @@ async def ask_router(
 
 DIRECT_QUESTION = re.compile(
     r"^\s*(?:(?:hey|hi|hello)\s+|(?:请问|你好|顺便问一下|想问一下)[，, ]*)?"
-    r"(?:s\.?[ \t]*g\.?[ \t]*live(?![a-z0-9_])|小助手)\s*[,，:：!！、.。]?\s*"
+    rf"{OWN_NAME}\s*[,，:：!！、.。]?\s*"
     r"((?!\s)(?:[^,，、;；:：。.!！?？“”\"「」\n]|(?<=\d)\.(?=\d))+[。.!！?？]?)\s*$",
     re.IGNORECASE,
 )
@@ -675,6 +693,83 @@ async def answer_side_question(
             return None
 
 
+# Note (Jiaxin Deng): a second request, only for words the router ignored. As one more tool of the router it changed other
+# routes, and Qwen4-35B wrote its sentence as plain text instead of calling the tool.
+SPOKEN_TO_PROMPT = (
+    "You are SGLive (小助手), a voice agent that operates the user's {target}: it opens pages and apps, clicks, types "
+    "and searches. The microphone hears everything in the room, and you are doing nothing now. Decide whom the newly "
+    "heard words are for.\n"
+    "First, output PASS when they name or greet anyone who is not SGLive or 小助手, such as 小周, 宝贝, 大家, Tom or "
+    "Sarah, are about he, she or they, or fit a person or a phone call better than a computer agent.\n"
+    "Output PASS also for a remark, thanks, praise, agreement, a filler, a request to do something, a question about "
+    "people, plans, things or facts, and words that repeat your own last answer, whose sound can come back.\n"
+    "Only a greeting or a question to you about yourself is left: whether you are there or can hear, who you are, what "
+    "you can do, what you are doing, what you just did, or why it went wrong. For those output ANSWER: followed by one "
+    "short sentence in the language of the heard words, whatever the language of the session. Say what was done only "
+    "when the session shows it, otherwise that there is nothing yet. Never say that you will do something, and never "
+    "ask a question. If uncertain output PASS."
+)
+SPOKEN_TO_ANSWER = re.compile(
+    r"\s*ANSWER[ \t]*[:：][ \t]*([^\r\n<>{}]{1,192})\s*", re.IGNORECASE
+)
+# Nothing would wait for the reply to a question such as “有什么可以帮你的吗？” at the end.
+LAST_QUESTION = re.compile(r"[，,]?[^。.!！?？，,]*[?？]\s*$")
+
+
+async def answer_when_spoken_to(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    text: str,
+    log: list[str],
+    reasoning: str | None,
+) -> str | None:
+    """A short answer to words that are for SGLive itself, or None when they are not."""
+    target = (
+        ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
+    )
+    session = "\n".join(log) or "(nothing yet)"
+    # The Chinese name in the prompt drew a Chinese answer to English words.
+    language = "in Chinese" if re.search(r"[\u3400-\u9fff]", text) else "not in Chinese"
+    body = {
+        "model": model,
+        "max_tokens": 120,
+        "chat_template_kwargs": {"enable_thinking": False},
+        **(
+            {}
+            if model_profile(model).anthropic_api
+            else {"temperature": 0, "priority": 100}
+        ),
+        "messages": [
+            {"role": "system", "content": SPOKEN_TO_PROMPT.format(target=target)},
+            {
+                "role": "user",
+                "content": f'Session so far:\n{session}\nHeard now, {language}: "{text}"',
+            },
+        ],
+    }
+    body = with_reasoning(body, reasoning or least_reasoning(model), base_url)
+    try:
+        reply = await ask_router(http, base_url, body)
+    except (httpx.HTTPError, ValueError):
+        return None
+    match reply:
+        case {
+            "choices": [
+                {
+                    "finish_reason": "stop" | "end_turn",
+                    "message": {"content": str(content)} as message,
+                }
+            ]
+        } if not message.get("tool_calls"):
+            found = SPOKEN_TO_ANSWER.fullmatch(content.split("</think>")[-1])
+            answer = LAST_QUESTION.sub("", found[1]).strip() if found else ""
+            is_pass = answer.rstrip("。.!！").upper() == "PASS"
+            return None if is_pass or not re.search(r"\w", answer) else answer
+        case _:
+            return None
+
+
 WRITTEN_IGNORE = re.compile(r'\s*(?:ignore|\{\s*"tool"\s*:\s*"ignore"\s*\})\s*')
 
 TASK_WORDS = ("change", "stop", "progress", "other", "ignore")
@@ -716,10 +811,77 @@ async def judge_for_task(
     resume_question: bool = False,
 ) -> str:
     """Classify words against the task and any open question about resuming it."""
+    context = (task_words, actions, screen, vocabulary, reasoning)
+    earlier, last = split_last_sentence(text)
+    whole = ask_about_task(
+        http,
+        base_url,
+        model,
+        TASK_PROMPT,
+        f'Heard now: "{text}"',
+        *context,
+        resume_question=resume_question,
+    )
+    if resume_question:
+        content, choices = await whole
+        # Note (rickymao-apple): finding "resume" in an explanation such as "do not resume" cannot authorize an action.
+        answer = PAUSED_TASK_VERDICT.fullmatch(content)
+        if (
+            not answer
+            or len(choices) != 1
+            or choices[0]["message"].get("tool_calls")
+            or choices[0].get("finish_reason") not in (None, "stop", "end_turn")
+        ):
+            return "ignore"
+        else:
+            verdict = answer[1] or answer[2]
+            return verdict if verdict in (*TASK_WORDS, "resume") else "ignore"
+    elif not earlier:
+        return task_verdict(*await whole)
+    else:
+        # Note (Jiaxin Deng): the models took side talk with a stop as its last sentence for side talk as a whole.
+        heard = (
+            f'Said just before, maybe to someone else: "{earlier}"\nHeard now: "{last}"'
+        )
+        answers = await asyncio.gather(
+            whole,
+            ask_about_task(http, base_url, model, TASK_PROMPT, heard, *context),
+        )
+        verdict, last_verdict = (task_verdict(*answer) for answer in answers)
+        return "stop" if (verdict, last_verdict) == ("ignore", "stop") else verdict
+
+
+def task_verdict(content: str, choices: list[dict]) -> str:
+    words = re.findall(r"[a-z]+", content)
+    found = {word for word in words if word in TASK_WORDS}
+    # Note (Jiaxin Deng): an answer that is cut off or names several without leading with one keeps the task as it is.
+    if not found or choices[0].get("finish_reason") == "length":
+        return "ignore"
+    elif words[0] in found:
+        return words[0]
+    else:
+        return found.pop() if len(found) == 1 else "ignore"
+
+
+async def ask_about_task(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    prompt: str,
+    heard: str,
+    task_words: list[str],
+    actions: list[str],
+    screen: str,
+    vocabulary: str,
+    reasoning: str | None,
+    *,
+    resume_question: bool = False,
+) -> tuple[str, list[dict]]:
+    """The model's answer without its reasoning, and the choices it came from."""
     target = (
         ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
     )
-    prompt = TASK_PROMPT.format(
+    prompt = prompt.format(
         target=target,
         vocabulary=vocabulary,
         resume_option="resume, " if resume_question else "",
@@ -733,22 +895,21 @@ async def judge_for_task(
         "model": model,
         "max_tokens": 300,
         "chat_template_kwargs": {"enable_thinking": False},
-        **(
-            {}
-            if model_profile(model).anthropic_api
-            else {"temperature": 0, "priority": 100}
-        ),
+        **({} if model_profile(model).anthropic_api else {"temperature": 0}),
+        # Note (Jiaxin Deng): the executor's steps carry no priority, and SGLang puts any number, even 0, before them.
+        **({"priority": 100} if not model_profile(model).anthropic_api else {}),
         "messages": [
             {"role": "system", "content": prompt},
             {
                 "role": "user",
                 "content": f"The current task, in the user's words, oldest first:\n{said}\n"
                 f"Steps so far: {len(actions)}; the last ones: {'; '.join(actions[-4:]) or '(none)'}\n"
-                f'{screen}\nHeard now: "{text}"',
+                f"{screen}\n{heard}",
             },
         ],
     }
-    reply = await ask_router(http, base_url, with_reasoning(body, reasoning, base_url))
+    body = with_reasoning(body, reasoning or least_reasoning(model), base_url)
+    reply = await ask_router(http, base_url, body)
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")
@@ -756,30 +917,7 @@ async def judge_for_task(
     if not isinstance(message, dict):
         raise ValueError("Expected a routing message")
     content = str(message.get("content") or "").split("</think>")[-1].lower()
-    if resume_question:
-        # Note (rickymao-apple): finding "resume" in an explanation such as "do not resume" cannot authorize an action.
-        answer = PAUSED_TASK_VERDICT.fullmatch(content)
-        if (
-            not answer
-            or len(choices) != 1
-            or message.get("tool_calls")
-            or choices[0].get("finish_reason") not in (None, "stop", "end_turn")
-        ):
-            return "ignore"
-        else:
-            verdict = answer[1] or answer[2]
-            return verdict if verdict in (*TASK_WORDS, "resume") else "ignore"
-    else:
-        pass
-    words = re.findall(r"[a-z]+", content)
-    found = {word for word in words if word in TASK_WORDS}
-    # Note (Jiaxin Deng): an answer that is cut off or names several without leading with one keeps the task as it is.
-    if not found or choices[0].get("finish_reason") == "length":
-        return "ignore"
-    elif words[0] in found:
-        return words[0]
-    else:
-        return found.pop() if len(found) == 1 else "ignore"
+    return content, choices
 
 
 async def route_request(

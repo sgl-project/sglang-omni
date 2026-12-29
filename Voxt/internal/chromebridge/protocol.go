@@ -1,4 +1,7 @@
-// Package chromebridge relays a single read-only task to a Chrome extension.
+// Package chromebridge lets the tasks that the user approved use pages in
+// their own Chrome. The extension starts the host, which listens on a local
+// socket for two kinds of connection: Voxt says which task may use which
+// site, and the task's plugin works on the pages of that one site.
 package chromebridge
 
 import (
@@ -7,165 +10,137 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
-	"unicode/utf8"
 )
 
 const (
-	maxRequest = 16 << 10
-	maxReply   = 64 << 10
+	// version is that of the messages. The extension says its own.
+	version    = 2
+	maxRequest = 512 << 10
+	maxReply   = 4 << 20
+
+	socketFile = "bridge.sock"
+	// controlFile holds the word that a control connection starts with. Tasks
+	// cannot read this folder.
+	controlFile = "control"
 )
 
 var (
-	invalid   = errors.New("invalid Chrome bridge message")
-	uuid      = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$`)
-	extension = regexp.MustCompile(`^[a-p]{32}$`)
+	errInvalid = errors.New("invalid Chrome bridge message")
+	extension  = regexp.MustCompile(`^[a-p]{32}$`)
+	name       = regexp.MustCompile(`^[\w-]{8,64}$`) // of a session or an account
+	// What changes or tells what a page holds needs a grant that has not
+	// ended. The rest only serves the next question to the user.
+	granted = []string{"read", "act"}
+	helping = []string{"probe", "settled", "forget", "facts", "preview"}
 )
 
-func requestID() string {
-	var b [16]byte
-	rand.Read(b[:])
-	b[6] = b[6]&15 | 64
-	b[8] = b[8]&63 | 128
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+// order is a line of a control connection.
+type order struct {
+	Token   string `json:"token"`
+	Method  string `json:"method"` // "status", "grant", "end" or "revoke"
+	Session string `json:"session,omitempty"`
+	Origin  string `json:"origin,omitempty"`
+	Account string `json:"account,omitempty"`
 }
 
+// request is a line of a work connection, whose first one names the session
+// and the origin, and what the extension gets of it.
 type request struct {
-	ID      string `json:"id"`
-	Session string `json:"session"`
-	Action  string `json:"action"`
-	URL     string `json:"url,omitempty"`
+	ID      string          `json:"id,omitempty"`
+	Session string          `json:"session,omitempty"`
+	Origin  string          `json:"origin,omitempty"`
+	Action  string          `json:"action,omitempty"` // "open", "where", "show", "call" or, to the extension only, "close"
+	URL     string          `json:"url,omitempty"`
+	Name    string          `json:"name,omitempty"` // a function of browser-world.js
+	Args    json.RawMessage `json:"args,omitempty"`
 }
 
+// reply answers both kinds of line. From the extension it has the ID of the
+// request, and its first message has Version and Account only.
 type reply struct {
-	ID      string  `json:"id"`
-	Session string  `json:"session"`
-	OK      bool    `json:"ok"`
-	Result  *string `json:"result,omitempty"`
-	Error   *string `json:"error,omitempty"`
+	ID      string          `json:"id,omitempty"`
+	OK      bool            `json:"ok"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   string          `json:"error,omitempty"`
+	Account string          `json:"account,omitempty"`
+	Version int             `json:"version,omitempty"`
 }
 
-// Accept only a flat object. encoding/json alone permits repeated and
-// case-insensitive field names, and null where a string was expected.
-func fields(b []byte) (map[string]any, error) {
-	if !utf8.Valid(b) {
-		return nil, invalid
+func parse(line []byte, into any) error {
+	d := json.NewDecoder(bytes.NewReader(line))
+	d.DisallowUnknownFields()
+	if d.Decode(into) != nil || d.Decode(&struct{}{}) != io.EOF {
+		return errInvalid
 	}
-	d := json.NewDecoder(bytes.NewReader(b))
-	if tok, _ := d.Token(); tok != json.Delim('{') {
-		return nil, invalid
-	}
-	f := map[string]any{}
-	for d.More() {
-		tok, err := d.Token()
-		k, ok := tok.(string)
-		if err != nil || !ok || f[k] != nil || len(f) >= 4 {
-			return nil, invalid
-		}
-		v, err := d.Token()
-		if err != nil {
-			return nil, invalid
-		}
-		switch v.(type) {
-		case string, bool:
-			f[k] = v
-		default:
-			return nil, invalid
-		}
-	}
-	if tok, _ := d.Token(); tok != json.Delim('}') {
-		return nil, invalid
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return nil, invalid
-	}
-	return f, nil
+	return nil
 }
 
-func parse(b []byte) (request, string, error) {
-	f, err := fields(b)
-	if err != nil {
-		return request{}, "", err
-	}
-	var r request
-	r.Session, _ = f["session"].(string)
-	r.ID, _ = f["id"].(string)
-	r.Action, _ = f["action"].(string)
-	if !uuid.MatchString(r.Session) || !uuid.MatchString(r.ID) {
-		return request{}, "", invalid
-	}
-	if r.Action == "close" && len(f) == 3 {
-		return r, "", nil
-	}
-	if r.Action != "open" && r.Action != "read" {
-		return request{}, "", invalid
-	}
-	r.URL, _ = f["url"].(string)
-	if len(r.URL) > 4096 || strings.ContainsAny(r.URL, "\\\t\r\n ") {
-		return request{}, "", invalid
-	}
-	u, err := url.Parse(r.URL)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.Port() != "" && u.Port() != "443" {
-		return request{}, "", invalid
-	}
-	return r, strings.ToLower(u.Hostname()), nil
+func validOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && origin == "https://"+strings.ToLower(u.Host)
 }
 
-func readReply(in io.Reader) (reply, error) {
+// check tells whether the extension may get r for a page of origin, and
+// whether that needs a grant that has not ended.
+func (r request) check(origin string) (needsGrant bool, err error) {
+	switch {
+	case r.ID != "" || r.Session != "" || r.Origin != "":
+	case r.Action == "where" && r.URL == "" && r.Name == "" && r.Args == nil:
+		return false, nil
+	case r.Action == "show" && r.URL == "" && r.Name == "" && r.Args == nil:
+		return true, nil
+	case r.Action == "open" && r.Name == "" && r.Args == nil && len(r.URL) <= 8192 && !strings.ContainsAny(r.URL, "\\\t\r\n "):
+		if u, err := url.Parse(r.URL); err == nil && u.User == nil && u.Scheme+"://"+u.Host == origin {
+			return true, nil
+		}
+	case r.Action == "call" && r.URL == "":
+		if slices.Contains(granted, r.Name) {
+			return true, nil
+		} else if slices.Contains(helping, r.Name) {
+			return false, nil
+		}
+	}
+	return false, errInvalid
+}
+
+// Chrome's frames have the length in the byte order of the machine.
+func readFrame(in io.Reader) ([]byte, error) {
 	var n uint32
 	if err := binary.Read(in, binary.NativeEndian, &n); err != nil {
-		return reply{}, err
+		return nil, err
 	}
 	if n == 0 || n > maxReply {
-		return reply{}, invalid
+		return nil, errInvalid
 	}
 	b := make([]byte, n)
-	if _, err := io.ReadFull(in, b); err != nil {
-		return reply{}, err
-	}
-	f, err := fields(b)
-	if err != nil || len(f) != 4 {
-		return reply{}, invalid
-	}
-	var r reply
-	r.Session, _ = f["session"].(string)
-	r.ID, _ = f["id"].(string)
-	ok, valid := f["ok"].(bool)
-	if !uuid.MatchString(r.Session) || !uuid.MatchString(r.ID) || !valid {
-		return reply{}, invalid
-	}
-	r.OK = ok
-	if ok {
-		s, ok := f["result"].(string)
-		if !ok {
-			return reply{}, invalid
-		}
-		r.Result = &s
-	} else {
-		s, ok := f["error"].(string)
-		if !ok || len(s) > 1024 {
-			return reply{}, invalid
-		}
-		r.Error = &s
-	}
-	return r, nil
+	_, err := io.ReadFull(in, b)
+	return b, err
 }
 
-func writeRequest(out io.Writer, r request) error {
+func writeFrame(out io.Writer, r request) error {
 	b, err := json.Marshal(r)
-	if err != nil || len(b) > maxRequest {
-		return invalid
-	}
-	if err := binary.Write(out, binary.NativeEndian, uint32(len(b))); err != nil {
+	if err != nil {
 		return err
 	}
-	n, err := out.Write(b)
-	if err == nil && n != len(b) {
-		return io.ErrShortWrite
-	}
+	_, err = out.Write(append(binary.NativeEndian.AppendUint32(nil, uint32(len(b))), b...))
 	return err
+}
+
+// NewSession is a name for the pages of one task that nobody can guess.
+func NewSession() string { return rand.Text() }
+
+// Dir is where the host keeps its socket.
+func Dir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) || home == "/" {
+		return "", errors.New("missing user directory")
+	}
+	return filepath.Join(home, "Library", "Application Support", "Voxt", "ChromeBridge"), nil
 }

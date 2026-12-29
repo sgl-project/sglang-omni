@@ -42,6 +42,10 @@ type sessionPillViewState struct {
 	// pillSlowAfter, so × shows too.
 	CanSkip bool `json:"can_skip,omitempty"`
 	Slow    bool `json:"slow,omitempty"`
+	// ReadOnly and Replace tell the result-width reservation which main
+	// action the finished card will have.
+	ReadOnly bool `json:"read_only,omitempty"`
+	Replace  bool `json:"replace,omitempty"`
 	// CancelTip is the × button's tooltip, with the cancel shortcut.
 	CancelTip string `json:"cancel_tip,omitempty"`
 }

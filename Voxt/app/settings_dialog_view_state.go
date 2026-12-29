@@ -20,8 +20,8 @@ func settingsSections(features settings.Features) []settingsSectionCatalogEntry 
 
 func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalogEntry {
 	return []settingsSectionCatalogEntry{
-		{"models", translator.T("Models"), "Speech models AI services download delete install recognition"},
-		{"general", translator.T("General"), "General language menu bar login"},
+		{"models", translator.T("Models"), "Speech models LLM services download delete install recognition"},
+		{"general", translator.T("General"), "General language menu bar tray taskbar login"},
 		{"shortcuts", translator.T("Shortcuts"), "Shortcuts hotkeys keys fn"},
 		{"languages", translator.T("Languages"), "Languages language Chinese English"},
 		{"appearance", translator.T("Appearance"), "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"},
@@ -30,13 +30,13 @@ func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalog
 		{"storage", translator.T("History and storage"), "Storage disk data folder reset"},
 		{"permissions", translator.T("Permissions"), "Permissions microphone accessibility privacy"},
 		{"about", translator.X("settings section", "About"), "Diagnostics about version bug report"},
-		{"language-models", translator.T("AI services"), "Language models services providers API"},
-		{"transcribe", translator.T("Transcribe"), "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"},
+		{"language-models", translator.T("LLM"), "Language models LLM services providers API"},
+		{"transcribe", translator.T("Transcribe"), "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"},
 		{"translate", translator.T("Translate"), "Translate shortcut target language review before inserting instructions rules test"},
 		{"rewrite", translator.T("Rewrite"), "Rewrite shortcut review before inserting instructions rules test"},
 		{"meetings", translator.T("Meetings"), "Meetings speakers summary captions translation detect recording instructions correction template test"},
 		{"sglive", "SGLive", "SGLive voice control screen mouse keyboard microphone model shortcut"},
-		{labTasks, translator.T("Tasks"), "Tasks model folder backup capsule agent"},
+		{labTasks, translator.T("Vocode"), "Vocode model folder backup capsule agent"},
 		{"how-it-works", translator.T("How it works"), "How it works Lab changes defaults dictionary about the speech"},
 		{"app-enhancement", translator.T("App rules"), "App rules enhancement instructions websites browsers"},
 		{"experiments", translator.T("Experiments"), "Experiments Lab sessions early"},
@@ -85,14 +85,14 @@ type settingsDialogViewState struct {
 	Updates             *updatesViewState                           `json:"updates,omitempty"`
 }
 
-// settingsModelsViewState is Settings → Models and Settings → AI services:
+// settingsModelsViewState is Settings → Models and Settings → LLM services:
 // the shared LLM cards, this Mac's models and the remote speech services.
 type settingsModelsViewState struct {
 	TaskModelHint string                  `json:"task_model_hint,omitempty"`
 	Models        modelsViewState         `json:"models"`
 	BackBar       onboardingBackViewState `json:"back_bar"`
 	RemoteCards   remoteCardsViewState    `json:"remote_cards"`
-	Services      remoteCardsViewState    `json:"services"` // the AI services
+	Services      remoteCardsViewState    `json:"services"` // the LLM services
 	Fallback      fallbackViewState       `json:"fallback"` // If one fails
 }
 
