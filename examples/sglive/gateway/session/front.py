@@ -330,19 +330,18 @@ class Front:
                     continue
             except Exception:
                 continue
-            encoded = base64.b64encode(shot).decode()
             if preview:
                 await self.broadcast(
                     {
                         "type": "frame",
-                        "jpeg": encoded,
+                        "jpeg": base64.b64encode(shot).decode(),
                         "url": url,
                         "tabs": titles,
                         "active": self.tabs.index,
                     }
                 )
             if self.front is None:
-                is_front_due = False
+                images = []
             elif settings.front_frames_on_change:
                 if self.front is not gated_front:
                     # A new session has not seen any screen yet.
@@ -350,19 +349,23 @@ class Front:
                 else:
                     pass
                 # The session takes a few frames per second of audio, so frames wait while the microphone is paused.
-                is_front_due = self.mic_ms != gated_mic_ms and gate.should_send(
-                    shot, self.mic_ms / 1000
-                )
+                if self.mic_ms != gated_mic_ms:
+                    images = gate.frames_to_send(shot, self.mic_ms / 1000)
+                else:
+                    images = []
                 gated_mic_ms = self.mic_ms
+            elif time.monotonic() - last_front >= FRONT_FRAME_PERIOD_S:
+                images = [shot]
             else:
-                is_front_due = time.monotonic() - last_front >= FRONT_FRAME_PERIOD_S
-            if is_front_due:
+                images = []
+            if images:
                 last_front = time.monotonic()
                 async with screen_upload(self.broadcast):
-                    await self.front_send(
-                        {
-                            "type": "sglang.input_image.append",
-                            "image": encoded,
-                            "sglang": {"t_ms": self.mic_ms},
-                        }
-                    )
+                    for image in images:
+                        await self.front_send(
+                            {
+                                "type": "sglang.input_image.append",
+                                "image": base64.b64encode(image).decode(),
+                                "sglang": {"t_ms": self.mic_ms},
+                            }
+                        )
