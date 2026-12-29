@@ -74,10 +74,6 @@ public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
                         Capsule()
                             .fill(theme.isDark ? Color(white: 0.12, opacity: 0.88) : Color.white.opacity(0.92))
                     )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
-                    )
                     .shadow(
                         color: Color.black.opacity(theme.isDark ? 0.34 : 0.06),
                         radius: 10,

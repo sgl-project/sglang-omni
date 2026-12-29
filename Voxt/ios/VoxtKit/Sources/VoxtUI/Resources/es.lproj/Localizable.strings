@@ -1277,6 +1277,5 @@
 "Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "Los cambios se aplican al instante en la app y el teclado Voxt. Disponible solo en compilaciones privadas de prueba.";
 "UI Lab" = "UI Lab";
 "Wave orb" = "Orbe de onda";
-"Wave capsule" = "Cápsula de onda";
 "Keeps the main voice button centered without jumping while the top bar steps aside for scrollable live text or a calm non-realtime listening notice." = "Mantiene el botón principal centrado sin saltar mientras la barra superior cede espacio al texto en vivo o a un aviso sereno.";
 "When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled." = "Si el ajuste supera los 2,5 segundos, aparece un acceso directo al texto original. Volver a ajustar tras un fallo siempre está activo.";

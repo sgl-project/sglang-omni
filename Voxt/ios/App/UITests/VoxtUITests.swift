@@ -45,6 +45,83 @@ final class VoxtUITests: XCTestCase {
         snap("settings-bottom")
     }
 
+    func test0KeyboardVisualAndGeometryAudit() {
+        let scenes = [
+            "idle-dark",
+            "idle-notice-dark",
+            "recording-short-dark",
+            "recording-long-dark",
+            "processing-dark",
+            "idle-light",
+            "recording-long-light",
+        ]
+        var idleOrbFrame: CGRect?
+        let exportDir = ProcessInfo.processInfo.environment["VOXT_EXPORT_UI_SHOTS_DIR"]
+
+        for scene in scenes {
+            let kbApp = XCUIApplication()
+            kbApp.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            kbApp.launchEnvironment["VOXT_TEST_KEYBOARD_SCENE"] = scene
+            kbApp.launchEnvironment["VOXT_DISABLE_UPDATE_CHECK"] = "1"
+            kbApp.launch()
+
+            let primaryID: String
+            if scene.hasPrefix("recording-") {
+                primaryID = "keyboard.waveOrb"
+            } else if scene.hasPrefix("processing-") {
+                primaryID = "keyboard.processingOrb"
+            } else {
+                primaryID = "keyboard.idleOrb"
+            }
+            let orb = kbApp.descendants(matching: .any)[primaryID].firstMatch
+            XCTAssertTrue(orb.waitForExistence(timeout: 6), "\(scene) missing primary orb \(primaryID)")
+            usleep(350_000)
+
+            let orbFrame = orb.frame
+            XCTAssertEqual(orbFrame.width, 78.0, accuracy: 2.0, "\(scene) orb width must stay 78 pt")
+            XCTAssertEqual(orbFrame.height, 78.0, accuracy: 2.0, "\(scene) orb height must stay 78 pt")
+
+            if scene == "idle-dark" {
+                idleOrbFrame = orbFrame
+            } else if scene == "recording-long-dark" || scene == "recording-short-dark" || scene == "processing-dark" {
+                if let ref = idleOrbFrame {
+                    XCTAssertEqual(orbFrame.midX, ref.midX, accuracy: 2.0, "\(scene) orb midX jumped from \(ref.midX) to \(orbFrame.midX)")
+                    XCTAssertEqual(orbFrame.midY, ref.midY, accuracy: 2.0, "\(scene) orb midY jumped from \(ref.midY) to \(orbFrame.midY)")
+                }
+            }
+
+            if scene == "idle-dark" || scene == "recording-long-dark" {
+                let dockCenter = kbApp.descendants(matching: .any)["keyboard.dockCenter"].firstMatch
+                XCTAssertTrue(dockCenter.exists, "\(scene) missing keyboard.dockCenter")
+                XCTAssertEqual(dockCenter.frame.midX, kbApp.frame.midX, accuracy: 3.0, "\(scene) dockCenter must stay horizontally centered")
+            }
+
+            if scene == "idle-notice-dark" {
+                let notice = kbApp.descendants(matching: .any)["keyboard.pausedWhileClosed"].firstMatch
+                XCTAssertTrue(notice.exists, "\(scene) missing keyboard.pausedWhileClosed")
+                XCTAssertGreaterThanOrEqual(notice.frame.minY, orbFrame.maxY + 8.0, "\(scene) notice overlaps primary orb")
+            }
+
+            if scene == "recording-long-dark" {
+                let transcript = kbApp.descendants(matching: .any)["keyboard.liveTranscript"].firstMatch
+                XCTAssertTrue(transcript.exists, "\(scene) missing keyboard.liveTranscript")
+                XCTAssertLessThanOrEqual(transcript.frame.maxY, orbFrame.minY - 5.0, "\(scene) liveTranscript overlaps primary orb")
+            }
+
+            let shot = kbApp.screenshot()
+            let att = XCTAttachment(screenshot: shot)
+            att.name = "kb-audit-\(scene)"
+            att.lifetime = .keepAlways
+            add(att)
+            if let exportDir, !exportDir.isEmpty {
+                let dirURL = URL(fileURLWithPath: exportDir, isDirectory: true)
+                try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                try? shot.pngRepresentation.write(to: dirURL.appendingPathComponent("kb-audit-\(scene).png"))
+            }
+            kbApp.terminate()
+        }
+    }
+
     func test0OnboardingStepsShowAllFourScreens() {
         for step in ["welcome", "addKeyboard", "fullAccess", "tryIt"] {
             let onboardingApp = XCUIApplication()

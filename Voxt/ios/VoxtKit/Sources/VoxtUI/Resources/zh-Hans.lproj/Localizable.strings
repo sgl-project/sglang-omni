@@ -1277,6 +1277,5 @@
 "Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "开关会立即同步到主应用和 Voxt 键盘，仅在私人测试版中提供。";
 "UI Lab" = "UI Lab";
 "Wave orb" = "银黑波球";
-"Wave capsule" = "银黑宽胶囊";
 "Keeps the main voice button centered without jumping while the top bar steps aside for scrollable live text or a calm non-realtime listening notice." = "主按钮全程居中不动，说话时顶栏让位放可滚动的实时文字，非实时接口安静提示。";
 "When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled." = "整理超过 2.5 秒时提供直取原文入口。整理失败后的一键重新整理已默认开启。";

@@ -44,25 +44,15 @@ struct VoxtApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(model: model)
-                #if canImport(VoxtLocal)
-                .task {
-                    // loads at launch when chosen, so the first recording does not wait minutes for the models
-                    if let downloader = AppDelegate.downloader { model.attach(downloader, models: models) }
-                    LocalEngines.preload(model.settings.speech)
-                    if #available(iOS 18.0, *) {
-                        VoxtAppShortcutsProvider.updateAppShortcutParameters()
-                    }
-                }
-                #endif
-                .onOpenURL { url in
-                    Task { await model.handleExternalURL(url) } // keyboard session & voxt://summary|recording deep links
-                }
-                .onContinueUserActivity(CSSearchableItemActionType) { activity in
-                    if let identifier = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
-                        _ = model.openSpotlightItem(identifier: identifier)
-                    }
-                }
+            #if DEBUG
+            if let kbScene = ProcessInfo.processInfo.environment["VOXT_TEST_KEYBOARD_SCENE"], !kbScene.isEmpty {
+                KeyboardAuditHostView(scene: kbScene)
+            } else {
+                mainAppContent
+            }
+            #else
+            mainAppContent
+            #endif
         }
         .onChange(of: phase, initial: true) { _, phase in
             // Keep foreground transfers alive across transient `.inactive` overlays (Control Center, Face ID, system alerts).
@@ -104,6 +94,28 @@ struct VoxtApp: App {
                 await model.consumePendingForegroundAutoStartRecording()
             }
         }
+    }
+
+    private var mainAppContent: some View {
+        RootView(model: model)
+                #if canImport(VoxtLocal)
+                .task {
+                    // loads at launch when chosen, so the first recording does not wait minutes for the models
+                    if let downloader = AppDelegate.downloader { model.attach(downloader, models: models) }
+                    LocalEngines.preload(model.settings.speech)
+                    if #available(iOS 18.0, *) {
+                        VoxtAppShortcutsProvider.updateAppShortcutParameters()
+                    }
+                }
+                #endif
+                .onOpenURL { url in
+                    Task { await model.handleExternalURL(url) } // keyboard session & voxt://summary|recording deep links
+                }
+                .onContinueUserActivity(CSSearchableItemActionType) { activity in
+                    if let identifier = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
+                        _ = model.openSpotlightItem(identifier: identifier)
+                    }
+                }
     }
 }
 

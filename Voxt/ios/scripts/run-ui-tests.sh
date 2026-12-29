@@ -93,6 +93,7 @@ if [[ -n "$ONLY_TEST" ]]; then
 elif [[ "$CORE_ONLY" -eq 1 ]]; then
   XCTEST_ARGS+=(
     -only-testing:VoxtUITests/VoxtUITests/test0TabsShowTheThreeScreens
+    -only-testing:VoxtUITests/VoxtUITests/test0KeyboardVisualAndGeometryAudit
     -only-testing:VoxtUITests/VoxtUITests/test0OnboardingStepsShowAllFourScreens
     -only-testing:VoxtUITests/VoxtUITests/test0CoreSettingsScreensAndNavigation
     -only-testing:VoxtUITests/VoxtUITests/test0DualRegionNeutralSelection
@@ -111,6 +112,7 @@ fi
 
 TEST_RUNNER_VOXT_UI_LANGUAGE="$LANG_CODE" \
 TEST_RUNNER_VOXT_FAKE_SERVER="http://127.0.0.1:${PORT}/v1" \
+TEST_RUNNER_VOXT_EXPORT_UI_SHOTS_DIR="${VOXT_EXPORT_UI_SHOTS_DIR:-}" \
 xcodebuild test \
   -project "$APP_DIR/Voxt.xcodeproj" \
   -scheme Voxt \

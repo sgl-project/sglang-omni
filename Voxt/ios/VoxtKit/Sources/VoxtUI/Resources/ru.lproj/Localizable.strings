@@ -1277,6 +1277,5 @@
 "Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "Переключатели сразу действуют в приложении и на клавиатуре Voxt. Доступно только в личных тестовых сборках.";
 "UI Lab" = "UI Lab";
 "Wave orb" = "Волновая сфера";
-"Wave capsule" = "Волновая капсула";
 "Keeps the main voice button centered without jumping while the top bar steps aside for scrollable live text or a calm non-realtime listening notice." = "Удерживает главную кнопку по центру без скачков, освобождая верхнюю полосу для прокручиваемого текста или спокойной подсказки.";
 "When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled." = "Если обработка длится дольше 2,5 секунд, появляется кнопка исходного текста. Повторная обработка после сбоя теперь всегда включена.";

@@ -33,7 +33,6 @@ struct UILabView: View {
                 Picker(L("Keyboard recording"), selection: $model.uiLab.keyboardRecordingUX) {
                     Text(L("Original")).tag(UILabKeyboardRecordingUX.legacy)
                     Text(L("Wave orb")).tag(UILabKeyboardRecordingUX.waveOrb)
-                    Text(L("Wave capsule")).tag(UILabKeyboardRecordingUX.waveCapsule)
                 }
                 .accessibilityIdentifier("uiLab.keyboardUX")
             } header: {

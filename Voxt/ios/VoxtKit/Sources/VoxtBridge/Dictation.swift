@@ -1238,15 +1238,12 @@ public struct LiveActivityCommand: Codable, Equatable, Sendable {
 public enum UILabKeyboardRecordingUX: String, Codable, Equatable, Sendable, CaseIterable {
     case legacy
     case waveOrb
-    case waveCapsule
 
     public init(from decoder: Decoder) throws {
         let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? "legacy"
         switch raw {
-        case "waveOrb", "canvas", "ribbon", "liveCaptions":
+        case "waveOrb", "waveCapsule", "canvas", "ribbon", "liveCaptions":
             self = .waveOrb
-        case "waveCapsule":
-            self = .waveCapsule
         default:
             self = .legacy
         }

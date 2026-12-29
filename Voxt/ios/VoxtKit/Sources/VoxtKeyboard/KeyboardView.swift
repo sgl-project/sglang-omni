@@ -238,7 +238,7 @@ public struct KeyboardView: View {
                             HStack(spacing: 6) {
                                 VoxtDockKey(
                                     style: .standard,
-                                    width: 44,
+                                    width: 48,
                                     height: 40,
                                     isCapsule: true,
                                     accessibilityLabel: K("Open Voxt"),
@@ -256,7 +256,7 @@ public struct KeyboardView: View {
                                 Spacer(minLength: 4)
 
                                 VoxtRepeatingDockKey(
-                                    width: 52,
+                                    width: 48,
                                     height: 40,
                                     isCapsule: true,
                                     accessibilityLabel: K("Delete"),
@@ -612,7 +612,7 @@ public struct KeyboardView: View {
     private var pausedWhileClosedPill: some View {
         HStack(spacing: 6) {
             Text(K("Paused while closed"))
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(theme.colors.textSecondary.color)
                 .lineLimit(1)
 
@@ -620,17 +620,14 @@ public struct KeyboardView: View {
                 VoxtHaptics.lightImpact()
                 model.openKeyboardMicSettings()
             } label: {
-                HStack(spacing: 3) {
+                HStack(spacing: 2) {
                     Text(K("Keep recording"))
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9.5, weight: .bold))
                 }
-                .foregroundStyle(theme.colors.onInk.color)
-                .padding(.horizontal, 9)
-                .frame(height: 22)
-                .background(Capsule().fill(theme.colors.ink.color))
+                .foregroundStyle(theme.colors.textPrimary.color)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("keyboard.pausedWhileClosed.settings")
@@ -640,20 +637,17 @@ public struct KeyboardView: View {
                 model.dismissPausedWhileClosedPill()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(theme.colors.textSecondary.color)
-                    .frame(width: model.uiLab.designFoundationV2 ? 34 : 22, height: model.uiLab.designFoundationV2 ? 34 : 22)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(theme.colors.textMuted.color)
+                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(K("Dismiss"))
         }
-        .padding(.leading, 10)
-        .padding(.trailing, model.uiLab.designFoundationV2 ? 0 : 5)
-        .frame(height: 30)
-        .background(Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.94) : Color.white.opacity(0.94)))
-        .overlay(Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
-        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("keyboard.pausedWhileClosed")
+        .transition(.opacity)
     }
 
     private func dictionarySuggestionPill(_ suggestion: DictionarySuggestion) -> some View {
@@ -904,7 +898,7 @@ public struct KeyboardView: View {
         .padding(.horizontal, VoxtSpacing.sp3)
     }
 
-    // MARK: - Top-Reclaim Dead-Center Layout (cy = 120 pt, 0 nested cards, 0 jump)
+    // MARK: - Top-Reclaim Dead-Center Layout (cy = 116 pt, 0 nested cards, 0 jump, 0 blur)
 
     private var topReclaimKeyboardBody: some View {
         let isListening = model.stage == .listening
@@ -917,18 +911,17 @@ public struct KeyboardView: View {
             return false
         }()
         let isActiveOrProcessing = isListening || isProcessing
-        let useCapsule = model.uiLab.keyboardRecordingUX == .waveCapsule && isActiveOrProcessing
 
         return ZStack(alignment: .top) {
             if isActiveOrProcessing {
                 topReclaimUpperZone(isProcessing: isProcessing, translating: translating)
-                    .frame(height: 62)
+                    .frame(height: 60)
                     .padding(.top, 10)
                     .padding(.horizontal, 16)
                     .transition(.opacity)
             } else {
                 topBar
-                    .frame(height: 36)
+                    .frame(height: 40)
                     .padding(.top, 8)
                     .padding(.horizontal, 12)
                     .transition(.opacity)
@@ -948,7 +941,7 @@ public struct KeyboardView: View {
                     } else {
                         VoxtIconButton(
                             symbol: "xmark",
-                            style: .glass,
+                            style: .subtle,
                             diameter: 44,
                             accessibilityLabel: K("Cancel")
                         ) {
@@ -960,7 +953,7 @@ public struct KeyboardView: View {
                     Spacer(minLength: 0)
                     if isListening, let rawDevice = model.activeInputDevice {
                         let label = AudioInputDisplay.shortLabel(for: rawDevice)
-                        if !label.isEmpty && model.uiLab.keyboardRecordingUX == .waveOrb {
+                        if !label.isEmpty {
                             HStack(spacing: 4) {
                                 Image(systemName: AudioInputDisplay.symbolName(for: rawDevice))
                                     .font(.system(size: 10.5, weight: .semibold))
@@ -971,25 +964,24 @@ public struct KeyboardView: View {
                             .foregroundStyle(theme.colors.textSecondary.color)
                             .padding(.horizontal, 9)
                             .frame(height: 28)
-                            .background(Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.88) : Color.white.opacity(0.88)))
-                            .overlay(Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
+                            .background(Capsule().fill(theme.isDark ? Color(white: 0.16, opacity: 0.88) : Color.white.opacity(0.88)))
                             .accessibilityIdentifier("keyboard.micBadge")
                         }
                     }
                 }
                 .frame(height: 44)
-                .padding(.top, 98) // centerY = 120 pt
+                .padding(.top, 94) // 94 + 22 = 116.0 pt (exact centerY match with 78×78 orb)
                 .padding(.horizontal, 16)
             } else if model.saved != nil {
                 HStack {
                     Spacer(minLength: 0)
                     if case .failed = model.status {
-                        VoxtIconButton(symbol: "clock", style: .glass, diameter: 44, accessibilityLabel: K("History")) {
+                        VoxtIconButton(symbol: "clock", style: .subtle, diameter: 44, accessibilityLabel: K("History")) {
                             VoxtHaptics.lightImpact()
                             model.openHistory()
                         }
                     } else {
-                        VoxtIconButton(symbol: "trash", style: .glass, diameter: 44, accessibilityLabel: K("Delete")) {
+                        VoxtIconButton(symbol: "trash", style: .subtle, diameter: 44, accessibilityLabel: K("Delete")) {
                             VoxtHaptics.lightImpact()
                             model.discardSaved()
                         }
@@ -1002,52 +994,42 @@ public struct KeyboardView: View {
                     Spacer(minLength: 0)
                 }
                 .frame(height: 44)
-                .padding(.top, 98)
+                .padding(.top, 94)
             }
 
-            // Immutable dead-center primary control: centerY = 120.0 pt in ALL states.
+            // Immutable dead-center primary control: ALWAYS 78×78 circle at top=77 (centerY = 116.0 pt).
             Group {
                 if isListening {
-                    if useCapsule {
-                        KeyboardWaveCapsuleButton(
-                            model: model,
-                            accessibilityLabel: K("Finish")
-                        ) {
-                            VoxtHaptics.mediumImpact()
-                            model.finish()
-                        }
-                    } else {
-                        KeyboardWaveOrbButton(
-                            model: model,
-                            reduceMotion: reduceMotion,
-                            accessibilityLabel: K("Finish")
-                        ) {
-                            VoxtHaptics.mediumImpact()
-                            model.finish()
-                        }
+                    KeyboardWaveOrbButton(
+                        model: model,
+                        reduceMotion: reduceMotion,
+                        accessibilityLabel: K("Finish")
+                    ) {
+                        VoxtHaptics.mediumImpact()
+                        model.finish()
                     }
                 } else if isProcessing {
                     let isPolishing = !translating && !model.rawSpeech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     let stageLabel = !model.waitingMessage.isEmpty
                         ? model.waitingMessage
                         : (translating ? K("Translating…") : (isPolishing ? K("Polishing…") : K("Transcribing…")))
-                    topReclaimProcessingCenter(useCapsule: useCapsule, label: stageLabel)
+                    topReclaimProcessingCenter(label: stageLabel)
                 } else {
                     topReclaimIdleOrb
                 }
             }
-            .padding(.top, useCapsule ? 92 : 81) // 92 + 28 = 120 pt, 81 + 39 = 120 pt
+            .padding(.top, 77) // 77 + 39 = 116.0 pt, bottom = 155.0 pt
 
             if !isActiveOrProcessing {
                 topReclaimNoticeStrip
-                    .frame(height: 30)
-                    .padding(.top, 162)
+                    .frame(height: 24)
+                    .padding(.top, 166) // 11 pt clear air below 155 pt orb, 8 pt above 198 pt dock
                     .padding(.horizontal, 16)
             }
 
             topReclaimDock(isListening: isListening, isProcessing: isProcessing, translating: translating)
                 .frame(height: 44)
-                .padding(.top, 196)
+                .padding(.top, 198)
                 .padding(.horizontal, 12)
         }
         .frame(height: 248, alignment: .top)
@@ -1162,6 +1144,7 @@ public struct KeyboardView: View {
         }
         .onDisappear { touching = false }
         .accessibilityElement()
+        .accessibilityIdentifier("keyboard.idleOrb")
         .accessibilityLabel(K("Speak"))
         .accessibilityHint(K("Tap to start and stop, or hold to speak and release to finish."))
         .accessibilityAction {
@@ -1170,37 +1153,19 @@ public struct KeyboardView: View {
         }
     }
 
-    private func topReclaimProcessingCenter(useCapsule: Bool, label: String) -> some View {
+    private func topReclaimProcessingCenter(label: String) -> some View {
         let obsidianFill: Color = theme.isDark
             ? Color(.sRGB, red: 46.0 / 255.0, green: 46.0 / 255.0, blue: 50.0 / 255.0, opacity: 1.0)
             : Color(white: 0.09)
-        let rimOpacity = theme.isDark ? 0.20 : 0.12
-        return Group {
-            if useCapsule {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .tint(.white)
-                        .controlSize(.small)
-                    Text(label)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-                .padding(.horizontal, 16)
-                .frame(width: 180, height: 56)
-                .background(Capsule().fill(obsidianFill))
-                .overlay(Capsule().strokeBorder(Color.white.opacity(rimOpacity), lineWidth: 0.75))
-            } else {
-                ProgressView()
-                    .tint(.white)
-                    .frame(width: 78, height: 78)
-                    .background(Circle().fill(obsidianFill))
-                    .overlay(Circle().strokeBorder(Color.white.opacity(rimOpacity), lineWidth: 0.75))
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityLabel(label)
+        return ProgressView()
+            .tint(.white)
+            .frame(width: 78, height: 78)
+            .background(Circle().fill(obsidianFill))
+            .shadow(color: Color.black.opacity(theme.isDark ? 0.34 : 0.14), radius: 10, y: 4)
+            .allowsHitTesting(false)
+            .accessibilityElement()
+            .accessibilityIdentifier("keyboard.processingOrb")
+            .accessibilityLabel(label)
     }
 
     @ViewBuilder
@@ -1272,11 +1237,11 @@ public struct KeyboardView: View {
         let keyHeight: CGFloat = 44
         let globeWidth: CGFloat = 52
         let hasExplicitReturnLabel = !(returnKeyTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        let returnWidth: CGFloat = hasExplicitReturnLabel ? 84 : 74
+        let returnWidth: CGFloat = hasExplicitReturnLabel ? 84 : 68
         let isActiveOrProc = isListening || isProcessing
 
-        return VoxtGlassContainer(spacing: 10) {
-            HStack(spacing: 8) {
+        return ZStack {
+            HStack(spacing: 0) {
                 if showsNextKeyboard {
                     #if os(iOS)
                     if let makeNextKeyboardButton {
@@ -1298,69 +1263,9 @@ public struct KeyboardView: View {
                             .font(.system(size: 17, weight: .medium))
                     }
                     #endif
-                } else {
-                    Color.clear.frame(width: globeWidth, height: keyHeight).accessibilityHidden(true)
                 }
 
-                Spacer(minLength: 4)
-
-                if isListening {
-                    VoxtStatusPill(
-                        model.choice == .translate ? K("Translate") : K("Transcribe"),
-                        useGlass: true,
-                        leading: { VoxtRecordingDot() },
-                        trailing: { VoxtElapsedTimer(since: model.startedAt) }
-                    )
-                    .frame(height: 36)
-                } else if isProcessing {
-                    if model.showSlowPolishSkip && model.canUseRawNow {
-                        Button {
-                            VoxtHaptics.mediumImpact()
-                            model.useRawNow()
-                        } label: {
-                            Text(K("Use raw text"))
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(theme.colors.onInk.color)
-                                .padding(.horizontal, 16)
-                                .frame(height: 44)
-                                .background(Capsule().fill(theme.colors.ink.color))
-                        }
-                        .buttonStyle(VoxtTactilePressStyle())
-                        .accessibilityIdentifier("keyboard.useRawNow")
-                    } else {
-                        Text(translating ? K("Translating…") : K("Polishing…"))
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                            .lineLimit(1)
-                    }
-                } else if model.canUndo {
-                    Button {
-                        VoxtHaptics.lightImpact()
-                        model.undo()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.uturn.backward")
-                                .font(.system(size: 13.5, weight: .semibold))
-                            Text(K("Undo"))
-                                .font(.system(size: 14, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(theme.colors.textPrimary.color)
-                        .padding(.horizontal, 16)
-                        .frame(height: 44)
-                        .background(Capsule().fill(theme.colors.keySurface.color))
-                        .overlay(Capsule().strokeBorder(theme.colors.chromeHairline.color, lineWidth: VoxtBorder.hairline))
-                    }
-                    .buttonStyle(VoxtTactilePressStyle())
-                    .accessibilityIdentifier("keyboard.undo")
-                } else {
-                    Text(model.saved != nil && model.status == .ready ? K("Saved in History") : K("Tap to speak"))
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(theme.colors.textSecondary.color)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
+                Spacer(minLength: 0)
 
                 VoxtDockKey(
                     style: returnKeyProminent ? .ink : .standard,
@@ -1387,6 +1292,67 @@ public struct KeyboardView: View {
                 .opacity(isActiveOrProc ? 0.36 : 1.0)
                 .allowsHitTesting(!isActiveOrProc)
             }
+
+            // Strictly centered on keyboard midline regardless of globe / return key widths.
+            Group {
+                if isListening {
+                    HStack(spacing: 6) {
+                        Text(model.choice == .translate ? K("Translate") : K("Transcribe"))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                        VoxtElapsedTimer(since: model.startedAt)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                    .lineLimit(1)
+                } else if isProcessing {
+                    if model.showSlowPolishSkip && model.canUseRawNow {
+                        Button {
+                            VoxtHaptics.mediumImpact()
+                            model.useRawNow()
+                        } label: {
+                            Text(K("Use raw text"))
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(theme.colors.onInk.color)
+                                .padding(.horizontal, 16)
+                                .frame(height: 40)
+                                .background(Capsule().fill(theme.colors.ink.color))
+                        }
+                        .buttonStyle(VoxtTactilePressStyle())
+                        .accessibilityIdentifier("keyboard.useRawNow")
+                    } else {
+                        Text(translating ? K("Translating…") : K("Polishing…"))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                            .lineLimit(1)
+                    }
+                } else if model.canUndo {
+                    Button {
+                        VoxtHaptics.lightImpact()
+                        model.undo()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text(K("Undo"))
+                                .font(.system(size: 14, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                        .padding(.horizontal, 16)
+                        .frame(height: 40)
+                        .background(Capsule().fill(theme.colors.keySurface.color))
+                    }
+                    .buttonStyle(VoxtTactilePressStyle())
+                    .accessibilityIdentifier("keyboard.undo")
+                } else {
+                    Text(model.saved != nil && model.status == .ready ? K("Saved in History") : K("Tap to speak"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .lineLimit(1)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("keyboard.dockCenter")
         }
         .frame(height: keyHeight)
     }
@@ -2003,7 +1969,6 @@ private struct KeyboardWaveOrbButton: View {
         let obsidianFill: Color = theme.isDark
             ? Color(.sRGB, red: 46.0 / 255.0, green: 46.0 / 255.0, blue: 50.0 / 255.0, opacity: 1.0)
             : Color(white: 0.09)
-        let rimOpacity = theme.isDark ? 0.20 : 0.12
 
         Button(action: onFinish) {
             ZStack {
@@ -2028,7 +1993,6 @@ private struct KeyboardWaveOrbButton: View {
                 }
                 .frame(width: 78, height: 78)
                 .clipShape(Circle())
-                .overlay(Circle().strokeBorder(Color.white.opacity(rimOpacity), lineWidth: 0.75))
                 .shadow(color: Color.black.opacity(theme.isDark ? 0.36 : 0.16), radius: 8, y: 3)
             }
             .frame(width: 78, height: 78)
@@ -2044,41 +2008,6 @@ private struct KeyboardWaveOrbButton: View {
                 level = 0
             }
         }
-    }
-}
-
-/// Symmetric in-place 180×56 pt obsidian capsule carrying the wide 3-layer `VoxtSiriWave` (`ΔY = 0 pt`).
-private struct KeyboardWaveCapsuleButton: View {
-    let model: KeyboardModel
-    let accessibilityLabel: String
-    let onFinish: () -> Void
-
-    @State private var level: Float = 0
-
-    var body: some View {
-        VoxtVoiceCaptureCapsule(
-            mode: .recording(levels: [], level: level),
-            width: 180,
-            height: 56,
-            accessibilityLabel: accessibilityLabel,
-            observeScenePhase: false,
-            action: onFinish
-        )
-        .accessibilityIdentifier("keyboard.waveCapsule")
-        .onReceive(model.$status) { status in
-            if case .recording(let next) = status {
-                level = next
-            } else if level != 0 {
-                level = 0
-            }
-        }
-    }
-}
-
-private struct TranscriptContentHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
     }
 }
 
@@ -2116,8 +2045,24 @@ private struct SettlingTranscriptText: View, Animatable {
     }
 }
 
+private extension View {
+    @ViewBuilder
+    func voxtDisableScrollEdgeEffects() -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            self.scrollEdgeEffectHidden(true, for: .all)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+}
+
 /// Leaf view subscribing directly to `model.$liveTranscript` so streaming tokens never
-/// invalidate the surrounding keyboard controls. Uses top-leading alignment and overflow-only top fade.
+/// invalidate the surrounding keyboard controls. Zero blur / zero edge mask so every
+/// visible line stays crisp on iOS 26/27.
 private struct KeyboardLiveTranscriptView: View {
     let model: KeyboardModel
     let staticText: String?
@@ -2130,7 +2075,6 @@ private struct KeyboardLiveTranscriptView: View {
     @State private var settledText: String = ""
     @State private var freshText: String = ""
     @State private var settleProgress: Double = 1.0
-    @State private var contentHeight: CGFloat = 0
 
     init(
         model: KeyboardModel,
@@ -2152,17 +2096,6 @@ private struct KeyboardLiveTranscriptView: View {
     @ViewBuilder
     var body: some View {
         let ink = theme.colors.textPrimary.color.opacity(dimmed ? 0.55 : 1.0)
-        let isOverflowing = contentHeight > 63
-        let maskStops: [Gradient.Stop] = isOverflowing
-            ? [
-                .init(color: .clear, location: 0.0),
-                .init(color: .black, location: 0.22),
-                .init(color: .black, location: 1.0),
-            ]
-            : [
-                .init(color: .black, location: 0.0),
-                .init(color: .black, location: 1.0),
-            ]
 
         Group {
             if text.isEmpty {
@@ -2178,25 +2111,10 @@ private struct KeyboardLiveTranscriptView: View {
                         inkColor: ink,
                         settleProgress: settleProgress
                     )
-                    .background(
-                        GeometryReader { geo in
-                            Color.clear.preference(key: TranscriptContentHeightKey.self, value: geo.size.height)
-                        }
-                    )
                 }
                 .defaultScrollAnchor(.bottom)
-                .onPreferenceChange(TranscriptContentHeightKey.self) { next in
-                    if abs(contentHeight - next) > 0.5 {
-                        contentHeight = next
-                    }
-                }
-                .mask(
-                    LinearGradient(
-                        stops: maskStops,
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
+                .voxtDisableScrollEdgeEffects()
+                .clipped()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

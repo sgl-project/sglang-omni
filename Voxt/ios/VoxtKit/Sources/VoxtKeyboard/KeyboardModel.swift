@@ -291,6 +291,9 @@ public final class KeyboardModel: ObservableObject {
     private var lastPhase: DictationState.Phase?
     private var lastLanguageCheck = Date.distantPast
     private var lastAppearedWriteAt = Date.distantPast
+    #if DEBUG
+    private var isVisualAuditLocked = false
+    #endif
 
     public init(
         channel: DictationChannel?,
@@ -382,6 +385,9 @@ public final class KeyboardModel: ObservableObject {
     /// ongoing host recording/processing, and inserts an answer that finished
     /// while briefly dismissed if the user returned to the same text field.
     public func appear() {
+        #if DEBUG
+        if isVisualAuditLocked { return }
+        #endif
         onScreen = true
         if let channel {
             let nextLab = channel.uiLabConfig()
@@ -2257,4 +2263,32 @@ public final class KeyboardModel: ObservableObject {
         case .failed: show(.failed(state.message))
         }
     }
+
+    #if DEBUG
+    /// Configures deterministic visual-audit state strictly for simulator screenshot/geometry tests.
+    public func configureForVisualAudit(
+        uiLab: UILabConfig = .dreamPreset,
+        language: String = "zh-Hans",
+        status: Status = .ready,
+        stage: Stage? = nil,
+        asrStreamsPartials: Bool = true,
+        liveTranscript: String = "",
+        rawSpeech: String = "",
+        hadLiveTranscript: Bool = false,
+        showPausedWhileClosed: Bool = false,
+        startedAt: Date? = nil
+    ) {
+        self.isVisualAuditLocked = true
+        self.uiLab = uiLab
+        self.language = language
+        self.status = status
+        self.stage = stage
+        self.asrStreamsPartials = asrStreamsPartials
+        self.liveTranscript = liveTranscript
+        self.rawSpeech = rawSpeech
+        self.hadLiveTranscriptInCurrentTake = hadLiveTranscript
+        self.showPausedWhileClosedPill = showPausedWhileClosed
+        self.startedAt = startedAt
+    }
+    #endif
 }
