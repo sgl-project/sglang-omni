@@ -356,7 +356,10 @@ func (a *app) cardWindowFrame(p cardPlacement) mygo.Rectangle {
 		return frame
 	}
 	switch {
-	case a.ov.resultLeft.ok:
+	case a.ov.resultLeft.ok && p.shown && p.previousWidth > 0:
+		// Only a card that already has a frame can reuse its result anchor.
+		// A headless Rewrite box has no native frame yet and must not borrow
+		// the overlay's coordinates.
 		frame.X = a.ov.resultLeft.x
 	case p.shown && p.previousWidth > 0 && p.width > p.previousWidth && (p.previousMode == ovRecording || p.previousMode == ovAnswer):
 		// The measured controls can widen a compact result once. Grow from its
