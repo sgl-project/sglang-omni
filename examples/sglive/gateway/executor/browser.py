@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import datetime
 import os
 import re
@@ -13,6 +14,7 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from typing import Literal, Protocol
 
 import httpx
+from gateway import config
 from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
     ANNOTATE_JS,
@@ -523,6 +525,40 @@ class OwnedNativeObservation:
         return await self.capture_source.capture(deadline, required=required)
 
 
+async def capture_viewport(
+    page: Page, timeout_ms: float | None = None
+) -> tuple[bytes, float]:
+    """Return the visible JPEG and the number of image pixels per CSS pixel."""
+    zoom = 1.0
+    if config.settings.browser_profile and STYLE != "tick":
+        try:
+            async with asyncio.timeout(
+                timeout_ms / 1000 if timeout_ms is not None else 30
+            ):
+                # The gateway's desktop browser context uses device scale 1.
+                zoom, scrolled = await page.evaluate(
+                    "[window.devicePixelRatio, window.scrollX || window.scrollY]"
+                )
+                if zoom != 1 and scrolled:
+                    # Playwright clips at the CSS scroll offset. Chromium expects image pixels.
+                    session = await page.context.new_cdp_session(page)
+                    try:
+                        frame = await session.send(
+                            "Page.captureScreenshot",
+                            {"format": "jpeg", "quality": 70},
+                        )
+                        return base64.b64decode(frame["data"]), zoom
+                    finally:
+                        await session.detach()
+                else:
+                    pass
+        except TimeoutError:
+            raise PlaywrightError("Viewport capture timed out") from None
+    else:
+        pass
+    return await page.screenshot(type="jpeg", quality=70, timeout=timeout_ms), zoom
+
+
 class WaitCapture:
     """A single-attempt capture, with navigation tracked until handoff."""
 
@@ -533,6 +569,7 @@ class WaitCapture:
         self.revision = 0
         self.capture_revision = -1
         self.started_at = 0.0
+        self.browser_zoom = 1.0
 
     @contextmanager
     def track(self):
@@ -559,9 +596,7 @@ class WaitCapture:
             remaining_ms = (deadline - started_at) * 1000
             if remaining_ms <= 0 or self.revision != revision:
                 return None
-            jpeg = await self.page.screenshot(
-                type="jpeg", quality=70, timeout=remaining_ms
-            )
+            jpeg, self.browser_zoom = await capture_viewport(self.page, remaining_ms)
         except PlaywrightError:
             return None
         if self.revision != revision:
@@ -806,7 +841,8 @@ class BrowserActions:
         else:
             pass
         await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
-        return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
+        jpeg, self.browser_zoom = await capture_viewport(self.page, 2000)
+        return jpeg
 
     async def screenshot(self) -> bytes:
         if MACOS:
@@ -831,7 +867,8 @@ class BrowserActions:
             self.load_stopped = True
         else:
             pass
-        return await self.page.screenshot(type="jpeg", quality=70)
+        jpeg, self.browser_zoom = await capture_viewport(self.page)
+        return jpeg
 
     def check_typing(self, page: Page, generation: int) -> None:
         if (
@@ -1168,16 +1205,22 @@ class BrowserActions:
 
     async def draw_strokes(self, path: str, missing: str) -> bool:
         """Draws a part of the path if it may be drawn there; whether it had any line."""
-        strokes = await self.page.evaluate(STROKES_JS, path)
+        image_strokes = await self.page.evaluate(STROKES_JS, path)
         width, height = self.image_size
         if not all(
             0 <= x <= width and 0 <= y <= height
-            for stroke in strokes
+            for stroke in image_strokes
             for x, y in stroke
         ):
             raise PlaywrightError(
                 f"the path leaves the screenshot, which is {width} wide and {height} high, so {missing}"
             )
+        zoom = self.browser_zoom
+        strokes = (
+            image_strokes
+            if zoom == 1
+            else [[(x / zoom, y / zoom) for x, y in stroke] for stroke in image_strokes]
+        )
         # Note (Jiaxin Deng): a small closed stroke on a button is a click on it, so no stroke may start on one.
         if not await self.page.evaluate(ON_AREA_JS, [stroke[0] for stroke in strokes]):
             raise PlaywrightError(
@@ -1207,11 +1250,11 @@ class BrowserActions:
                     now = time.monotonic()
                     if corner is not None and now - shown_at >= PEN_SHOWN_EVERY_S:
                         shown_at = now
-                        self.show_pen((corner[0] + x, corner[1] + y))
+                        self.show_pen((corner[0] + x * zoom, corner[1] + y * zoom))
         if corner is not None and strokes:
-            x, y = strokes[-1][-1]
+            x, y = image_strokes[-1][-1]
             self.show_pen((corner[0] + x, corner[1] + y))
-        if is_first and not await self.shows_line(strokes):
+        if is_first and not await self.shows_line(image_strokes):
             raise PlaywrightError(
                 "there is no line where the pen went, so the drawing was stopped; "
                 "look at the screenshot, and choose the pen tool if it is not chosen"

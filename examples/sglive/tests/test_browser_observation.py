@@ -6,12 +6,14 @@ import io
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import create_autospec
 
 import httpx
 import pytest
+from gateway import config
 from gateway.executor import browser, executor, model, wait
 from gateway.executor.executor import Executor, Tabs
 from gateway.executor.prefill import FramePrefill
@@ -1597,6 +1599,63 @@ def test_streaming_log_finishes_before_step_cap(monkeypatch):
             assert len(decisions) < 25
             cap_at = pressure.index(wait.MAX_WAIT_PRESSURE)
             assert all(value == wait.MAX_WAIT_PRESSURE for value in pressure[cap_at:])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("zoom", [1, 1.25, 1.5, 2])
+def test_zoomed_profile_clicks_the_mark_in_the_scrolled_screenshot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, zoom: float
+) -> None:
+    """Page zoom displaced the screenshot after scrolling and sent its pixels straight to the mouse."""
+    monkeypatch.setattr(
+        config,
+        "settings",
+        executor.settings.model_copy(update={"browser_profile": str(tmp_path)}),
+    )
+
+    async def run() -> None:
+        async with async_playwright() as playwright:
+            context = await playwright.chromium.launch_persistent_context(
+                str(tmp_path),
+                channel="chromium",
+                viewport=executor.VIEWPORT,
+                offline=True,
+                args=["--disable-gpu"],
+            )
+            try:
+                settings = context.pages[0]
+                await settings.goto("chrome://settings/appearance")
+                await settings.locator('select:has(option[value="1.5"])').select_option(
+                    value=str(zoom), timeout=5000
+                )
+                page = await context.new_page()
+                await page.set_content(
+                    """<body style="height:1600px"><button style="position:absolute;left:460px;top:200px;
+                    width:60px;height:40px;border:none;background:black" onclick="this.textContent='Hit'"></button>
+                    <script>scrollTo(0,64)</script>"""
+                )
+                runner = runner_for(page)
+                with Image.open(io.BytesIO(await runner.screenshot())) as image:
+                    assert image.size == (1280, 800)
+                    mark = (
+                        image.convert("L")
+                        .point(lambda p: 255 if p < 64 else 0)
+                        .getbbox()
+                    )
+                    assert mark is not None
+                    left, top, right, bottom = mark
+                    x, y = (left + right) / 2, (top + bottom) / 2
+                    assert (x, y) == pytest.approx(
+                        (490 * zoom, (220 - 64) * zoom), abs=1
+                    )
+                    gx, gy = round(x * 1000 / image.width), round(
+                        y * 1000 / image.height
+                    )
+                await runner.execute(runner.read_action(f"click {gx} {gy} Mark"))
+                assert await page.locator("button").text_content() == "Hit"
+            finally:
+                await context.close()
 
     asyncio.run(run())
 

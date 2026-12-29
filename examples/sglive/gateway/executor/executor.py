@@ -317,6 +317,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     image_size: tuple[int, int] = field(
         default_factory=lambda: (VIEWPORT["width"], VIEWPORT["height"])
     )
+    browser_zoom: float = field(default=1.0, init=False)
     claude: anthropic.AsyncAnthropic | None = None
     http: httpx.AsyncClient | None = None
     # Confirmed actions; a confirmation for the same target again says so.
@@ -870,6 +871,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                     if pending is not None:
                         shot = pending[1].data
+                        self.browser_zoom = pending[0].browser_zoom
                         observed_at = pending[0].started_at
                     elif settled_shot is not None and self.page is settled_page:
                         shot = settled_shot
@@ -2026,11 +2028,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             await self.snap(action)
                         if action["action"] == "draw":
                             action["path"] = await self.drawing_path(
-                                client, task, action["element"], self.pixel(action)
+                                client,
+                                task,
+                                action["element"],
+                                self.image_pixel(action),
                             )
                         await accept()
                         action_id += 1
-                        pixel = self.pixel(action) if "x" in action else None
+                        pixel = self.image_pixel(action) if "x" in action else None
                         if pixel is None or not all(
                             0 <= action[axis] <= 1000 for axis in ("x", "y")
                         ):
@@ -2044,7 +2049,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         pixel_end = None
                         desktop_end_point = None
                         if action["action"] == "drag":
-                            pixel_end = self.pixel(
+                            pixel_end = self.image_pixel(
                                 {"x": action["to_x"], "y": action["to_y"]}
                             )
                             if not all(
