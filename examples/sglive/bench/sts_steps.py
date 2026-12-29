@@ -225,4 +225,7 @@ async def main(runs, *models):
                 print("    miss", miss[:200], flush=True)
 
 
+# The miss lines quote the model's text, often Chinese; written to a file or a pipe on Windows, stdout would otherwise
+# use the locale encoding and the first such line would end the bench with an error.
+sys.stdout.reconfigure(encoding="utf-8")
 asyncio.run(main(*sys.argv[1:]))

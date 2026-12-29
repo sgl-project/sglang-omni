@@ -74,4 +74,16 @@ std::pair<mx::array, mx::array> KVCache::Filled() const {
           mx::slice(*values_, {0, 0, 0, 0}, stop)};
 }
 
+void KeepCacheRows(std::vector<DecoderLayerCache> &caches,
+                   const mx::array &rows) {
+  for (auto &cache : caches) {
+    cache.self_attention.KeepRows(rows);
+    if (cache.cross_keys.has_value()) {
+      cache.cross_keys = mx::take(*cache.cross_keys, rows, 0);
+      cache.cross_values = mx::take(*cache.cross_values, rows, 0);
+    } else {
+    }
+  }
+}
+
 } // namespace omni_common

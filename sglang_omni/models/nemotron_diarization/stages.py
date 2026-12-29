@@ -140,11 +140,12 @@ class DiarizationWorker:
     ) -> None:
         self.model = model
         self.device = device
-        self.device_module = torch.get_device_module(
-            platforms.current_platform.device_type
+        device_type = platforms.current_platform.device_type
+        self.device_module = (
+            None if device_type == "cpu" else torch.get_device_module(device_type)
         )
         self.live_sessions = LiveSessions(model, device, max_live_sessions)
-        if max_concurrency > 1:
+        if self.device_module is not None and max_concurrency > 1:
             # note (Richard Wang): One stream per thread, matching cuBLAS per-stream workspaces.
             self.thread_streams = local()
             self.loaded = self.device_module.Event()
@@ -157,7 +158,10 @@ class DiarizationWorker:
     @contextmanager
     def compute_context(self) -> Iterator[None]:
         """Run one step and settle its device work before the task can move."""
-        if self.thread_streams is None:
+        if self.device_module is None:
+            yield
+            return
+        elif self.thread_streams is None:
             stream = self.device_module.current_stream(self.device)
             context = nullcontext()
         else:

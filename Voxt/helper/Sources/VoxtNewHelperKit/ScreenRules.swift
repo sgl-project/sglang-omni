@@ -13,6 +13,7 @@ public protocol ScreenTree {
     func string(_ element: Element, _ attribute: String) -> String?
     func number(_ element: Element, _ attribute: String) -> Int?
     func elements(_ element: Element, _ attribute: String) -> [Element]?
+    func element(_ element: Element, _ attribute: String) -> Element?
     /// The element's place in global points.
     func rect(_ element: Element) -> CGRect?
 }
@@ -104,6 +105,12 @@ public enum ScreenRules {
         "AXPopUpButton": "Dropdown",
     ]
 
+    /// What a look calls the kind of an element; nil: it is no control.
+    static func kind(role: String, subrole: String) -> String? {
+        // Note (Jiaxin Deng): macOS 27 calls some switches buttons.
+        role == "AXButton" && subrole == "AXSwitch" ? "checkbox" : roles[role]
+    }
+
     /// text on one line, at most limit characters (Unicode scalars, as Python counts).
     public static func oneLine(_ text: String, limit: Int) -> String {
         let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -159,9 +166,9 @@ public enum ScreenRules {
     /// disabled, a password field, without a name, or off display.
     private static func read<T: ScreenTree>(_ element: T.Element, role: String, in tree: T, display: CGRect) -> ScreenControl? {
         // Note (Jiaxin Deng): a text area has no AXEnabled, for example the document in TextEdit; only an explicit 0 is disabled.
-        guard let kind = roles[role], (tree.number(element, "AXEnabled") ?? 1) != 0 else { return nil }
+        guard roles[role] != nil, (tree.number(element, "AXEnabled") ?? 1) != 0 else { return nil }
         let subrole = tree.string(element, "AXSubrole") ?? ""
-        guard subrole != "AXSecureTextField" else { return nil }
+        guard let kind = kind(role: role, subrole: subrole), subrole != "AXSecureTextField" else { return nil }
         let name = label(element, role: role, subrole: subrole, in: tree)
         // size.width, not width: CGRect hides a negative size.
         guard !name.isEmpty, let place = tree.rect(element), place.size.width > 0, place.size.height > 0 else { return nil }
@@ -175,6 +182,12 @@ public enum ScreenRules {
                                      limit: Int = maxName) -> String {
         for attribute in ["AXTitle", "AXDescription", "AXPlaceholderValue"] {
             let name = oneLine(tree.string(element, attribute) ?? "", limit: limit)
+            if !name.isEmpty { return name }
+        }
+        // Note (Jiaxin Deng): the switches of System Settings have their name only in the text beside them. Another role
+        // could be a field, whose value is not for the model.
+        if let title = tree.element(element, "AXTitleUIElement"), tree.string(title, "AXRole") == "AXStaticText" {
+            let name = oneLine(tree.string(title, "AXValue") ?? tree.string(title, "AXTitle") ?? "", limit: limit)
             if !name.isEmpty { return name }
         }
         return subroleNames[subrole] ?? unnamed[role] ?? ""

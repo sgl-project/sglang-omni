@@ -35,6 +35,7 @@ EXPECTED_APPS = {
     "切换到 Chrome": CHROME_NAMES,
     "启动浏览器": CHROME_NAMES + EDGE_NAMES + FIREFOX_NAMES,
 }
+EXPECTED_KEYS = {"帮我换一行": "Enter", "保存一下": "Control+s"}
 # (session, words, expected action or tuple of actions, optional expected text)
 CASES = [
     (OPENED, "第一条。", "type_text"),
@@ -128,6 +129,25 @@ CASES += [
     for case in ((TYPING, english, expected), (ENGLISH_TYPING, chinese, expected))
 ]
 
+# A name, a label or a linking word in front of the text. qwen3 14B and 30B and gemma4 12B gave it as the skip,
+# which leaves it out of the text once the skip is taken without the word list.
+CASES += [
+    (TYPING, "老王，明天开会。", "type_text"),
+    (TYPING, "标题：季度总结", "type_text"),
+    (TYPING, "注意：下午停电。", "type_text"),
+    (TYPING, "备注：客户要求周五前交付。", "type_text"),
+    (TYPING, "另外，报销单还没交。", "type_text"),
+    (TYPING, "对了，记得带伞。", "type_text"),
+    (TYPING, "总之，这个方案可行。", "type_text"),
+    (TYPING, "第一，预算不够。", "type_text"),
+    (ENGLISH_TYPING, "Bob, call me back.", "type_text"),
+    (ENGLISH_TYPING, "PS: bring the charger.", "type_text"),
+    (ENGLISH_TYPING, "Note: the server is down.", "type_text"),
+    (ENGLISH_TYPING, "Reminder: pay rent on Friday.", "type_text"),
+    (ENGLISH_TYPING, "Subject: quarterly review", "type_text"),
+    (ENGLISH_TYPING, "By the way, the build is green.", "type_text"),
+    (ENGLISH_TYPING, "Please call me back tomorrow.", "type_text"),
+]
 CASES += [
     (TYPING, "帮我挑西瓜的师傅很热心。", "type_text"),
     (
@@ -142,6 +162,9 @@ CASES += [
 @patch.multiple(router, **route_run.build_router_config("windows"))
 async def main() -> int:
     """Report each Notepad case and return 1 if any route is wrong or falls back."""
+    # The lines quote Chinese dictation; written to a file or a pipe on Windows, stdout would otherwise use the locale
+    # encoding and the first such line would end the report with an error.
+    sys.stdout.reconfigure(encoding="utf-8")
     base_url = (
         os.environ.get("EXECUTOR_BASE_URL") or route_run.DEFAULT_EXECUTOR_URL
     ).rstrip("/")
@@ -180,6 +203,8 @@ async def main() -> int:
                 expected_args = {"text": expected_text[0] if expected_text else text}
             elif expected == "open_app":
                 expected_args = {"name": EXPECTED_APPS[text]}
+            elif expected == "press_key":
+                expected_args = {"key": EXPECTED_KEYS[text]}
             else:
                 expected_args = {}
             if isinstance(expected, tuple):

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import string
+import sys
 
 import httpx
 from gateway.executor.actions import TOOL_CALL, parse_tool_call
@@ -12,8 +14,22 @@ from gateway.executor.browser import shortcut_key_names
 from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
-from gateway.executor.requests import executor_headers, with_reasoning
-from gateway.session.phrases import DICTATION_THANKS
+from gateway.executor.requests import (
+    MODEL_TIMING,
+    executor_headers,
+    least_reasoning,
+    model_call,
+    with_call_id,
+    with_reasoning,
+)
+from gateway.model_profiles import model_profile
+from gateway.session.phrases import (
+    DICTATION_MENTION,
+    DICTATION_THANKS,
+    OWN_NAME,
+    in_simplified,
+    split_last_sentence,
+)
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 
 # Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
@@ -90,6 +106,67 @@ MESSAGE_THANKS_RULE = (
     'praise belong in the message. For example, "Dear Jo," followed by "Thanks, that works for me." '
     'or "小张你好，" followed by "谢谢你帮我搬家。" calls for dictate.'
 )
+# Note (Jiaxin Deng): httpx limits only the silence between two pieces, so a server that kept sending a little held a request forever.
+ROUTE_LIMIT_S = 60
+
+# Always part of the prompt, also before the first request, so that the warm-up and every request share one prefix.
+LOOK_BACK_RULE = (
+    "\nlook_back of look: yes for words that leave something out that only the session holds: they point back "
+    "(the same again, that one, also for her, 再来一个, 跟刚才一样, 那周六呢), correct or continue an earlier request, "
+    "name something without saying what it is, or use a value without giving it, because it was said, set or found "
+    "before (as loud as the TV, the number I gave you, my brother's birthday, 跟车库一样的密码). The agent that sees the "
+    "screen gets the earlier requests only with yes; without them it would have to guess. no when the words give "
+    "every value themselves, or ask for what the page shows. When unsure, yes."
+)
+# One tool with an answer, as Qwen4-35B often wrote a second tool of this name as an argument of look.
+LOOK_TOOL = tool(
+    "look",
+    "Hand the request to the agent that sees the screen",
+    {
+        "look_back": {
+            "type": "string",
+            "description": "yes when the words need the earlier requests of the session, otherwise no",
+        }
+    },
+)
+SYSTEM_VOLUME_TOOL = tool(
+    "system_volume",
+    "Change the default output volume or mute state only for the whole computer. "
+    "Use look when the target is an app, website, tab, microphone, or system settings. "
+    "For follow-ups, use the audio target established in the conversation.",
+    {
+        "operation": {
+            "type": "string",
+            "description": "set, increase, decrease, mute, or unmute",
+        },
+        "percent": {
+            "type": "string",
+            "description": "Digits for the target percent (set) or the number of percentage points (increase/decrease). "
+            "Leave empty for mute, unmute, or a relative request with no stated amount.",
+        },
+        "amount_text": {
+            "type": "string",
+            "description": "For increase/decrease, copy the exact words stating the amount from the latest request. "
+            "Leave empty for a little, a bit, 一点, other unspecified amounts, or any other operation.",
+        },
+        "rest": {
+            "type": "string",
+            "description": "Any other requested work, or an empty string",
+        },
+    },
+)
+DEFAULT_VOLUME_STEP_PERCENT = 5
+
+# Exact stop words never get here: is_stop ends the task as soon as they are transcribed.
+STOP_TASK_RULE = (
+    "\nstop: you are doing a task now, and the user tells you to end it right away, in any wording or language, and asks "
+    "for nothing else (算了不用了, 先到这儿吧, 剩下的我自己来, forget it, that's enough, leave it, I'll do it myself). For such "
+    "words this comes before the rule for ignore. It is not stop when the words are for another person, named or not: "
+    "ignore. Nor when they say what to do now, how to go on differently, or when to finish later (算了，改搜 vLLM; not that "
+    "one, the second; 做完这个再停), or when what should end is something on the {target} and not your task (让音乐停下, pause "
+    "the video, cancel the download): look. Thanks, praise and agreement do not end the task."
+)
+STOP_TASK_TOOL = tool("stop", "End the task you are doing now", {})
 
 
 # Note (Yihao Quan): several rules of router_prompt claim the same words. For a dictated question Qwen3.8-27B followed look, and for thanks DeepSeek followed dictate. This prompt describes each tool once.
@@ -117,6 +194,82 @@ def dictation_prompt(desktop: bool) -> str:
         "them to do or stop something here, telling them what the user does right now (come in and sit down, 我马上过来, "
         "leave it over there, 不要辣的)."
     )
+
+
+# Added only for words that mention dictation, so every other request keeps its prompt.
+START_DICTATION_RULE = (
+    "\nstart_dictation_mode: the user tells you to turn on dictation mode now, in any wording (turn dictation on, "
+    "switch to dictation, 打开听写, 帮我开一下听写). In that mode everything they say next is typed. When text to type "
+    "follows in the same words, pass in skip the instruction at the start, copied exactly; otherwise an empty string. "
+    "This comes before the other rules, but it is not for words that only mention dictation: a question about it (how do "
+    "I turn on dictation), a setting, button, page or file with that name, a remark, a text to type, turning it off, or "
+    "not wanting it."
+)
+START_DICTATION_TOOL = tool(
+    "start_dictation_mode",
+    "Turn on dictation mode, which types everything the user says next",
+    {
+        "skip": {
+            "type": "string",
+            "description": "The instruction at the start, when text to type follows it",
+        }
+    },
+)
+STOP_DICTATION_PROMPT = (
+    "The user of a {target} is in dictation mode: what they say is typed as it is. The words are a speech transcript, so "
+    "names can be misheard (for example {vocabulary}). The next words mention dictation. Call exactly one tool.\n"
+    "stop_dictation_mode: the words, or the end of them, tell you to turn dictation mode off now, in any wording (turn "
+    "dictation off, that is enough dictation, 关掉听写, 听写到这里). Pass in command that instruction, copied exactly up to "
+    "the end of the words, without the text before it.\n"
+    "type_words: anything else. The words are part of the text: a statement or a question about dictation (how do I turn "
+    "dictation off), a quotation, a button or a setting with that name, a step in written instructions (press the button "
+    "to end dictation), a plan for later, telling someone else. When you are not sure, call type_words."
+)
+STOP_DICTATION_TOOLS = [
+    tool(
+        "stop_dictation_mode",
+        "Turn off dictation mode",
+        {
+            "command": {
+                "type": "string",
+                "description": "The instruction at the end of the words, copied exactly",
+            }
+        },
+    ),
+    tool("type_words", "Type the words as part of the text", {}),
+]
+
+
+def text_after(text: str, command: str) -> str:
+    """The words after the command that text starts with, or nothing when the model did not copy the command."""
+    command = command.strip(" ，,。.:：!！")
+    rest = text[len(command) :]
+    if (
+        not command
+        or text[: len(command)].casefold() != command.casefold()
+        or (rest[:1] in ASCII_WORD_CHARS and command[-1] in ASCII_WORD_CHARS)
+    ):
+        return ""
+    else:
+        # A dot after a space can start a word such as .NET.
+        return rest.lstrip(".").lstrip(" ，,。:：!！").rstrip()
+
+
+def text_before(text: str, command: str) -> str | None:
+    """The words before the command that text ends with, or None when the model did not copy the command."""
+    marks = " ，,。.:：!！?？"
+    text, command = text.rstrip(marks), command.strip(marks)
+    before = text[: len(text) - len(command)]
+    if (
+        not command
+        or text[len(before) :].casefold() != command.casefold()
+        or (
+            before and before[-1] in ASCII_WORD_CHARS and command[0] in ASCII_WORD_CHARS
+        )
+    ):
+        return None
+    else:
+        return before.rstrip()
 
 
 def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
@@ -171,6 +324,17 @@ def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
                 {"index": {"type": "integer", "description": "Tab number"}},
             ),
         )
+    if (
+        desktop
+        and not CLIENT
+        and (
+            (not macos and sys.platform == "win32")
+            or (macos and sys.platform == "darwin")
+        )
+    ):
+        tools.append(SYSTEM_VOLUME_TOOL)
+    else:
+        pass
     return tools
 
 
@@ -209,7 +373,7 @@ DICTATE_PREFIX = POLITE + r"(?:再|接着|继续)?"
 # note (XinhhD): What follows 输入框 (input field) or 输入法 (input method) distinguishes them from typing 框架 or 法语.
 INPUT_FIELD_OR_METHOD = re.compile(
     DICTATE_PREFIX
-    + r"输入(?:框[里内中填]|法(?:切换|[切换改][到回成]|改为)|[框法](?:在|的|怎么|如何))"
+    + r"输入(?:框[里内中填]|法(?:切换|[切换改][到回成]|改为)|[框法](?:在|的|是|有|怎么|如何))"
 )
 DICTATE = re.compile(
     DICTATE_PREFIX
@@ -233,8 +397,9 @@ TYPE_THEN_ACT = re.compile(
     + r"(?:一下|键|它|(?:这个|当前)?(?:文件|文档|窗口))?[。.!！\s]*$",
     re.IGNORECASE | re.DOTALL,
 )
+ENGLISH_TYPE_PREFIX = r"^(?:please\s+)?(?:type|write|enter|put\s+down)\s+"
 ENGLISH_TYPE_THEN_ACT = re.compile(
-    r"^(?:please\s+)?(?:type|write|enter|put\s+down)\s+\S.*(?:,|\band|\bthen)\s+"
+    ENGLISH_TYPE_PREFIX + r"\S.*(?:,|\band|\bthen)\s+"
     r"(?:(?:press|hit)\s+(?:the\s+)?(?:enter|return|send|submit|save)(?:\s+(?:key|button))?"
     rf"|(?:press|hit)\s+{SHORTCUT}(?:\s+to\s+(?:save|send|submit|close)(?:\s+(?:it|this|the\s+(?:file|document|window|note|message)))?)?"
     r"|(?:save|send|submit|close)(?:\s+(?:it|this|(?:the|this)\s+(?:file|document|window|note|message)))?)"
@@ -433,6 +598,328 @@ def is_dictating(log: list[str]) -> bool:
     )
 
 
+async def ask_router(
+    http: httpx.AsyncClient, base_url: str, body: dict[str, object]
+) -> object:
+    try:
+        async with model_call("route") as call_id, asyncio.timeout(ROUTE_LIMIT_S):
+            response = await http.post(
+                f"{base_url}/chat/completions",
+                json=with_call_id(body, call_id, base_url),
+                headers=executor_headers(),
+            )
+            timing = MODEL_TIMING.get()
+            if timing is not None:
+                timing.text_received()
+    except TimeoutError as exc:
+        raise httpx.ReadTimeout(
+            f"The model did not finish its answer in {ROUTE_LIMIT_S} s"
+        ) from exc
+    return response.raise_for_status().json()
+
+
+DIRECT_QUESTION = re.compile(
+    r"^\s*(?:(?:hey|hi|hello)\s+|(?:请问|你好|顺便问一下|想问一下)[，, ]*)?"
+    rf"{OWN_NAME}\s*[,，:：!！、.。]?\s*"
+    r"((?!\s)(?:[^,，、;；:：。.!！?？“”\"「」\n]|(?<=\d)\.(?=\d))+[。.!！?？]?)\s*$",
+    re.IGNORECASE,
+)
+QUESTION_PROMPT = (
+    "Classify the whole utterance before answering. Output PASS if it is more than one question, "
+    "addresses anyone else (even by a title without punctuation), quotes someone or asks you to do "
+    "anything, including what to say or how to format an answer. Output PASS if an answer could "
+    "depend on a particular person, task, screen, place or "
+    "current facts. Otherwise, for a single self-contained arithmetic or general knowledge question, "
+    "output ANSWER: followed by just the value, name or short fact in the question's language. Never "
+    "report an action or speak as the assistant. If uncertain output PASS."
+)
+
+
+async def answer_side_question(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    question: str,
+    reasoning: str | None,
+) -> str | None:
+    """Answer from the question alone. This request gets no tools, screen or task history."""
+    # Answering “type how many days are in a year” would also discard the queued request.
+    text = in_simplified(question)
+    if (
+        re.match(ENGLISH_TYPE_PREFIX, text, re.IGNORECASE | re.ASCII)
+        or (DICTATE.match(text) and not INPUT_FIELD_OR_METHOD.match(text))
+        or re.fullmatch(POLITE + r"把.+打出来[。.!！?？]?", text)
+    ):
+        return None
+    body = {
+        "model": model,
+        "max_tokens": 80,
+        "temperature": 0,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": [
+            {"role": "system", "content": QUESTION_PROMPT},
+            {"role": "user", "content": question},
+        ],
+    }
+    try:
+        reply = await ask_router(
+            http, base_url, with_reasoning(body, reasoning, base_url)
+        )
+    except (httpx.HTTPError, ValueError):
+        return None
+    match reply:
+        case {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": str(content)} as message,
+                }
+            ]
+        } if not message.get("tool_calls"):
+            match = re.fullmatch(r"ANSWER:[ \t]*([^\r\n<>{}]{1,192})", content.strip())
+            answer = match[1].strip() if match else ""
+            # A requested phrase echoed back could look like a report that the task stopped or succeeded.
+            phrase = answer.rstrip("。.!！").casefold()
+            if (
+                not answer
+                or answer.upper() == "PASS"
+                or answer.endswith(("?", "？"))
+                or (not phrase.isdecimal() and phrase in question.casefold())
+            ):
+                return None
+            else:
+                return answer
+        case _:
+            return None
+
+
+# Note (Jiaxin Deng): a second request, only for words the router ignored. As one more tool of the router it changed other
+# routes, and Qwen4-35B wrote its sentence as plain text instead of calling the tool.
+SPOKEN_TO_PROMPT = (
+    "You are SGLive (小助手), a voice agent that operates the user's {target}: it opens pages and apps, clicks, types "
+    "and searches. The microphone hears everything in the room, and you are doing nothing now. Decide whom the newly "
+    "heard words are for.\n"
+    "First, output PASS when they name or greet anyone who is not SGLive or 小助手, such as 小周, 宝贝, 大家, Tom or "
+    "Sarah, are about he, she or they, or fit a person or a phone call better than a computer agent.\n"
+    "Output PASS also for a remark, thanks, praise, agreement, a filler, a request to do something, a question about "
+    "people, plans, things or facts, and words that repeat your own last answer, whose sound can come back.\n"
+    "Only a greeting or a question to you about yourself is left: whether you are there or can hear, who you are, what "
+    "you can do, what you are doing, what you just did, or why it went wrong. For those output ANSWER: followed by one "
+    "short sentence in the language of the heard words, whatever the language of the session. Say what was done only "
+    "when the session shows it, otherwise that there is nothing yet. Never say that you will do something, and never "
+    "ask a question. If uncertain output PASS."
+)
+SPOKEN_TO_ANSWER = re.compile(
+    r"\s*ANSWER[ \t]*[:：][ \t]*([^\r\n<>{}]{1,192})\s*", re.IGNORECASE
+)
+# Nothing would wait for the reply to a question such as “有什么可以帮你的吗？” at the end.
+LAST_QUESTION = re.compile(r"[，,]?[^。.!！?？，,]*[?？]\s*$")
+
+
+async def answer_when_spoken_to(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    text: str,
+    log: list[str],
+    reasoning: str | None,
+) -> str | None:
+    """A short answer to words that are for SGLive itself, or None when they are not."""
+    target = (
+        ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
+    )
+    session = "\n".join(log) or "(nothing yet)"
+    # The Chinese name in the prompt drew a Chinese answer to English words.
+    language = "in Chinese" if re.search(r"[\u3400-\u9fff]", text) else "not in Chinese"
+    body = {
+        "model": model,
+        "max_tokens": 120,
+        "chat_template_kwargs": {"enable_thinking": False},
+        **(
+            {}
+            if model_profile(model).anthropic_api
+            else {"temperature": 0, "priority": 100}
+        ),
+        "messages": [
+            {"role": "system", "content": SPOKEN_TO_PROMPT.format(target=target)},
+            {
+                "role": "user",
+                "content": f'Session so far:\n{session}\nHeard now, {language}: "{text}"',
+            },
+        ],
+    }
+    body = with_reasoning(body, reasoning or least_reasoning(model), base_url)
+    try:
+        reply = await ask_router(http, base_url, body)
+    except (httpx.HTTPError, ValueError):
+        return None
+    match reply:
+        case {
+            "choices": [
+                {
+                    "finish_reason": "stop" | "end_turn",
+                    "message": {"content": str(content)} as message,
+                }
+            ]
+        } if not message.get("tool_calls"):
+            found = SPOKEN_TO_ANSWER.fullmatch(content.split("</think>")[-1])
+            answer = LAST_QUESTION.sub("", found[1]).strip() if found else ""
+            is_pass = answer.rstrip("。.!！").upper() == "PASS"
+            return None if is_pass or not re.search(r"\w", answer) else answer
+        case _:
+            return None
+
+
+WRITTEN_IGNORE = re.compile(r'\s*(?:ignore|\{\s*"tool"\s*:\s*"ignore"\s*\})\s*')
+
+TASK_WORDS = ("change", "stop", "progress", "other", "ignore")
+TASK_PROMPT = (
+    "You listen while an agent does one task on the user's {target}. The microphone hears everything in the room. The "
+    "agent does only this task until it is done or stopped. Decide what the newly heard words are to this task. They are "
+    "a speech transcript, so a word can be misheard (for example {vocabulary}). Answer with exactly one word: change, "
+    "stop, progress, {resume_option}other or ignore.\n"
+    "change: the words say how this task should be done or what it should produce: a correction, a detail, a limit, an "
+    "addition, a next part, a question about what the task finds, or giving it up for something else that they name.\n"
+    "stop: the user wants the task to end and names nothing to do instead.\n"
+    "progress: the user asks how far the task is.\n"
+    "other: a request to the computer that has nothing to do with this task.\n"
+    "ignore: not meant for the agent: talk with a person who is there or on the phone, a remark, thoughts, thanks, a filler.\n"
+    "Judge by the task and not by the form of the words: a short phrase that fits into the task is a change, and a "
+    "command that only a person could follow is ignore. When it is unclear whether the words concern the task, ignore."
+)
+RESUME_QUESTION_RULE = (
+    '\nThe original task is paused after a failed change. The agent has asked "Would you like to resume the original task?" '
+    'Answer resume only for clear permission to continue that task unchanged, such as "continue", "yeah" or "继续吧". '
+    "Answer stop if the user declines, change for a correction or retry, and ignore for an uncertain answer or side conversation."
+)
+PAUSED_TASK_VERDICT = re.compile(
+    r'\s*(?:([a-z]+)[.!。]?|\{\s*"tool"\s*:\s*"([a-z]+)"\s*\})\s*'
+)
+
+
+async def judge_for_task(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    text: str,
+    task_words: list[str],
+    actions: list[str],
+    screen: str,
+    vocabulary: str,
+    reasoning: str | None = None,
+    *,
+    resume_question: bool = False,
+) -> str:
+    """Classify words against the task and any open question about resuming it."""
+    context = (task_words, actions, screen, vocabulary, reasoning)
+    earlier, last = split_last_sentence(text)
+    whole = ask_about_task(
+        http,
+        base_url,
+        model,
+        TASK_PROMPT,
+        f'Heard now: "{text}"',
+        *context,
+        resume_question=resume_question,
+    )
+    if resume_question:
+        content, choices = await whole
+        # Note (rickymao-apple): finding "resume" in an explanation such as "do not resume" cannot authorize an action.
+        answer = PAUSED_TASK_VERDICT.fullmatch(content)
+        if (
+            not answer
+            or len(choices) != 1
+            or choices[0]["message"].get("tool_calls")
+            or choices[0].get("finish_reason") not in (None, "stop", "end_turn")
+        ):
+            return "ignore"
+        else:
+            verdict = answer[1] or answer[2]
+            return verdict if verdict in (*TASK_WORDS, "resume") else "ignore"
+    elif not earlier:
+        return task_verdict(*await whole)
+    else:
+        # Note (Jiaxin Deng): the models took side talk with a stop as its last sentence for side talk as a whole.
+        heard = (
+            f'Said just before, maybe to someone else: "{earlier}"\nHeard now: "{last}"'
+        )
+        answers = await asyncio.gather(
+            whole,
+            ask_about_task(http, base_url, model, TASK_PROMPT, heard, *context),
+        )
+        verdict, last_verdict = (task_verdict(*answer) for answer in answers)
+        return "stop" if (verdict, last_verdict) == ("ignore", "stop") else verdict
+
+
+def task_verdict(content: str, choices: list[dict]) -> str:
+    words = re.findall(r"[a-z]+", content)
+    found = {word for word in words if word in TASK_WORDS}
+    # Note (Jiaxin Deng): an answer that is cut off or names several without leading with one keeps the task as it is.
+    if not found or choices[0].get("finish_reason") == "length":
+        return "ignore"
+    elif words[0] in found:
+        return words[0]
+    else:
+        return found.pop() if len(found) == 1 else "ignore"
+
+
+async def ask_about_task(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    prompt: str,
+    heard: str,
+    task_words: list[str],
+    actions: list[str],
+    screen: str,
+    vocabulary: str,
+    reasoning: str | None,
+    *,
+    resume_question: bool = False,
+) -> tuple[str, list[dict]]:
+    """The model's answer without its reasoning, and the choices it came from."""
+    target = (
+        ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
+    )
+    prompt = prompt.format(
+        target=target,
+        vocabulary=vocabulary,
+        resume_option="resume, " if resume_question else "",
+    )
+    if resume_question:
+        prompt += RESUME_QUESTION_RULE
+    else:
+        pass
+    said = "\n".join(f'- "{words}"' for words in task_words)
+    body = {
+        "model": model,
+        "max_tokens": 300,
+        "chat_template_kwargs": {"enable_thinking": False},
+        **({} if model_profile(model).anthropic_api else {"temperature": 0}),
+        # Note (Jiaxin Deng): the executor's steps carry no priority, and SGLang puts any number, even 0, before them.
+        **({"priority": 100} if not model_profile(model).anthropic_api else {}),
+        "messages": [
+            {"role": "system", "content": prompt},
+            {
+                "role": "user",
+                "content": f"The current task, in the user's words, oldest first:\n{said}\n"
+                f"Steps so far: {len(actions)}; the last ones: {'; '.join(actions[-4:]) or '(none)'}\n"
+                f"{screen}\n{heard}",
+            },
+        ],
+    }
+    body = with_reasoning(body, reasoning or least_reasoning(model), base_url)
+    reply = await ask_router(http, base_url, body)
+    choices = reply.get("choices") if isinstance(reply, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ValueError("Expected a routing choice")
+    message = choices[0].get("message")
+    if not isinstance(message, dict):
+        raise ValueError("Expected a routing message")
+    content = str(message.get("content") or "").split("</think>")[-1].lower()
+    return content, choices
+
+
 async def route_request(
     http: httpx.AsyncClient,
     base_url: str,
@@ -443,30 +930,60 @@ async def route_request(
     vocabulary: str,
     reasoning: str | None = None,
     is_same_window: bool = True,
+    is_dictation_mode: bool = False,
+    *,
+    allow_stop: bool = False,
 ) -> dict:
-    if (route := instant(text)) is not None:
+    """A look has alone=True when the router found that the words need no earlier request."""
+    if not is_dictation_mode and (route := instant(text)) is not None:
         return route
-    tools = router_tools(DESKTOP, MACOS or CLIENT)
+    tools = (
+        STOP_DICTATION_TOOLS
+        if is_dictation_mode
+        else router_tools(DESKTOP, MACOS or CLIENT)
+    )
     target = (
         ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
     )
     session = "\n".join(log) or "(nothing yet)"
-    if is_same_window and is_dictating(log):
+    if is_dictation_mode:
+        prompt = STOP_DICTATION_PROMPT
+    elif is_same_window and is_dictating(log):
         prompt = dictation_prompt(DESKTOP)
-        prompt += MESSAGE_THANKS_RULE if THANKS.search(text) else ""
+        prompt += MESSAGE_THANKS_RULE if THANKS.search(in_simplified(text)) else ""
     else:
-        prompt = router_prompt(DESKTOP, MACOS or CLIENT)
+        prompt = router_prompt(DESKTOP, MACOS or CLIENT) + LOOK_BACK_RULE
+        tools = [
+            LOOK_TOOL if entry["function"]["name"] == "look" else entry
+            for entry in tools
+        ]
+        if allow_stop:
+            prompt += STOP_TASK_RULE
+            tools = [*tools, STOP_TASK_TOOL]
+        else:
+            pass
+    if not is_dictation_mode and DICTATION_MENTION.search(in_simplified(text)):
+        prompt += START_DICTATION_RULE
+        tools = [*tools, START_DICTATION_TOOL]
+    else:
+        pass
     body = {
         "model": model,
         "max_tokens": 300,
         "chat_template_kwargs": {"enable_thinking": False},
         "tools": (
-            tools + [CLICK_COUNT_TOOL, SEQUENCE_TOOL] if EXPLICIT_CLICK_COUNT else tools
+            tools + [CLICK_COUNT_TOOL, SEQUENCE_TOOL]
+            if EXPLICIT_CLICK_COUNT and not is_dictation_mode
+            else tools
         ),
         "tool_choice": "auto",
         # Note (Jiaxin Deng): the executors share this server; with --enable-priority-scheduling this cut route p50 under
         # 8 sessions from 0.30-0.72 s to 0.18-0.24 s; otherwise ignored unless --abort-on-priority-when-disabled.
-        **({} if model.startswith("claude-") else {"temperature": 0, "priority": 100}),
+        **(
+            {}
+            if model_profile(model).anthropic_api
+            else {"temperature": 0, "priority": 100}
+        ),
         "messages": [
             {
                 "role": "system",
@@ -482,12 +999,7 @@ async def route_request(
             },
         ],
     }
-    response = await http.post(
-        f"{base_url}/chat/completions",
-        json=with_reasoning(body, reasoning),
-        headers=executor_headers(),
-    )
-    reply = response.raise_for_status().json()
+    reply = await ask_router(http, base_url, with_reasoning(body, reasoning, base_url))
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")
@@ -505,6 +1017,15 @@ async def route_request(
     calls = message.get("tool_calls")
     if calls is None or calls == []:
         content = message.get("content") or ""
+        # Note (Jiaxin Deng): Kimi K3 often writes this tool's name instead of calling it, and a remark became a task.
+        if (
+            "ignore" in active_parameters
+            and isinstance(content, str)
+            and WRITTEN_IGNORE.fullmatch(content)
+        ):
+            return {"action": "ignore"}
+        else:
+            pass
         xml_calls = (
             TOOL_CALL.findall(content.split("</think>")[-1])
             if isinstance(content, str)
@@ -554,11 +1075,56 @@ async def route_request(
             }
         else:
             return {"action": "look"}
+    if route["action"] == "system_volume":
+        operation, percent = route["operation"], route["percent"]
+        if re.search(r"\w", route.get("rest", "")):
+            return {"action": "look"}
+        elif operation in ("mute", "unmute") and not percent:
+            return {
+                "action": "set_system_mute",
+                "state": "muted" if operation == "mute" else "unmuted",
+            }
+        elif operation not in ("set", "increase", "decrease"):
+            raise ValueError("Invalid system volume operation")
+        elif percent and re.fullmatch(r"[0-9]{1,3}", percent) and int(percent) <= 100:
+            amount_percent = int(percent)
+        elif not percent and operation != "set":
+            amount_percent = DEFAULT_VOLUME_STEP_PERCENT
+        else:
+            raise ValueError("System volume must be between 0 and 100 percent")
+        if operation == "set":
+            return {"action": "set_system_volume", "percent": amount_percent}
+        else:
+            # A follow-up may inherit the target from history, but an unspecified step uses the default.
+            amount_text = route["amount_text"].strip()
+            if not amount_text or amount_text.casefold() not in text.casefold():
+                amount_percent = DEFAULT_VOLUME_STEP_PERCENT
+            else:
+                pass
+            return {
+                "action": "adjust_system_volume",
+                "percent": (
+                    -amount_percent if operation == "decrease" else amount_percent
+                ),
+            }
     route.pop("click_count", None)
     if route["action"] == "open_app" and re.search(r"\w", route.pop("rest", "")):
         # Small models open the app whatever OPEN_APP_RULE says, but they do name what they would drop.
         return {"action": "look"}
-    if route["action"] == "dictate":
+    if route["action"] == "start_dictation_mode":
+        return {
+            "action": "start_dictation_mode",
+            "text": text_after(text, str(route.get("skip", ""))),
+        }
+    elif route["action"] == "stop_dictation_mode":
+        before = text_before(text, str(route["command"]))
+        # The user's words are kept when it is unclear which of them were the command.
+        return (
+            {"action": "type_words"}
+            if before is None
+            else {"action": "stop_dictation_mode", "text": before}
+        )
+    elif route["action"] == "dictate":
         # Note (Jiaxin Deng): the typed text is cut from the transcript, never regenerated: this model miscopies
         # characters, and decoding a long dictation would cost about 13 ms a token.
         skip = route.get("skip", "").strip(" ，,。:：")
@@ -588,5 +1154,10 @@ async def route_request(
             "action": "press_key",
             "key": "Enter" if shortcut.lower() in ("enter", "return") else shortcut,
         }
+    elif route["action"] == "look" and route.get("look_back") in ("no", "false"):
+        return {"action": "look", "alone": True}
+    elif route["action"] == "look":
+        # Without a clear no the task gets the session.
+        return {"action": "look"}
     else:
         return route

@@ -2,8 +2,11 @@ package session
 
 import (
 	"context"
+	"strings"
+	"unicode"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 )
 
 type fileTranscriptionResult struct {
@@ -56,4 +59,23 @@ func (r *run) transcribeFile(actx context.Context, provider asr.FileTranscriber,
 			return asr.Result{}, r.ctxErr(actx), true
 		}
 	}
+}
+
+// inScript writes recognised Chinese text in the script of dictation
+// (SpeechScript). Text in another language stays as it is, or its kanji
+// would be rewritten: said is the language the speech model reported (""
+// when it did not, as for a stream's partials and pieces), and kana marks
+// Japanese either way.
+func (r *run) inScript(text, said string) string {
+	if c := lang.Canonical(said); c != "" && c != "zh" && c != "yue" {
+		return text
+	}
+	if strings.ContainsFunc(text, func(c rune) bool { return unicode.In(c, unicode.Hiragana, unicode.Katakana) }) {
+		return text
+	}
+	var reads []string
+	if r.m.cfg.Languages != nil {
+		reads = r.m.cfg.Languages()
+	}
+	return lang.RenderChineseScript(text, SpeechScript(r.settings, r.m.cfg.Locale(), reads))
 }

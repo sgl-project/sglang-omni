@@ -12,6 +12,8 @@ public protocol PressTree: ScreenTree {
     func parent(_ element: Element) -> Element?
     func same(_ a: Element, _ b: Element) -> Bool
     func actions(_ element: Element) -> PressActions
+    /// The address of a web page.
+    func url(_ element: Element) -> String?
 }
 
 public enum PressActions: Equatable, Sendable {
@@ -26,6 +28,7 @@ public struct ScreenMiss: Error, Equatable, Sendable {
     public var message: String
 
     public static let anotherView = ScreenMiss(result: ScreenOutcome.viewChanged, message: "Another window is in front, or the window moved")
+    public static let systemPrompt = ScreenMiss(result: ScreenOutcome.viewChanged, message: SystemPrompts.message)
     public static let moved = ScreenMiss(result: ScreenOutcome.viewChanged, message: "The control moved away or changed")
     public static let covered = ScreenMiss(result: ScreenOutcome.viewChanged, message: "Something covers the control")
     public static let relabelled = ScreenMiss(result: ScreenOutcome.viewChanged, message: "What is at the control changed since screen.target")
@@ -44,6 +47,7 @@ public struct PressFound: Equatable, Sendable {
     public var point: CGPoint
     /// ScreenVia.
     public var via: String
+    public var presses: [ScreenPressed] = []
 }
 
 public enum PressRules {
@@ -64,7 +68,7 @@ public enum PressRules {
                                           hit: (CGPoint) -> T.Element?) -> Result<PressFound, ScreenMiss> {
         let element = listed.element
         guard let place = tree.rect(element), place.size.width > 0, place.size.height > 0,
-              ScreenRules.roles[role(element, in: tree)] == listed.control.role,
+              ScreenRules.kind(role: role(element, in: tree), subrole: tree.string(element, "AXSubrole") ?? "") == listed.control.role,
               label(element, in: tree) == listed.control.name else { return .failure(.moved) }
         guard (tree.number(element, "AXEnabled") ?? 1) != 0 else { return .failure(.disabled) }
         let point = CGPoint(x: place.midX, y: place.midY)
@@ -84,11 +88,11 @@ public enum PressRules {
         for text in [fullLabel(element, in: tree)] + pressedLabels(found, in: tree) where !text.isEmpty && !labels.contains(text) {
             labels.append(text)
         }
-        return .success(PressFound(labels: labels, point: point, via: via))
+        return .success(PressFound(labels: labels, point: point, via: via, presses: PageRules.pressed([element, found], in: tree)))
     }
 
-    /// Whether every label found now was among those the app judged.
-    public static func judged(_ now: [String], by then: [String]) -> Bool { Set(now).isSubset(of: then) }
+    /// Whether every label, or press in a page, found now was among those the app judged.
+    public static func judged<Found: Hashable>(_ now: [Found], by then: [Found]) -> Bool { Set(now).isSubset(of: then) }
 
     /// What is at a point of a Chromium window, or nil while the answers
     /// change. wait lets some time pass, and is false when it is over.
@@ -180,7 +184,7 @@ public enum PressRules {
 
     // Note (Jiaxin Deng): the app judges the risk from these, and a word like
     // "Delete" can stand after what a look shows of a long name.
-    private static func fullLabel<T: ScreenTree>(_ element: T.Element, in tree: T) -> String {
+    static func fullLabel<T: ScreenTree>(_ element: T.Element, in tree: T) -> String {
         ScreenRules.label(element, role: role(element, in: tree), subrole: tree.string(element, "AXSubrole") ?? "", in: tree, limit: .max)
     }
 
@@ -197,8 +201,10 @@ public enum PressRules {
     /// Whether an event of the tap is the user's input for the app in front.
     /// ignore is Voxt's process, 0 for none; owner answers whose window
     /// takes a click where the event is.
-    public static func counts(_ type: CGEventType, userData: Int64, keyCode: UInt16, targetPid: Int, ignore: Int, owner: () -> Int?) -> Bool {
-        guard !InjectedEvent.isOurs(userData) else { return false }
+    /// momentum: the scroll phase after the fingers left the trackpad, else 0.
+    public static func counts(_ type: CGEventType, userData: Int64, keyCode: UInt16, targetPid: Int, momentum: Int64, ignore: Int, owner: () -> Int?) -> Bool {
+        // Note (Jiaxin Deng): a flick from before the act scrolls on for a second or two.
+        guard !InjectedEvent.isOurs(userData), type != .scrollWheel || momentum == 0 else { return false }
         switch type {
         case .keyDown:
             // Note (Jiaxin Deng): macOS sends the globe key's own key down as fn is released, and fn is how the user speaks to Voxt.
@@ -231,8 +237,10 @@ public final class PressGate: @unchecked Sendable {
     private var input = false
     private var closed = false
     private var act: Act?
+    /// Whether macOS asks the user something (SystemPrompts).
+    private let prompt: () -> Bool
 
-    public init() {}
+    public init(prompt: @escaping () -> Bool = { false }) { self.prompt = prompt }
 
     /// Starts a new watch, which forgets the input so far, or ends it.
     public func watch(_ on: Bool) {
@@ -269,14 +277,17 @@ public final class PressGate: @unchecked Sendable {
         lock.withLock { stop(job) }
     }
 
-    /// Runs event unless job is stopped, else says why. With via, event may
+    /// Runs event unless job is stopped or macOS asks the user something, else says why. With via, event may
     /// press the control. release runs exactly once: as the act ends, or
     /// as the helper exits.
     ///
     /// Note (Jiaxin Deng): event runs under the lock, so a stop that was handled first always wins; keep it to posting.
     public func post(_ job: String, via: String? = nil, release: (() -> Void)? = nil, event: () -> Void) -> ScreenActResult? {
-        lock.withLock {
+        // Note (Jiaxin Deng): asked here, so that no act can go out without it, but outside the lock, which the user's input waits for.
+        let asks = prompt()
+        return lock.withLock {
             if let why = stop(job) { return why }
+            if asks { return ScreenActResult(.systemPrompt) }
             act?.via = via
             act?.release = release
             event()

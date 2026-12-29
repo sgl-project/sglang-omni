@@ -172,7 +172,7 @@ func newLivePolish(r *run) *livePolish {
 	r.m.mu.Lock()
 	client, llmInfo, llmCtx := r.svc.LLM, r.svc.LLMInfo, r.llmCtx
 	r.m.mu.Unlock()
-	if r.req.Kind != store.KindTranscribe || r.settings.Features.Transcribe.CleanAfterStop || !r.transcribeCleanup() ||
+	if r.kindNow() != store.KindTranscribe || r.settings.Features.Transcribe.CleanAfterStop || !r.transcribeCleanup() ||
 		client == nil || len(r.glossary()) > r.clean().liveMaxTerms || r.shot != nil || len(r.req.Images) > 0 {
 		return nil
 	}

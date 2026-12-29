@@ -84,7 +84,7 @@ func (c *player) step(t *testing.T, recorded string) {
 		id := rand.Text()
 		c.turn.Sent(id)
 		c.hand.Begin(id, &c.screen)
-		err = c.SendText(t.Context(), id, m.Text, m.App)
+		err = c.SendText(t.Context(), id, m.Text, m.App, "")
 	case "confirm":
 		err = c.Confirm(t.Context(), c.turn.Ask.ID, m.OK)
 	case "question_response":
@@ -216,6 +216,57 @@ func TestTurnWithAFollowUp(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
+	}
+}
+
+// A task that broke off goes on with the request that ran, without the words that
+// were never part of it.
+func TestTurnResumes(t *testing.T) {
+	event := func(request, kind string) Event { return Event{Request: request, Type: kind} }
+	runs := event("a", "task")
+	for name, tc := range map[string]struct {
+		events []Event
+		want   []string
+	}{
+		"b answered a question":    {[]Event{runs, event("b", "question_answered"), event("b", "ended")}, []string{"a", "b"}},
+		"b was ignored":            {[]Event{runs, event("b", "ignored"), event("b", "ended")}, []string{"a"}},
+		"b was not routed":         {[]Event{runs, event("b", "error"), event("b", "ended")}, []string{"a"}},
+		"b was not decided":        {[]Event{runs, event("b", "user_text")}, []string{"a", "b"}},
+		"a is over, b waits":       {[]Event{runs, event("a", "done"), event("a", "ended"), event("b", "user_text")}, []string{"b"}},
+		"a was declined, b waits":  {[]Event{runs, event("a", "declined"), event("b", "user_text")}, []string{"b"}},
+		"a is over":                {[]Event{runs, event("a", "done"), event("b", "ignored")}, []string{"a"}},
+		"b replaced a":             {[]Event{runs, event("a", "ended"), event("b", "task")}, []string{"b"}},
+		"nothing came back":        {nil, []string{"b"}},
+		"b was ignored, a waits":   {[]Event{event("b", "ignored"), event("b", "ended")}, []string{"a"}},
+		"neither could be started": {[]Event{event("a", "error"), event("b", "error")}, []string{"b"}},
+	} {
+		turn := turnOf(2, tc.events...)
+		if got := turn.Resumes(); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+	answered := []Event{runs, event("b", "question_answered"), event("a", "done")}
+	if got := turnOf(3, append(answered, event("a", "ended"), event("c", "user_text"))...).Resumes(); !slices.Equal(got, []string{"c"}) {
+		t.Errorf("a is over with its answer, c waits: %q", got)
+	}
+	for name, tc := range map[string]struct {
+		turn *Turn
+		done bool
+	}{
+		"a is over with its answer": {turnOf(2, answered...), true},
+		"c waits":                   {turnOf(3, answered...), false},
+		"a runs":                    {turnOf(1, runs), false},
+		"b replaced a":              {turnOf(2, runs, event("a", "done"), event("b", "task")), false},
+		"only b was done":           {turnOf(2, runs, event("a", "ended"), event("b", "done")), true},
+		"b failed":                  {turnOf(2, runs, event("a", "done"), event("b", "task"), event("b", "error")), false},
+		"nothing was sent":          {&Turn{}, false},
+	} {
+		if got := tc.turn.Done(); (got != nil) != tc.done {
+			t.Errorf("%s: done %v", name, got)
+		}
+	}
+	if got := new(Turn).Resumes(); got != nil {
+		t.Errorf("a turn without requests: %q", got)
 	}
 }
 

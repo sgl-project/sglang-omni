@@ -5,11 +5,9 @@ import (
 	"errors"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 )
 
 // bluetoothHold is how long the helper keeps a Bluetooth headset's input
@@ -35,6 +33,7 @@ func (r *run) listen() (string, bool) {
 		params := proto.CaptureParams{Devices: r.settings.Audio.Devices, SampleRate: asr.SampleRate, MaxSeconds: float64(r.settings.Audio.MaxSeconds),
 			HoldSeconds: bluetoothHold.Seconds()}
 		res, err := r.recordAudio(capCtx, params)
+		r.noteStartEnded()
 		r.pcm.close()
 		capDone <- capResult{res, err}
 	}()
@@ -340,7 +339,7 @@ func (r *run) listen() (string, bool) {
 			if at.IsZero() {
 				at = r.recordStopAt(r.now())
 			}
-			r.m.update(r, func(s *Snapshot) { s.State, s.StoppedAt = Recognizing, at })
+			r.m.update(r, func(s *Snapshot) { s.State, s.StoppedAt = Recognizing, at; s.Waiting = r.waitOf(s) })
 			go func() {
 				ctx, cancel := context.WithTimeout(r.ctx, cfg.StopGrace)
 				defer cancel()
@@ -379,6 +378,7 @@ func (r *run) listen() (string, bool) {
 			s.StoppedAt = r.now()
 		}
 		s.Timings.Audio = audioLen
+		s.Waiting = r.waitOf(s)
 	})
 	first := time.Duration(captured.res.FirstFrameMS * float64(time.Millisecond))
 	r.logf("info", "recorded %v (%s, %d frames, %d restarts, first audio after %v from %s)", audioLen.Round(time.Millisecond), captured.res.Reason,
@@ -392,7 +392,7 @@ func (r *run) listen() (string, bool) {
 			r.endFailed(&Problem{Code: ProblemInternal, Err: errors.New("the speech stream reader did not stop")}, nil)
 			return "", false
 		}
-		if r.typedOnly() {
+		if r.quietOK() {
 			return "", true
 		}
 		r.m.end(r, Cancelled, func(s *Snapshot) { s.Problem = &Problem{Code: ProblemTooShort} }, nil)
@@ -415,6 +415,8 @@ func (r *run) listen() (string, bool) {
 	var err error
 	salvaged := ""
 	if _, ok := r.streamer(); ok {
+		octx, ready, stop := r.openBound(actx)
+		defer stop()
 		for openDone != nil {
 			select {
 			case <-r.ctx.Done():
@@ -475,17 +477,18 @@ func (r *run) listen() (string, bool) {
 				r.enableEarlyPieces()
 				finals = r.feed(stream)
 				maybeWarm()
+				actx = ready()
 			case <-waitNote:
 				waitNote = nil
 				r.waitDue.Store(true)
 				r.noteWait()
-			case <-actx.Done():
+			case <-octx.Done():
 				if r.ctx.Err() != nil || r.cancelled.Load() {
 					r.endCancelled(stream)
 					return "", false
 				}
 				r.recognitionFailed = true
-				r.endFailed(r.timeoutProblem(actx), nil)
+				r.endFailed(r.timeoutProblem(octx), nil)
 				return "", false
 			}
 		}
@@ -507,13 +510,12 @@ func (r *run) listen() (string, bool) {
 			r.endFailed(&Problem{Code: ProblemInternal, Err: errors.New("the speech stream reader did not stop")}, nil)
 			return "", false
 		}
-		if silent && r.typedOnly() {
+		if silent && r.quietOK() {
 			return "", true
 		}
 		if silent {
 			r.logf("info", "no speech in %v: stopped %s without a final result", audioLen.Round(time.Millisecond), r.svc.ASRInfo.ID)
-			r.recognitionFailed = true
-			r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
+			r.endWordless()
 			return "", false
 		}
 	} else if ft, ok := r.svc.ASR.(asr.FileTranscriber); ok {
@@ -524,19 +526,18 @@ func (r *run) listen() (string, bool) {
 			return "", false
 		}
 		upload, speech := r.prepare(pcm)
-		if !speech && r.typedOnly() {
+		if !speech && r.quietOK() {
 			return "", true
 		}
 		if !speech {
 			r.logf("info", "no speech in %v: not sent to %s", audioLen.Round(time.Millisecond), r.svc.ASRInfo.ID)
-			r.recognitionFailed = true
 			r.m.update(r, func(s *Snapshot) { s.Timings.Sent = 0 })
-			r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
+			r.endWordless()
 			return "", false
 		}
 		sent := asr.Duration(upload, asr.SampleRate)
 		r.m.update(r, func(s *Snapshot) { s.Timings.Sent = sent })
-		request := asr.FileRequest{Audio: upload, Format: "pcm", SampleRate: asr.SampleRate, Lang: r.speechLang(), Hints: r.hints(), Prompt: r.speechContext(), MaxBytes: r.settings.Audio.UploadMB << 20, KeepSilence: r.settings.Audio.VAD.Off}
+		request := r.fileRequest(upload)
 		var ok bool
 		res, err, ok = r.transcribeFile(actx, ft, request, &sceneDone, maybeWarm)
 		if !ok {
@@ -569,32 +570,12 @@ func (r *run) listen() (string, bool) {
 	raw, _ := withoutEndWord(strings.TrimSpace(r.inScript(res.Text, res.Lang)), word)
 	r.logf("info", "recognised %s in %v", r.logText(raw), asrTime.Round(time.Millisecond))
 	r.m.update(r, func(s *Snapshot) { s.Raw, s.Timings.ASR = raw, asrTime })
-	if raw == "" && r.typedOnly() {
+	if raw == "" && r.quietOK() {
 		return "", true
 	}
 	if raw == "" {
-		r.recognitionFailed = true
-		r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
+		r.endWordless()
 		return "", false
 	}
 	return raw, true
-}
-
-// inScript writes recognised Chinese text in the script of dictation
-// (SpeechScript). Text in another language stays as it is, or its kanji
-// would be rewritten: said is the language the speech model reported (""
-// when it did not, as for a stream's partials and pieces), and kana marks
-// Japanese either way.
-func (r *run) inScript(text, said string) string {
-	if c := lang.Canonical(said); c != "" && c != "zh" && c != "yue" {
-		return text
-	}
-	if strings.ContainsFunc(text, func(c rune) bool { return unicode.In(c, unicode.Hiragana, unicode.Katakana) }) {
-		return text
-	}
-	var reads []string
-	if r.m.cfg.Languages != nil {
-		reads = r.m.cfg.Languages()
-	}
-	return lang.RenderChineseScript(text, SpeechScript(r.settings, r.m.cfg.Locale(), reads))
 }

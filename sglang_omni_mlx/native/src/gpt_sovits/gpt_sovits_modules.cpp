@@ -9,6 +9,7 @@
 namespace gpt_sovits {
 
 namespace mx = mlx::core;
+using omni_common::MergeHeads;
 using omni_common::SplitHeads;
 
 namespace {
@@ -39,10 +40,6 @@ constexpr int kPairedFrameChannels = 16;
 // through their spectrum.
 constexpr int kMinSpectralChannels = 96;
 constexpr int kMinSpectralKernelSize = 7;
-
-mx::array MergeHeads(const mx::array &x) {
-  return mx::flatten(mx::transpose(x, {0, 2, 1, 3}), 2, 3);
-}
 
 // A frame mask as the attention scores' bias, [rows, 1, 1, frames]: zero for
 // real frames and minus infinity for padding.

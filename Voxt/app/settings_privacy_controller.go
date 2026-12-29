@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -12,24 +11,11 @@ import (
 func (a *app) privacySettingsModel(now time.Time) settingsPrivacyViewState {
 	return buildSettingsPrivacyViewState(i18n.CurrentTranslator(), settingsPrivacyStateInput{
 		PersonalVoice: a.personalVoice.Load() != nil, VoiceSetup: a.personalSetup,
-		Privacy: a.prefs.Privacy, SessionsOn: a.prefs.Features.SessionsOn, HasUpdateFeed: a.upd != nil, ClearHistoryAsk: a.clearHistoryAsk,
+
+		History: a.prefs.History,
+		Privacy: a.prefs.Privacy, SessionsOn: a.prefs.Features.SessionsOn, ClearHistoryAsk: a.clearHistoryAsk,
 		HistoryAccess: a.historyAccessModel(now),
 	})
-}
-
-func (a *app) setSendWindow(on bool) {
-	a.updateSettings(func(current *settings.Settings) { current.Privacy.SendWindow = on })
-	if on {
-		a.askScreenRecording()
-	}
-}
-
-func (a *app) setSendClipboardImage(on bool) {
-	a.updateSettings(func(current *settings.Settings) { current.Privacy.SendClipboardImage = on })
-}
-
-func (a *app) setSendClipboardImageWithSelection(on bool) {
-	a.updateSettings(func(current *settings.Settings) { current.Privacy.SendClipboardImageWithSelection = on })
 }
 
 func (a *app) setKeepHistory(on bool) {
@@ -47,19 +33,6 @@ func (a *app) setKeepAudio(on bool) {
 
 func (a *app) setLogText(on bool) {
 	a.updateSettings(func(current *settings.Settings) { current.Privacy.LogText = on })
-}
-
-// askScreenRecording shows macOS's Screen Recording prompt (once) and,
-// while Voxt is not allowed, says where to allow it.
-func (a *app) askScreenRecording() {
-	if !a.hstatus.Has(proto.MethodScreenWindow) {
-		return
-	}
-	helperCall(a, proto.MethodPermissionsRequest, proto.PermissionsRequestParams{Permission: proto.PermissionScreenRecording}, 10*time.Second, func(r proto.PermissionsResult, err error) {
-		if err == nil && !r.ScreenRecording {
-			a.toast(i18n.T("To send screenshots, allow Voxt in System Settings → Privacy & Security → Screen & System Audio Recording."))
-		}
-	})
 }
 
 // clearHistory deletes every history entry and the tasks at rest, in the

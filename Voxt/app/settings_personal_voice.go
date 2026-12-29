@@ -87,7 +87,7 @@ func (a *app) setPersonalVoice(enabled bool) {
 		if !voicePermission(mygo.Dialog.Message(consent)) {
 			return
 		}
-		model, err := chooseVoiceModel(picker)
+		model, err := chooseVoiceModel(picker, false)
 		if err != nil {
 			problem = i18n.T("Check the local CAM++ model and encoder. Voice filtering is off.")
 			return
