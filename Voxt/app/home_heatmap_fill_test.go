@@ -7,10 +7,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestHomeHeatmapFillsActivityColumn checks the space on both sides of the
-// heatmap, not just the cell size: the grid fills the column left of the
-// usage separator, so its two insets stay equal at every window width.
-func TestHomeHeatmapFillsActivityColumn(t *testing.T) {
+// TestHomeHeatmapHasEqualInsets checks the space on both sides of the
+// heatmap, not just the cell size: the capped grid is centered in the column
+// left of the usage separator, so its two insets stay equal at every width.
+func TestHomeHeatmapHasEqualInsets(t *testing.T) {
 	host, err := loadMeetingDemoHost("testdata/meeting")
 	if err != nil {
 		t.Fatal(err)
