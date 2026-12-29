@@ -2528,7 +2528,7 @@ def fused_and_plain_errors_to_fp32(
 
 
 @pytest.mark.accelerator
-@pytest.mark.parametrize("batch_size", [1, 5, 64])
+@pytest.mark.parametrize("batch_size", [1, 5, 8, 64])
 def test_fused_predictor_layers_are_as_close_to_fp32_as_the_plain_layers(
     monkeypatch: pytest.MonkeyPatch, batch_size: int
 ) -> None:

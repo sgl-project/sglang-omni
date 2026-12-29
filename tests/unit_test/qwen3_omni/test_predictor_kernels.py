@@ -398,6 +398,52 @@ def test_fused_layer_is_deterministic_and_batch_invariant() -> None:
 @accelerator
 @pytest.mark.accelerator
 @pytest.mark.usefixtures("published_server_args")
+@pytest.mark.parametrize(
+    ("step_index", "full_batch_size", "partial_batch_size"),
+    [(0, 8, 6), (1, 16, 12)],
+    ids=["opening_pair", "decode"],
+)
+def test_fused_layer_reuses_multirow_kernels_but_specializes_one_row(
+    monkeypatch: pytest.MonkeyPatch,
+    step_index: int,
+    full_batch_size: int,
+    partial_batch_size: int,
+) -> None:
+    """Both passes share code for 16 and 12 rows. A single request only needs single-row code during decode."""
+    device = torch.device("cuda")
+    talker = fuse(build_talker(device, seed=5))
+    step = predictor_inputs(device, full_batch_size, seed=6)[step_index]
+    device_index = torch.cuda.current_device()
+    kernels = (
+        predictor_layers.norm_qkv_rope_store_kernel,
+        predictor_layers.gemv_add_kernel,
+        predictor_layers.norm_gate_up_silu_kernel,
+    )
+    for kernel in kernels:
+        monkeypatch.setattr(kernel, "device_caches", kernel.device_caches.copy())
+        kernel.device_caches.pop(device_index, None)
+
+    full = run_sequence(talker, [step])[0]
+    caches = [kernel.device_caches[device_index][0] for kernel in kernels]
+    full_counts = [len(cache) for cache in caches]
+    assert all(full_counts)
+
+    partial = run_sequence(talker, [step[:partial_batch_size]])[0]
+    assert torch.equal(partial, full[:partial_batch_size])
+    assert [len(cache) for cache in caches] == full_counts
+
+    single = run_sequence(talker, [step[:1]])[0]
+    assert torch.equal(single, full[:1])
+    if step.shape[1] == 1:
+        for cache, count in zip(caches, full_counts, strict=True):
+            assert len(cache) > count
+    else:
+        assert [len(cache) for cache in caches] == full_counts
+
+
+@accelerator
+@pytest.mark.accelerator
+@pytest.mark.usefixtures("published_server_args")
 def test_a_pass_runs_fused_up_to_the_fused_rows_and_plain_above() -> None:
     """A pass above MAX_FUSED_ROWS rows, the opening pair or a single token, must equal
     the plain path bit for bit; a pass of exactly MAX_FUSED_ROWS rows runs fused."""

@@ -167,7 +167,8 @@ if HAS_TRITON:
         rk = tl.arange(0, BLOCK_K)
         return tl.load(W + cols[:, None] * K + (k0 + rk)[None, :])
 
-    @triton.jit
+    # note (swsqy): Only the mask needs the row count, so full and partial tiles can share code while single-row decode stays specialized.
+    @triton.jit(do_not_specialize_on_alignment=["rows"])
     def norm_qkv_rope_store_kernel(
         X,
         x_stride_row,
@@ -403,7 +404,7 @@ if HAS_TRITON:
         else:
             pass
 
-    @triton.jit
+    @triton.jit(do_not_specialize_on_alignment=["rows"])
     def gemv_add_kernel(
         X,
         x_stride_row,
@@ -488,7 +489,7 @@ if HAS_TRITON:
         else:
             pass
 
-    @triton.jit
+    @triton.jit(do_not_specialize_on_alignment=["rows"])
     def norm_gate_up_silu_kernel(
         X,
         x_stride_row,
