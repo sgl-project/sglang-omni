@@ -1047,7 +1047,15 @@ class SophonFront(FrontHooks):
         except Exception as exc:
             outcome = SAY_FAILED[self.task_lang]
             await gateway.broadcast(
-                {"type": "error", "message": f"{type(exc).__name__}: {exc}"}
+                {
+                    "type": "error",
+                    "message": f"{type(exc).__name__}: {exc}",
+                    "terminal": (
+                        gateway.task is current_task
+                        or gateway.task is None
+                        or gateway.task.done()
+                    ),
+                }
             )
         finally:
             if call_generation == self.task_call_generation:

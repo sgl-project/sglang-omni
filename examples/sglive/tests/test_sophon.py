@@ -1274,6 +1274,62 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.results()["c1"]["output"].endswith(expected))
             self.assertEqual(self.says(), [expected])
 
+    async def test_computer_task_error_marks_terminal_for_active_task_only(
+        self,
+    ) -> None:
+        """A crashed Sophon task must broadcast terminal=True so client UI and bar leave working/confirming state."""
+        from gateway.bar.state import Bar, Phase
+
+        FakeExecutor.fail = RuntimeError("page crashed")
+        call = await self.call("c1", "computer_task", {"instruction": "send email"})
+        await asyncio.wait_for(call, 2)
+        error_events = [
+            call_args.args[0]
+            for call_args in self.gateway.broadcast.call_args_list
+            if call_args.args[0].get("type") == "error"
+        ]
+        self.assertTrue(error_events)
+        self.assertIs(error_events[-1].get("terminal"), True)
+
+        bar = Bar()
+        bar.apply({"type": "session_state", "connected": True})
+        bar.apply({"type": "task", "text": "send email", "route": "look"})
+        bar.apply(
+            {
+                "type": "confirm_request",
+                "id": 1,
+                "action": {"action": "click", "label": "Send"},
+                "desktop": True,
+            }
+        )
+        bar.apply(error_events[-1])
+        self.assertIs(bar.phase, Phase.FAILED)
+        self.assertFalse(bar.is_looking)
+
+        # A failure from a task already replaced by another live task must stay non-terminal.
+        self.gateway.broadcast.reset_mock()
+        newer_task = asyncio.create_task(asyncio.Event().wait())
+        self.addCleanup(newer_task.cancel)
+
+        class ReplacingFailingExecutor(FakeExecutor):
+            async def run(self, task: str) -> None:
+                self.gateway_ref.task = newer_task
+                raise RuntimeError("stale task crashed")
+
+        ReplacingFailingExecutor.gateway_ref = self.gateway
+        with patch.object(routing, "Executor", ReplacingFailingExecutor):
+            call2 = await self.call(
+                "c2", "computer_task", {"instruction": "old request"}
+            )
+            await asyncio.wait_for(call2, 2)
+        stale_errors = [
+            call_args.args[0]
+            for call_args in self.gateway.broadcast.call_args_list
+            if call_args.args[0].get("type") == "error"
+        ]
+        self.assertTrue(stale_errors)
+        self.assertIs(stale_errors[-1].get("terminal"), False)
+
     async def test_a_delayed_call_cannot_start_work_in_a_new_voice_session(
         self,
     ) -> None:
