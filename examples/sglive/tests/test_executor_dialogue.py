@@ -1085,6 +1085,31 @@ def test_looking_again_does_not_repeat_a_navigation_failure(
     asyncio.run(run())
 
 
+def test_rechecking_a_transient_page_change_keeps_navigation_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A temporary loading notice allowed five navigation attempts instead of three."""
+
+    async def run() -> None:
+        navigate = "goto https://course.test/guide\n"
+        agent, prompts, _ = fake_browser_executor(
+            monkeypatch,
+            [navigate] * 2
+            + ["The guide is loading.", "Still waiting."]
+            + [navigate] * 3,
+        )
+        agent.execute = AsyncMock(side_effect=PlaywrightError("net::ERR_ABORTED"))
+        agent.read_page_lines = AsyncMock(
+            side_effect=lambda: ["Loading"] if len(prompts) == 2 else ["Overview"]
+        )
+        agent.may_act.set()
+        assert await agent.run("Open the course guide") is None
+        assert agent.execute.await_count == 3
+        assert agent.emit.await_args.args[0]["status"] == "stuck"
+
+    asyncio.run(run())
+
+
 def test_failed_navigation_restarts_count_on_a_changed_screen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
