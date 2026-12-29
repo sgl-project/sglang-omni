@@ -4,7 +4,8 @@ name: Voxt CI
 # views in MyGo's ui.Tester, the store, the session against fake models, the
 # helper and model runtime protocols against their fixtures and fakes, i18n
 # key parity, archtest), MyGo's vet, and the vendored MyGo checked against
-# its patches. The Swift helper, the Omni runtime and the real
+# its patches; and the Go tests again on Windows (go-windows), against the
+# list of those that still fail there. The Swift helper, the Omni runtime and the real
 # models are checked on a Mac by hand: Voxt/scripts/mac-regress.sh and
 # Voxt/docs/manual-test.md. Voxt Nightly runs it before its build.
 
@@ -200,3 +201,80 @@ jobs:
       - name: Vendored MyGo is MyGo with the patches
         if: matrix.shard == 'rest'
         run: scripts/vendor-mygo.sh --check
+
+  # The same Go tests on Windows, where the Windows helper's tests and every
+  # Windows branch of the app run, which the Linux runner skips. Tests that
+  # still expect the Mac fail there today, so testdata/windows-known-failures.txt
+  # lists them: a failure it does not name fails the job, and a listed test
+  # that passes must leave the list (internal/tools/knownfailures), which
+  # only shrinks (internal/archtest).
+  go-windows:
+    if: >-
+      github.event_name != 'pull_request' || github.workflow == 'Voxt Nightly' ||
+      (!github.event.pull_request.draft &&
+       contains(github.event.pull_request.labels.*.name, 'run-mac-ci') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'run-mac-ci'))
+    concurrency:
+      group: voxtnew-ci-windows-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ matrix.shard }}
+      cancel-in-progress: true
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [rest, 0, 1, 2, 3]
+    defaults:
+      run:
+        shell: bash
+        working-directory: Voxt
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Voxt/go.mod
+          cache-dependency-path: Voxt/go.sum
+
+      - name: SQLite library for the MyGo plugin
+        id: sqlite
+        run: |
+          dir="$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)/plugins/sqlite"
+          read -r url sum < <(jq -r '.libraries[0].files["windows-amd64"] | "\(.url) \(.sha256)"' "$dir/mygo-plugin.json")
+          echo "sha=$sum" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/voxtnew-ci/sqlite
+          key: mygo-sqlite-windows-${{ steps.sqlite.outputs.sha }}
+
+      - name: Fetch and verify the SQLite library
+        run: |
+          mkdir -p ~/.cache/voxtnew-ci/sqlite
+          lib=~/.cache/voxtnew-ci/sqlite/mygo-sqlite3.dll
+          if [ ! -f "$lib" ]; then
+            curl -fsSL --retry 3 -o "$lib" "${{ steps.sqlite.outputs.url }}"
+          else
+            echo "cached: $lib"
+          fi
+          echo "${{ steps.sqlite.outputs.sha }}  $lib" | sha256sum -c -
+          echo "MYGO_SQLITE_LIBRARY=$(cygpath -w "$lib")" >> "$GITHUB_ENV"
+
+      # go test's own exit status is not the verdict: the listed tests fail.
+      # knownfailures reads its events and decides.
+      - name: Go tests
+        if: matrix.shard == 'rest'
+        run: |
+          app_package="$(go list ./app)"
+          packages_list="$(go list ./... | grep -Fxv -- "$app_package")"
+          mapfile -t packages <<< "$packages_list"
+          CGO_ENABLED=0 go test -json -timeout=20m -count=1 "${packages[@]}" > "$RUNNER_TEMP/go-test.json" || true
+          go run ./internal/tools/knownfailures testdata/windows-known-failures.txt < "$RUNNER_TEMP/go-test.json"
+
+      - name: Go tests of the app's package, one shard
+        if: matrix.shard != 'rest'
+        run: |
+          set -o pipefail
+          run="$(CGO_ENABLED=0 go test -list . ./app | scripts/test-shard.sh ${{ matrix.shard }} $(( ${{ strategy.job-total }} - 1 )))"
+          CGO_ENABLED=0 go test -json -timeout=20m -count=1 -run "$run" ./app > "$RUNNER_TEMP/go-test.json" || true
+          go run ./internal/tools/knownfailures testdata/windows-known-failures.txt < "$RUNNER_TEMP/go-test.json"

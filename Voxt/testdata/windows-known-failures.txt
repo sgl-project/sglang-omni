@@ -1,0 +1,77 @@
+# Tests that fail on Windows at main 8de060b3f (2026-12-28): two runs of
+# CGO_ENABLED=0 go test -json -count=1 ./... on Windows 11, checked against a
+# run of Voxt CI's go-windows job on its windows-2025 runner, which is the
+# reference. Tests that make symlinks pass there (the runner may create
+# them) and fail on a Windows without Developer Mode.
+#
+# Voxt CI's Windows job (go-windows) lets these fail and fails on any other
+# failure (internal/tools/knownfailures). Most of them expect the Mac: its
+# texts and keys, Dock and Finder, voice tasks (macOS only), or the golden
+# fixtures, which are made on a Mac.
+#
+# The list only shrinks: when a test here passes on Windows, remove its line
+# and lower windowsKnownFailuresSize in internal/archtest. Never add a line
+# for a new failure: fix the test or the code.
+#
+# Format: package (relative to the module), test, and "flaky" for a test
+# that fails only some of the time.
+
+app TestCardChain
+app TestClearBeforeTaskLoad
+app TestDictionaryHeaderFitsWithWideSidebar
+app TestDockSwitch
+app TestFeatureShortcutEditUpdatesCentralShortcuts
+app TestForgottenAfterARestart
+app TestKeepLoadedRow
+app TestKeyRecorder
+app TestKeyRecorderHelper
+app TestKeyRecorderLeaves
+app TestKeyRecorderNamesTheOtherApp
+app TestKeyRecorderNoAccessibility
+app TestKeyRecorderRefuses
+app TestMeetingShortcutRecordsInPlace
+app TestMeetingModeFailureIsOnTheCard flaky
+app TestMeetingViewStateGolden
+app TestModelsPageSystemDictation
+app TestSGLiveShortcutSetting
+app TestSettingsDemoActionControls
+app TestSettingsFind
+app TestSettingsFixtureCoverage
+app TestSettingsSearchFindsRows
+app TestShareClickThrough
+app TestShortcutRecorderSkipsHiddenSearchIndex
+app TestStorageLibraryExportImport
+app TestTaskApprovalSeparateFromSend
+app TestTaskApprovalWhileCheckingPath
+app TestTaskAskWarns
+app TestTaskFolderIdentityChanged
+app TestTaskMailPanelApprovals
+app TestTaskPanelCapsuleOrder flaky
+app TestTaskPanelLongInstruction
+app TestTaskPanelPermission
+app TestTaskPanelStopControl
+app TestTaskProgramsFinderOnly
+app TestTaskRetention
+app TestTaskRunsPathSpellings
+app TestTasksAreForgotten
+app TestTasksAreKept
+app TestTasksClearWhileDisabled
+app TestTasksDesktopRuntime
+app TestTasksFiles
+app TestTasksFirstRun
+app TestTasksFolder
+app TestTasksFolderAndDisk
+app TestTasksNewerDesktop
+app TestTasksPageAsksFirst
+app TestTasksUndoConfirmation
+app TestTasksUndoOwnership
+app TestTasksWithoutHistoryGoAtTheQuit
+app TestTooltipsAreShort
+app TestTranscribeMouseButton
+internal/asr/ane TestOpenGivesUpWithItsContext
+internal/foldersnap TestDiff
+internal/harness TestCompatibleModelPatch
+internal/harness TestDesktopInvocation
+internal/harness TestOptionalComputerPatch
+internal/meeting TestResumeRestartsEveryTrackTranscription
+internal/meeting TestSetModeRecoveryAfterVoiceMemo

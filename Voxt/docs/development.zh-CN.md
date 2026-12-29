@@ -59,6 +59,12 @@ scripts/mac.sh scripts/mac-regress.sh   # Mac 上的真实模型：运行时、�
 
 存储的测试用 MyGo 的 SQLite 插件，它会下载一次自己的库（按 SHA-256 校验），或者用 `MYGO_SQLITE_LIBRARY`。在 Linux 上，浮窗中文文字的像素检查需要 CJK 字体（Ubuntu：`fonts-noto-cjk`）。
 
+Voxt CI 也在 Windows 上跑同一套测试（`go-windows`），Windows 辅助进程的测试和 App 里的 Windows 分支都在那里运行。还按 Mac 写的测试在 Windows 上会失败，`testdata/windows-known-failures.txt` 列出了它们：出现清单之外的失败，或清单里的测试通过了，这个任务都会失败。你的改动让清单里的某个测试在 Windows 上通过时，删掉那一行，并把 `internal/archtest` 里的 `windowsKnownFailuresSize` 减小；新的失败要修好，不要加进清单。清单以 CI 的运行机为准，它可以创建符号链接；在没开开发者模式的 Windows 上，创建符号链接的测试也会失败。在 Windows 上，从 `Voxt/` 运行同样的检查：
+
+```sh
+CGO_ENABLED=0 go test -json -count=1 ./... > go-test.json; go run ./internal/tools/knownfailures testdata/windows-known-failures.txt < go-test.json
+```
+
 ## 环境变量
 
 Go 代码、Swift helper 和 `scripts/` 读取的每个 `VOXTNEW_*` 变量，用途和默认值都列在[英文版的环境变量表](development.md#environment-variables)里。哪个变量没有对应的行，`TestDocsEnvironmentVariables` 就失败。
