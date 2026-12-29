@@ -2837,6 +2837,47 @@ def test_dictation_maxlength_after_speech_resumes(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("during_refresh", [False, True])
+def test_dictation_maxlength_when_a_pause_ends_during_the_read(
+    monkeypatch: pytest.MonkeyPatch, during_refresh: bool
+) -> None:
+    """A pause that ended before the focus check returned hid truncated dictation."""
+
+    async def run() -> None:
+        async with session("<textarea></textarea><input maxlength=4>") as (
+            gateway,
+            client,
+            page,
+        ):
+            await page.focus("textarea")
+            field_limits = Executor.focused_field_limits
+
+            async def move_focus(self: Executor) -> list[str | int]:
+                limits = await field_limits(self)
+                if limits == ["textarea"]:
+                    gateway.hold()
+                    await page.focus("input")
+                    gateway.release()
+                else:
+                    pass
+                return limits
+
+            if during_refresh:
+                first = await pause_before_typing(gateway, monkeypatch)
+                monkeypatch.setattr(Executor, "focused_field_limits", move_focus)
+                gateway.release()
+                await asyncio.wait_for(first, timeout=5)
+            else:
+                monkeypatch.setattr(Executor, "focused_field_limits", move_focus)
+                await ask(gateway, "Start dictation. Hello")
+            assert await page.input_value("input") == "Hell"
+            assert client.of("action")[-1]["status"] == "failed"
+            assert "4 of 5" in client.of("action")[-1]["message"]
+            assert not client.of("done")
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("next_step", ["resume", "continue", "reload", "reload_resume"])
 def test_browser_dictation_keeps_the_first_phrase_when_speech_resumes(
     monkeypatch: pytest.MonkeyPatch, next_step: str
