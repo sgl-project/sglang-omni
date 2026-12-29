@@ -7,6 +7,7 @@ import asyncio
 import json
 import pickle
 import threading
+import weakref
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
@@ -17,7 +18,7 @@ from sglang_omni.comm.data_ref import DataRef
 from sglang_omni.config.schema import FactoryArgs
 from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
 from sglang_omni.pipeline.local_dispatch import LocalStageDispatcher
-from sglang_omni.pipeline.stage.stream_queue import StreamQueue
+from sglang_omni.pipeline.stage.stream_queue import StreamItem, StreamQueue
 from sglang_omni.pipeline.umm import (
     CONTEXT_KEY,
     CONTINUATION_METADATA_KEY,
@@ -728,6 +729,38 @@ def start_relay():
     thread = threading.Thread(target=serve)
     thread.start()
     return relay, thread
+
+
+@pytest.mark.asyncio
+async def test_idle_output_relay_releases_the_last_segment_and_result() -> None:
+    """The output stage retained the last segment and result after delivery."""
+    relay, thread = start_relay()
+    output = make_stage(name="output", scheduler=relay, is_terminal=True)
+    output.control_plane.send_stream = AsyncMock()
+    output.active_requests.add("req")
+    drain = asyncio.create_task(output.drain_outbox())
+    try:
+        stream_item = StreamItem(0, {"kind": "image"}, "orchestrator")
+        segment = weakref.ref(stream_item)
+        payload = initial(stream=True)
+        released = threading.Event()
+        weakref.finalize(payload, released.set)
+        relay.inbox.put(IncomingMessage("req", "stream_chunk", stream_item))
+        relay.inbox.put(IncomingMessage("req", "new_request", payload))
+        del stream_item, payload
+
+        assert await asyncio.to_thread(released.wait, 2)
+        assert not drain.done()
+        assert segment() is None
+        stream = output.control_plane.send_stream.call_args.args[0]
+        assert stream.chunk == {"kind": "image"}
+        (completion,) = output.control_plane.completions
+        assert completion.success and completion.request_id == "req"
+    finally:
+        relay.stop()
+        thread.join(timeout=2)
+        output.end_outbox_drain()
+        await asyncio.wait_for(drain, 2)
 
 
 async def stop_real_stages(stages, controller, relay, relay_thread):
