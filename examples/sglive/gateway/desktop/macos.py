@@ -972,7 +972,7 @@ class DesktopPage:
         timings = {}
         started = time.monotonic()
         try:
-            async with asyncio.timeout_at(deadline):
+            async with asyncio.timeout(deadline - time.monotonic()):
                 sample = await asyncio.to_thread(
                     screenshot,
                     target,
@@ -1006,7 +1006,7 @@ class DesktopPage:
     async def capture_controls(
         self, target: Target, deadline: float
     ) -> list[ax.Control]:
-        async with asyncio.timeout_at(deadline):
+        async with asyncio.timeout(deadline - time.monotonic()):
             while self.controls_work is not None:
                 previous_target, work = self.controls_work
                 try:
