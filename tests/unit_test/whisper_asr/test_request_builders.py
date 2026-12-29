@@ -15,6 +15,7 @@ import pytest
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.sampling.logit_bias import LogitBiasRows
+from transformers import WhisperFeatureExtractor
 
 import sglang_omni.preprocessing.transcription as transcription
 from sglang_omni.model_runner import base as model_runner_base
@@ -151,6 +152,57 @@ def test_request_builder_rejects_audio_past_the_mel_window(monkeypatch) -> None:
 
     with pytest.raises(ValueError, match="accepts audio up to"):
         make_request_builder()(make_payload())
+
+
+@pytest.mark.parametrize(
+    ("mel_bins", "sample_count", "dither", "padding_side", "expect_shorter"),
+    [
+        (80, 1, 0.0, "right", True),
+        (128, 16039, 0.0, "right", True),
+        (80, 479480, 0.0, "right", True),
+        (80, 479481, 0.0, "right", False),
+        (80, 16000, 0.001, "right", False),
+        (80, 16000, 0.0, "left", False),
+    ],
+)
+def test_whisper_request_preserves_full_mel_window(
+    monkeypatch: pytest.MonkeyPatch,
+    mel_bins: int,
+    sample_count: int,
+    dither: float,
+    padding_side: str,
+    expect_shorter: bool,
+) -> None:
+    """A short transform must preserve the last transient and clip-dependent silence floor."""
+    extractor = WhisperFeatureExtractor(
+        feature_size=mel_bins, dither=dither, padding_side=padding_side
+    )
+    audio = np.zeros(sample_count, dtype=np.float32)
+    audio[-1] = 1.0
+    monkeypatch.setattr(transcription, "load_audio", lambda *args, **kwargs: audio)
+    request_builder, _ = make_whisper_scheduler_adapters(
+        processor=SimpleNamespace(feature_extractor=extractor),
+        tokenizer=FakeTokenizer(),
+        generation_config=generation_config(),
+        encoder_token_count=ENCODER_TOKEN_COUNT,
+        max_new_tokens=32,
+    )
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(41)
+        reference = extractor(
+            audio, sampling_rate=16000, return_tensors="pt"
+        ).input_features
+        torch.random.default_generator.manual_seed(41)
+        transform = Mock(wraps=torch.stft)
+        monkeypatch.setattr(torch, "stft", transform)
+        data = request_builder(make_payload())
+    features = data.req.multimodal_inputs.mm_items[0].feature
+    torch.testing.assert_close(features, reference, atol=0, rtol=0)
+    transformed_samples = transform.call_args.args[0].shape[-1]
+    if expect_shorter:
+        assert transformed_samples < extractor.n_samples
+    else:
+        assert transformed_samples == extractor.n_samples
 
 
 def test_request_builder_accepts_a_full_window_chunk(monkeypatch) -> None:
