@@ -272,6 +272,29 @@ import AppKit
             return
         }
         #expect(!glassCase.contains(".strokeBorder("), "VoxtSegmentedControl .glass style must stay borderless")
+
+        // 6. Real breathing margin between live transcript bottom and primary orb (incl. outer halo).
+        guard let bodySlice = slice(from: "private var topReclaimKeyboardBody: some View", to: "private func topReclaimUpperZone(", in: kbText) else {
+            Issue.record("topReclaimKeyboardBody missing from KeyboardView.swift")
+            return
+        }
+        func extractCGFloat(pattern: String, in text: String) -> CGFloat? {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let range = Range(match.range(at: 1), in: text),
+                  let value = Double(text[range]) else { return nil }
+            return CGFloat(value)
+        }
+        let upperHeight = extractCGFloat(pattern: #"topReclaimUpperZone\([^\n]*\)\s*\.frame\(height:\s*([0-9.]+)\)"#, in: bodySlice)
+        let upperTop = extractCGFloat(pattern: #"topReclaimUpperZone\([^\n]*\)\s*\.frame\(height:\s*[0-9.]+\)\s*\.padding\(\.top,\s*([0-9.]+)\)"#, in: bodySlice)
+        let orbTop = extractCGFloat(pattern: #"\.padding\(\.top,\s*([0-9.]+)\)\s*//"#, in: bodySlice.components(separatedBy: "topReclaimIdleOrb").last ?? "")
+        if let upperHeight, let upperTop, let orbTop {
+            #expect(upperHeight <= 46, "topReclaimUpperZone height must stay <= 46 pt (2 crisp lines), got \(upperHeight) pt")
+            let gapToOrbCore = orbTop - (upperTop + upperHeight)
+            #expect(gapToOrbCore >= 24, "Live transcript bottom must leave >= 24 pt clear margin to primary orb core (got \(gapToOrbCore) pt)")
+        } else {
+            Issue.record("Could not parse topReclaimUpperZone / orb top geometry in topReclaimKeyboardBody (upperHeight=\(String(describing: upperHeight)), upperTop=\(String(describing: upperTop)), orbTop=\(String(describing: orbTop)))")
+        }
     }
 
     // MARK: - Invariant 5: Real SwiftUI layout, height/density budgets & visual PNG audit

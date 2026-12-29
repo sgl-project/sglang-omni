@@ -915,14 +915,14 @@ public struct KeyboardView: View {
         return ZStack(alignment: .top) {
             if isActiveOrProcessing {
                 topReclaimUpperZone(isProcessing: isProcessing, translating: translating)
-                    .frame(height: 60)
-                    .padding(.top, 10)
+                    .frame(height: 44)
+                    .padding(.top, 12)
                     .padding(.horizontal, 16)
                     .transition(.opacity)
             } else {
                 topBar
                     .frame(height: 40)
-                    .padding(.top, 8)
+                    .padding(.top, 10)
                     .padding(.horizontal, 12)
                     .transition(.opacity)
             }
@@ -970,7 +970,7 @@ public struct KeyboardView: View {
                     }
                 }
                 .frame(height: 44)
-                .padding(.top, 94) // 94 + 22 = 116.0 pt (exact centerY match with 78×78 orb)
+                .padding(.top, 101) // 101 + 22 = 123.0 pt (exact centerY match with 78×78 orb)
                 .padding(.horizontal, 16)
             } else if model.saved != nil {
                 HStack {
@@ -994,10 +994,10 @@ public struct KeyboardView: View {
                     Spacer(minLength: 0)
                 }
                 .frame(height: 44)
-                .padding(.top, 94)
+                .padding(.top, 101)
             }
 
-            // Immutable dead-center primary control: ALWAYS 78×78 circle at top=77 (centerY = 116.0 pt).
+            // Immutable dead-center primary control: ALWAYS 78×78 circle at top=84 (centerY = 123.0 pt).
             Group {
                 if isListening {
                     KeyboardWaveOrbButton(
@@ -1018,12 +1018,12 @@ public struct KeyboardView: View {
                     topReclaimIdleOrb
                 }
             }
-            .padding(.top, 77) // 77 + 39 = 116.0 pt, bottom = 155.0 pt
+            .padding(.top, 84) // 84 + 39 = 123.0 pt, bottom = 162.0 pt (28 pt below 56 pt transcript)
 
             if !isActiveOrProcessing {
                 topReclaimNoticeStrip
                     .frame(height: 24)
-                    .padding(.top, 166) // 11 pt clear air below 155 pt orb, 8 pt above 198 pt dock
+                    .padding(.top, 172) // clear below 88 pt idle halo (167 pt) and above 198 pt dock
                     .padding(.horizontal, 16)
             }
 
@@ -1108,7 +1108,8 @@ public struct KeyboardView: View {
                 model: model,
                 activeChoosing: activeChoosing,
                 inviteBreath: inviteBreath,
-                reduceMotion: reduceMotion
+                reduceMotion: reduceMotion,
+                diameter: 88
             )
             .frame(width: 78, height: 78)
 
@@ -1927,6 +1928,7 @@ private struct KeyboardHeroOrbHalo: View {
     let activeChoosing: Bool
     let inviteBreath: Bool
     let reduceMotion: Bool
+    var diameter: CGFloat = 96
 
     @Environment(\.voxtTheme) private var theme
     @State private var level: Float = 0
@@ -1934,7 +1936,7 @@ private struct KeyboardHeroOrbHalo: View {
     var body: some View {
         Circle()
             .strokeBorder(theme.colors.orbHalo.color, lineWidth: VoxtBorder.standard)
-            .frame(width: 96, height: 96)
+            .frame(width: diameter, height: diameter)
             .scaleEffect(activeChoosing ? 1.14 + CGFloat(level) * 0.24 : 1.0)
             .opacity(activeChoosing ? 0.9 : 0.72)
             .animation(
@@ -1975,7 +1977,7 @@ private struct KeyboardWaveOrbButton: View {
                 Circle()
                     .strokeBorder(theme.colors.orbHalo.color, lineWidth: VoxtBorder.standard)
                     .frame(width: 78, height: 78)
-                    .scaleEffect(reduceMotion ? 1.08 : 1.09 + CGFloat(min(max(level, 0), 1)) * 0.07)
+                    .scaleEffect(reduceMotion ? 1.06 : 1.06 + CGFloat(min(max(level, 0), 1)) * 0.065)
                     .opacity(0.82)
                     .animation(VoxtMotion.resolved(VoxtMotion.level, reduceMotion: reduceMotion), value: level)
 

@@ -98,17 +98,68 @@ final class VoxtUITests: XCTestCase {
 
             if scene == "idle-notice-dark" {
                 let notice = kbApp.descendants(matching: .any)["keyboard.pausedWhileClosed"].firstMatch
+                let dockCenter = kbApp.descendants(matching: .any)["keyboard.dockCenter"].firstMatch
                 XCTAssertTrue(notice.exists, "\(scene) missing keyboard.pausedWhileClosed")
-                XCTAssertGreaterThanOrEqual(notice.frame.minY, orbFrame.maxY + 8.0, "\(scene) notice overlaps primary orb")
-            }
-
-            if scene == "recording-long-dark" {
-                let transcript = kbApp.descendants(matching: .any)["keyboard.liveTranscript"].firstMatch
-                XCTAssertTrue(transcript.exists, "\(scene) missing keyboard.liveTranscript")
-                XCTAssertLessThanOrEqual(transcript.frame.maxY, orbFrame.minY - 5.0, "\(scene) liveTranscript overlaps primary orb")
+                XCTAssertTrue(dockCenter.exists, "\(scene) missing keyboard.dockCenter")
+                XCTAssertGreaterThanOrEqual(notice.frame.minY, orbFrame.maxY + 9.0, "\(scene) notice too close to primary orb / halo")
+                XCTAssertLessThanOrEqual(notice.frame.maxY, dockCenter.frame.minY - 8.0, "\(scene) notice too close to dock center")
             }
 
             let shot = kbApp.screenshot()
+
+            if scene == "recording-long-dark" || scene == "recording-long-light" || scene == "processing-dark" {
+                let transcriptID = scene == "processing-dark" ? "keyboard.processing.streamPreview" : "keyboard.liveTranscript"
+                let transcript = kbApp.descendants(matching: .any)[transcriptID].firstMatch
+                XCTAssertTrue(transcript.exists, "\(scene) missing \(transcriptID)")
+                let kbTopY = kbApp.frame.maxY - 248.0
+                XCTAssertGreaterThanOrEqual(transcript.frame.minY, kbTopY + 10.0, "\(scene) transcript too close to keyboard top edge")
+                XCTAssertLessThanOrEqual(transcript.frame.maxY, orbFrame.minY - 22.0, "\(scene) transcript too close to primary orb / halo (maxY=\(transcript.frame.maxY), orbMinY=\(orbFrame.minY))")
+
+                if scene == "recording-long-dark" || scene == "recording-long-light", let cgImage = shot.image.cgImage {
+                    let scale = CGFloat(cgImage.width) / kbApp.frame.width
+                    let imgW = cgImage.width
+                    let imgH = cgImage.height
+                    let bytesPerRow = imgW * 4
+                    var pixels = [UInt8](repeating: 0, count: bytesPerRow * imgH)
+                    let colorSpace = CGColorSpaceCreateDeviceRGB()
+                    let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+                    if let ctx = CGContext(data: &pixels, width: imgW, height: imgH, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: bitmapInfo) {
+                        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: imgW, height: imgH))
+                        func rgb(xPt: CGFloat, yPt: CGFloat) -> (Int, Int, Int) {
+                            let px = min(max(Int((xPt * scale).rounded()), 0), imgW - 1)
+                            let py = min(max(Int((yPt * scale).rounded()), 0), imgH - 1)
+                            let i = py * bytesPerRow + px * 4
+                            return (Int(pixels[i]), Int(pixels[i + 1]), Int(pixels[i + 2]))
+                        }
+                        let bg = rgb(xPt: 10.0, yPt: orbFrame.minY - 12.0)
+                        let bandStartX = Int((16.0 * scale).rounded())
+                        let bandEndX = min(imgW - 1, Int(((kbApp.frame.width - 16.0) * scale).rounded()))
+                        let bandStartY = max(0, Int(((transcript.frame.maxY + 2.0) * scale).rounded()))
+                        let bandEndY = min(imgH - 1, Int(((orbFrame.minY - 7.0) * scale).rounded()))
+                        XCTAssertGreaterThanOrEqual(bandEndY - bandStartY, Int((14.0 * scale).rounded()), "\(scene) breathing band too narrow")
+                        var maxDelta = 0
+                        var worstCoord = (0, 0)
+                        for py in bandStartY...bandEndY {
+                            let rowBase = py * bytesPerRow
+                            for px in bandStartX...bandEndX {
+                                let i = rowBase + px * 4
+                                let dr = abs(Int(pixels[i]) - bg.0)
+                                let dg = abs(Int(pixels[i + 1]) - bg.1)
+                                let db = abs(Int(pixels[i + 2]) - bg.2)
+                                let d = max(dr, max(dg, db))
+                                if d > maxDelta {
+                                    maxDelta = d
+                                    worstCoord = (px, py)
+                                }
+                            }
+                        }
+                        XCTAssertLessThanOrEqual(maxDelta, 14, "\(scene) pixel intrusion in breathing band between transcript and orb halo: maxDelta=\(maxDelta) at px=\(worstCoord.0),py=\(worstCoord.1) (yPt=\(Double(worstCoord.1) / Double(scale)))")
+                    } else {
+                        XCTFail("\(scene) failed to allocate CGContext for pixel breathing-band audit")
+                    }
+                }
+            }
+
             let att = XCTAttachment(screenshot: shot)
             att.name = "kb-audit-\(scene)"
             att.lifetime = .keepAlways
