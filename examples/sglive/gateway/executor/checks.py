@@ -706,6 +706,8 @@ class PageChecks:
             return "X Y"
         else:
             _, x, y = position
+            x *= self.browser_zoom
+            y *= self.browser_zoom
             if self.pixel_coordinates:
                 return f"{round(x)} {round(y)}"
             else:

@@ -529,12 +529,11 @@ async def capture_viewport(
     page: Page, timeout_ms: float | None = None
 ) -> tuple[bytes, float]:
     """Return the visible JPEG and the number of image pixels per CSS pixel."""
-    zoom = 1.0
     if config.settings.browser_profile and STYLE != "tick":
+        timeout_s = timeout_ms / 1000 if timeout_ms is not None else 30
+        deadline = time.monotonic() + timeout_s
         try:
-            async with asyncio.timeout(
-                timeout_ms / 1000 if timeout_ms is not None else 30
-            ):
+            async with asyncio.timeout(timeout_s):
                 # The gateway's desktop browser context uses device scale 1.
                 zoom, scrolled = await page.evaluate(
                     "[window.devicePixelRatio, window.scrollX || window.scrollY]"
@@ -551,12 +550,21 @@ async def capture_viewport(
                     finally:
                         await session.detach()
                 else:
-                    pass
+                    timeout_ms = (
+                        None
+                        if timeout_ms is None
+                        else (deadline - time.monotonic()) * 1000
+                    )
         except TimeoutError:
             raise PlaywrightError("Viewport capture timed out") from None
     else:
-        pass
-    return await page.screenshot(type="jpeg", quality=70, timeout=timeout_ms), zoom
+        zoom = 1.0
+    if timeout_ms is None:
+        return await page.screenshot(type="jpeg", quality=70), zoom
+    elif timeout_ms <= 0:
+        raise PlaywrightError("Viewport capture timed out")
+    else:
+        return await page.screenshot(type="jpeg", quality=70, timeout=timeout_ms), zoom
 
 
 class WaitCapture:
@@ -1475,7 +1483,7 @@ class BrowserActions:
             )
             if select is None:
                 shown_x, shown_y = (
-                    (round(x), round(y))
+                    map(round, self.image_pixel(action))
                     if self.pixel_coordinates
                     else (action["x"], action["y"])
                 )

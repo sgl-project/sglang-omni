@@ -878,6 +878,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     else:
                         observed_at = monotonic() if wait_pace is not None else None
                         shot = await self.screenshot()
+                # Drawing and later actions in the same reply can refresh the screenshot before dispatch.
+                planned_zoom = self.browser_zoom
                 # What judging this look changes, for a new look at the same step.
                 before_look = (
                     history.copy(),
@@ -2212,6 +2214,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                         moved = (
                             moved
+                            or (aimed and self.browser_zoom != planned_zoom)
                             or recheck
                             and await self.moved_on(
                                 shot,
