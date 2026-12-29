@@ -7,6 +7,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive/sglivetest"
 )
 
@@ -31,7 +32,7 @@ func TestSGLiveSaysThatAModelLoads(t *testing.T) {
 		status string
 		state  harness.State
 	}{
-		{"the router loads", []string{models("router", "executor")}, nil, loading, harness.Working},
+		{"the router loads", []string{models("router", "executor")}, []string{models("router")}, loading, harness.Working},
 		{"the router answered, the other model loads", []string{models("router", "executor")}, []string{models("executor"), looks}, loading, harness.Working},
 		{"the words need no screen", []string{models("router", "executor")}, []string{models("executor"), presses, acted}, working, harness.Working},
 		{"the words went past the router", []string{models("router")}, []string{presses, acted}, working, harness.Working},
@@ -46,14 +47,68 @@ func TestSGLiveSaysThatAModelLoads(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			lines := slices.Concat([]string{`< {"type": "ready", "screen": "desktop"}`}, c.before, said, c.after)
 			a, item := speakToSGLive(t, sglivetest.Serve(t, lines), "look here")
+			// The initial router status can precede both the route and the
+			// final model update. Wait for the script, then check the card.
 			a.pump("the last event", func() bool {
 				if c.state != harness.Working {
 					return item.snap.State == c.state
 				}
-				return sgliveCard(a, item).Status == loading || len(item.snap.Steps) > 0
+				if item.snap.State != harness.Working {
+					return false
+				}
+				if slices.Contains(c.after, acted) {
+					return len(item.snap.Steps) == 1
+				}
+				run := item.run.(*sgliveRun)
+				run.link.mu.Lock()
+				defer run.link.mu.Unlock()
+				if slices.Contains(c.after, looks) {
+					return run.turn.Routed() && slices.Equal(run.link.loading, []string{"executor"})
+				}
+				return !run.turn.Routed() && slices.Equal(run.link.loading, []string{"router"})
 			})
-			if got := sgliveCard(a, item).Status; got != c.status {
-				t.Fatalf("the card says %q, want %q", got, c.status)
+			if got := sgliveCard(a, item); got.Status != c.status || got.Loads != (c.status == loading) {
+				t.Fatalf("the card says %q (loading %v), want %q", got.Status, got.Loads, c.status)
+			}
+		})
+	}
+}
+
+// A new request can start on either side of the previous request's ended
+// event. A refused follow-up, on the other hand, leaves the look running.
+func TestSGLiveLoadingFollowsTheActiveRequest(t *testing.T) {
+	ended := sglive.Event{Type: "ended", Request: "r1"}
+	dictation := sglive.Event{Type: "dictation", Request: "r2", On: true, Typing: true}
+	for _, c := range []struct {
+		name    string
+		events  []sglive.Event
+		loading bool
+	}{
+		{"cancelled then dictating", []sglive.Event{ended, dictation}, false},
+		{"dictating before cancellation arrives", []sglive.Event{dictation}, false},
+		{"older cancellation arrives last", []sglive.Event{dictation, ended}, false},
+		{"ignored follow-up", []sglive.Event{{Type: "ignored", Request: "r2"}, {Type: "ended", Request: "r2"}}, true},
+		{"replacement look", []sglive.Event{{Type: "task", Request: "r2", Route: "look"}, ended}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			link := &sgliveLink{client: new(sglive.Client), turned: func(harness.Snapshot) {}}
+			run := &sgliveRun{link: link, changes: make(chan struct{}, 1), snap: harness.Snapshot{State: harness.Working}}
+			link.run = run
+			run.turn.Sent("r1")
+			link.take(link.client, sglive.Event{Type: "models_ready", Loading: []string{"executor"}})
+			link.take(link.client, sglive.Event{Type: "task", Request: "r1", Route: "look"})
+			if !link.loads(run) {
+				t.Fatal("first request is not waiting for the screen model")
+			}
+			run.turn.Sent("r2")
+			for _, e := range c.events {
+				link.take(link.client, e)
+			}
+			if run.snap.State != harness.Working || !run.turn.Routed() {
+				t.Fatalf("expected a routed, working task, got %v", run.snap.State)
+			}
+			if got := link.loads(run); got != c.loading {
+				t.Errorf("screen model loading = %v, want %v", got, c.loading)
 			}
 		})
 	}

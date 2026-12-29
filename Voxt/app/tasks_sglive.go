@@ -152,7 +152,6 @@ type sgliveRun struct {
 	changes chan struct{}
 	// All tasks share the connection. This keeps the words of one out of the memory of another.
 	conversation string
-	looks        bool // the gateway sent its last request to the model that sees the screen
 	snap         harness.Snapshot
 	turn         sglive.Turn
 	sent         map[string]*sgliveScreen // the requests of turn
@@ -201,7 +200,7 @@ func (r *sgliveRun) SayWithBackup(words, _, _ string, _ harness.ResumeFrom) erro
 		r.snap.Words = append(slices.Clip(r.snap.Words), words)
 	} else {
 		r.snap = harness.Snapshot{ID: r.snap.ID, State: harness.Working, Words: []string{words}, Started: time.Now()}
-		r.turn, r.sent, r.looks = sglive.Turn{}, map[string]*sgliveScreen{}, false
+		r.turn, r.sent = sglive.Turn{}, map[string]*sgliveScreen{}
 	}
 	r.blocked = ""
 	id := rand.Text()

@@ -60,6 +60,7 @@ func (a Ask) Confirms() bool { return a.ID != 0 && !a.Question }
 type request struct {
 	id      string
 	started bool   // the gateway acts on it; before, it is still being routed
+	looks   bool   // this request was routed to the model that sees the screen
 	ended   bool   // no event of it follows
 	outcome *Event // what it came to; nil: it was stopped or replaced
 }
@@ -99,6 +100,18 @@ func (t *Turn) Over() bool {
 func (t *Turn) Routed() bool {
 	n := len(t.requests)
 	return n == 0 || t.requests[n-1].started || t.requests[n-1].outcome != nil
+}
+
+// Looking reports whether the newest request that started still needs the
+// screen model. An ignored follow-up leaves that request in place. A dictation
+// replaces it without sending a task event of its own.
+func (t *Turn) Looking() bool {
+	for _, r := range slices.Backward(t.requests) {
+		if r.started {
+			return r.looks && !r.ended && r.outcome == nil
+		}
+	}
+	return false
 }
 
 // Outcome is what the newest request that started came to. If none did, it is
@@ -189,6 +202,7 @@ func (t *Turn) Apply(e Event) bool {
 	switch e.Type {
 	case "task":
 		r.started = true
+		r.looks = e.Route == "look"
 	case "confirm_request":
 		t.Ask = Ask{Request: e.Request, ID: e.ID, Text: e.ActionText()}
 	case "assistant_message":

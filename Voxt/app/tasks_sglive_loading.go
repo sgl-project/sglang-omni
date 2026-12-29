@@ -29,5 +29,5 @@ func (l *sgliveLink) loads(run taskRun) bool {
 	if !r.turn.Routed() && slices.Contains(l.loading, "router") {
 		return true
 	}
-	return r.looks && slices.Contains(l.loading, "executor")
+	return slices.Contains(l.loading, "executor") && r.turn.Looking()
 }
