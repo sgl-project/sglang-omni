@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 28, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 29, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5391 at commit fc96e69174f4. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5391 at commit ffff9d9b92e7. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -420,6 +420,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/asr_bench.html">ASR benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/tts_bench.html">TTS benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/omni_offline_bench.html">MiniCPM-o offline benchmark runbook</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../developer_reference/full_duplex_bench_v3.html">Full-Duplex-Bench v3 (Omni Agent FC)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/qwen3_asr_concurrency_profile.html">Qwen3-ASR High-Concurrency Benchmark and Bottleneck Profile</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/qwen3_asr_dflash_benchmarks.html">Qwen3-ASR DFlash Benchmarks</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/omni_reference_results.html">Omni Understanding Reference Results, May 2026</a></li>
@@ -1639,7 +1640,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class
 <section id="sglive-voice-computer-use-six-xpus">
 <h3>SGLive (voice computer use, six XPUs)<a class="headerlink" href="#sglive-voice-computer-use-six-xpus" title="Link to this heading">#</a></h3>
 <p>The three model services of <a class="reference internal" href="../cookbook/sglive.html"><span class="std std-doc">SGLive</span></a> run on XPU without XPU-specific code. The gateway runs on the CPU of the machine whose screen it operates. Download <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen3.8-27B</span></code>, <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen3-ASR-1.7B</span></code> and <code class="docutils literal notranslate"><span class="pre">openbmb/MiniCPM-o-4_5</span></code>, then run the commands below from the repository root.</p>
-<p>The services need six 24 GB cards. Qwen3.8-27B takes 55.6 GB in BF16, so it runs tensor parallel over four. The MiniCPM-o front takes a fifth card for its thinker and shares the sixth with Qwen3-ASR. <code class="docutils literal notranslate"><span class="pre">SGLIVE_DEVICE=xpu</span> <span class="pre">WORK_DIR=/path/to/work</span> <span class="pre">bash</span> <span class="pre">examples/sglive/scripts/serve_models.sh</span></code> runs the same three commands; <code class="docutils literal notranslate"><span class="pre">LLM_BASE_GPU</span></code>, <code class="docutils literal notranslate"><span class="pre">FRONT_GPU</span></code> and <code class="docutils literal notranslate"><span class="pre">SHARED_GPU</span></code> move them to other cards.</p>
+<p>The services need six 24 GB cards. Qwen3.8-27B takes 55.6 GB in BF16, so it runs tensor parallel over four. The MiniCPM-o front takes a fifth card for its thinker and shares the sixth with Qwen3-ASR. <code class="docutils literal notranslate"><span class="pre">SGLIVE_DEVICE=xpu</span> <span class="pre">WORK_DIR=/path/to/work</span> <span class="pre">bash</span> <span class="pre">examples/sglive/scripts/serve_models.sh</span></code> runs the same three commands; <code class="docutils literal notranslate"><span class="pre">LLM_BASE_GPU</span></code>, <code class="docutils literal notranslate"><span class="pre">FRONT_GPU</span></code>, <code class="docutils literal notranslate"><span class="pre">SHARED_GPU</span></code> and <code class="docutils literal notranslate"><span class="pre">ASR_GPU</span></code> move them to other cards. With a seventh card, <code class="docutils literal notranslate"><span class="pre">ASR_GPU=6</span></code> keeps Qwen3-ASR from competing with the front’s voice.</p>
 <p><strong>Launch</strong></p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Qwen3.8-27B on cards 0-3</span>
 python<span class="w"> </span>-m<span class="w"> </span>sglang.launch_server<span class="w"> </span><span class="se">\</span>
@@ -1664,7 +1665,8 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </div>
 <ul class="simple">
 <li><p>Decode graphs are opt-in on XPU. On four Arc Pro B60s they cut the 27B’s decode from 87-127 ms to 48 ms per token, and the <code class="docutils literal notranslate"><span class="pre">intel_xpu</span></code> attention backend cut it to 37 ms, both with identical greedy output. Across ranks the graphs are correct only with oneCCL 2022.1.2, as the <a class="reference internal" href="#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel"><span class="std std-ref">Nemotron Transcribe section</span></a> explains; on 2022.1.1 leave out <code class="docutils literal notranslate"><span class="pre">--cuda-graph-backend-decode</span> <span class="pre">full</span></code>.</p></li>
-<li><p>The <code class="docutils literal notranslate"><span class="pre">intel_xpu</span></code> backend needs <code class="docutils literal notranslate"><span class="pre">--disable-radix-cache</span></code> for this model: with the prefix cache on, the server stops with <code class="docutils literal notranslate"><span class="pre">MambaComponent</span> <span class="pre">requires</span> <span class="pre">page_size=1</span> <span class="pre">when</span> <span class="pre">mamba_extra_buffer</span> <span class="pre">is</span> <span class="pre">disabled,</span> <span class="pre">got</span> <span class="pre">128</span></code>. With it off, leave the gateway’s <code class="docutils literal notranslate"><span class="pre">LISTEN_PREFILL</span></code> unset, because a prefilled screen is not reused.</p></li>
+<li><p>On SGLang 1.0.0 the <code class="docutils literal notranslate"><span class="pre">intel_xpu</span></code> backend needs <code class="docutils literal notranslate"><span class="pre">--disable-radix-cache</span></code> for this model: with the prefix cache on, the server stops with <code class="docutils literal notranslate"><span class="pre">MambaComponent</span> <span class="pre">requires</span> <span class="pre">page_size=1</span> <span class="pre">when</span> <span class="pre">mamba_extra_buffer</span> <span class="pre">is</span> <span class="pre">disabled,</span> <span class="pre">got</span> <span class="pre">128</span></code>. With it off, leave the gateway’s <code class="docutils literal notranslate"><span class="pre">LISTEN_PREFILL</span></code> unset, because a prefilled screen is not reused.</p></li>
+<li><p>SGLang 1.0.1 has the prefix cache and <code class="docutils literal notranslate"><span class="pre">intel_xpu</span></code> together. Install it in an environment of its own, because SGLang-Omni stays on 1.0.0, and pass its Python as <code class="docutils literal notranslate"><span class="pre">LLM_PYTHON</span></code> to <code class="docutils literal notranslate"><span class="pre">serve_models.sh</span></code>, which then also turns on the 27B’s MTP drafting. On four Arc Pro B60s the time from the end of speech to the first action fell from 5.4-6.0 s to 2.4-2.5 s with the prefix cache, and to 1.9 s with drafting as well.</p></li>
 <li><p>Qwen3-ASR loads its DFlash draft by default when it is served by its Hub ID or from a Hugging Face cache snapshot. The command turns it off to keep the memory measured here. The cookbook’s <code class="docutils literal notranslate"><span class="pre">--mem-fraction-static</span> <span class="pre">0.06</span></code> is a share of an H200 and refuses to start on a 24 GB card.</p></li>
 </ul>
 <p><strong>Gateway</strong></p>
@@ -1673,7 +1675,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 python<span class="w"> </span>-m<span class="w"> </span>gateway<span class="w"> </span>--front-ws<span class="w"> </span>ws://127.0.0.1:28900/v1/realtime
 </pre></div>
 </div>
-<p>When the XPU host is remote, add <code class="docutils literal notranslate"><span class="pre">-L</span> <span class="pre">28900:127.0.0.1:28900</span></code> to the cookbook’s <code class="docutils literal notranslate"><span class="pre">ssh</span></code> tunnel, which forwards only 28902 and 28903. The <a class="reference external" href="https://github.com/sgl-project/sglang-omni/tree/main/examples/sglive#intel-xpu">SGLive README</a> has the setup step by step and the choice of the front’s voice. With the gateway running, <code class="docutils literal notranslate"><span class="pre">http://127.0.0.1:8900/xpu</span></code> is the Intel XPU client, which shows the device that the 27B’s server reports.</p>
+<p>When the XPU host is remote, add <code class="docutils literal notranslate"><span class="pre">-L</span> <span class="pre">28900:127.0.0.1:28900</span></code> to the cookbook’s <code class="docutils literal notranslate"><span class="pre">ssh</span></code> tunnel, which forwards only 28902 and 28903. The <a class="reference external" href="https://github.com/sgl-project/sglang-omni/tree/main/examples/sglive#intel-xpu">SGLive README</a> has the setup step by step and the choice of the front’s voice. With the gateway running, <code class="docutils literal notranslate"><span class="pre">http://127.0.0.1:8900/xpu</span></code> is the Intel XPU client, where you can open any website, operate it by mouse, keyboard or voice, and see the device that the 27B’s server reports.</p>
 <p><strong>Expected result:</strong> Spoken into the gateway as recorded 16 kHz speech, “Please fill in the form. The name is Ada Lovelace, the email is ada at example dot com. Choose the Agents track, tick the vegetarian lunch box, then submit it.” makes <code class="docutils literal notranslate"><span class="pre">examples/sglive/testpage/form.html</span></code> show <code class="docutils literal notranslate"><span class="pre">SUBMITTED</span> <span class="pre">{&quot;name&quot;:&quot;Ada</span> <span class="pre">Lovelace&quot;,&quot;email&quot;:&quot;ada&#64;example.com&quot;,&quot;track&quot;:&quot;Agents&quot;,&quot;lunch&quot;:true}</span></code>, while the front answers by voice. Over eight spoken requests on Arc Pro B60 the first action came 5.1-7.4 s after the end of speech, most of it the prefill of the 1,400-2,400-token router and screenshot prompts, and “等等” stopped a running task within 0.4-0.7 s. Only the browser mode was validated, on the Linux XPU host.</p>
 </section>
 <section id="personaplex-speech-to-speech-single-xpu">
@@ -2539,7 +2541,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 28, 2026.
+  Last updated on Dec 29, 2026.
   <br/>
 </p>
   </div>
