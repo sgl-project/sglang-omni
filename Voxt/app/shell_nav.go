@@ -6,6 +6,7 @@ package main
 // until the user chooses, the rail shows while the window is narrow.
 
 import (
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -34,6 +35,13 @@ type navLocalUI struct {
 
 // navIcon is a page's icon in the sidebar and the rail.
 func navIcon(path string) icons.Icon {
+	if path == settingsPath {
+		return icons.Settings
+	}
+	if section(path) == settingsPath {
+		id := strings.TrimPrefix(path, settingsPath+"/")
+		return settingsSectionIcon(id)
+	}
 	for _, g := range navGroups {
 		for _, p := range g.pages {
 			if p.path == path {
@@ -239,7 +247,14 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 	// page, and the page's again once it closes.
 	if state.SettingsSelected {
 		*local.nav = settingsPath
-	} else if *local.nav == settingsPath {
+		for _, group := range state.Groups {
+			for _, page := range group.Pages {
+				if page.Selected {
+					*local.nav = page.Path
+				}
+			}
+		}
+	} else if section(*local.nav) == settingsPath {
 		*local.nav = state.Current
 	}
 	// The list scrolls: a fade at its foot says there is more below.
@@ -279,6 +294,9 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 	}
 	ui.Column(c).Shrink(0).Padding(px(t, sp1), px(t, 10), px(t, 10)).Gap(1).Children(func() {
 		for _, p := range state.Footer {
+			if p.Path == settingsPath && state.SettingsSelected {
+				continue // the selected settings section is already the current location; the rail keeps Settings
+			}
 			b := ui.ButtonBase(c.Key("footer"+p.Path)).Justify(ui.Start).Gap(px(t, sp2)).Padding(0, px(t, sp2)).Height(px(t, 26)).Radius(px(t, 6)).Label(p.Title)
 			switch {
 			case p.Path == settingsPath && state.SettingsSelected:

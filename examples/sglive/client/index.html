@@ -142,7 +142,7 @@ const TEXTS = {
     voiceModelReady: "已连接 · 语音模型就绪",
     connectionClosed: "连接已关闭",
     connectionFailed: "连接出错",
-    otherPageInUse: "另一个 SGLive 页面正在使用，这个页面不起作用，可以关掉",
+    otherPageInUse: "SGLive 正在另一个页面中使用，可关闭此页面",
     startTalking: "🎤 开始对话",
     pauseListening: "🎤 暂停监听",
     openingMicrophone: "正在打开麦克风…",
@@ -159,9 +159,9 @@ const TEXTS = {
     microphoneNotAllowed: "请在 SGLive 网页点击麦克风按钮，允许浏览器访问麦克风。",
     microphoneNotFound: "未找到麦克风，请检查输入设备。",
     microphoneFailed: "无法打开麦克风，请检查设备和浏览器权限。",
-    newMicrophoneFailed: "新选的麦克风打不开，还在用原来的麦克风。",
-    microphoneSilent: (name) => `「${name}」没有声音，现在说话是听不到的。请在下面换一个麦克风，或检查它是不是被静音了。`,
-    speakerFailed: (reason) => `扬声器打不开：${reason}`,
+    newMicrophoneFailed: "无法打开所选麦克风，仍在使用原来的麦克风。",
+    microphoneSilent: (name) => `「${name}」没有声音输入。请在下方更换麦克风，或检查它是否已静音。`,
+    speakerFailed: (reason) => `无法打开扬声器：${reason}`,
     textCommand: "文字指令",
     typeCommand: "输入文字指令",
     typeAnswer: "输入回答",
@@ -867,7 +867,7 @@ ws.onmessage = (message) => {
       if ($("heard").textContent === "…") showText($("heard"), () => "—");
     }
   }
-  if (e.type === "mic_control" && nativeControls) return setMicActive(e.active === true);
+  if (e.type === "mic_control") return setMicActive(e.active === true);
   if (e.type === "session_end") { disconnect(); ws.close(); return; }
   if (e.type === "frame") {
     if (!previewEnabled) return;

@@ -16,6 +16,7 @@ func ovCardRule(c *ui.Context) ui.Color { return ovInk(c, 0.08) }
 
 // answerCardUI is the card's view-local menu, quote and thumbnail state.
 type answerCardUI struct {
+	sessionAddOpen                            bool
 	langOpen, thinkMenu, pillMenu, resultMenu bool
 	sessionName                               string // the title being typed on the session row
 	sessionShown                              int    // the session the row last scrolled into view

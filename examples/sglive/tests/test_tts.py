@@ -19,6 +19,7 @@ from fastapi import WebSocket
 from gateway import server
 from gateway.bar.state import BarProcess
 from gateway.browser_sender import EVENT_HIGH_WATER, BrowserSender
+from gateway.executor.executor import ActionPermission
 from gateway.session import bar_control as bar_control_module
 from gateway.session import gateway as gateway_module
 from gateway.session import speech as speech_module
@@ -539,7 +540,7 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
 
     async def start_reply_with_running_task(self) -> None:
         """Leaves a reply audible and a task that may act."""
-        self.gateway.executor = Mock(may_act=asyncio.Event())
+        self.gateway.executor = Mock(may_act=ActionPermission())
         self.gateway.executor.may_act.set()
         await self.synthesizer.speak("Hello world.", "progress")
         await self.finish_stream()

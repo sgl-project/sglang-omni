@@ -59,6 +59,7 @@ from gateway.executor.actions import (
     PLAN,
     contextual_risk,
     is_checkout,
+    is_harmless_button,
     one_word,
     presses_enter,
     presses_focused,
@@ -306,9 +307,11 @@ def front_window(
         if item["kCGWindowOwnerPID"] == pid:
             rect = item["kCGWindowBounds"]
             x, y = rect["X"], rect["Y"]
-            (candidates if item["kCGWindowLayer"] == 0 else raised).append(
-                (item["kCGWindowNumber"], (x, y, x + rect["Width"], y + rect["Height"]))
-            )
+            bounds = (x, y, x + rect["Width"], y + rect["Height"])
+            if bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+                (candidates if item["kCGWindowLayer"] == 0 else raised).append(
+                    (item["kCGWindowNumber"], bounds)
+                )
     if not candidates:
         # Note (Jiaxin Deng): an alert is above the normal windows, and an app can show nothing else. Steam keeps a
         # focused 1x1 window far off every display, which is not one to follow.
@@ -620,6 +623,11 @@ def is_electron(pid: int) -> bool:
             bundle.path(), "Contents/Frameworks/Electron Framework.framework"
         ).exists()
     )
+
+
+def has_chromium_pages(pid: int) -> bool:
+    """Whether the app draws web pages with Chromium: a browser, or an Electron app such as Slack."""
+    return is_chromium(pid) or is_electron(pid)
 
 
 def front_app() -> AppKit.NSRunningApplication:
@@ -964,7 +972,7 @@ class DesktopPage:
         timings = {}
         started = time.monotonic()
         try:
-            async with asyncio.timeout_at(deadline):
+            async with asyncio.timeout(deadline - time.monotonic()):
                 sample = await asyncio.to_thread(
                     screenshot,
                     target,
@@ -998,7 +1006,7 @@ class DesktopPage:
     async def capture_controls(
         self, target: Target, deadline: float
     ) -> list[ax.Control]:
-        async with asyncio.timeout_at(deadline):
+        async with asyncio.timeout(deadline - time.monotonic()):
             while self.controls_work is not None:
                 previous_target, work = self.controls_work
                 try:
@@ -1153,6 +1161,24 @@ class DesktopPage:
             )
         risky = (text for text in labels if risky_control(text))
         return next(risky, labels[0] if labels else "")
+
+    @staticmethod
+    def may_lose(element: AX.AXUIElementRef, activates: bool, named: str) -> bool:
+        """Whether a press may lose something: on a button that does not say otherwise, or in a dialog outside a text field."""
+        role, control = ax.control_around(element)
+        if role in ("button", "menu"):
+            labels = ax.pressed_labels(element) + [
+                str(ax.attribute(control, key) or "")
+                for key in ("AXTitle", "AXDescription", "AXHelp")
+            ]
+            if not is_harmless_button(labels, named):
+                return True
+            else:
+                pass
+        else:
+            pass
+        is_caret = not activates and ax.attribute(element, "AXRole") in ax.TEXT_ROLES
+        return not is_caret and ax.is_in_dialog(element)
 
     @staticmethod
     def presses_checkout(
@@ -1552,7 +1578,7 @@ class DesktopPage:
         still_ours: Callable[[], Awaitable[None]],
     ) -> bool:
         """Press a listed control, reading its place once more when it moved since the screenshot."""
-        chromium = is_chromium(target.pid)
+        chromium = has_chromium_pages(target.pid)
         point = target.point(action["x"], action["y"])
         try:
             if bundle_id(target.pid) == APP_IDS["safari"]:
@@ -1571,8 +1597,12 @@ class DesktopPage:
             same = [
                 item
                 for item in found
-                if (item["element"], item["role"], item["name"])
-                == (control["element"], control["role"], control["name"])
+                if (item["element"], item["role"])
+                == (control["element"], control["role"])
+                and (
+                    item["name"] == control["name"]
+                    or ax.is_named_by_placeholder(item["element"])
+                )
             ]
             if not same:
                 raise
@@ -1657,7 +1687,7 @@ class DesktopPage:
         answers with the text itself 5-35 ms later. The whole page says nothing about the target, so wait for more.
         """
         hits = tuple(self.hit(target, entry) for entry in entries)
-        if is_chromium(target.pid):
+        if has_chromium_pages(target.pid):
             for _ in range(5):
                 if not any(hit and self.is_page(hit) for hit in hits):
                     break
@@ -1674,20 +1704,31 @@ class DesktopPage:
         neither is a risky control, or a button of a checkout page, that the check before did not see.
         """
 
+        in_browser = is_chromium(target.pid)
+
+        def is_same_field(a, b) -> bool:
+            return bool(a and b and a[0] == b[0] and ax.is_named_by_placeholder(b[0]))
+
         def is_same(a, b) -> bool:
             if a == b:
                 return True
             if not (a and b) or self.is_page(a) or self.is_page(b):
                 return False
+            if is_same_field(a, b):
+                return True
             if risky_control(b[1]) and not risky_control(a[1]):
                 return False
             if self.presses_checkout(b) and not self.presses_checkout(a):
                 return False
+            if not in_browser and any(
+                ax.is_control(part) for part in ax.pressable_parts(b[0], a[0]) or ()
+            ):
+                return False
             return ax.contains(a[0], b[0]) or ax.contains(b[0], a[0])
 
-        return before == after or (
-            is_chromium(target.pid)
-            and all(is_same(a, b) for a, b in zip(before, after, strict=True))
+        same = is_same if has_chromium_pages(target.pid) else is_same_field
+        return before == after or all(
+            a == b or same(a, b) for a, b in zip(before, after, strict=True)
         )
 
     async def settled_action_hits(
@@ -1833,6 +1874,22 @@ class DesktopPage:
                 pass
             check_input()
 
+        listed_parts = None
+
+        async def listed_control_is_ours() -> None:
+            """The hover can show another button inside the listed control, such as Delete in a row."""
+            for _ in range(5):
+                hit = ax.hit(*target.point(action["x"], action["y"]))
+                parts = ax.pressable_parts(hit, control["element"])
+                if parts is not None:
+                    break
+                await asyncio.sleep(0.01)
+            check_input()
+            if parts is None or any(part not in listed_parts for part in parts):
+                raise PlaywrightError(
+                    "Another control is at this point now, so nothing was pressed; look again"
+                )
+
         async def page_is_ours() -> None:
             """Check the browser after the hover, before dispatching the press."""
             page = None
@@ -1858,6 +1915,10 @@ class DesktopPage:
             else:
                 pass
             await still_ours()
+            if listed_parts is not None:
+                await listed_control_is_ours()
+            else:
+                pass
             if page is not None:
                 # Before the press, as the app may not confirm one that it did.
                 page.pressed_at, page.seen = time.monotonic(), False
@@ -2191,11 +2252,29 @@ class DesktopPage:
                         pass
                 else:
                     pass
+                listed_point = action["x"], action["y"]
                 if control is None or not await self.press_listed(
                     target, action, control, double, bool(held), page_is_ours
                 ):
                     if target.generation != self.monitor.generation:
                         raise PlaywrightError("User took control before click")
+                    if (
+                        control is not None
+                        and control.get("in_page")
+                        and has_chromium_pages(target.pid)
+                    ):
+                        listed_parts = ax.pressable_parts(
+                            ax.hit(*target.point(action["x"], action["y"])),
+                            control["element"],
+                        )
+                    if (
+                        expected_hits is not None
+                        and listed_parts is not None
+                        and listed_point != (action["x"], action["y"])
+                        and not any(ax.is_control(part) for part in listed_parts)
+                    ):
+                        # press_listed checked the old place and found the same control here.
+                        expected_hits = await self.settled_action_hits(target, action)
                     await still_ours()
                     await click(
                         *target.point(action["x"], action["y"]),

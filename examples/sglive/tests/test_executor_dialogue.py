@@ -531,6 +531,35 @@ def test_a_draft_typed_in_the_same_reply_is_no_sign_of_a_send(
     assert len(typed) == 3
 
 
+def test_words_that_begin_at_the_screenshot_before_a_send_hold_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        ["type See you at ten\nclick 953 944 发送\n", "done 没有发送。\n"],
+    )
+    monkeypatch.setattr(executor, "DESKTOP", True)
+    pressed = []
+
+    async def execute(action: dict) -> dict:
+        pressed.append((action["action"], agent.may_act.is_set()))
+        return {"execution_method": "pointer"}
+
+    async def screenshot() -> bytes:
+        if pressed and agent.may_act.is_careful and agent.may_act.is_set():
+            agent.may_act.user_speaks()
+            asyncio.get_running_loop().call_later(0.2, agent.may_act.set)
+        else:
+            pass
+        return chat_screen(draft=bool(pressed))
+
+    agent.execute = execute
+    agent.screenshot = screenshot
+    agent.may_act.set()
+    assert asyncio.run(agent.run("回复十点见，然后发出去")) == "没有发送。"
+    assert pressed == [("type", True)]
+
+
 def test_no_action_done_does_not_resend_when_the_user_only_asks_what_happened(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

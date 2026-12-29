@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A call stepped unit by unit through the LM session adapter is the offline request."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +18,7 @@ from sglang_omni.models.personaplex.architecture import (
     USER_STREAM_OFFSET,
 )
 from sglang_omni.models.personaplex.lm_session import PersonaPlexSessionAdapter
-from sglang_omni.models.personaplex.payload_types import PersonaPlexState
+from sglang_omni.models.personaplex.payload_types import UNIT_FORMAT, PersonaPlexState
 from sglang_omni.models.personaplex.request_builders import (
     apply_lm_result,
     build_lm_request,
@@ -248,6 +249,39 @@ def test_a_moshi_call_reads_the_caller_frame_it_receives() -> None:
     assert row[USER_STREAM_OFFSET] == caller[0, 0]
     assert row[USER_STREAM_OFFSET + 1 :].tolist() == [AUDIO_INITIAL_ID] * 7
     assert second.codes.shape == (1, 8) and second.text == "t77"
+
+
+def test_an_overlapped_unit_leaves_as_a_chunk_and_its_result_is_empty() -> None:
+    linear = CallDriver(open_adapter())
+    overlapped = CallDriver(open_adapter())
+    adapter = overlapped.adapter
+    for index, tokens in enumerate([[77, 78], [79]]):
+        codes = caller_codes(1)
+        _, expected = linear.unit(codes, tokens)
+
+        state = unit_payload(index, codes, moshi=False).data
+        chunk = replace(unit_chunk(index), payload=state, format=UNIT_FORMAT)
+        payload = StagePayload("unit", request=OmniRequest(inputs=None), data={})
+        adapter.prepare_unit(CALL, chunk, payload)
+        data = adapter.build(CALL, chunk, payload)
+        origin = overlapped.history + list(data.req.origin_input_ids)
+        step(
+            overlapped.runner,
+            overlapped.runner.model,
+            SimpleNamespace(data=data),
+            origin,
+            tokens,
+            max(len(overlapped.history) - 1, 0),
+        )
+        data.output_ids = list(tokens)
+        overlapped.history = origin + tokens
+        (emitted,) = adapter.flush(CALL, data)
+
+        assert adapter.result(CALL, data).data == {}
+        assert (emitted.seq, emitted.format) == (index, UNIT_FORMAT)
+        sent = PersonaPlexState.from_dict(emitted.payload)
+        assert torch.equal(sent.codes, expected.codes)
+        assert (sent.text_ids, sent.text) == (expected.text_ids, expected.text)
 
 
 def test_only_the_first_unit_sends_ids():

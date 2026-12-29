@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from unittest.mock import AsyncMock, patch
 
 from gateway import front_hooks, server, sophon
+from gateway.executor.executor import ActionPermission
 from gateway.executor.tabs import Tabs
 from gateway.session import front, routing
 
@@ -29,7 +30,8 @@ class FakeExecutor:
 
     def __init__(self, url, model, tabs, emit, confirm, http=None, **options) -> None:
         self.emit, self.confirm = emit, confirm
-        self.stopped, self.may_act = asyncio.Event(), asyncio.Event()
+        self.stopped, self.may_act = asyncio.Event(), ActionPermission()
+        self.cut_off_action = None
 
     async def allowed(self, *args, **_) -> bool:
         return True
@@ -510,6 +512,96 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("approve", self.results())
         self.gateway.pending_confirm.set_result(False)
         self.assertFalse(await prompt)
+
+    async def test_cancelled_response_after_approval_still_announces_task_outcome(
+        self,
+    ) -> None:
+        """Cancelling the approval reply after approval resolved must not drop the executed task's spoken outcome."""
+        cases = [
+            (
+                "finished",
+                None,
+                "名字已经填好了。",
+                "执行器已完成：名字已经填好了。",
+            ),
+            (
+                "failed",
+                RuntimeError("boom"),
+                sophon.SAY_FAILED["zh"],
+                f"执行器停下了，任务没有完成：{sophon.SAY_FAILED['zh']}",
+            ),
+        ]
+        for label, failure, expected_say, expected_note in cases:
+            with self.subTest(label):
+                FakeExecutor.fail = failure
+                FakeExecutor.after_confirm = asyncio.Event()
+                response_id = f"resp-{label}"
+                call_id = f"approve-{label}"
+                task = await self.call(
+                    f"c1-{label}", "computer_task", {"instruction": "填完 submit"}
+                )
+                self.addCleanup(task.cancel)
+                while self.gateway.pending_confirm is None:
+                    await asyncio.sleep(0)
+                self.sent.clear()
+                approval = asyncio.create_task(
+                    self.hooks.on_call(
+                        {
+                            "type": "response.function_call_arguments.done",
+                            "response_id": response_id,
+                            "call_id": call_id,
+                            "name": "answer_confirmation",
+                            "arguments": {"approve": True},
+                        }
+                    )
+                )
+                while self.hooks.outcome_waiter is None:
+                    await asyncio.sleep(0)
+                await self.hooks.on_front_event(
+                    {
+                        "type": "response.done",
+                        "response": {"id": response_id, "status": "cancelled"},
+                    }
+                )
+                FakeExecutor.after_confirm.set()
+                await asyncio.wait_for(asyncio.gather(task, approval), 2)
+                self.assertNotIn(call_id, self.results())
+                self.assertEqual(self.says(), [expected_say])
+                self.assertIn(expected_note, self.notes())
+        FakeExecutor.fail = None
+
+    async def test_stop_after_approval_stays_silent_when_reply_cancelled(self) -> None:
+        """Stopping after approval cancels the reply and must not announce a stale approval or result."""
+        FakeExecutor.after_confirm = asyncio.Event()
+        task = await self.call("c1", "computer_task", {"instruction": "填完 submit"})
+        self.addCleanup(task.cancel)
+        while self.gateway.pending_confirm is None:
+            await asyncio.sleep(0)
+        self.sent.clear()
+        self.hooks.response_id = "resp1"
+        approval = asyncio.create_task(
+            self.hooks.on_call(
+                {
+                    "type": "response.function_call_arguments.done",
+                    "response_id": "resp1",
+                    "call_id": "approve",
+                    "name": "answer_confirmation",
+                    "arguments": {"approve": True},
+                }
+            )
+        )
+        while self.hooks.outcome_waiter is None:
+            await asyncio.sleep(0)
+        await self.hooks.on_front_event(
+            {
+                "type": "response.done",
+                "response": {"id": "resp1", "status": "cancelled"},
+            }
+        )
+        await self.gateway.stop("voice")
+        await asyncio.wait_for(asyncio.gather(task, approval), 2)
+        self.assertNotIn("approve", self.results())
+        self.assertEqual(self.says(), [])
 
     async def test_an_approval_in_a_pause_cannot_confirm_the_next_action(self) -> None:
         """A delayed yes to Send used to approve Delete after the page declined Send."""
@@ -1023,10 +1115,19 @@ class FrontSessionTest(unittest.IsolatedAsyncioTestCase):
     """The gateway's front loop with the Sophon hooks, against a scripted front session."""
 
     async def test_the_front_loop_goes_through_the_hooks(self) -> None:
+        """A reply sent as both audio transcript and text used to appear twice."""
+        transcript = "response.output_audio_transcript.delta"
+        text = "response.output_text.delta"
+        reply = {"response_id": "r1", "item_id": "message"}
         events = [
             {"type": "session.updated"},
             {"type": "session.updated"},  # a note's update: not a new session
-            {"type": "response.output_text.delta", "delta": "On it."},
+            {"type": "response.created", "response": {"id": "r1"}},
+            {**reply, "type": transcript, "content_index": 0, "delta": "On it."},
+            {**reply, "type": text, "delta": "On it."},
+            {**reply, "type": text, "content_index": 1, "delta": "Ha"},
+            {**reply, "type": text, "content_index": 1, "delta": "Ha"},
+            {**reply, "type": transcript, "content_index": 1, "delta": "HaHa"},
             {
                 "type": "response.output_audio.delta",
                 "delta": base64.b64encode(bytes(480)).decode(),
@@ -1087,7 +1188,15 @@ class FrontSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[0]["session"]["tools"], sophon.TOOLS)
         gateway.hooks.on_front_ready.assert_awaited_once()
         broadcast = [c.args[0] for c in gateway.broadcast.call_args_list]
-        self.assertIn({"type": "front_text", "text": "On it."}, broadcast)
+        self.assertEqual(
+            [event for event in broadcast if event["type"] == "front_text"],
+            [
+                {"type": "front_text", "text": "On it."},
+                {"type": "front_text", "text": "Ha"},
+                {"type": "front_text", "text": "Ha"},
+            ],
+        )
+        self.assertEqual(gateway.hooks.said_since(0), "On it.HaHa")
         self.assertIn("front_audio", [e["type"] for e in broadcast])
         self.assertIn(
             {

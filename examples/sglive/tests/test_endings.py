@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 from gateway.bar.state import Bar
+from gateway.executor.executor import ActionPermission
 from gateway.executor.requests import LOG_PREFIX
 from gateway.session import routing
 from gateway.session.failures import ENDINGS
@@ -102,14 +103,20 @@ def test_words_for_the_user_that_are_missing_do_not_end_the_task(
 def make_gateway(task: str, irreversible: list[dict]) -> Gateway:
     gateway = Gateway()
     gateway.broadcast = AsyncMock()
-    gateway.executor = Mock(irreversible=irreversible)
+    gateway.executor = Mock(irreversible=irreversible, may_act=ActionPermission())
     gateway.task_text = task
     return gateway
 
 
 async def end(gateway: Gateway, actions: list[dict], reason: str) -> dict:
-    for action in actions:
-        event = {"type": "action", "action": action, "model_ms": 1, "prompt_tokens": 0}
+    for step, action in enumerate(actions):
+        event = {
+            "type": "action",
+            "action": action,
+            "model_ms": 1,
+            "prompt_tokens": 0,
+            "step": step,
+        }
         await gateway.on_executor_event({**event, "status": "succeeded"})
     await gateway.on_executor_event(
         {"type": "done", "status": "stuck", "reason": reason, "answer": "Stuck: 'x'"}
@@ -131,7 +138,7 @@ def test_the_end_says_where_why_and_what_to_do_in_the_language_of_the_request(
     chinese = task == "保存这份文件"
     why_chinese, why, advice_chinese, advice = ENDINGS[reason]
     if chinese:
-        assert answer.startswith("做了 2 步后停下，最后一步：点击 Save。")
+        assert answer.startswith("执行 2 步后停止，最后一步：点击 Save。")
         assert why_chinese in answer and answer.endswith(advice_chinese)
     else:
         assert answer.startswith("Stopped after 2 steps, the last one: click Save. ")
@@ -145,12 +152,37 @@ def test_the_end_says_where_why_and_what_to_do_in_the_language_of_the_request(
     assert view.notice.endswith(advice_chinese if chinese else advice)
 
 
+def test_a_no_effect_feedback_before_the_end_is_ignored() -> None:
+    async def run() -> dict:
+        gateway = make_gateway("保存这份文件", [])
+        await gateway.on_executor_event(
+            {
+                "type": "action",
+                "action": CLICK,
+                "status": "succeeded",
+                "step": 0,
+                "model_ms": 1,
+                "prompt_tokens": 0,
+            }
+        )
+        await gateway.on_executor_event(
+            {"type": "action_feedback", "status": "no_effect", "action_id": 1}
+        )
+        return await end(gateway, [], "no_command")
+
+    answer = asyncio.run(run())["answer"]
+    assert "执行 1 步" in answer and "（失败）" not in answer
+
+
 def test_the_end_warns_about_a_send_that_asked_for_no_confirmation() -> None:
     async def run(task: str, actions: list[dict]) -> str:
         return (await end(make_gateway(task, actions), actions, "no_command"))["answer"]
 
     chinese = asyncio.run(run("发给 Anna", [SEND]))
-    assert "有的操作可能已经生效，先看清楚再重做。" in chinese and "确认" not in chinese
+    assert (
+        "部分操作可能已生效，请先检查，再决定是否重做。" in chinese
+        and "确认" not in chinese
+    )
     english = asyncio.run(run("Send it", [SEND]))
     assert "Some actions may have taken effect, so check before" in english
     assert "confirm" not in english
@@ -168,7 +200,7 @@ def test_an_error_of_a_task_also_says_where_it_stopped(
     async def run() -> dict:
         gateway = make_gateway("保存这份文件", [])
         gateway.chinese = bar_is_chinese
-        gateway.task_steps = [CLICK]
+        gateway.task_steps = [{"action": CLICK, "status": "succeeded", "step": 0}]
 
         async def fail(*args, **kwargs) -> None:
             gateway.task, gateway.pending = asyncio.current_task(), None
@@ -185,7 +217,7 @@ def test_an_error_of_a_task_also_says_where_it_stopped(
         return gateway.broadcast.await_args.args[0]
 
     message = asyncio.run(run())["message"]
-    assert message.startswith("做了 1 步后停下，最后一步：点击 Save。模型没有及时回答")
+    assert message.startswith("执行 1 步后停止，最后一步：点击 Save。模型响应超时")
 
 
 def test_a_cannot_ending_keeps_the_model_reason() -> None:

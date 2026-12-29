@@ -867,7 +867,7 @@ async function run() {
   assert.equal(contexts[0].disconnected, 2);
   assert.equal(worklet.port.onmessage, null);
   assert.equal(getElement("mic").disabled, true);
-  assert.match(getElement("status").textContent, /另一个 SGLive 页面正在使用/);
+  assert.match(getElement("status").textContent, /SGLive 正在另一个页面中使用/);
   deliverAudio({ data: { pcm: new Int16Array(2048).buffer, silentSeconds: 0 } });
   assert.equal(sentPcm.length, 1);
   console.log(JSON.stringify({ passed: true }));
@@ -1366,7 +1366,7 @@ async function run() {
 
   await choose("microphone", "busy");
   assert.deepEqual(states(), []);
-  assert.match(getElement("micStatus").textContent, /新选的麦克风打不开/);
+  assert.match(getElement("micStatus").textContent, /无法打开所选麦克风/);
   assert.deepEqual([getElement("microphone").value, getElement("microphone").disabled, sandbox.localStorage.microphone, tracks[1].stopped], ["usb", false, "usb", 0]);
 
   await start();
@@ -1502,7 +1502,7 @@ const begin = (action_id, text) => {
 };
 emit({ type: "dictation", on: true });
 const first = begin(1, "旧句。");
-const message = "页面变了，这句没有输入。";
+const message = "页面已变化，这句话未输入。";
 emit({ type: "action", ...first, status: "failed", message });
 emit({ type: "done", dictation: true, status: "stuck", answer: message });
 assert.equal(getElement("activity").children[0].children[2].textContent, message);
