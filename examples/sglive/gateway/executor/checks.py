@@ -38,6 +38,7 @@ from gateway.executor.page_scripts import (
     BUTTONS,
     CONTROL_JS,
     DESCRIBE_JS,
+    FRAME_POINT_JS,
     IN_PLACE_JS,
     INNERMOST_JS,
     LAYOUT_JS,
@@ -483,12 +484,9 @@ class PageChecks:
                     if not inner:
                         return handle
                     if point:
-                        point = await handle.evaluate(
-                            "(frame,[x,y])=>{const rect=frame.getBoundingClientRect();"
-                            "return [(x-rect.left)*frame.offsetWidth/rect.width-frame.clientLeft,"
-                            "(y-rect.top)*frame.offsetHeight/rect.height-frame.clientTop]}",
-                            point,
-                        )
+                        point = await handle.evaluate(FRAME_POINT_JS, list(point))
+                        if point is None:
+                            return None
                     frame = inner
                     # A frame whose site has not answered yet can be read only once it has.
                     limit.reschedule(asyncio.get_running_loop().time() + 1)

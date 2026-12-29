@@ -2221,6 +2221,70 @@ def test_clicked_control_detects_controls_in_shadow_root_or_iframe(
     run_script(monkeypatch, [click, click, "done"], check, content)
 
 
+@pytest.mark.parametrize("case", ["confirm_pay", "select_option", "clicked_control"])
+def test_padded_scaled_iframe_point_translation(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Iframe coordinate translation must subtract CSS padding as well as border width."""
+    width, height = options.VIEWPORT["width"], options.VIEWPORT["height"]
+    frame_style = (
+        "position:fixed;left:40px;top:40px;width:240px;height:140px;"
+        "border:6px solid #000;padding:24px 0 0 28px;"
+        "transform:scale(1.25);transform-origin:0 0"
+    )
+
+    def grid_point(inner_x: float, inner_y: float) -> tuple[int, int]:
+        page_x = 40 + (6 + 28 + inner_x) * 1.25
+        page_y = 40 + (6 + 24 + inner_y) * 1.25
+        return round(page_x / width * 1000), round(page_y / height * 1000)
+
+    if case == "confirm_pay":
+        inner_html = (
+            "<style>html,body{margin:0}</style>"
+            "<button id=pay style='position:fixed;left:4px;top:4px;width:44px;height:20px;"
+            "border:0;margin:0;padding:0' onclick='parent.paid=1'>Pay</button>"
+            "<div style='position:fixed;left:48px;top:24px;width:160px;height:80px'>Safe</div>"
+        )
+        gx, gy = grid_point(26, 14)
+        replies = [f"click {gx} {gy} Continue\n", "done"]
+
+        async def check(page, runner, answer, texts) -> None:
+            runner.confirm.assert_awaited_once()
+            assert runner.confirm.await_args.args[0]["target"] == "Pay"
+            assert await page.evaluate("window.paid") == 1
+
+    elif case == "select_option":
+        inner_html = (
+            "<style>html,body{margin:0}</style>"
+            "<select id=plan style='position:fixed;left:4px;top:4px;width:72px;height:22px;margin:0'>"
+            "<option>Free</option><option>Pro</option></select>"
+        )
+        gx, gy = grid_point(40, 15)
+        replies = [f"select {gx} {gy} Pro\n", "done"]
+
+        async def check(page, runner, answer, texts) -> None:
+            assert (
+                await page.frame_locator("#f").locator("#plan").input_value() == "Pro"
+            )
+
+    else:
+        inner_html = (
+            "<style>html,body{margin:0}</style>"
+            "<input id=box style='position:fixed;left:4px;top:4px;width:64px;height:20px;"
+            "margin:0;padding:0;border:0;outline:none;caret-color:transparent'>"
+        )
+        gx, gy = grid_point(36, 14)
+        click = f"click {gx} {gy}\n"
+        replies = [click, click, "done"]
+
+        async def check(page, runner, answer, texts) -> None:
+            assert "that is the focused text field" in texts[2]
+
+    escaped = inner_html.replace('"', "&quot;")
+    content = f'<iframe id=f style="{frame_style}" srcdoc="{escaped}"></iframe>'
+    run_script(monkeypatch, replies, check, content)
+
+
 def test_no_effect_click_elsewhere_keeps_the_plain_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
