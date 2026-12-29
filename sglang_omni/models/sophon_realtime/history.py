@@ -117,15 +117,22 @@ def resumes(reply: OpenReply | None, t_ms: float, window_ms: float) -> bool:
 
 
 def heard(
-    reply: OpenReply, link: ReplyLink | None, assistant_audio: bool
+    reply: OpenReply,
+    link: ReplyLink | None,
+    assistant_audio: bool,
+    *,
+    retained_audio: np.ndarray | None = None,
 ) -> tuple[str, str, np.ndarray | None]:
     """The reply as the history keeps it (text, and audio when heard whole or for long enough) and the words heard."""
     raw_text = link.raw_text.get(reply.turn, "") if link is not None else ""
     text = speakable_text(raw_text, final=True) if raw_text else reply.text
-    if link is not None and assistant_audio:
-        audio = link.reply_audio(reply.turn)
-    else:
+    if not assistant_audio:
         audio = None
+    elif link is None:
+        # note (shichangs): A late truncate arrives after the speaker has forgotten the reply.
+        audio = retained_audio
+    else:
+        audio = link.reply_audio(reply.turn)
     text_end, audio_ms = reply.progress
     if reply.heard_ms is None or (
         audio_ms > 0 and reply.heard_ms >= audio_ms and not reply.is_interrupted
@@ -136,7 +143,7 @@ def heard(
         pass
     fraction = min(1.0, reply.heard_ms / audio_ms) if audio_ms > 0 else 0.0
     said = trim_said(clean_cut(text[: int(min(text_end, len(text)) * fraction)]))
-    is_generated = link is not None and reply.turn in link.generated
+    is_generated = link is None or reply.turn in link.generated
     if audio is not None and is_generated and reply.heard_ms > MIN_CUT_AUDIO_MS:
         kept_audio = audio[: int(reply.heard_ms * INPUT_SAMPLE_RATE_HZ / 1000)]
     else:
@@ -214,8 +221,11 @@ class History:
             heard_ms if reply.heard_ms is None else min(reply.heard_ms, heard_ms)
         )
         reply.is_interrupted = True
-        kept, said, audio = heard(reply, None, assistant_audio)
-        self.exchanges[-1].text, self.exchanges[-1].audio = kept, audio
+        exchange = self.exchanges[-1]
+        kept, said, audio = heard(
+            reply, None, assistant_audio, retained_audio=exchange.audio
+        )
+        exchange.text, exchange.audio = kept, audio
         self.last_said = said
         return True
 

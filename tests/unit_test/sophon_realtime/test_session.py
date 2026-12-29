@@ -209,6 +209,26 @@ def test_barge_in_keeps_what_was_heard() -> None:
     asyncio.run(scenario())
 
 
+def test_truncate_after_barge_in_keeps_the_played_audio_prefix() -> None:
+    """A late playback report discarded even the audio the listener heard."""
+
+    async def scenario() -> None:
+        session, turn = await barged_in_session()
+        exchange = session.policy.history.exchanges[-1]
+        delivered = exchange.audio
+        assert delivered is not None
+        session.policy.handle(control_chunk(TRUNCATE, turn=turn, t_ms=800))
+        session.policy.handle(control_chunk(TRUNCATE, turn=turn, t_ms=900))
+        assert np.array_equal(
+            exchange.audio, delivered[: 800 * INPUT_SAMPLE_RATE_HZ // 1000]
+        )
+        session.policy.handle(control_chunk(TRUNCATE, turn=turn, t_ms=500))
+        assert exchange.audio is None
+        assert exchange.text == "Hello" + CUT_MARK
+
+    asyncio.run(scenario())
+
+
 def test_backchannel_after_a_cut_resumes_the_reply() -> None:
     async def scenario() -> None:
         session, turn = await barged_in_session()
