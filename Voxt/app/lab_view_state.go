@@ -25,18 +25,22 @@ type labChangeViewState struct {
 	Text    string `json:"text"`    // "When to polish: After you stop"
 }
 
-// The features with instructions.
+// The features How it works lists. Notes and SGLive use the models of
+// Transcribe and of the SGLive gateway, respectively.
 const (
 	labTranscribe = hotkey.Transcribe
 	labMeeting    = settings.HideMeetings
+	labNotes      = settings.HideNotes
 	labTasks      = "tasks"
+	labSGLive     = hotkey.SGLive
 )
 
-var labFeatures = []string{labTranscribe, hotkey.Translate, hotkey.Rewrite, labMeeting, labTasks}
+var labFeatures = []string{labTranscribe, hotkey.Translate, hotkey.Rewrite, labMeeting, labNotes, labTasks, labSGLive}
 
 type labFeatureViewState struct {
-	Feature string `json:"feature"`
-	Title   string `json:"title"`
+	Feature string    `json:"feature"`
+	Title   string    `json:"title"`
+	Models  labModels `json:"models"`
 	// Note says what the feature does its own way, or where its text goes when that is nothing.
 	Note    string `json:"note"`
 	Changed bool   `json:"changed,omitempty"`
@@ -184,7 +188,7 @@ func dictionaryInUse(translator *i18n.Translator, prefs settings.Settings, words
 
 func buildLabFeature(translator *i18n.Translator, input labViewStateInput, feature string, changes []labChangeViewState) labFeatureViewState {
 	prefs := input.Settings
-	state := labFeatureViewState{Feature: feature, Title: pageTitleFor(translator, "/"+feature)}
+	state := labFeatureViewState{Feature: feature, Title: pageTitleFor(translator, "/"+feature), Models: input.Models[feature]}
 	if feature == labTasks {
 		state.Note = translator.T("Works in %s", input.TaskFolder)
 		return state
@@ -195,6 +199,10 @@ func buildLabFeature(translator *i18n.Translator, input labViewStateInput, featu
 		result = translator.T("Replaces the selection")
 	case settings.HideMeetings:
 		result = translator.T("Kept on the Meetings page")
+	case settings.HideNotes:
+		result = translator.T("Kept on the Notes page")
+	case hotkey.SGLive:
+		result = translator.T("Used by %s", "SGLive")
 	}
 	if prefs.Features.ShowsCard(feature) {
 		result = translator.T("Shown in a card")
@@ -208,7 +216,17 @@ func buildLabFeature(translator *i18n.Translator, input labViewStateInput, featu
 	if needsLLM && model.LLM == "" && feature != hotkey.Transcribe {
 		notes = append(notes, translator.T("Needs an LLM service"))
 	}
-	if len(notes) == 0 {
+	if feature == labNotes || feature == labSGLive {
+		llm := model.LLM
+		if feature == labNotes && !prefs.Features.Transcribe.Enhance {
+			llm = translator.T("Off")
+		}
+		notes = []string{
+			translator.T("Speech model: %s", cmp.Or(model.ASR, translator.T("Not set up"))),
+			translator.T("LLM: %s", cmp.Or(llm, translator.T("Not set up"))),
+			result,
+		}
+	} else if len(notes) == 0 {
 		uses := model.LLM
 		if !needsLLM || uses == "" {
 			uses = model.ASR

@@ -75,6 +75,5 @@
   "Built into Windows": "Windows 自带",
   "Not downloaded": "未下载",
   "Could not use the model: %v": "无法使用这个模型：%v",
-  "Used by %s": "用于%s",
   "Could not save the proxy's password in the Credential Manager.": "无法把代理密码保存到凭据管理器"
 }
