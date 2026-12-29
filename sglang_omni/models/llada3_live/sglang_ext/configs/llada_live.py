@@ -25,13 +25,11 @@ class LLaDA3LiveConfig(BailingHybridConfig):
             )
             text = deepcopy(thinker_config["text_config"])
             audio_config = thinker_config["audio_config"]
-            spec = text.pop("self_spec_config")
-            text["kda_clover_bidirectional_preview"] = spec.pop("bidirectional_preview")
-            text["clover_config"] = spec
+            text.pop("self_spec_config")
         kwargs.pop("auto_map", None)
         for key in ("model_type", "architectures", "auto_map"):
             text.pop(key, None)
-        # The hybrid cache/MLA and Clover workers read the root configuration.
+        # The hybrid cache and MLA read the root configuration.
         # Derive it from the text configuration rather than a second set of defaults.
         flat = dict(kwargs)
         flat.update(text)

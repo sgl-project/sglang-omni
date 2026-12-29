@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Native LLaDA-Live: audio prefill followed by the BailingMoeV3 Clover engine."""
-
-import os
+"""Native LLaDA-Live: audio prefill followed by the BailingMoeV3 engine."""
 
 import torch
 
+from sglang_omni.models.llada3_live.sglang_ext.configs.llada_live_contract import (
+    RIGHT_CONV_SUFFIXES,
+)
 from sglang_omni.models.llada3_live.sglang_ext.layers.llada_live_audio import (
     LLaDA3LiveAudioEncoder,
     LLaDA3LiveMultiModalProjector,
@@ -17,9 +18,6 @@ from sglang.srt.models.bailing_moe_v3 import BailingMoeV3ForCausalLM
 class LLaDA3LiveForConditionalGeneration(BailingMoeV3ForCausalLM):
     def __init__(self, *, config, quant_config=None, prefix=""):
         super().__init__(config=config, quant_config=quant_config, prefix=prefix)
-        self.short_graphs = None
-        self.short_warm = set()
-        self.short_prefill = os.getenv("LLADA_LIVE_SHORT_PREFILL", "0") == "1"
         self.audio_encoder = LLaDA3LiveAudioEncoder(config.audio_config)
         self.multi_modal_projector = LLaDA3LiveMultiModalProjector(config)
 
@@ -75,58 +73,13 @@ class LLaDA3LiveForConditionalGeneration(BailingMoeV3ForCausalLM):
                 input_embedding=self.get_input_embeddings(),
                 multimodal_model=self,
             )
-        if (
-            self.short_prefill
-            and inputs_embeds is not None
-            and forward_batch.forward_mode.is_extend()
-            and not forward_batch.forward_mode.is_target_verify()
-            and not forward_batch.return_logprob
-            and pp_proxy_tensors is None
-        ):
-            lengths = tuple(forward_batch.extend_seq_lens_cpu)
-            if (
-                len(lengths) == forward_batch.batch_size <= 4
-                and len(set(lengths)) == 1
-                and lengths[0] in (16, 17, 18)
-                and sum(lengths) == input_ids.numel()
-                and min(forward_batch.extend_prefix_lens_cpu) > 0
-            ):
-                if lengths in self.short_warm:
-                    return self._replay_short(forward_batch, inputs_embeds)
-                self.short_warm.add(lengths)
         return super().forward(
             input_ids, positions, forward_batch, inputs_embeds, pp_proxy_tensors
         )
 
-    def _replay_short(self, batch, embeds):
-        from copy import copy
-        from sglang.srt.model_executor.forward_context import get_attn_backend
-        from sglang.srt.speculative.clover_graph import BlockSpecCudaGraphs
-
-        backend = get_attn_backend()
-        if self.short_graphs is None:
-            self.short_graphs = BlockSpecCudaGraphs(backend)
-        # Audio insertion is eager. Retain only tensors used by the language model.
-        fb = copy(batch)
-        fb.mm_inputs = None
-        fb.input_embeds = embeds
-        fb.llada_live_short = True
-        forward = super().forward
-        output = self.short_graphs.run(
-            "prefill",
-            fb,
-            backend,
-            lambda static: forward(
-                static.input_ids, static.positions, static, static.input_embeds
-            ),
-        )
-        result = copy(output)
-        result.next_token_logits = output.next_token_logits.clone()
-        return result
-
     def load_weights(self, weights, is_nextn=False):
         if is_nextn:
-            raise ValueError("LLaDA-Live uses shared-model Clover, not an MTP draft")
+            raise ValueError("LLaDA-Live has no MTP draft")
         audio_parameters = {
             name: p
             for name, p in self.named_parameters()
@@ -145,6 +98,8 @@ class LLaDA3LiveForConditionalGeneration(BailingMoeV3ForCausalLM):
                 name = name.removeprefix("thinker.")
                 if name.startswith("language_model."):
                     name = name.removeprefix("language_model.")
+                    if name.endswith(RIGHT_CONV_SUFFIXES):
+                        continue
                     # The shared head is optional in a tied checkpoint and is
                     # intentionally skipped by the Bailing loader.
                     if self.config.tie_word_embeddings and name == "lm_head.weight":
@@ -208,7 +163,6 @@ class LLaDA3LiveForConditionalGeneration(BailingMoeV3ForCausalLM):
             "fused_fg_b_proj": ("f_b_proj", "g_b_proj"),
             "qkv_proj": ("q_proj", "k_proj", "v_proj"),
             "qkv_conv1d": ("q_conv1d", "k_conv1d", "v_conv1d"),
-            "qkv_conv1d_right": ("q_conv1d_right", "k_conv1d_right", "v_conv1d_right"),
             "fused_qkv_a_proj_with_mqa": ("q_a_proj", "kv_a_proj_with_mqa"),
         }
         expected = set()
