@@ -3,6 +3,7 @@ package transfer
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
 
 func TestGuardProviderUntilCommit(t *testing.T) {
@@ -109,7 +111,7 @@ func TestPolicyAndSelectiveProjection(t *testing.T) {
 		strings.Replace(raw, `"format":`, `"Format":`, 1),
 		strings.Replace(raw, `"format":`, `"Format":"voxt-settings","format":`, 1),
 		strings.Replace(raw, `"formatVersion":1`, `"formatVersion":2`, 1),
-		strings.Replace(raw, `"databaseVersion":14`, `"databaseVersion":15`, 1),
+		strings.Replace(raw, fmt.Sprintf(`"databaseVersion":%d`, sqlitestore.Version()), fmt.Sprintf(`"databaseVersion":%d`, sqlitestore.Version()+1), 1),
 		strings.Replace(raw, `"settingsVersion":8`, `"settingsVersion":9`, 1),
 		raw + "{}",
 	} {

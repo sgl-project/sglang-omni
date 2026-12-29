@@ -75,6 +75,9 @@ func loadMeetingDemoHost(directory string) (*meetingDemoHost, error) {
 		appEnhancementApps:    map[string][]appEnhancementAppChoice{},
 	}
 	for _, localeEntry := range entries {
+		if localeEntry.IsDir() && localeEntry.Name() == "evidence" {
+			continue
+		}
 		if !localeEntry.IsDir() || !slices.Contains(i18n.Supported(), localeEntry.Name()) {
 			return nil, fmt.Errorf("meeting demo: unsupported entry %s", localeEntry.Name())
 		}
