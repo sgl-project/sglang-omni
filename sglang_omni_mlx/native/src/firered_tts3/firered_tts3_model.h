@@ -88,6 +88,9 @@ struct ReferenceConditioning {
   mlx::core::array latents;
   // Base variant speaker embedding [1, spk_in_dim], fp32.
   std::optional<mlx::core::array> speaker_embedding = std::nullopt;
+  // The RedAE decoder after latents, from which cloned speech continues; an
+  // edit starts its audio anew and has none.
+  std::optional<RedAEDecoderState> decoder_state = std::nullopt;
 };
 
 struct SynthesisResult {

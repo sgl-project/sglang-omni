@@ -160,39 +160,37 @@ std::vector<float> ArrayToVector(const mx::array &waveform) {
   }
 }
 
+// Decodes patches to audio as they come, after prompt_state when given.
 class IncrementalRedAEStreamer {
 public:
   IncrementalRedAEStreamer(const RedAEAudioDecoder &decoder, float redae_scale,
                            int patch_size,
-                           std::optional<mx::array> prompt_latents,
+                           std::optional<RedAEDecoderState> prompt_state,
                            std::function<void(std::vector<float>)> on_audio)
-      : decoder_(decoder), redae_scale_(redae_scale), patch_size_(patch_size),
-        prompt_latents_(std::move(prompt_latents)),
+      : decoder_(decoder), redae_scale_(redae_scale),
         on_audio_(std::move(on_audio)) {
-    if (prompt_latents_.has_value() && prompt_latents_->shape(1) > 0) {
-      stream_start_sample_ =
-          prompt_latents_->shape(1) * decoder_.config().DownsampleRate();
+    if (prompt_state.has_value()) {
+      state_ = std::move(*prompt_state);
+      // The prompt's own last samples, which its decoding held back.
+      skip_samples_ = decoder_.config().EdgeSamples();
     } else {
-      prompt_latents_.reset();
+      // A new stream's first chunk must fill the iSTFT's overlap.
+      const int min_frames =
+          decoder_.config().FftSize() / decoder_.config().HopLength() - 1;
+      const int patch_frames =
+          patch_size * decoder_.config().enc_extra_downsample_rate;
+      min_first_patches_ = (min_frames + patch_frames - 1) / patch_frames;
     }
-    const int min_decoder_frames =
-        decoder_.config().FftSize() / decoder_.config().HopLength() - 1;
-    const int decoder_frames_per_patch =
-        patch_size_ * decoder_.config().enc_extra_downsample_rate;
-    min_first_patches_ =
-        std::max(1, (min_decoder_frames + decoder_frames_per_patch - 1) /
-                        decoder_frames_per_patch);
   }
 
   void PushPatch(const mx::array &patch) {
     pending_.push_back(patch);
-    const int target = TargetChunkPatches();
+    const int target =
+        std::max(kStreamChunkPatchRamp[std::min(
+                     chunk_count_, kStreamChunkPatchRamp.size() - 1)],
+                 chunk_count_ == 0 ? min_first_patches_ : 1);
     if (static_cast<int>(pending_.size()) >= target) {
       DecodePending(/*last_chunk=*/false);
-      if (ramp_index_ + 1 < static_cast<int>(kStreamChunkPatchRamp.size())) {
-        ++ramp_index_;
-      } else {
-      }
     } else {
     }
   }
@@ -200,81 +198,47 @@ public:
   void Finish() {
     if (!pending_.empty()) {
       DecodePending(/*last_chunk=*/true);
-    } else if (has_decoded_generated_) {
-      EmitTrimmed(decoder_.FlushStream(decoder_state_));
+    } else if (chunk_count_ > 0) {
+      Emit(decoder_.FlushStream(state_));
     } else {
     }
   }
 
 private:
-  int TargetChunkPatches() const {
-    const int base = kStreamChunkPatchRamp[ramp_index_];
-    if (!has_decoded_generated_ && !prompt_latents_.has_value()) {
-      return std::max(base, min_first_patches_);
-    } else {
-      return base;
-    }
-  }
-
-  void EnsurePromptPredecoded() {
-    if (prompt_predecoded_ || !prompt_latents_.has_value()) {
-      return;
-    } else {
-    }
-    const mx::array scaled =
-        mx::divide(mx::astype(*prompt_latents_, mx::float32),
-                   mx::array(redae_scale_, mx::float32));
-    const mx::array prompt_wav =
-        decoder_.DecodeStream(scaled, decoder_state_, /*last_chunk=*/false);
-    emitted_samples_ += prompt_wav.shape(1);
-    prompt_predecoded_ = true;
-  }
-
   void DecodePending(bool last_chunk) {
-    EnsurePromptPredecoded();
-    const mx::array chunk =
-        pending_.size() == 1 ? pending_[0] : mx::concatenate(pending_, 1);
+    const mx::array latents = mx::divide(mx::concatenate(pending_, 1),
+                                         mx::array(redae_scale_, mx::float32));
     pending_.clear();
-    const mx::array scaled = mx::divide(mx::astype(chunk, mx::float32),
-                                        mx::array(redae_scale_, mx::float32));
-    const mx::array wav =
-        decoder_.DecodeStream(scaled, decoder_state_, last_chunk);
-    has_decoded_generated_ = true;
-    EmitTrimmed(wav);
+    ++chunk_count_;
+    Emit(decoder_.DecodeStream(latents, state_, last_chunk));
   }
 
-  void EmitTrimmed(const mx::array &wav) {
-    std::vector<float> samples = ArrayToVector(wav);
-    const int chunk_start = emitted_samples_;
-    const int chunk_end = chunk_start + static_cast<int>(samples.size());
-    emitted_samples_ = chunk_end;
-    if (chunk_end <= stream_start_sample_) {
-      return;
-    } else if (chunk_start < stream_start_sample_) {
-      const int skip = stream_start_sample_ - chunk_start;
-      samples.erase(samples.begin(), samples.begin() + skip);
-    } else {
-    }
-    if (!samples.empty() && on_audio_) {
+  void Emit(const mx::array &audio) {
+    std::vector<float> samples = ArrayToVector(audio);
+    const int skipped =
+        std::min(skip_samples_, static_cast<int>(samples.size()));
+    samples.erase(samples.begin(), samples.begin() + skipped);
+    skip_samples_ -= skipped;
+    if (!samples.empty()) {
       on_audio_(std::move(samples));
     } else {
     }
   }
 
   const RedAEAudioDecoder &decoder_;
-  float redae_scale_ = 1.0f;
-  int patch_size_ = 4;
-  std::optional<mx::array> prompt_latents_;
+  float redae_scale_;
   std::function<void(std::vector<float>)> on_audio_;
-  RedAEDecoderState decoder_state_;
+  RedAEDecoderState state_;
   std::vector<mx::array> pending_;
-  int stream_start_sample_ = 0;
-  int emitted_samples_ = 0;
+  size_t chunk_count_ = 0;
   int min_first_patches_ = 1;
-  int ramp_index_ = 0;
-  bool prompt_predecoded_ = false;
-  bool has_decoded_generated_ = false;
+  int skip_samples_ = 0;
 };
+
+// The last count rows of x [1, length, width].
+mx::array LastRows(const mx::array &x, int count) {
+  return mx::slice(x, {0, x.shape(1) - count, 0}, x.shape());
+}
 
 } // namespace
 
@@ -611,6 +575,15 @@ FireRedTTS3Model::EncodeReferenceWav(std::string_view wav_bytes,
       mx::multiply(mx::astype(redae_encoder_.Encode(audio), mx::float32),
                    mx::array(config_.side_path.redae_scale, mx::float32))};
   mx::eval(reference.latents);
+  if (!IsEdit(task_type)) {
+    RedAEDecoderState &state = reference.decoder_state.emplace();
+    // DecodeStream queues the state; only the audio it returns is dropped.
+    mx::eval(redae_decoder_.DecodeStream(
+        mx::divide(reference.latents,
+                   mx::array(config_.side_path.redae_scale, mx::float32)),
+        state));
+  } else {
+  }
   if (campp_.has_value()) {
     reference.speaker_embedding = campp_->Embed(
         omni_common::Resample(samples, SampleRate(), kCamPlusSampleRate));
@@ -791,25 +764,26 @@ SynthesisResult FireRedTTS3Model::Synthesize(
   mx::array backbone_conditioning =
       mx::zeros({1, history_patches, hidden_size}, mx::float32);
   mx::array latent_history =
-      prompt.prompt_latents.has_value()
-          ? mx::concatenate(
-                {mx::zeros({1, history_len, redae_dim}, mx::float32),
-                 mx::astype(*prompt.prompt_latents, mx::float32)},
-                1)
-          : mx::zeros({1, history_len, redae_dim}, mx::float32);
+      mx::zeros({1, history_len, redae_dim}, mx::float32);
+  if (prompt.prompt_latents.has_value()) {
+    latent_history =
+        LastRows(mx::concatenate({latent_history, *prompt.prompt_latents}, 1),
+                 history_len);
+  } else {
+  }
 
   const FlowSchedule schedule = dit_.PrecomputeSchedule(options.n_timesteps);
-  IncrementalRedAEStreamer streamer(redae_decoder_,
-                                    config_.side_path.redae_scale, patch_size,
-                                    prompt.prompt_latents, on_audio);
+  IncrementalRedAEStreamer streamer(
+      redae_decoder_, config_.side_path.redae_scale, patch_size,
+      prompt.prompt_latents.has_value() ? reference->decoder_state
+                                        : std::nullopt,
+      on_audio);
   std::vector<mx::array> generated_patches;
 
   mx::array current_hidden = mx::astype(normed_hidden, mx::float32);
   for (int patch_index = 0; patch_index < options.max_patches; ++patch_index) {
     check_active();
-    const int seq_len = current_hidden.shape(1);
-    const mx::array last_row = mx::slice(current_hidden, {0, seq_len - 1, 0},
-                                         {1, seq_len, hidden_size});
+    const mx::array last_row = LastRows(current_hidden, 1);
     if (patch_index >= options.min_patches &&
         heads_.StopProbability(last_row) >= options.stop_threshold) {
       result.finish_reason = omni_common::FinishReason::kStop;
@@ -817,33 +791,25 @@ SynthesisResult FireRedTTS3Model::Synthesize(
     } else {
     }
 
-    mx::array conditioning_rows = last_row;
-    if (patch_index == 0 && prompt.prompt_patch_count > 0) {
-      const int start = std::max(0, seq_len - prompt.prompt_patch_count);
-      conditioning_rows =
-          mx::slice(current_hidden, {0, start, 0}, {1, seq_len, hidden_size});
-    } else {
-    }
+    // The first patch's history is the prompt's own patches.
+    const mx::array conditioning_rows =
+        patch_index == 0 && prompt.prompt_patch_count > 0
+            ? LastRows(current_hidden, prompt.prompt_patch_count)
+            : last_row;
     backbone_conditioning =
-        mx::concatenate({backbone_conditioning, conditioning_rows}, 1);
-    const int cond_total = backbone_conditioning.shape(1);
-    const int window_len = history_patches + 1;
-    const mx::array conditioning_window =
-        mx::slice(backbone_conditioning, {0, cond_total - window_len, 0},
-                  {1, cond_total, hidden_size});
+        LastRows(mx::concatenate({backbone_conditioning, conditioning_rows}, 1),
+                 history_patches + 1);
     const mx::array dit_conditioning = heads_.ProjectDitConditioning(
-        conditioning_window, prompt.speaker_dit_conditioning);
+        backbone_conditioning, prompt.speaker_dit_conditioning);
 
-    const int lat_total = latent_history.shape(1);
-    const mx::array history_tail =
-        mx::slice(latent_history, {0, lat_total - history_len, 0},
-                  {1, lat_total, redae_dim});
     const mx::array noise = mx::random::normal({1, patch_size, redae_dim},
                                                mx::float32, keys.next());
-    const mx::array patch = dit_.SamplePatch(
-        history_tail, noise, dit_conditioning, schedule, options.inference_cfg);
+    const mx::array patch =
+        dit_.SamplePatch(latent_history, noise, dit_conditioning, schedule,
+                         options.inference_cfg);
 
-    latent_history = mx::concatenate({latent_history, patch}, 1);
+    latent_history =
+        LastRows(mx::concatenate({latent_history, patch}, 1), history_len);
     generated_patches.push_back(patch);
     result.patch_count = static_cast<int>(generated_patches.size());
     streamer.PushPatch(patch);
