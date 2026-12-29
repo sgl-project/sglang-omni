@@ -52,7 +52,7 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 .mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mk[data-partner] { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6845 at commit ae6c0510a67e. Nothing here is an approval.</div><div class="toolbar"><div><h1>developer_reference/config.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../developer_reference/config.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>0 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>1 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-config">
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6845 at commit 59cf7a2b3857. Nothing here is an approval.</div><div class="toolbar"><div><h1>developer_reference/config.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../developer_reference/config.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>0 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>2 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-config">
 <h1 data-eq="1">Config</h1>
 <p data-eq="2">SGLang-Omni uses declarative config as the contract between model-specific
 pipeline definitions and the model-agnostic runtime. <code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> describes
@@ -195,13 +195,13 @@ fills only the <code class="docutils literal notranslate"><span class="pre">spec
 and the pinned revision is added when the stage’s server args are built.
 <code class="docutils literal notranslate"><span class="pre">tests/unit_test/speculative/test_draft_registry.py</span></code> checks these rules, so a
 new draft adds its entry in the same change.</p>
-<p data-eq="19">A model measured on one GPU model has an entry in <code class="docutils literal notranslate"><span class="pre">sglang_omni/mps/replica_profiles.py</span></code>: the model path, the GPU’s NVML name and total memory, the replica count, the processes it replicates and the per-replica settings. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> applies the entry after every source is merged and before the default-on draft, for that entry’s model path, with or without an <code class="docutils literal notranslate"><span class="pre">&#64;&lt;revision&gt;</span></code> pin or as a Hugging Face cache snapshot, on a GPU whose NVML name matches and whose total memory is within 2%, where native MPS can start and no earlier run left MPS state a new launch cannot join, when every replicated process has a stage on that GPU and the replicas’ reserved memory, fractions and byte reserves alike, is free. It writes the entry’s settings, <code class="docutils literal notranslate"><span class="pre">processes.&lt;name&gt;.num_replicas</span></code> and <code class="docutils literal notranslate"><span class="pre">replica_devices</span></code> on the pipeline’s GPU, and <code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">on</span></code> unless a source set <code class="docutils literal notranslate"><span class="pre">mps</span></code>. A source that writes anything under <code class="docutils literal notranslate"><span class="pre">processes</span></code>, <code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">off</span></code>, a stage’s <code class="docutils literal notranslate"><span class="pre">process</span></code>, <code class="docutils literal notranslate"><span class="pre">tp_size</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> or <code class="docutils literal notranslate"><span class="pre">total_reserve_bytes</span></code>, an engine’s <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code>, <code class="docutils literal notranslate"><span class="pre">max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">kv_cache_bytes</span></code>, or any setting of the entry keeps its own config, and the launch logs why. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> makes the same decision on the host it runs on, and <code class="docutils literal notranslate"><span class="pre">config</span> <span class="pre">explain</span></code> names the profile as the source of what it wrote. <code class="docutils literal notranslate"><span class="pre">tests/unit_test/mps/test_mps_replica_profiles.py</span></code> checks that every config in <code class="docutils literal notranslate"><span class="pre">examples/mps_dp/&lt;gpu&gt;/</span></code> is its model’s entry at the file’s replica count, so a new entry adds its measured configs in the same change.</p>
+<p class="mk mk-chg" data-mk="b-14979">A model measured on one GPU model has an entry in <code class="docutils literal notranslate"><span class="pre">sglang_omni/mps/replica_profiles.py</span></code>: the model path, the GPU’s NVML name and total memory, the replica count, the processes it replicates and the per-replica settings. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> applies the entry after every source is merged and before the default-on draft, for that entry’s model path, with or without an <code class="docutils literal notranslate"><span class="pre">&#64;&lt;revision&gt;</span></code> pin or as a Hugging Face cache snapshot, on a GPU whose NVML name matches and whose total memory is within 2%, where native MPS can start and no earlier run left MPS state a new launch cannot join, when every replicated process has a stage on that GPU and the replicas’ reserved memory, fractions and byte reserves alike, is free. It writes the entry’s settings, <code class="docutils literal notranslate"><span class="pre">processes.&lt;name&gt;.num_replicas</span></code> and <code class="docutils literal notranslate"><span class="pre">replica_devices</span></code> on the pipeline’s GPU, and <code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">on</span></code> unless a source set <code class="docutils literal notranslate"><span class="pre">mps</span></code>. A source that writes anything under <code class="docutils literal notranslate"><span class="pre">processes</span></code>, <code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">off</span></code>, a stage’s <code class="docutils literal notranslate"><span class="pre">process</span></code>, <code class="docutils literal notranslate"><span class="pre">tp_size</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> or <code class="docutils literal notranslate"><span class="pre">total_reserve_bytes</span></code>, an engine’s <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code>, <code class="docutils literal notranslate"><span class="pre">max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">kv_cache_bytes</span></code>, or any setting of the entry keeps its own config, and the launch logs why. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> makes the same decision on the host it runs on, and <code class="docutils literal notranslate"><span class="pre">config</span> <span class="pre">explain</span></code> names the profile as the source of what it wrote. <code class="docutils literal notranslate"><span class="pre">tests/unit_test/mps/test_mps_replica_profiles.py</span></code> checks that every config in <code class="docutils literal notranslate"><span class="pre">examples/mps_dp/&lt;gpu&gt;/</span></code> is its model’s entry at the file’s replica count, so a new entry adds its measured configs in the same change.</p>
 </section>
 <section id="b-setting-values-yaml-and-cli">
-<h2 data-eq="20">Setting Values: YAML and CLI</h2>
-<p data-eq="21">There are exactly two user-facing spellings of one path language.</p>
-<p data-eq="22"><strong>YAML</strong> — the <code class="docutils literal notranslate"><span class="pre">stages:</span></code> mapping, keyed by stage name:</p>
-<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="23"><span></span><span class="nt">config_cls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">MossTTSPipelineConfig</span>
+<h2 data-eq="19">Setting Values: YAML and CLI</h2>
+<p data-eq="20">There are exactly two user-facing spellings of one path language.</p>
+<p data-eq="21"><strong>YAML</strong> — the <code class="docutils literal notranslate"><span class="pre">stages:</span></code> mapping, keyed by stage name:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="22"><span></span><span class="nt">config_cls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">MossTTSPipelineConfig</span>
 <span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">OpenMOSS-Team/MOSS-TTS</span>
 
 <span class="nt">stages</span><span class="p">:</span>
@@ -214,222 +214,222 @@ new draft adds its entry in the same change.</p>
 <span class="w">      </span><span class="nt">dtype</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">bfloat16</span>
 </pre></div>
 </div>
-<p data-eq="24">Entries merge by name: a field the file does not write keeps the model’s
+<p data-eq="23">Entries merge by name: a field the file does not write keeps the model’s
 default. Naming a stage the config class does not define is an error that
 lists the real stage names.</p>
-<p data-eq="25"><strong>CLI</strong> — dotted flags with the <code class="docutils literal notranslate"><span class="pre">stages.</span></code> prefix implied; the flag starts
+<p data-eq="24"><strong>CLI</strong> — dotted flags with the <code class="docutils literal notranslate"><span class="pre">stages.</span></code> prefix implied; the flag starts
 from the stage name exactly as the mapping does:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="26"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>omni.yaml<span class="w"> </span><span class="se">\</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="25"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>omni.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--tts_engine.tp_size<span class="w"> </span><span class="m">2</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--tts_engine.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.7<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--vocoder.factory.dtype<span class="w"> </span>bfloat16<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--vocoder.process<span class="w"> </span>vocoder
 </pre></div>
 </div>
-<p data-eq="27">CLI text is coerced by the declared field type; free-form group keys fall
+<p data-eq="26">CLI text is coerced by the declared field type; free-form group keys fall
 back to YAML scalar parsing (<code class="docutils literal notranslate"><span class="pre">true</span></code> → bool, <code class="docutils literal notranslate"><span class="pre">7</span></code> → int). Writing one path
 twice at the same precedence is refused, never silently last-one-wins.
 The command line outranks the config file; an explicit dotted path outranks
 the broadcast flag below.</p>
-<p data-eq="28"><strong>Shared values</strong> — the <code class="docutils literal notranslate"><span class="pre">shared:</span></code> selector list writes one value into several
+<p data-eq="27"><strong>Shared values</strong> — the <code class="docutils literal notranslate"><span class="pre">shared:</span></code> selector list writes one value into several
 stages at once:</p>
-<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="29"><span></span><span class="nt">shared</span><span class="p">:</span>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="28"><span></span><span class="nt">shared</span><span class="p">:</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">select</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">stages</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">preprocessing</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">latent_engine</span><span class="p p-Indicator">]</span><span class="w">   </span><span class="c1"># or engine: true, exclude: [...]</span>
 <span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">num_steps</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">4</span>
 </pre></div>
 </div>
-<p data-eq="30">The entry expands to one patch per matched stage before resolution. An
+<p data-eq="29">The entry expands to one patch per matched stage before resolution. An
 explicit per-stage entry (under <code class="docutils literal notranslate"><span class="pre">stages:</span></code> or as a dotted flag) overrides the
 expansion; two <code class="docutils literal notranslate"><span class="pre">shared</span></code> entries writing one leaf conflict.</p>
-<p data-eq="31"><strong>Broadcast flag</strong> — <code class="docutils literal notranslate"><span class="pre">--mem-fraction-static</span> <span class="pre">0.7</span></code> fans one value out to every
+<p data-eq="30"><strong>Broadcast flag</strong> — <code class="docutils literal notranslate"><span class="pre">--mem-fraction-static</span> <span class="pre">0.7</span></code> fans one value out to every
 SGLang engine stage’s <code class="docutils literal notranslate"><span class="pre">engine.mem_fraction_static</span></code>. It is the one convenience
 flag left; a dotted per-stage spelling overrides it without being a conflict.</p>
-<p data-eq="32"><strong>Inspection</strong> — <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> prints the configuration a launch
+<p data-eq="31"><strong>Inspection</strong> — <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> prints the configuration a launch
 with the same arguments would use (<code class="docutils literal notranslate"><span class="pre">--show</span> <span class="pre">config|diff|provenance</span></code>), and
 <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">explain</span> <span class="pre">PATH</span></code> names the source that set a value and what it
 overrode. Both run the same merge as <code class="docutils literal notranslate"><span class="pre">serve</span></code>.</p>
 </section>
 <section id="b-metrics">
-<h2 data-eq="33">Metrics</h2>
-<p data-eq="34"><code class="docutils literal notranslate"><span class="pre">engine.enable_metrics:</span> <span class="pre">true</span></code> on an SGLang engine stage makes <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code>
+<h2 data-eq="32">Metrics</h2>
+<p data-eq="33"><code class="docutils literal notranslate"><span class="pre">engine.enable_metrics:</span> <span class="pre">true</span></code> on an SGLang engine stage makes <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code>
 export that stage’s scheduler metrics in Prometheus format at <code class="docutils literal notranslate"><span class="pre">/metrics</span></code>. To
 turn it on for every engine stage:</p>
-<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="35"><span></span><span class="nt">shared</span><span class="p">:</span>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="34"><span></span><span class="nt">shared</span><span class="p">:</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">select</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">engine</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 <span class="w">    </span><span class="nt">engine</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">enable_metrics</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 </pre></div>
 </div>
-<p data-eq="36">or per stage, <code class="docutils literal notranslate"><span class="pre">--thinker.engine.enable_metrics</span> <span class="pre">true</span></code>. Each engine series carries an <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code> label with the logical stage name, besides SGLang’s <code class="docutils literal notranslate"><span class="pre">model_name</span></code> and rank labels, so two stages of one model stay apart. The launch adds it whether it starts from <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> or <code class="docutils literal notranslate"><span class="pre">launch_server</span></code>, other <code class="docutils literal notranslate"><span class="pre">extra_metric_labels</span></code> are kept but cannot replace <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code>, and <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> shows it.</p>
-<p data-eq="37">The old Omni engine label <code class="docutils literal notranslate"><span class="pre">stage</span></code> is reserved for SGLang request phases and is ignored in <code class="docutils literal notranslate"><span class="pre">extra_metric_labels</span></code>; update existing engine metric selectors to use <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code>.</p>
-<p data-eq="38">For process replicas, the runtime sets <code class="docutils literal notranslate"><span class="pre">stage_replica</span></code> to the zero-based replica index. Filter by <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code> to select the logical stage and by <code class="docutils literal notranslate"><span class="pre">stage_replica</span></code> to select an individual replica.</p>
-<p data-eq="39">With a speculative draft, <code class="docutils literal notranslate"><span class="pre">sglang:spec_accept_length</span></code> is the mean number of
+<p data-eq="35">or per stage, <code class="docutils literal notranslate"><span class="pre">--thinker.engine.enable_metrics</span> <span class="pre">true</span></code>. Each engine series carries an <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code> label with the logical stage name, besides SGLang’s <code class="docutils literal notranslate"><span class="pre">model_name</span></code> and rank labels, so two stages of one model stay apart. The launch adds it whether it starts from <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> or <code class="docutils literal notranslate"><span class="pre">launch_server</span></code>, other <code class="docutils literal notranslate"><span class="pre">extra_metric_labels</span></code> are kept but cannot replace <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code>, and <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> shows it.</p>
+<p data-eq="36">The old Omni engine label <code class="docutils literal notranslate"><span class="pre">stage</span></code> is reserved for SGLang request phases and is ignored in <code class="docutils literal notranslate"><span class="pre">extra_metric_labels</span></code>; update existing engine metric selectors to use <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code>.</p>
+<p data-eq="37">For process replicas, the runtime sets <code class="docutils literal notranslate"><span class="pre">stage_replica</span></code> to the zero-based replica index. Filter by <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code> to select the logical stage and by <code class="docutils literal notranslate"><span class="pre">stage_replica</span></code> to select an individual replica.</p>
+<p data-eq="38">With a speculative draft, <code class="docutils literal notranslate"><span class="pre">sglang:spec_accept_length</span></code> is the mean number of
 tokens each verify step keeps and <code class="docutils literal notranslate"><span class="pre">sglang:spec_accept_rate</span></code> the share of
 proposed draft tokens accepted. SGLang updates these gauges each time it logs
 decode stats (every 40 decode steps by default), so a falling acceptance
 length shows a draft that has stopped paying off on the traffic it serves.</p>
-<p data-eq="40">To enable SGLang Diffusion metrics for a native generation stage, add the switch to its factory settings. Replace <code class="docutils literal notranslate"><span class="pre">generation</span></code> with the name of the stage in your pipeline.</p>
-<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="41"><span></span><span class="nt">stages</span><span class="p">:</span>
+<p data-eq="39">To enable SGLang Diffusion metrics for a native generation stage, add the switch to its factory settings. Replace <code class="docutils literal notranslate"><span class="pre">generation</span></code> with the name of the stage in your pipeline.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="40"><span></span><span class="nt">stages</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">generation</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">server_args_overrides</span><span class="p">:</span>
 <span class="w">        </span><span class="nt">enable_metrics</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 </pre></div>
 </div>
-<p data-eq="42">Scrape the same <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> endpoint for the worker’s <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_*</span></code> series. For example, <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_requests_total{status=&quot;success&quot;,is_warmup=&quot;false&quot;}</span></code> counts one successful request even when it produces multiple images. The worker supplies the original labels and histogram buckets. The <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_stage_host_latency_seconds</span></code> histogram measures elapsed wall time on the host around each Diffusion pipeline stage, with the Diffusion stage name in its <code class="docutils literal notranslate"><span class="pre">stage</span></code> label.</p>
-<p data-eq="43">Without <code class="docutils literal notranslate"><span class="pre">enable_metrics</span></code> on any stage, <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> is not served.</p>
-<p data-eq="44">The same stage switch also enables Omni HTTP-process speech playback metrics on that <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> scrape for <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/audio/speech</span></code>.</p>
+<p data-eq="41">Scrape the same <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> endpoint for the worker’s <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_*</span></code> series. For example, <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_requests_total{status=&quot;success&quot;,is_warmup=&quot;false&quot;}</span></code> counts one successful request even when it produces multiple images. The worker supplies the original labels and histogram buckets. The <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_stage_host_latency_seconds</span></code> histogram measures elapsed wall time on the host around each Diffusion pipeline stage, with the Diffusion stage name in its <code class="docutils literal notranslate"><span class="pre">stage</span></code> label.</p>
+<p data-eq="42">Without <code class="docutils literal notranslate"><span class="pre">enable_metrics</span></code> on any stage, <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> is not served.</p>
+<p data-eq="43">The same stage switch also enables Omni HTTP-process speech playback metrics on that <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> scrape for <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/audio/speech</span></code>.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="45"><th class="head"><p>Metric</p></th>
+<tr class="row-odd" data-eq="44"><th class="head"><p>Metric</p></th>
 <th class="head"><p>Type</p></th>
 <th class="head"><p>Meaning</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="46"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_ttfp_seconds</span></code></p></td>
+<tr class="row-even" data-eq="45"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_ttfp_seconds</span></code></p></td>
 <td><p>Histogram</p></td>
 <td><p>Request arrival to the first successful streamed audio payload send, in seconds.</p></td>
 </tr>
-<tr class="row-odd" data-eq="47"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_rtf</span></code></p></td>
+<tr class="row-odd" data-eq="46"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_rtf</span></code></p></td>
 <td><p>Histogram</p></td>
 <td><p>Request arrival to final successful response send, divided by output audio duration after speed conversion and resampling.</p></td>
 </tr>
-<tr class="row-even" data-eq="48"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_e2e_latency_seconds</span></code></p></td>
+<tr class="row-even" data-eq="47"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_e2e_latency_seconds</span></code></p></td>
 <td><p>Histogram</p></td>
 <td><p>Request arrival to the final successful audio response send, excluding subsequent cleanup, in seconds.</p></td>
 </tr>
-<tr class="row-odd" data-eq="49"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_duration_seconds</span></code></p></td>
+<tr class="row-odd" data-eq="48"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_duration_seconds</span></code></p></td>
 <td><p>Histogram</p></td>
 <td><p>Generated audio duration after speed conversion and resampling, for responses the server finishes sending.</p></td>
 </tr>
-<tr class="row-even" data-eq="50"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_chunk_interval_seconds</span></code></p></td>
+<tr class="row-even" data-eq="49"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_chunk_interval_seconds</span></code></p></td>
 <td><p>Histogram</p></td>
 <td><p>Wall-clock interval between successful streamed audio payload sends, in seconds.</p></td>
 </tr>
-<tr class="row-odd" data-eq="51"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_playback_underrun_seconds</span></code></p></td>
+<tr class="row-odd" data-eq="50"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_playback_underrun_seconds</span></code></p></td>
 <td><p>Histogram</p></td>
 <td><p>Largest estimated playback-buffer underrun per completed stream with at least two non-empty audio chunks, in seconds.</p></td>
 </tr>
-<tr class="row-even" data-eq="52"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_continuity_ok_total{threshold_ms}</span></code></p></td>
+<tr class="row-even" data-eq="51"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_continuity_ok_total{threshold_ms}</span></code></p></td>
 <td><p>Counter</p></td>
 <td><p>Completed streams with at least two non-empty audio chunks and a maximum underrun no larger than 50, 100, or 200 milliseconds.</p></td>
 </tr>
 </tbody>
 </table>
 </div>
-<p data-eq="53">The RTF and E2E latency histograms carry a <code class="docutils literal notranslate"><span class="pre">stream=&quot;true|false&quot;</span></code> label to separate streaming and non-streaming requests. RTF buckets include 0.02 and 0.05. Continuity counters export zero for all thresholds before any stream passes.</p>
+<p data-eq="52">The RTF and E2E latency histograms carry a <code class="docutils literal notranslate"><span class="pre">stream=&quot;true|false&quot;</span></code> label to separate streaming and non-streaming requests. RTF buckets include 0.02 and 0.05. Continuity counters export zero for all thresholds before any stream passes.</p>
 </section>
 <section id="b-stageconfig-reference">
-<h2 data-eq="54"><code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> Reference</h2>
+<h2 data-eq="53"><code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> Reference</h2>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="55"><th class="head"><p>Field</p></th>
+<tr class="row-odd" data-eq="54"><th class="head"><p>Field</p></th>
 <th class="head"><p>Type</p></th>
 <th class="head"><p>Default</p></th>
 <th class="head"><p>Description</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="56"><td><p><code class="docutils literal notranslate"><span class="pre">name</span></code></p></td>
+<tr class="row-even" data-eq="55"><td><p><code class="docutils literal notranslate"><span class="pre">name</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
 <td><p>required</p></td>
 <td><p>Unique stage identifier. Set by the config class; a config file addresses stages by name and never renames them.</p></td>
 </tr>
-<tr class="row-odd" data-eq="57"><td><p><code class="docutils literal notranslate"><span class="pre">factory_path</span></code></p></td>
+<tr class="row-odd" data-eq="56"><td><p><code class="docutils literal notranslate"><span class="pre">factory_path</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
 <td><p>required</p></td>
 <td><p>Dotted import path to the stage factory.</p></td>
 </tr>
-<tr class="row-even" data-eq="58"><td><p><code class="docutils literal notranslate"><span class="pre">engine</span></code></p></td>
+<tr class="row-even" data-eq="57"><td><p><code class="docutils literal notranslate"><span class="pre">engine</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">EngineArgs</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>SGLang ServerArgs overrides. Exists only on <code class="docutils literal notranslate"><span class="pre">EngineStageConfig</span></code> stages; writing it elsewhere is a path error.</p></td>
 </tr>
-<tr class="row-odd" data-eq="59"><td><p><code class="docutils literal notranslate"><span class="pre">factory</span></code></p></td>
+<tr class="row-odd" data-eq="58"><td><p><code class="docutils literal notranslate"><span class="pre">factory</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">FactoryArgs</span></code></p></td>
 <td><p>empty</p></td>
 <td><p>Constructor kwargs for the stage factory, passed by field name. Unknown keys pass through.</p></td>
 </tr>
-<tr class="row-even" data-eq="60"><td><p><code class="docutils literal notranslate"><span class="pre">next</span></code></p></td>
+<tr class="row-even" data-eq="59"><td><p><code class="docutils literal notranslate"><span class="pre">next</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code>, <code class="docutils literal notranslate"><span class="pre">list[str]</span></code>, or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Static downstream stage or stages for normal result routing.</p></td>
 </tr>
-<tr class="row-odd" data-eq="61"><td><p><code class="docutils literal notranslate"><span class="pre">terminal</span></code></p></td>
+<tr class="row-odd" data-eq="60"><td><p><code class="docutils literal notranslate"><span class="pre">terminal</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">bool</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">False</span></code></p></td>
 <td><p>Marks a stage as terminal; terminal results are sent to the coordinator.</p></td>
 </tr>
-<tr class="row-even" data-eq="62"><td><p><code class="docutils literal notranslate"><span class="pre">route_fn</span></code></p></td>
+<tr class="row-even" data-eq="61"><td><p><code class="docutils literal notranslate"><span class="pre">route_fn</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Dotted function path for request-aware result routing. The function receives <code class="docutils literal notranslate"><span class="pre">(request_id,</span> <span class="pre">stage_output)</span></code> and returns a downstream stage name or list of stage names.</p></td>
 </tr>
-<tr class="row-odd" data-eq="63"><td><p><code class="docutils literal notranslate"><span class="pre">gpu</span></code></p></td>
+<tr class="row-odd" data-eq="62"><td><p><code class="docutils literal notranslate"><span class="pre">gpu</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">int</span></code>, <code class="docutils literal notranslate"><span class="pre">list[int]</span></code>, or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>GPU id for the stage. <code class="docutils literal notranslate"><span class="pre">None</span></code> means CPU placement. A list is used for tensor parallel ranks.</p></td>
 </tr>
-<tr class="row-even" data-eq="64"><td><p><code class="docutils literal notranslate"><span class="pre">tp_size</span></code></p></td>
+<tr class="row-even" data-eq="63"><td><p><code class="docutils literal notranslate"><span class="pre">tp_size</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">int</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
 <td><p>Number of tensor-parallel ranks. Must match <code class="docutils literal notranslate"><span class="pre">len(gpu)</span></code> when <code class="docutils literal notranslate"><span class="pre">gpu</span></code> is a list.</p></td>
 </tr>
-<tr class="row-odd" data-eq="65"><td><p><code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code></p></td>
+<tr class="row-odd" data-eq="64"><td><p><code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">float</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Per-stage-rank budget as a fraction of total physical GPU memory. Required per stage when multiple processes share one GPU.</p></td>
 </tr>
-<tr class="row-even" data-eq="66"><td><p><code class="docutils literal notranslate"><span class="pre">process</span></code></p></td>
+<tr class="row-even" data-eq="65"><td><p><code class="docutils literal notranslate"><span class="pre">process</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>OS process group identifier. Non-TP stages with the same <code class="docutils literal notranslate"><span class="pre">process</span></code> value share a single OS process; every non-TP stage must declare one explicitly. For TP stages, <code class="docutils literal notranslate"><span class="pre">process</span></code> is optional and acts as a prefix for the derived rank-process names (<code class="docutils literal notranslate"><span class="pre">{process}_tp{rank}</span></code>); if unset, the stage name is used as the prefix.</p></td>
 </tr>
-<tr class="row-odd" data-eq="67"><td><p><code class="docutils literal notranslate"><span class="pre">env</span></code></p></td>
+<tr class="row-odd" data-eq="66"><td><p><code class="docutils literal notranslate"><span class="pre">env</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">dict[str,</span> <span class="pre">str]</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">{}</span></code></p></td>
 <td><p>Per-stage env defaults applied in this stage’s worker process at spawn; never overrides <code class="docutils literal notranslate"><span class="pre">os.environ</span></code>.</p></td>
 </tr>
-<tr class="row-even" data-eq="68"><td><p><code class="docutils literal notranslate"><span class="pre">wait_for</span></code></p></td>
+<tr class="row-even" data-eq="67"><td><p><code class="docutils literal notranslate"><span class="pre">wait_for</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">list[str]</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Upstream stages required before this stage can execute a request.</p></td>
 </tr>
-<tr class="row-odd" data-eq="69"><td><p><code class="docutils literal notranslate"><span class="pre">wait_for_fn</span></code></p></td>
+<tr class="row-odd" data-eq="68"><td><p><code class="docutils literal notranslate"><span class="pre">wait_for_fn</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Dotted function path for request-aware fan-in source selection.</p></td>
 </tr>
-<tr class="row-even" data-eq="70"><td><p><code class="docutils literal notranslate"><span class="pre">merge_fn</span></code></p></td>
+<tr class="row-even" data-eq="69"><td><p><code class="docutils literal notranslate"><span class="pre">merge_fn</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Dotted import path to the fan-in merge function. Required when <code class="docutils literal notranslate"><span class="pre">wait_for</span></code> is set.</p></td>
 </tr>
-<tr class="row-odd" data-eq="71"><td><p><code class="docutils literal notranslate"><span class="pre">stream_to</span></code></p></td>
+<tr class="row-odd" data-eq="70"><td><p><code class="docutils literal notranslate"><span class="pre">stream_to</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">list[str]</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[]</span></code></p></td>
 <td><p>Static superset of streaming targets for chunks such as states or codec codes.</p></td>
 </tr>
-<tr class="row-even" data-eq="72"><td><p><code class="docutils literal notranslate"><span class="pre">stream_done_to_fn</span></code></p></td>
+<tr class="row-even" data-eq="71"><td><p><code class="docutils literal notranslate"><span class="pre">stream_done_to_fn</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Dotted function path for request-aware stream-completion targets.</p></td>
 </tr>
-<tr class="row-odd" data-eq="73"><td><p><code class="docutils literal notranslate"><span class="pre">project_payload</span></code></p></td>
+<tr class="row-odd" data-eq="72"><td><p><code class="docutils literal notranslate"><span class="pre">project_payload</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">dict[str,</span> <span class="pre">str]</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">{}</span></code></p></td>
 <td><p>Optional target-stage to dotted projection function mapping used before writing a downstream payload.</p></td>
 </tr>
-<tr class="row-even" data-eq="74"><td><p><code class="docutils literal notranslate"><span class="pre">comm</span></code></p></td>
+<tr class="row-even" data-eq="73"><td><p><code class="docutils literal notranslate"><span class="pre">comm</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">CommConfig</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Per-stage communication pool and Mooncake options.</p></td>
 </tr>
-<tr class="row-odd" data-eq="75"><td><p><code class="docutils literal notranslate"><span class="pre">http_routes</span></code></p></td>
+<tr class="row-odd" data-eq="74"><td><p><code class="docutils literal notranslate"><span class="pre">http_routes</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">list[str]</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[]</span></code></p></td>
 <td><p>Path prefixes of HTTP routes this stage serves from its own process. The Omni server relays every request under them to the stage, so the routes start with the stage and the HTTP process never imports the runtime behind them. The stage’s scheduler provides the ASGI app through <code class="docutils literal notranslate"><span class="pre">http_app()</span></code>, and the stage must run as one instance.</p></td>
@@ -437,7 +437,7 @@ length shows a draft that has stopped paying off on the traffic it serves.</p>
 </tbody>
 </table>
 </div>
-<p data-eq="76">Routing rule: set exactly one of <code class="docutils literal notranslate"><span class="pre">next</span></code> or <code class="docutils literal notranslate"><span class="pre">terminal=True</span></code>. <code class="docutils literal notranslate"><span class="pre">route_fn</span></code> is an
+<p data-eq="75">Routing rule: set exactly one of <code class="docutils literal notranslate"><span class="pre">next</span></code> or <code class="docutils literal notranslate"><span class="pre">terminal=True</span></code>. <code class="docutils literal notranslate"><span class="pre">route_fn</span></code> is an
 optional request-aware override for stages that already declare <code class="docutils literal notranslate"><span class="pre">next</span></code>.
 Fan-in follows the same static-superset pattern: keep <code class="docutils literal notranslate"><span class="pre">wait_for</span></code> as the full
 set of possible upstream stages, and use <code class="docutils literal notranslate"><span class="pre">wait_for_fn</span></code> only to select the
@@ -445,72 +445,72 @@ active per-request subset. When using <code class="docutils literal notranslate"
 as the static superset because runtime prep derives stream receivers from it.</p>
 </section>
 <section id="b-pipelineconfig-reference">
-<h2 data-eq="77"><code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> Reference</h2>
+<h2 data-eq="76"><code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> Reference</h2>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="78"><th class="head"><p>Field</p></th>
+<tr class="row-odd" data-eq="77"><th class="head"><p>Field</p></th>
 <th class="head"><p>Type</p></th>
 <th class="head"><p>Default</p></th>
 <th class="head"><p>Description</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="79"><td><p><code class="docutils literal notranslate"><span class="pre">model_path</span></code></p></td>
+<tr class="row-even" data-eq="78"><td><p><code class="docutils literal notranslate"><span class="pre">model_path</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
 <td><p>required</p></td>
 <td><p>Hugging Face model id or local checkpoint path.</p></td>
 </tr>
-<tr class="row-odd" data-eq="80"><td><p><code class="docutils literal notranslate"><span class="pre">stages</span></code></p></td>
+<tr class="row-odd" data-eq="79"><td><p><code class="docutils literal notranslate"><span class="pre">stages</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">list[StageConfig]</span></code></p></td>
 <td><p>required</p></td>
 <td><p>Stage definitions. Config files override fields on them by name and cannot add or remove stages.</p></td>
 </tr>
-<tr class="row-even" data-eq="81"><td><p><code class="docutils literal notranslate"><span class="pre">name</span></code></p></td>
+<tr class="row-even" data-eq="80"><td><p><code class="docutils literal notranslate"><span class="pre">name</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">model_path</span></code></p></td>
 <td><p>Pipeline name. Used for reporting and runtime identification.</p></td>
 </tr>
-<tr class="row-odd" data-eq="82"><td><p><code class="docutils literal notranslate"><span class="pre">entry_stage</span></code></p></td>
+<tr class="row-odd" data-eq="81"><td><p><code class="docutils literal notranslate"><span class="pre">entry_stage</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>first stage</p></td>
 <td><p>Declared by the config class when the first stage is not the entry. Not settable from a config file or the CLI.</p></td>
 </tr>
-<tr class="row-even" data-eq="83"><td><p><code class="docutils literal notranslate"><span class="pre">fused_stages</span></code></p></td>
+<tr class="row-even" data-eq="82"><td><p><code class="docutils literal notranslate"><span class="pre">fused_stages</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">list[list[str]]</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[]</span></code></p></td>
 <td><p>Adjacent linear stage groups to colocate in one runtime process.</p></td>
 </tr>
-<tr class="row-odd" data-eq="84"><td><p><code class="docutils literal notranslate"><span class="pre">env_defaults</span></code></p></td>
+<tr class="row-odd" data-eq="83"><td><p><code class="docutils literal notranslate"><span class="pre">env_defaults</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">dict[str,</span> <span class="pre">str]</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">{}</span></code></p></td>
 <td><p>Environment defaults applied before stage factory imports. Existing process values take precedence.</p></td>
 </tr>
-<tr class="row-even" data-eq="85"><td><p><code class="docutils literal notranslate"><span class="pre">mps</span></code></p></td>
+<tr class="row-even" data-eq="84"><td><p><code class="docutils literal notranslate"><span class="pre">mps</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">off</span></code>, <code class="docutils literal notranslate"><span class="pre">on</span></code>, or <code class="docutils literal notranslate"><span class="pre">auto</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">off</span></code></p></td>
 <td><p>Native CUDA MPS policy for eligible same-GPU worker processes.</p></td>
 </tr>
-<tr class="row-odd" data-eq="86"><td><p><code class="docutils literal notranslate"><span class="pre">endpoints</span></code></p></td>
+<tr class="row-odd" data-eq="85"><td><p><code class="docutils literal notranslate"><span class="pre">endpoints</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">EndpointsConfig</span></code></p></td>
 <td><p>IPC defaults</p></td>
 <td><p>Endpoint allocation settings.</p></td>
 </tr>
-<tr class="row-even" data-eq="87"><td><p><code class="docutils literal notranslate"><span class="pre">placement</span></code></p></td>
+<tr class="row-even" data-eq="86"><td><p><code class="docutils literal notranslate"><span class="pre">placement</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">PlacementConfig</span></code></p></td>
 <td><p>defaults</p></td>
 <td><p>Placement planning limits, e.g. <code class="docutils literal notranslate"><span class="pre">max_total_gpu_memory_fraction_per_gpu</span></code>.</p></td>
 </tr>
-<tr class="row-odd" data-eq="88"><td><p><code class="docutils literal notranslate"><span class="pre">stream_delivery</span></code></p></td>
+<tr class="row-odd" data-eq="87"><td><p><code class="docutils literal notranslate"><span class="pre">stream_delivery</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">StreamDeliveryConfig</span></code></p></td>
 <td><p>1 GiB</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">max_total_backlog_bytes</span></code>: undelivered stream bytes the coordinator may hold for all readers together; over it, the longest-idle streams fail. <code class="docutils literal notranslate"><span class="pre">none</span></code> turns it off.</p></td>
 </tr>
-<tr class="row-even" data-eq="89"><td><p><code class="docutils literal notranslate"><span class="pre">terminal_stages_fn</span></code></p></td>
+<tr class="row-even" data-eq="88"><td><p><code class="docutils literal notranslate"><span class="pre">terminal_stages_fn</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Dotted function path for request-aware terminal-stage resolution.</p></td>
 </tr>
-<tr class="row-odd" data-eq="90"><td><p><code class="docutils literal notranslate"><span class="pre">config_cls</span></code></p></td>
+<tr class="row-odd" data-eq="89"><td><p><code class="docutils literal notranslate"><span class="pre">config_cls</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
 <td><p>class name</p></td>
 <td><p>Stored automatically and used when loading a saved config file.</p></td>
@@ -518,42 +518,42 @@ as the static superset because runtime prep derives stream receivers from it.</p
 </tbody>
 </table>
 </div>
-<p data-eq="91">Class-level hooks a model config may declare:</p>
+<p data-eq="90">Class-level hooks a model config may declare:</p>
 <ul class="simple">
-<li><p data-eq="92"><code class="docutils literal notranslate"><span class="pre">stage_config_types:</span> <span class="pre">ClassVar[dict[str,</span> <span class="pre">type[StageConfig]]]</span></code> — the
+<li><p data-eq="91"><code class="docutils literal notranslate"><span class="pre">stage_config_types:</span> <span class="pre">ClassVar[dict[str,</span> <span class="pre">type[StageConfig]]]</span></code> — the
 <code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> subclass a named stage compiles paths against; mapping a
 stage to <code class="docutils literal notranslate"><span class="pre">EngineStageConfig</span></code> is what makes <code class="docutils literal notranslate"><span class="pre">engine.*</span></code> exist on it.</p></li>
-<li><p data-eq="93"><code class="docutils literal notranslate"><span class="pre">stage_factory_kwargs(stage_name)</span></code> — constructor kwargs the pipeline author
+<li><p data-eq="92"><code class="docutils literal notranslate"><span class="pre">stage_factory_kwargs(stage_name)</span></code> — constructor kwargs the pipeline author
 passes to the factory in code (wiring, not configuration). A user-set
 <code class="docutils literal notranslate"><span class="pre">factory.*</span></code> value with the same name overrides the hook’s value.</p></li>
-<li><p data-eq="94"><code class="docutils literal notranslate"><span class="pre">tensor_parallel_server_args_overrides(stage_name,</span> <span class="pre">tp_size)</span></code> /
+<li><p data-eq="93"><code class="docutils literal notranslate"><span class="pre">tensor_parallel_server_args_overrides(stage_name,</span> <span class="pre">tp_size)</span></code> /
 <code class="docutils literal notranslate"><span class="pre">topology_gated_custom_all_reduce_stages()</span></code> — engine overrides derived from
 the resolved TP topology at launch.</p></li>
-<li><p data-eq="95"><code class="docutils literal notranslate"><span class="pre">entry_stage_admission_limit()</span></code> returns how many requests one entry stage
+<li><p data-eq="94"><code class="docutils literal notranslate"><span class="pre">entry_stage_admission_limit()</span></code> returns how many requests one entry stage
 replica admits at once when that stage owns admission, such as a UMM
 controller. The coordinator caps in-flight requests at this value times the
 entry process replicas, or at the running+queued capacity of an engine stage
 when that is lower, since the entry stage may send any request to any engine
 stage. <code class="docutils literal notranslate"><span class="pre">None</span></code> (the default) derives the cap from the generation engine.</p></li>
-<li><p data-eq="96"><code class="docutils literal notranslate"><span class="pre">StageConfig.check_launch_inputs()</span></code> — a <code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> subclass from
+<li><p data-eq="95"><code class="docutils literal notranslate"><span class="pre">StageConfig.check_launch_inputs()</span></code> — a <code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> subclass from
 <code class="docutils literal notranslate"><span class="pre">stage_config_types</span></code> overrides it to raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> for a file the
 stage’s factory would refuse, as the <code class="docutils literal notranslate"><span class="pre">speech_video</span></code> stage does for its
 avatar. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> calls it on every stage before it starts the
 services and the stage processes. The base method does nothing.</p></li>
 </ul>
-<p data-eq="97">Derived values are computed from stages, not manually maintained:
+<p data-eq="96">Derived values are computed from stages, not manually maintained:
 <code class="docutils literal notranslate"><span class="pre">resolved_entry_stage</span></code>, <code class="docutils literal notranslate"><span class="pre">terminal_stages</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu_placement</span></code>.</p>
 <section id="b-stage-fusion">
-<h3 data-eq="98">Stage Fusion</h3>
-<p data-eq="99"><code class="docutils literal notranslate"><span class="pre">fused_stages</span></code> is a framework-level colocation hint. It keeps every listed
+<h3 data-eq="97">Stage Fusion</h3>
+<p data-eq="98"><code class="docutils literal notranslate"><span class="pre">fused_stages</span></code> is a framework-level colocation hint. It keeps every listed
 logical stage as a normal <code class="docutils literal notranslate"><span class="pre">Stage</span></code>; it does not create a synthetic scheduler.
 At runtime prep, each fused group adds a process-colocation constraint, and
 ordinary Stage routing can then use process-local dispatch for eligible hops.
 A group must be adjacent, linear, non-TP, and fit on at most one GPU.</p>
 </section>
 <section id="b-deployment-level-cache-environment">
-<h3 data-eq="100">Deployment-Level Cache Environment</h3>
-<p data-eq="101">Setting <code class="docutils literal notranslate"><span class="pre">SGLANG_CACHE_DIR</span></code> in the launching process environment is an opt-in,
+<h3 data-eq="99">Deployment-Level Cache Environment</h3>
+<p data-eq="100">Setting <code class="docutils literal notranslate"><span class="pre">SGLANG_CACHE_DIR</span></code> in the launching process environment is an opt-in,
 deployment-level cache configuration. When <code class="docutils literal notranslate"><span class="pre">sgl-omni</span></code> starts with
 <code class="docutils literal notranslate"><span class="pre">SGLANG_CACHE_DIR</span></code> set and <code class="docutils literal notranslate"><span class="pre">SGLANG_JIT_CACHE_DIR</span></code> unset or empty,
 <code class="docutils literal notranslate"><span class="pre">sglang_omni.cli</span></code> populates <code class="docutils literal notranslate"><span class="pre">SGLANG_JIT_CACHE_DIR=&lt;SGLANG_CACHE_DIR&gt;/jit</span></code> in
@@ -570,23 +570,23 @@ preserving explicit parent <code class="docutils literal notranslate"><span clas
 </section>
 </section>
 <section id="b-how-values-reach-a-factory">
-<h2 data-eq="102">How Values Reach a Factory</h2>
-<p data-eq="103">Two channels feed a stage factory, resolved in the parent process and applied
+<h2 data-eq="101">How Values Reach a Factory</h2>
+<p data-eq="102">Two channels feed a stage factory, resolved in the parent process and applied
 against the factory signature in the worker:</p>
-<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="104"><span></span>PipelineConfig.stage_factory_kwargs(name)      # author channel: code wiring
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="103"><span></span>PipelineConfig.stage_factory_kwargs(name)      # author channel: code wiring
 stage.factory.*                                # config channel: by field name
 stage.engine.*  -&gt;  server_args_overrides      # config channel: one dict to SGLang
 </pre></div>
 </div>
-<p data-eq="105">Per key, the config channel wins over the author channel;
+<p data-eq="104">Per key, the config channel wins over the author channel;
 <code class="docutils literal notranslate"><span class="pre">server_args_overrides</span></code> merges per key the same way. A configured key the
 factory does not accept raises at construction. Standard kwargs
 (<code class="docutils literal notranslate"><span class="pre">model_path</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu_id</span></code>, <code class="docutils literal notranslate"><span class="pre">total_gpu_memory_fraction</span></code>) are injected only when
 the factory signature declares them; <code class="docutils literal notranslate"><span class="pre">gpu_id</span></code> is owned by placement and is
 rejected from the author channel.</p>
 <section id="b-device-and-gpu-placement-contract">
-<h3 data-eq="106">Device and GPU placement contract</h3>
-<p data-eq="107">A stage’s card is placement’s decision, made in the parent process from
+<h3 data-eq="105">Device and GPU placement contract</h3>
+<p data-eq="106">A stage’s card is placement’s decision, made in the parent process from
 <code class="docutils literal notranslate"><span class="pre">stage.gpu</span></code> (or <code class="docutils literal notranslate"><span class="pre">processes.&lt;name&gt;.replica_devices</span></code> when configured, including a single replica)
 and handed to the factory as <code class="docutils literal notranslate"><span class="pre">gpu_id</span></code>. The factory’s <code class="docutils literal notranslate"><span class="pre">device</span></code> argument is
 only ever a device type: <code class="docutils literal notranslate"><span class="pre">cpu</span></code> to keep a stage on the host, or a platform
@@ -594,24 +594,24 @@ type such as <code class="docutils literal notranslate"><span class="pre">cuda</
 index. <code class="docutils literal notranslate"><span class="pre">cuda:1</span></code> in a config is refused, and so are <code class="docutils literal notranslate"><span class="pre">factory.gpu_id</span></code> and the
 two memory-fraction kwargs listed in <code class="docutils literal notranslate"><span class="pre">PLACEMENT_OWNED_FACTORY_KWARGS</span></code>
 (<code class="docutils literal notranslate"><span class="pre">sglang_omni/config/schema.py</span></code>), because those are injected by placement.</p>
-<p data-eq="108">Replica devices take precedence over stage GPU IDs regardless of YAML/CLI precedence. Expansion logs the overridden stage GPU and effective replica assignments; CPU stages are unchanged. No special GPU sentinel is needed.</p>
-<p data-eq="109">Inside a factory the two values meet in one helper:</p>
+<p data-eq="107">Replica devices take precedence over stage GPU IDs regardless of YAML/CLI precedence. Expansion logs the overridden stage GPU and effective replica assignments; CPU stages are unchanged. No special GPU sentinel is needed.</p>
+<p data-eq="108">Inside a factory the two values meet in one helper:</p>
 <ol class="arabic simple">
-<li><p data-eq="110">Declare both parameters, <code class="docutils literal notranslate"><span class="pre">device:</span> <span class="pre">str</span> <span class="pre">|</span> <span class="pre">None</span> <span class="pre">=</span> <span class="pre">None</span></code> and
+<li><p data-eq="109">Declare both parameters, <code class="docutils literal notranslate"><span class="pre">device:</span> <span class="pre">str</span> <span class="pre">|</span> <span class="pre">None</span> <span class="pre">=</span> <span class="pre">None</span></code> and
 <code class="docutils literal notranslate"><span class="pre">gpu_id:</span> <span class="pre">int</span> <span class="pre">|</span> <span class="pre">None</span> <span class="pre">=</span> <span class="pre">None</span></code>. A GPU-placed stage whose factory has no
 <code class="docutils literal notranslate"><span class="pre">gpu_id</span></code> parameter is refused by name before any weight is loaded.</p></li>
-<li><p data-eq="111">Call <code class="docutils literal notranslate"><span class="pre">sglang_omni.utils.device.resolve_concrete_device(device,</span> <span class="pre">gpu_id)</span></code>.
+<li><p data-eq="110">Call <code class="docutils literal notranslate"><span class="pre">sglang_omni.utils.device.resolve_concrete_device(device,</span> <span class="pre">gpu_id)</span></code>.
 It checks the requested type against the host platform, takes the index
 from <code class="docutils literal notranslate"><span class="pre">gpu_id</span></code>, and only when neither side supplied one asks the host
 which card the process already sits on. Do not call <code class="docutils literal notranslate"><span class="pre">resolve_device_spec</span></code>
 from a factory and do not combine the two values by hand.</p></li>
-<li><p data-eq="112">A factory that builds SGLang <code class="docutils literal notranslate"><span class="pre">ServerArgs</span></code> itself writes the resolved
+<li><p data-eq="111">A factory that builds SGLang <code class="docutils literal notranslate"><span class="pre">ServerArgs</span></code> itself writes the resolved
 type into <code class="docutils literal notranslate"><span class="pre">server_args_overrides[&quot;device&quot;]</span></code> through
 <code class="docutils literal notranslate"><span class="pre">sglang_omni.scheduling.sglang_backend.pin_resolved_device_type</span></code>, which
 also rejects an operator override that names a different device. The
 shared <code class="docutils literal notranslate"><span class="pre">SGLangGenerationEngineBuilder</span></code> already does this.</p></li>
 </ol>
-<p data-eq="113"><code class="docutils literal notranslate"><span class="pre">tests/unit_test/test_stage_device_contract.py</span></code> sweeps every model, topology
+<p data-eq="112"><code class="docutils literal notranslate"><span class="pre">tests/unit_test/test_stage_device_contract.py</span></code> sweeps every model, topology
 and stage in the repository against these rules; a new model is covered
 without registering anything. Because every GPU factory follows them, any
 GPU process can be given <code class="docutils literal notranslate"><span class="pre">num_replicas</span></code>/<code class="docutils literal notranslate"><span class="pre">replica_devices</span></code>
@@ -619,56 +619,56 @@ GPU process can be given <code class="docutils literal notranslate"><span class=
 </section>
 </section>
 <section id="b-runtime-prep-and-runner">
-<h2 data-eq="114">Runtime Prep and Runner</h2>
-<p data-eq="115">Runtime prep builds the resolved state used by the runner:</p>
+<h2 data-eq="113">Runtime Prep and Runner</h2>
+<p data-eq="114">Runtime prep builds the resolved state used by the runner:</p>
 <ul class="simple">
-<li><p data-eq="116">validate stage names and static topology</p></li>
-<li><p data-eq="117">compute the entry stage and terminal stages</p></li>
-<li><p data-eq="118">allocate ZMQ endpoints</p></li>
-<li><p data-eq="119">carry dotted factory, merge, route, and projection paths into worker specs</p></li>
-<li><p data-eq="120">resolve both kwargs channels without importing stage factories</p></li>
-<li><p data-eq="121">build relay config from stage placement and relay backend</p></li>
-<li><p data-eq="122">wire stream targets and same-GPU stream fast paths</p></li>
+<li><p data-eq="115">validate stage names and static topology</p></li>
+<li><p data-eq="116">compute the entry stage and terminal stages</p></li>
+<li><p data-eq="117">allocate ZMQ endpoints</p></li>
+<li><p data-eq="118">carry dotted factory, merge, route, and projection paths into worker specs</p></li>
+<li><p data-eq="119">resolve both kwargs channels without importing stage factories</p></li>
+<li><p data-eq="120">build relay config from stage placement and relay backend</p></li>
+<li><p data-eq="121">wire stream targets and same-GPU stream fast paths</p></li>
 </ul>
-<p data-eq="123">Serving uses <code class="docutils literal notranslate"><span class="pre">MultiProcessPipelineRunner</span></code> for both single-process and
+<p data-eq="122">Serving uses <code class="docutils literal notranslate"><span class="pre">MultiProcessPipelineRunner</span></code> for both single-process and
 multi-process topologies. Runtime prep first resolves GPU placement, then
 process topology: every non-TP stage must declare <code class="docutils literal notranslate"><span class="pre">process</span></code> explicitly, and
 explicit <code class="docutils literal notranslate"><span class="pre">stage.process</span></code> groups non-TP stages declaratively. A process group
 may contain CPU stages and stages on at most one GPU. Multiple process groups
 may share the same GPU only when per-stage <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> budgets are
 explicit and fit the configured placement limit.</p>
-<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="124"><span></span>pipeline/
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="123"><span></span>pipeline/
 |-- stage_workers.py    # StageLaunchConfig, subprocess entrypoint, StageGroup
 |-- runtime_config.py   # endpoint/runtime-dir/placement prep
 `-- mp_runner.py        # Cross-stage orchestration and coordinator ownership
 </pre></div>
 </div>
-<p data-eq="125">The child process does not recompile the pipeline. The main process builds
+<p data-eq="124">The child process does not recompile the pipeline. The main process builds
 fully resolved, picklable stage/process specs; the child imports stage
 factories, builds schedulers, constructs <code class="docutils literal notranslate"><span class="pre">Stage</span></code> objects, signals ready, and
 runs one or more non-TP stages in the same event loop.</p>
 </section>
 <section id="b-tensor-parallelism">
-<h2 data-eq="126">Tensor Parallelism</h2>
-<p data-eq="127">Tensor parallelism inside a stage is orthogonal to pipeline parallelism between
+<h2 data-eq="125">Tensor Parallelism</h2>
+<p data-eq="126">Tensor parallelism inside a stage is orthogonal to pipeline parallelism between
 stages.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="128"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>...<span class="w"> </span>--thinker.tp_size<span class="w"> </span><span class="m">4</span><span class="w"> </span>--thinker.gpu<span class="w"> </span><span class="s2">"[0, 1, 2, 3]"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="127"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>...<span class="w"> </span>--thinker.tp_size<span class="w"> </span><span class="m">4</span><span class="w"> </span>--thinker.gpu<span class="w"> </span><span class="s2">"[0, 1, 2, 3]"</span>
 </pre></div>
 </div>
-<p data-eq="129">For <code class="docutils literal notranslate"><span class="pre">tp_size</span> <span class="pre">&gt;</span> <span class="pre">1</span></code>, the runner derives one process per TP rank. Each process runs
+<p data-eq="128">For <code class="docutils literal notranslate"><span class="pre">tp_size</span> <span class="pre">&gt;</span> <span class="pre">1</span></code>, the runner derives one process per TP rank. Each process runs
 the stage scheduler and model worker with a different <code class="docutils literal notranslate"><span class="pre">tp_rank</span></code> and GPU. NCCL
 collectives inside model forward keep TP ranks in lockstep. <code class="docutils literal notranslate"><span class="pre">StageConfig.process</span></code>
 is optional for TP stages; if set, it acts as the prefix for the derived
 per-rank process names (<code class="docutils literal notranslate"><span class="pre">{process}_tp{rank}</span></code>). TP ranks always own their OS
 process exclusively.</p>
-<p data-eq="130">Only rank 0 owns external stage IO:</p>
+<p data-eq="129">Only rank 0 owns external stage IO:</p>
 <ul class="simple">
-<li><p data-eq="131">rank 0 receives ZMQ messages from the coordinator or previous stage</p></li>
-<li><p data-eq="132">rank 0 fans work and aborts out to follower ranks</p></li>
-<li><p data-eq="133">all ranks make the same scheduling decisions</p></li>
-<li><p data-eq="134">only rank 0 sends downstream results or terminal completions</p></li>
+<li><p data-eq="130">rank 0 receives ZMQ messages from the coordinator or previous stage</p></li>
+<li><p data-eq="131">rank 0 fans work and aborts out to follower ranks</p></li>
+<li><p data-eq="132">all ranks make the same scheduling decisions</p></li>
+<li><p data-eq="133">only rank 0 sends downstream results or terminal completions</p></li>
 </ul>
-<p data-eq="135">Each TP stage gets its own NCCL port allocation so multiple TP groups can exist
+<p data-eq="134">Each TP stage gets its own NCCL port allocation so multiple TP groups can exist
 inside one pipeline.</p>
 </section>
 </section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-config">
@@ -792,7 +792,8 @@ no license stays off by default. No two entries share a draft repo. A stage
 can have several drafts of one algorithm, and at most one of them is on by
 default on each platform. A stage that names a registry draft without a <code class="docutils literal notranslate"><span class="pre">speculative_draft_model_revision</span></code> key
 loads the entry’s revision. If it sets no <code class="docutils literal notranslate"><span class="pre">speculative_algorithm</span></code> either, it
-also gets the entry’s algorithm and settings, except those it sets itself. A revision the stage sets wins, and <code class="docutils literal notranslate"><span class="pre">none</span></code> loads
+also gets the entry’s algorithm, and the entry’s settings if it sets no other
+<code class="docutils literal notranslate"><span class="pre">speculative_*</span></code> key. A revision the stage sets wins, and <code class="docutils literal notranslate"><span class="pre">none</span></code> loads
 the repo’s default branch. A cookbook command, an example config or a model’s
 defaults that serve the draft give that entry’s algorithm, draft repo and
 settings. They leave the revision out, and a revision they do give must match
@@ -815,13 +816,13 @@ fills only the <code class="docutils literal notranslate"><span class="pre">spec
 and the pinned revision is added when the stage’s server args are built.
 <code class="docutils literal notranslate"><span class="pre">tests/unit_test/speculative/test_draft_registry.py</span></code> checks these rules, so a
 new draft adds its entry in the same change.</p>
-<p data-eq="19">A model measured on one GPU model has an entry in <code class="docutils literal notranslate"><span class="pre">sglang_omni/mps/replica_profiles.py</span></code>: the model path, the GPU’s NVML name and total memory, the replica count, the processes it replicates and the per-replica settings. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> applies the entry after every source is merged and before the default-on draft, for that entry’s model path, with or without an <code class="docutils literal notranslate"><span class="pre">&#64;&lt;revision&gt;</span></code> pin or as a Hugging Face cache snapshot, on a GPU whose NVML name matches and whose total memory is within 2%, where native MPS can start and no earlier run left MPS state a new launch cannot join, when every replicated process has a stage on that GPU and the replicas’ reserved memory, fractions and byte reserves alike, is free. It writes the entry’s settings, <code class="docutils literal notranslate"><span class="pre">processes.&lt;name&gt;.num_replicas</span></code> and <code class="docutils literal notranslate"><span class="pre">replica_devices</span></code> on the pipeline’s GPU, and <code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">on</span></code> unless a source set <code class="docutils literal notranslate"><span class="pre">mps</span></code>. A source that writes anything under <code class="docutils literal notranslate"><span class="pre">processes</span></code>, <code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">off</span></code>, a stage’s <code class="docutils literal notranslate"><span class="pre">process</span></code>, <code class="docutils literal notranslate"><span class="pre">tp_size</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> or <code class="docutils literal notranslate"><span class="pre">total_reserve_bytes</span></code>, an engine’s <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code>, <code class="docutils literal notranslate"><span class="pre">max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">kv_cache_bytes</span></code>, or any setting of the entry keeps its own config, and the launch logs why. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> makes the same decision on the host it runs on, and <code class="docutils literal notranslate"><span class="pre">config</span> <span class="pre">explain</span></code> names the profile as the source of what it wrote. <code class="docutils literal notranslate"><span class="pre">tests/unit_test/mps/test_mps_replica_profiles.py</span></code> checks that every config in <code class="docutils literal notranslate"><span class="pre">examples/mps_dp/&lt;gpu&gt;/</span></code> is its model’s entry at the file’s replica count, so a new entry adds its measured configs in the same change.</p>
+<p class="mk mk-chg" data-mk="h-15273">A model measured on one GPU model has an entry in <code class="docutils literal notranslate"><span class="pre">sglang_omni/mps/replica_profiles.py</span></code>: the model path, the GPU’s NVML name and total memory, the replica count, the processes it replicates and the per-replica settings. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> applies the entry after every source is merged and before the default-on draft, for that entry’s model path, with or without an <code class="docutils literal notranslate"><span class="pre">&#64;&lt;revision&gt;</span></code> pin or as a Hugging Face cache snapshot, on a GPU whose NVML name matches and whose total memory is within 2%, where native MPS can start and no earlier run left MPS state a new launch cannot join, when every replicated process has a stage on that GPU and the replicas’ reserved memory, fractions and byte reserves alike, is free. It writes the entry’s settings, <code class="docutils literal notranslate"><span class="pre">processes.&lt;name&gt;.num_replicas</span></code>, <code class="docutils literal notranslate"><span class="pre">replica_devices</span></code> on the pipeline’s GPU and, where the entry has it, <code class="docutils literal notranslate"><span class="pre">fill_requests</span></code>, and <code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">on</span></code> unless a source set <code class="docutils literal notranslate"><span class="pre">mps</span></code>. A source that writes anything under <code class="docutils literal notranslate"><span class="pre">processes</span></code>, <code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">off</span></code>, a stage’s <code class="docutils literal notranslate"><span class="pre">process</span></code>, <code class="docutils literal notranslate"><span class="pre">tp_size</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> or <code class="docutils literal notranslate"><span class="pre">total_reserve_bytes</span></code>, an engine’s <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code>, <code class="docutils literal notranslate"><span class="pre">max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">kv_cache_bytes</span></code>, or any setting of the entry keeps its own config, and the launch logs why. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> makes the same decision on the host it runs on, and <code class="docutils literal notranslate"><span class="pre">config</span> <span class="pre">explain</span></code> names the profile as the source of what it wrote. <code class="docutils literal notranslate"><span class="pre">tests/unit_test/mps/test_mps_replica_profiles.py</span></code> checks that every config in <code class="docutils literal notranslate"><span class="pre">examples/mps_dp/&lt;gpu&gt;/</span></code> is its model’s entry at the file’s replica count, so a new entry adds its measured configs in the same change.</p>
 </section>
 <section id="h-setting-values-yaml-and-cli">
-<h2 data-eq="20">Setting Values: YAML and CLI</h2>
-<p data-eq="21">There are exactly two user-facing spellings of one path language.</p>
-<p data-eq="22"><strong>YAML</strong> — the <code class="docutils literal notranslate"><span class="pre">stages:</span></code> mapping, keyed by stage name:</p>
-<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="23"><span></span><span class="nt">config_cls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">MossTTSPipelineConfig</span>
+<h2 data-eq="19">Setting Values: YAML and CLI</h2>
+<p data-eq="20">There are exactly two user-facing spellings of one path language.</p>
+<p data-eq="21"><strong>YAML</strong> — the <code class="docutils literal notranslate"><span class="pre">stages:</span></code> mapping, keyed by stage name:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="22"><span></span><span class="nt">config_cls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">MossTTSPipelineConfig</span>
 <span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">OpenMOSS-Team/MOSS-TTS</span>
 
 <span class="nt">stages</span><span class="p">:</span>
@@ -834,222 +835,222 @@ new draft adds its entry in the same change.</p>
 <span class="w">      </span><span class="nt">dtype</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">bfloat16</span>
 </pre></div>
 </div>
-<p data-eq="24">Entries merge by name: a field the file does not write keeps the model’s
+<p data-eq="23">Entries merge by name: a field the file does not write keeps the model’s
 default. Naming a stage the config class does not define is an error that
 lists the real stage names.</p>
-<p data-eq="25"><strong>CLI</strong> — dotted flags with the <code class="docutils literal notranslate"><span class="pre">stages.</span></code> prefix implied; the flag starts
+<p data-eq="24"><strong>CLI</strong> — dotted flags with the <code class="docutils literal notranslate"><span class="pre">stages.</span></code> prefix implied; the flag starts
 from the stage name exactly as the mapping does:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="26"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>omni.yaml<span class="w"> </span><span class="se">\</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="25"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>omni.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--tts_engine.tp_size<span class="w"> </span><span class="m">2</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--tts_engine.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.7<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--vocoder.factory.dtype<span class="w"> </span>bfloat16<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--vocoder.process<span class="w"> </span>vocoder
 </pre></div>
 </div>
-<p data-eq="27">CLI text is coerced by the declared field type; free-form group keys fall
+<p data-eq="26">CLI text is coerced by the declared field type; free-form group keys fall
 back to YAML scalar parsing (<code class="docutils literal notranslate"><span class="pre">true</span></code> → bool, <code class="docutils literal notranslate"><span class="pre">7</span></code> → int). Writing one path
 twice at the same precedence is refused, never silently last-one-wins.
 The command line outranks the config file; an explicit dotted path outranks
 the broadcast flag below.</p>
-<p data-eq="28"><strong>Shared values</strong> — the <code class="docutils literal notranslate"><span class="pre">shared:</span></code> selector list writes one value into several
+<p data-eq="27"><strong>Shared values</strong> — the <code class="docutils literal notranslate"><span class="pre">shared:</span></code> selector list writes one value into several
 stages at once:</p>
-<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="29"><span></span><span class="nt">shared</span><span class="p">:</span>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="28"><span></span><span class="nt">shared</span><span class="p">:</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">select</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">stages</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">preprocessing</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">latent_engine</span><span class="p p-Indicator">]</span><span class="w">   </span><span class="c1"># or engine: true, exclude: [...]</span>
 <span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">num_steps</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">4</span>
 </pre></div>
 </div>
-<p data-eq="30">The entry expands to one patch per matched stage before resolution. An
+<p data-eq="29">The entry expands to one patch per matched stage before resolution. An
 explicit per-stage entry (under <code class="docutils literal notranslate"><span class="pre">stages:</span></code> or as a dotted flag) overrides the
 expansion; two <code class="docutils literal notranslate"><span class="pre">shared</span></code> entries writing one leaf conflict.</p>
-<p data-eq="31"><strong>Broadcast flag</strong> — <code class="docutils literal notranslate"><span class="pre">--mem-fraction-static</span> <span class="pre">0.7</span></code> fans one value out to every
+<p data-eq="30"><strong>Broadcast flag</strong> — <code class="docutils literal notranslate"><span class="pre">--mem-fraction-static</span> <span class="pre">0.7</span></code> fans one value out to every
 SGLang engine stage’s <code class="docutils literal notranslate"><span class="pre">engine.mem_fraction_static</span></code>. It is the one convenience
 flag left; a dotted per-stage spelling overrides it without being a conflict.</p>
-<p data-eq="32"><strong>Inspection</strong> — <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> prints the configuration a launch
+<p data-eq="31"><strong>Inspection</strong> — <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> prints the configuration a launch
 with the same arguments would use (<code class="docutils literal notranslate"><span class="pre">--show</span> <span class="pre">config|diff|provenance</span></code>), and
 <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">explain</span> <span class="pre">PATH</span></code> names the source that set a value and what it
 overrode. Both run the same merge as <code class="docutils literal notranslate"><span class="pre">serve</span></code>.</p>
 </section>
 <section id="h-metrics">
-<h2 data-eq="33">Metrics</h2>
-<p data-eq="34"><code class="docutils literal notranslate"><span class="pre">engine.enable_metrics:</span> <span class="pre">true</span></code> on an SGLang engine stage makes <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code>
+<h2 data-eq="32">Metrics</h2>
+<p data-eq="33"><code class="docutils literal notranslate"><span class="pre">engine.enable_metrics:</span> <span class="pre">true</span></code> on an SGLang engine stage makes <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code>
 export that stage’s scheduler metrics in Prometheus format at <code class="docutils literal notranslate"><span class="pre">/metrics</span></code>. To
 turn it on for every engine stage:</p>
-<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="35"><span></span><span class="nt">shared</span><span class="p">:</span>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="34"><span></span><span class="nt">shared</span><span class="p">:</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">select</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">engine</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 <span class="w">    </span><span class="nt">engine</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">enable_metrics</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 </pre></div>
 </div>
-<p data-eq="36">or per stage, <code class="docutils literal notranslate"><span class="pre">--thinker.engine.enable_metrics</span> <span class="pre">true</span></code>. Each engine series carries an <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code> label with the logical stage name, besides SGLang’s <code class="docutils literal notranslate"><span class="pre">model_name</span></code> and rank labels, so two stages of one model stay apart. The launch adds it whether it starts from <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> or <code class="docutils literal notranslate"><span class="pre">launch_server</span></code>, other <code class="docutils literal notranslate"><span class="pre">extra_metric_labels</span></code> are kept but cannot replace <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code>, and <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> shows it.</p>
-<p data-eq="37">The old Omni engine label <code class="docutils literal notranslate"><span class="pre">stage</span></code> is reserved for SGLang request phases and is ignored in <code class="docutils literal notranslate"><span class="pre">extra_metric_labels</span></code>; update existing engine metric selectors to use <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code>.</p>
-<p data-eq="38">For process replicas, the runtime sets <code class="docutils literal notranslate"><span class="pre">stage_replica</span></code> to the zero-based replica index. Filter by <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code> to select the logical stage and by <code class="docutils literal notranslate"><span class="pre">stage_replica</span></code> to select an individual replica.</p>
-<p data-eq="39">With a speculative draft, <code class="docutils literal notranslate"><span class="pre">sglang:spec_accept_length</span></code> is the mean number of
+<p data-eq="35">or per stage, <code class="docutils literal notranslate"><span class="pre">--thinker.engine.enable_metrics</span> <span class="pre">true</span></code>. Each engine series carries an <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code> label with the logical stage name, besides SGLang’s <code class="docutils literal notranslate"><span class="pre">model_name</span></code> and rank labels, so two stages of one model stay apart. The launch adds it whether it starts from <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> or <code class="docutils literal notranslate"><span class="pre">launch_server</span></code>, other <code class="docutils literal notranslate"><span class="pre">extra_metric_labels</span></code> are kept but cannot replace <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code>, and <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> shows it.</p>
+<p data-eq="36">The old Omni engine label <code class="docutils literal notranslate"><span class="pre">stage</span></code> is reserved for SGLang request phases and is ignored in <code class="docutils literal notranslate"><span class="pre">extra_metric_labels</span></code>; update existing engine metric selectors to use <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code>.</p>
+<p data-eq="37">For process replicas, the runtime sets <code class="docutils literal notranslate"><span class="pre">stage_replica</span></code> to the zero-based replica index. Filter by <code class="docutils literal notranslate"><span class="pre">omni_stage</span></code> to select the logical stage and by <code class="docutils literal notranslate"><span class="pre">stage_replica</span></code> to select an individual replica.</p>
+<p data-eq="38">With a speculative draft, <code class="docutils literal notranslate"><span class="pre">sglang:spec_accept_length</span></code> is the mean number of
 tokens each verify step keeps and <code class="docutils literal notranslate"><span class="pre">sglang:spec_accept_rate</span></code> the share of
 proposed draft tokens accepted. SGLang updates these gauges each time it logs
 decode stats (every 40 decode steps by default), so a falling acceptance
 length shows a draft that has stopped paying off on the traffic it serves.</p>
-<p data-eq="40">To enable SGLang Diffusion metrics for a native generation stage, add the switch to its factory settings. Replace <code class="docutils literal notranslate"><span class="pre">generation</span></code> with the name of the stage in your pipeline.</p>
-<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="41"><span></span><span class="nt">stages</span><span class="p">:</span>
+<p data-eq="39">To enable SGLang Diffusion metrics for a native generation stage, add the switch to its factory settings. Replace <code class="docutils literal notranslate"><span class="pre">generation</span></code> with the name of the stage in your pipeline.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="40"><span></span><span class="nt">stages</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">generation</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">server_args_overrides</span><span class="p">:</span>
 <span class="w">        </span><span class="nt">enable_metrics</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 </pre></div>
 </div>
-<p data-eq="42">Scrape the same <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> endpoint for the worker’s <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_*</span></code> series. For example, <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_requests_total{status=&quot;success&quot;,is_warmup=&quot;false&quot;}</span></code> counts one successful request even when it produces multiple images. The worker supplies the original labels and histogram buckets. The <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_stage_host_latency_seconds</span></code> histogram measures elapsed wall time on the host around each Diffusion pipeline stage, with the Diffusion stage name in its <code class="docutils literal notranslate"><span class="pre">stage</span></code> label.</p>
-<p data-eq="43">Without <code class="docutils literal notranslate"><span class="pre">enable_metrics</span></code> on any stage, <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> is not served.</p>
-<p data-eq="44">The same stage switch also enables Omni HTTP-process speech playback metrics on that <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> scrape for <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/audio/speech</span></code>.</p>
+<p data-eq="41">Scrape the same <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> endpoint for the worker’s <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_*</span></code> series. For example, <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_requests_total{status=&quot;success&quot;,is_warmup=&quot;false&quot;}</span></code> counts one successful request even when it produces multiple images. The worker supplies the original labels and histogram buckets. The <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_stage_host_latency_seconds</span></code> histogram measures elapsed wall time on the host around each Diffusion pipeline stage, with the Diffusion stage name in its <code class="docutils literal notranslate"><span class="pre">stage</span></code> label.</p>
+<p data-eq="42">Without <code class="docutils literal notranslate"><span class="pre">enable_metrics</span></code> on any stage, <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> is not served.</p>
+<p data-eq="43">The same stage switch also enables Omni HTTP-process speech playback metrics on that <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> scrape for <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/audio/speech</span></code>.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="45"><th class="head"><p>Metric</p></th>
+<tr class="row-odd" data-eq="44"><th class="head"><p>Metric</p></th>
 <th class="head"><p>Type</p></th>
 <th class="head"><p>Meaning</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="46"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_ttfp_seconds</span></code></p></td>
+<tr class="row-even" data-eq="45"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_ttfp_seconds</span></code></p></td>
 <td><p>Histogram</p></td>
 <td><p>Request arrival to the first successful streamed audio payload send, in seconds.</p></td>
 </tr>
-<tr class="row-odd" data-eq="47"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_rtf</span></code></p></td>
+<tr class="row-odd" data-eq="46"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_rtf</span></code></p></td>
 <td><p>Histogram</p></td>
 <td><p>Request arrival to final successful response send, divided by output audio duration after speed conversion and resampling.</p></td>
 </tr>
-<tr class="row-even" data-eq="48"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_e2e_latency_seconds</span></code></p></td>
+<tr class="row-even" data-eq="47"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_e2e_latency_seconds</span></code></p></td>
 <td><p>Histogram</p></td>
 <td><p>Request arrival to the final successful audio response send, excluding subsequent cleanup, in seconds.</p></td>
 </tr>
-<tr class="row-odd" data-eq="49"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_duration_seconds</span></code></p></td>
+<tr class="row-odd" data-eq="48"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_duration_seconds</span></code></p></td>
 <td><p>Histogram</p></td>
 <td><p>Generated audio duration after speed conversion and resampling, for responses the server finishes sending.</p></td>
 </tr>
-<tr class="row-even" data-eq="50"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_chunk_interval_seconds</span></code></p></td>
+<tr class="row-even" data-eq="49"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_chunk_interval_seconds</span></code></p></td>
 <td><p>Histogram</p></td>
 <td><p>Wall-clock interval between successful streamed audio payload sends, in seconds.</p></td>
 </tr>
-<tr class="row-odd" data-eq="51"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_playback_underrun_seconds</span></code></p></td>
+<tr class="row-odd" data-eq="50"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_playback_underrun_seconds</span></code></p></td>
 <td><p>Histogram</p></td>
 <td><p>Largest estimated playback-buffer underrun per completed stream with at least two non-empty audio chunks, in seconds.</p></td>
 </tr>
-<tr class="row-even" data-eq="52"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_continuity_ok_total{threshold_ms}</span></code></p></td>
+<tr class="row-even" data-eq="51"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_continuity_ok_total{threshold_ms}</span></code></p></td>
 <td><p>Counter</p></td>
 <td><p>Completed streams with at least two non-empty audio chunks and a maximum underrun no larger than 50, 100, or 200 milliseconds.</p></td>
 </tr>
 </tbody>
 </table>
 </div>
-<p data-eq="53">The RTF and E2E latency histograms carry a <code class="docutils literal notranslate"><span class="pre">stream=&quot;true|false&quot;</span></code> label to separate streaming and non-streaming requests. RTF buckets include 0.02 and 0.05. Continuity counters export zero for all thresholds before any stream passes.</p>
+<p data-eq="52">The RTF and E2E latency histograms carry a <code class="docutils literal notranslate"><span class="pre">stream=&quot;true|false&quot;</span></code> label to separate streaming and non-streaming requests. RTF buckets include 0.02 and 0.05. Continuity counters export zero for all thresholds before any stream passes.</p>
 </section>
 <section id="h-stageconfig-reference">
-<h2 data-eq="54"><code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> Reference</h2>
+<h2 data-eq="53"><code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> Reference</h2>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="55"><th class="head"><p>Field</p></th>
+<tr class="row-odd" data-eq="54"><th class="head"><p>Field</p></th>
 <th class="head"><p>Type</p></th>
 <th class="head"><p>Default</p></th>
 <th class="head"><p>Description</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="56"><td><p><code class="docutils literal notranslate"><span class="pre">name</span></code></p></td>
+<tr class="row-even" data-eq="55"><td><p><code class="docutils literal notranslate"><span class="pre">name</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
 <td><p>required</p></td>
 <td><p>Unique stage identifier. Set by the config class; a config file addresses stages by name and never renames them.</p></td>
 </tr>
-<tr class="row-odd" data-eq="57"><td><p><code class="docutils literal notranslate"><span class="pre">factory_path</span></code></p></td>
+<tr class="row-odd" data-eq="56"><td><p><code class="docutils literal notranslate"><span class="pre">factory_path</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
 <td><p>required</p></td>
 <td><p>Dotted import path to the stage factory.</p></td>
 </tr>
-<tr class="row-even" data-eq="58"><td><p><code class="docutils literal notranslate"><span class="pre">engine</span></code></p></td>
+<tr class="row-even" data-eq="57"><td><p><code class="docutils literal notranslate"><span class="pre">engine</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">EngineArgs</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>SGLang ServerArgs overrides. Exists only on <code class="docutils literal notranslate"><span class="pre">EngineStageConfig</span></code> stages; writing it elsewhere is a path error.</p></td>
 </tr>
-<tr class="row-odd" data-eq="59"><td><p><code class="docutils literal notranslate"><span class="pre">factory</span></code></p></td>
+<tr class="row-odd" data-eq="58"><td><p><code class="docutils literal notranslate"><span class="pre">factory</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">FactoryArgs</span></code></p></td>
 <td><p>empty</p></td>
 <td><p>Constructor kwargs for the stage factory, passed by field name. Unknown keys pass through.</p></td>
 </tr>
-<tr class="row-even" data-eq="60"><td><p><code class="docutils literal notranslate"><span class="pre">next</span></code></p></td>
+<tr class="row-even" data-eq="59"><td><p><code class="docutils literal notranslate"><span class="pre">next</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code>, <code class="docutils literal notranslate"><span class="pre">list[str]</span></code>, or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Static downstream stage or stages for normal result routing.</p></td>
 </tr>
-<tr class="row-odd" data-eq="61"><td><p><code class="docutils literal notranslate"><span class="pre">terminal</span></code></p></td>
+<tr class="row-odd" data-eq="60"><td><p><code class="docutils literal notranslate"><span class="pre">terminal</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">bool</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">False</span></code></p></td>
 <td><p>Marks a stage as terminal; terminal results are sent to the coordinator.</p></td>
 </tr>
-<tr class="row-even" data-eq="62"><td><p><code class="docutils literal notranslate"><span class="pre">route_fn</span></code></p></td>
+<tr class="row-even" data-eq="61"><td><p><code class="docutils literal notranslate"><span class="pre">route_fn</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Dotted function path for request-aware result routing. The function receives <code class="docutils literal notranslate"><span class="pre">(request_id,</span> <span class="pre">stage_output)</span></code> and returns a downstream stage name or list of stage names.</p></td>
 </tr>
-<tr class="row-odd" data-eq="63"><td><p><code class="docutils literal notranslate"><span class="pre">gpu</span></code></p></td>
+<tr class="row-odd" data-eq="62"><td><p><code class="docutils literal notranslate"><span class="pre">gpu</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">int</span></code>, <code class="docutils literal notranslate"><span class="pre">list[int]</span></code>, or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>GPU id for the stage. <code class="docutils literal notranslate"><span class="pre">None</span></code> means CPU placement. A list is used for tensor parallel ranks.</p></td>
 </tr>
-<tr class="row-even" data-eq="64"><td><p><code class="docutils literal notranslate"><span class="pre">tp_size</span></code></p></td>
+<tr class="row-even" data-eq="63"><td><p><code class="docutils literal notranslate"><span class="pre">tp_size</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">int</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
 <td><p>Number of tensor-parallel ranks. Must match <code class="docutils literal notranslate"><span class="pre">len(gpu)</span></code> when <code class="docutils literal notranslate"><span class="pre">gpu</span></code> is a list.</p></td>
 </tr>
-<tr class="row-odd" data-eq="65"><td><p><code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code></p></td>
+<tr class="row-odd" data-eq="64"><td><p><code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">float</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Per-stage-rank budget as a fraction of total physical GPU memory. Required per stage when multiple processes share one GPU.</p></td>
 </tr>
-<tr class="row-even" data-eq="66"><td><p><code class="docutils literal notranslate"><span class="pre">process</span></code></p></td>
+<tr class="row-even" data-eq="65"><td><p><code class="docutils literal notranslate"><span class="pre">process</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>OS process group identifier. Non-TP stages with the same <code class="docutils literal notranslate"><span class="pre">process</span></code> value share a single OS process; every non-TP stage must declare one explicitly. For TP stages, <code class="docutils literal notranslate"><span class="pre">process</span></code> is optional and acts as a prefix for the derived rank-process names (<code class="docutils literal notranslate"><span class="pre">{process}_tp{rank}</span></code>); if unset, the stage name is used as the prefix.</p></td>
 </tr>
-<tr class="row-odd" data-eq="67"><td><p><code class="docutils literal notranslate"><span class="pre">env</span></code></p></td>
+<tr class="row-odd" data-eq="66"><td><p><code class="docutils literal notranslate"><span class="pre">env</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">dict[str,</span> <span class="pre">str]</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">{}</span></code></p></td>
 <td><p>Per-stage env defaults applied in this stage’s worker process at spawn; never overrides <code class="docutils literal notranslate"><span class="pre">os.environ</span></code>.</p></td>
 </tr>
-<tr class="row-even" data-eq="68"><td><p><code class="docutils literal notranslate"><span class="pre">wait_for</span></code></p></td>
+<tr class="row-even" data-eq="67"><td><p><code class="docutils literal notranslate"><span class="pre">wait_for</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">list[str]</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Upstream stages required before this stage can execute a request.</p></td>
 </tr>
-<tr class="row-odd" data-eq="69"><td><p><code class="docutils literal notranslate"><span class="pre">wait_for_fn</span></code></p></td>
+<tr class="row-odd" data-eq="68"><td><p><code class="docutils literal notranslate"><span class="pre">wait_for_fn</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Dotted function path for request-aware fan-in source selection.</p></td>
 </tr>
-<tr class="row-even" data-eq="70"><td><p><code class="docutils literal notranslate"><span class="pre">merge_fn</span></code></p></td>
+<tr class="row-even" data-eq="69"><td><p><code class="docutils literal notranslate"><span class="pre">merge_fn</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Dotted import path to the fan-in merge function. Required when <code class="docutils literal notranslate"><span class="pre">wait_for</span></code> is set.</p></td>
 </tr>
-<tr class="row-odd" data-eq="71"><td><p><code class="docutils literal notranslate"><span class="pre">stream_to</span></code></p></td>
+<tr class="row-odd" data-eq="70"><td><p><code class="docutils literal notranslate"><span class="pre">stream_to</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">list[str]</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[]</span></code></p></td>
 <td><p>Static superset of streaming targets for chunks such as states or codec codes.</p></td>
 </tr>
-<tr class="row-even" data-eq="72"><td><p><code class="docutils literal notranslate"><span class="pre">stream_done_to_fn</span></code></p></td>
+<tr class="row-even" data-eq="71"><td><p><code class="docutils literal notranslate"><span class="pre">stream_done_to_fn</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Dotted function path for request-aware stream-completion targets.</p></td>
 </tr>
-<tr class="row-odd" data-eq="73"><td><p><code class="docutils literal notranslate"><span class="pre">project_payload</span></code></p></td>
+<tr class="row-odd" data-eq="72"><td><p><code class="docutils literal notranslate"><span class="pre">project_payload</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">dict[str,</span> <span class="pre">str]</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">{}</span></code></p></td>
 <td><p>Optional target-stage to dotted projection function mapping used before writing a downstream payload.</p></td>
 </tr>
-<tr class="row-even" data-eq="74"><td><p><code class="docutils literal notranslate"><span class="pre">comm</span></code></p></td>
+<tr class="row-even" data-eq="73"><td><p><code class="docutils literal notranslate"><span class="pre">comm</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">CommConfig</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Per-stage communication pool and Mooncake options.</p></td>
 </tr>
-<tr class="row-odd" data-eq="75"><td><p><code class="docutils literal notranslate"><span class="pre">http_routes</span></code></p></td>
+<tr class="row-odd" data-eq="74"><td><p><code class="docutils literal notranslate"><span class="pre">http_routes</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">list[str]</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[]</span></code></p></td>
 <td><p>Path prefixes of HTTP routes this stage serves from its own process. The Omni server relays every request under them to the stage, so the routes start with the stage and the HTTP process never imports the runtime behind them. The stage’s scheduler provides the ASGI app through <code class="docutils literal notranslate"><span class="pre">http_app()</span></code>, and the stage must run as one instance.</p></td>
@@ -1057,7 +1058,7 @@ length shows a draft that has stopped paying off on the traffic it serves.</p>
 </tbody>
 </table>
 </div>
-<p data-eq="76">Routing rule: set exactly one of <code class="docutils literal notranslate"><span class="pre">next</span></code> or <code class="docutils literal notranslate"><span class="pre">terminal=True</span></code>. <code class="docutils literal notranslate"><span class="pre">route_fn</span></code> is an
+<p data-eq="75">Routing rule: set exactly one of <code class="docutils literal notranslate"><span class="pre">next</span></code> or <code class="docutils literal notranslate"><span class="pre">terminal=True</span></code>. <code class="docutils literal notranslate"><span class="pre">route_fn</span></code> is an
 optional request-aware override for stages that already declare <code class="docutils literal notranslate"><span class="pre">next</span></code>.
 Fan-in follows the same static-superset pattern: keep <code class="docutils literal notranslate"><span class="pre">wait_for</span></code> as the full
 set of possible upstream stages, and use <code class="docutils literal notranslate"><span class="pre">wait_for_fn</span></code> only to select the
@@ -1065,72 +1066,72 @@ active per-request subset. When using <code class="docutils literal notranslate"
 as the static superset because runtime prep derives stream receivers from it.</p>
 </section>
 <section id="h-pipelineconfig-reference">
-<h2 data-eq="77"><code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> Reference</h2>
+<h2 data-eq="76"><code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> Reference</h2>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="78"><th class="head"><p>Field</p></th>
+<tr class="row-odd" data-eq="77"><th class="head"><p>Field</p></th>
 <th class="head"><p>Type</p></th>
 <th class="head"><p>Default</p></th>
 <th class="head"><p>Description</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="79"><td><p><code class="docutils literal notranslate"><span class="pre">model_path</span></code></p></td>
+<tr class="row-even" data-eq="78"><td><p><code class="docutils literal notranslate"><span class="pre">model_path</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
 <td><p>required</p></td>
 <td><p>Hugging Face model id or local checkpoint path.</p></td>
 </tr>
-<tr class="row-odd" data-eq="80"><td><p><code class="docutils literal notranslate"><span class="pre">stages</span></code></p></td>
+<tr class="row-odd" data-eq="79"><td><p><code class="docutils literal notranslate"><span class="pre">stages</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">list[StageConfig]</span></code></p></td>
 <td><p>required</p></td>
 <td><p>Stage definitions. Config files override fields on them by name and cannot add or remove stages.</p></td>
 </tr>
-<tr class="row-even" data-eq="81"><td><p><code class="docutils literal notranslate"><span class="pre">name</span></code></p></td>
+<tr class="row-even" data-eq="80"><td><p><code class="docutils literal notranslate"><span class="pre">name</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">model_path</span></code></p></td>
 <td><p>Pipeline name. Used for reporting and runtime identification.</p></td>
 </tr>
-<tr class="row-odd" data-eq="82"><td><p><code class="docutils literal notranslate"><span class="pre">entry_stage</span></code></p></td>
+<tr class="row-odd" data-eq="81"><td><p><code class="docutils literal notranslate"><span class="pre">entry_stage</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>first stage</p></td>
 <td><p>Declared by the config class when the first stage is not the entry. Not settable from a config file or the CLI.</p></td>
 </tr>
-<tr class="row-even" data-eq="83"><td><p><code class="docutils literal notranslate"><span class="pre">fused_stages</span></code></p></td>
+<tr class="row-even" data-eq="82"><td><p><code class="docutils literal notranslate"><span class="pre">fused_stages</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">list[list[str]]</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[]</span></code></p></td>
 <td><p>Adjacent linear stage groups to colocate in one runtime process.</p></td>
 </tr>
-<tr class="row-odd" data-eq="84"><td><p><code class="docutils literal notranslate"><span class="pre">env_defaults</span></code></p></td>
+<tr class="row-odd" data-eq="83"><td><p><code class="docutils literal notranslate"><span class="pre">env_defaults</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">dict[str,</span> <span class="pre">str]</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">{}</span></code></p></td>
 <td><p>Environment defaults applied before stage factory imports. Existing process values take precedence.</p></td>
 </tr>
-<tr class="row-even" data-eq="85"><td><p><code class="docutils literal notranslate"><span class="pre">mps</span></code></p></td>
+<tr class="row-even" data-eq="84"><td><p><code class="docutils literal notranslate"><span class="pre">mps</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">off</span></code>, <code class="docutils literal notranslate"><span class="pre">on</span></code>, or <code class="docutils literal notranslate"><span class="pre">auto</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">off</span></code></p></td>
 <td><p>Native CUDA MPS policy for eligible same-GPU worker processes.</p></td>
 </tr>
-<tr class="row-odd" data-eq="86"><td><p><code class="docutils literal notranslate"><span class="pre">endpoints</span></code></p></td>
+<tr class="row-odd" data-eq="85"><td><p><code class="docutils literal notranslate"><span class="pre">endpoints</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">EndpointsConfig</span></code></p></td>
 <td><p>IPC defaults</p></td>
 <td><p>Endpoint allocation settings.</p></td>
 </tr>
-<tr class="row-even" data-eq="87"><td><p><code class="docutils literal notranslate"><span class="pre">placement</span></code></p></td>
+<tr class="row-even" data-eq="86"><td><p><code class="docutils literal notranslate"><span class="pre">placement</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">PlacementConfig</span></code></p></td>
 <td><p>defaults</p></td>
 <td><p>Placement planning limits, e.g. <code class="docutils literal notranslate"><span class="pre">max_total_gpu_memory_fraction_per_gpu</span></code>.</p></td>
 </tr>
-<tr class="row-odd" data-eq="88"><td><p><code class="docutils literal notranslate"><span class="pre">stream_delivery</span></code></p></td>
+<tr class="row-odd" data-eq="87"><td><p><code class="docutils literal notranslate"><span class="pre">stream_delivery</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">StreamDeliveryConfig</span></code></p></td>
 <td><p>1 GiB</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">max_total_backlog_bytes</span></code>: undelivered stream bytes the coordinator may hold for all readers together; over it, the longest-idle streams fail. <code class="docutils literal notranslate"><span class="pre">none</span></code> turns it off.</p></td>
 </tr>
-<tr class="row-even" data-eq="89"><td><p><code class="docutils literal notranslate"><span class="pre">terminal_stages_fn</span></code></p></td>
+<tr class="row-even" data-eq="88"><td><p><code class="docutils literal notranslate"><span class="pre">terminal_stages_fn</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
 <td><p>Dotted function path for request-aware terminal-stage resolution.</p></td>
 </tr>
-<tr class="row-odd" data-eq="90"><td><p><code class="docutils literal notranslate"><span class="pre">config_cls</span></code></p></td>
+<tr class="row-odd" data-eq="89"><td><p><code class="docutils literal notranslate"><span class="pre">config_cls</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
 <td><p>class name</p></td>
 <td><p>Stored automatically and used when loading a saved config file.</p></td>
@@ -1138,42 +1139,42 @@ as the static superset because runtime prep derives stream receivers from it.</p
 </tbody>
 </table>
 </div>
-<p data-eq="91">Class-level hooks a model config may declare:</p>
+<p data-eq="90">Class-level hooks a model config may declare:</p>
 <ul class="simple">
-<li><p data-eq="92"><code class="docutils literal notranslate"><span class="pre">stage_config_types:</span> <span class="pre">ClassVar[dict[str,</span> <span class="pre">type[StageConfig]]]</span></code> — the
+<li><p data-eq="91"><code class="docutils literal notranslate"><span class="pre">stage_config_types:</span> <span class="pre">ClassVar[dict[str,</span> <span class="pre">type[StageConfig]]]</span></code> — the
 <code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> subclass a named stage compiles paths against; mapping a
 stage to <code class="docutils literal notranslate"><span class="pre">EngineStageConfig</span></code> is what makes <code class="docutils literal notranslate"><span class="pre">engine.*</span></code> exist on it.</p></li>
-<li><p data-eq="93"><code class="docutils literal notranslate"><span class="pre">stage_factory_kwargs(stage_name)</span></code> — constructor kwargs the pipeline author
+<li><p data-eq="92"><code class="docutils literal notranslate"><span class="pre">stage_factory_kwargs(stage_name)</span></code> — constructor kwargs the pipeline author
 passes to the factory in code (wiring, not configuration). A user-set
 <code class="docutils literal notranslate"><span class="pre">factory.*</span></code> value with the same name overrides the hook’s value.</p></li>
-<li><p data-eq="94"><code class="docutils literal notranslate"><span class="pre">tensor_parallel_server_args_overrides(stage_name,</span> <span class="pre">tp_size)</span></code> /
+<li><p data-eq="93"><code class="docutils literal notranslate"><span class="pre">tensor_parallel_server_args_overrides(stage_name,</span> <span class="pre">tp_size)</span></code> /
 <code class="docutils literal notranslate"><span class="pre">topology_gated_custom_all_reduce_stages()</span></code> — engine overrides derived from
 the resolved TP topology at launch.</p></li>
-<li><p data-eq="95"><code class="docutils literal notranslate"><span class="pre">entry_stage_admission_limit()</span></code> returns how many requests one entry stage
+<li><p data-eq="94"><code class="docutils literal notranslate"><span class="pre">entry_stage_admission_limit()</span></code> returns how many requests one entry stage
 replica admits at once when that stage owns admission, such as a UMM
 controller. The coordinator caps in-flight requests at this value times the
 entry process replicas, or at the running+queued capacity of an engine stage
 when that is lower, since the entry stage may send any request to any engine
 stage. <code class="docutils literal notranslate"><span class="pre">None</span></code> (the default) derives the cap from the generation engine.</p></li>
-<li><p data-eq="96"><code class="docutils literal notranslate"><span class="pre">StageConfig.check_launch_inputs()</span></code> — a <code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> subclass from
+<li><p data-eq="95"><code class="docutils literal notranslate"><span class="pre">StageConfig.check_launch_inputs()</span></code> — a <code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> subclass from
 <code class="docutils literal notranslate"><span class="pre">stage_config_types</span></code> overrides it to raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> for a file the
 stage’s factory would refuse, as the <code class="docutils literal notranslate"><span class="pre">speech_video</span></code> stage does for its
 avatar. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> calls it on every stage before it starts the
 services and the stage processes. The base method does nothing.</p></li>
 </ul>
-<p data-eq="97">Derived values are computed from stages, not manually maintained:
+<p data-eq="96">Derived values are computed from stages, not manually maintained:
 <code class="docutils literal notranslate"><span class="pre">resolved_entry_stage</span></code>, <code class="docutils literal notranslate"><span class="pre">terminal_stages</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu_placement</span></code>.</p>
 <section id="h-stage-fusion">
-<h3 data-eq="98">Stage Fusion</h3>
-<p data-eq="99"><code class="docutils literal notranslate"><span class="pre">fused_stages</span></code> is a framework-level colocation hint. It keeps every listed
+<h3 data-eq="97">Stage Fusion</h3>
+<p data-eq="98"><code class="docutils literal notranslate"><span class="pre">fused_stages</span></code> is a framework-level colocation hint. It keeps every listed
 logical stage as a normal <code class="docutils literal notranslate"><span class="pre">Stage</span></code>; it does not create a synthetic scheduler.
 At runtime prep, each fused group adds a process-colocation constraint, and
 ordinary Stage routing can then use process-local dispatch for eligible hops.
 A group must be adjacent, linear, non-TP, and fit on at most one GPU.</p>
 </section>
 <section id="h-deployment-level-cache-environment">
-<h3 data-eq="100">Deployment-Level Cache Environment</h3>
-<p data-eq="101">Setting <code class="docutils literal notranslate"><span class="pre">SGLANG_CACHE_DIR</span></code> in the launching process environment is an opt-in,
+<h3 data-eq="99">Deployment-Level Cache Environment</h3>
+<p data-eq="100">Setting <code class="docutils literal notranslate"><span class="pre">SGLANG_CACHE_DIR</span></code> in the launching process environment is an opt-in,
 deployment-level cache configuration. When <code class="docutils literal notranslate"><span class="pre">sgl-omni</span></code> starts with
 <code class="docutils literal notranslate"><span class="pre">SGLANG_CACHE_DIR</span></code> set and <code class="docutils literal notranslate"><span class="pre">SGLANG_JIT_CACHE_DIR</span></code> unset or empty,
 <code class="docutils literal notranslate"><span class="pre">sglang_omni.cli</span></code> populates <code class="docutils literal notranslate"><span class="pre">SGLANG_JIT_CACHE_DIR=&lt;SGLANG_CACHE_DIR&gt;/jit</span></code> in
@@ -1190,23 +1191,23 @@ preserving explicit parent <code class="docutils literal notranslate"><span clas
 </section>
 </section>
 <section id="h-how-values-reach-a-factory">
-<h2 data-eq="102">How Values Reach a Factory</h2>
-<p data-eq="103">Two channels feed a stage factory, resolved in the parent process and applied
+<h2 data-eq="101">How Values Reach a Factory</h2>
+<p data-eq="102">Two channels feed a stage factory, resolved in the parent process and applied
 against the factory signature in the worker:</p>
-<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="104"><span></span>PipelineConfig.stage_factory_kwargs(name)      # author channel: code wiring
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="103"><span></span>PipelineConfig.stage_factory_kwargs(name)      # author channel: code wiring
 stage.factory.*                                # config channel: by field name
 stage.engine.*  -&gt;  server_args_overrides      # config channel: one dict to SGLang
 </pre></div>
 </div>
-<p data-eq="105">Per key, the config channel wins over the author channel;
+<p data-eq="104">Per key, the config channel wins over the author channel;
 <code class="docutils literal notranslate"><span class="pre">server_args_overrides</span></code> merges per key the same way. A configured key the
 factory does not accept raises at construction. Standard kwargs
 (<code class="docutils literal notranslate"><span class="pre">model_path</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu_id</span></code>, <code class="docutils literal notranslate"><span class="pre">total_gpu_memory_fraction</span></code>) are injected only when
 the factory signature declares them; <code class="docutils literal notranslate"><span class="pre">gpu_id</span></code> is owned by placement and is
 rejected from the author channel.</p>
 <section id="h-device-and-gpu-placement-contract">
-<h3 data-eq="106">Device and GPU placement contract</h3>
-<p data-eq="107">A stage’s card is placement’s decision, made in the parent process from
+<h3 data-eq="105">Device and GPU placement contract</h3>
+<p data-eq="106">A stage’s card is placement’s decision, made in the parent process from
 <code class="docutils literal notranslate"><span class="pre">stage.gpu</span></code> (or <code class="docutils literal notranslate"><span class="pre">processes.&lt;name&gt;.replica_devices</span></code> when configured, including a single replica)
 and handed to the factory as <code class="docutils literal notranslate"><span class="pre">gpu_id</span></code>. The factory’s <code class="docutils literal notranslate"><span class="pre">device</span></code> argument is
 only ever a device type: <code class="docutils literal notranslate"><span class="pre">cpu</span></code> to keep a stage on the host, or a platform
@@ -1214,24 +1215,24 @@ type such as <code class="docutils literal notranslate"><span class="pre">cuda</
 index. <code class="docutils literal notranslate"><span class="pre">cuda:1</span></code> in a config is refused, and so are <code class="docutils literal notranslate"><span class="pre">factory.gpu_id</span></code> and the
 two memory-fraction kwargs listed in <code class="docutils literal notranslate"><span class="pre">PLACEMENT_OWNED_FACTORY_KWARGS</span></code>
 (<code class="docutils literal notranslate"><span class="pre">sglang_omni/config/schema.py</span></code>), because those are injected by placement.</p>
-<p data-eq="108">Replica devices take precedence over stage GPU IDs regardless of YAML/CLI precedence. Expansion logs the overridden stage GPU and effective replica assignments; CPU stages are unchanged. No special GPU sentinel is needed.</p>
-<p data-eq="109">Inside a factory the two values meet in one helper:</p>
+<p data-eq="107">Replica devices take precedence over stage GPU IDs regardless of YAML/CLI precedence. Expansion logs the overridden stage GPU and effective replica assignments; CPU stages are unchanged. No special GPU sentinel is needed.</p>
+<p data-eq="108">Inside a factory the two values meet in one helper:</p>
 <ol class="arabic simple">
-<li><p data-eq="110">Declare both parameters, <code class="docutils literal notranslate"><span class="pre">device:</span> <span class="pre">str</span> <span class="pre">|</span> <span class="pre">None</span> <span class="pre">=</span> <span class="pre">None</span></code> and
+<li><p data-eq="109">Declare both parameters, <code class="docutils literal notranslate"><span class="pre">device:</span> <span class="pre">str</span> <span class="pre">|</span> <span class="pre">None</span> <span class="pre">=</span> <span class="pre">None</span></code> and
 <code class="docutils literal notranslate"><span class="pre">gpu_id:</span> <span class="pre">int</span> <span class="pre">|</span> <span class="pre">None</span> <span class="pre">=</span> <span class="pre">None</span></code>. A GPU-placed stage whose factory has no
 <code class="docutils literal notranslate"><span class="pre">gpu_id</span></code> parameter is refused by name before any weight is loaded.</p></li>
-<li><p data-eq="111">Call <code class="docutils literal notranslate"><span class="pre">sglang_omni.utils.device.resolve_concrete_device(device,</span> <span class="pre">gpu_id)</span></code>.
+<li><p data-eq="110">Call <code class="docutils literal notranslate"><span class="pre">sglang_omni.utils.device.resolve_concrete_device(device,</span> <span class="pre">gpu_id)</span></code>.
 It checks the requested type against the host platform, takes the index
 from <code class="docutils literal notranslate"><span class="pre">gpu_id</span></code>, and only when neither side supplied one asks the host
 which card the process already sits on. Do not call <code class="docutils literal notranslate"><span class="pre">resolve_device_spec</span></code>
 from a factory and do not combine the two values by hand.</p></li>
-<li><p data-eq="112">A factory that builds SGLang <code class="docutils literal notranslate"><span class="pre">ServerArgs</span></code> itself writes the resolved
+<li><p data-eq="111">A factory that builds SGLang <code class="docutils literal notranslate"><span class="pre">ServerArgs</span></code> itself writes the resolved
 type into <code class="docutils literal notranslate"><span class="pre">server_args_overrides[&quot;device&quot;]</span></code> through
 <code class="docutils literal notranslate"><span class="pre">sglang_omni.scheduling.sglang_backend.pin_resolved_device_type</span></code>, which
 also rejects an operator override that names a different device. The
 shared <code class="docutils literal notranslate"><span class="pre">SGLangGenerationEngineBuilder</span></code> already does this.</p></li>
 </ol>
-<p data-eq="113"><code class="docutils literal notranslate"><span class="pre">tests/unit_test/test_stage_device_contract.py</span></code> sweeps every model, topology
+<p data-eq="112"><code class="docutils literal notranslate"><span class="pre">tests/unit_test/test_stage_device_contract.py</span></code> sweeps every model, topology
 and stage in the repository against these rules; a new model is covered
 without registering anything. Because every GPU factory follows them, any
 GPU process can be given <code class="docutils literal notranslate"><span class="pre">num_replicas</span></code>/<code class="docutils literal notranslate"><span class="pre">replica_devices</span></code>
@@ -1239,59 +1240,59 @@ GPU process can be given <code class="docutils literal notranslate"><span class=
 </section>
 </section>
 <section id="h-runtime-prep-and-runner">
-<h2 data-eq="114">Runtime Prep and Runner</h2>
-<p data-eq="115">Runtime prep builds the resolved state used by the runner:</p>
+<h2 data-eq="113">Runtime Prep and Runner</h2>
+<p data-eq="114">Runtime prep builds the resolved state used by the runner:</p>
 <ul class="simple">
-<li><p data-eq="116">validate stage names and static topology</p></li>
-<li><p data-eq="117">compute the entry stage and terminal stages</p></li>
-<li><p data-eq="118">allocate ZMQ endpoints</p></li>
-<li><p data-eq="119">carry dotted factory, merge, route, and projection paths into worker specs</p></li>
-<li><p data-eq="120">resolve both kwargs channels without importing stage factories</p></li>
-<li><p data-eq="121">build relay config from stage placement and relay backend</p></li>
-<li><p data-eq="122">wire stream targets and same-GPU stream fast paths</p></li>
+<li><p data-eq="115">validate stage names and static topology</p></li>
+<li><p data-eq="116">compute the entry stage and terminal stages</p></li>
+<li><p data-eq="117">allocate ZMQ endpoints</p></li>
+<li><p data-eq="118">carry dotted factory, merge, route, and projection paths into worker specs</p></li>
+<li><p data-eq="119">resolve both kwargs channels without importing stage factories</p></li>
+<li><p data-eq="120">build relay config from stage placement and relay backend</p></li>
+<li><p data-eq="121">wire stream targets and same-GPU stream fast paths</p></li>
 </ul>
-<p data-eq="123">Serving uses <code class="docutils literal notranslate"><span class="pre">MultiProcessPipelineRunner</span></code> for both single-process and
+<p data-eq="122">Serving uses <code class="docutils literal notranslate"><span class="pre">MultiProcessPipelineRunner</span></code> for both single-process and
 multi-process topologies. Runtime prep first resolves GPU placement, then
 process topology: every non-TP stage must declare <code class="docutils literal notranslate"><span class="pre">process</span></code> explicitly, and
 explicit <code class="docutils literal notranslate"><span class="pre">stage.process</span></code> groups non-TP stages declaratively. A process group
 may contain CPU stages and stages on at most one GPU. Multiple process groups
 may share the same GPU only when per-stage <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> budgets are
 explicit and fit the configured placement limit.</p>
-<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="124"><span></span>pipeline/
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="123"><span></span>pipeline/
 |-- stage_workers.py    # StageLaunchConfig, subprocess entrypoint, StageGroup
 |-- runtime_config.py   # endpoint/runtime-dir/placement prep
 `-- mp_runner.py        # Cross-stage orchestration and coordinator ownership
 </pre></div>
 </div>
-<p data-eq="125">The child process does not recompile the pipeline. The main process builds
+<p data-eq="124">The child process does not recompile the pipeline. The main process builds
 fully resolved, picklable stage/process specs; the child imports stage
 factories, builds schedulers, constructs <code class="docutils literal notranslate"><span class="pre">Stage</span></code> objects, signals ready, and
 runs one or more non-TP stages in the same event loop.</p>
 </section>
 <section id="h-tensor-parallelism">
-<h2 data-eq="126">Tensor Parallelism</h2>
-<p data-eq="127">Tensor parallelism inside a stage is orthogonal to pipeline parallelism between
+<h2 data-eq="125">Tensor Parallelism</h2>
+<p data-eq="126">Tensor parallelism inside a stage is orthogonal to pipeline parallelism between
 stages.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="128"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>...<span class="w"> </span>--thinker.tp_size<span class="w"> </span><span class="m">4</span><span class="w"> </span>--thinker.gpu<span class="w"> </span><span class="s2">"[0, 1, 2, 3]"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="127"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>...<span class="w"> </span>--thinker.tp_size<span class="w"> </span><span class="m">4</span><span class="w"> </span>--thinker.gpu<span class="w"> </span><span class="s2">"[0, 1, 2, 3]"</span>
 </pre></div>
 </div>
-<p data-eq="129">For <code class="docutils literal notranslate"><span class="pre">tp_size</span> <span class="pre">&gt;</span> <span class="pre">1</span></code>, the runner derives one process per TP rank. Each process runs
+<p data-eq="128">For <code class="docutils literal notranslate"><span class="pre">tp_size</span> <span class="pre">&gt;</span> <span class="pre">1</span></code>, the runner derives one process per TP rank. Each process runs
 the stage scheduler and model worker with a different <code class="docutils literal notranslate"><span class="pre">tp_rank</span></code> and GPU. NCCL
 collectives inside model forward keep TP ranks in lockstep. <code class="docutils literal notranslate"><span class="pre">StageConfig.process</span></code>
 is optional for TP stages; if set, it acts as the prefix for the derived
 per-rank process names (<code class="docutils literal notranslate"><span class="pre">{process}_tp{rank}</span></code>). TP ranks always own their OS
 process exclusively.</p>
-<p data-eq="130">Only rank 0 owns external stage IO:</p>
+<p data-eq="129">Only rank 0 owns external stage IO:</p>
 <ul class="simple">
-<li><p data-eq="131">rank 0 receives ZMQ messages from the coordinator or previous stage</p></li>
-<li><p data-eq="132">rank 0 fans work and aborts out to follower ranks</p></li>
-<li><p data-eq="133">all ranks make the same scheduling decisions</p></li>
-<li><p data-eq="134">only rank 0 sends downstream results or terminal completions</p></li>
+<li><p data-eq="130">rank 0 receives ZMQ messages from the coordinator or previous stage</p></li>
+<li><p data-eq="131">rank 0 fans work and aborts out to follower ranks</p></li>
+<li><p data-eq="132">all ranks make the same scheduling decisions</p></li>
+<li><p data-eq="133">only rank 0 sends downstream results or terminal completions</p></li>
 </ul>
-<p data-eq="135">Each TP stage gets its own NCCL port allocation so multiple TP groups can exist
+<p data-eq="134">Each TP stage gets its own NCCL port allocation so multiple TP groups can exist
 inside one pipeline.</p>
 </section>
-</section></div></div></section></div><script type="application/json" id="partners">[["h-11153", "b-11153"]]</script><script>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-11153", "b-11153"], ["h-15273", "b-14979"]]</script><script>
 (function () {
   var left = document.getElementById('left'), right = document.getElementById('right');
   var partners = {}, byKey = {};

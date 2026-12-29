@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6845 at commit ae6c0510a67e. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6845 at commit 59cf7a2b3857. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -809,6 +809,7 @@ each Process.</p>
 <span class="w">    </span><span class="nt">replica_devices</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">1</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">2</span><span class="p p-Indicator">]</span>
 </pre></div>
 </div>
+<p>Set <code class="docutils literal notranslate"><span class="pre">fill_requests:</span> <span class="pre">N</span></code> on a Process when its replicas share one GPU and a small load should stay in one batch. A new request then goes to the first replica with fewer than <code class="docutils literal notranslate"><span class="pre">N</span></code> unfinished requests, and once every replica has <code class="docutils literal notranslate"><span class="pre">N</span></code>, to the one with the fewest. Round robin halves the batches of a small load over two replicas, although the GPU steps a batch of 16 in about the time of a batch of 8. On an H200, two Qwen3-TTS 1.7B replicas filled to 32 served 23–26% more than round robin at 16 concurrent requests and 17–27% more at 32, and as much at 64 and 128. Give every replicated Process of the pipeline the same <code class="docutils literal notranslate"><span class="pre">N</span></code>, so they pick the same replica. The first request of each replica, which warms it up at startup, and each Session still go round robin.</p>
 </section>
 <section id="placement">
 <h2>Placement<a class="headerlink" href="#placement" title="Link to this heading">#</a></h2>

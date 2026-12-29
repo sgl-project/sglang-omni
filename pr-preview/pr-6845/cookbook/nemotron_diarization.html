@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6845 at commit ae6c0510a67e. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6845 at commit 59cf7a2b3857. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -670,6 +670,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#inference-profiles">Inference Profiles</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#concurrent-requests">Concurrent Requests</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#live-audio">Live Audio</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#limitations">Limitations</a></li>
 </ul>
             </nav>
@@ -687,7 +688,7 @@
 <p><a class="reference external" href="https://huggingface.co/nvidia/Nemotron-3-Diarization">NVIDIA Nemotron 3 Diarization</a> is a Sortformer model that finds who spoke when for up to eight speakers, including overlapping speech. SGLang-Omni serves it natively, without NeMo, through <code class="docutils literal notranslate"><span class="pre">/v1/audio/diarizations</span></code> for uploaded recordings and <code class="docutils literal notranslate"><span class="pre">/v1/audio/diarizations/stream</span></code> for live audio. The model returns speaker intervals, not transcripts, so use a separate ASR model if you also need text.</p>
 <section id="launch">
 <h2>Launch<a class="headerlink" href="#launch" title="Link to this heading">#</a></h2>
-<p>The server runs on one NVIDIA GPU, or on one Intel GPU with the <a class="reference internal" href="../other_platforms/installation_xpu.html#nemotron-3-diarization-speaker-diarization-single-xpu"><span class="std std-ref">Nemotron 3 Diarization XPU recipe</span></a>, and needs FFmpeg for compressed audio. It downloads only <code class="docutils literal notranslate"><span class="pre">config.json</span></code> and the <code class="docutils literal notranslate"><span class="pre">.nemo</span></code> archive from the repository and computes in FP32.</p>
+<p>The server runs on one NVIDIA GPU, or on one Intel GPU with the <a class="reference internal" href="../other_platforms/installation_xpu.html#nemotron-3-diarization-speaker-diarization-single-xpu"><span class="std std-ref">Nemotron 3 Diarization XPU recipe</span></a>, or on an <a class="reference internal" href="#intel-cpu"><span class="std std-ref">Intel CPU</span></a>, and needs FFmpeg for compressed audio. It downloads only <code class="docutils literal notranslate"><span class="pre">config.json</span></code> and the <code class="docutils literal notranslate"><span class="pre">.nemo</span></code> archive from the repository and computes in FP32.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>nvidia/Nemotron-3-Diarization<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
@@ -699,7 +700,7 @@
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/configs/nemotron_diarization.yaml<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p>The first request of each new window shape compiles attention kernels, so measure warm requests separately. Results are reproducible on the same hardware, software, and inference profile.</p>
+<p>On a GPU the first request of each new window shape compiles attention kernels, so measure warm requests separately. Results are reproducible on the same hardware, software, and inference profile.</p>
 </section>
 <section id="diarize-a-recording">
 <h2>Diarize a Recording<a class="headerlink" href="#diarize-a-recording" title="Link to this heading">#</a></h2>
@@ -773,7 +774,7 @@
 <tbody>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">max_concurrency</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
-<td><p>Chunks that run at once, each on its own CUDA stream. It does not batch recordings.</p></td>
+<td><p>Chunks that run at once, each on its own device stream on a GPU. It does not batch recordings.</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">16</span></code></p></td>
@@ -843,6 +844,55 @@ python<span class="w"> </span>examples/nemotron_diarization_live.py<span class="
 </div>
 <p>Updates use absolute timestamps from the start of the session and are never revised. An interval can continue in the next update, so join adjacent intervals of the same speaker for a full timeline. Live sessions need the single-stage pipeline without process replicas. A connection idle for 60 seconds is closed, and disconnecting releases the session.</p>
 </section>
+<section id="intel-cpu">
+<h2>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h2>
+<p>Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> with the <a class="reference internal" href="../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation guide</span></a>; the model needs no extra packages on CPU. Then start the server inside that environment:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>nvidia/Nemotron-3-Diarization<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>Uploads, both inference profiles, live audio and every request and response on this page work as they do on a GPU. The model computes in FP32 with PyTorch SDPA attention, which compiles nothing, so SGLang’s CPU attention backends such as <code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> do not apply.</p>
+<p>The server process starts with <code class="docutils literal notranslate"><span class="pre">OMP_NUM_THREADS=32</span></code>, or with the usable CPU count when that is smaller. Without the <a class="reference internal" href="../other_platforms/installation_cpu.html#preload"><span class="std std-ref">Intel OpenMP preload</span></a>, the 128 threads of a whole NUMA node took 2.3 s for a 28 s recording, against 0.15 s with 32; with the preload both counts perform alike. A higher <code class="docutils literal notranslate"><span class="pre">max_concurrency</span></code> divides the 32 threads between the chunks that run at once: with 4, eight 60 s recordings from four clients took 1.1 s instead of 2.3 s, while a lone recording took 0.46 s instead of 0.30 s. To use another count, export <code class="docutils literal notranslate"><span class="pre">OMP_NUM_THREADS</span></code> before <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code>; it then applies to each running chunk.</p>
+<p>Measured on one NUMA node of an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0, one request at a time without the preload, on a host shared with other jobs:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Workload</p></th>
+<th class="head"><p>Latency</p></th>
+<th class="head"><p>Real-time factor</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>6.5 s upload, <code class="docutils literal notranslate"><span class="pre">offline</span></code></p></td>
+<td><p>0.04 s</p></td>
+<td><p>0.007</p></td>
+</tr>
+<tr class="row-odd"><td><p>28 s upload, <code class="docutils literal notranslate"><span class="pre">offline</span></code></p></td>
+<td><p>0.17 s</p></td>
+<td><p>0.006</p></td>
+</tr>
+<tr class="row-even"><td><p>180 s upload, <code class="docutils literal notranslate"><span class="pre">offline</span></code></p></td>
+<td><p>0.76 s</p></td>
+<td><p>0.004</p></td>
+</tr>
+<tr class="row-odd"><td><p>28 s upload, <code class="docutils literal notranslate"><span class="pre">low_latency</span></code></p></td>
+<td><p>1.6 s</p></td>
+<td><p>0.06</p></td>
+</tr>
+<tr class="row-even"><td><p>Six VoxConverse recordings of 292 to 797 s, <code class="docutils literal notranslate"><span class="pre">offline</span></code></p></td>
+<td><p>1.4 to 3.9 s</p></td>
+<td><p>0.004 to 0.007</p></td>
+</tr>
+<tr class="row-odd"><td><p>The same six, <code class="docutils literal notranslate"><span class="pre">low_latency</span></code></p></td>
+<td><p>32 to 81 s</p></td>
+<td><p>0.10 to 0.12</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The server was ready in about 12 s with the checkpoint cached, and its model process peaked at 1.5 GiB of memory. On those six recordings (2 to 10 speakers), diarization error rate was 5.0% with <code class="docutils literal notranslate"><span class="pre">offline</span></code> and 5.4% with <code class="docutils literal notranslate"><span class="pre">low_latency</span></code>, scoring overlap with no collar, or 3.4% and 3.7% with a 0.25 s collar. About half of the error came from the one recording with ten speakers, more than the model can label.</p>
+<p>On long recordings the speaker cache sometimes has to choose between frames with equal scores, and each device breaks that tie differently, so a few segment boundaries can differ between CPU and GPU.</p>
+</section>
 <section id="limitations">
 <h2>Limitations<a class="headerlink" href="#limitations" title="Link to this heading">#</a></h2>
 <ul class="simple">
@@ -904,6 +954,7 @@ python<span class="w"> </span>examples/nemotron_diarization_live.py<span class="
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#inference-profiles">Inference Profiles</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#concurrent-requests">Concurrent Requests</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#live-audio">Live Audio</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#limitations">Limitations</a></li>
 </ul>
   </nav></div>
