@@ -108,6 +108,51 @@ func TestSessionCardsShareOneFaceLook(t *testing.T) {
 	}
 }
 
+// Sample the top and bottom padding, clear of text and controls. Both
+// stages use the native backdrop, and only Transcribe lets more of it
+// through at the foot of the card.
+func TestTranscriptionFrost(t *testing.T) {
+	for _, look := range cardLooks {
+		t.Run(look.name, func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			look.set(a)
+			for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate} {
+				for _, stage := range []session.State{session.Recording, session.Done} {
+					snap(a, session.Snapshot{ID: fmt.Sprintf("%s-%v", kind, stage), Kind: kind, State: stage, Card: stage == session.Done, Result: "Transcribed text", Partial: "Live text"})
+					tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+					for _, setting := range []struct {
+						opacity float64
+						reduced bool
+					}{{.71, false}, {1, false}, {.71, true}, {.71, false}} {
+						a.prefs.Overlay.Opacity = setting.opacity
+						a.overlaySync()
+						setCardLookPreferences(tt, setting.reduced)
+						frames(tt)
+						img := tt.Image()
+						x := img.Bounds().Dx() / 3
+						top := img.RGBAAt(x, layout.Pad+4).A
+						bottom := img.RGBAAt(x, img.Bounds().Dy()-layout.Pad-5).A
+						switch {
+						case setting.reduced || setting.opacity == 1:
+							if top != 255 || bottom != 255 {
+								t.Errorf("%s %v: opaque face alpha %d/%d", kind, stage, top, bottom)
+							}
+						case kind == store.KindTranscribe:
+							if bottom >= top || bottom < 128 {
+								t.Errorf("%s %v: expected frosted falloff, alpha %d/%d", kind, stage, top, bottom)
+							}
+						default:
+							if top != bottom {
+								t.Errorf("%s %v: unexpected falloff %d/%d", kind, stage, top, bottom)
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestVocodeUsesSessionCardButtonSize(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	state := taskPanelViewState{Open: true, Width: panelCardW, Height: panelCardH,

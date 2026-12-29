@@ -40,6 +40,29 @@ func faceStyle(c *ui.Context, e ui.Element, radius, alpha float32) ui.Element {
 	return overlaySurface(e.Fill(), tok(c.Theme()), radius, alpha)
 }
 
+// sessionFace keeps the native HUD blur visible through the lower
+// part of the face. The existing one-point border catches light at the top.
+func sessionFace(c *ui.Context, e ui.Element, radius, alpha float32, state *sessionOverlayViewState) ui.Element {
+	face := voiceFace(c, e, radius, alpha)
+	kind := state.Pill.Kind
+	if state.Card != nil && state.Mode == ovAnswer {
+		kind = state.Card.Kind
+	}
+	if kind != "transcribe" || alpha >= 1 || c.Preferences().ReduceTransparency {
+		return face
+	}
+	// Keep the header at the chosen opacity and stay within the slider's range.
+	tint := voiceFaceFill(c.Theme(), alpha)
+	lower := voiceFaceFill(c.Theme(), alpha-0.5*min(1-alpha, alpha-0.5))
+	rim := float32(.75)
+	if c.Theme().Dark {
+		rim = .32
+	}
+	return face.LinearGradient(ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+		{Color: tint, At: 0}, {Color: tint, At: .12}, {Color: lower, At: 1},
+	}}).BorderLinearGradient(ui.LinearGradient{Angle: 165, From: ui.RGBA(255, 255, 255, rim), To: ui.RGBA(255, 255, 255, .06)})
+}
+
 // sessionCardTheme is the one appearance source shared by the transcription,
 // translation, Rewrite and Vocode cards. hideScrollbar is for cards that fade
 // overflowing content instead; the live recording preview keeps its scrollbar.
