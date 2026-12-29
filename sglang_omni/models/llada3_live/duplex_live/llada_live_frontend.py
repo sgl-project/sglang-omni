@@ -5,14 +5,10 @@ follows the spoken response in tagged blocks and is queued for the backend
 without a separate tool decoder or function-call JSON generation.
 """
 
-import concurrent.futures
 import hashlib
 import json
 import os
-import queue
-import threading
 import time
-import uuid
 from array import array
 from pathlib import Path
 
@@ -27,15 +23,7 @@ from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
     attach_omni_prefill_inputs,
 )
-from sglang_omni.proto.request import OmniRequest, StagePayload
-from sglang_omni.proto.session import SessionIdentity, SessionOperation, TimedChunk
-from sglang_omni.scheduling.bootstrap import create_sglang_infrastructure
-from sglang_omni.scheduling.message import IncomingMessage
-from sglang_omni.scheduling.omni_scheduler import OmniScheduler
-from sglang_omni.scheduling.sglang_backend import (
-    SGLangOutputProcessor,
-    build_sglang_server_args,
-)
+from sglang_omni.proto.session import TimedChunk
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
 from sglang_omni.scheduling.sglang_backend.request_data import (
     EmbeddingSpan,
@@ -44,7 +32,6 @@ from sglang_omni.scheduling.sglang_backend.request_data import (
 )
 
 from .llada_live_stream import LLaDA3LiveAudio, LLaDA3LivePromptMixin, LLaDA3LiveResultAdapter, thinker_config
-from .llada_live_model import register_llada_live_backbone
 from .thinker_api import ATTRIBUTES, DelegationStream
 from .speech_decode import SpeechDecoding
 
@@ -367,234 +354,3 @@ class LLaDA3LiveEngine(LLaDA3LivePromptMixin):
         self.vocab = vocab
         self.speech_decode = SpeechDecoding(self)
         self.prefill_chunk_size = prefill_chunk_size
-
-
-class LLaDA3LiveFrontend(LLaDA3LiveEngine):
-    def __init__(self, gpu=0, fraction=0.70, slots=8, kv_tokens=None):
-        torch.set_num_threads(1)
-        torch.cuda.set_device(gpu)
-        super().__init__(os.environ["DUPLEX_LLADA_LIVE_MODEL"], f"cuda:{gpu}")
-        self.futures = {}
-        self.lock = threading.Lock()
-        self.opened = set()
-        self.seq = {}
-        register_llada_live_backbone()
-        args = build_sglang_server_args(
-            str(self.model),
-            32768,
-            # Omni retains one request slot for a session that already owns KV.
-            # Public admission remains `slots`; provide its internal reserve.
-            max_running_requests=slots + 1,
-            max_total_tokens=kv_tokens
-            or int(os.environ.get("DUPLEX_LLADA_LIVE_KV_TOKENS", "262144")),
-            mem_fraction_static=fraction,
-            dtype="bfloat16",
-            disable_overlap_schedule=True,
-            enable_streaming_session=True,
-            disable_radix_cache=True,
-            chunked_prefill_size=512,
-            max_prefill_tokens=1024,
-            enable_priority_scheduling=True,
-            schedule_low_priority_values_first=True,
-            disable_priority_preemption=True,
-            prefill_decode_interval=2,
-            attention_backend="triton",
-            moe_runner_backend="triton",
-            enable_torch_compile=False,
-            disable_cuda_graph=os.environ.get("DUPLEX_LLADA_LIVE_EAGER") == "1",
-            cuda_graph_bs=[1, 2, 4, 8],
-        )
-        worker, cache, reqpool, kvpool, modelcfg = create_sglang_infrastructure(
-            args,
-            gpu,
-            model_arch_override="BailingMoeV3ForCausalLM",
-            weight_prefix="thinker.language_model.",
-            nccl_port=int(os.environ.get("DUPLEX_LLADA_LIVE_NCCL_PORT", "29671")),
-            enable_prefill_input_embeds=True,
-            total_gpu_memory_fraction=fraction,
-        )
-        self.bind(modelcfg.vocab_size, args.chunked_prefill_size)
-        self.kv_capacity = kvpool.available_size()
-        self.runner = LLaDA3LiveRunner(worker, SGLangOutputProcessor(), self)
-        self.scheduler = OmniScheduler(
-            tp_worker=worker,
-            tree_cache=cache,
-            req_to_token_pool=reqpool,
-            token_to_kv_pool_allocator=kvpool,
-            server_args=args,
-            model_config=modelcfg,
-            model_runner=self.runner,
-            request_builder=self.adapter.build_request,
-            result_adapter=lambda d: self.adapter.finish(d.stage_payload, d),
-            session_adapter=self.adapter,
-            enable_async_decode=False,
-        )
-        self.adapter.outbox = self.scheduler.outbox
-        self.scheduler_thread = threading.Thread(
-            target=self.scheduler.start, daemon=True
-        )
-        self.scheduler_thread.start()
-        threading.Thread(target=self.dispatch, daemon=True).start()
-
-        self.system, default_prompt = self.prepare_system_prompt(None)
-        self.info = {
-            "backend": "sglang-omni",
-            "frontend_model": os.environ.get(
-                "DUPLEX_LLADA_LIVE_MODEL_NAME", "LLaDA3.0-Live Thinker (Omni AR)"
-            ),
-            "checkpoint": self.model.name,
-            "model": str(self.model),
-            "system_prompt_file": self.prompt_file,
-            "thinker": "native BailingMoeV3 + KDA + FusedMoE / OmniScheduler",
-            "context_tokens": 32768,
-            "max_sessions": slots,
-            "kv_pool_tokens": self.kv_capacity,
-            "chunk_ms": [400],
-            "tts_token_transport": "llada_live_ids",
-            "automatic_delegation": self.delegation,
-            "delegation_format": "<delegation>plain text</delegation>",
-            "tool_generation": "none; tagged task text from the interaction stream",
-            "supports_paralanguage": True,
-            "inference_policy": (
-                "sample speech only; greedy protocol and delegation"
-                if self.speech_decode.active
-                else "greedy decoding; report protocol violations"
-            ),
-            "speech_decoding": self.speech_decode.stats,
-            "audio_layer_graphs": bool(
-                self.audio_graphs
-                or (self.audio and self.audio.mode == "raw_waveform_left8")
-            ),
-            "audio_context_mode": self.audio.mode if self.audio else None,
-            "audio_left_context_chunks": (
-                8
-                if self.audio and self.audio.mode in {"raw_waveform_left8", "cnn_left8"}
-                else 0
-            ),
-            "audio_cnn_cache": bool(self.audio and self.audio.mode == "cnn_left8"),
-            "audio_transformer_kv_cache": False,
-            "audio_emitted_tokens_per_chunk": 5,
-            "supports_custom_system_prompt": True,
-            "system_prompt_presets": self.prompt_presets,
-            "system_prefill": "per-session native KV + KDA, completed before ready",
-            "default_system_prompt": default_prompt,
-        }
-        # Prefill also specializes kernels by batch shape. Exercise concurrent
-        # session shapes before admitting live calls, alongside decode graphs.
-        for count in range(1, slots + 1):
-            identities = [f"__llada_live_warmup_{i}__" for i in range(count)]
-            for identity in identities:
-                self.open(identity, prefill_timeout_seconds=300)
-            try:
-                for _ in range(5):
-                    pending = [
-                        self.step_async(identity, np.zeros(6400, np.float32))
-                        for identity in identities
-                    ]
-                    for future in pending:
-                        future.result()
-            finally:
-                for identity in identities:
-                    self.close(identity)
-
-    def dispatch(self):
-        while True:
-            try:
-                msg = self.scheduler.outbox.get(timeout=0.5)
-            except queue.Empty:
-                if self.scheduler_thread.is_alive():
-                    continue
-                with self.lock:
-                    pending = list(self.futures.values())
-                    self.futures.clear()
-                for f in pending:
-                    f.set_exception(RuntimeError("native SGLang scheduler terminated"))
-                return
-            if msg.type in {"result", "error"}:
-                with self.lock:
-                    f = self.futures.pop(msg.request_id, None)
-                if f:
-                    if msg.type == "error":
-                        f.set_exception(RuntimeError(str(msg.data)))
-                    else:
-                        f.set_result(
-                            msg.data.data
-                            if isinstance(msg.data, StagePayload)
-                            else msg.data
-                        )
-
-    def submit(self, payload):
-        f = concurrent.futures.Future()
-        with self.lock:
-            self.futures[payload.request_id] = f
-        self.scheduler.inbox.put(
-            IncomingMessage(payload.request_id, "new_request", payload)
-        )
-        return f
-
-    def operation(self, sid, op, audio=None, system_prompt=None):
-        identity = SessionIdentity(sid)
-        chunk = None
-        if op == "append":
-            seq = self.seq[sid]
-            self.seq[sid] = seq + 1
-            chunk = TimedChunk("audio", seq * 400, 400, seq, audio, format="pcm16")
-        elif op == "open":
-            self.seq[sid] = 0
-        elif op == "close":
-            self.seq.pop(sid, None)
-        operation = SessionOperation(
-            operation=op,
-            session_identity=identity,
-            stages=("thinker",),
-            chunk=chunk,
-            should_preempt=False,
-        )
-        rid = uuid.uuid4().hex
-        req = OmniRequest(
-            inputs={},
-            params={"instructions": system_prompt},
-            metadata={"omni_session": operation.to_dict()},
-        )
-        return self.submit(StagePayload(rid, req, None))
-
-    def open(self, sid, system_prompt=None, *, prefill_timeout_seconds=30):
-        started = time.perf_counter()
-        self.operation(sid, "open", system_prompt=system_prompt).result(
-            prefill_timeout_seconds
-        )
-        self.opened.add(sid)
-        return {
-            "system_prompt": self.session_systems[sid][1],
-            "system_prefill_ms": (time.perf_counter() - started) * 1000,
-            "system_prefill_tokens": self.primed.get(sid, 1) - 1,
-        }
-
-    def close(self, sid):
-        if sid in self.opened:
-            self.operation(sid, "close").result(30)
-            self.opened.remove(sid)
-
-    def health(self):
-        result = self.info | {
-            "scheduler_alive": self.scheduler_thread.is_alive(),
-            "sessions": len(self.opened),
-            "audio_batch_counts": dict(self.audio_batch_counts),
-            "audio_graph_count": (
-                len(self.audio_graphs.graphs) if self.audio_graphs else 0
-            ),
-            "graph_execution_counts": dict(self.graph_counts),
-            "kv_available_tokens": self.scheduler.token_to_kv_pool_allocator.available_size(),
-            "kv_cached_tokens": self.scheduler.tree_cache.evictable_size(),
-        }
-        return result
-
-    def stop(self):
-        self.scheduler.stop()
-
-    def step_async(self, sid, audio):
-        wave = np.asarray(audio, dtype=np.float32)
-        if wave.shape != (6400,) or not np.isfinite(wave).all():
-            raise ValueError("Expected exactly 6400 finite float32 samples")
-        pcm = np.clip(np.round(wave * 32768), -32768, 32767).astype("<i2")
-        return self.operation(sid, "append", audio=pcm.tobytes())
