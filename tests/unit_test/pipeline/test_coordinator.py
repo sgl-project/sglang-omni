@@ -1182,6 +1182,54 @@ def test_a_sessions_avatar_picture_reaches_its_owner_only_with_its_open() -> Non
     asyncio.run(run())
 
 
+def test_failure_during_submit_keeps_admission_until_abort_succeeds() -> None:
+    """A late success freed a failed request's slot even though abort had not reached the stages."""
+
+    async def run() -> None:
+        coordinator = Coordinator(
+            "inproc://complete",
+            "inproc://abort",
+            entry_stage="preprocess",
+            terminal_stages=["decode"],
+            max_in_flight=1,
+        )
+
+        class EarlyFailure(RecordingCoordinatorControlPlane):
+            async def submit_to_stage(
+                self, stage: str, endpoint: str, message: SubmitMessage
+            ) -> None:
+                await super().submit_to_stage(stage, endpoint, message)
+                await coordinator.handle_completion(
+                    CompleteMessage(
+                        message.request_id, "decode", False, error="decode failed"
+                    )
+                )
+
+            async def broadcast_abort(self, message: AbortMessage) -> None:
+                raise RuntimeError(f"Cannot abort {message.request_id}")
+
+        coordinator.control_plane = EarlyFailure()
+        coordinator.register_stage("preprocess", "inproc://preprocess")
+        with pytest.raises(RuntimeError, match="decode failed"):
+            await coordinator.submit("failed", "hello")
+
+        coordinator.control_plane = RecordingCoordinatorControlPlane()
+        await coordinator.handle_completion(
+            CompleteMessage("failed", "decode", True, result={"text": "late"})
+        )
+        with pytest.raises(QueueFullError):
+            await coordinator.submit_request("next", "hello")
+
+        assert await coordinator.abort("failed")
+        await coordinator.submit_request("next", "hello")
+        await coordinator.handle_completion(
+            CompleteMessage("next", "decode", True, result={"text": "ok"})
+        )
+        assert coordinator.completion_futures["next"].result() == {"text": "ok"}
+
+    asyncio.run(run())
+
+
 def test_coordinator_rejects_submit_when_in_flight_cap_is_reached() -> None:
     async def run() -> None:
         coordinator = Coordinator(
