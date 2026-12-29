@@ -799,6 +799,8 @@ class CoordinatorSessions:
                     session.pending_count -= 1
                     session.pending_bytes -= pending_chunk.encoded_bytes
                     session.wake.set()
+                # note (shichangs): The next input may not arrive before the idle timeout.
+                del pending_chunk, chunk
         except Exception as exc:
             self.fail_session(session, exc)
 
