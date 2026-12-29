@@ -134,12 +134,14 @@ EDGE_BOUNCE_S = 0.35 if sys.platform == "darwin" else 0
 SNAP_WAIT_MS = 400
 SCROLL_FRAME_JS = """()=>{
   const watch=new AbortController(), options={capture:true,signal:watch.signal};
-  let moving, edge, path, resolve;
+  let moving, edge, wheel, path, scroller, resolve;
   const finish=()=>{clearTimeout(timer);watch.abort();resolve?.(edge)};
   let timer=setTimeout(finish,1000);
-  document.addEventListener("wheel",e=>path=e.composedPath(),{...options,once:true,passive:true});
+  document.addEventListener("wheel",e=>{wheel=e;path=e.composedPath()},{...options,once:true,passive:true});
   document.addEventListener("scroll",({target})=>{
-    if(moving||!path?.includes(target))return;
+    if(!path?.includes(target))return;
+    if(scroller!==document)scroller=target;
+    if(moving)return;
     const element=target===document?document.scrollingElement:target;
     if(element&&getComputedStyle(element).scrollSnapType!=="none")moving=target;
   },options);
@@ -152,7 +154,9 @@ SCROLL_FRAME_JS = """()=>{
     resolve=done;
     requestAnimationFrame(()=>requestAnimationFrame(()=>{
       const last=document.documentElement.scrollHeight-innerHeight;
-      edge=last>1&&(scrollY<=0||scrollY>=last-1);
+      // A passive horizontal carousel can move while the vertical wheel still bounces the page.
+      const inner=scroller&&scroller!==document&&(wheel.defaultPrevented||scroller.scrollWidth<=scroller.clientWidth);
+      edge=!inner&&last>1&&(scrollY<=0||scrollY>=last-1);
       if(!moving||(edge&&bounce))return finish();
       clearTimeout(timer);
       timer=setTimeout(finish,limit);
