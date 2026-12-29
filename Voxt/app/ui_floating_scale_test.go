@@ -87,6 +87,36 @@ func TestSessionCardsFollowAppearanceScale(t *testing.T) {
 	}
 }
 
+func TestScaledPreviewUsesNativeMetricsAndCardHeights(t *testing.T) {
+	request := sessionOverlayPreviewRequest{key: "card", text: ovSized{size: 16}, blockIndex: -1}
+	for _, scale := range scaleGeometryScales {
+		input := request.previewInput(scale)
+		if want := request.text.size * float32(scale); input.size != want {
+			t.Errorf("native preview font at scale %.2f = %.2f, want %.2f", scale, input.size, want)
+		}
+		if want := layout.CardInset * float32(scale); input.rightPadding != want {
+			t.Errorf("native preview padding at scale %.2f = %.2f, want %.2f", scale, input.rightPadding, want)
+		}
+	}
+
+	// The WebView measures its native page. The size pass beside it uses card
+	// units, so the same measurement must not be multiplied by scale again.
+	a := &app{}
+	a.prefs.Appearance.Scale = 1.25
+	a.overlayTranscript = transcriptPreview{
+		input: transcriptPreviewInput{key: "card", source: "so $$x^2$$"},
+		ready: true, height: 150,
+	}
+	state := &sessionOverlayViewState{Card: &sessionCardViewState{
+		ID:     "card",
+		Blocks: []sessionCardBlock{{Kind: sessionCardBody, Text: "so $$x^2$$"}},
+	}}
+	heights := a.sessionOverlayPreviewHeights(state)
+	if heights["card"] != 120 {
+		t.Errorf("preview height in card units = %d, want 120 (native 150 at 125%%)", heights["card"])
+	}
+}
+
 var scaleGeometryScales = []float64{0.9, 1, 1.25}
 
 // scaleGeometryCard isolates the shared native resize path without creating

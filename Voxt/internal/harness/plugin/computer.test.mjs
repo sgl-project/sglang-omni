@@ -32,6 +32,8 @@ test('only fixed control actions; field contents stay literal', async () => {
     assert.throws(() => program({ app, action: 'shell' }));
     for (const id of ['com.google.Chrome', 'com.google.chrome.beta', 'com.microsoft.edgemac.Beta', 'com.brave.Browser.nightly', 'company.thebrowser.Browser', 'org.chromium.Chromium', 'com.vivaldi.Vivaldi', 'com.operasoftware.OperaGX'])
         assert.throws(() => program({ app: id, action: 'read' }), /isolated/);
+    for (const id of ['dev.hehehai.voxtnew', 'dev.hehehai.VoxtNew.helper', 'com.deepseek.dsh', 'com.apple.systempreferences', 'com.apple.SystemPreferences', 'com.apple.SecurityAgent'])
+        assert.throws(() => program({ app: id, action: 'read' }), /Tasks cannot use/);
 });
 
 test('missing component, timeout and cancellation reject only the current call', async (t) => {
@@ -162,12 +164,13 @@ test('ending the turn invalidates pending Mac approvals before the helper can ru
         await mkdir(lib, { recursive: true });
         await writeFile(join(lib, 'index.js'), 'exports.' + name + ' = x => x;');
     }
-    let tool, reply = true;
+    let tool, reply = true, refuse = false;
     const turn = {};
     const end = await connect({
         effect() {},
         tools: { register(t) { if (t.name === 'voxt_computer') tool = t; } },
         async waterfall() {
+            if (refuse) return 'rejected';
             await end();
             return reply ? 'allowed-once' : new Promise(() => {});
         },
@@ -179,4 +182,11 @@ test('ending the turn invalidates pending Mac approvals before the helper can ru
         }), /Task ended/);
         assert.equal(turn.busy, false);
     }
+    // The user refuses this step. Others may still be asked for.
+    refuse = true;
+    turn.stopped = false;
+    await assert.rejects(tool.execute({ action: 'read', app: 'org.example.Notes' }, {
+        agent: { session: { header: {} } }, callId: 'refused', signal: new AbortController().signal,
+    }), /The user declined this step/);
+    assert.equal(turn.stopped, false);
 });

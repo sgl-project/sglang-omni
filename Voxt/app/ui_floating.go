@@ -32,14 +32,14 @@ func scaledCardFrame(frame mygo.Rectangle, scale float64) mygo.Rectangle {
 	return frame
 }
 
-// cardScreenDelta converts native screen-point pointer travel to the card
-// units scaledCardFrame and scaledCardView use. Content drags are already in
-// card units; only native cursor travel needs this inverse conversion.
-func cardScreenDelta(delta int, scale float64) int {
+// cardUnits converts a native screen-point measurement to the card units
+// scaledCardFrame and scaledCardView use. Native WebView heights need the same
+// inverse conversion as pointer travel; content drags are already in card units.
+func cardUnits(native int, scale float64) int {
 	if scale <= 0 || scale == 1 {
-		return delta
+		return native
 	}
-	return int(math.Round(float64(delta) / scale))
+	return int(math.Round(float64(native) / scale))
 }
 
 // scaledCardView draws view at Appearance.Scale. The native window is

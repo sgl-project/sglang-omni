@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -43,12 +44,12 @@ func setCardLookPreferences(tt *ui.Tester, reduceTransparency bool) {
 	tt.SetPreferences(ui.Preferences{ReduceTransparency: reduceTransparency})
 }
 
-func cardLookPixel(want ui.Color) uint32 {
+func cardLookPixel(want ui.Color) color.RGBA {
 	// The tester paints straight-alpha colours over a transparent root.
 	r := uint8(float32(want.R)*float32(want.A)/255 + 0.5)
 	g := uint8(float32(want.G)*float32(want.A)/255 + 0.5)
 	b := uint8(float32(want.B)*float32(want.A)/255 + 0.5)
-	return uint32(r)<<24 | uint32(g)<<16 | uint32(b)<<8 | uint32(want.A)
+	return color.RGBA{R: r, G: g, B: b, A: want.A}
 }
 
 func assertCardLookPixel(t *testing.T, img *image.RGBA, look cardLook, alpha float32, where string) {
@@ -56,12 +57,14 @@ func assertCardLookPixel(t *testing.T, img *image.RGBA, look cardLook, alpha flo
 	if look.black && img.RGBAAt(layout.Pad+2, layout.Pad+2).A == 255 {
 		t.Fatalf("%s: card corner is opaque at its rounded edge", where)
 	}
-	got := img.RGBAAt(img.Bounds().Dx()/2, layout.Pad+4)
-	want := cardLookPixel(voiceFaceFill(overlayThemeMode("", look.dark, look.black), alpha))
-	r, g, b, a := got.RGBA()
-	packed := uint32(uint8(r>>8))<<24 | uint32(uint8(g>>8))<<16 | uint32(uint8(b>>8))<<8 | uint32(uint8(a>>8))
-	if packed != want {
-		t.Errorf("%s: face fill %08x, want %08x (the shared overlay material at alpha %.2f)", where, packed, want, alpha)
+	y := layout.Pad + 4
+	if where == string(store.KindTranscribe) {
+		y = img.Bounds().Dy() - layout.Pad - 5
+	}
+	got := img.RGBAAt(img.Bounds().Dx()/2, y)
+	fill := voiceFaceFill(overlayThemeMode("", look.dark, look.black), alpha)
+	if want := cardLookPixel(fill); got != want {
+		t.Errorf("%s: face fill %v, want %v (the shared overlay material at alpha %.2f)", where, got, want, alpha)
 	}
 }
 
@@ -79,6 +82,8 @@ func TestSessionCardsShareOneFaceLook(t *testing.T) {
 					alpha = 1
 				}
 				for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate} {
+					a, _, _ := newTestApp(t)
+					look.set(a)
 					snap(a, session.Snapshot{ID: "look-" + string(kind), Kind: kind, State: session.Done, Card: true,
 						Result: "A finished answer with enough text to paint a complete result card."})
 					tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
@@ -105,6 +110,70 @@ func TestSessionCardsShareOneFaceLook(t *testing.T) {
 				assertCardLookPixel(t, panel.Image(), look, alpha, "vocode")
 			})
 		}
+	}
+}
+
+// Sample the top and bottom padding, clear of text and controls. Both
+// stages use the native backdrop, and only Transcribe lets more of it
+// through at the top of the card.
+func TestTranscriptionFrost(t *testing.T) {
+	for _, look := range cardLooks {
+		t.Run(look.name, func(t *testing.T) {
+			for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate} {
+				for _, stage := range []session.State{session.Recording, session.Done} {
+					a, _, _ := newTestApp(t)
+					look.set(a)
+					snap(a, session.Snapshot{ID: fmt.Sprintf("%s-%v", kind, stage), Kind: kind, State: stage, Card: stage == session.Done, Result: "Transcribed text", Partial: "Live text"})
+					tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+					for _, setting := range []struct {
+						opacity float64
+						reduced bool
+					}{{.71, false}, {1, false}, {.71, true}, {.71, false}} {
+						a.prefs.Overlay.Opacity = setting.opacity
+						a.overlaySync()
+						setCardLookPreferences(tt, setting.reduced)
+						frames(tt)
+						img := tt.Image()
+						x := img.Bounds().Dx() / 3
+						top := img.RGBAAt(x, layout.Pad+4).A
+						bottom := img.RGBAAt(x, img.Bounds().Dy()-layout.Pad-5).A
+						switch {
+						case setting.reduced || setting.opacity == 1:
+							if top != 255 || bottom != 255 {
+								t.Errorf("%s %v: opaque face alpha %d/%d", kind, stage, top, bottom)
+							}
+						case kind == store.KindTranscribe:
+							theme := overlayThemeMode("", look.dark, look.black)
+							fill := voiceFaceFill(theme, float32(setting.opacity))
+							if top >= bottom || bottom != fill.A || bottom-top > 16 {
+								t.Errorf("%s %v: expected subtle top fade, alpha %d/%d", kind, stage, top, bottom)
+							}
+							// Sample the empty part of the text line. The tester returns
+							// premultiplied RGB, so only the backdrop contribution is missing.
+							y := layout.Pad + layout.LivePadY + layout.RowH + layout.LiveGap + layout.LineH/2
+							px := img.RGBAAt(img.Bounds().Dx()*2/3, y)
+							if want := cardLookPixel(fill); px != want {
+								t.Errorf("%v: expected shared body fill %v, got %v", stage, want, px)
+							}
+							ink := tok(theme).Ink(ovLiveAlpha)
+							for _, wall := range []uint8{0, 255} {
+								base := fill.Over(ui.RGB(wall, wall, wall))
+								add := uint8(uint16(wall) * uint16(255-px.A) / 255)
+								body := ui.RGB(px.R+add, px.G+add, px.B+add)
+								want := contrastRatio(ink.Over(base), base)
+								if got := contrastRatio(ink.Over(body), body); got+.01 < want {
+									t.Errorf("%v on %d: contrast %.2f below original %.2f", stage, wall, got, want)
+								}
+							}
+						default:
+							if top != bottom {
+								t.Errorf("%s %v: unexpected falloff %d/%d", kind, stage, top, bottom)
+							}
+						}
+					}
+				}
+			}
+		})
 	}
 }
 
