@@ -12,6 +12,15 @@ func TestSysInfoOnWindows(t *testing.T) {
 	if !strings.HasPrefix(s.OS, "Windows 1") || s.Chip == "" || s.MemoryGB() == 0 {
 		t.Fatalf("the diagnostics miss the version, chip or memory: %+v", s)
 	}
+	if len(s.GPUs) == 0 {
+		t.Fatal("the diagnostics miss the graphics card")
+	}
+	for _, gpu := range s.GPUs {
+		if gpu.Name == "" || gpu.Driver == "" {
+			t.Errorf("a graphics card has no name or driver: %+v", gpu)
+		}
+		t.Log(gpu)
+	}
 	t.Logf("%+v, %d GB", s, s.MemoryGB())
 }
 

@@ -84,6 +84,9 @@ func (a *app) diagnosticsText() string {
 		line("System", s.OS)
 		line("Chip", s.Chip+" · "+s.Arch+fmt.Sprintf(" · %d cores", s.Cores))
 		line("Memory", fmt.Sprintf("%d GB", s.MemoryGB()))
+		for _, gpu := range s.GPUs {
+			line("GPU", gpu.String())
+		}
 	}
 	line("Go", runtime.Version())
 	line("MyGo", moduleVersion("github.com/egoist/mygo"))

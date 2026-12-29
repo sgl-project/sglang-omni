@@ -639,6 +639,13 @@ func TestAboutAndBundle(t *testing.T) {
 	if !strings.Contains(d, "Helper: 0.1.0 (ready)") || !strings.Contains(d, "Helper protocol: 1") {
 		t.Errorf("diagnostics:\n%s", d)
 	}
+	a.sys = &sysInfo{GPUs: []gpuInfo{
+		{Name: "Intel(R) UHD Graphics 770", Driver: "31.0.101.5592"}, // shares the PC's memory
+		{Name: "NVIDIA GeForce RTX 3050", Driver: "32.0.16.1742", Memory: 8 << 30},
+	}}
+	if d := a.diagnosticsText(); !strings.Contains(d, "GPU: Intel(R) UHD Graphics 770 · driver 31.0.101.5592\nGPU: NVIDIA GeForce RTX 3050 · 8 GB · driver 617.42\n") {
+		t.Errorf("the graphics cards in the diagnostics:\n%s", d)
+	}
 	bundleDir = t.TempDir()
 	t.Cleanup(func() { bundleDir = "" })
 	a.navigate("/settings/general")
