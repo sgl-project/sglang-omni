@@ -11,6 +11,7 @@
 #include <string>
 
 #include "common/asr_service.h"
+#include "mlx/config.h"
 #include "qwen3_asr/realtime.h"
 #include "silero_vad/vad_service.h"
 #include "sortformer/sortformer_service.h"
@@ -329,6 +330,11 @@ int main(int argc, char **argv) {
   qwen3_asr.max_batch = [&]() { return max_batch; };
   qwen3_asr.batch_runner = qwen3_asr::BatchableTranscriptionRunner();
   qwen3_asr.load = [&](const std::filesystem::path &model_directory) {
+#if defined(__APPLE__)
+    // note (Jiaxuan Huang): macOS lets wired weights go once the GPU is idle
+    // unless they are asked for again; MLX reads this when it opens the GPU.
+    mlx::core::config::update("MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS", 500);
+#endif
     auto model = std::make_unique<Qwen3ASRModel>(
         model_directory,
         qwen3_asr::MakeRealtimeSettings(decode_interval_ms, first_decode_ms,
@@ -344,6 +350,14 @@ int main(int argc, char **argv) {
       mlx::core::set_cache_limit(static_cast<size_t>(cache_limit_mb) << 20);
     } else {
     }
+#if defined(__APPLE__)
+    // note (Jiaxuan Huang): on a Mac short of memory macOS swaps the weights
+    // out within seconds of a request, and the next one waits for them. They
+    // stay in memory until the process ends, which Voxt does when it is idle.
+    mlx::core::set_wired_limit(
+        std::get<size_t>(mlx::core::device_info(mlx::core::Device::gpu)
+                             .at("max_recommended_working_set_size")));
+#endif
     return model;
   };
   // Note (khazic): Voxt passes the realtime flags to every kind.
