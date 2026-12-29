@@ -251,6 +251,7 @@ func (a *app) settingsShown(sub string) {
 		a.loadDevices()         // settings_audio_controller.go
 		a.prepareSoundChoices() // settings_soundchoice_controller.go
 	case "/general":
+		a.loadSysInfo() // for Save diagnostics (sysinfo.go)
 		// A service listed on a task card may have exited on its own.
 		for _, item := range a.tasks.items {
 			if s := item.services; s != nil && !s.checking {

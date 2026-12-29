@@ -659,6 +659,21 @@ func TestAboutAndBundle(t *testing.T) {
 	}
 }
 
+// TestSaveDiagnosticsNamesTheMachine: Save diagnostics is in Settings →
+// General, so what it saves names the machine without a visit to About.
+func TestSaveDiagnosticsNamesTheMachine(t *testing.T) {
+	read := readSysInfo
+	t.Cleanup(func() { readSysInfo = read })
+	readSysInfo = func() sysInfo {
+		return sysInfo{OS: "Windows 11", GPUs: []gpuInfo{{Name: "NVIDIA GeForce RTX 3050"}}}
+	}
+	a, _, _ := newTestApp(t)
+	a.navigate("/settings/general")
+	if d := a.diagnosticsText(); !strings.Contains(d, "System: Windows 11\n") || !strings.Contains(d, "GPU: NVIDIA GeForce RTX 3050\n") {
+		t.Errorf("diagnostics:\n%s", d)
+	}
+}
+
 // TestHelperProcess runs the shell over a real supervisor and the fake
 // helper process: the status bar follows the handshake, Settings →
 // Permissions asks it, and its hotkey events reach the log.
