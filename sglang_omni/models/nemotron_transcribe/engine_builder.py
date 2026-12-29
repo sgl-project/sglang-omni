@@ -57,6 +57,7 @@ from sglang_omni.models.nemotron_transcribe.speech_transformer import (
     SpeechTransformerEncoder,
 )
 from sglang_omni.models.weight_loader import resolve_model_path
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
     AsrEngineBuilder,
@@ -65,6 +66,11 @@ from sglang_omni.scheduling.engine_factory import (
 )
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+
+if current_platform.is_cpu():
+    from sglang_omni.kernels.cpu_mamba2 import CPUMamba2Backend
+else:
+    pass
 
 logger = logging.getLogger(__name__)
 
@@ -195,6 +201,24 @@ class NemotronTranscribeEngineBuilder(AsrEngineBuilder[NemotronTranscribeRequest
         output_proc: SGLangOutputProcessor,
     ) -> NemotronTranscribeModelRunner:
         return NemotronTranscribeModelRunner(model_worker, output_proc)
+
+    def setup_model(
+        self,
+        *,
+        model_worker: ModelWorker,
+        checkpoint_dir: str,
+        device: str,
+        gpu_id: int,
+        server_args: ServerArgs,
+    ) -> None:
+        if current_platform.is_cpu():
+            # SGLang 1.0.0 ships no CPU kernels for the Mamba2 layers.
+            model_runner = model_worker.model_runner
+            mamba_backend = CPUMamba2Backend(model_runner)
+            model_runner.attn_backend.linear_attn_backend = mamba_backend
+            model_runner.attn_backend.attn_backend_list[1] = mamba_backend
+        else:
+            pass
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         algorithm = overrides.get("speculative_algorithm")
