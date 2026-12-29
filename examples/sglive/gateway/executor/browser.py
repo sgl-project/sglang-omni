@@ -21,7 +21,6 @@ from gateway.executor.page_scripts import (
     INNERMOST_JS,
     MARK_JS,
     ON_AREA_JS,
-    OPEN_SELECT_JS,
     OWN_NAMES_JS,
     PAGE_LINES_JS,
     SAME_ICON_JS,
@@ -376,6 +375,31 @@ async def fill_time_field(
                 await owned_handle.dispose()
 
 
+async def find_open_select(page: Page) -> ElementHandle | None:
+    """Return an open native select in any frame or open shadow root, if any."""
+    script = (
+        "()=>{const find=root=>{const found=root.querySelector('select:is(:open)');"
+        "if(found)return found;for(const element of root.querySelectorAll('*')){"
+        "if(element.shadowRoot){const nested=find(element.shadowRoot);if(nested)return nested}}"
+        "return null};return find(document)}"
+    )
+    try:
+        async with asyncio.timeout(1):
+            for frame in page.frames:
+                try:
+                    handle = await frame.evaluate_handle(script)
+                except PlaywrightError:
+                    continue
+                element = handle.as_element()
+                if element is not None:
+                    return element
+                else:
+                    await handle.dispose()
+    except TimeoutError:
+        return None
+    return None
+
+
 async def press_shortcut(page: Page, shortcut: str) -> str | None:
     """Release keys Playwright pressed before it rejected an unknown key. Returns go_back, go_forward or reload when the key did that."""
     shortcut = normalize_shortcut(shortcut, desktop=DESKTOP)
@@ -398,16 +422,19 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
     else:
         pass
     try:
-        if not DESKTOP and key == "Escape":
-            field = await page.evaluate_handle(f"()=>({OPEN_SELECT_JS})(document)")
-            field = field.as_element()
+        if not DESKTOP and not held and key == "Escape":
+            field = await find_open_select(page)
             if field is not None:
-                # On macOS Escape leaves a native picker open; Tab dismisses it without
-                # firing the editor's Escape keyup handler. Focus the select again so
-                # Enter cannot activate the control after it.
-                await page.keyboard.press("Tab")
-                await field.evaluate("e=>e.focus()")
-                await field.dispose()
+                try:
+                    # On macOS Escape leaves a native picker open; Tab dismisses it without
+                    # firing the editor's Escape keyup handler. Focus the select again so
+                    # Enter cannot activate the control after it.
+                    await field.press("Tab")
+                    with suppress(PlaywrightError):
+                        await field.focus()
+                finally:
+                    with suppress(PlaywrightError):
+                        await field.dispose()
             else:
                 await page.keyboard.press(shortcut)
         else:

@@ -713,6 +713,85 @@ def test_dropdown_close_keeps_enter_away_from_the_next_button(
     )
 
 
+@pytest.mark.parametrize("case", ["shadow", "shadow_button", "iframe"])
+def test_escape_dismisses_open_select_in_shadow_root_or_iframe(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Escape must dismiss an open native select inside a shadow root or iframe without firing Escape keyup or activating Pay."""
+    if case == "shadow":
+        page_html = (
+            "<script>window.escs=0;document.onkeyup=e=>{if(e.key==='Escape')window.escs++}</script>"
+            '<div id=host style="position:absolute;left:100px;top:100px;width:200px;height:40px"></div>'
+            '<button id=pay style="position:absolute;left:100px;top:280px;width:200px;height:40px" '
+            "onclick=\"document.title+='Pay'\">Pay</button>"
+            "<script>const r=host.attachShadow({mode:'open'});"
+            "r.innerHTML='<select id=month style=\"width:200px;height:40px\"><option>January<option>July</select>';"
+            "window.month=r.querySelector('select');</script>"
+        )
+        opening = "click 156 150 Month"
+    elif case == "shadow_button":
+        page_html = (
+            "<script>window.escs=0;document.onkeyup=e=>{if(e.key==='Escape')window.escs++}</script>"
+            '<button style="position:absolute;left:10px;top:5px;width:80px;height:30px" onclick="window.month.showPicker()">Open</button>'
+            '<div id=host style="position:absolute;left:100px;top:100px;width:200px;height:40px"></div>'
+            '<button id=pay style="position:absolute;left:100px;top:280px;width:200px;height:40px" '
+            "onclick=\"document.title+='Pay'\">Pay</button>"
+            "<script>const r=host.attachShadow({mode:'open'});"
+            "r.innerHTML='<select id=month style=\"width:200px;height:40px\"><option>January<option>July</select>';"
+            "window.month=r.querySelector('select');</script>"
+        )
+        opening = "click 40 24 Open"
+    else:
+        page_html = (
+            '<iframe id=f style="position:absolute;left:100px;top:100px;width:220px;height:60px;border:0" '
+            "srcdoc=\"<script>window.escs=0;document.onkeyup=e=>{if(e.key==='Escape')window.escs++}</script>"
+            "<select id=month style=&quot;position:absolute;left:0;top:0;width:200px;height:40px&quot;>"
+            '<option>January<option>July</select>"></iframe>'
+            '<button id=pay style="position:absolute;left:100px;top:280px;width:200px;height:40px" '
+            "onclick=\"document.title+='Pay'\">Pay</button>"
+        )
+        opening = "click 156 150 Month"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == ""
+        if case == "iframe":
+            frame = page.frames[1]
+            assert await frame.evaluate("window.escs") == 0
+            assert not await frame.evaluate("month.matches(':is(:open)')")
+        else:
+            assert await page.evaluate("window.escs") == 0
+            assert not await page.evaluate("window.month.matches(':is(:open)')")
+
+    run_script(
+        monkeypatch,
+        [opening, "key Escape", "key Enter", "done"],
+        check,
+        page_html,
+    )
+
+
+def test_modified_escape_is_not_rewritten_to_tab_when_select_is_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a bare Escape dismisses an open select; Shift+Escape must still reach the page."""
+    page_html = (
+        "<script>window.seen=[];document.onkeydown=e=>window.seen.push([e.key,e.shiftKey])</script>"
+        '<select id=month style="position:absolute;left:100px;top:100px;width:200px;height:40px">'
+        "<option>January<option>July</select>"
+    )
+
+    async def check(page, runner, answer, texts) -> None:
+        seen = await page.evaluate("window.seen")
+        assert ["Escape", True] in seen
+
+    run_script(
+        monkeypatch,
+        ["click 156 150 Month", "key Shift+Escape", "done"],
+        check,
+        page_html,
+    )
+
+
 @pytest.mark.parametrize(
     "option,selected",
     [("large.", "Large"), ("Large。", "Large"), ("Inc.", "Inc."), ("Inc", "Inc")],
