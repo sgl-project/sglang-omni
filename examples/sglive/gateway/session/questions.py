@@ -99,8 +99,9 @@ class Questions:
         pending, self.pending_question = self.pending_question, None
         self.question_owner = None
         self.question_replying = None
-        if self.resume_question:
-            self.resume_question = False
+        was_resume = self.resume_question
+        self.resume_question = False
+        if (was_resume or pending is not None) and self.pending_confirm is None:
             monitor = self.input_monitor()
             if monitor is not None:
                 monitor.client_process_id = None
@@ -209,8 +210,12 @@ class Questions:
             if self.pending_question is pending:
                 self.pending_question = None
                 self.question_owner = None
-            if monitor is not None:
-                monitor.client_process_id = None
+                if monitor is not None:
+                    monitor.client_process_id = None
+                else:
+                    pass
+            else:
+                pass
 
     async def answer_question(
         self,

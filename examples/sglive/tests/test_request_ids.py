@@ -466,6 +466,73 @@ def test_on_a_mac_the_client_window_may_answer_a_question(
     asyncio.run(run())
 
 
+def test_cancelling_a_question_clears_or_preserves_client_process_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Cancelling an older question must clear the pid once, without clearing a newer prompt."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            patch_all(monkeypatch, "session", "MACOS", True)
+            monitor = Mock(client_process_id=None)
+            session.gateway.tabs.page.monitor = monitor
+            session.gateway.client_process_id = 77
+            owner = Mock(
+                stopped=asyncio.Event(),
+                may_act=Mock(
+                    wait=AsyncMock(),
+                    understood=asyncio.Event(),
+                ),
+                stop_loading=AsyncMock(),
+            )
+            fake_client = object()
+            session.gateway.executor = owner
+            session.gateway.task = asyncio.current_task()
+            session.gateway.clients.add(fake_client)
+            try:
+                # Normal cancel clears the pid immediately when no replacement prompt exists.
+                first = asyncio.create_task(session.gateway.ask_user("which?", owner))
+                await until(lambda: session.gateway.pending_question is not None)
+                assert monitor.client_process_id == 77
+                session.gateway.cancel_question()
+                assert monitor.client_process_id is None
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+                assert monitor.client_process_id is None
+
+                # If a newer prompt takes ownership before the cancelled task unwinds, its pid stays set.
+                gate = asyncio.Event()
+                original_broadcast = session.gateway.broadcast
+
+                async def delayed_broadcast(event: dict) -> None:
+                    if event.get("id") == 2:
+                        await gate.wait()
+                    await original_broadcast(event)
+
+                monkeypatch.setattr(session.gateway, "broadcast", delayed_broadcast)
+                second = asyncio.create_task(session.gateway.ask_user("first?", owner))
+                await until(lambda: session.gateway.question_id == 2)
+                assert monitor.client_process_id == 77
+                session.gateway.cancel_question()
+                third = asyncio.create_task(session.gateway.ask_user("second?", owner))
+                await until(lambda: session.gateway.question_id == 3)
+                assert monitor.client_process_id == 77
+                gate.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await second
+                assert monitor.client_process_id == 77
+                session.gateway.cancel_question()
+                with pytest.raises(asyncio.CancelledError):
+                    await third
+                assert monitor.client_process_id is None
+            finally:
+                session.gateway.clients.discard(fake_client)
+                session.gateway.executor = None
+                session.gateway.task = None
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("invalid_id", [True, 1.0])
 def test_only_an_integer_id_can_confirm_an_action(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, invalid_id: bool | float
