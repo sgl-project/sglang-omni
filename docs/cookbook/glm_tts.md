@@ -4,7 +4,7 @@ Serve [GLM-TTS](https://huggingface.co/zai-org/GLM-TTS) on one CUDA GPU. Send a 
 
 ## Prepare the checkpoint
 
-Follow the [CUDA installation guide](../get_started/installation.md). From the repository root, download the Llama, WhisperVQ, text tokenizer, flow and HiFT weights. The CAM++ speaker encoder ships separately in the [GLM-TTS source release](https://github.com/zai-org/GLM-TTS/tree/4b944f4be7b6c55454751715081f4dc83992897a/frontend). Install it alongside the snapshot and verify its checksum before starting the server.
+Install SGLang-Omni [from source](../get_started/installation.md#from-source) using a checkout that includes GLM-TTS. From the repository root, download the Llama, WhisperVQ, text tokenizer, flow and HiFT weights. The CAM++ speaker encoder ships separately in the [GLM-TTS source release](https://github.com/zai-org/GLM-TTS/tree/4b944f4be7b6c55454751715081f4dc83992897a/frontend). Install it alongside the snapshot and verify its checksum before starting the server.
 
 ```bash
 hf download zai-org/GLM-TTS \
@@ -27,7 +27,7 @@ sgl-omni serve \
   --port 8000
 ```
 
-The server can also detect the pipeline from the local checkpoint layout. Use the top-level directory containing `llm/` and `frontend/`. Passing `llm/` alone selects a text model.
+If you run outside the checkout, omit `--config` to detect the pipeline from the local checkpoint layout. Use the top-level directory containing `llm/` and `frontend/`. Passing `llm/` alone selects a text model.
 
 ## Synthesize speech
 
