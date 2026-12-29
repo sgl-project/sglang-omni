@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
@@ -21,7 +21,7 @@ def run_replies(
     """Runs the scripted replies on two tabs and returns the executor and the prompt text of each step."""
     pages = []
     for title, shade in (("Rules", 0), ("Form", 255)):
-        page = AsyncMock()
+        page = AsyncMock(is_closed=Mock(return_value=False))
         page.title.return_value = title
         page.url = f"http://site/{title}"
         page.goto.side_effect = lambda url, page=page, **_: setattr(page, "url", url)
