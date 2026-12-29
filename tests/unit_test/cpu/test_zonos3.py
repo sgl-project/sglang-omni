@@ -4,22 +4,27 @@
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
 import torch.nn.functional as F
 
+from sglang_omni.models.zonos3 import mixers
 from sglang_omni.models.zonos3.backbone_kernels import (
     mix_blocks,
     mix_running_block,
     select_experts,
     store_and_mix_values,
 )
+from sglang_omni.models.zonos3.mixers import Zonos3GatedDeltaNet
 from sglang_omni.models.zonos3.sampling_kernels import (
     NO_CODE,
     philox_uniform,
     sample_code_rows,
 )
+from sglang_omni.models.zonos3.sglang_model import Zonos3SGLangModel
 
 HIDDEN_SIZE = 64
 CODEBOOK_COUNT = 3
@@ -210,3 +215,32 @@ def test_cpu_block_mix_joins_the_running_block_by_its_share() -> None:
             F.rms_norm(source, (HIDDEN_SIZE,), norm_weight, 1e-6),
             atol=2e-2,
         )
+
+
+def test_gated_delta_net_packs_its_convolution_weight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    weight = torch.randn(8, 4)
+    packed = torch.randn(8, 4)
+    pack = Mock(return_value=packed)
+    monkeypatch.setattr(mixers, "amx_process_weight_after_loading", pack)
+    mixer = SimpleNamespace(attn=SimpleNamespace(conv_weights=weight))
+
+    Zonos3GatedDeltaNet.prepare_for_inference(mixer)
+
+    pack.assert_called_once_with(weight, is_conv=True)
+    assert mixer.attn.conv_weights is packed
+
+
+def test_every_mixer_prepares_for_inference() -> None:
+    layers = [SimpleNamespace(attention=Mock()) for _ in range(3)]
+    model = SimpleNamespace(
+        model=SimpleNamespace(layers=layers),
+        multi_output=torch.nn.Linear(4, 6, bias=False),
+    )
+
+    Zonos3SGLangModel.prepare_for_inference(model)
+
+    for layer in layers:
+        layer.attention.prepare_for_inference.assert_called_once_with()
+    assert model.padded_multi_output_weight is None

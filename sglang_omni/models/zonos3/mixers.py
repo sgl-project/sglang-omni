@@ -7,6 +7,7 @@ import torch
 import torch.nn.functional as F
 from sglang.kernels.ops.attention.fla.layernorm_gated import RMSNorm as RMSNormGated
 from sglang.srt.distributed.communication_op import tensor_model_parallel_all_reduce
+from sglang.srt.layers.amx_utils import amx_process_weight_after_loading
 from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.layers.radix_linear_attention import RadixLinearAttention
 from sglang.srt.layers.rotary_embedding import get_rope
@@ -190,6 +191,12 @@ class Zonos3GatedDeltaNet(nn.Module):
             self.head_dimension, eps=config.rms_norm_eps, norm_before_gate=True
         )
         self.wo = nn.Linear(self.value_dimension, hidden_size, bias=False)
+
+    def prepare_for_inference(self) -> None:
+        """SGLang's AMX convolution kernels read the weight in their packed layout; other devices keep the view."""
+        self.attn.conv_weights = amx_process_weight_after_loading(
+            self.attn.conv_weights, is_conv=True
+        )
 
     def forward(
         self, hidden_states: torch.Tensor, forward_batch: ForwardBatch
