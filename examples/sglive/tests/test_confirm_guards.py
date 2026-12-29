@@ -2126,11 +2126,21 @@ def test_click_checks_the_button_activated_by_a_label(
             "<label for=go>Next</label><form method=post><button id=go>Next</button></form>",
             True,
         ),
+        (
+            "<label for=go>Next</label><form method=post><input id=go type=image alt=Next></form>",
+            True,
+        ),
+        (
+            "<label for=go>Next</label><form method=post><input id=go type=image alt=Next formmethod=get></form>",
+            False,
+        ),
     ],
 )
 def test_a_label_waits_for_the_words_as_its_button_does(
     markup: str, waits: bool
 ) -> None:
+    """A label could submit an image button's POST before a spoken stop was heard."""
+
     async def check(page: Page) -> None:
         runner = Executor("", "", Tabs([page]), no_events, decline)
         action = {"action": "click", "x": 40, "y": 40}

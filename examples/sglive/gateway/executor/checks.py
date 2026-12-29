@@ -49,6 +49,7 @@ from gateway.executor.page_scripts import (
     PRESSES_BUTTON_JS,
     READ_ICON_JS,
     SNAP_JS,
+    SUBMITS,
     TEXT_INPUTS,
 )
 from gateway.executor.screen import (
@@ -645,7 +646,7 @@ class PageChecks:
                 (waits, link, labels) = await self.read_pressed(
                     f"e=>{{{PRESSED_JS}{BUTTON_LABEL_JS}const label={json.dumps(not activates)}?buttonLabel(e):null;"
                     f"const b=up(label?.control||e,'{PLAIN_BUTTONS}');"
-                    "const posts=b?.type==='submit'&&!!b.form&&(b.hasAttribute('formmethod')?b.formMethod==='post':"
+                    f"const posts=b?.matches('{SUBMITS}')&&!!b.form&&(b.hasAttribute('formmethod')?b.formMethod==='post':"
                     "b.form.matches('form[method=post i]'));"
                     f"return [posts||!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
                     f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}')),up(e,'a[href]')?.href||'',b&&[t(b),t(label),...said(b).map(s=>s||'')]]}}",
