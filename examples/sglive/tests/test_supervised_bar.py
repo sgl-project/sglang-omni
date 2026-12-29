@@ -358,6 +358,10 @@ def test_captions_by_voice_and_by_text_while_held(launch, recognizer) -> None:
     assert any(
         "Requested Voxt captions: top" in request for request in recognizer.requests
     )
+    wait_for(
+        lambda: gateway.read("bar.events").count('"type": "captions_requested"') == 4
+    )
+    assert '"type": "done"' not in gateway.read("bar.events")
     assert [e["action"] for e in gateway.events if e["event"] == "captions"] == [
         "show",
         "top",

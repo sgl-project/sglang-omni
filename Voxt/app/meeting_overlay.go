@@ -447,10 +447,12 @@ func meetingCardCaption(c *ui.Context, state meetingOverlayViewState, animation 
 			local.captionText = append(local.captionText, text.Bounds())
 			return text
 		}
-		line(ui.Text(c, row.Text).FontSize(layout.MeetingCaption * scale).FixedLineHeight(meetingCaptionLineH * scale).TextColor(white)).FontWeight(readingWeight(font, 500))
 		if row.Translation != "" && row.Translation != row.Text {
-			line(ui.Text(c, row.Translation).FontSize(layout.MeetingCaptionSub * scale).FixedLineHeight(meetingCaptionSubH * scale).TextColor(white.Alpha(.72)))
+			line(ui.Text(c, row.Text).FontSize(layout.MeetingCaptionSub * scale).FixedLineHeight(meetingCaptionSubH * scale).TextColor(white.Alpha(.72)))
+			line(ui.Text(c, row.Translation).FontSize(layout.MeetingCaption * scale).FixedLineHeight(meetingCaptionLineH * scale).TextColor(white)).FontWeight(readingWeight(font, 500))
+			return
 		}
+		line(ui.Text(c, row.Text).FontSize(layout.MeetingCaption * scale).FixedLineHeight(meetingCaptionLineH * scale).TextColor(white)).FontWeight(readingWeight(font, 500))
 	})
 }
 

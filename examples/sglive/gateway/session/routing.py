@@ -1527,17 +1527,8 @@ class Routing:
                         EventKind.RESULT, f"Requested Voxt captions: {operation}"
                     )
                     if self.task is None or self.task.done():
-                        await self.broadcast(
-                            {
-                                "type": "done",
-                                "status": "completed",
-                                "answer": (
-                                    "已将字幕请求交给 Voxt。"
-                                    if self.chinese
-                                    else "Sent the captions request to Voxt."
-                                ),
-                            }
-                        )
+                        # Voxt can still decline the request or fail during startup.
+                        await self.broadcast({"type": "captions_requested"})
                     return
                 if route["action"] == "progress":
                     if self.paused_change and self.locked_task() is not None:

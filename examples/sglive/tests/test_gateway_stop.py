@@ -22,17 +22,21 @@ from patching import patch_all, patched
 
 
 @pytest.mark.parametrize(
-    ("allowed", "operation", "expected"),
-    [(True, "bottom", "voxt_captions"), (True, "invalid", None), (False, "show", None)],
+    ("allowed", "operation", "expected", "dictating"),
+    [
+        (True, "bottom", "voxt_captions", False),
+        (True, "invalid", None, False),
+        (False, "show", None, False),
+        (True, "show", None, True),
+    ],
 )
 def test_caption_tool_scope(
-    allowed: bool, operation: str, expected: str | None
+    allowed: bool, operation: str, expected: str | None, dictating: bool
 ) -> None:
     def reply(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        assert (
-            any(t["function"]["name"] == "voxt_captions" for t in body["tools"])
-            == allowed
+        assert any(t["function"]["name"] == "voxt_captions" for t in body["tools"]) == (
+            allowed and not dictating
         )
         assert "挡住脸了" in body["messages"][-1]["content"]
         call = {
@@ -49,7 +53,11 @@ def test_caption_tool_scope(
                 "http://model/v1",
                 "model",
                 "挡住脸了，往下挪吧",
-                ["Requested Voxt captions: top"],
+                (
+                    ['User: "输入会议纪要"', "  you: type_text 会议纪要"]
+                    if dictating
+                    else ["Requested Voxt captions: top"]
+                ),
                 "",
                 "",
                 allow_captions=allowed,

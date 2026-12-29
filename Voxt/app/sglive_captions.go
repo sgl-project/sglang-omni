@@ -18,6 +18,9 @@ func (a *app) sgliveCaptions(start int, action string) {
 	if action == "hide" {
 		if a.captionStarting {
 			a.captionCancel = true
+			if s.State == meeting.StateStarting && s.Mode == meeting.ModeSubtitles && s.Presenting {
+				a.requestMeetingFinish()
+			}
 			return
 		}
 		if !s.Presenting {
@@ -64,6 +67,9 @@ func (a *app) sgliveCaptions(start int, action string) {
 		a.post(func() {
 			a.captionStarting = false
 			if err != nil {
+				if a.captionCancel {
+					return
+				}
 				a.showNotice(sessionNotice{text: meetingStartProblem(err), action: meetingStartAction(err)})
 				return
 			}

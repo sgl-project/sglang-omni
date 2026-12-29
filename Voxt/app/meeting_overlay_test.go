@@ -156,7 +156,7 @@ func TestMeetingCaptionsStrip(t *testing.T) {
 	tt, m := meetingCardTester(t, a, false)
 	text, _ := tt.Find(long)
 	under, ok := tt.Find(long + "!")
-	if tt.HasText("一") || !ok || under.Y < text.Y+text.H || text.H > meetingCaptionLineH || under.Y+under.H > float32(m.Height-layout.Pad) || m != empty {
+	if tt.HasText("一") || !ok || under.Y < text.Y+text.H || text.H >= under.H || under.H > meetingCaptionLineH || under.Y+under.H > float32(m.Height-layout.Pad) || m != empty {
 		t.Fatalf("a long sentence: %+v and %+v in %+v, was %+v", text, under, m, empty)
 	}
 	if a.meetOvView.MoreItems[0].Label != "Only show the translation" || a.meetOvView.MoreItems[0].Checked {

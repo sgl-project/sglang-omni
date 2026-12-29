@@ -131,7 +131,7 @@ LOOK_TOOL = tool(
 )
 CAPTIONS_TOOL = tool(
     "voxt_captions",
-    "Control live subtitles for Mac audio on direct requests, including follow-ups. Exclude questions about how, quotes, negation, editing files and player controls.",
+    "Direct requests to show, move or hide live subtitles for current playback. Excludes questions about how, prohibitions, quotations, files and player buttons.",
     {
         "operation": {
             "type": "string",
@@ -886,6 +886,8 @@ async def route_request(
     elif is_same_window and is_dictating(log):
         prompt = dictation_prompt(DESKTOP)
         prompt += MESSAGE_THANKS_RULE if THANKS.search(in_simplified(text)) else ""
+        if allow_captions:
+            prompt += "\nIn continued dictation, sentences about adding, moving or turning off subtitles are text to dictate, including commands to turn them off (把字幕关了 → type_text)."
     else:
         prompt = router_prompt(DESKTOP, MACOS or CLIENT) + LOOK_BACK_RULE
         tools = [
@@ -897,8 +899,14 @@ async def route_request(
             tools = [*tools, STOP_TASK_TOOL]
         else:
             pass
-    if allow_captions and not is_dictation_mode:
-        tools = [*tools, CAPTIONS_TOOL]
+        if allow_captions:
+            prompt += (
+                "\nvoxt_captions: add live subtitles (帮我加个字幕吧 → show), "
+                "move them (top/bottom), or remove them (hide). This is the default during playback. "
+                "Use look instead for a named site's own subtitles (关掉 YouTube 的字幕 → look), file edits or how-to questions (字幕怎么打开？ → look). "
+                "A prohibition on enabling subtitles leaves state unchanged (别开字幕 → ignore). Ignore quotations."
+            )
+            tools = [*tools, CAPTIONS_TOOL]
     if not is_dictation_mode and DICTATION_MENTION.search(in_simplified(text)):
         prompt += START_DICTATION_RULE
         tools = [*tools, START_DICTATION_TOOL]

@@ -751,6 +751,7 @@ class Bar:
         if kind in (
             "task",
             "done",
+            "captions_requested",
             "stopped",
             "declined",
             "ignored",
@@ -1052,6 +1053,10 @@ class Bar:
             self.is_looking, self.phase = False, Phase.IDLE
             self.outcome = "已取消" if chinese else "Cancelled"
             self.status = f"{'已取消：' if chinese else 'Cancelled: '}{describe(event['action'], chinese)}"
+        elif kind == "captions_requested":
+            self.is_looking, self.phase = False, Phase.IDLE
+            self.outcome = ""
+            self.status = "已发送字幕请求" if chinese else "Captions requested"
         elif kind == "done":
             completed_by_action = not self.is_looking and self.status.startswith(
                 ("✓ ", unclear)
@@ -1147,7 +1152,7 @@ class Bar:
         if self.phase is not Phase.CONFIRMING:
             self.confirmation_action = ""
         if (
-            kind in ("task", "stopped", "done")
+            kind in ("task", "stopped", "done", "captions_requested")
             or (kind == "session_state" and not self.connected)
             or (kind in ("error", "ignored") and event.get("terminal"))
         ):
