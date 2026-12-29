@@ -10,10 +10,10 @@ import sys
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
-from typing import Protocol
+from typing import Literal, Protocol
 
 import httpx
-from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
+from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
     ANNOTATE_JS,
     ANY_OPEN_SELECT_JS,
@@ -150,6 +150,7 @@ RELEASE_NUMBER_JS = """async(e,[wheel,ms])=>{
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
+DRAG_START_PX = 4
 PEN_SHOWN_EVERY_S = 1 / 30
 # note (Songyi Li): Allow a frame or a short timer to advance focus without a long pause on a standalone field.
 AUTO_ADVANCE_TIMEOUT_MS = 60
@@ -817,29 +818,49 @@ class BrowserActions:
         else:
             pass
 
-    async def check_text_length(self, text: str, *, append: bool) -> None:
-        """Check the native limit before selecting or typing, including for each new part."""
-        generation = self.may_act.generation
-        page = self.page
-        limits = await self.answered(
-            self.read_pressed(
-                "field=>field?.matches('input,textarea')&&field.maxLength>=0&&"
-                "['text','search','url','tel','email','password','textarea'].includes(field.type)"
-                "?[field.localName,field.maxLength,field.value.length]:[]"
-            )
+    async def focused_field_limits(self) -> list[str | int]:
+        """An empty list while waiting for autofocus, otherwise the tag and any native limit."""
+        return await self.read_pressed(
+            "field=>!field||field.matches('body,html')?[]:"
+            "field.matches('input,textarea')&&field.maxLength>=0&&"
+            "['text','search','url','tel','email','password','textarea'].includes(field.type)"
+            "?[field.localName,field.maxLength,field.value.length,"
+            "field.selectionStart===null?field.ownerDocument.getSelection().toString().length:field.selectionEnd-field.selectionStart]"
+            ":[field.localName]"
         )
-        self.check_typing(page, generation)
+
+    async def check_text_length(
+        self,
+        text: str,
+        *,
+        mode: Literal["type", "append", "dictate"],
+        limits: list[str | int] | None = None,
+    ) -> None:
+        """Typing replaces the field, appending keeps it, and dictation replaces the selection."""
+        if limits is None:
+            generation = self.may_act.generation
+            page = self.page
+            limits = await self.answered(self.focused_field_limits())
+            self.check_typing(page, generation)
+        else:
+            pass
         # note (Songyi Li): Chromium turns line breaks in an input into spaces and drops trailing ones.
         match limits:
-            case ["input", maximum, used]:
+            case ["input", int(maximum), int(used), int(selected)]:
                 text = text.rstrip("\r\n")
-            case ["textarea", maximum, used]:
+            case ["textarea", int(maximum), int(used), int(selected)]:
                 pass
             case _:
                 return
         normalized = text.replace("\r\n", "\n")
         required = len(normalized.encode("utf-16-le", errors="surrogatepass")) // 2
-        available = max(0, maximum - used) if append else maximum
+        if mode == "dictate":
+            used -= selected
+        elif mode == "type":
+            used = 0
+        else:
+            pass
+        available = max(0, maximum - used)
         if required > available:
             raise TextTooLong(
                 f"Field maxlength={maximum}. This text needs {required} UTF-16 units "
@@ -1017,7 +1038,7 @@ class BrowserActions:
         text = action["typed"] + action["text"]
         kept = kept and await self.holds(action["typed"])
         if kept and action["text"]:
-            await self.check_text_length(action["text"], append=True)
+            await self.check_text_length(action["text"], mode="append")
             await self.enter_text(action["text"], action["inserted"])
             kept = not action["final"] or await self.holds(text)
         else:
@@ -1138,22 +1159,22 @@ class BrowserActions:
                 f"a line starts on a button or outside the drawing area, so {missing}"
             )
         is_first = self.drawing_place is None and bool(strokes)
-        if is_first:
-            start = strokes[0][0]
-            page, places = await self.page.evaluate(AREA_PLACES_JS, start)
-            self.drawing_place = start, page, places[0]
-        elif self.drawing_place is not None:
-            start, page, place = self.drawing_place
-            page_now, places = await self.page.evaluate(AREA_PLACES_JS, start)
-            if page_now != page or place not in places:
-                raise PlaywrightError(f"the page moved, so {missing}")
-            else:
-                pass
-        else:
-            pass
         corner = await self.on_screen((0, 0))
         shown_at = 0.0
         for start, *points in strokes:
+            if self.drawing_place is None:
+                page, places = await self.page.evaluate(AREA_PLACES_JS, start)
+                if not places:
+                    raise PlaywrightError(f"the page moved, so {missing}")
+                else:
+                    self.drawing_place = start, page, places[0]
+            else:
+                first_start, page, place = self.drawing_place
+                page_now, places = await self.page.evaluate(AREA_PLACES_JS, first_start)
+                if page_now != page or place not in places:
+                    raise PlaywrightError("the page moved, so the rest is missing")
+                else:
+                    pass
             await self.page.mouse.move(*start)
             async with self.button_down():
                 for x, y in points:
@@ -1238,16 +1259,51 @@ class BrowserActions:
             if DESKTOP:
                 await self.page.mouse.drag(start_x, start_y, end_x, end_y)
             else:
-                step_x = 4 if end_x >= start_x else -4
-                step_y = 4 if end_y >= start_y else -4
+                # A short native drag must still cross the browser's drag threshold.
+                delta_x, delta_y = end_x - start_x, end_y - start_y
+                distance = max(abs(delta_x), abs(delta_y))
+                scale = DRAG_START_PX / distance if distance else 0
                 await self.page.mouse.move(start_x, start_y)
                 async with self.button_down():
                     await self.page.mouse.move(
-                        start_x + step_x, start_y + step_y, steps=2
+                        start_x + delta_x * scale, start_y + delta_y * scale, steps=2
                     )
                     await self.page.mouse.move(end_x, end_y, steps=16)
         elif kind == "annotate" and not DESKTOP:
             await self.page.evaluate(ANNOTATE_JS, action)
+        elif kind == "annotate" and ANNOTATE:
+            if action["kind"] == "clear":
+                self.annotated_in_run = False
+                await self.emit({"type": "clear_annotations"})
+            else:
+                item: dict[str, object] = {
+                    "kind": action["kind"],
+                    "label": action.get("note", ""),
+                }
+                if action["kind"] == "arrow":
+                    if "to_x" in action and "to_y" in action:
+                        item["from"] = [action["x"], action["y"]]
+                        item["to"] = [action["to_x"], action["to_y"]]
+                    else:
+                        item["to"] = [action["x"], action["y"]]
+                else:
+                    item["bbox"] = [
+                        action["x"],
+                        action["y"],
+                        action["to_x"],
+                        action["to_y"],
+                    ]
+                append = getattr(self, "annotated_in_run", False)
+                self.annotated_in_run = True
+                await self.emit(
+                    {
+                        "type": "annotate",
+                        "items": [item],
+                        "seconds": 12.0,
+                        "append": append,
+                    }
+                )
+            return
         elif kind == "draw":
             await self.draw(action["path"])
         elif kind == "long_press":
@@ -1289,7 +1345,7 @@ class BrowserActions:
                 self.check_typing(page, generation)
                 if await fill_time_field(page, action["text"], focused):
                     return
-                await self.check_text_length(action["text"], append=kind == "append")
+                await self.check_text_length(action["text"], mode=kind)
                 self.check_typing(page, generation)
                 await page.keyboard.press("ControlOrMeta+a")
                 if focused is not None and not await self.answered(

@@ -38,9 +38,7 @@ type taskAskViewState struct {
 	ToolDetails bool               `json:"toolDetails,omitempty"`
 	Checking    bool               `json:"checking,omitempty"`
 	ShowCommand bool               `json:"showCommand,omitempty"`
-	OpenPage    bool               `json:"-"`
-	OfferReads  bool               `json:"-"`
-	OfferSite   bool               `json:"-"`
+	OfferMore   string             `json:"-"` // the button that allows more than this step, "" for none
 	ForFolder   bool               `json:"-"`
 	Reusable    bool               `json:"reusable,omitempty"`
 }
@@ -134,30 +132,36 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	}
 	switch {
 	case step.Tool == "voxt_browser":
-		if ask.BrowserRead {
+		if ask.Op == "read" { // of the page that an open loaded
 			args.Action = "read"
+		}
+		if ask.Control != "" { // the page's own words: the task can leave them out or write them in another way
+			args.Label = ask.Control
 		}
 		view.describeBrowser(translator, step, args)
 		view.describeMailBrowser(translator, ask)
-		if ask.BrowserPage != "" && len(in.Snapshot.Asks) <= 1 {
-			view.OpenPage, view.OfferSite = true, true
-			view.Confirm = translator.T("Open only")
-			view.Impact = translator.T("Open and read lets the task model read text and controls on this exact page for this turn.") + "\n" + siteImpact(translator, siteOf(ask.BrowserPage))
+		if ask.Op == "open" { // the read that follows has no card of its own
+			view.Impact = strings.TrimSpace(view.Impact + "\n" + translator.T("Your task model gets the page’s text and controls."))
 		}
-		if ask.BrowserOrigin != "" && len(in.Snapshot.Asks) <= 1 {
-			view.OfferSite = true
-			view.Impact = siteImpact(translator, ask.BrowserOrigin)
-			view.Confirm = translator.T("Allow once")
-		}
-		if ask.BrowserAct != "" && len(in.Snapshot.Asks) <= 1 {
-			view.OfferSite = true
-			view.Warning, view.Impact = "", siteImpact(translator, ask.BrowserAct)
+		if ask.Verdict.Offer {
+			if ask.Facts.Clear {
+				view.Warning = ""
+			}
+			view.OfferMore = translator.T("Allow this site for this task")
+			impact := siteImpact(translator, ask.Origin)
+			if ask.Verdict.Page {
+				view.OfferMore, impact = translator.T("Allow typing on this page for this task"), ""
+			}
+			if ask.Facts.Page.Key != "" {
+				impact = translator.T("This page can save text as it is typed. If you allow more than this step, the task can type here again without asking. Sending, submitting and deleting still ask.") + "\n" + impact
+			}
+			view.Impact = strings.TrimSpace(view.Impact + "\n" + impact)
 			view.Confirm = translator.T("Allow once")
 		}
 	case step.Tool == "voxt_computer":
 		view.describeComputer(translator, ask, args)
-		if ask.MailRead && len(in.Snapshot.Asks) == 1 {
-			view.OfferReads = true
+		if ask.Verdict.Offer {
+			view.OfferMore = translator.T("Allow reads for this turn")
 			view.Impact = translator.T("If you allow reads for this turn, the task model can see text and controls in Apple Mail, including other messages you open.")
 		}
 	case file && args.FilePath != "":
@@ -219,7 +223,7 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 }
 
 func siteImpact(translator *i18n.Translator, site string) string {
-	return translator.T("If you allow this site for this turn, the task can open pages at %s, read them, type and click there. Sending, submitting, buying, deleting, other changes and signing in still ask.", site)
+	return translator.T("If you allow this site for this task, it can open pages at %s, read them, type and click there. Sending, submitting, buying, deleting, other changes and signing in still ask.", site)
 }
 
 // taskRunsPlaces are where a file is run or trusted without the user
@@ -366,9 +370,6 @@ func (a *app) checkTaskPaths(item *taskItem) {
 // A folded panel waits for the path check. An automatic reply should
 // never pull the user back into the task.
 func (item *taskItem) needsTaskReply(id string) bool {
-	if id != "" && item.permissions.readAnswered == id {
-		return false
-	}
 	check := item.pathChecks[id]
 	return check == nil || check.ready && !check.answered
 }

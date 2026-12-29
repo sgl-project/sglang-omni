@@ -22,11 +22,14 @@ from gateway.executor.tabs import Tabs
 from gateway.session import first_words
 from gateway.session.front import REQUEST_ID
 from gateway.session.gateway import Gateway
+from gateway.session.routing import WaitingRequest
 from patching import judge_by, patch_all
 from playwright.async_api import Error as PlaywrightError
 
 TYPE = {"action": "type", "text": "hello"}
 STOP = {"type": "stop"}
+OPEN_REQUEST = WaitingRequest("open", from_text=True)
+CHECK_REQUEST = WaitingRequest("check", from_text=True)
 
 
 def text(words: str, request: object = None) -> dict:
@@ -1630,7 +1633,7 @@ def test_accepting_an_offer_runs_in_the_same_conversation(
             gateway = session.gateway
             await until(lambda: socket.of("ready"))
             gateway.conversation = "one"
-            gateway.offer = ("open", time.monotonic() + 60)
+            gateway.offer = (OPEN_REQUEST, time.monotonic() + 60)
 
             socket.send(spoken("yes", "same", "one"))
             await until(lambda: "same" in socket.ended())
@@ -1664,9 +1667,9 @@ def test_switching_conversations_clears_open_offer_and_waiting_requests(
             socket.send(spoken("work", "a", "one"))
             await until(lambda: gateway.task is not None)
             socket.send(spoken("open", "b", "one"))
-            await until(lambda: list(gateway.waiting) == ["open"])
+            await until(lambda: list(gateway.waiting) == [OPEN_REQUEST])
             socket.send(spoken("check", "c", "one"))
-            await until(lambda: list(gateway.waiting) == ["open", "check"])
+            await until(lambda: list(gateway.waiting) == [OPEN_REQUEST, CHECK_REQUEST])
 
             assert gateway.task is not None
             session.steps.release()
@@ -1674,8 +1677,8 @@ def test_switching_conversations_clears_open_offer_and_waiting_requests(
             await gateway.on_executor_event(
                 {"type": "done", "status": "completed", "answer": "done work"}
             )
-            assert gateway.offer is not None and gateway.offer[0] == "open"
-            assert list(gateway.waiting) == ["check"]
+            assert gateway.offer is not None and gateway.offer[0] == OPEN_REQUEST
+            assert list(gateway.waiting) == [CHECK_REQUEST]
             gateway.task.cancel()
             await asyncio.gather(gateway.task, return_exceptions=True)
             gateway.task = None
@@ -1704,9 +1707,9 @@ def test_disconnect_clears_open_offer_and_waiting_requests(
         async with connected(monkeypatch, tmp_path) as (session, socket):
             gateway = session.gateway
             await until(lambda: socket.of("ready"))
-            gateway.offer = ("open", time.monotonic() + 60)
+            gateway.offer = (OPEN_REQUEST, time.monotonic() + 60)
             gateway.speech_offer = gateway.offer
-            gateway.waiting.append("check")
+            gateway.waiting.append(CHECK_REQUEST)
 
             socket.leave()
             await until(lambda: not gateway.clients)
@@ -1835,7 +1838,10 @@ def test_disconnect_during_fallback_or_offer_route_does_not_execute_deferred_req
         async with connected(monkeypatch, tmp_path) as (session, socket):
             gateway = session.gateway
             await until(lambda: socket.of("ready"))
-            gateway.offer = ("route slowly", time.monotonic() + 60)
+            gateway.offer = (
+                WaitingRequest("route slowly", from_text=True),
+                time.monotonic() + 60,
+            )
             socket.send(text("yes"))
             await until(lambda: socket.of("phase"))
             socket.leave()
@@ -1993,10 +1999,10 @@ def test_reconnected_client_waiting_request_is_offered_when_surviving_task_fails
             try:
                 await until(lambda: other.of("ready"))
                 other.send(text("open"))
-                await until(lambda: list(gateway.waiting) == ["open"])
+                await until(lambda: list(gateway.waiting) == [OPEN_REQUEST])
                 fail_gate.set()
                 await until(lambda: other.of("error"))
-                assert gateway.offer is not None and gateway.offer[0] == "open"
+                assert gateway.offer is not None and gateway.offer[0] == OPEN_REQUEST
                 assert "open" in other.of("error")[0]["message"]
             finally:
                 fail_gate.set()
@@ -2019,8 +2025,8 @@ def test_superseded_conversation_switch_keeps_current_offer(
             gateway = session.gateway
             await until(lambda: socket.of("ready"))
             gateway.conversation = "one"
-            gateway.offer = ("open", time.monotonic() + 60)
-            gateway.waiting.append("check")
+            gateway.offer = (OPEN_REQUEST, time.monotonic() + 60)
+            gateway.waiting.append(CHECK_REQUEST)
 
             pause_entered = asyncio.Event()
             release_pause = asyncio.Event()
@@ -2051,8 +2057,8 @@ def test_superseded_conversation_switch_keeps_current_offer(
             release_pause.set()
             assert await switching is False
             assert gateway.conversation == "one"
-            assert gateway.offer is not None and gateway.offer[0] == "open"
-            assert list(gateway.waiting) == ["check"]
+            assert gateway.offer is not None and gateway.offer[0] == OPEN_REQUEST
+            assert list(gateway.waiting) == [CHECK_REQUEST]
 
     asyncio.run(run())
 

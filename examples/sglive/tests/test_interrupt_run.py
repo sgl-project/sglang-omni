@@ -4,13 +4,13 @@ import asyncio
 from array import array
 from collections.abc import AsyncIterator
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 from gateway.executor import browser
 from gateway.executor.executor import Executor
-from gateway.executor.requests import LineImages
+from gateway.executor.requests import LineImages, start_turn
 from gateway.session import gateway, routing
 from interrupt_run import FRAME_SAMPLES, SILENCE, Event, Trial, measure, report
 from playwright.async_api import Error, async_playwright
@@ -94,11 +94,16 @@ def test_only_a_voice_decision_opens_the_stop_window(
     events = [
         Event(1, "change", "1"),
         Event(5, "speech_started", "active"),
+        Event(10, "asr_request", "asr"),
+        Event(12, "asr_returned", "asr"),
         verdict,
         Event(30, "stopped", "voice"),
     ]
     result = report(events, 1)
     assert result["pending"] is None
+    assert result["before_first_asr_request"] is None
+    assert result["waiting_for_first_asr_return"] is None
+    assert result["after_first_asr_return"] is None
     assert result["after_stop"] is None
 
 
@@ -116,6 +121,111 @@ def test_change_near_decision_is_uncertain_even_when_dispatch_is_known() -> None
     assert result["stopping"] is None
     assert result["after_stop"] is None
     assert result["stop_to_stopped_ms"] is None
+
+
+def test_asr_calls_use_request_times_even_when_the_partial_finishes_last() -> None:
+    """A cancelled partial can be reported after the stop, having started before the full request."""
+    trial = Trial(asyncio.Event())
+    trial.events.extend(
+        [
+            Event(95, "change", "1"),
+            Event(100, "speech_started", "active"),
+            Event(105, "execute", "click"),
+            Event(114, "change", "2"),
+            Event(128, "execute", "click"),
+            Event(131, "change", "3"),
+            Event(140, "stop", "voice"),
+        ]
+    )
+    for kind, start_ms, end_ms, outcome in [
+        ("step", 97, 108, "returned"),
+        ("asr", 120, 130, "returned"),
+        ("partial_asr", 110, 145, "cancelled"),
+    ]:
+        trial.observe(
+            {
+                "type": "model_call",
+                "kind": kind,
+                "sent_monotonic_ns": start_ms * 1_000_000,
+                "ended_monotonic_ns": end_ms * 1_000_000,
+                "outcome": outcome,
+            }
+        )
+
+    asyncio.run(trial.http.aclose())
+    result = report(trial.events, 0.5)
+    assert result["pending"] == {"executions": 2, "changes": 2}
+    assert result["before_first_asr_request"] == {"executions": 1, "changes": 0}
+    assert result["waiting_for_first_asr_return"] == {"executions": 1, "changes": 1}
+    assert result["after_first_asr_return"] == {"executions": 0, "changes": 1}
+    assert [row for row in result["events"] if row[1].startswith("asr_")] == [
+        [10, "asr_request", "partial_asr"],
+        [20, "asr_request", "asr"],
+        [30, "asr_returned", "asr"],
+        [45, "asr_cancelled", "partial_asr"],
+    ]
+
+
+def test_a_change_near_the_partial_reply_only_affects_the_adjoining_windows() -> None:
+    events = [
+        Event(1, "change", "1"),
+        Event(5, "speech_started", "active"),
+        Event(10, "asr_request", "partial_asr"),
+        Event(14.5, "change", "2"),
+        Event(18, "asr_request", "asr"),
+        Event(20, "asr_returned", "asr"),
+        Event(25, "ignored"),
+    ]
+    result = report([*events, Event(15, "asr_returned", "partial_asr")], 1)
+    assert result["pending"] == {"executions": 0, "changes": 1}
+    assert result["before_first_asr_request"] == {"executions": 0, "changes": 0}
+    assert result["waiting_for_first_asr_return"] == {"executions": 0, "changes": None}
+    assert result["after_first_asr_return"] == {"executions": 0, "changes": None}
+    failed = report([*events, Event(15, "asr_raised", "partial_asr")], 1)
+    assert failed["waiting_for_first_asr_return"] == {"executions": 0, "changes": 1}
+
+
+def test_only_asr_replies_and_clicks_after_the_trigger_are_delayed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(gateway, "SESSION_LOG", tmp_path / "session.jsonl")
+
+    async def check() -> None:
+        def reply(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(405)
+            else:
+                return httpx.Response(200, json={"text": "stop"})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(reply))
+        monkeypatch.setattr(gateway, "ModelClient", lambda: client)
+        ready = asyncio.Event()
+        trial = Trial(ready, asr_delay_ms=300, click_delay_ms=250)
+        click = {"type": "action_started", "action": {"action": "click"}}
+        start_turn(trial.broadcast, None)
+        async with client:
+            with patch.object(asyncio, "sleep") as sleep:
+                await trial.on_executor_event(click)
+                ready.set()
+                await trial.on_executor_event(
+                    {"type": "action_started", "action": {"action": "wait"}}
+                )
+                await client.post("https://example.org/v1/chat/completions")
+                await client.get("https://example.org/v1/audio/transcriptions")
+                sleep.assert_not_awaited()
+                await trial.on_executor_event(click)
+                sleep.assert_awaited_once_with(0.25)
+                sleep.reset_mock()
+                assert await trial.transcribe(SILENCE) == "stop"
+                sleep.assert_awaited_once_with(0.3)
+        assert [
+            event.kind for event in trial.events if event.kind.startswith("asr_")
+        ] == [
+            "asr_request",
+            "asr_returned",
+        ]
+
+    asyncio.run(check())
 
 
 def test_a_cancelled_click_can_still_check_the_box(

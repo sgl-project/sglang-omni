@@ -541,6 +541,32 @@ def test_only_a_box_without_a_question_can_be_closed() -> None:
     assert control_at(WIDTH - 16, 16, 300) is None
 
 
+def test_the_windows_cross_dismisses_only_the_current_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An error above the Windows capsule stayed visible after clicking its close button."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    error = {"type": "error", "message": "Recognition timed out", "terminal": True}
+    bar, view = follow(error)
+
+    def height() -> int:
+        return windows.user.UpdateLayeredWindow.call_args.args[3]._obj.cy
+
+    def script() -> None:
+        windows.show(view)
+        assert height() > HEIGHT
+        windows.mouse("<ButtonPress-1>", WIDTH - 16, 16)
+        windows.mouse("<ButtonRelease-1>", WIDTH - 16, 16)
+        assert height() == HEIGHT
+        windows.show(bar.apply(error))
+        assert height() == HEIGHT
+        windows.show(bar.apply({**error, "message": "Recognizer unavailable"}))
+        assert height() > HEIGHT
+
+    windows.run(script)
+
+
 def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/trust"
 )
 
 // Config says how a Session runs dsh.
@@ -50,6 +51,9 @@ type Config struct {
 	Approve       bool
 	BrowserLabels map[string]string
 	Computer      bool // Offer the optional macOS accessibility tool.
+	// Account is "chrome" if pages that need the user's account open in their
+	// own Chrome, and anything else for a browser of Voxt's.
+	Account string
 	// BaseURL and Model select a Chat Completions endpoint together.
 	// Leave both empty for the built-in DeepSeek route.
 	BaseURL, Model string
@@ -92,6 +96,7 @@ const (
 	ReasonBusy     Reason = "busy"     // DeepSeek cannot answer now
 	ReasonBudget   Reason = "budget"   // a turn hit the model usage guard
 	ReasonRepeated Reason = "repeated" // repeated unchanged tool results
+	ReasonRefused  Reason = "refused"  // the user refused maxRefusals steps
 	ReasonLength   Reason = "length"   // an answer reached its length limit: what is done stays
 )
 
@@ -169,6 +174,7 @@ type Step struct {
 	Passive   bool `json:",omitempty"` // read/open, retained when history drops Input
 	Denied    bool `json:",omitempty"` // the user refused this call, even before its result arrives
 	Started   time.Time
+	Account   string `json:"-"` // the host whose sign-in it uses, once Voxt has seen what it does
 }
 
 // NeedsReview guards both automatic continuation and the Resume button.
@@ -190,22 +196,26 @@ func (s Snapshot) NeedsReview() bool {
 // for Step (Allow), or with Questions the user's answers (Answer). Words
 // said meanwhile (Say) answer the questions too.
 type Ask struct {
-	MailRead      bool   `json:"-"` // main task, verified Apple Mail accessibility read
-	Matched       bool   `json:"-"` // verified tool and top-level session
-	BrowserOrigin string `json:"-"` // eligible read, verified against the plugin
-	BrowserRead   bool   `json:"-"` // to share the page, also when an open asks for it
-	ID            string
+	ID string
 	// Step is what it wants to do: show Step.Input whole, Detail is
 	// shortened.
-	Mail            *MailReview `json:"-"`
-	BrowserPage     string      `json:"-"` // eligible isolated open, never a read
-	BrowserAct      string      `json:"-"` // the site of a click or text that the choice for that site covers
-	SignIn          string      `json:"-"` // the host where the user signs in, in a window of its own
-	SignedIn        bool        `json:"-"` // that window is open: the user says when it is done
-	SignInAgain     bool        `json:"-"` // it was not done yet
-	ComputerConsent string      `json:",omitempty"`
-	Step            Step
-	Questions       []Question
+	Step      Step
+	Questions []Question
+
+	Matched bool          `json:"-"` // verified tool and top-level session
+	Facts   trust.Facts   `json:"-"` // Step is "" where the app keeps its own rules: documents and commands
+	Verdict trust.Verdict `json:"-"` // whether an answer can hold for the turn
+
+	// What the plugin saw of the step, checked against its arguments.
+	Op      string      `json:"-"` // "open", "read", "click", "fill", "sign_in", "mail_send" or "app"
+	Origin  string      `json:"-"`
+	Account string      `json:"-"` // the browser profile: "" is signed out, "once:..." a sign-in in Voxt's window, "chrome:..." the user's Chrome
+	Control string      `json:"-"` // the label of the control as the page shows it
+	Stage   string      `json:"-"` // of a sign-in: "ask", "done" once the window is open, "again" if it was not done yet
+	Mail    *MailReview `json:"-"`
+
+	MailRead        bool   `json:"-"` // an Apple Mail accessibility read
+	ComputerConsent string `json:",omitempty"`
 }
 
 // Question is one thing dsh asks.

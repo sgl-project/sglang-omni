@@ -559,16 +559,32 @@ class PageChecks:
         if element is None:
             return None
         else:
-            # A chat can use one Send button for a whole conversation. Keep the draft in
-            # the page and only compare it when there is one unambiguous message field.
+            # note (shichangs): Only a single editor identifies a new chat message, but any edit to the draft invalidates approval.
             enter = presses_enter(action)
             return await self.answered(
                 element.evaluate_handle(
                     f"e=>{{{PRESS_TARGET_JS}const {{target:b}}=pressTarget(e,{json.dumps(enter)},{json.dumps('x' in action)});"
-                    "if(!b)return null;const fields=(b.form||b.parentElement)?.querySelectorAll("
-                    "'input:not([type]),input[type=text],textarea,[contenteditable=true]');"
-                    "const field=fields?.length===1?fields[0]:null;"
-                    "return {b,form:b.form,label:t(b),field,text:field?.value??field?.innerText??''}}"
+                    "if(!b)return null;const inputs='input:not([type]),input[type=text],textarea';"
+                    "const email='input[type=email]',textFields=inputs+','+email;"
+                    "const isEditor=field=>field.isContentEditable&&!field.parentElement?.isContentEditable;"
+                    "const form='form' in b?b.form:b.closest('form');let fields;"
+                    # note (shichangs): Named controls can shadow both properties on the form.
+                    "if(form)fields=[...Reflect.get(HTMLFormElement.prototype,'elements',form)]"
+                    ".filter(field=>field.matches(textFields))"
+                    ".concat([...Element.prototype.querySelectorAll.call(form,'[contenteditable]')]"
+                    ".filter(field=>(!field.form||field.form===form)&&isEditor(field)));"
+                    "else{const dialog=b.closest('dialog,[role=dialog],[role=alertdialog]');"
+                    "const own=root=>[...root.querySelectorAll(textFields+',[contenteditable]')]"
+                    ".filter(field=>!field.form&&field.closest('dialog,[role=dialog],[role=alertdialog]')===dialog"
+                    "&&(field.matches(textFields)||isEditor(field)));"
+                    "let n=b.parentNode;fields=n?own(n):[];"
+                    "while(!fields.length&&n&&!n.matches?.('main,dialog,[role=dialog],[role=alertdialog]')&&"
+                    "n.parentNode&&n.parentNode!==document.body&&n.parentNode!==document.documentElement)"
+                    "{n=n.parentNode;fields=own(n)}}"
+                    "const draft=Array.from(new Set(fields),field=>[field,field.value??field.innerText??'']);"
+                    "const messages=draft.filter(([field])=>!field.matches(email));"
+                    "const [field,text]=messages.length===1?messages[0]:[null,''];"
+                    "return {b,form,label:t(b),field,text,draft}}"
                 )
             )
 
@@ -661,7 +677,7 @@ class PageChecks:
                 )
 
     async def addresses(self, action: dict) -> list[str]:
-        """The email addresses typed next to the button that a browser action presses, if it presses one."""
+        """The visible email addresses in the targeted form or near a standalone button."""
         # Note (Wilson Zheng): fields only. A mail site that turns a recipient into a chip shows no address here.
         if DESKTOP or not ("x" in action or presses_focused(action)):
             return []
@@ -922,6 +938,7 @@ class PageChecks:
                 and not await self.is_risky({**action, "ask": False}, focus)
             )
             if not repeated and not await self.confirm(prompt):
+                self.declined = True
                 await self.emit({"type": "declined", "action": action})
                 return False
             else:
@@ -957,7 +974,8 @@ class PageChecks:
                     unchanged = await self.answered(
                         current.evaluate(
                             "(now,old)=>!old||!!now&&now.b===old.b&&now.form===old.form&&now.label===old.label&&"
-                            "now.field===old.field&&now.text===old.text",
+                            "now.draft.length===old.draft.length&&now.draft.every(([field,text],i)=>"
+                            "field===old.draft[i][0]&&text===old.draft[i][1])",
                             self.send_buttons[-1][1],
                         )
                     )

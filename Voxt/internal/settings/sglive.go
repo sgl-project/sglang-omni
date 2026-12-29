@@ -31,7 +31,7 @@ type SGLive struct {
 	MaxSteps int `json:"maxSteps,omitempty"`
 	// ApproveAll: it asks only before what costs money or cannot be undone.
 	ApproveAll bool `json:"approveAll,omitempty"`
-	// Polish: a spoken request goes through the text clean-up before it is planned.
+	// Polish: what the user says goes through Transcribe's text clean-up, and SGLive uses the result.
 	Polish bool `json:"polish,omitempty"`
 }
 
