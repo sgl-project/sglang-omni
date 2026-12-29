@@ -1232,7 +1232,10 @@ class Coordinator(SessionGraphRunner):
         else:
             pass
         try:
-            await self.abort(request_id, clean_close=clean_session_close)
+            if clean_session_close:
+                await self.abort(request_id, clean_close=True)
+            else:
+                await self.abort(request_id)
         except Exception:  # noqa: S110  # abort task logs its own failure
             # The coordinator-owned abort task logs its own failure and the
             # request stays owned until a later abort or stop releases it.
