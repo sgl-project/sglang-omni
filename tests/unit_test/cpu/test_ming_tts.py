@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Intel CPU serving contracts for Ming-Omni-TTS."""
+
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+if os.environ.get("SGLANG_USE_CPU_ENGINE") != "1":
+    pytest.skip(
+        "SGLang picks its CPU layer kernels from SGLANG_USE_CPU_ENGINE at import time",
+        allow_module_level=True,
+    )
+else:
+    from sglang_omni.models.ming_tts import sglang_model
+    from sglang_omni.modules.ming_audio.flow.aggregator import Aggregator
+    from sglang_omni.modules.ming_audio.flow.flow_loss import FlowLoss
+    from sglang_omni.modules.ming_audio.flow.rotary import CachedRotaryEmbedding
+
+HIDDEN_SIZE = 128
+HEAD_COUNT = 2
+HEAD_SIZE = HIDDEN_SIZE // HEAD_COUNT
+LATENT_SIZE = 4
+PATCH_SIZE = 4
+HISTORY_PATCH_SIZE = 32
+
+
+class TinyBackbone(torch.nn.Module):
+    def __init__(
+        self, config: SimpleNamespace, quant_config: None, prefix: str
+    ) -> None:
+        super().__init__()
+        self.word_embeddings = torch.nn.Embedding(1, config.hidden_size)
+
+
+def build_tiny_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> sglang_model.MingTTSSGLangModel:
+    monkeypatch.setattr(sglang_model, "MingBailingMoeTextModel", TinyBackbone)
+    monkeypatch.setattr(
+        sglang_model,
+        "get_exec",
+        lambda: SimpleNamespace(graph=SimpleNamespace(disable_cuda_graph=True)),
+    )
+    monkeypatch.setattr(
+        sglang_model, "get_schedule", lambda: SimpleNamespace(max_running_requests=2)
+    )
+    monkeypatch.setattr(
+        sglang_model, "get_model", lambda: SimpleNamespace(context_length=8)
+    )
+    transformer = {"hidden_size": HIDDEN_SIZE, "depth": 1, "num_heads": HEAD_COUNT}
+    torch.manual_seed(0)
+    model = sglang_model.MingTTSSGLangModel(
+        SimpleNamespace(
+            llm_config=SimpleNamespace(hidden_size=16, vocab_size=1),
+            audio_tokenizer_config=SimpleNamespace(
+                enc_kwargs={"latent_dim": LATENT_SIZE}
+            ),
+            ditar_config={
+                **transformer,
+                "patch_size": PATCH_SIZE,
+                "history_patch_size": HISTORY_PATCH_SIZE,
+                "attn_mask_enabled": False,
+            },
+            aggregator_config={**transformer, "attn_mask_enabled": False},
+        )
+    )
+    for output in (
+        model.flowloss.cfm.model.final_layer.linear,
+        model.linear_proj_audio.final_layer.linear,
+    ):
+        torch.nn.init.xavier_uniform_(output.weight)
+    return model.to(dtype=torch.bfloat16).eval()
+
+
+def rotate_reference(states: torch.Tensor) -> torch.Tensor:
+    inverse_frequencies = 10000.0 ** (-torch.arange(0, HEAD_SIZE, 2) / HEAD_SIZE)
+    angles = torch.arange(states.shape[2])[:, None] * inverse_frequencies
+    pairs = torch.view_as_complex(states.float().unflatten(-1, (-1, 2)).contiguous())
+    return torch.view_as_real(
+        pairs * torch.polar(torch.ones_like(angles), angles)
+    ).flatten(-2)
+
+
+def test_cpu_tail_rotates_packed_query_and_key_views_in_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transformer = build_tiny_model(monkeypatch).flowloss.cfm.model
+    assert isinstance(transformer.rotary_embed, CachedRotaryEmbedding)
+    sequence_length = 1 + HISTORY_PATCH_SIZE + PATCH_SIZE
+    packed = torch.randn(2, sequence_length, 3 * HIDDEN_SIZE, dtype=torch.bfloat16)
+    before = [
+        part.view(2, -1, HEAD_COUNT, HEAD_SIZE).transpose(1, 2).clone()
+        for part in packed.chunk(3, dim=-1)
+    ]
+    query, key, value = (
+        part.view(2, -1, HEAD_COUNT, HEAD_SIZE).transpose(1, 2)
+        for part in packed.chunk(3, dim=-1)
+    )
+
+    rope = transformer.rotary_embed.for_batch(2)
+    sglang_model.rotate_query_key_on_cpu(
+        query.transpose(1, 2).view(-1, HEAD_COUNT, HEAD_SIZE),
+        key.transpose(1, 2).view(-1, HEAD_COUNT, HEAD_SIZE),
+        rope.cos_sin_cache,
+        rope.positions,
+        is_neox=False,
+    )
+
+    assert rope.kernel is sglang_model.rotate_query_key_on_cpu
+    torch.testing.assert_close(
+        query.float(), rotate_reference(before[0]), rtol=0, atol=0.03
+    )
+    torch.testing.assert_close(
+        key.float(), rotate_reference(before[1]), rtol=0, atol=0.03
+    )
+    assert torch.equal(value, before[2])
+
+
+def test_cpu_tail_step_matches_float32_reference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = build_tiny_model(monkeypatch)
+    reference_flow = FlowLoss(
+        LATENT_SIZE,
+        model.hidden_size,
+        hidden_size=HIDDEN_SIZE,
+        depth=1,
+        num_heads=HEAD_COUNT,
+        attn_backend="torch",
+        attn_mask_enabled=False,
+    ).eval()
+    reference_aggregator = Aggregator(
+        LATENT_SIZE,
+        hidden_size=HIDDEN_SIZE,
+        depth=1,
+        num_heads=HEAD_COUNT,
+        llm_input_dim=model.hidden_size,
+        attn_backend="torch",
+        attn_mask_enabled=False,
+    ).eval()
+    for source, target in (
+        (model.flowloss, reference_flow),
+        (model.linear_proj_audio, reference_aggregator),
+    ):
+        weights = {}
+        for name, weight in source.state_dict().items():
+            if ".to_qkv." in name:
+                for projection, shard in zip("qkv", weight.chunk(3)):
+                    weights[name.replace("to_qkv", f"to_{projection}")] = shard
+            else:
+                weights[name] = weight
+        incompatible = target.load_state_dict(weights, strict=False)
+        assert not incompatible.missing_keys or all(
+            name.endswith("inv_freq") for name in incompatible.missing_keys
+        )
+    hidden_states = torch.randn(2, 1, model.hidden_size, dtype=torch.bfloat16)
+    latent_history = torch.randn(2, HISTORY_PATCH_SIZE, LATENT_SIZE)
+    noise, timesteps, sde_random = model.make_tail_sampling_inputs(
+        batch_size=2, device=torch.device("cpu")
+    )
+    guidance, sigma, temperature = (
+        torch.full((2,), value) for value in (2.0, 0.25, 0.0)
+    )
+
+    with torch.no_grad():
+        outputs = model.compute_tail_step(
+            sglang_model.MingTTSTailInputs(
+                hidden_states=hidden_states,
+                latent_history=latent_history,
+                cfg=guidance,
+                sigma=sigma,
+                temperature=temperature,
+            ),
+            noise=noise,
+            timesteps=timesteps,
+            sde_random=sde_random,
+        )
+        sampled = reference_flow.sample(
+            z=hidden_states.float(),
+            latent_history=latent_history,
+            noise=noise,
+            timesteps=timesteps,
+            sde_random=sde_random,
+            cfg=guidance,
+            sigma=sigma,
+            temperature=temperature,
+        )
+        feedback = reference_aggregator(sampled).flatten(1)
+
+    torch.testing.assert_close(outputs.sampled.float(), sampled, rtol=0, atol=0.05)
+    torch.testing.assert_close(
+        outputs.feedback_embeddings.float(), feedback, rtol=0, atol=0.05
+    )
