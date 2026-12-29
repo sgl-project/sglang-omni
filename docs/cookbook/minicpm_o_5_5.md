@@ -34,7 +34,7 @@ The configuration uses `MiniCPMODuplexPipelineConfig`:
 config_cls: MiniCPMODuplexPipelineConfig
 model_path: /path/to/MiniCPM-o-5_5
 max_sessions: 2
-reference_audio: /path/to/MiniCPM-o-5_5/assets/HT_ref_audio.wav
+reference_audio: /path/to/MiniCPM-o-5_5/assets/ref_audio_en.wav
 window:
   sliding_window_mode: basic
   basic_window_high_tokens: 8000
@@ -53,6 +53,7 @@ sampling:
   listen_speak_decision_mode: binary
   speak_threshold: 0.3
 speech:
+  dtype: float16
   n_timesteps: 5
 stages:
   perception:
