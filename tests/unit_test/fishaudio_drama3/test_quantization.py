@@ -13,12 +13,14 @@ from sglang.srt.layers.moe.fused_moe_triton import FusedMoE
 from sglang.srt.layers.moe.moe_runner.triton_utils import fused_moe_triton_config
 from sglang.srt.layers.quantization.fp8 import Fp8MoEMethod
 from sglang.srt.layers.quantization.gptq.gptq import (
+    GPTQLinearMethod,
     GPTQMarlinLinearMethod,
     GPTQMarlinMoEMethod,
+    GPTQMoEMethod,
 )
 from sglang.srt.layers.quantization.unquant import UnquantizedLinearMethod
 
-from sglang_omni.models.fishaudio_drama3 import moe_configs
+from sglang_omni.models.fishaudio_drama3 import moe_configs, quantization
 from sglang_omni.models.fishaudio_drama3.quantization import (
     EXPERT_WEIGHT_BLOCK_SIZE,
     ExpertDenseInt4Config,
@@ -125,7 +127,10 @@ def test_other_formats_are_rejected(
         ExpertFp8Config.from_config(quantization)
 
 
-def test_int4_quantizes_experts_and_the_listed_dense_linears() -> None:
+def test_int4_quantizes_experts_and_the_listed_dense_linears(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(quantization.current_platform, "is_npu", lambda: False)
     config = ExpertDenseInt4Config.from_config(INT4_CHECKPOINT_QUANTIZATION)
 
     expert_method = config.get_quant_method(ExpertLayer(), "model.layers.0.mlp.experts")
@@ -150,6 +155,74 @@ def test_int4_quantizes_experts_and_the_listed_dense_linears() -> None:
     assert ExpertDenseInt4Config.get_min_capability() == 80
     assert ExpertDenseInt4Config.get_config_filenames() == []
     assert config.get_scaled_act_names() == []
+
+
+def test_ascend_int4_initializes_implicit_expert_zero_points(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ascend must receive GPTQ v1 symmetric zeros even when the checkpoint omits them."""
+    monkeypatch.setattr(quantization.current_platform, "is_npu", lambda: True)
+    config = ExpertDenseInt4Config.from_config(INT4_CHECKPOINT_QUANTIZATION)
+    expert_layer = ExpertLayer()
+    expert_layer.w13_qzeros = torch.zeros((2, 3), dtype=torch.int32)
+    expert_layer.w2_qzeros = torch.zeros((2, 4), dtype=torch.int32)
+
+    def check_loaded_zero_points(method: GPTQMoEMethod, layer: ExpertLayer) -> None:
+        assert method.quant_config.weight_bits == 4
+        for zero_points in (layer.w13_qzeros, layer.w2_qzeros):
+            for shift_bits in range(0, 32, 4):
+                assert torch.all(((zero_points >> shift_bits) & 0xF) + 1 == 8)
+
+    monkeypatch.setattr(
+        GPTQMoEMethod, "process_weights_after_loading", check_loaded_zero_points
+    )
+    expert_method = config.get_quant_method(expert_layer, "model.layers.0.mlp.experts")
+    assert isinstance(expert_method, GPTQMoEMethod)
+    expert_method.process_weights_after_loading(expert_layer)
+    projection_method = config.get_quant_method(
+        ProjectionLayer(), INT4_DENSE_PREFIXES[0]
+    )
+    assert isinstance(projection_method, GPTQLinearMethod)
+    assert isinstance(
+        config.get_quant_method(ProjectionLayer(), BF16_DENSE_PREFIXES[0]),
+        UnquantizedLinearMethod,
+    )
+
+
+@pytest.mark.accelerator
+def test_ascend_dense_preserves_checkpoint_zero_points() -> None:
+    """The explicit midpoint in the Drama 3 dense checkpoint needs no increment."""
+    if not quantization.current_platform.is_npu():
+        pytest.skip("Requires the Ascend GPTQ kernel")
+    else:
+        pass
+    config = ExpertDenseInt4Config.from_config(INT4_CHECKPOINT_QUANTIZATION)
+    layer = ProjectionLayer()
+    method = config.get_quant_method(layer, INT4_DENSE_PREFIXES[0])
+    assert isinstance(method, GPTQLinearMethod)
+    device = quantization.current_platform.get_device(0)
+    packed_weights = int.from_bytes(bytes([0x99]) * 4, "little", signed=True)
+    packed_zero_points = int.from_bytes(bytes([0x88]) * 4, "little", signed=True)
+    layer.qweight = torch.nn.Parameter(
+        torch.full((32, 128), packed_weights, dtype=torch.int32, device=device),
+        requires_grad=False,
+    )
+    layer.qzeros = torch.nn.Parameter(
+        torch.full((2, 16), packed_zero_points, dtype=torch.int32, device=device),
+        requires_grad=False,
+    )
+    layer.scales = torch.nn.Parameter(
+        torch.full((2, 128), 0.25, dtype=torch.bfloat16, device=device),
+        requires_grad=False,
+    )
+    method.process_weights_after_loading(layer)
+    inputs = torch.ones((2, 256), dtype=torch.bfloat16, device=device)
+    # 0x99 nibbles are code 9, 0x88 is zero point 8, and each row has 256 inputs:
+    # (9 - 8) * 0.25 * 256 = 64 per output row.
+    torch.testing.assert_close(
+        method.apply(layer, inputs).cpu(),
+        torch.full((2, 128), 64.0, dtype=torch.bfloat16),
+    )
 
 
 def test_int4_without_dense_targets_keeps_every_linear_unquantized() -> None:

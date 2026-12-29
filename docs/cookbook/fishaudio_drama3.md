@@ -8,7 +8,7 @@
 - **37.0 GB of engine weights** in the default FP8 checkpoint; the [int4 checkpoint](#int4-checkpoint) needs 20.8 GB
 - **Speaker tags** `<|speaker:0|>` … `<|speaker:15|>` — one text can carry up to 16 characters
 - **Long text** is chunked automatically and can be streamed per chunk
-- **Shared request fields, streaming and clients** are in [TTS Model Usage](../basic_usage/tts.md); this page covers the CUDA server, and the native Apple Silicon server is under [Platform deployment](fishaudio_drama3/platforms.md)
+- **Shared request fields, streaming and clients** are in [TTS Model Usage](../basic_usage/tts.md); this page covers the CUDA server; the native Apple Silicon and Ascend NPU servers are under [Platform deployment](fishaudio_drama3/platforms.md)
 
 Figure from the [Fish Audio Drama 3 Technical Report](https://github.com/fishaudio/fish-speech/tree/main/docs/assets/Fish_Audio_Drama_3_Technical_Report.pdf), reproduced from the report's vector drawing.
 
@@ -48,7 +48,7 @@ curl -i http://localhost:8000/health
 
 <span id="attention-backend"></span>
 
-Drama 3 runs its attention on the `triton` backend only. The server refuses to start with any other attention backend, for example `--tts_engine.engine.attention_backend fa3`.
+On CUDA, Drama 3 runs its attention on the `triton` backend only. The server refuses to start with any other attention backend, for example `--tts_engine.engine.attention_backend fa3`. The Ascend NPU config uses the `ascend` backend; see [Platform deployment](fishaudio_drama3/platforms.md#ascend-npu).
 
 <span id="synthesize-speech"></span>
 

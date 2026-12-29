@@ -362,7 +362,7 @@ MAIN_SCENARIOS = [
         waves=[
             [
                 RequestSpec(prompt_name="p23", end_at_frame=END_OF_SPEECH_FRAME),
-                RequestSpec(prompt_name="p9", end_at_frame=0),
+                RequestSpec(prompt_name="p9", end_at_frame=1),
             ]
         ],
     ),
