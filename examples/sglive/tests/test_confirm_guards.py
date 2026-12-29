@@ -326,13 +326,24 @@ def test_confirmation_cannot_send_a_changed_message(change: str) -> None:
     )
 
 
-@pytest.mark.parametrize("edited", ["subject", "message", "recipient"])
-def test_send_rechecks_a_form_with_several_text_fields(edited: str) -> None:
-    """A change to one of several message fields went out under the old approval."""
-    content = """
+@pytest.mark.parametrize(
+    "edited,extra",
+    [
+        ("subject", ""),
+        ("message", ""),
+        ("recipient", ""),
+        ("message", "<input name=elements disabled>"),
+        ("subject", "<input id=elements><input name=elements disabled>"),
+        ("recipient", "<input id=querySelectorAll>"),
+    ],
+)
+def test_send_rechecks_a_form_with_several_text_fields(edited: str, extra: str) -> None:
+    """Edits went out under the old approval when several fields or a field named elements were present."""
+    content = f"""
     <form id=lookup></form>
     <input name=recipient value=Nora form=mail>
     <form id=mail onsubmit="event.preventDefault();window.sent.push(Object.fromEntries(new FormData(this)))">
+      {extra}
       <input id=search form=lookup>
       <input name=subject value=Plans>
       <textarea name=message>Friday</textarea>
@@ -364,6 +375,25 @@ def test_send_rechecks_a_form_with_several_text_fields(edited: str) -> None:
         assert await page.evaluate("sent") == [expected]
 
     run_on_page(content, check)
+
+
+def test_a_new_message_in_a_contenteditable_textarea_is_not_a_repeat() -> None:
+    """A second message in one editable textarea was mistaken for a duplicate."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            assert await runner.allowed({"action": "enter"}, None)
+            await page.eval_on_selector("textarea", "field => field.value = 'Blue'")
+            assert await runner.allowed({"action": "enter"}, None)
+            assert not await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(
+        "<form><textarea contenteditable=true>Red</textarea><button>Send</button></form>",
+        check,
+    )
 
 
 def test_an_approved_repeat_on_a_row_goes_through() -> None:
