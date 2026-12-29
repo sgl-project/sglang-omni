@@ -244,3 +244,51 @@ def test_every_mixer_prepares_for_inference() -> None:
     for layer in layers:
         layer.attention.prepare_for_inference.assert_called_once_with()
     assert model.padded_multi_output_weight is None
+
+
+def test_cpu_decode_gives_the_kernels_contiguous_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    head_count, head_dimension, token_count = 2, 4, 3
+    value_dimension = head_count * head_dimension
+    convolution_dimension = 3 * value_dimension
+    recorded: dict[str, torch.Tensor] = {}
+
+    def attend(_forward_batch: object, **inputs: torch.Tensor) -> torch.Tensor:
+        recorded.update(inputs)
+        return torch.zeros(token_count, head_count, head_dimension)
+
+    def gated_norm(states: torch.Tensor, gate: torch.Tensor) -> torch.Tensor:
+        recorded["states"], recorded["gate"] = states, gate
+        return states
+
+    monkeypatch.setattr(
+        mixers, "tensor_model_parallel_all_reduce", lambda tensor: tensor
+    )
+    mixer = SimpleNamespace(
+        in_proj=torch.nn.Linear(
+            HIDDEN_SIZE,
+            convolution_dimension + value_dimension + 2 * head_count,
+            bias=False,
+        ),
+        ab_proj=None,
+        convolution_dimension=convolution_dimension,
+        value_dimension=value_dimension,
+        value_head_count=head_count,
+        head_dimension=head_dimension,
+        attn=attend,
+        norm=gated_norm,
+        wo=torch.nn.Linear(value_dimension, HIDDEN_SIZE, bias=False),
+    )
+    forward_mode = Mock()
+    forward_mode.is_decode.return_value = True
+    hidden_states = torch.randn(token_count, HIDDEN_SIZE)
+
+    output = Zonos3GatedDeltaNet.forward(
+        mixer, hidden_states, SimpleNamespace(forward_mode=forward_mode)
+    )
+
+    assert output.shape == (token_count, HIDDEN_SIZE)
+    for name in ("mixed_qkv", "a", "b"):
+        assert recorded[name].is_contiguous()
+    assert recorded["gate"].shape == recorded["states"].shape
