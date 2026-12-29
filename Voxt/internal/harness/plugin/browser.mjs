@@ -20,6 +20,7 @@ export async function launch(visible = false, labels, site) {
 
 const signInHere = (url) => 'It asks to sign in. If the task needs an account there, use sign_in with ' + url.origin + url.pathname + ' . Otherwise tell the user.';
 const signInHost = /^(?:accounts|login|signin|auth|sso|idp)\./i;
+const sayChanges = 'Say in changes whether this step could change anything: yes or no. Then repeat it.';
 const openedPage = 'Navigation started. Read the requested URL separately.';
 
 // One page of a task, and the rules for it. visible is a window in which the user signs in. hosts are those of the
@@ -340,7 +341,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                 element: { type: 'string', description: 'Control id from the last read' },
                 label: { type: 'string', description: 'Exact control label from the last read, needed without an id' },
                 value: { type: 'string', description: 'Text for fill' },
-                changes: { type: 'string', enum: ['yes', 'no'], description: 'Needed for every click, and for fill of a list or rich text: no if it only searches, finds, shows, hides, loads, sorts or filters something, goes to another page or ticks an option in a form that is not sent yet. yes if it could send, submit, buy, save, delete, follow or change anything, or if unsure' },
+                changes: { type: 'string', enum: ['yes', 'no'], description: 'Needed for every click, for open of a link that a page listed, and for fill of a list or rich text. Judge by what the link or control says, in any language: no if it only searches, finds, shows, hides, loads, sorts or filters something, goes to another page or ticks an option in a form that is not sent yet. yes if it could send, submit, buy, save, delete, follow or change anything, or if unsure' },
                 part: { type: 'string', description: 'For read: later part of the page last read, such as 2' },
                 description: {
                     type: 'string',
@@ -371,8 +372,8 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                 // The connection to that Chrome ended. The next open makes a new one.
                 if (slot.browser?.closed?.()) dispose();
                 if (!slot.browser && !['open', 'sign_in'].includes(args.action)) throw Error('Open the task browser first');
-                if (!['click', 'fill'].includes(args.action) && ['element', 'label', 'value', 'changes'].some((k) => args[k] !== undefined))
-                    throw Error('Only click and fill take element, label, value or changes');
+                if (!['click', 'fill'].includes(args.action) && ['element', 'label', 'value', 'changes'].some((k) => args[k] !== undefined && !(k === 'changes' && args.action === 'open')))
+                    throw Error('Only click and fill take element, label or value, and only they and open take changes');
                 // The app compares the site with the address that the browser goes to.
                 if (!args.url.toLowerCase().startsWith(url.origin)) throw Error('Write the address as ' + url.href);
                 if (args.action === 'sign_in') {
@@ -530,8 +531,8 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                     if (['click', 'fill'].includes(args.action)) control = await slot.browser?.control?.(url, args, signal);
                     check();
                     // The user would be asked only because the model did not say.
-                    if (args.changes === undefined && control && !control.harmless && !control.acts && !control.submits && !control.secret)
-                        throw Error('Say in changes whether this step could change anything: yes or no. Then repeat it.');
+                    if (args.changes === undefined && control && !(account && control.saves) && !control.harmless && !control.acts && !control.submits && !control.secret)
+                        throw Error(sayChanges);
                     if (args.action === 'click') {
                         const timer = setTimeout(close, 25000);
                         try {
@@ -560,9 +561,15 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         op: 'mail_send', origin: url.origin, account,
                         mail: { from: '', to: '', cc: '', bcc: '', subject: '', body: '', ...JSON.parse(review) },
                     });
-                    // With the user's account an address can do anything, also one that was opened before or that the
-                    // user only asked about. Another search or part of a page that was read tells the site nothing that is not from there.
-                    else if (args.action === 'open') await approve(about('open', account ? shows(url) && (known.address(url) || (showingAddress(url) && known.visited(url) && known.only(source()))) : known.address(url)));
+                    // With the user's account an address can do anything, also one that was opened before. Unless the user wrote
+                    // it, the model has to say, from what the link says, that it changes nothing. Another search or part of a page
+                    // that was read tells the site nothing that is not from there.
+                    else if (args.action === 'open') {
+                        const listed = account ? shows(url) && (known.address(url) || (showingAddress(url) && known.visited(url) && known.only(source()))) : known.address(url);
+                        const judged = !account || known.said(url);
+                        if (listed && !judged && args.changes === undefined) throw Error(sayChanges);
+                        await approve(about('open', listed && (judged || args.changes === 'no')));
+                    }
                     // The user decides about each page that may ask to sign in, or that cannot be checked.
                     else if (args.action === 'read') {
                         plain = await slot.browser?.verify?.(url, signal) ?? true;
@@ -571,7 +578,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                     }
                     else await approve({
                         ...about(args.action, args.action === 'click' || known.text(args.value, source())),
-                        control: { acts: false, submits: false, secret: false, harmless: false, sure: false, ...control, ...(send ? { acts: true } : {}), element: args.element, label: args.label },
+                        control: { acts: false, submits: false, secret: false, harmless: false, sure: false, saves: false, ...control, ...(send ? { acts: true } : {}), element: args.element, label: args.label },
                     });
                     check();
                     if (own) chrome.set(url.origin, slot);

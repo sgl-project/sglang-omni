@@ -21,7 +21,7 @@ func openFacts(origin string, known bool) string {
 }
 
 func clickFacts(origin, account, control string) string {
-	return fmt.Sprintf(`voxt-facts:{"op":"click","origin":%q,"account":%q,"known":true,"control":{"acts":false,"submits":false,"secret":false,"harmless":true,"sure":false,"element":"3","label":"Next"%s}}`, origin, account, control)
+	return fmt.Sprintf(`voxt-facts:{"op":"click","origin":%q,"account":%q,"known":true,"control":{"acts":false,"submits":false,"secret":false,"harmless":true,"sure":false,"saves":false,"element":"3","label":"Next"%s}}`, origin, account, control)
 }
 
 func signInFacts(origin, account, stage string) string {
@@ -201,6 +201,8 @@ func TestFactsFitTheCall(t *testing.T) {
 		{"read of the page just opened", call("open", site+"/a", ""), read, true},
 		{"first part", call("read", site+"/a", `,"part":"1"`), read, true},
 		{"read of a click", call("click", site+"/a", control), read, false},
+		{"open that says it changes nothing", call("open", site+"/a", `,"changes":"no"`), openFacts(site, true), true},
+		{"open with a label", call("open", site+"/a", `,"label":"x"`), openFacts(site, true), false},
 		{"open of a read", call("read", site+"/a", ""), openFacts(site, true), false},
 		{"other site", call("open", "https://example.com/a", ""), openFacts(site, true), false},
 		{"suffix", call("open", site+".evil.invalid/a", ""), openFacts(site, true), false},
@@ -255,5 +257,63 @@ func TestWhatFactsMean(t *testing.T) {
 	local := Ask{Matched: true, Step: Step{Tool: "voxt_browser", Input: `{"action":"open","url":"http://localhost:3000/"}`}}
 	if !local.takeFacts(openFacts("http://localhost:3000", true)) || local.Facts.Whole {
 		t.Errorf("a local page can be allowed for the turn: %+v", local.Facts)
+	}
+}
+
+// Signing in, paying and the safety of an account ask on every page, whatever
+// the user named or allowed.
+func TestSensitivePagesAlwaysAsk(t *testing.T) {
+	const site = "https://example.org"
+	for path, want := range map[string]bool{
+		"/payment": true, "/billing": true, "/account/security": true, "/password": true, "/passkey": true, "/verify": true, "/mfa": true, "/otp": true, "/checkout": true, "/login": true,
+		"/?token=demo": true, "/#/payment": true, "/%70ayment": true, "/?next=%2Fbilling": true, "/": false, "/authors": false, "/orders/5": false, "/?q=lamp": false,
+	} {
+		step := func(action, more, facts string) *Ask {
+			a := &Ask{Matched: true, Step: Step{Tool: "voxt_browser", Input: `{"action":"` + action + `","url":"` + site + path + `"` + more + `}`}}
+			if !a.takeFacts(facts) {
+				t.Fatal("refused", action, path)
+			}
+			return a
+		}
+		read := strings.Replace(openFacts(site, true), `"open"`, `"read"`, 1)
+		for _, a := range []*Ask{step("open", "", openFacts(site, true)), step("read", "", read), step("click", `,"element":"3"`, clickFacts(site, "", ""))} {
+			task := trust.New()
+			task.Begin("Read " + site + "/ and go on")
+			task.Granting()(a.Facts.Place)
+			if got := task.Decide(a.Facts).Do == trust.Ask; got != want {
+				t.Errorf("%s %s: asks %t", a.Op, path, got)
+			}
+		}
+	}
+}
+
+// What a page can save as it is typed asks once for that page, besides the site.
+func TestTypingThatSavesAsksForThePage(t *testing.T) {
+	const account = "once:1"
+	fill := func(path, control string) trust.Facts {
+		a := Ask{Matched: true, Step: Step{Tool: "voxt_browser", Input: `{"action":"fill","url":"https://example.org` + path + `","element":"3","value":"x"}`}}
+		if !a.takeFacts(strings.Replace(clickFacts("https://example.org", account, control), `"click"`, `"fill"`, 1)) {
+			t.Fatal("refused", path)
+		}
+		return a.Facts
+	}
+	const saves = `,"saves":true`
+	task := trust.New()
+	first := fill("/notes/1?tab=2#a", saves)
+	task.Granting()(first.Place)
+	if v := task.Decide(first); v.Do != trust.Ask || !v.Offer || !v.Page {
+		t.Fatalf("%+v", v)
+	}
+	if v := task.Decide(fill("/notes/1", `,"sure":true`)); v.Do != trust.Allow {
+		t.Fatalf("a field of a form that is sent asks: %+v", v)
+	}
+	task.Granting()(first.Page)
+	for path, want := range map[string]trust.Do{"/notes/1": trust.Allow, "/notes/1?tab=3#b": trust.Allow, "/notes/2": trust.Ask, "/": trust.Ask} {
+		if v := task.Decide(fill(path, saves+`,"harmless":false`)); v.Do != want {
+			t.Errorf("%s: %+v", path, v)
+		}
+	}
+	if v := task.Decide(fill("/notes/1", saves+`,"secret":true`)); v.Do != trust.Ask || v.Offer {
+		t.Errorf("a secret: %+v", v)
 	}
 }

@@ -34,6 +34,7 @@ type Facts struct {
 	Reads    bool   // it only opens or reads, and the user naming the site is enough for that
 	Clear    bool   // it only finds, shows or hides something
 	Known    bool   // it sends out nothing that the model composed
+	Page     Place  // where what is typed can be saved at once: the user allows that for each page, besides the site
 	Step     string // identity, for refusals
 }
 
@@ -41,6 +42,7 @@ type Verdict struct {
 	Do    Do
 	Why   string // for Refuse: Unverified, Declined or Away
 	Offer bool   // for Ask: the user can allow the place
+	Page  bool   // for Offer: only typing on the page, as the site is allowed
 }
 
 // Why a step is refused.
@@ -107,10 +109,14 @@ func (t *Task) Decide(f Facts) Verdict {
 		return Verdict{Do: Refuse, Why: Declined}
 	case t.away[f.Place] && !t.granted[f.Place] && !(named && f.Known): // the name goes on only for what needs no card
 		return Verdict{Do: Refuse, Why: Away}
+	case t.away[f.Page] && !t.granted[f.Page]:
+		return Verdict{Do: Refuse, Why: Away}
 	case f.Line:
 		return Verdict{}
 	case !granted:
 		return Verdict{Offer: f.Whole}
+	case f.Page != Place{} && !t.granted[f.Page]:
+		return Verdict{Offer: f.Whole, Page: f.Whole}
 	case f.Clear && f.Known:
 		return Verdict{Do: Allow}
 	}
@@ -135,12 +141,15 @@ func (t *Task) Granting() func(Place) {
 
 // Refuse keeps a step the user refused from being asked again until they say
 // more, and tells how many different steps they refused in this turn. If the
-// card offered the whole place, that is what they refused.
+// card offered the whole place, that is what they refused, or typing on the
+// page if the site was allowed before.
 func (t *Task) Refuse(f Facts, offered bool) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.declined[f.Step] = true
-	if offered {
+	if offered && f.Page != (Place{}) && t.granted[f.Place] {
+		t.away[f.Page] = true
+	} else if offered {
 		t.away[f.Place] = true // a later grant wins, also for this step
 	} else {
 		t.refused[f.Step] = true

@@ -67,6 +67,15 @@ func TestTaskSiteChoice(t *testing.T) {
 			t.Fatalf("%+v", v)
 		}
 	}
+	// Typing that a page can save says so, and can be allowed for the page.
+	for _, page := range []bool{false, true} {
+		ask := siteAsk("5", "fill", true)
+		ask.Verdict.Page, ask.Facts.Page = page, trust.Place{Key: "https://example.org/note"}
+		v := buildTaskAsk(i18n.CurrentTranslator(), ask, taskStateInput{})
+		if !strings.Contains(v.Impact, "This page can save text as it is typed.") || strings.Contains(v.Impact, "If you allow this site") == page || (v.OfferMore == "Allow typing on this page for this task") != page {
+			t.Fatalf("%+v", v)
+		}
+	}
 	// The read that follows an allowed open has no card of its own.
 	for _, offer := range []bool{false, true} {
 		if v := buildTaskAsk(i18n.CurrentTranslator(), siteAsk("6", "open", offer), taskStateInput{}); !strings.Contains(v.Impact, "Your task model gets the page’s text and controls.") {

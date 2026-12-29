@@ -148,7 +148,14 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 				view.Warning = ""
 			}
 			view.OfferMore = translator.T("Allow this site for this task")
-			view.Impact = strings.TrimSpace(view.Impact + "\n" + siteImpact(translator, ask.Origin))
+			impact := siteImpact(translator, ask.Origin)
+			if ask.Verdict.Page {
+				view.OfferMore, impact = translator.T("Allow typing on this page for this task"), ""
+			}
+			if ask.Facts.Page.Key != "" {
+				impact = translator.T("This page can save text as it is typed. If you allow more than this step, the task can type here again without asking. Sending, submitting and deleting still ask.") + "\n" + impact
+			}
+			view.Impact = strings.TrimSpace(view.Impact + "\n" + impact)
 			view.Confirm = translator.T("Allow once")
 		}
 	case step.Tool == "voxt_computer":

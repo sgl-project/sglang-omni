@@ -260,6 +260,8 @@
   "Paused · Outside approved site": "已暂停 · 当前页面不在授权站点内",
   "Allow reads for this turn": "本轮允许读取",
   "Allow this site for this task": "本任务内允许此网站",
+  "Allow typing on this page for this task": "本任务内允许在此页面填写",
+  "This page can save text as it is typed. If you allow more than this step, the task can type here again without asking. Sending, submitting and deleting still ask.": "这个页面可能会边输入边保存。如果允许的不只是这一步，任务再在这里填写时不会询问。发送、提交和删除仍会询问。",
   "If you allow this site for this task, it can open pages at %s, read them, type and click there. Sending, submitting, buying, deleting, other changes and signing in still ask.": "选择“本任务内允许此网站”后，任务可以打开和读取 %s 上的网页，并进行填写和普通点击，后续追问时不再重复询问。发送、提交、购买、删除等更改以及登录，每次仍会询问。",
   "Your task model gets the page’s text and controls.": "任务使用的模型会收到网页的文字和控件",
   "Stopped because you refused three steps. Say what to do instead.": "你拒绝了三个步骤，任务已停止。请说明接下来该怎么做。",

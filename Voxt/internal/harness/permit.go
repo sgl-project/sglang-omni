@@ -12,7 +12,7 @@ import (
 // The sentences the model gets for a step that does not run.
 const (
 	whyDeclined = "The user declined this step. Do not repeat it or reach it another way. Continue without it, or say what is missing."
-	whyAway     = "The user declined this site or app for now, not only this step. Do not use it again or reach it another way. Continue without it, or say what is missing."
+	whyAway     = "The user declined this site, page or app for now, not only this step. Do not use it again or reach it another way. Continue without it, or say what is missing."
 	whyUnclear  = "Voxt could not check this step, so it did not run. Read the page again, or tell the user."
 )
 
@@ -158,6 +158,9 @@ func (s *Session) answered(a Ask, yes, more bool, grant func(trust.Place)) {
 		}
 		if more {
 			grant(a.Facts.Place)
+			if a.Facts.Page != (trust.Place{}) {
+				grant(a.Facts.Page) // the card said that the page can save it
+			}
 			s.reconsider()
 		}
 	}

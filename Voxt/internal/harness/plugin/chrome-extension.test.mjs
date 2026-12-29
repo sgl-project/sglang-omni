@@ -39,6 +39,11 @@ const pages = {
         <script>document.querySelector('textarea').value = 'x'.repeat(5 << 20)</script>`,
     '/moving': '<title>Moving</title><button>Archive</button><script>setTimeout(() => location.reload(), 1500)</script>',
     '/login': '<title>Login</title>Sign in<input type=password>',
+    '/saves': `<title>Saves</title><p id=saved></p><input aria-label=Title oninput="saved.append('title ')"><div role=textbox contenteditable=true aria-label=Document></div>
+        <textarea aria-label=Notes></textarea><button role=switch aria-label=Public aria-checked=false>x</button><input type=checkbox aria-label=Weekly>
+        <form role=search><input aria-label=Suche></form><form><input aria-label=City><input aria-label=Nummer><button>Senden</button></form>
+        <form action=/entfernen><input name=x aria-label=Grund><button>Weiter</button></form>
+        <script>document.querySelector('textarea').addEventListener('input', () => saved.append('notes '))</script>`,
     '/event': `<title>Event</title><form action="/sent">New event<input aria-label=Name><input aria-label=Place><textarea aria-label=Notes></textarea>
         <input type=password aria-label=Password value=hunter2><button>Create</button></form>`,
     '/sent': '<title>Sent</title>Sent',
@@ -167,6 +172,21 @@ async function pageCases(browser, allow, signal, behind) {
     assert.match((await act(page, 'fill', '/', 'Search', { value: 'plan' })).result, /^Filled/);
     page = JSON.parse(await run('read', '/'));
     assert.match((await act(page, 'fill', '/', 'Sort', { value: 'Old' })).result, /^Selected/);
+
+    // What a page can save as it is typed is told apart from a form that is sent and from a search.
+    page = await read('/saves');
+    const facts = async (label, action, more) => {
+        const seen = await browser.control(new URL(a + '/saves'), { action, url: a + '/saves', ...at(page, label), ...more }, signal);
+        return ['acts', 'submits', 'secret', 'harmless', 'sure', 'saves'].filter((name) => seen[name]).join(' ');
+    };
+    for (const changes of ['yes', 'no']) {
+        for (const label of ['Title', 'Notes', 'Document']) assert.match(await facts(label, 'fill', { value: 'x', changes }), /saves$/, label);
+        for (const label of ['Suche', 'City']) assert.equal(await facts(label, 'fill', { value: 'x', changes }), 'harmless sure', label);
+        assert.equal(await facts('Nummer', 'fill', { value: '4242 4242 4242 4242', changes }), 'secret harmless sure', 'a card number in any language');
+        assert.match(await facts('Weiter', 'click', { changes }), /submits/);
+    }
+    assert.equal(await facts('Public', 'click', { changes: 'no' }), '');
+    assert.equal(await facts('Weekly', 'click', { changes: 'no' }), 'harmless', 'a tick that no button sends');
 
     page = await read('/skipped');
     assert.match(page.text, /Ann: lunch[^]*Bob: plan/, 'what Chrome would draw only on the screen');

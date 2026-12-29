@@ -83,7 +83,7 @@ test('the page of a sign-in is read without its window, and what it does still a
         sure[label] = s.cards.at(-1).control.sure;
         await s.run('read', url);
     }
-    assert.deepEqual(sure, { 'Archive now': false, 'Do it': false, Other: true, 'Ana: Plan': false, Notes: true, 'Delete all': false });
+    assert.deepEqual(sure, { 'Archive now': false, 'Do it': false, Other: true, 'Ana: Plan': false, Notes: false, 'Delete all': false });
     const sent = s.requests.length;
     s.answer = ({ control }) => !control?.acts;
     await assert.rejects(s.run('click', url, { label: 'Delete all', changes: 'no' }), /declined/);

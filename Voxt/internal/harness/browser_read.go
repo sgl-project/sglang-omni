@@ -48,7 +48,7 @@ func (a *Ask) browserTarget() (fields map[string]string, u *url.URL) {
 		return nil, nil
 	}
 	for _, k := range []string{"element", "label", "value", "changes"} {
-		if _, ok := fields[k]; ok && !control {
+		if _, ok := fields[k]; ok && !control && (k != "changes" || action != "open") {
 			return nil, nil
 		}
 	}

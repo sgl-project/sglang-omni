@@ -171,7 +171,7 @@ test('on a site that the user allowed an address that only shows something is no
         s.cards.length = 0;
         const facts = [], { answer } = s;
         s.answer = (it) => { facts.push(it); };
-        await s.run('open', mail + path);
+        await s.run('open', mail + path, { changes: 'no' });
         s.answer = answer;
         assert.equal(facts[0].known, known, path);
     }
@@ -180,7 +180,7 @@ test('on a site that the user allowed an address that only shows something is no
     await s.run('read', calendar);
     let first;
     s.answer = (it) => { first ??= it; };
-    await s.run('open', mail + 'other');
+    await s.run('open', mail + 'other', { changes: 'no' });
     assert.equal(first.known, false);
 });
 

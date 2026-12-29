@@ -1,7 +1,10 @@
 package harness
 
 import (
+	"cmp"
 	"encoding/json"
+	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -23,8 +26,8 @@ type facts struct {
 	Stage   string
 	Mail    MailReview
 	Control struct {
-		Element, Label                        string // whichever of them the task gave
-		Acts, Submits, Secret, Harmless, Sure bool
+		Element, Label                               string // whichever of them the task gave
+		Acts, Submits, Secret, Harmless, Sure, Saves bool
 	}
 }
 
@@ -34,7 +37,7 @@ var (
 		"click": {"account", "known", "control"}, "fill": {"account", "known", "control"},
 		"sign_in": {"account", "stage"}, "mail_send": {"account", "mail"},
 	}
-	controlFields = []string{"element", "label", "acts", "submits", "secret", "harmless", "sure"}
+	controlFields = []string{"element", "label", "acts", "submits", "secret", "harmless", "sure", "saves"}
 	mailFields    = []string{"from", "to", "cc", "bcc", "subject", "body"}
 )
 
@@ -118,12 +121,17 @@ func (a *Ask) takeFacts(reason string) bool {
 		// Where the user signed in in Voxt's own window it asks once, also for a site that they name.
 		Reads: (f.Op == "open" || f.Op == "read") && (f.Account == "" || chrome), Clear: true, Known: f.Known,
 	}
+	a.Facts.Line = sensitivePage(u)
 	step := []string{f.Op, site, f.Account, u.String()}
 	switch f.Op {
 	case "click", "fill":
 		c := f.Control
 		a.Facts.Clear = c.Harmless && (f.Account == "" || c.Sure)
-		a.Facts.Line = c.Acts || c.Submits || c.Secret
+		if f.Op == "fill" && f.Account != "" && c.Saves {
+			// Typing is all that it does, and the user allows that for the page.
+			a.Facts.Clear, a.Facts.Page = true, trust.Place{Key: site + cmp.Or(u.EscapedPath(), "/"), Account: f.Account}
+		}
+		a.Facts.Line = a.Facts.Line || c.Acts || c.Submits || c.Secret
 		step = append(step, c.Element, c.Label, args["value"])
 	case "sign_in":
 		// Refusing the site signed out says nothing about signing in to it.
@@ -135,6 +143,17 @@ func (a *Ask) takeFacts(reason string) bool {
 	}
 	a.Facts.Step = strings.Join(step, "\x00")
 	return true
+}
+
+// "auth" also starts "author", which is no sign-in page.
+var sensitive = regexp.MustCompile(`(?i)(?:accounts?\.|log[-_]?(?:in|out|off)|sign[-_]?(?:in|up|out|off)|delete|unsubscribe|auth(?:$|[^o]|ori)|password|passkey|verify|verification|security|checkout|payment|billing|token|secret|oauth|two.factor|/mfa|/otp)`)
+
+// sensitivePage reports whether an address looks like one for signing in,
+// paying or the safety of an account. Every step there asks, also at a site
+// that the user named or allowed.
+func sensitivePage(u *url.URL) bool {
+	query, err := url.QueryUnescape(u.RawQuery)
+	return err != nil || sensitive.MatchString(u.Host+u.Path) || sensitive.MatchString(query) || sensitive.MatchString(u.Fragment)
 }
 
 // takeApp is the same for the Mac app tool, whose reasons name no facts. Only

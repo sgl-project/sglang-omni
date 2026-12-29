@@ -8,16 +8,17 @@ const page = (raw) => {
 };
 
 export function createKnown() {
-  const addresses = new Set(), paths = new Set(), sources = new Set(), changing = new Set();
+  const addresses = new Set(), named = new Set(), paths = new Set(), sources = new Set(), changing = new Set();
   let words = '';
   const bare = (url) => page(url)?.replace(/[?#].*$/, '');
   const path = (url) => url.origin + url.pathname.replace(/\/+$/, '');
   const only = (source) => [...sources].every((one) => one === source);
   const inWords = (text) => !!text?.trim() && words.includes(text.trim());
+  const said = (url) => !!page(url) && (page(url) === new URL(url).origin + '/' || named.has(page(url)));
   return {
     more({ words: text = '', selection }) {
       words += '\n' + text;
-      for (const [found] of text.matchAll(/https?:\/\/[^\s"'<>，。！？、；：）】」》]+/gi)) addresses.add(page(found.replace(/[.,;:!?)\]}]+$/, '')));
+      for (const [found] of text.matchAll(/https?:\/\/[^\s"'<>，。！？、；：）】」》]+/gi)) named.add(page(found.replace(/[.,;:!?)\]}]+$/, '')));
       if (selection) sources.add('selection');
     },
     // Private content came from source. For a page that is its origin, a space and the account.
@@ -26,8 +27,9 @@ export function createKnown() {
     only,
     // An address that was opened, or that a page listed.
     add: (url) => { addresses.add(page(url)); paths.add(bare(url)); },
-    // The front page of a site says nothing.
-    address: (url) => !!page(url) && (page(url) === new URL(url).origin + '/' || addresses.has(page(url))),
+    // The user wrote this address. The front page of a site says nothing.
+    said,
+    address: (url) => said(url) || addresses.has(page(url)),
     // The same page as one of them, whatever it is asked for.
     visited: (url) => !!page(url) && paths.has(bare(url)),
     // An address that a page named as something that acts, such as "Cancel order", also if it is listed as harmless elsewhere.

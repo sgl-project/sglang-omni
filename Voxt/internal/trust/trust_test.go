@@ -163,3 +163,33 @@ func TestRefusedPlace(t *testing.T) {
 		t.Error("the user cannot ask for it again")
 	}
 }
+
+// Typing on a page is a choice of its own. Refusing it does not close the site.
+func TestTypingOnAPage(t *testing.T) {
+	task, typing := New(), at(siteA)
+	typing.Reads, typing.Page, typing.Step = false, Place{Key: siteA + "/note"}, "type"
+	if v := task.Decide(typing); v.Do != Ask || !v.Offer || v.Page {
+		t.Fatalf("a site that is not allowed: %+v", v)
+	}
+	task.Granting()(typing.Place)
+	if v := task.Decide(typing); v.Do != Ask || !v.Offer || !v.Page {
+		t.Fatalf("%+v", v)
+	}
+	task.Refuse(typing, true)
+	typing.Step = "type more"
+	if v := task.Decide(typing); v.Do != Refuse || v.Why != Away || task.Decide(at(siteA)).Do != Allow {
+		t.Fatalf("%+v", v)
+	}
+	task.Granting()(typing.Page)
+	if task.Decide(typing).Do != Allow {
+		t.Fatal("not allowed")
+	}
+	if typing.Line = true; task.Decide(typing).Do != Ask {
+		t.Fatal("the page covers what always asks")
+	}
+	typing.Line = false
+	task.Revoke()
+	if task.Decide(typing).Do == Allow {
+		t.Fatal("not revoked")
+	}
+}

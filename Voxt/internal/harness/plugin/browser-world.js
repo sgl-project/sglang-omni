@@ -113,6 +113,12 @@
         return JSON.stringify(draft);
     }
 
+    // A card number by its check digit, whatever language its field is named in.
+    const cardNumber = (text) => {
+        const digits = text.replace(/[\s-]/g, '');
+        return /^\d{13,19}$/.test(digits) && [...digits].reverse().reduce((sum, d, i) => sum + (i % 2 ? [0, 2, 4, 6, 8, 1, 3, 5, 7, 9][d] : +d), 0) % 10 === 0;
+    };
+
     // States what is seen of a control, and never whether using
     // it is allowed: acts, submits and secret always ask, and so does whatever is
     // not seen to be harmless. The model has said that the step changes nothing if
@@ -135,18 +141,21 @@
             const said = texts.map((s) => s?.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '')).filter(Boolean);
             return said.length > 0 && said.every((s) => only.test(s));
         };
-        const seen = { acts: false, submits: false, secret: false, harmless: false, sure: false };
+        const seen = { acts: false, submits: false, secret: false, harmless: false, sure: false, saves: false };
+        const finds = /\bsearch|\bquery\b|\bq\b|\bfind\b|\bfilter|keyword|搜索|搜寻|查找|查询|筛选|关键[字词]/i;
         if (action === 'fill') {
             const list = node.tagName === 'SELECT', rich = node.isContentEditable;
             // Submitting it asks. A site could collect a number like these before that.
-            seen.secret = /card.?(?:num|no\b)|\bcv[vc]\b|\biban\b|account.?num|routing|\bssn\b|social.?security|passport|passcode|\botp\b|one.?time|verification.?code|\b(?:pin|token|secret|api.?key)\b|卡号|账号|帳號|证件|身份证|护照|验证码|密码|密钥/i.test(names(node));
+            seen.secret = /card.?(?:num|no\b)|\bcv[vc]\b|\biban\b|account.?num|routing|\bssn\b|social.?security|passport|passcode|\botp\b|one.?time|verification.?code|\b(?:pin|token|secret|api.?key)\b|卡号|账号|帳號|证件|身份证|护照|验证码|密码|密钥/i.test(names(node)) || cardNumber(value);
             // A list or a rich text can be saved at once, without a button.
             seen.acts = !!(list || rich) && (acting(names(node)) || (list && (acting(value) ||
                 [...node.options].some((o) => o.text.replace(/\s+/g, ' ').trim().slice(0, 60) === value && acting(o.label + '\n' + o.value)))));
             seen.harmless = !(list || rich) || harmless || (rich && !!mine);
             // The whole label of a list, as "Who can view this" is a setting.
-            seen.sure = !list || waits() || plain([...[...node.labels ?? []].map((l) => l.innerText), node.getAttribute('aria-label'), node.title],
-                /^(?:(?:sort|filter|order)(?: by\b.*)?|sort order|show|view|(?:(?:items|results|rows) )?per page|排序(?:方式)?|筛选|显示|每页(?:显示|条数)?)$/i);
+            seen.sure = waits() || (!list && (node.type === 'search' || !!around(node, '[role=search]') || finds.test(names(node)))) || (list && plain([...[...node.labels ?? []].map((l) => l.innerText), node.getAttribute('aria-label'), node.title],
+                /^(?:(?:sort|filter|order)(?: by\b.*)?|sort order|show|view|(?:(?:items|results|rows) )?per page|排序(?:方式)?|筛选|显示|每页(?:显示|条数)?)$/i));
+            // Any other text can be saved as it is typed, as in a note, a document or the draft of a message.
+            seen.saves = !list && !seen.sure;
             return seen;
         }
         const says = [node.innerText, node.value, node.title, names(node), label(node)].join('\n');
@@ -185,7 +194,6 @@
         const form = node.form ?? around(node, '[role=dialog]') ?? around(node, 'form');
         if (!form || picks) return seen;
         // A button in a form sends it, unless the form is seen to be a search.
-        const finds = /\bsearch|\bquery\b|\bq\b|\bfind\b|\bfilter|keyword|搜索|搜寻|查找|查询|筛选|关键[字词]/i;
         const texts = all('input:not([type]),input[type=text],input[type=search]', form);
         // A field named "action" hides the form's own.
         const search = form.method === 'get' && typeof form.action === 'string' && new URL(form.action, location.href).origin === location.origin &&

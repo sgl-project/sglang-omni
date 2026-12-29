@@ -885,7 +885,7 @@ test('in a signed-in window a harmless label and the word of the model are not e
         [button('Details', { 'aria-expanded': 'false' }), act, act], [button('Shipped', { role: 'tab' }), act, act], [button('Options', { 'aria-haspopup': 'menu' }), act, act],
         [node('tr', { role: 'row' }, 'Alice Lunch on Friday', { cursor: 'pointer' }), act, act], [node('div', { role: 'option' }, 'Done'), ask, act],
         [link('#detail'), act, act], [link('#'), ask, act],
-        [node('textarea', { 'aria-label': 'Notes' }, '', { type: 'textarea', value: '' }), act, act, { action: 'fill', value: 'Hello' }], [link('#/orders/5/cancel'), ask, act],
+        [node('textarea', { 'aria-label': 'Notes' }, '', { type: 'textarea', value: '' }), ask, act, { action: 'fill', value: 'Hello' }], [node('textarea', { 'aria-label': 'Notes' }, '', { type: 'textarea', value: '', form: form([send]) }), act, act, { action: 'fill', value: 'Hello' }], [link('#/orders/5/cancel'), ask, act],
         [link('#/%E8%AE%A2%E5%8D%95/42/%E5%88%A0%E9%99%A4'), ask, act], [link('#/orders/5/%63ancel'), ask, act], [link('#100%'), ask, act],
         [node('input', { type: 'button', title: 'Next page' }, '', { type: 'button', value: 'Open', title: 'Next page' }), ask, act],
         [node('input', { type: 'button' }, '', { type: 'button', value: 'Next page' }), act, act], [button('Search'), act, act], [button('搜索'), act, act],
@@ -936,10 +936,38 @@ test('in a signed-in window a link that changes something is not covered by the 
     for (const [path, reason] of [['/orders/5/cancel', ''], ['/removeItem/7', ''], ['/orders/5/run', ''], ['/orders/5', ' known']]) {
         s.approve = undefined;
         const before = tool.reasons.length;
-        await tool.run({ action: 'open', url: 'https://shop.example' + path });
+        await tool.run({ action: 'open', url: 'https://shop.example' + path, changes: 'no' });
         assert.equal(tool.reasons[before], 'open https://shop.example' + reason);
-        await tool.run({ action: 'open', url: at });
+        await tool.run({ action: 'open', url: at, changes: 'no' });
     }
+});
+
+test('in a signed-in window the model judges a link by its words, in any language', async () => {
+    const at = 'https://shop.example/orders', labels = ['削除', '삭제', 'Eliminar', 'Löschen', 'Удалить', 'حذف'];
+    const links = labels.flatMap((label, i) => [
+        node('a', { href: `${at}/${i}/text` }, label), node('a', { href: `${at}/${i}/aria`, 'aria-label': label }), node('a', { href: `${at}/${i}/title` }, '', { title: label }),
+        node('a', { href: `${at}/${i}/icon` }, '', { querySelector: selector => selector === 'svg title' ? { textContent: label } : null }),
+    ]).concat(node('a', { href: at + '/nameless' }));
+    const turn = {}, s = fixture(true), tool = toolFor(s, turn), cards = [];
+    s.facts = facts => cards.push(facts);
+    s.world.origin = 'https://shop.example';
+    s.document.querySelectorAll = selector => selector === 'video' ? [] : links;
+    turn.known.more({ words: 'Read ' + at + '/named' });
+    await tool.run({ action: 'sign_in', url: at });
+    await tool.run({ action: 'read', url: at });
+    const known = async (path, changes) => {
+        const n = cards.length;
+        await tool.run({ action: 'open', url: at + path, ...(changes ? { changes } : {}) });
+        return cards[n].known;
+    };
+    for (let i = 0; i < labels.length; i++) for (const kind of ['text', 'aria', 'title', 'icon']) {
+        await assert.rejects(known(`/${i}/${kind}`), /Say in changes/, 'the model did not judge it');
+        assert.equal(await known(`/${i}/${kind}`, 'yes'), false, labels[i] + kind);
+        assert.equal(await known(`/${i}/${kind}`, 'no'), true);
+    }
+    assert.equal(await known('/nameless', 'no'), false, 'nothing to judge it by');
+    assert.equal(await known('/named'), true, 'the user wrote it');
+    tool.end();
 });
 
 test('reading an unchanged page again waits for it, and an open is never repeated', async () => {
@@ -968,7 +996,7 @@ test('after a sign-in only its own site with its own content is known', async ()
     // The private content came from this account alone.
     const filled = await last({ action: 'fill', url, element: '1', value: 'words of the letter' });
     assert.deepEqual([filled.op, filled.account, filled.known, filled.control.sure], ['fill', account, true, true]);
-    const asked = async url => { const n = cards.length; await tool.run({ action: 'open', url }).catch(() => {}); return cards[n]; };
+    const asked = async url => { const n = cards.length; await tool.run({ action: 'open', url, changes: 'no' }).catch(() => {}); return cards[n]; };
     assert.equal((await asked(origin + '/mail/2')).known, true, 'the page listed it');
     assert.equal((await asked(origin + '/mail/?q=made+up')).known, true, 'a search on a page that was read');
     assert.equal((await asked(origin + '/mail/?to=made+up')).known, false);
