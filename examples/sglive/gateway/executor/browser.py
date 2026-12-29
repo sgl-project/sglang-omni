@@ -1630,20 +1630,26 @@ class BrowserActions:
                     )
                     element = handle.as_element()
                     if element is None:
-                        await handle.dispose()
+                        with suppress(PlaywrightError):
+                            await handle.dispose()
                         return await frame.evaluate(CLICKED_CONTROL_JS, [x, y])
                     try:
                         inner = await element.content_frame()
                         if inner is None:
                             return None
-                        x, y = await element.evaluate(
+                        coords = await element.evaluate(
                             "(frame,[x,y])=>{const rect=frame.getBoundingClientRect();"
+                            "if(!rect.width||!rect.height)return null;"
                             "return [(x-rect.left)*frame.offsetWidth/rect.width-frame.clientLeft,"
                             "(y-rect.top)*frame.offsetHeight/rect.height-frame.clientTop]}",
                             [x, y],
                         )
+                        if coords is None:
+                            return None
+                        x, y = coords
                     finally:
-                        await handle.dispose()
+                        with suppress(PlaywrightError):
+                            await handle.dispose()
                     frame = inner
         except (PlaywrightError, TimeoutError):
             return None
