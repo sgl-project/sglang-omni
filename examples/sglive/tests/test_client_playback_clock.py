@@ -1777,6 +1777,34 @@ console.log(JSON.stringify([getElement("taskResult").textContent,
             self.run_client_harness(MIC_CONTROL_SCENARIO_JS), {"passed": True}
         )
 
+    def test_a_second_microphone_stops_opening_and_explains_why(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({data: JSON.stringify(event)});
+let finish;
+const track = { stopped: false, stop() { this.stopped = true; } };
+sandbox.navigator = { mediaDevices: { getUserMedia: () => new Promise(resolve => { finish = resolve; }) } };
+async function run() {
+  activeWs.onopen();
+  const opening = getElement("mic").onclick();
+  emit({type: "mic_control", active: false, reason: "microphone_in_use"});
+  finish({getTracks: () => [track]});
+  await opening;
+  assert.equal(track.stopped, true);
+  assert.match(getElement("micStatus").textContent, /另一个页面/);
+  assert.equal(getElement("mic").disabled, false);
+  assert.equal(getElement("text").disabled, false);
+  assert.equal(sent.at(-1).active, false);
+  console.log(JSON.stringify({passed: true}));
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+            ),
+            {"passed": True},
+        )
+
     def test_microphone_pause_clears_pending_speech_and_preserves_task(self) -> None:
         self.assertEqual(
             self.run_client_harness(

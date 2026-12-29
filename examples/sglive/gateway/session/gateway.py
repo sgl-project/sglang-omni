@@ -169,9 +169,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.bar_cleanup: asyncio.Task | None = None
         # In browser mode: the pages on this computer, oldest first; the bar opens the microphone of the first.
         self.local_pages: list[WebSocket] = []
-        self.open_microphones: set[WebSocket] = set()
-        # The page that the bar asked to open its microphone, until it answers or leaves.
-        self.asked_page: WebSocket | None = None
+        # The page opening or using the microphone. All pages share one speech clock.
+        self.microphone_page: WebSocket | None = None
+        # A rejected page can still have audio in flight until it reports that it stopped.
+        self.refused_microphones: set[WebSocket] = set()
         self.task_event: dict[str, object] | None = None
         # The height of the browser's own bars above the page, where the bar can show the pointer of the agent.
         self.page_top: float | None = None

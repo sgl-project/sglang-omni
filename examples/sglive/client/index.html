@@ -155,6 +155,7 @@ const TEXTS = {
     microphoneOffCanType: "麦克风已关闭 · 可以继续输入文字",
     microphoneOpening: "正在打开麦克风 · 如有提示，请允许浏览器访问麦克风",
     microphoneOn: "麦克风已开启 · 可以随时暂停监听",
+    microphoneInUse: "另一个页面正在使用麦克风。请先在那个页面暂停监听。",
     microphoneUnplugged: "麦克风已断开，请检查输入设备后重试。",
     microphoneNotAllowed: "请在 SGLive 网页点击麦克风按钮，允许浏览器访问麦克风。",
     microphoneNotFound: "未找到麦克风，请检查输入设备。",
@@ -281,6 +282,7 @@ const TEXTS = {
     microphoneOffCanType: "Microphone off · You can still type",
     microphoneOpening: "Opening the microphone · Allow the browser to use it if asked",
     microphoneOn: "Microphone on · You can pause listening at any time",
+    microphoneInUse: "Another page is using the microphone. Pause listening on that page first.",
     microphoneUnplugged: "The microphone was disconnected. Check it and try again.",
     microphoneNotAllowed: "Click the microphone button on the SGLive page and allow the browser to use the microphone.",
     microphoneNotFound: "No microphone found. Check your input device.",
@@ -870,7 +872,10 @@ ws.onmessage = (message) => {
       if ($("heard").textContent === "…") showText($("heard"), () => "—");
     }
   }
-  if (e.type === "mic_control") return setMicActive(e.active === true);
+  if (e.type === "mic_control") {
+    if (e.reason === "microphone_in_use") return releaseMic(() => texts.microphoneInUse);
+    return setMicActive(e.active === true);
+  }
   if (e.type === "session_end") { disconnect(); ws.close(); return; }
   if (e.type === "frame") {
     if (!previewEnabled) return;

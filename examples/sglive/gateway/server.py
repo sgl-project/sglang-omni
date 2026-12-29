@@ -390,15 +390,20 @@ async def client_socket(socket: WebSocket) -> None:
             ):
                 break
             elif message.get("bytes") is not None:
-                await gateway.on_mic(message["bytes"])
+                if socket in gateway.refused_microphones or (
+                    gateway.microphone_page is not None
+                    and gateway.microphone_page is not socket
+                ):
+                    continue
+                else:
+                    await gateway.on_mic(message["bytes"])
             else:
                 event = json.loads(message["text"])
                 received = time.perf_counter()
                 if event["type"] == "mic_state":
-                    if DESKTOP or gateway.changes_microphone(socket, event):
-                        await gateway.receive_mic_state(event)
-                    else:
-                        pass
+                    await gateway.receive_mic_state(
+                        event, page=None if DESKTOP else socket
+                    )
                 elif event["type"] == "stop":
                     await gateway.stop("button", received)
                 elif (
@@ -471,12 +476,13 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.local_pages.remove(socket)
         else:
             pass
-        if (
-            not DESKTOP
-            and gateway.changes_microphone(socket, {"active": False})
-            and gateway.clients
-        ):
-            await gateway.receive_mic_state({"active": False})
+        gateway.refused_microphones.discard(socket)
+        if gateway.microphone_page is socket:
+            gateway.microphone_page = None
+            if gateway.clients:
+                await gateway.receive_mic_state({"active": False})
+            else:
+                pass
         else:
             pass
         if sender is not None:
