@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 import torch
 
+from sglang_omni.models.zonos3.backbone_kernels import select_experts
 from sglang_omni.models.zonos3.sampling_kernels import (
     NO_CODE,
     philox_uniform,
@@ -118,3 +119,18 @@ def test_cpu_draw_penalizes_the_codes_its_window_holds() -> None:
 
     assert first.eq(5).all()
     assert second.eq(9).all()
+
+
+def test_cpu_expert_selection_breaks_ties_by_id_and_renormalizes() -> None:
+    router_logits = torch.tensor([[1.0, 3.0, 3.0, 0.0], [0.0, 0.0, 2.0, 5.0]])
+    balancing_biases = torch.tensor([0.0, 0.0, 0.0, 4.0])
+
+    weights, ids = select_experts(
+        router_logits, balancing_biases, top_k=2, is_chat_format=False
+    )
+
+    assert ids.dtype == torch.int32
+    assert ids.tolist() == [[1, 2], [2, 3]]
+    probabilities = torch.softmax(router_logits, dim=1)
+    expected = probabilities.gather(1, ids.long())
+    assert torch.allclose(weights, expected / expected.sum(dim=1, keepdim=True))

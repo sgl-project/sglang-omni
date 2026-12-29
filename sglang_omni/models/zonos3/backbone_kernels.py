@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Triton kernels of the Zonos3 backbone: the attention residual's mixes of sublayer outputs, over every earlier output or over completed blocks plus the running one, and the MoE expert selection."""
+"""Triton kernels of the Zonos3 backbone: the attention residual's mixes of sublayer outputs, over every earlier output or over completed blocks plus the running one, and the MoE expert selection. CPU tensors take the same math in torch."""
 
 from __future__ import annotations
 
@@ -587,6 +587,22 @@ def select_experts(
     is_chat_format: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Float32 expert weights and int32 expert ids [tokens, top_k] of float32 router_logits [tokens, experts]."""
+    if router_logits.is_cpu:
+        biased_logits = router_logits - balancing_biases
+        # A stable sort keeps the lower expert id first on ties.
+        expert_ids = torch.sort(
+            torch.where(biased_logits.isfinite(), biased_logits, 0.0),
+            dim=1,
+            descending=True,
+            stable=True,
+        ).indices[:, :top_k]
+        expert_weights = torch.softmax(router_logits, dim=1).gather(1, expert_ids)
+        return (
+            expert_weights / expert_weights.sum(dim=1, keepdim=True),
+            expert_ids.to(torch.int32),
+        )
+    else:
+        pass
     token_count, expert_count = router_logits.shape
     assert router_logits.is_contiguous()
     assert expert_count == triton.next_power_of_2(expert_count)
