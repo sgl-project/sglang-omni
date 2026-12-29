@@ -180,6 +180,7 @@ const TEXTS = {
     answerReceived: "回答已收到",
     questionEnded: "问题已结束，输入已保留，请编辑后重新发送",
     questionChanged: "问题已更新，输入已保留，请检查问题并编辑后发送",
+    dictationChanged: "听写状态已变化，输入已保留，请编辑后重新发送",
     dictationNotHeard: "未能识别上一句，输入已保留，请检查后重新发送",
     errorOccurred: "出现错误",
     sessionEndedReload: "会话已结束 · 刷新页面可重新连接",
@@ -308,6 +309,7 @@ const TEXTS = {
     answerReceived: "Answer received",
     questionEnded: "The question is closed. Your text is kept: edit it and send it again.",
     questionChanged: "The question has changed. Your text is kept: check the question, then edit and send it.",
+    dictationChanged: "Dictation changed. Your text was kept. Edit it before sending again.",
     dictationNotHeard: "Could not recognize the last sentence. Your text is kept. Check it and send again.",
     errorOccurred: "Something went wrong",
     sessionEndedReload: "Session ended · Reload the page to reconnect",
@@ -393,7 +395,7 @@ const ttsSources = new Set();
 let activeSpeechId = 0, stoppedSpeechId = 0;
 let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
 let hasSpeechText = false;
-let pendingDictation = null;
+let dictationId = 0, pendingDictation = null;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
 let confirmationId = null, draftTarget = null;
@@ -856,23 +858,14 @@ ws.onopen = () => {
 ws.onmessage = (message) => {
   if (ended) return;
   const e = JSON.parse(message.data);
-  const notHeard = e.type === "error" || e.type === "ignored";
-  const keptDraft = notHeard && pendingDictation?.submitted;
-  if (pendingDictation) {
-    const { heard, submitted } = pendingDictation;
-    if (notHeard || e.new_speech || ["speech_started", "task", "stopped", "session_state", "ready"].includes(e.type)
-        || (e.type === "assistant_message" && e.kind === "question") || (e.type === "mic_state" && !e.active)) {
-      pendingDictation = null;
-    } else if (e.type === "user_text" && !e.partial) {
-      // Only a final speech caption belongs to this sentence. Typed replacements and spoken Stop have no caption ID.
-      if (e.caption_id == null) pendingDictation = null;
-      else pendingDictation.heard = true;
-    } else if (e.type === "dictation" || (heard && e.type === "done" && e.dictation)) {
-      pendingDictation = null;
-      const completed = e.type === "dictation" ? !e.on : e.status === "completed";
-      if (heard && completed && submitted && submitted === $("text").value.trim()
-          && connected() && pendingQuestionId === null && draftTarget === inputTarget()) sendText(submitted);
-    }
+  if (e.type === "dictation_resolved") {
+    if (!pendingDictation || pendingDictation.turn !== e.dictation_turn) return;
+    const { submitted } = pendingDictation;
+    pendingDictation = null;
+    if (!submitted || submitted !== $("text").value.trim() || !connected() || pendingQuestionId !== null) return;
+    if (e.status === "completed") sendText(submitted);
+    else if (e.status === "failed") showText($("voiceState"), () => texts.dictationNotHeard);
+    return;
   }
   if (e.type === "ready") browserSession = e.screen === "browser";
   if (e.type === "session_state") {
@@ -969,17 +962,13 @@ ws.onmessage = (message) => {
     return;
   }
   if (e.type === "speech_started") {
+    pendingDictation = null;
     pendingSpeech = true;
     hasSpeechText = false;
     showText($("heard"), () => "…");
     showText($("voiceState"), listeningLabel);
   }
-  if (e.type === "speech_stopped" && pendingSpeech) {
-    if (!hasSpeechText) showText($("voiceState"), () => texts.phases.recognizing);
-    if (browserSession && dictating && !e.discarded && pendingQuestionId === null) {
-      pendingDictation = { heard: false, submitted: null };
-    }
-  }
+  if (e.type === "speech_stopped" && pendingSpeech && !hasSpeechText) showText($("voiceState"), () => texts.phases.recognizing);
   if (e.type === "user_text") {
     if (pendingSpeech) hasSpeechText = Boolean(e.text);
     showText($("heard"), () => e.text || "—");
@@ -999,6 +988,10 @@ ws.onmessage = (message) => {
   }
   if (e.type === "task") startTask(e);
   if (e.type === "dictation") {
+    if (e.on && !dictating) {
+      dictationId++;
+      pendingDictation = null;
+    }
     dictating = Boolean(e.on);
     if (!e.new_speech) pendingSpeech = false;
     if (e.on) {
@@ -1008,6 +1001,7 @@ ws.onmessage = (message) => {
     } else if (taskRoute === "dictation" && taskActive) finishTask("completed", () => texts.dictationEnded, undefined, e.new_speech);
     if (!e.new_speech) showText($("voiceState"), () => e.on ? texts.dictating : texts.dictationEnded);
   }
+  if (e.dictation_turn != null) pendingDictation = { turn: e.dictation_turn, submitted: null };
   if (e.type === "action_started") {
     updateAgentPoint(e.px, true);
     finishPending("cancelled");
@@ -1131,14 +1125,14 @@ ws.onmessage = (message) => {
     pendingSpeech = false;
   }
   if (e.type === "front_ready") showText($("status"), () => texts.voiceModelReady);
-  if (keptDraft) showText($("voiceState"), () => texts.dictationNotHeard);
 };
 
 $("stop").onclick = stopAll;
 addEventListener("keydown", (e) => { if (e.key === "Escape") stopAll(); });
 function inputTarget() {
   if ($("confirm").style.display === "block") return `confirm:${confirmationId}`;
-  return pendingQuestionId === null ? "command" : `question:${pendingQuestionId}`;
+  if (pendingQuestionId !== null) return `question:${pendingQuestionId}`;
+  return dictating ? `dictation:${dictationId}` : "command";
 }
 function sendText(text) {
   send(pendingQuestionId === null ? { type: "text", text } : { type: "question_response", id: pendingQuestionId, text });
@@ -1155,9 +1149,10 @@ $("textform").onsubmit = (e) => {
   if (!text || !connected()) return;
   const target = inputTarget();
   if (draftTarget !== null && draftTarget !== target) {
-    showText($("voiceState"), () => target === "command" ? texts.questionEnded : texts.questionChanged);
+    const changedDictation = target.startsWith("dictation:") || draftTarget.startsWith("dictation:");
+    showText($("voiceState"), () => changedDictation ? texts.dictationChanged : target === "command" ? texts.questionEnded : texts.questionChanged);
     return;
-  } else if (pendingDictation && pendingQuestionId === null) {
+  } else if (pendingDictation && target.startsWith("dictation:")) {
     pendingDictation.submitted = text;
   } else {
     sendText(text);

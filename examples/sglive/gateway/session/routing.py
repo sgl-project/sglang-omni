@@ -2197,9 +2197,14 @@ class Routing:
             await self.broadcast(
                 {"type": "dictation", "on": True, "typing": bool(text)}
             )
+        turn = self.dictation_turn
+        if turn is not None and turn.job is not asyncio.current_task():
+            turn = None
         try:
             untyped = None
             if not text:
+                if turn is not None:
+                    turn.completed = True
                 return True
             elif not entering:
                 if (
@@ -2243,6 +2248,8 @@ class Routing:
                 ):
                     break
                 actions.pop(0)
+            if turn is not None:
+                turn.completed = not actions
         finally:
             if leaving and self.dictating:
                 self.dictating, self.typed_target = False, None
@@ -2518,6 +2525,7 @@ class Routing:
         }
         await self.hooks.on_executor_event(done)
         await self.broadcast(done)
+        return result["status"] == "succeeded"
 
     async def act_on_client(self, action: dict) -> tuple[str, str]:
         outcome, message = client_result(await self.tabs.page.act(action))

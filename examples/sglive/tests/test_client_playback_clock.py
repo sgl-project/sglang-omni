@@ -1518,8 +1518,29 @@ console.log(JSON.stringify([first, rows()]));
             ],
         )
 
-    def test_submitted_text_waits_for_the_end_of_a_dictated_sentence(self) -> None:
-        """Submitting during recognition used to cancel the spoken end of dictation and type the command."""
+    def test_unsent_draft_stays_with_its_dictation(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const field = getElement("text");
+const dictate = on => activeWs.onmessage({ data: JSON.stringify({ type: "dictation", on }) });
+for (const transitions of [[true], [false, true], [false]]) {
+  field.value = "保留";
+  field.oninput();
+  transitions.forEach(dictate);
+  getElement("textform").onsubmit({ preventDefault() {} });
+  assert.equal(sent.length, 0);
+  assert.equal(field.value, "保留");
+}
+console.log(JSON.stringify({ passed: true }));
+"""
+            ),
+            {"passed": True},
+        )
+
+    def test_only_the_submitted_dictation_turn_can_release_a_draft(self) -> None:
+        """A caption or an earlier action ending cannot decide how to use the submitted text."""
         self.assertEqual(
             self.run_client_harness(
                 r"""
@@ -1528,38 +1549,27 @@ const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
 const field = getElement("text");
 const edit = text => { field.value = text; field.oninput(); };
 const submit = () => getElement("textform").onsubmit({ preventDefault() {} });
-const pending = () => {
-  emit({ type: "speech_started" });
-  emit({ type: "speech_stopped" });
-  edit("向左");
-  submit();
-  submit();
-  assert.equal(field.value, "向左");
-  assert.equal(sent.length, 0);
-};
+const end = turn => emit({ type: "speech_stopped", dictation_turn: turn });
+const resolve = (turn, status = "completed") => emit({ type: "dictation_resolved", dictation_turn: turn, status });
 emit({ type: "ready", screen: "browser" });
-emit({ type: "speech_started" });
-emit({ type: "speech_stopped" });
-edit("全选");
-submit();
-assert.deepEqual(sent.splice(0), [{ type: "text", text: "全选" }]);
-emit({ type: "dictation", on: true });
-emit({ type: "speech_started" });
+emit({ type: "dictation", on: true, dictation_turn: 1 });
 edit("正文");
 submit();
+submit();
+emit({ type: "user_text", partial: false, text: "上一句", caption_id: 1 });
+emit({ type: "done", dictation: true, status: "completed" });
+resolve(0);
+assert.equal(field.value, "正文");
+assert.equal(sent.length, 0);
+resolve(1);
+resolve(1);
 assert.deepEqual(sent.splice(0), [{ type: "text", text: "正文" }]);
-pending();
-emit({ type: "done", dictation: true, status: "completed" });
-assert.equal(sent.length, 0);
-emit({ type: "user_text", partial: false, text: "今天开会", caption_id: 1 });
-assert.equal(sent.length, 0);
-emit({ type: "done", dictation: true, status: "completed" });
-assert.deepEqual(sent.splice(0), [{ type: "text", text: "向左" }]);
-assert.equal(field.value, "");
-pending();
-emit({ type: "user_text", partial: false, text: "结束听写", caption_id: 2 });
-assert.equal(sent.length, 0);
+end(2);
+field.value = "向左"; // Autofill can set the value without firing input.
+submit();
 emit({ type: "dictation", on: false });
+assert.equal(sent.length, 0);
+resolve(2);
 assert.deepEqual(sent.splice(0), [{ type: "text", text: "向左" }]);
 edit("全选");
 submit();
@@ -1570,7 +1580,7 @@ console.log(JSON.stringify({ passed: true }));
             {"passed": True},
         )
 
-    def test_a_cancelled_dictation_submit_keeps_the_draft(self) -> None:
+    def test_cancelled_or_failed_dictation_keeps_the_browser_draft(self) -> None:
         self.assertEqual(
             self.run_client_harness(
                 r"""
@@ -1579,24 +1589,28 @@ const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
 const field = getElement("text");
 const edit = text => { field.value = text; field.oninput(); };
 emit({ type: "ready", screen: "browser" });
-for (const reason of ["error", "ignored", "edit", "unsent", "stop", "voice", "session", "speech", "disconnect"]) {
+let turn = 0;
+for (const reason of ["failed", "cancelled", "edit", "unsent", "stop", "restart", "speech", "disconnect"]) {
   emit({ type: "dictation", on: true });
-  emit({ type: "speech_started" });
-  emit({ type: "speech_stopped" });
+  emit({ type: "speech_stopped", dictation_turn: ++turn });
   edit("保留");
   if (reason !== "unsent") getElement("textform").onsubmit({ preventDefault() {} });
   if (reason === "edit") { edit("修改"); edit("保留"); }
   if (reason === "stop") getElement("stop").onclick();
-  if (reason === "session") emit({ type: "session_state", connected: false });
   if (reason === "speech") emit({ type: "speech_started" });
   if (reason === "disconnect") activeWs.close();
-  if (reason === "error" || reason === "ignored") {
-    emit({ type: reason, reason: "no_speech", terminal: true });
-    assert.match(getElement("voiceState").textContent, /保留/);
+  if (reason === "restart") {
+    emit({ type: "dictation", on: false });
+    emit({ type: "dictation", on: true });
   }
-  if (reason === "voice") emit({ type: "user_text", text: "停", partial: false });
-  else emit({ type: "user_text", text: "结束听写", partial: false, caption_id: 3 });
-  emit({ type: "dictation", on: false });
+  if (reason === "cancelled") emit({ type: "user_text", text: "关掉听写", partial: false, caption_id: 2 });
+  const status = ["failed", "cancelled"].includes(reason) ? reason : "completed";
+  emit({ type: "dictation_resolved", dictation_turn: turn, status });
+  if (reason === "cancelled") {
+    emit({ type: "dictation", on: false });
+    emit({ type: "stopped", reason: "button" });
+  }
+  if (reason === "failed") assert.match(getElement("voiceState").textContent, /保留/);
   assert.equal(field.value, "保留", reason);
   assert.equal(sent.filter(e => e.type === "text").length, 0, reason);
 }
