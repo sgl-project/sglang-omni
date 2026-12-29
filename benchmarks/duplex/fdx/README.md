@@ -67,6 +67,8 @@ The client checks deployment support at creation and verifies the effective
 session grant. Unsupported or downgraded arms fail. Requested and effective
 settings appear in session results and run.json. Keep the deployment, models,
 prompts, recordings and scoring settings fixed across arms.
+The client checks the requested arm before starting scored sessions. Use a
+fresh output directory for each experiment.
 
 Legacy follows Orb's turn-based behavior by dropping the previous response's
 queued audio when a new response opens. Speech-start alone does not cut
@@ -84,6 +86,10 @@ Transport stalls are tracked separately from intentional holds. The simulator
 has no browser jitter buffer, device latency or acoustic echo. Server response
 retirement can limit interruption control over audio still queued locally.
 The client does not infer semantic interruption decisions from ASR text.
+Cascade injection waits for voiced playback at the actual send boundary and
+records the response targeted by U2. Diagnostics use that response and exclude
+events after input observation ends. Each hold has its own recovery interval.
+The report separates observed outcomes and eligible recovery episodes by version.
 
 Validation covers CPU playback and protocol mocks. Real-model quality and CI
 calibration require matched accelerator runs.

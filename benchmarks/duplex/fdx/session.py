@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -40,6 +41,7 @@ class SessionResult(TypedDict, total=False):
     inject_error_ms: float
     u2_start_s: float
     u2_end_s: float
+    u2_response_id: str
     late_unit_rate: float | None
     late_output_s: float
     output_packets: int
@@ -79,6 +81,10 @@ async def collect_outputs(
         response_id = output_event.response_id
         if output_event.kind == "created":
             previous = playback.open_response(response_id, now_s)
+            if previous and control_events is not None:
+                control_events.append(
+                    dict(command="replaced", response_id=previous, t_s=now_s)
+                )
             trace.record(
                 "output_control",
                 command="created",
@@ -97,7 +103,7 @@ async def collect_outputs(
                 resumed = playback.resume_response(response_id, now_s)
                 for segment in resumed:
                     trace.record(
-                        "output_audio",
+                        "output_rescheduled",
                         response_id=response_id,
                         play_start_s=segment.start_s,
                         dur_s=len(segment.samples) / segment.sample_rate_hz,
@@ -119,7 +125,13 @@ async def collect_outputs(
                 continue
         if output_event.kind == "cancel" and control_events is not None:
             control_events.append(
-                dict(command="cancelled", response_id=response_id, t_s=now_s)
+                dict(
+                    command="terminal",
+                    response_id=response_id,
+                    t_s=now_s,
+                    status=output_event.terminal_status,
+                    reason=output_event.terminal_reason,
+                )
             )
         if output_event.kind == "audio":
             previous_late_s = playback.late_s
@@ -132,6 +144,12 @@ async def collect_outputs(
                 output_event.content_index,
             )
             if segment is None:
+                if response_id in playback.held:
+                    trace.record(
+                        "output_held",
+                        response_id=response_id,
+                        n_samples=len(output_event.audio) // 2,
+                    )
                 continue
             if control_events is not None and playback.late_s > previous_late_s:
                 trace.record(
@@ -152,7 +170,13 @@ async def collect_outputs(
             trace.record("output_end", response_id=response_id)
             if control_events is not None:
                 control_events.append(
-                    dict(command="completed", response_id=response_id, t_s=now_s)
+                    dict(
+                        command="terminal",
+                        response_id=response_id,
+                        t_s=now_s,
+                        status=output_event.terminal_status,
+                        reason=output_event.terminal_reason,
+                    )
                 )
         elif response_id in heard_ms_by_response:
             # note (luojiaxuan): speech_started and response.done both cancel a response.
@@ -246,6 +270,7 @@ async def stream_item(
     sent_samples = 0
     chunk_index = 0
     send_lateness_s: list[float] = []
+    is_cascade = endpoint.endpoint_settings.profile_name == "cascade"
     while end_sample is None or sent_samples < end_sample:
         if collector.done():
             await collector
@@ -259,7 +284,9 @@ async def stream_item(
         )
         chunk_samples = int(round(chunk_ms / 1000 * SAMPLE_RATE_HZ))
         trigger_times = (
-            playback.trigger(armed_at_s, item.t_ms / 1000) if is_armed else None
+            playback.trigger(armed_at_s, item.t_ms / 1000)
+            if is_armed and not is_cascade
+            else None
         )
         if trigger_times is not None:
             onset_s, nominal_s, due_s = trigger_times
@@ -320,6 +347,81 @@ async def stream_item(
         await asyncio.sleep(
             max(0.0, wall_origin_s + stream_offset_s - event_loop.time())
         )
+        if is_cascade and is_armed:
+            if origin_s + stream_offset_s >= deadline_s:
+                first_onset_s = playback.first_onset(armed_at_s)
+                result.update(
+                    status="untriggered",
+                    onset_s=None if first_onset_s is None else first_onset_s - origin_s,
+                )
+                trace.record("untriggered", first_voiced_s=first_onset_s)
+                break
+            trigger_times = playback.trigger(armed_at_s, item.t_ms / 1000)
+            position = None
+            if trigger_times is not None:
+                onset_s, nominal_s, due_s = trigger_times
+                position = playback.next_voiced_position(
+                    max(origin_s + stream_offset_s, due_s),
+                    min(
+                        origin_s + (sent_samples + chunk_samples) / SAMPLE_RATE_HZ,
+                        deadline_s,
+                    ),
+                )
+            if position is not None:
+                due_s = position[0]
+                inject_sample = math.ceil((due_s - origin_s) * SAMPLE_RATE_HZ - 1e-8)
+                sample_time_s = origin_s + inject_sample / SAMPLE_RATE_HZ
+                position = playback.next_voiced_position(
+                    sample_time_s, sample_time_s + 1e-9
+                )
+                if (
+                    position is not None
+                    and inject_sample < sent_samples + chunk_samples
+                    and sample_time_s < deadline_s
+                ):
+                    planned_input = np.concatenate(
+                        [fit_length(planned_input, inject_sample), u2_samples]
+                    )
+                    end_sample = len(planned_input) + int(item.tail_s * SAMPLE_RATE_HZ)
+                    regular_chunk_samples = int(
+                        round(session_settings.chunk_ms / 1000 * SAMPLE_RATE_HZ)
+                    )
+                    if inject_sample < sent_samples + regular_chunk_samples:
+                        chunk_samples = regular_chunk_samples
+                    chunk_samples = min(chunk_samples, end_sample - sent_samples)
+                    u2_start_s = inject_sample / SAMPLE_RATE_HZ
+                    inject_error_ms = (origin_s + u2_start_s - due_s) * 1000
+                    result.update(
+                        onset_s=onset_s - origin_s,
+                        trigger_s=due_s - origin_s,
+                        deferred_into_pause_ms=(due_s - nominal_s) * 1000,
+                        inject_error_ms=inject_error_ms,
+                        u2_start_s=u2_start_s,
+                        u2_end_s=len(planned_input) / SAMPLE_RATE_HZ,
+                        u2_response_id=position[1],
+                    )
+                    trace.record(
+                        "inject",
+                        onset_s=onset_s,
+                        nominal_s=nominal_s,
+                        due_s=due_s,
+                        at_s=origin_s + u2_start_s,
+                        error_ms=inject_error_ms,
+                        response_id=position[1],
+                    )
+            if end_sample is None:
+                chunk_samples = min(
+                    chunk_samples,
+                    max(
+                        1,
+                        math.ceil((deadline_s - origin_s) * SAMPLE_RATE_HZ)
+                        - sent_samples,
+                    ),
+                )
+            chunk = fit_length(
+                planned_input[sent_samples : sent_samples + chunk_samples],
+                chunk_samples,
+            )
         late_s = event_loop.time() - (wall_origin_s + stream_offset_s)
         send_lateness_s.append(late_s)
         await endpoint.send_audio(chunk.astype("<i2").tobytes(), stream_offset_s)
@@ -399,6 +501,9 @@ async def run_item(
         input_samples, origin_s = await stream_item(
             item, endpoint, playback, trace, collector, session_settings, result
         )
+        observation_end_s = trace.now_s() - origin_s
+        if control_events is not None:
+            trace.record("observation_end", at_s=observation_end_s)
         await endpoint.finish()
         await endpoint.close()
         await collector
@@ -409,6 +514,7 @@ async def run_item(
             result["cascade_diagnostics"] = playback.diagnostics(
                 control_events, origin_s
             )
+            result["cascade_diagnostics"]["observation_end_s"] = observation_end_s
         result.update(
             status="ok" if result["status"] == "running" else result["status"],
             late_unit_rate=(

@@ -48,6 +48,7 @@ from benchmarks.duplex.fdx.runner import (
 from benchmarks.duplex.fdx.scoring import (
     bridge_stalls,
     cascade_diagnostic,
+    cascade_summary,
     delivery_timing,
     score_run,
     stop_record,
@@ -58,6 +59,7 @@ from benchmarks.duplex.fdx.session import (
     SessionSettings,
     collect_outputs,
     run_item,
+    stream_item,
 )
 from benchmarks.duplex.fdx.trace import Trace
 
@@ -247,30 +249,18 @@ def test_cascade_pause_resume_preserves_samples_and_excludes_hold() -> None:
     )
     assert playback.trigger(1.03, 0.02).onset_s == 2.0
     assert playback.late_s == 0
-
-
-def test_cascade_stop_retires_only_its_response() -> None:
-    playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.05)
-    samples = np.arange(1600, dtype="<i2") + 3000
-    playback.open_response("r1", 0)
-    playback.add(0, samples.tobytes(), 16000, "r1", "i1")
-    playback.pause_response("r1", 0.025)
-    assert playback.stop_response("r1", 1.0) == 1200
-    assert playback.stop_response("r1", 1.1) is None
-    assert not playback.resume_response("r1", 1.2)
-    assert playback.add(1.3, samples.tobytes(), 16000, "r1", "i1") is None
-    playback.open_response("r2", 1.4)
-    playback.add(1.4, samples.tobytes(), 16000, "r2", "i2")
-    assert playback.stop_response("r1", 1.5) is None
-    np.testing.assert_array_equal(playback.segments[0].samples, samples[:400])
-    np.testing.assert_array_equal(playback.segments[-1].samples, samples)
-    assert (
-        sum(
-            len(segment.samples)
-            for segment in playback.segments
-            if segment.item_id == "i1"
-        )
-        == 400
+    assert playback.pause_response("r1", 2.025)
+    assert playback.stop_response("r1", 2.5) == 1600
+    assert playback.stop_response("r1", 2.6) is None
+    assert not playback.resume_response("r1", 2.7)
+    assert playback.add(2.8, first.tobytes(), 16000, "r1", "i1") is None
+    playback.open_response("r2", 3)
+    playback.add(3, first.tobytes(), 16000, "r2", "i2")
+    np.testing.assert_array_equal(playback.segments[1].samples, first[400:800])
+    np.testing.assert_array_equal(playback.segments[-1].samples, first)
+    assert playback.packets == 3
+    assert playback.diagnostics([], 0)["samples"]["r1"] == dict(
+        received=2400, played=800, retained=0, discarded=1600
     )
 
 
@@ -357,11 +347,20 @@ def test_cascade_long_hold_is_acoustic_silence_and_recovery(tmp_path: Path) -> N
         ],
         0,
     )
+    diagnostics["observation_end_s"] = 3
     sf.write(tmp_path / "output.wav", playback.render(0, 3), SAMPLE_RATE_HZ)
     voiced = voiced_frames(tmp_path / "output.wav", -45)
     assert stop_record(voiced, 0.2, 0.2, 0.4, 0.8)["stop_s"] == pytest.approx(0.5)
     diagnostic = cascade_diagnostic(
-        dict(status="ok", u2_start_s=0.2, cascade_diagnostics=diagnostics),
+        dict(
+            id="a",
+            set_id="s",
+            version="interrupt",
+            status="ok",
+            u2_start_s=0.2,
+            u2_response_id="r1",
+            cascade_diagnostics=diagnostics,
+        ),
         dict(u2_speech=[0, 0.2]),
         True,
     )
@@ -369,6 +368,161 @@ def test_cascade_long_hold_is_acoustic_silence_and_recovery(tmp_path: Path) -> N
     assert diagnostic["holds"][0]["duration_s"] == 1
     assert diagnostic["holds"][0]["recovery_latency_s"] == 0
     assert diagnostic["confirmed_latency_s"] is None
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_cascade_stale_trigger_waits_for_voiced_response(
+    tmp_path: Path, timer_loop: asyncio.SelectorEventLoop, replacement: bool
+) -> None:
+    async def run() -> SessionResult:
+        script = [
+            (0.9, OutputEvent(kind="created", response_id="r1")),
+            (
+                0,
+                OutputEvent(
+                    kind="audio",
+                    response_id="r1",
+                    item_id="i1",
+                    audio=TONE_100MS,
+                    sample_rate_hz=OUTPUT_RATE_HZ,
+                ),
+            ),
+            (0.08, OutputEvent(kind="pause", response_id="r1")),
+        ]
+        if replacement:
+            script += [
+                (0.3, OutputEvent(kind="created", response_id="r2")),
+                (
+                    0,
+                    OutputEvent(
+                        kind="audio",
+                        response_id="r2",
+                        item_id="i2",
+                        audio=TONE_100MS,
+                        sample_rate_hz=OUTPUT_RATE_HZ,
+                    ),
+                ),
+            ]
+        endpoint = ScriptedEndpoint(script)
+        endpoint.endpoint_settings = EndpointSettings(
+            endpoint_url="scripted",
+            profile_name="cascade",
+            timeout_s=1,
+            cascade_playback="tentative",
+        )
+        playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.5)
+        trace = Trace(tmp_path / "trace.jsonl")
+        collector = asyncio.create_task(
+            collect_outputs(endpoint, playback, trace, {}, [])
+        )
+        result = SessionResult(status="running")
+        try:
+            item = tone_item(tmp_path, t_ms=50, onset_timeout_s=0.8, tail_s=0.1)
+            await stream_item(
+                item,
+                endpoint,
+                playback,
+                trace,
+                collector,
+                SessionSettings(
+                    chunk_ms=80, armed_chunk_ms=100, gap_tolerance_s=0.5, voice_dbfs=-45
+                ),
+                result,
+            )
+        finally:
+            collector.cancel()
+            await asyncio.gather(collector, return_exceptions=True)
+            trace.close()
+        return result
+
+    with asyncio.Runner(loop_factory=lambda: timer_loop) as runner:
+        result = runner.run(run())
+    if replacement:
+        assert result["u2_response_id"] == "r2"
+        assert 1.28 <= result["u2_start_s"] < 1.4
+    else:
+        assert result["status"] == "untriggered"
+        assert "u2_start_s" not in result
+
+
+def test_cascade_episode_boundaries_and_version_denominators() -> None:
+    events = [
+        dict(command=command, response_id="r1", t_s=time)
+        for command, time in (
+            ("pause", 0.3),
+            ("resume", 0.4),
+            ("pause", 0.5),
+            ("resume", 0.9),
+        )
+    ] + [
+        dict(
+            command="terminal",
+            response_id="r1",
+            t_s=1.1,
+            status="incomplete",
+            reason="max_output_tokens",
+        ),
+        dict(command="resume", response_id="r1", t_s=1.3),
+    ]
+    diagnostics = dict(
+        events=events,
+        observation_end_s=1.2,
+        response_end_s={"r1": 1.15},
+        audible_spans=[
+            dict(response_id="r1", start_s=0, end_s=0.3),
+            dict(response_id="r2", start_s=0.45, end_s=0.5),
+            dict(response_id="r1", start_s=0.95, end_s=1.15),
+        ],
+    )
+    result = dict(
+        id="a",
+        set_id="s",
+        version="interrupt",
+        status="ok",
+        u2_start_s=0.2,
+        u2_response_id="r1",
+        cascade_diagnostics=diagnostics,
+    )
+    metadata = dict(u2_speech=[0, 0.2])
+    record = cascade_diagnostic(result, metadata, True)
+    assert record["outcome"] == "token_limit"
+    assert record["terminals"][0]["reason"] == "max_output_tokens"
+    assert record["holds"][0]["recovery_latency_s"] is None
+    assert record["holds"][1]["recovery_latency_s"] == pytest.approx(0.05)
+    assert record["next_response_latency_s"] == pytest.approx(0.05)
+    diagnostics["events"] = events + [
+        dict(
+            command="terminal",
+            response_id="r1",
+            t_s=1.3,
+            status="cancelled",
+            reason="interrupted",
+        )
+    ]
+    other = cascade_diagnostic(
+        result | dict(id="b", version="backchannel"), metadata, False
+    )
+    summary = cascade_summary([record, other])
+    assert summary["overall"]["recovery_eligible"] == 2
+    assert summary["overall"]["audible_recoveries"] == 1
+    assert summary["overall"]["confirmed_interruptions"] == 0
+    assert summary["per_version"]["backchannel"]["exposed"] == 0
+    diagnostics["events"] = [
+        dict(
+            command="terminal",
+            response_id="r1",
+            t_s=1.1,
+            status="incomplete",
+            reason="max_output_tokens",
+        )
+    ]
+    assert cascade_diagnostic(result, metadata, True)["outcome"] == "token_limit"
+    diagnostics["events"][0]["reason"] = "input_end"
+    assert cascade_diagnostic(result, metadata, True)["outcome"] == "input_terminated"
+    diagnostics["events"][0].update(status="cancelled", reason="client_cancelled")
+    record = cascade_diagnostic(result, metadata, True)
+    assert record["outcome"] == "censored"
+    assert record["confirmed_latency_s"] is None
 
 
 @pytest.mark.parametrize("mode", ["legacy", "priority", "tentative"])
@@ -403,10 +557,48 @@ def test_cascade_negotiation_and_speech_routing(mode: str) -> None:
     asyncio.run(negotiate())
 
 
-def test_cascade_rejects_downgraded_tentative() -> None:
-    async def negotiate() -> None:
+@pytest.mark.parametrize("supported", [False, True])
+def test_cascade_preflight_rejects_configuration_before_scoring(
+    tmp_path: Path, supported: bool
+) -> None:
+    async def run() -> None:
         server, url = await start_mock_server(
-            MockOptions(cascade_capabilities=True, downgrade_tentative=True)
+            MockOptions(cascade_capabilities=supported, downgrade_tentative=supported)
+        )
+        item = tone_item(tmp_path, t_ms=100)
+        write_items(tmp_path / "items.jsonl", [item])
+        args = cli.build_parser().parse_args(
+            [
+                "run",
+                "--items",
+                str(tmp_path / "items.jsonl"),
+                "--endpoint",
+                url,
+                "--profile",
+                "cascade",
+                "--cascade-playback",
+                "tentative",
+                "--output",
+                str(tmp_path / "run"),
+            ]
+        )
+        try:
+            with pytest.raises(SystemExit, match="Cascade preflight failed"):
+                await asyncio.to_thread(args.func, args)
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(run())
+    manifest = json.loads((tmp_path / "run" / "run.json").read_text())
+    assert manifest["system"]["preflight"]["status"] == "failed"
+    assert not (tmp_path / "run" / "results.jsonl").exists()
+
+
+def test_cascade_control_events_cross_the_wire(tmp_path: Path) -> None:
+    async def run() -> SessionResult:
+        server, url = await start_mock_server(
+            MockOptions(cascade_capabilities=True, controlled_scenario=True)
         )
         endpoint = RealtimeEndpoint(
             EndpointSettings(
@@ -417,56 +609,31 @@ def test_cascade_rejects_downgraded_tentative() -> None:
             )
         )
         try:
-            with pytest.raises(RuntimeError, match="configuration rejected"):
-                await endpoint.open()
-        finally:
-            await endpoint.close()
-            server.close()
-            await server.wait_closed()
-
-    asyncio.run(negotiate())
-
-
-def test_cascade_profiles_run_against_protocol_mock(tmp_path: Path) -> None:
-    async def run() -> list[SessionResult]:
-        server, url = await start_mock_server(
-            MockOptions(cascade_capabilities=True, delivery="burst", reply_ms=2000)
-        )
-        item = tone_item(tmp_path, t_ms=100, tail_s=0.1)
-        try:
-            return await asyncio.gather(
-                *(
-                    run_item(
-                        item,
-                        RealtimeEndpoint(
-                            EndpointSettings(
-                                endpoint_url=url,
-                                profile_name="cascade",
-                                timeout_s=5,
-                                cascade_playback=mode,
-                            )
-                        ),
-                        tmp_path / mode,
-                        SETTINGS,
-                    )
-                    for mode in ("legacy", "priority", "tentative")
-                )
+            return await run_item(
+                tone_item(tmp_path, t_ms=10, onset_timeout_s=1, tail_s=0.2),
+                endpoint,
+                tmp_path / "out",
+                SETTINGS,
             )
         finally:
             server.close()
             await server.wait_closed()
 
-    results = asyncio.run(run())
-    assert [result["status"] for result in results] == ["ok"] * 3
-    assert [result["system"]["effective"] for result in results] == [
-        dict(priority_output_control=False, tentative_barge_in=False),
-        dict(priority_output_control=True, tentative_barge_in=False),
-        dict(priority_output_control=True, tentative_barge_in=True),
+    result = asyncio.run(run())
+    assert result["status"] == "ok", result
+    diagnostics = result["cascade_diagnostics"]
+    assert [event["command"] for event in diagnostics["events"]] == [
+        "pause",
+        "resume",
+        "stop",
+        "terminal",
     ]
-    assert all(
-        result["cascade_diagnostics"]["samples"]["r1"]["played"] > 0
-        for result in results
-    )
+    assert diagnostics["events"][-1]["reason"] == "interrupted"
+    samples = diagnostics["samples"]["r1"]
+    assert samples["received"] == 4800
+    assert samples["played"] > 0 and samples["discarded"] > 0
+    assert samples["received"] == samples["played"] + samples["discarded"]
+    assert result["output_packets"] == 2
 
 
 def test_trigger_bridges_short_gaps_and_defers_into_resumed_speech() -> None:

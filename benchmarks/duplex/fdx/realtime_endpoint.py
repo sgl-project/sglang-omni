@@ -70,6 +70,8 @@ class OutputEvent:
     response_id: str = ""
     item_id: str = ""
     content_index: int = 0
+    terminal_status: str = ""
+    terminal_reason: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -109,6 +111,7 @@ class RealtimeEndpoint:
         self.endpoint_report: dict[str, JsonValue] | None = None
         self.requested: dict[str, JsonValue] = {}
         self.effective: dict[str, JsonValue] = {}
+        self.negotiated = False
 
     @property
     def controlled_playback(self) -> bool:
@@ -241,8 +244,9 @@ class RealtimeEndpoint:
             response = event["response"]
             status = response.get("status")
             reason = (response.get("status_details") or {}).get("reason")
-            if status == "failed" or (
-                status == "incomplete" and reason not in CUT_SHORT_REASONS
+            if self.endpoint_settings.profile_name != "cascade" and (
+                status == "failed"
+                or (status == "incomplete" and reason not in CUT_SHORT_REASONS)
             ):
                 raise RuntimeError(f"response failed: {response}")
             else:
@@ -250,6 +254,16 @@ class RealtimeEndpoint:
                     OutputEvent(
                         kind="cancel" if status == "cancelled" else "end",
                         response_id=response.get("id", response_id),
+                        terminal_status=(
+                            (status or "")
+                            if self.endpoint_settings.profile_name == "cascade"
+                            else ""
+                        ),
+                        terminal_reason=(
+                            (reason or "")
+                            if self.endpoint_settings.profile_name == "cascade"
+                            else ""
+                        ),
                     )
                 )
         elif event_type == "mock.report":
@@ -335,6 +349,7 @@ class RealtimeEndpoint:
             "rate",
             audio.get("output", {}).get("format", {}).get("rate", self.output_rate_hz),
         )
+        self.negotiated = True
 
     async def send_audio(self, chunk: bytes, stream_offset_s: float) -> None:
         """Send one 16 kHz chunk that starts at stream_offset_s on the input stream."""
@@ -403,4 +418,8 @@ class RealtimeEndpoint:
             requested=self.requested,
             effective=self.effective,
             endpoint_report=self.endpoint_report,
+        ) | (
+            {"negotiated": self.negotiated}
+            if self.endpoint_settings.profile_name == "cascade"
+            else {}
         )

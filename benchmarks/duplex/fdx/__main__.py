@@ -31,7 +31,7 @@ from benchmarks.duplex.fdx.runner import (
     write_manifest,
 )
 from benchmarks.duplex.fdx.scoring import markdown, score_run
-from benchmarks.duplex.fdx.session import SessionSettings
+from benchmarks.duplex.fdx.session import SessionResult, SessionSettings
 
 
 def recorded_argv(args: argparse.Namespace) -> dict[str, JsonValue]:
@@ -48,7 +48,9 @@ def session_settings_from(args: argparse.Namespace) -> SessionSettings:
     )
 
 
-async def check_cascade_resume(settings: EndpointSettings, recorded: list) -> None:
+async def check_cascade_resume(
+    settings: EndpointSettings, recorded: list[SessionResult]
+) -> dict[str, JsonValue]:
     endpoint = RealtimeEndpoint(settings)
     try:
         await endpoint.open()
@@ -63,7 +65,8 @@ async def check_cascade_resume(settings: EndpointSettings, recorded: list) -> No
                     "output_rate_hz",
                 )
             ):
-                raise SystemExit("Cascade resume has different negotiated settings")
+                raise ValueError("Cascade resume has different negotiated settings")
+        return current
     finally:
         await endpoint.close()
 
@@ -90,8 +93,6 @@ def run_command(args: argparse.Namespace) -> None:
     output_dir = Path(args.output)
     if (output_dir / "run.json").exists():
         manifest, recorded = resume_run(output_dir, recorded_argv(args))
-        if args.profile == "cascade" and recorded:
-            asyncio.run(check_cascade_resume(endpoint_settings, recorded))
     else:
         prepare_output(output_dir)
         manifest = run_manifest(
@@ -102,6 +103,29 @@ def run_command(args: argparse.Namespace) -> None:
             ),
         )
         recorded = []
+    if args.profile == "cascade":
+        manifest["system"]["requested"] = dict(
+            priority_output_control=args.cascade_playback != "legacy",
+            tentative_barge_in=args.cascade_playback == "tentative",
+        )
+        recorded_pairs = {(result["id"], result["repeat"]) for result in recorded}
+        has_pending = any(
+            (item.id, repeat) not in recorded_pairs
+            for item in items
+            for repeat in range(1, args.repeat + 1)
+        )
+        if has_pending:
+            try:
+                negotiated = asyncio.run(
+                    check_cascade_resume(endpoint_settings, recorded)
+                )
+            except Exception as exc:
+                manifest["system"]["preflight"] = dict(status="failed", error=str(exc))
+                write_manifest(output_dir / "run.json", manifest)
+                raise SystemExit(f"Cascade preflight failed: {exc}") from exc
+            manifest["system"]["preflight"] = dict(
+                status="ok", effective=negotiated["effective"]
+            )
     write_manifest(output_dir / "run.json", manifest)
     session_settings = session_settings_from(args)
     if args.warmup and len(recorded) < len(items) * args.repeat:
@@ -138,23 +162,30 @@ def run_command(args: argparse.Namespace) -> None:
     )
     summary = summarize(results)
     if args.profile == "cascade":
-        manifest["system"]["requested"] = dict(
-            priority_output_control=args.cascade_playback != "legacy",
-            tentative_barge_in=args.cascade_playback == "tentative",
-        )
         manifest["system"]["effective"] = [
             json.loads(value)
             for value in sorted(
                 {
                     json.dumps(result["system"]["effective"], sort_keys=True)
                     for result in results
-                    if result["system"]["effective"]
+                    if result["system"].get("negotiated")
                 }
             )
         ]
+        failed_negotiations = [
+            dict(id=result["id"], repeat=result["repeat"], error=result.get("error"))
+            for result in results
+            if not result["system"].get("negotiated")
+        ]
+        manifest["system"]["failed_negotiations"] = failed_negotiations
     manifest.update(finished=datetime.now(timezone.utc).isoformat(), summary=summary)
     write_manifest(output_dir / "run.json", manifest)
     print(json.dumps(summary, indent=2))
+    if args.profile == "cascade" and (
+        failed_negotiations
+        or (results and all(result["status"] == "error" for result in results))
+    ):
+        raise SystemExit("Cascade run failed; see run.json and results.jsonl")
 
 
 def loopback_command(args: argparse.Namespace) -> None:
