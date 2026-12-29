@@ -151,8 +151,8 @@ void RequireBatchMatchesSerial(const omni_common::Qwen3Decoder &decoder,
   }
 }
 
-void TestBatchedDecode() {
-  constexpr omni_test::Qwen3LayerShape shape{2, 16, 32, 2, 2, 8};
+void TestBatchedDecode(const omni_test::Qwen3LayerShape &shape,
+                       float weight_scale) {
   constexpr int vocab_size = 32;
   std::mt19937 random(106);
   omni_common::WeightMap weights;
@@ -161,7 +161,7 @@ void TestBatchedDecode() {
       omni_test::RandomMatrix(random, {vocab_size, shape.hidden_size}, 0.6f));
   weights.emplace("norm.weight",
                   omni_test::NormWeights(random, shape.hidden_size));
-  omni_test::AddQwen3Layers(weights, random, "", shape, 0.35f);
+  omni_test::AddQwen3Layers(weights, random, "", shape, weight_scale);
   weights.emplace(
       "output_projection.weight",
       omni_test::RandomMatrix(random, {vocab_size, shape.hidden_size}, 0.6f));
@@ -201,7 +201,8 @@ int main() {
   try {
     TestConsecutiveShrinks();
     TestGrowthBoundaries();
-    TestBatchedDecode();
+    TestBatchedDecode({2, 16, 32, 2, 2, 8}, 0.35f);
+    TestBatchedDecode({2, 128, 256, 2, 1, 128}, 0.1f);
   } catch (const std::exception &error) {
     std::cerr << "qwen3_decoder_test failed: " << error.what() << "\n";
     return 1;
