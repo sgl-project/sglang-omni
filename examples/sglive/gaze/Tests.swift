@@ -177,3 +177,27 @@ func testVoice() throws {
     "PASS real Unix socket 0600, consent/calibration gates, JSON line + EOF, timestamps, opt-out, restart and recalibration"
   )
 }
+
+func testCalibration(_ fit: Fit) throws {
+  let name = "gaze-test-\(UUID().uuidString)"
+  let store = UserDefaults(suiteName: name)!
+  defer { store.removePersistentDomain(forName: name) }
+  let screen = CGMainDisplayID()
+  func load(_ camera: String) -> Fit? {
+    Calibration.load(camera: camera, displayID: screen, defaults: store)
+  }
+  precondition(load("a") == nil)
+  let saved = Calibration(camera: "a", displayID: screen, fit: fit)!
+  saved.save(store)
+  let restored = Tracker(saved: load("a"))
+  precondition(restored.ready && restored.target == nil && restored.cursor == nil)
+  precondition(restored.fit?.center == fit.center && load("b") == nil)
+  var changed =
+    try JSONSerialization.jsonObject(with: store.data(forKey: Calibration.key)!) as! [String: Any]
+  changed["display"] = "other"
+  store.set(try JSONSerialization.data(withJSONObject: changed), forKey: Calibration.key)
+  precondition(load("a") == nil)
+  store.set(Data([1]), forKey: Calibration.key)
+  precondition(load("a") == nil)
+  print("PASS reuse calibration, reject changed camera, display and corrupt profile")
+}

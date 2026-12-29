@@ -18,6 +18,7 @@
     "infoPlist": {
       "CFBundleDevelopmentRegion": "en",
       "LSApplicationCategoryType": "public.app-category.productivity",
+      "NSCameraUsageDescription": "When you enable gaze hints, SGLive uses the camera to estimate where you look. Camera frames stay on this Mac. The model may receive two gaze locations.",
       "NSMicrophoneUsageDescription": "Voxt records your voice while you use its shortcut, during a meeting you start, or while SGLive's microphone is on, and recognises it on this Mac, or with the speech service you set up.",
       "NSAudioCaptureUsageDescription": "Voxt records the sound other apps play during a meeting you start, and recognises it on this Mac, or with the speech service you chose for meetings.",
       "NSSpeechRecognitionUsageDescription": "System dictation recognises your voice with macOS's own speech recognition, on this Mac: the audio never leaves it."

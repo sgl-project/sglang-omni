@@ -109,6 +109,17 @@ func labOpenLayer(test *labTestViewState, layer string, actions labNavigation, l
 // labExperiments are what is not settled yet.
 func labExperiments(c *ui.Context, state settingsExperimentalViewState, actions settingsExperimentalActions, local *settingsExperimentalLocalUI) {
 	settingGroup(c, "", func() { labSessions(c, state, actions, local) })
+	if state.GazeAvailable {
+		settingGroup(c, "", func() {
+			title := i18n.T("Gaze hints for SGLive")
+			settingRowNoteTip(c, "ex-gaze", title, i18n.T("When SGLive opens, the camera estimates where you look. Follow the dots once. The same camera and display reuse your calibration. Use Recalibrate in the gaze panel if needed."), i18n.T("Camera images stay on this Mac. The selected model may receive your current and previous gaze locations. Changing this setting closes an open SGLive bar."), func() {
+				if toggle(c.Key("ex-gaze-switch"), &local.gazeOn).Label(title).Changed() {
+					actions.setSGLiveGaze(local.gazeOn)
+				}
+			})
+		})
+		caption(c, i18n.T("When SGLive opens, the camera estimates where you look. Follow the dots once. The same camera and display reuse your calibration. Use Recalibrate in the gaze panel if needed."))
+	}
 	if state.SGLive != nil {
 		sgliveSettings(c, *state.SGLive, actions)
 	}

@@ -7,10 +7,15 @@ import (
 
 func (a *app) experimentalSettingsModel() settingsExperimentalViewState {
 	state := buildSettingsExperimentalViewState(a.prefs.Features, a.prefs.Privacy.KeepHistory)
+	state.GazeAvailable = sgliveShipped() && gazeAvailable()
 	if a.tasks.sglive {
 		state.SGLive = buildSGLiveSettingsViewState(i18n.CurrentTranslator())
 	}
 	return state
+}
+
+func (a *app) setSGLiveGaze(on bool) {
+	a.updateSGLive(func(s *settings.SGLive) { s.Gaze = on })
 }
 
 // setSessionsOn turns sessions on or off. Off goes back to the first

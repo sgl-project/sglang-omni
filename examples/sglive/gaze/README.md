@@ -2,7 +2,13 @@
 
 Use the camera to help SGLive resolve “here” or “the one I was looking at before”. Gaze is approximate. It does not move the mouse or confirm an action.
 
-## Try it
+## Voxt on macOS
+
+In a Voxt build that bundles the companion, select **Settings → Experiments → Gaze hints for SGLive** (设置 → 实验 → SGLive 视线定位). The switch is off by default. Changing it closes an open SGLive bar. Open SGLive to start the camera and allow access when macOS asks. Closing the bar also stops the companion.
+
+On first use, follow seven targets and two validation points. Only a successful calibration is saved. The app keeps one local mapping for your camera, primary display, resolution and rotation. It does not store frames, eye samples or gaze history. With the same setup the next launch reuses that mapping without asking you to follow dots. A different setup requires calibration. Select 重新校准 on the panel if you change seats or notice a consistent offset. This clears the old mapping before collecting a new one.
+
+## Standalone gateway
 
 1. On a Mac with Xcode command line tools, run `./build.sh` in this directory. The script builds and signs a local app and runs synthetic checks without opening the camera.
 2. Add `--gaze` to the usual SGLive `--desktop` command. The gateway skips gaze by default.

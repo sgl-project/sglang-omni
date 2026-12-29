@@ -31,6 +31,7 @@ type SGLive struct {
 	MaxSteps int `json:"maxSteps,omitempty"`
 	// ApproveAll: it asks only before what costs money or cannot be undone.
 	ApproveAll bool `json:"approveAll,omitempty"`
+	Gaze       bool `json:"gaze,omitempty"`
 	// Polish: what the user says goes through Transcribe's text clean-up, and SGLive uses the result.
 	Polish bool `json:"polish,omitempty"`
 }

@@ -13,7 +13,7 @@ func median(_ values: [Point]) -> Point {
 }
 func det(_ a: Point, _ b: Point) -> Double { a.x * b.y - a.y * b.x }
 
-struct Fit {
+struct Fit: Codable {
   let center, dx, dy: Point
   // Fit both axes jointly, allowing mirrored cameras and a tilted head.
   init?(_ points: [Point], omit: Int? = nil) {
@@ -96,7 +96,11 @@ struct Tracker {
   var failure: String?
   var filter = MotionFilter()
   var cursor: Point? { filter.cursor }
-  var ready: Bool { errors.count == checks.count }
+  var ready = false
+  init(saved: Fit? = nil) {
+    fit = saved
+    ready = saved != nil
+  }
   var target: Point? {
     if failure != nil || ready { return nil }
     if let i = retry { return targets[i] }
@@ -128,7 +132,12 @@ struct Tracker {
     start = nil
     if let fit {
       let diff = fit.predict(sample) - checks[errors.count]
+      guard length(diff) <= 0.20 else {
+        failure = "验证偏差较大，请重新校准"
+        return
+      }
       errors.append(diff)
+      ready = errors.count == checks.count
       return
     }
     if let i = retry {

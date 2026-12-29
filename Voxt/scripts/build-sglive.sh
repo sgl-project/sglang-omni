@@ -93,6 +93,9 @@ swiftc -O "$GATEWAY/native_mic.swift" -target "arm64-apple-macosx${minimum:?}" -
   -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$GATEWAY/native_mic.plist"
 strip -x "$microphone" 2>/dev/null
 codesign --force --sign - --entitlements "$ROOT/scripts/sglive/microphone.entitlements" "$microphone" 2>/dev/null
+gaze="$ROOT/../examples/sglive/gaze"
+[[ -d "$gaze" ]] || gaze="$ROOT/.sglive-gaze"
+"$ROOT/scripts/sglive/build-gaze.sh" "$gaze" "$stage/bin/sglive-gaze" "$minimum"
 cp -R "$ROOT/LICENSES/sglive" "$stage/licenses"
 find "$stage" \( -name __pycache__ -o -name .empty -o -name .keep -o -name .agents \) -prune -exec rm -rf {} +
 # Compiled now, because a file written later would break the app's signature; by hash, because a copy has another time.

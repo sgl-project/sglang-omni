@@ -177,6 +177,7 @@ func (host *meetingDemoHost) setTaskPermission(mode string) {
 }
 func (host *meetingDemoHost) revokeTaskPermissions() { host.record("revokeTaskPermissions") }
 
+func (host *meetingDemoHost) setSGLiveGaze(on bool)  { host.record("setSGLiveGaze %t", on) }
 func (host *meetingDemoHost) setSessionsOn(on bool)  { host.record("setSessionsOn %t", on) }
 func (host *meetingDemoHost) setKeepHistory(on bool) { host.record("setKeepHistory %t", on) }
 func (host *meetingDemoHost) setKeepAudio(on bool)   { host.record("setKeepAudio %t", on) }

@@ -203,6 +203,7 @@ func (a *app) loadSettingsForm() {
 	f.theme, f.scale, f.font, f.reduceMotion = appearance.Theme, appearance.Scale, appearance.Font, appearance.ReduceMotion
 	f.sidebar = appearance.Sidebar
 	f.sessionsOn = s.Features.SessionsOn
+	f.gazeOn = s.Features.SGLive.Gaze
 	f.keepHistory, f.keepAudio, f.logText = s.Privacy.KeepHistory, s.Privacy.KeepAudio, s.Privacy.LogText
 	a.histAccessUI.historyAccess = s.Privacy.HistoryAccess
 	f.muteOutput = s.Audio.MuteOn()

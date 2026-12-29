@@ -45,6 +45,11 @@ var gatewayInApp = sync.OnceValues(func() (sglive.Gateway, bool) {
 	return sglive.FindGateway(resources)
 })
 
+func gazeAvailable() bool {
+	g, ok := gatewayInApp()
+	return ok && g.GazeProgram != ""
+}
+
 // sgliveShipped reports whether this Voxt contains SGLive. VOXTNEW_SGLIVE names
 // another one, and then Voxt starts none. Tests replace it.
 var sgliveShipped = func() bool {
@@ -73,6 +78,7 @@ func (a *app) sgliveStyle() sglive.BarStyle {
 func (a *app) runSGLive(ctx context.Context, start int, setup sgliveSetup, style sglive.BarStyle) error {
 	gateway, _ := gatewayInApp()
 	gateway.MaxSteps, gateway.ApproveAll, gateway.Polish = setup.steps, setup.approveAll, setup.polish
+	gateway.Gaze = setup.gaze
 	gateway.Style = style
 	gateway.Log = a.logSGLive
 	if a.logDir != "" {
@@ -109,6 +115,15 @@ func (a *app) runGateway(ctx context.Context, start int, gateway sglive.Gateway,
 	process, err := gateway.Start(ctx, model, ears.Address)
 	if err != nil {
 		return err
+	}
+	if gateway.Gaze {
+		stop, err := gateway.StartGaze(ctx)
+		if err != nil {
+			process.Stop()
+			process.Wait()
+			return err
+		}
+		defer stop()
 	}
 	a.sgliveHolds.follow(process)
 	defer a.sgliveHolds.follow(nil)

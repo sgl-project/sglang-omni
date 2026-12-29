@@ -122,6 +122,7 @@ type settingsSGLiveActions interface {
 type settingsExperimentalActions interface {
 	navigate(path string)
 	setSessionsOn(on bool)
+	setSGLiveGaze(on bool)
 	privacyActions
 }
 

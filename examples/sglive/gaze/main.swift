@@ -70,9 +70,10 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
   let queue = DispatchQueue(label: "local.gaze")
   var deliver: ((Point?) -> Void)?
   private var last = 0.0
+  let device = AVCaptureDevice.default(for: .video)
   func start() {
     queue.async { [self] in
-      guard let device = AVCaptureDevice.default(for: .video),
+      guard let device,
         let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input)
       else { return }
       session.addInput(input)
@@ -252,7 +253,15 @@ final class Panel: NSView, NSWindowDelegate {
         overlay.orderFrontRegardless()
         c.deliver = { [weak self] p in self?.receive(p) }
         reset.isEnabled = true
-        calibrate()
+        if let id = c.device?.uniqueID,
+          let saved = Calibration.load(camera: id, displayID: CGMainDisplayID())
+        {
+          tracker = Tracker(saved: saved)
+          lastValid = ProcessInfo.processInfo.systemUptime
+          status.stringValue = "已沿用本机校准"
+        } else {
+          startCalibration()
+        }
         watchdog(6)
         c.start()
       }
@@ -290,6 +299,10 @@ final class Panel: NSView, NSWindowDelegate {
     NSApp.terminate(nil)
   }
   @objc func calibrate() {
+    if camera != nil { UserDefaults.standard.removeObject(forKey: Calibration.key) }
+    startCalibration()
+  }
+  func startCalibration() {
     channel.stop()
     tracker = Tracker()
     status.toolTip = nil
@@ -303,7 +316,11 @@ final class Panel: NSView, NSWindowDelegate {
   func receive(_ p: Point?) {
     watchdog(2)
     let now = ProcessInfo.processInfo.systemUptime
+    let wasReady = tracker.ready
     tracker.feed(p, at: now)
+    if !wasReady, tracker.ready, let fit = tracker.fit, let id = camera?.device?.uniqueID {
+      Calibration(camera: id, displayID: CGMainDisplayID(), fit: fit)?.save()
+    }
     if tracker.filter.outsidePrimary { channel.clearPositions() }
     if !channelUnavailable {
       channelUnavailable = !channel.update(
@@ -377,6 +394,12 @@ if CommandLine.arguments.contains("--test") {
   dwell(&t, targets[3], &clock)
   for q in checks { dwell(&t, q, &clock) }
   precondition(t.ready && t.errors.allSatisfy { length($0) < 0.015 })
+  try testCalibration(t.fit!)
+  var inaccurate = Tracker()
+  for q in targets { dwell(&inaccurate, q, &clock) }
+  dwell(&inaccurate, targets[4], &clock)
+  precondition(!inaccurate.ready && inaccurate.failure != nil)
+  print("PASS poor validation does not enable gaze")
   let between = Point(0.37, 0.62)
   for _ in 0..<6 {
     clock += 0.05
@@ -430,5 +453,16 @@ NotificationCenter.default.addObserver(
 window.title = "SGLive · 视线定位"
 panel.setup()
 panel.attachDesktop(screen.frame)
-window.makeKeyAndOrderFront(nil)
+if CommandLine.arguments.contains("--voxt") {
+  window.orderFrontRegardless()
+  FileHandle.standardInput.readabilityHandler = { handle in
+    if handle.availableData.isEmpty {
+      handle.readabilityHandler = nil
+      DispatchQueue.main.async { NSApp.terminate(nil) }
+    }
+  }
+  panel.begin()
+} else {
+  window.makeKeyAndOrderFront(nil)
+}
 app.run()

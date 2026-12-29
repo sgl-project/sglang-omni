@@ -4,11 +4,13 @@
      macos.entitlements); the helper's are helper.entitlements. Under the
      hardened runtime (Developer ID builds) the app asks for the microphone
      itself when the helper cannot (permissions.go), and macOS holds it
-     responsible for the helper's recording. Nothing else: no JIT, no
+     responsible for the helper's recording. The optional gaze companion uses the camera. No other exceptions: no JIT, no
      unsigned memory, no library validation exception (purego loads system
      frameworks; the SQLite library is signed with the app). -->
 <plist version="1.0">
 <dict>
+	<key>com.apple.security.device.camera</key>
+	<true/>
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
 </dict>
