@@ -18,6 +18,12 @@ namespace {
 // The longest input, such as a draft's verify block, that runs as one graph.
 constexpr int kSingleGraphTokens = 32;
 
+#ifdef __APPLE__
+// KeepRows runs in the next step's graph and retires when the following step
+// awaits it.
+constexpr int kShrinkCacheClearDelaySteps = 2;
+#endif
+
 } // namespace
 
 Qwen3DecoderConfig
@@ -478,6 +484,9 @@ void Qwen3Decoder::DecodeGreedyBatch(
             size_t{0});
   std::vector<int32_t> kept_rows;
   kept_rows.reserve(sequences.size());
+#ifdef __APPLE__
+  int steps_until_cache_clear = 0;
+#endif
   while (true) {
     const int batch = static_cast<int>(active_sequence_indices.size());
     const mx::array tokens = next_tokens;
@@ -531,12 +540,19 @@ void Qwen3Decoder::DecodeGreedyBatch(
       }
       pad_counts = make_pad_counts();
 #ifdef __APPLE__
-      // Note (YJmodZ): the smaller batch's buffers fit none of the larger
-      // one's, which would otherwise stay cached; keep CUDA free of stream
-      // syncs.
+      // Note (YJmodZ): smaller-batch buffers cannot reuse larger-batch Metal
+      // cache entries; clear now and again once the lazy KeepRows graph
+      // retires, keeping CUDA free of stream syncs.
       mx::clear_cache();
+      steps_until_cache_clear = kShrinkCacheClearDelaySteps;
 #endif
     } else {
+#ifdef __APPLE__
+      if (steps_until_cache_clear > 0 && --steps_until_cache_clear == 0) {
+        mx::clear_cache();
+      } else {
+      }
+#endif
     }
   }
 }
