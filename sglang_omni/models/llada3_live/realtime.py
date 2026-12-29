@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from functools import partial
 
@@ -13,7 +14,7 @@ from sglang_omni.models.llada3_live.config import (
     LLaDA3LivePipelineConfig,
 )
 from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import OutputChunk
+from sglang_omni.proto.session import OutputChunk, SessionLimits
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
@@ -27,13 +28,18 @@ from sglang_omni.serve.realtime.output import (
     ResponseStatus,
     TextDelta,
     TextFinished,
+    TurnFailure,
 )
 from sglang_omni.serve.realtime.schema import SessionConfiguration
-from sglang_omni.serve.realtime.types import Capabilities
+from sglang_omni.serve.realtime.types import Capabilities, Unit
 
 # The tool a delegation tag names in the release's protocol: the client runs the goal as a background task.
 DELEGATION_FUNCTION = "start_task"
 SPEAKING_STATES = ("response", "backchannel")
+UNIT_SAMPLES = INPUT_SAMPLE_RATE_HZ * NATIVE_UNIT_MILLISECONDS // 1000
+PCM16_BYTES_PER_SAMPLE = 2
+# The reference server steps five silent chunks at every session count before it admits calls.
+WARM_UP_UNITS = 5
 
 
 def build_session_request(session_config: SessionConfiguration) -> OmniRequest:
@@ -130,7 +136,9 @@ class LLaDA3LiveOutput:
 
 
 class LLaDA3LiveRealtimeAdapter(CoordinatorAdapter):
-    def __init__(self, client: Client) -> None:
+    def __init__(
+        self, client: Client, *, session_limits: SessionLimits | None = None
+    ) -> None:
         self.decisions = LLaDA3LiveOutput()
         super().__init__(
             client,
@@ -138,6 +146,7 @@ class LLaDA3LiveRealtimeAdapter(CoordinatorAdapter):
             output_converter=self.decisions,
             input_sample_rate_hz=INPUT_SAMPLE_RATE_HZ,
             atomic_consumption=True,
+            limits=session_limits,
         )
 
     async def cancel(self) -> None:
@@ -145,6 +154,57 @@ class LLaDA3LiveRealtimeAdapter(CoordinatorAdapter):
         self.decisions.is_muted = self.decisions.response_id is not None
         for event in self.decisions.finish("cancelled", "cancelled"):
             await self.output_sink(event)
+
+
+async def warm_up(
+    client: Client, pipeline_config: LLaDA3LivePipelineConfig, timeout_seconds: float
+) -> None:
+    """Step silent chunks at every session count up to max_sessions: the prefill kernels specialize by batch shape."""
+
+    async def discard_output(event: OutputEvent, unit: Unit | None = None) -> None:
+        if isinstance(event, TurnFailure):
+            raise RuntimeError(event.message)
+        else:
+            pass
+
+    session: SessionConfiguration = {
+        "audio": {
+            "input": {"format": {"type": "audio/pcm", "rate": INPUT_SAMPLE_RATE_HZ}}
+        }
+    }
+    pcm = bytes(UNIT_SAMPLES * PCM16_BYTES_PER_SAMPLE)
+    for session_count in range(1, pipeline_config.max_sessions + 1):
+        adapters = [
+            LLaDA3LiveRealtimeAdapter(
+                client,
+                session_limits=SessionLimits(operation_timeout_s=timeout_seconds),
+            )
+            for _ in range(session_count)
+        ]
+        try:
+            for index, adapter in enumerate(adapters):
+                await adapter.open(
+                    f"llada3-live-warmup-{session_count}-{index}",
+                    session,
+                    discard_output,
+                )
+            for unit_index in range(WARM_UP_UNITS):
+                await asyncio.gather(
+                    *(
+                        adapter.process(
+                            Unit(
+                                index=unit_index,
+                                start_sample=unit_index * UNIT_SAMPLES,
+                                pcm=pcm,
+                                real_samples=UNIT_SAMPLES,
+                            )
+                        )
+                        for adapter in adapters
+                    )
+                )
+        finally:
+            for adapter in adapters:
+                await adapter.close()
 
 
 def create_realtime_deployment(
@@ -161,4 +221,5 @@ def create_realtime_deployment(
         adapter_factory=partial(LLaDA3LiveRealtimeAdapter, client),
         limits=runtime_limits_for_pipeline(pipeline_config),
         max_connections=pipeline_config.max_sessions,
+        warmup=partial(warm_up, client, pipeline_config),
     )
