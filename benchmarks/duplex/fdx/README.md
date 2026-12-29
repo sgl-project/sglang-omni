@@ -24,7 +24,7 @@ python -m benchmarks.duplex.fdx score --run runs/minicpmo
 python -m benchmarks.duplex.fdx loopback -o runs/loopback
 ```
 
-Profiles are `minicpmo`, `nemotron-voicechat`, `personaplex` and `turn-based`, the last with server VAD unless `--turn-detection` says otherwise. Running `run` again on the same directory keeps the recorded sessions and runs the rest; only the endpoint, the served config and the warmup may change in between.
+Profiles are `minicpmo`, `nemotron-voicechat`, `personaplex`, `turn-based` and `cascade`. Turn-based profiles use server VAD unless `--turn-detection` says otherwise. Running `run` again on the same directory keeps recorded sessions and runs the rest. Endpoint and served config must also match for Cascade.
 
 Each session directory holds `input.wav` (exactly what was sent), `output.wav` (what the listener heard, on the same clock), `trace.jsonl` (every wire event, with audio hashed) and `result.json`. A run also holds `results.jsonl` and `run.json`; `score` adds `score.json` and `score.md`.
 
@@ -36,6 +36,57 @@ Each session directory holds `input.wav` (exactly what was sent), `output.wav` (
 - **An item is `untriggered`** if U2 cannot start within `onset_timeout_s` after U1, even when the reply is already queued. It stays in the denominator and makes its set wrong.
 
 `loopback` measures the trigger itself: a mock endpoint that knows on its own clock when it became audible reports how long after that it heard U2.
+
+## Streaming Cascade
+
+Use the existing deployment from
+`examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml`.
+Point `ENDPOINT` at its WebSocket URL and set `FDX_ITEMS` and `RUN_ROOT` to the
+same items file and experiment directory for all arms. There is no default
+Cascade mode. Select one explicitly.
+
+| Mode | Priority output control | Tentative barge-in |
+| --- | --- | --- |
+| `legacy` | off | off |
+| `priority` | on | off |
+| `tentative` | on | on |
+
+```bash
+python -m benchmarks.duplex.fdx run --items "$FDX_ITEMS" --endpoint "$ENDPOINT" \
+  --profile cascade --cascade-playback legacy --concurrency 1 --warmup 1 --output "$RUN_ROOT/legacy"
+python -m benchmarks.duplex.fdx run --items "$FDX_ITEMS" --endpoint "$ENDPOINT" \
+  --profile cascade --cascade-playback priority --concurrency 1 --warmup 1 --output "$RUN_ROOT/priority"
+python -m benchmarks.duplex.fdx run --items "$FDX_ITEMS" --endpoint "$ENDPOINT" \
+  --profile cascade --cascade-playback tentative --concurrency 1 --warmup 1 --output "$RUN_ROOT/tentative"
+python -m benchmarks.duplex.fdx score --run "$RUN_ROOT/legacy"
+python -m benchmarks.duplex.fdx score --run "$RUN_ROOT/priority"
+python -m benchmarks.duplex.fdx score --run "$RUN_ROOT/tentative"
+```
+
+The client checks deployment support at creation and verifies the effective
+session grant. Unsupported or downgraded arms fail. Requested and effective
+settings appear in session results and run.json. Keep the deployment, models,
+prompts, recordings and scoring settings fixed across arms.
+
+Legacy follows Orb's turn-based behavior by dropping the previous response's
+queued audio when a new response opens. Speech-start alone does not cut
+Cascade playback. The generic `turn-based` profile retains its historical
+speech-start cut. Controlled playback follows response-scoped PAUSE, RESUME
+and STOP. A pause preserves unplayed PCM and renders silence. Resume schedules
+that PCM in order. Stop discards the remaining samples for that response and
+rejects stale audio. A cancelled terminal is the fallback cut. Truncation
+reports played item samples once, excluding holds.
+
+The official acoustic score is unchanged. A reversible hold can satisfy the
+800 ms silence criterion. Separate Cascade diagnostics report control events,
+sample accounting, recovery and interruption timing, and outcome coverage.
+Transport stalls are tracked separately from intentional holds. The simulator
+has no browser jitter buffer, device latency or acoustic echo. Server response
+retirement can limit interruption control over audio still queued locally.
+The client does not infer semantic interruption decisions from ASR text.
+
+Validation covers CPU playback and protocol mocks. Real-model quality and CI
+calibration require matched accelerator runs.
 
 ## Scoring
 
