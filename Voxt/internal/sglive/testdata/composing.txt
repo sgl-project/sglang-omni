@@ -1,0 +1,26 @@
+< {"type": "ready", "screen": "browser"}
+> {"pid":1,"type":"hello"}
+> {"id":"r1","text":"start the long job","type":"text"}
+< {"request": "r1", "type": "user_text", "text": "start the long job", "partial": false}
+< {"request": "r1", "type": "phase", "phase": "routing"}
+< {"request": "r1", "type": "task", "text": "start the long job", "route": "look"}
+< {"request": "r1", "type": "phase", "phase": "observing"}
+< {"request": "r1", "type": "action_started", "action_id": 1, "step": 0, "action": {"action": "wait"}, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null}
+< {"request": "r1", "type": "action", "t": 1798029867.627505, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 1, "status": "succeeded", "message": "", "failed": false, "step": 0, "model_ms": 215.04249999998137, "exec_ms": 1509.2518999954336, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "wait"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 8, "p50": 1097.4, "p90": 1810.5}, "action_interval_ms": {"n": 2, "p50": 13.7, "p90": 15.3}, "interrupt_to_stop_ms": {"n": 3, "p50": 5.1, "p90": 64.7}, "asr_ms": null, "route_ms": {"n": 12, "p50": 59.5, "p90": 64.2}, "model_ms": {"n": 10, "p50": 212.5, "p90": 216.3}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 10, "p50": 0.0, "p90": 66}, "warm_up_asr_ms": null}}
+< {"request": "r1", "type": "phase", "phase": "verifying"}
+> {"on":true,"type":"composing"}
+> {"id":"r2","text":"write Ada in the name box","type":"text"}
+> {"on":false,"type":"composing"}
+< {"request": "r2", "type": "user_text", "text": "write Ada in the name box", "partial": false}
+< {"request": "r2", "type": "phase", "phase": "routing"}
+< {"type": "ended", "request": "r1"}
+< {"type": "stopped", "reason": "superseded", "gateway_ms": 1.67, "summary": {"speech_end_to_first_action_ms": {"n": 8, "p50": 1097.4, "p90": 1810.5}, "action_interval_ms": {"n": 2, "p50": 13.7, "p90": 15.3}, "interrupt_to_stop_ms": {"n": 4, "p50": 33.4, "p90": 64.7}, "asr_ms": null, "route_ms": {"n": 13, "p50": 59.3, "p90": 64.2}, "model_ms": {"n": 10, "p50": 212.5, "p90": 216.3}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 10, "p50": 0.0, "p90": 66}, "warm_up_asr_ms": null}}
+< {"request": "r2", "type": "task", "text": "write Ada in the name box", "route": "look"}
+< {"request": "r2", "type": "phase", "phase": "observing"}
+< {"request": "r2", "type": "action_started", "action_id": 1, "step": 0, "action": {"action": "click", "x": 500, "y": 193, "element": "Full name"}, "px": [640.0, 154.4], "px_end": null, "desktop_point": null, "desktop_end_point": null}
+< {"request": "r2", "type": "action", "t": 1798029868.070531, "px": [640.0, 154.4], "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 1, "status": "succeeded", "message": "", "failed": false, "step": 0, "model_ms": 217.46300000086194, "exec_ms": 2.8839000005973503, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "click", "x": 500, "y": 193, "element": "Full name"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 9, "p50": 425.1, "p90": 1810.5}, "action_interval_ms": {"n": 2, "p50": 13.7, "p90": 15.3}, "interrupt_to_stop_ms": {"n": 4, "p50": 33.4, "p90": 64.7}, "asr_ms": null, "route_ms": {"n": 13, "p50": 59.3, "p90": 64.2}, "model_ms": {"n": 11, "p50": 213.1, "p90": 216.3}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 11, "p50": 0, "p90": 66}, "warm_up_asr_ms": null}}
+< {"request": "r2", "type": "action_started", "action_id": 2, "step": 0, "action": {"action": "type", "text": "Ada"}, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null}
+< {"request": "r2", "type": "action", "t": 1798029868.2256558, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 2, "status": "succeeded", "message": "", "failed": false, "step": 0, "model_ms": 0.5765000023529865, "exec_ms": 146.09999999811407, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "type", "text": "Ada"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 9, "p50": 425.1, "p90": 1810.5}, "action_interval_ms": {"n": 3, "p50": 15.3, "p90": 155.1}, "interrupt_to_stop_ms": {"n": 4, "p50": 33.4, "p90": 64.7}, "asr_ms": null, "route_ms": {"n": 13, "p50": 59.3, "p90": 64.2}, "model_ms": {"n": 12, "p50": 212.5, "p90": 216.3}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 11, "p50": 0, "p90": 66}, "warm_up_asr_ms": null}}
+< {"request": "r2", "type": "phase", "phase": "verifying"}
+< {"request": "r2", "type": "done", "status": "completed", "answer": "The name is Ada."}
+< {"type": "ended", "request": "r2"}

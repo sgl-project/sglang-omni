@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 
 from pr_ci_approval import (
@@ -27,11 +28,36 @@ from resolve_ci_labels import (
     suggest_shared_code_targets,
     suggest_stage_targets,
 )
+from sglive_voxt_auto_merge import BLOCKING_LABELS as AUTO_MERGE_BLOCKING_LABELS
+from sglive_voxt_auto_merge import TARGET_BASE_BRANCH as AUTO_MERGE_TARGET_BASE_BRANCH
+from sglive_voxt_auto_merge import (
+    is_allowed_scope_path as is_sglive_voxt_auto_merge_path,
+)
 
 COMMENT_MARKER = "<!-- ci-stage-suggestion -->"
 COMMENT_HEADER = f"{COMMENT_MARKER}\n### CI label recommendations"
 DOCS_PREVIEW_MARKER = "<!-- docs-preview -->"
 DOCS_PATH_PREFIX = "docs/"
+DOCS_CHECK_PATHS = {
+    "scripts/check_doc_style.py",
+    ".github/scripts/docs_diff.py",
+    "tests/unit_test/scripts/test_docs_diff.py",
+}
+DOC_STYLE_TEST_PATTERN = re.compile(
+    r"tests/unit_test/scripts/test_check_doc_style[^/]*\.py"
+)
+WORKFLOWS_PATH_PREFIX = ".github/workflows/"
+WORKFLOWS_POLICY_HINT = (
+    "This pull request modifies `.github/workflows/`. If it adds a new workflow "
+    "file or trigger event (`pull_request`, `pull_request_target`, `workflow_run`, "
+    "`merge_group`), confirm it is allowlisted in repository Actions Policies before "
+    "merging. Note that `pull_request_target` workflows execute the default branch copy "
+    "during pull request runs."
+)
+SGLIVE_VOXT_AUTO_MERGE_HINT = (
+    "This pull request touches only SGLive / Voxt / MLX paths and will auto-merge "
+    "once approved and required checks pass (add the `do-not-merge` or `hold` label to opt out)."
+)
 MLX_PATH_PREFIX = "sglang_omni_mlx/"
 VOXT_PATH_PREFIX = "Voxt/"
 MAC_CI_WORKFLOW_PATH = ".github/workflows/mac-ci.yaml"
@@ -185,7 +211,13 @@ def build_comment_body(
         pass
 
     omni_paths = [path for path in changed_paths if not is_mlx_only_path(path)]
-    has_omni_code = any(
+    docs_check_only = all(
+        is_documentation_path(path)
+        or path in DOCS_CHECK_PATHS
+        or DOC_STYLE_TEST_PATTERN.fullmatch(path)
+        for path in changed_paths
+    )
+    has_omni_code = not docs_check_only and any(
         path != MAC_METAL_CI_WORKFLOW_PATH and not is_documentation_path(path)
         for path in omni_paths
     )
@@ -253,9 +285,14 @@ def build_comment_body(
     )
     if lint_only and not voxt_docs_only and not has_any_ci_label:
         docs_only = all(is_documentation_path(path) for path in changed_paths)
-        reason = "Documentation only" if docs_only else "No Mac job matches these files"
+        if docs_only:
+            reason = "Documentation only"
+        elif docs_check_only:
+            reason = "Docs Check covers the documentation tools and their tests"
+        else:
+            reason = "No Mac job matches these files"
         recommendations = [
-            f"- `{RUN_LINT_ONLY_LABEL}` — {reason}. No hardware tests or CI approval needed."
+            f"- `{RUN_LINT_ONLY_LABEL}` — {reason}. No hardware tests or hardware approval needed."
         ]
     else:
         recommendations = recommend_labels(
@@ -357,6 +394,12 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
         ).splitlines()
     ]
     labels = frozenset(label["name"] for label in pull_request["labels"])
+    base = pull_request.get("base")
+    base_ref = (
+        base.get("ref")
+        if isinstance(base, dict) and isinstance(base.get("ref"), str)
+        else ""
+    )
     head = pull_request.get("head")
     head_sha = (
         head.get("sha")
@@ -407,10 +450,33 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
         if comment["login"] == APPROVAL_CREATOR
         and comment["body"].startswith(COMMENT_MARKER)
     ]
-    if body is None and not own_comments:
+    changes_workflows = any(
+        path.startswith(WORKFLOWS_PATH_PREFIX) for path in changed_paths
+    )
+    eligible_for_auto_merge = (
+        base_ref == AUTO_MERGE_TARGET_BASE_BRANCH
+        and len(changed_files) == pull_request["changed_files"]
+        and bool(changed_paths)
+        and all(is_sglive_voxt_auto_merge_path(path) for path in changed_paths)
+        and not ({label.lower() for label in labels} & AUTO_MERGE_BLOCKING_LABELS)
+    )
+    if (
+        body is None
+        and not own_comments
+        and not changes_workflows
+        and not eligible_for_auto_merge
+    ):
         return
     elif body is None:
         body = f"{COMMENT_HEADER}\n\nAll set. No additional CI labels suggested."
+    else:
+        pass
+    if changes_workflows:
+        body += f"\n\n{WORKFLOWS_POLICY_HINT}"
+    else:
+        pass
+    if eligible_for_auto_merge:
+        body += f"\n\n{SGLIVE_VOXT_AUTO_MERGE_HINT}"
     else:
         pass
     if any(path.startswith(DOCS_PATH_PREFIX) for path in changed_paths) and not any(

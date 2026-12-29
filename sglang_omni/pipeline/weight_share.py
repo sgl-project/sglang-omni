@@ -4,7 +4,7 @@
 Replicas of one logical Process that land on the same physical GPU are a
 sharing group: the lowest replica index loads the checkpoint and publishes
 CUDA-IPC handles, the others alias them. This module only plans; the mechanism
-itself lives in :mod:`sglang_omni.utils.ipc_weights` and is driven by the same
+itself lives in sglang_omni.utils.ipc_weights and is driven by the same
 environment contract an external supervisor would use.
 
 Planning happens in the parent, before the coordinator binds and before any
@@ -186,7 +186,7 @@ def collect_candidate_groups(
     """Find replica sets of one Process that resolve to a single shared GPU.
 
     Replica identity comes from the logical plan, never from the OS process
-    name: a replicated TP process is named ``P@rN_tp<rank>``, which no longer
+    name: a replicated TP process is named P@rN_tp<rank>, which no longer
     parses as a replica instance.
     """
     candidates: list[tuple[LogicalProcess, int, tuple[int, ...]]] = []

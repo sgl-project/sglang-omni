@@ -76,8 +76,8 @@ class PointwiseConv(Protocol):
 class Qwen3TTSIncrementalCodecStateSpec:
     """Static description of one stream's incremental state.
 
-    ``conv_histories`` and ``transconv_overlaps`` are ``(key, channels,
-    length)`` triples in the order ``Qwen3TTSIncrementalDecoder.decode``
+    conv_histories and transconv_overlaps are (key, channels,
+    length) triples in the order Qwen3TTSIncrementalDecoder.decode
     visits them. Zero-length entries are kept so every consumer sees the same
     key set regardless of kernel size.
     """
@@ -126,8 +126,8 @@ class Qwen3TTSIncrementalCodecState:
     transformer_values: dict[int, torch.Tensor] = field(default_factory=dict)
     conv_histories: dict[str, torch.Tensor] = field(default_factory=dict)
     transconv_overlaps: dict[str, torch.Tensor] = field(default_factory=dict)
-    # Note (Qihao Liu): absolute frame position per batch row. ``None`` means
-    # every row shares ``frame_position``, which is the single-request case.
+    # Note (Qihao Liu): absolute frame position per batch row. None means
+    # every row shares frame_position, which is the single-request case.
     # A cohort assembled from a state arena sets this so streams at different
     # playback positions can execute in one launch.
     frame_positions: torch.Tensor | None = None
@@ -1348,10 +1348,10 @@ class Qwen3TTSIncrementalDecoder:
     def state_spec(self) -> Qwen3TTSIncrementalCodecStateSpec:
         """Describe one stream's state without running a decode.
 
-        Note (Qihao Liu): the lazy buffers in ``decode`` only materialize once
+        Note (Qihao Liu): the lazy buffers in decode only materialize once
         activations have flowed through, so a state arena cannot preallocate
         from them. This walks the validated module tree in the same order
-        ``decode`` does and derives every key and shape statically.
+        decode does and derives every key and shape statically.
         """
         if (
             self._state_spec is None
@@ -1436,7 +1436,7 @@ class Qwen3TTSIncrementalDecoder:
         Note (Qihao Liu): unlike the lazily grown state, the Transformer K/V
         buffers start at their retained width. A stream that has not filled
         them yet reads zeros at negative nominal positions, which
-        ``_incremental_attention`` masks out, so a cold and a warm stream share
+        _incremental_attention masks out, so a cold and a warm stream share
         one execution shape.
         """
         spec = self.state_spec()
@@ -1603,7 +1603,7 @@ class Qwen3TTSIncrementalDecoder:
     ) -> torch.Tensor:
         """The tensor-only decode step: every op here is traceable and capturable.
 
-        The frame counter and retained-context bookkeeping live in ``decode``:
+        The frame counter and retained-context bookkeeping live in decode:
         they are the Python scalars that change every step, and inside the
         traced region each distinct value would force a recompile. With
         channels_last_weights, activations flow as (B, L, C) from the quantizer
@@ -1939,7 +1939,7 @@ class Qwen3TTSIncrementalDecoder:
     ) -> None:
         """Trace the tensor-only step on these inputs and admit their shape.
 
-        ``decode`` routes a shape through the compiled kernel only after it was
+        decode routes a shape through the compiled kernel only after it was
         precompiled here, so an unforeseen shape at serving time takes the eager
         path instead of a multi-second compile on a request's critical path.
 

@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -19,7 +20,8 @@ import (
 const moduleRoot = "../.."
 
 // sourceKeys scans every non-test .go file of the module for calls to
-// i18n.T, i18n.N, i18n.X and an explicit translator's T whose message arguments are string literals,
+// i18n.T, i18n.N, i18n.X, i18n.Platform, i18n.PlatformN, i18n.PlatformFor, i18n.PlatformNFor and an explicit
+// translator's T whose message arguments are string literals,
 // and returns the catalog keys they need, with a position for each.
 // usage maps each key to the sorted module-relative paths of the files
 // that use it. Calls with computed messages (i18n.T(name)) are returned
@@ -75,7 +77,7 @@ func sourceKeys(t *testing.T) (keys map[string]string, dynamic []string, usage m
 				return true
 			}
 			pos := fset.Position(call.Pos()).String()
-			rel := strings.TrimPrefix(path, moduleRoot+"/")
+			rel := strings.TrimPrefix(filepath.ToSlash(path), moduleRoot+"/")
 			lit := func(i int) (string, bool) {
 				if i >= len(call.Args) {
 					return "", false
@@ -101,12 +103,56 @@ func sourceKeys(t *testing.T) (keys map[string]string, dynamic []string, usage m
 				} else {
 					dynamic = append(dynamic, pos)
 				}
+			case "Platform":
+				mac, macOK := lit(0)
+				windows, windowsOK := lit(1)
+				if macOK && windowsOK {
+					add(mac)
+					add(windows)
+				} else {
+					dynamic = append(dynamic, pos)
+				}
+			case "PlatformFor":
+				mac, macOK := lit(1)
+				windows, windowsOK := lit(2)
+				if macOK && windowsOK {
+					add(mac)
+					add(windows)
+				} else {
+					dynamic = append(dynamic, pos)
+				}
 			case "N":
 				one, ok1 := lit(1)
 				other, ok2 := lit(2)
 				if ok1 && ok2 {
 					add(one)
 					add(other)
+				} else {
+					dynamic = append(dynamic, pos)
+				}
+			case "PlatformN":
+				macOne, macOneOK := lit(1)
+				macOther, macOtherOK := lit(2)
+				windowsOne, windowsOneOK := lit(3)
+				windowsOther, windowsOtherOK := lit(4)
+				if macOneOK && macOtherOK && windowsOneOK && windowsOtherOK {
+					add(macOne)
+					add(macOther)
+					add(windowsOne)
+					add(windowsOther)
+				} else {
+					dynamic = append(dynamic, pos)
+				}
+			case "PlatformNFor":
+				macOne, macOneOK := lit(2)
+				macOther, macOtherOK := lit(3)
+				windowsOne, windowsOneOK := lit(4)
+				windowsOther, windowsOtherOK := lit(5)
+				if macOneOK && macOtherOK && windowsOneOK && windowsOtherOK {
+					add(macOne)
+					add(macOther)
+					add(windowsOne)
+					add(windowsOther)
 				} else {
 					dynamic = append(dynamic, pos)
 				}
@@ -210,7 +256,7 @@ func TestKeyParity(t *testing.T) {
 var catalogAreas = []string{
 	"appenhance", "dictionary", "feature", "history", "home", "legacy",
 	"meeting", "models", "notes", "onboarding", "overlay", "remote",
-	"session", "settings", "share", "shell", "snippets", "updates",
+	"session", "settings", "share", "shell", "snippets", "sglive", "tasks", "updates",
 }
 
 // catalogAliases name a root file's area when its name prefix does not:
@@ -329,6 +375,43 @@ func TestPlainChinese(t *testing.T) {
 		for _, stiff := range []string{"及其", "以便", "无权", "将被", "：请"} {
 			if strings.Contains(v, stiff) {
 				t.Errorf("%q: %q has %q", k, v, stiff)
+			}
+		}
+	}
+}
+
+// chineseElsewhere are the tables of the overlays, the voice sessions and
+// the setup guide, which have not had the wording pass yet.
+var chineseElsewhere = []string{"overlay.json", "session.json", "onboarding.json"}
+
+// TestChineseStyle: a text of one sentence has no full stop, as in most
+// Mac apps; two or more sentences keep theirs. One word for one thing:
+// 无法, 转录, 应用规则 and “”.
+func TestChineseStyle(t *testing.T) {
+	files, err := fs.Glob(localeFS, "locales/zh-Hans/*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if slices.Contains(chineseElsewhere, path.Base(file)) {
+			continue
+		}
+		data, err := localeFS.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys map[string]string
+		if err := json.Unmarshal(data, &keys); err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range keys {
+			if body, ok := strings.CutSuffix(v, "。"); ok && !strings.ContainsAny(body, "。！？\n") {
+				t.Errorf("%s: %q: one sentence ends in a full stop: %q", file, k, v)
+			}
+			for old, now := range map[string]string{"没能": "无法", "转写": "转录", "应用增强": "应用规则", "「": "“"} {
+				if strings.Contains(v, old) {
+					t.Errorf("%s: %q: %q says %s, not %s", file, k, v, old, now)
+				}
 			}
 		}
 	}

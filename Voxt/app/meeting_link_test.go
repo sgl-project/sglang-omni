@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
@@ -38,12 +40,12 @@ func TestMeetingStartCaptureFailureNotice(t *testing.T) {
 		want   string
 	}{
 		{
-			name: "system output unavailable", mode: "subtitles", method: proto.MethodCaptureSystem,
+			name: "system output unavailable", mode: "", method: proto.MethodCaptureSystem,
 			err:  proto.Errorf(proto.CodeDeviceUnavailable, "No output device to record from"),
 			want: "Could not record system audio. Try again, or record the microphone only.",
 		},
 		{
-			name: "system capture timed out", mode: "subtitles", method: proto.MethodCaptureSystem,
+			name: "system capture timed out", mode: "", method: proto.MethodCaptureSystem,
 			err:  proto.Errorf(proto.CodeTimeout, "Capture did not start"),
 			want: "Could not record system audio. Try again, or record the microphone only.",
 		},
@@ -55,30 +57,53 @@ func TestMeetingStartCaptureFailureNotice(t *testing.T) {
 		{
 			name: "microphone denied", mode: "recording", method: proto.MethodCaptureStart,
 			err:  &proto.Error{Code: proto.CodePermissionDenied, Data: json.RawMessage(`{"permission":"microphone"}`)},
-			want: "Could not record the microphone. Allow Voxt in System Settings → Privacy & Security → Microphone.",
+			want: i18n.Platform("Could not record the microphone. Allow Voxt in System Settings → Privacy & Security → Microphone.", "Could not record the microphone. Check Settings → Privacy & security → Microphone in Windows."),
 		},
 		{
-			name: "system audio denied", mode: "subtitles", method: proto.MethodCaptureSystem,
+			name: "system audio denied", mode: "", method: proto.MethodCaptureSystem,
 			err:  &proto.Error{Code: proto.CodePermissionDenied, Data: json.RawMessage(`{"permission":"systemAudio"}`)},
-			want: "Could not record system audio. Allow system audio recording for Voxt in System Settings → Privacy & Security → Screen & System Audio Recording, or record the microphone only.",
+			want: i18n.Platform("Could not record system audio. Allow system audio recording for Voxt in System Settings → Privacy & Security → Screen & System Audio Recording, or record the microphone only.", "Could not record system audio. Check Settings → System → Sound in Windows, or record the microphone only."),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, fs, _ := newTestApp(t)
 			fs.handlers[tc.method] = func(json.RawMessage) (any, error) { return nil, tc.err }
+			var mic session.Audio = session.HelperAudio{H: fs}
+			if tc.method == proto.MethodCaptureSystem { // no mode records system audio alone
+				mic = &quietMic{}
+			}
 			a.meetMgr = meeting.NewManager(meeting.Config{
-				Mic:    session.HelperAudio{H: fs},
+				Mic:    mic,
 				System: session.HelperAudio{H: fs, Method: proto.MethodCaptureSystem},
 				Store:  a.lib.store.Meetings(),
 				Dir:    t.TempDir(),
 			})
-			a.prefs.Features.Meeting.Mode = tc.mode
-
-			a.startMeeting()
+			a.startMeetingThen(meeting.Mode(tc.mode), nil)
 
 			if len(a.toasts) != 1 || a.toasts[0] != tc.want {
 				t.Fatalf("start notices = %q, want %q", a.toasts, tc.want)
 			}
 		})
 	}
+}
+
+// quietMic records nothing until it is stopped.
+type quietMic struct{ stops sync.Map }
+
+func (m *quietMic) Record(ctx context.Context, id string, _ proto.CaptureParams, fn func(session.AudioEvent)) (proto.CaptureResult, error) {
+	stop := make(chan struct{})
+	m.stops.Store(id, stop)
+	fn(session.AudioEvent{Started: &proto.CaptureStartedParams{}})
+	select {
+	case <-ctx.Done():
+	case <-stop:
+	}
+	return proto.CaptureResult{}, nil
+}
+
+func (m *quietMic) Stop(_ context.Context, id string) error {
+	if stop, ok := m.stops.LoadAndDelete(id); ok {
+		close(stop.(chan struct{}))
+	}
+	return nil
 }

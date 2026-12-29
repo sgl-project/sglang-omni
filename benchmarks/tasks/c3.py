@@ -9,6 +9,7 @@ import base64
 import hashlib
 import io
 import json
+import logging
 import os
 import tempfile
 from dataclasses import dataclass
@@ -40,6 +41,8 @@ from benchmarks.tasks.c3_prompts import (
 )
 from benchmarks.tasks.socialomni_protocol import (
     JUDGE_MAX_TOKENS,
+    JUDGE_PARSE_ATTEMPTS,
+    RETRY_BACKOFF_BASE_SECONDS,
     JudgeSpec,
     chat_completions_url,
     judge_payload,
@@ -51,7 +54,9 @@ from benchmarks.tasks.socialomni_protocol import (
 )
 
 C3_JUDGE_DEFAULT_MAX_TOKENS = 4096
+C3_EMPTY_MODEL_TEXT_ATTEMPTS = 3
 ModelFinishReason = Literal["stop", "eos", "length"]
+logger = logging.getLogger(__name__)
 
 
 class C3RunManifestRecord(BaseModel):
@@ -120,6 +125,7 @@ class C3PredictionCheckpointRecord(BaseModel):
     assistant_turns: list[str]
     finish_reasons: list[ModelFinishReason]
     final_answer: str
+    empty_assistant_turns: int = Field(default=0, ge=0)
     prediction_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     saved_generation_audio: str | None = None
     recorded_concurrency: int | None = None
@@ -139,6 +145,7 @@ class C3JudgmentCheckpointRecord(BaseModel):
     prediction_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     raw_verdict_text: str
+    verdict_parsed: bool = True
     correct: bool
 
 
@@ -154,6 +161,7 @@ class C3JudgePhaseResult:
     authoritative_public_judges: list[dict[str, JsonValue]]
     prompt_bundle_sha256: str
     verdicts_by_judge: dict[str, dict[str, bool]]
+    unparseable_judgments_by_judge: dict[str, int]
     failed_judgments_by_judge: dict[str, dict[str, str]]
 
 
@@ -487,6 +495,9 @@ def load_cached_predictions(
             )
         else:
             instance = instances_by_id[instance_id]
+        expected_empty_turns = sum(
+            1 for turn_text in record.assistant_turns if not turn_text.strip()
+        )
         if (
             record.language != instance.language
             or record.phenomenon != instance.phenomenon
@@ -494,7 +505,7 @@ def load_cached_predictions(
             or record.source_index != instance.source_index
             or len(record.assistant_turns) != len(instance.audio_relative_paths)
             or len(record.finish_reasons) != len(record.assistant_turns)
-            or any(not turn_text.strip() for turn_text in record.assistant_turns)
+            or record.empty_assistant_turns != expected_empty_turns
             or record.final_answer != record.assistant_turns[-1]
             or record.prediction_sha256
             != compute_prediction_sha256(record.assistant_turns)
@@ -585,10 +596,12 @@ async def run_c3_generate_phase(
         pass
 
     instances_by_id = {instance.instance_id: instance for instance in instances}
+    predictions_path = resolved_output / "predictions.json"
+    failure_path = resolved_output / "inference_failures.json"
+    is_resumed_generation = predictions_path.is_file() or failure_path.is_file()
     saved_predictions = load_cached_predictions(
         resolved_output, instances_by_id, require_audio_export=require_audio
     )
-    failure_path = resolved_output / "inference_failures.json"
     failed_instances = {
         instance_id: reason
         for instance_id, reason in load_failure_map(failure_path).items()
@@ -600,7 +613,7 @@ async def run_c3_generate_phase(
         if instance.instance_id not in saved_predictions
     ]
     write_json_atomic(
-        resolved_output / "predictions.json",
+        predictions_path,
         {
             instance_id: record.model_dump(mode="json")
             for instance_id, record in sorted(saved_predictions.items())
@@ -674,18 +687,45 @@ async def run_c3_generate_phase(
             else:
                 pass
 
-            turn_result = await request_chat_completion(
-                session,
-                api_url=api_url,
-                payload=payload,
-                request_id=f"{instance.instance_id}:turn:{turn_index}",
-                api_key_env=api_key_env,
-                allow_length_finish=True,
-                allow_eos_finish=True,
-                allow_audio_output=allow_audio_output,
-                save_audio_path=wav_target,
-            )
-            total_latency_s += turn_result.latency_s
+            turn_result: RequestResult | None = None
+            for text_attempt in range(C3_EMPTY_MODEL_TEXT_ATTEMPTS):
+                attempt_result = await request_chat_completion(
+                    session,
+                    api_url=api_url,
+                    payload=payload,
+                    request_id=(
+                        f"{instance.instance_id}:turn:{turn_index}:attempt:{text_attempt + 1}"
+                    ),
+                    api_key_env=api_key_env,
+                    allow_length_finish=True,
+                    allow_eos_finish=True,
+                    allow_audio_output=allow_audio_output,
+                    save_audio_path=wav_target,
+                )
+                total_latency_s += attempt_result.latency_s
+                turn_result = attempt_result
+                if (
+                    not attempt_result.is_success
+                    or attempt_result.finish_reason == FinishReason.UNKNOWN
+                ):
+                    break
+                elif wav_target is not None and not attempt_result.wav_path:
+                    break
+                elif attempt_result.text.strip():
+                    break
+                elif not is_measured:
+                    break
+                elif text_attempt + 1 < C3_EMPTY_MODEL_TEXT_ATTEMPTS:
+                    backoff_s = (
+                        RETRY_BACKOFF_BASE_SECONDS**text_attempt
+                        if RETRY_BACKOFF_BASE_SECONDS > 0.0
+                        else 0.0
+                    )
+                    await asyncio.sleep(backoff_s)
+                else:
+                    pass
+
+            assert turn_result is not None
             if not turn_result.is_success:
                 return RequestResult(
                     request_id=instance.instance_id,
@@ -698,17 +738,17 @@ async def run_c3_generate_phase(
                     latency_s=total_latency_s,
                     error=f"Missing finish_reason on {instance.instance_id} turn {turn_index}",
                 )
-            elif not turn_result.text.strip():
-                return RequestResult(
-                    request_id=instance.instance_id,
-                    latency_s=total_latency_s,
-                    error=f"Empty assistant text on {instance.instance_id} turn {turn_index}",
-                )
             elif wav_target is not None and not turn_result.wav_path:
                 return RequestResult(
                     request_id=instance.instance_id,
                     latency_s=total_latency_s,
                     error=f"Missing generated WAV audio for {instance.instance_id}",
+                )
+            elif not is_measured and not turn_result.text.strip():
+                return RequestResult(
+                    request_id=instance.instance_id,
+                    latency_s=total_latency_s,
+                    error=f"Empty assistant text on warmup {instance.instance_id} turn {turn_index}",
                 )
             else:
                 pass
@@ -724,6 +764,9 @@ async def run_c3_generate_phase(
                 pass
 
         if is_measured:
+            empty_turn_count = sum(
+                1 for turn_text in assistant_turns if not turn_text.strip()
+            )
             staged_records[instance.instance_id] = C3PredictionCheckpointRecord(
                 instance_id=instance.instance_id,
                 language=instance.language,
@@ -733,6 +776,7 @@ async def run_c3_generate_phase(
                 assistant_turns=assistant_turns,
                 finish_reasons=finish_reasons,
                 final_answer=assistant_turns[-1],
+                empty_assistant_turns=empty_turn_count,
                 prediction_sha256=compute_prediction_sha256(assistant_turns),
                 saved_generation_audio=saved_audio_rel,
                 recorded_concurrency=max_concurrency,
@@ -773,26 +817,46 @@ async def run_c3_generate_phase(
         trust_env=trust_env,
     ) as client_session:
         if warmup_requests > 0:
-            warmup_semaphore = asyncio.Semaphore(max_concurrency)
-            warmup_item = C3DialogueWorkItem(
-                instance=pending_instances[0], is_warmup=True
+            cached_warmup_seed = next(
+                (
+                    candidate
+                    for candidate in instances
+                    if candidate.instance_id in saved_predictions
+                    and saved_predictions[candidate.instance_id].empty_assistant_turns
+                    == 0
+                ),
+                None,
             )
-
-            async def run_warmup_slot() -> RequestResult:
-                async with warmup_semaphore:
-                    return await send_instance_dialogue(client_session, warmup_item)
-
-            warmup_results = await asyncio.gather(
-                *(run_warmup_slot() for _ in range(warmup_requests))
+            warmup_seed_instance = (
+                cached_warmup_seed
+                if cached_warmup_seed is not None or is_resumed_generation
+                else instances[0]
             )
-            for warmup_result in warmup_results:
-                if not warmup_result.is_success:
-                    raise ValueError(
-                        "Warmup failed - Please make sure benchmark arguments are "
-                        f"correctly specified. Error: {warmup_result.error}"
-                    )
-                else:
-                    pass
+            if warmup_seed_instance is None:
+                logger.info(
+                    "Skipping C3 resume warmup because no cached prediction with non-empty assistant turns is available."
+                )
+            else:
+                warmup_semaphore = asyncio.Semaphore(max_concurrency)
+                warmup_item = C3DialogueWorkItem(
+                    instance=warmup_seed_instance, is_warmup=True
+                )
+
+                async def run_warmup_slot() -> RequestResult:
+                    async with warmup_semaphore:
+                        return await send_instance_dialogue(client_session, warmup_item)
+
+                warmup_results = await asyncio.gather(
+                    *(run_warmup_slot() for _ in range(warmup_requests))
+                )
+                for warmup_result in warmup_results:
+                    if not warmup_result.is_success:
+                        raise ValueError(
+                            "Warmup failed - Please make sure benchmark arguments are "
+                            f"correctly specified. Error: {warmup_result.error}"
+                        )
+                    else:
+                        pass
         else:
             pass
 
@@ -1008,6 +1072,7 @@ async def judge_c3_predictions_via_http(
         for judge in judges
     }
     verdicts_by_judge: dict[str, dict[str, bool]] = {judge.name: {} for judge in judges}
+    unparseable_by_judge: dict[str, int] = {judge.name: 0 for judge in judges}
     pending_by_judge: dict[str, list[C3PendingJudgeWorkItem]] = {
         judge.name: [] for judge in judges
     }
@@ -1027,8 +1092,61 @@ async def judge_c3_predictions_via_http(
             )
             prompt_sha256 = compute_c3_judge_prompt_sha256(system_prompt, user_prompt)
             cached = serialized_by_judge[judge.name].get(instance.instance_id)
+            if prediction.empty_assistant_turns > 0:
+                if isinstance(cached, dict):
+                    validated_empty = C3JudgmentCheckpointRecord.model_validate(cached)
+                    if (
+                        validated_empty.instance_id == instance.instance_id
+                        and validated_empty.language == instance.language
+                        and validated_empty.subtask == instance.subtask
+                        and validated_empty.judge_name == judge.name
+                        and validated_empty.judge_model == judge.model
+                        and validated_empty.judge_model_revision == judge.model_revision
+                        and validated_empty.judge_identity_sha256
+                        == judge_entry.identity_sha256
+                        and validated_empty.prediction_sha256
+                        == prediction.prediction_sha256
+                        and validated_empty.prompt_sha256 == prompt_sha256
+                        and validated_empty.raw_verdict_text == ""
+                        and validated_empty.verdict_parsed is True
+                        and validated_empty.correct is False
+                    ):
+                        verdicts_by_judge[judge.name][instance.instance_id] = False
+                        failed_by_judge[judge.name].pop(instance.instance_id, None)
+                        continue
+                    else:
+                        pass
+                else:
+                    pass
+                auto_wrong = C3JudgmentCheckpointRecord(
+                    instance_id=instance.instance_id,
+                    language=instance.language,
+                    subtask=instance.subtask,
+                    judge_name=judge.name,
+                    judge_model=judge.model,
+                    judge_model_revision=judge.model_revision,
+                    judge_identity_sha256=judge_entry.identity_sha256,
+                    prediction_sha256=prediction.prediction_sha256,
+                    prompt_sha256=prompt_sha256,
+                    raw_verdict_text="",
+                    verdict_parsed=True,
+                    correct=False,
+                )
+                serialized_by_judge[judge.name][instance.instance_id] = (
+                    auto_wrong.model_dump(mode="json")
+                )
+                verdicts_by_judge[judge.name][instance.instance_id] = False
+                failed_by_judge[judge.name].pop(instance.instance_id, None)
+                continue
+            else:
+                pass
             if isinstance(cached, dict):
                 validated = C3JudgmentCheckpointRecord.model_validate(cached)
+                reparsed_verdict = parse_c3_judge_verdict(
+                    validated.raw_verdict_text, instance.language
+                )
+                expected_parsed = reparsed_verdict is not None
+                expected_correct = bool(reparsed_verdict)
                 if (
                     validated.instance_id == instance.instance_id
                     and validated.language == instance.language
@@ -1039,14 +1157,16 @@ async def judge_c3_predictions_via_http(
                     and validated.judge_identity_sha256 == judge_entry.identity_sha256
                     and validated.prediction_sha256 == prediction.prediction_sha256
                     and validated.prompt_sha256 == prompt_sha256
-                    and parse_c3_judge_verdict(
-                        validated.raw_verdict_text, instance.language
-                    )
-                    == validated.correct
+                    and validated.verdict_parsed == expected_parsed
+                    and validated.correct == expected_correct
                 ):
                     verdicts_by_judge[judge.name][
                         instance.instance_id
                     ] = validated.correct
+                    if not validated.verdict_parsed:
+                        unparseable_by_judge[judge.name] += 1
+                    else:
+                        pass
                     failed_by_judge[judge.name].pop(instance.instance_id, None)
                     continue
                 else:
@@ -1097,36 +1217,66 @@ async def judge_c3_predictions_via_http(
         async def send_judge_item(
             session: aiohttp.ClientSession, work_item: C3PendingJudgeWorkItem
         ) -> RequestResult:
-            response = await request_chat_completion(
-                session,
-                api_url=api_url,
-                payload=judge_payload(
-                    judge, work_item.user_prompt, system_prompt=work_item.system_prompt
-                ),
-                request_id=work_item.instance.instance_id,
-                api_key_env=judge.api_key_env,
-                allow_eos_finish=True,
-            )
-            if not response.is_success:
-                return response
-            elif response.finish_reason != FinishReason.STOP:
+            total_latency_s = 0.0
+            last_response: RequestResult | None = None
+            parsed_verdict: bool | None = None
+
+            for parse_attempt in range(JUDGE_PARSE_ATTEMPTS):
+                attempt_response = await request_chat_completion(
+                    session,
+                    api_url=api_url,
+                    payload=judge_payload(
+                        judge,
+                        work_item.user_prompt,
+                        system_prompt=work_item.system_prompt,
+                    ),
+                    request_id=(
+                        f"{work_item.instance.instance_id}:attempt:{parse_attempt + 1}"
+                    ),
+                    api_key_env=judge.api_key_env,
+                    allow_eos_finish=True,
+                )
+                total_latency_s += attempt_response.latency_s
+                last_response = attempt_response
+                if (
+                    not attempt_response.is_success
+                    or attempt_response.finish_reason != FinishReason.STOP
+                ):
+                    break
+                else:
+                    parsed_verdict = parse_c3_judge_verdict(
+                        attempt_response.text, work_item.instance.language
+                    )
+                if parsed_verdict is not None:
+                    break
+                elif parse_attempt + 1 < JUDGE_PARSE_ATTEMPTS:
+                    backoff_s = (
+                        RETRY_BACKOFF_BASE_SECONDS**parse_attempt
+                        if RETRY_BACKOFF_BASE_SECONDS > 0.0
+                        else 0.0
+                    )
+                    await asyncio.sleep(backoff_s)
+                else:
+                    pass
+
+            assert last_response is not None
+            if not last_response.is_success:
                 return RequestResult(
                     request_id=work_item.instance.instance_id,
-                    latency_s=response.latency_s,
-                    error=f"Unsupported judge finish_reason={response.finish_reason.value!r}",
+                    latency_s=total_latency_s,
+                    error=last_response.error or "Judge request failed",
                 )
-            else:
-                verdict = parse_c3_judge_verdict(
-                    response.text, work_item.instance.language
-                )
-            if verdict is None:
-                excerpt = response.text.strip().replace("\n", " ")[:240]
+            elif last_response.finish_reason != FinishReason.STOP:
                 return RequestResult(
                     request_id=work_item.instance.instance_id,
-                    latency_s=response.latency_s,
-                    error=f"Malformed or missing final judge verdict: {excerpt!r}",
+                    latency_s=total_latency_s,
+                    error=(
+                        "Unsupported judge finish_reason="
+                        f"{last_response.finish_reason.value!r}"
+                    ),
                 )
             else:
+                verdict_parsed = parsed_verdict is not None
                 staged_judgments[work_item.instance.instance_id] = (
                     C3JudgmentCheckpointRecord(
                         instance_id=work_item.instance.instance_id,
@@ -1138,11 +1288,22 @@ async def judge_c3_predictions_via_http(
                         judge_identity_sha256=judge_entry.identity_sha256,
                         prediction_sha256=work_item.prediction_sha256,
                         prompt_sha256=work_item.prompt_sha256,
-                        raw_verdict_text=response.text,
-                        correct=verdict,
+                        raw_verdict_text=last_response.text,
+                        verdict_parsed=verdict_parsed,
+                        correct=bool(parsed_verdict),
                     )
                 )
-                return response
+                return RequestResult(
+                    request_id=work_item.instance.instance_id,
+                    text=last_response.text,
+                    is_success=True,
+                    finish_reason=last_response.finish_reason,
+                    latency_s=total_latency_s,
+                    engine_time_s=last_response.engine_time_s,
+                    tok_per_s=last_response.tok_per_s,
+                    prompt_tokens=last_response.prompt_tokens,
+                    completion_tokens=last_response.completion_tokens,
+                )
 
         async def persist_judge_outcome(result: RequestResult) -> None:
             async with save_lock:
@@ -1152,6 +1313,10 @@ async def judge_c3_predictions_via_http(
                         record.model_dump(mode="json")
                     )
                     verdicts_by_judge[judge.name][result.request_id] = record.correct
+                    if not record.verdict_parsed:
+                        unparseable_by_judge[judge.name] += 1
+                    else:
+                        pass
                     failed_by_judge[judge.name].pop(result.request_id, None)
                     payload_snapshot: dict[str, JsonValue] = {
                         judge_key: {
@@ -1193,6 +1358,7 @@ async def judge_c3_predictions_via_http(
         authoritative_public_judges=public_judges,
         prompt_bundle_sha256=bundle_sha256,
         verdicts_by_judge=verdicts_by_judge,
+        unparseable_judgments_by_judge=dict(unparseable_by_judge),
         failed_judgments_by_judge={
             judge_name: dict(entries)
             for judge_name, entries in failed_by_judge.items()
@@ -1216,6 +1382,7 @@ def load_offline_c3_judge_state(
             authoritative_public_judges=[],
             prompt_bundle_sha256=bundle_sha256,
             verdicts_by_judge={"human_expert": {}},
+            unparseable_judgments_by_judge={},
             failed_judgments_by_judge={},
         )
     else:
@@ -1263,6 +1430,7 @@ def load_offline_c3_judge_state(
     else:
         pass
     verdicts_by_judge: dict[str, dict[str, bool]] = {name: {} for name in ordered_names}
+    unparseable_by_judge: dict[str, int] = {name: 0 for name in ordered_names}
     for judge_name in ordered_names:
         manifest_entry = entries_by_name[judge_name]
         section = loaded_judgments.get(judge_name, {})
@@ -1287,6 +1455,15 @@ def load_offline_c3_judge_state(
                 record = C3JudgmentCheckpointRecord.model_validate(
                     section[instance.instance_id]
                 )
+                if prediction.empty_assistant_turns > 0:
+                    expected_parsed = True
+                    expected_correct = False
+                else:
+                    reparsed_verdict = parse_c3_judge_verdict(
+                        record.raw_verdict_text, instance.language
+                    )
+                    expected_parsed = reparsed_verdict is not None
+                    expected_correct = bool(reparsed_verdict)
                 if (
                     record.instance_id != instance.instance_id
                     or record.language != instance.language
@@ -1302,14 +1479,25 @@ def load_offline_c3_judge_state(
                         f"Stale or mismatched judgment entry for {judge_name}/{instance.instance_id}; re-run --phase judge"
                     )
                 elif (
-                    parse_c3_judge_verdict(record.raw_verdict_text, instance.language)
-                    != record.correct
+                    prediction.empty_assistant_turns > 0
+                    and record.raw_verdict_text != ""
                 ):
                     raise ValueError(
-                        f"Cached judgment boolean disagrees with raw_verdict_text for {instance.instance_id}"
+                        f"Empty-prediction judgment for {instance.instance_id} must not carry LLM judge text"
+                    )
+                elif (
+                    record.verdict_parsed != expected_parsed
+                    or record.correct != expected_correct
+                ):
+                    raise ValueError(
+                        f"Cached judgment verdict disagrees with raw_verdict_text for {instance.instance_id}"
                     )
                 else:
                     verdicts_by_judge[judge_name][instance.instance_id] = record.correct
+                    if not record.verdict_parsed:
+                        unparseable_by_judge[judge_name] += 1
+                    else:
+                        pass
 
     automated_ids = {instance.instance_id for instance in automated_instances}
     loaded_failures = load_structured_judge_failures(
@@ -1332,6 +1520,7 @@ def load_offline_c3_judge_state(
         authoritative_public_judges=saved_public_judges,
         prompt_bundle_sha256=bundle_sha256,
         verdicts_by_judge=verdicts_by_judge,
+        unparseable_judgments_by_judge=dict(unparseable_by_judge),
         failed_judgments_by_judge={
             judge_name: entries
             for judge_name, entries in failed_by_judge.items()

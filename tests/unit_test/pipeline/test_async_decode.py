@@ -355,10 +355,10 @@ def test_resolve_skips_retracted_row():
 
 
 def test_base_lookahead_eligible_gates_output_history_sampling():
-    """The base default launch samples with host ``req.output_ids`` one step
+    """The base default launch samples with host req.output_ids one step
     stale (and before the sglang penalizer state is cumulated), so any
     output-history-dependent sampling term — repetition / frequency / presence
-    penalty, or ``min_new_tokens`` EOS suppression — would systematically
+    penalty, or min_new_tokens EOS suppression — would systematically
     diverge from the sync path. Those batches must route synchronously. The
     scheduler's async gate consults this alongside the min-batch-size /
     is-decode checks.
@@ -505,7 +505,7 @@ def test_host_staging_pingpong():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="pinned memory requires CUDA")
 def test_default_launch_resolve_pinned_snapshot_pingpong():
     """Base (plain-LM) launch/resolve: launch snapshots the sampled ids into a
-    pinned buffer, resolve points ``result.next_token_ids`` at that snapshot,
+    pinned buffer, resolve points result.next_token_ids at that snapshot,
     and the ping-pong depth matches the "at most one in-flight step" invariant
     — launch(N+1) must not write the buffer resolve(N) will read, and
     launch(N+2) may reuse it only after resolve(N) consumed it.
@@ -819,7 +819,7 @@ def new_scheduler_for_async_loop():
 
 
 def drive_loop(seq, min_bs=2):
-    """Run the real event loop over `seq` (each item = bs int, or None for idle)
+    """Run the real event loop over seq (each item = bs int, or None for idle)
     and return the ordered list of path events taken."""
     events = []
     s = new_scheduler_for_async_loop()
@@ -1061,7 +1061,7 @@ def test_full_running_batch_with_a_finished_request_drains_before_the_mixed_pref
 
 
 # ---------------------------------------------------------------------------
-# Stale-batch overrun regression: the fast-path `batch` is built (get_next_batch
+# Stale-batch overrun regression: the fast-path batch is built (get_next_batch
 # _to_run, top of loop) BEFORE the in-flight lookahead step is drained. If the
 # drain finishes a req that is also present in that batch, running the batch
 # again re-frees its KV cache (process_batch_result_decode -> release_kv_cache
@@ -1925,6 +1925,7 @@ def test_the_prediction_follows_the_retract_test_gate(
 def test_async_prefill_rejects_partial_or_special_batches(unsupported_state):
     scheduler = object.__new__(OmniScheduler)
     scheduler.async_prefill = True
+    scheduler.mixed_prefill_decode = False
     scheduler.session_bridge = None
     scheduler.chunked_reqs = chunked_request_list()
     batch = types.SimpleNamespace(
@@ -1938,6 +1939,28 @@ def test_async_prefill_rejects_partial_or_special_batches(unsupported_state):
     assert scheduler.is_async_prefill_batch(batch)
     setattr(batch, unsupported_state, True)
     assert not scheduler.is_async_prefill_batch(batch)
+
+
+@pytest.mark.parametrize("has_chunked_request", [False, True])
+def test_async_prefill_carries_running_rows_only_with_whole_prompts(
+    has_chunked_request: bool,
+) -> None:
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.async_prefill = True
+    scheduler.mixed_prefill_decode = True
+    scheduler.session_bridge = None
+    scheduler.chunked_reqs = chunked_request_list()
+    request = types.SimpleNamespace(beam_group=None)
+    batch = types.SimpleNamespace(
+        forward_mode=types.SimpleNamespace(is_extend=lambda: True),
+        chunked_req=request if has_chunked_request else None,
+        decoding_reqs=[request],
+        is_prefill_only=False,
+        return_logprob=False,
+        reqs=[request, request],
+    )
+
+    assert scheduler.is_async_prefill_batch(batch) is not has_chunked_request
 
 
 def test_async_prefill_runs_a_beam_leader_synchronously():

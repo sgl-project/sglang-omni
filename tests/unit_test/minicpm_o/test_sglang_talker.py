@@ -6,22 +6,39 @@ from __future__ import annotations
 import os
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
 import torch.nn.functional as F
+from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.managers.schedule_batch import FINISH_LENGTH, Req
 from sglang.srt.mem_cache.allocator import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.common import release_kv_cache
-from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
+from sglang.srt.mem_cache.memory_pool import (
+    KVWriteLoc,
+    MHATokenToKVPool,
+    ReqToTokenPool,
+)
 from sglang.srt.mem_cache.static_kv_storage import StaticPoolShape, kv_storage_of
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
+from sglang.srt.model_executor.forward_context import (
+    ForwardContext,
+    forward_context,
+    get_attn_backend,
+)
 from sglang.srt.model_loader.utils import resolve_language_model
 from sglang.srt.session.session_controller import SessionController
 from torch import nn
 
 from sglang_omni.models.minicpm_o import stages
+from sglang_omni.models.minicpm_o.components import npu_talker_attention
+from sglang_omni.models.minicpm_o.components.npu_talker_attention import (
+    TalkerPagedAttention,
+    paged_mtp_attention_decode,
+)
 from sglang_omni.models.minicpm_o.components.sglang_talker import (
     MiniCPMOTalkerForCausalLM,
     MiniCPMTTSProjector,
@@ -53,15 +70,182 @@ TALKER_CONTEXT_LENGTH = 256
 KV_POOL_TOKENS = 1024
 
 
-def bare_model() -> MiniCPMOTalkerForCausalLM:
+def bare_model(*, o5_5: bool = False) -> MiniCPMOTalkerForCausalLM:
     model = object.__new__(MiniCPMOTalkerForCausalLM)
     nn.Module.__init__(model)
+    model.config = SimpleNamespace(text_model_type="qwen3_5_moe_text" if o5_5 else None)
     model.text_eos_token_id = TEXT_EOS
     model.audio_bos_token_id = AUDIO_BOS
     model.normalize_projected_hidden = True
     model.emb_text = nn.Embedding(NUM_TEXT, HIDDEN)
     model.projector_semantic = MiniCPMTTSProjector(LLM_DIM, HIDDEN)
     return model
+
+
+@pytest.mark.parametrize(
+    "device_lengths, graph_mode, mode",
+    [
+        (False, True, ForwardMode.DECODE),
+        (True, False, ForwardMode.DECODE),
+        (True, True, ForwardMode.TARGET_VERIFY),
+    ],
+)
+def test_talker_preserves_native_attention_outside_device_length_graph(
+    device_lengths: bool, graph_mode: bool, mode: ForwardMode
+) -> None:
+    model = bare_model()
+    model.use_device_lengths = device_lengths
+    model.emb_code = nn.Embedding(8, HIDDEN)
+    model.head_code = nn.Identity()
+    native = SimpleNamespace(graph_mode=graph_mode)
+
+    def decode(
+        *,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        forward_batch: ForwardBatch,
+        input_embeds: torch.Tensor,
+    ) -> torch.Tensor:
+        assert get_attn_backend() is native
+        return input_embeds
+
+    model.llama = SimpleNamespace(model=decode)
+    ids = torch.tensor([3, 4])
+    with forward_context(ForwardContext(attn_backend=native)):
+        result = model(ids, torch.arange(2), SimpleNamespace(forward_mode=mode))
+    torch.testing.assert_close(result.next_token_logits, model.emb_code(ids))
+
+
+def test_talker_decode_graph_writes_kv_and_scopes_paged_attention(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = bare_model()
+    model.use_device_lengths = True
+    model.emb_code = nn.Embedding(NUM_AUDIO_TOKENS, HIDDEN)
+    model.head_code = nn.Identity()
+    layer = RadixAttention(1, HIDDEN, HIDDEN**-0.5, 1, layer_id=0)
+    cache_locations = torch.tensor([0, 3])
+    key_cache = torch.zeros(4, 1, HIDDEN)
+    value_cache = torch.zeros_like(key_cache)
+
+    def write_cache(
+        attention_layer: RadixAttention,
+        locations: KVWriteLoc,
+        keys: torch.Tensor,
+        values: torch.Tensor,
+    ) -> None:
+        assert attention_layer is layer
+        key_cache[locations.loc] = keys
+        value_cache[locations.loc] = values
+
+    pool = SimpleNamespace(
+        set_kv_buffer=write_cache,
+        get_key_buffer=lambda layer_id: key_cache,
+        get_value_buffer=lambda layer_id: value_cache,
+    )
+    sequence_lengths = torch.tensor([1, 2])
+    native = SimpleNamespace(
+        graph_mode=True,
+        token_to_kv_pool=pool,
+        req_to_token_pool=None,
+        page_size=2,
+        max_context_len=2,
+        forward_metadata=SimpleNamespace(
+            block_tables=torch.tensor([[0], [1]], dtype=torch.int32),
+            seq_lens=sequence_lengths,
+        ),
+    )
+    paged_kernel = Mock(side_effect=lambda **kwargs: value_cache[cache_locations])
+    monkeypatch.setattr(
+        npu_talker_attention, "paged_mtp_attention_decode", paged_kernel
+    )
+
+    def decode(
+        *,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        forward_batch: ForwardBatch,
+        input_embeds: torch.Tensor,
+    ) -> torch.Tensor:
+        return layer(input_embeds, input_embeds, input_embeds + 1, forward_batch)
+
+    model.llama = SimpleNamespace(model=decode)
+    ids = torch.tensor([3, 4])
+    batch = SimpleNamespace(
+        forward_mode=ForwardMode.DECODE, out_cache_loc=cache_locations
+    )
+    with forward_context(ForwardContext(attn_backend=native)):
+        result = model(ids, torch.arange(2), batch)
+        assert get_attn_backend() is native
+
+    paged_kernel.assert_called_once()
+    torch.testing.assert_close(
+        paged_kernel.call_args.kwargs["seq_lens"], sequence_lengths.int()
+    )
+    torch.testing.assert_close(key_cache[cache_locations, 0], model.emb_code(ids))
+    torch.testing.assert_close(result.next_token_logits, model.emb_code(ids) + 1)
+
+
+@pytest.mark.accelerator
+def test_npu_talker_graph_refreshes_page_rows_and_lengths() -> None:
+    if paged_mtp_attention_decode is None or not torch.npu.is_available():
+        pytest.skip("Needs Ascend and the paged attention kernel")
+    else:
+        pass
+    device = torch.device("npu", torch.npu.current_device())
+    generator = torch.Generator().manual_seed(42)
+    keys, values = torch.randn(2, 6, 128, 12, 64, generator=generator).to(
+        device=device, dtype=torch.bfloat16
+    )
+    pool = SimpleNamespace(
+        get_key_buffer=lambda index: keys,
+        get_value_buffer=lambda index: values,
+    )
+    layer = SimpleNamespace(
+        tp_q_head_num=12, tp_k_head_num=12, qk_head_dim=64, scaling=0.125, layer_id=0
+    )
+    tables = torch.tensor([[0, 1], [2, 3]], device=device, dtype=torch.int32)
+    lengths = torch.zeros(2, device=device, dtype=torch.int64)
+    backend = SimpleNamespace(
+        token_to_kv_pool=pool,
+        req_to_token_pool=None,
+        page_size=128,
+        max_context_len=4096,
+        forward_metadata=SimpleNamespace(block_tables=tables, seq_lens=lengths),
+    )
+    query = torch.randn(2, 12, 64, generator=generator).to(keys)
+
+    def decode() -> torch.Tensor:
+        attention = TalkerPagedAttention(backend, 2)
+        return attention.forward(query, None, None, layer, None, False).view_as(query)
+
+    stream = torch.npu.Stream()
+    stream.wait_stream(torch.npu.current_stream())
+    with torch.npu.stream(stream):
+        for _ in range(3):
+            decode()
+    stream.synchronize()
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph, stream=stream):
+        captured = decode()
+    for pages, sizes in [([[0, 1], [2, 3]], [1, 0]), ([[3, 4], [5, 0]], [129, 127])]:
+        tables.copy_(torch.tensor(pages, dtype=torch.int32))
+        lengths.copy_(torch.tensor(sizes))
+        graph.replay()
+        torch.testing.assert_close(captured, decode(), rtol=0, atol=0)
+        for row, size in enumerate(sizes):
+            if size == 0:
+                continue
+            else:
+                pass
+            page = pages[row]
+            key = keys.cpu()[page].flatten(0, 1)[:size].float()
+            value = values.cpu()[page].flatten(0, 1)[:size].float()
+            scores = (query[row].cpu().float() * key).sum(-1) * layer.scaling
+            reference = (scores.softmax(0).unsqueeze(-1) * value).sum(0)
+            torch.testing.assert_close(
+                captured[row].cpu().float(), reference, rtol=0.01, atol=0.002
+            )
 
 
 def test_condition_matches_reference_math():
@@ -388,7 +572,7 @@ def talker_unit_payload(unit_index: int) -> StagePayload:
 
 def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
     """Every unit fits the talker request limit: a unit that would not restarts the turn's history from its newest finished units that fit with it in half the limit, and a new turn starts empty."""
-    model = bare_model()
+    model = bare_model(o5_5=True)
     model.num_audio_tokens = NUM_AUDIO_TOKENS
     model.codec_eos_id = CODEC_EOS
     adapter = TalkerAdapter(model, max_request_length=TALKER_MAX_REQUEST_LENGTH)
@@ -426,10 +610,10 @@ def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
             (is_bypassed, holds_history, request_token_ids, payload, request_data)
         )
 
-    condition_rows = CONDITIONS_PER_UNIT + 1
-    finished_unit_length = condition_rows + len(units[0][4].output_ids)
+    base_condition_rows = CONDITIONS_PER_UNIT + 1
+    finished_unit_length = base_condition_rows + len(units[0][4].output_ids)
     carried_count = (
-        TALKER_MAX_REQUEST_LENGTH // 2 - condition_rows - TALKER_TOKENS_PER_UNIT
+        TALKER_MAX_REQUEST_LENGTH // 2 - base_condition_rows - TALKER_TOKENS_PER_UNIT
     ) // finished_unit_length
     restarted_units = []
     for unit_index, (
@@ -440,6 +624,7 @@ def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
         request_data,
     ) in enumerate(units):
         is_turn_start = unit_index in (0, TURN_END_UNIT + 1)
+        condition_rows = base_condition_rows + (1 if unit_index == TURN_END_UNIT else 0)
         assert not is_bypassed, f"unit {unit_index} runs the talker"
         assert (
             len(request_token_ids) + TALKER_TOKENS_PER_UNIT <= TALKER_MAX_REQUEST_LENGTH
@@ -452,6 +637,9 @@ def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
             if is_turn_start or unit_index == TURN_END_UNIT
             else TALKER_TOKENS_PER_UNIT
         ), f"unit {unit_index} keeps the mid-turn token floor"
+        assert request_data.unit_embedding_spans[-1].input_embeds.shape[0] == (
+            condition_rows
+        ), f"unit {unit_index} conditions its boundary tokens for its turn state"
         if unit_index == 0 or holds_history:
             pass
         elif is_turn_start:
@@ -469,18 +657,24 @@ def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
                 + TALKER_TOKENS_PER_UNIT
                 > TALKER_MAX_REQUEST_LENGTH
             ), f"unit {unit_index} restarts only when appending would not fit"
+            carried_start = unit_index - carried_count
             carried = [
                 carried_request_data
-                for _, _, _, _, carried_request_data in units[
-                    unit_index - carried_count : unit_index
-                ]
+                for _, _, _, _, carried_request_data in units[carried_start:unit_index]
+            ]
+            carried_rows = [
+                base_condition_rows
+                + (1 if carried_start + offset == TURN_END_UNIT else 0)
+                for offset in range(carried_count)
             ]
             assert request_token_ids == [
                 *[
                     token_id
-                    for carried_request_data in carried
+                    for carried_request_data, carried_condition_rows in zip(
+                        carried, carried_rows, strict=True
+                    )
                     for token_id in [
-                        *[CODEC_EOS] * condition_rows,
+                        *[CODEC_EOS] * carried_condition_rows,
                         *carried_request_data.output_ids,
                     ]
                 ],
@@ -488,18 +682,18 @@ def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
             ], "the rollover keeps the newest units' conditions and codes"
             *carried_conditions, condition = request_data.unit_embedding_spans
             offset = 0
-            for carried_condition, carried_request_data in zip(
-                carried_conditions, carried, strict=True
+            for carried_condition, carried_request_data, carried_condition_rows in zip(
+                carried_conditions, carried, carried_rows, strict=True
             ):
                 assert (carried_condition.start, carried_condition.end) == (
                     offset,
-                    offset + condition_rows,
+                    offset + carried_condition_rows,
                 )
                 assert (
                     carried_condition.input_embeds
                     is carried_request_data.unit_embedding_spans[-1].input_embeds
                 ), "the rollover carries each kept unit's own condition"
-                offset += condition_rows + len(carried_request_data.output_ids)
+                offset += carried_condition_rows + len(carried_request_data.output_ids)
             assert (condition.start, condition.end) == (
                 len(request_token_ids) - condition_rows,
                 len(request_token_ids),
@@ -509,3 +703,55 @@ def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
         TURN_END_UNIT,
         TURN_END_UNIT + 1,
     ], "31-token units pass 200 tokens at units 6 and 10, each rollover keeps two units, and the next turn starts empty"
+
+
+def test_talker_drops_out_of_range_condition_token_ids() -> None:
+    """A thinker-sampled protocol mark past the talker's text vocabulary is dropped instead of crashing its condition embedding."""
+    model = bare_model(o5_5=True)
+    model.num_audio_tokens = NUM_AUDIO_TOKENS
+    model.codec_eos_id = CODEC_EOS
+    adapter = TalkerAdapter(model, max_request_length=TALKER_MAX_REQUEST_LENGTH)
+    adapter.open(IDENTITY, None)
+
+    def payload_for(conditions: list[tuple[int, torch.Tensor, bool]]) -> StagePayload:
+        return StagePayload(
+            "unit",
+            OmniRequest(
+                None,
+                params={
+                    "talker_temperature": 0.8,
+                    "talker_repetition_penalty": 1.05,
+                },
+            ),
+            {
+                "talker_conditions": conditions,
+                "text": "",
+                "is_listen": False,
+                "end_of_turn": False,
+                "is_interrupted": False,
+                "hears_user": False,
+            },
+        )
+
+    bad_id = NUM_TEXT + 100
+    bad_only = payload_for([(bad_id, torch.zeros(LLM_DIM), False)])
+    preparation = adapter.prepare_unit(
+        IDENTITY, TimedChunk("audio", 0, 1000, 0, b""), bad_only
+    )
+    assert preparation.bypass_generation is True
+    assert bad_only.data["talker_conditions"] == []
+
+    mixed = payload_for(
+        [
+            (bad_id, torch.zeros(LLM_DIM), False),
+            (3, torch.zeros(LLM_DIM), False),
+        ]
+    )
+    chunk = TimedChunk("audio", 1000, 1000, 1, b"")
+    preparation = adapter.prepare_unit(IDENTITY, chunk, mixed)
+    assert preparation.bypass_generation is False
+    assert [token_id for token_id, _, _ in mixed.data["talker_conditions"]] == [3]
+    request_data = adapter.build(IDENTITY, chunk, mixed)
+    assert request_data.unit_embedding_spans[-1].input_embeds.shape[0] == (
+        1 + len(adapter.boundary_tokens_for(False))
+    )

@@ -35,6 +35,12 @@ func TestOutputPerInput(t *testing.T) {
 			t.Errorf("%s: max_tokens %v, want %v", c.name, got, c.want)
 		}
 	}
+	if got := bodyFor(t, "gemini", "gemini-3.5-flash-lite", Generation{OutputPerInput: 1.5}, clean(long))["max_tokens"]; got != 750.0 {
+		t.Errorf("gemini minimal default: max_tokens %v, want 750", got)
+	}
+	if got := bodyFor(t, "gemini", "gemini-4-neon", Generation{OutputPerInput: 1.5}, clean(long))["max_tokens"]; got != nil {
+		t.Errorf("gemini low default thinks: max_tokens %v, want nil", got)
+	}
 }
 
 // TestWarmUpPrefill: with the service's warm-up on, Prefill sends the

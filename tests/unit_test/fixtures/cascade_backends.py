@@ -6,6 +6,7 @@ import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import NamedTuple
 
 import numpy as np
 import pytest
@@ -18,18 +19,24 @@ SPEECH_SAMPLES = np.array([0, 16384, -16384], dtype="<i2")
 CHAT_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
 
 
+class TentativeTtsEvents(NamedTuple):
+    first_started: threading.Event
+    first_release: threading.Event
+    second_started: threading.Event
+
+
 @pytest.fixture
 def backend_requests():
     return []
 
 
 @pytest.fixture
-def tentative_tts_gate():
-    return threading.Event(), threading.Event()
+def tentative_tts_events():
+    return TentativeTtsEvents(*(threading.Event() for _ in range(3)))
 
 
 @pytest.fixture(params=["streaming"])
-def backends(request, backend_requests, tentative_tts_gate):
+def backends(request, backend_requests, tentative_tts_events):
     """Loopback transcription, chat SSE, streaming speech and forced alignment on one HTTP server.
 
     In the streaming scenario the chat holds its reply until the
@@ -79,14 +86,20 @@ def backends(request, backend_requests, tentative_tts_gate):
                 assert request["references"] == [reference]
                 received_words.append(request["input"])
                 if scenario.startswith("tentative") and len(received_words) == 1:
-                    started, released = tentative_tts_gate
-                    started.set()
-                    if not released.wait(10):
+                    tentative_tts_events.first_started.set()
+                    if not tentative_tts_events.first_release.wait(60):
                         self.send_response(503)
                         self.end_headers()
                         return
                     else:
                         pass
+                elif (
+                    scenario in ("tentative_backlog", "tentative_confirmed")
+                    and request["input"] == "Second."
+                ):
+                    tentative_tts_events.second_started.set()
+                else:
+                    pass
                 if scenario == "speech_tool_failed_speech" and len(received_words) == 1:
                     self.send_response(500)
                     self.end_headers()
@@ -111,7 +124,11 @@ def backends(request, backend_requests, tentative_tts_gate):
                     pass
                 self.send("audio/pcm", pcm[:3], **rate)
                 self.wfile.write(pcm[3:])
-                audio_sent.set()
+                self.wfile.flush()
+                if scenario != "speech_tool" or request["input"] == "world":
+                    audio_sent.set()
+                else:
+                    pass
             elif self.path == "/align" and scenario == "failed_align":
                 self.send_response(500)
                 self.end_headers()
@@ -150,7 +167,11 @@ def backends(request, backend_requests, tentative_tts_gate):
                 return
             else:
                 pass
-            deltas = [{"content": text} for text in ("Hel", "lo ", "world.")]
+            if scenario.startswith("tentative"):
+                response = "First. Second. " if len(received_messages) == 1 else "Next."
+                deltas = [{"content": response}]
+            else:
+                deltas = [{"content": text} for text in ("Hel", "lo ", "world.")]
             finish_reason = {"failed_chat": "abort", "length_chat": "length"}.get(
                 scenario, "stop"
             )
@@ -170,7 +191,10 @@ def backends(request, backend_requests, tentative_tts_gate):
             self.wfile.write(b"data: [DONE]\n\n")
 
         def call_speech_tool(self, messages: list[dict]) -> None:
-            """Speak through tts_start in two fragments."""
+            """Withhold screen details until this turn has spoken its unpunctuated tail."""
+            audio_sent.clear()
+            self.event({"delta": {"reasoning_content": "Private thought."}})
+            self.event({"delta": {"content": "Not spoken."}})
             for fragment in (
                 {
                     "index": 0,
@@ -180,9 +204,28 @@ def backends(request, backend_requests, tentative_tts_gate):
                         "arguments": '{"text": "Hel',
                     },
                 },
-                {"index": 0, "function": {"arguments": 'lo world."}'}},
+                {
+                    "index": 0,
+                    "function": {
+                        "arguments": (
+                            'lo world."'
+                            if scenario == "speech_tool_failed_speech"
+                            else 'lo world"'
+                        )
+                    },
+                },
             ):
                 self.event({"delta": {"tool_calls": [fragment]}, "finish_reason": None})
+            if scenario == "speech_tool":
+                assert audio_sent.wait(3), "TTS waited for the display-only argument"
+            elif scenario == "speech_tool_late_screen":
+                assert tentative_tts_events.first_release.wait(
+                    10
+                ), "turn.done waited for the screen argument"
+            else:
+                pass
+            screen = {"arguments": ', "screen": "Full details."}'}
+            self.event({"delta": {"tool_calls": [{"index": 0, "function": screen}]}})
             self.event({"delta": {}, "finish_reason": "tool_calls"})
             self.wfile.write(b"data: [DONE]\n\n")
 
@@ -207,7 +250,7 @@ def backends(request, backend_requests, tentative_tts_gate):
     try:
         yield settings, received_audio, received_words, received_messages
     finally:
-        tentative_tts_gate[1].set()
+        tentative_tts_events.first_release.set()
         server.shutdown()
         server.server_close()
         thread.join(5)
@@ -394,7 +437,7 @@ def loopback_speech_tool_graph(base_url: str) -> StreamingCascadePipelineConfig:
 
 
 def loopback_graph(base_url: str) -> StreamingCascadePipelineConfig:
-    """A commit-driven cascade of the OpenAI-compatible kinds, every one served at `base_url`."""
+    """A commit-driven cascade of the OpenAI-compatible kinds, every one served at base_url."""
     declaration = yaml.safe_load(LOOPBACK_GRAPH.replace("URL", base_url))
     return StreamingCascadePipelineConfig(
         model_path="loopback", timeout_s=5, **declaration

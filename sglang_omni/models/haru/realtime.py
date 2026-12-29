@@ -5,9 +5,12 @@ import asyncio
 import base64
 import io
 import secrets
+import sys
 import wave
 from dataclasses import replace
 from functools import partial
+
+import numpy as np
 
 from sglang_omni.client.client import Client
 from sglang_omni.models.haru.config import (
@@ -47,6 +50,10 @@ from sglang_omni.serve.realtime.types import (
 
 # Note (Junnan Li): The widest seed HaruSampling accepts.
 SEED_BITS = 63
+# note (Haoling Pu): Haru's text runs ahead of its speech, so a response ends on 2 s of quiet output audio, not on PAD tokens.
+TURN_END_QUIET_FRAMES = 15
+# note (Haoling Pu): Measured on Haru-4B: listening frames have RMS p99 13-24 and speech frames a median of 1,300 or more; every threshold from 75 to 400 ends the same responses.
+QUIET_FRAME_RMS = 100
 
 
 def build_session_request(
@@ -89,6 +96,8 @@ class HaruOutput:
         self.response_number = 0
         self.transcript = ""
         self.has_audio = False
+        self.has_spoken = False
+        self.quiet_frames = 0
 
     def __call__(self, output: OutputChunk) -> list[OutputEvent]:
         payload = output.payload
@@ -116,11 +125,24 @@ class HaruOutput:
         if pcm:
             self.has_audio = True
             events.append(AudioDelta(response_id, item_id, pcm))
+            samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+            is_quiet = float(np.sqrt(np.mean(np.square(samples)))) < QUIET_FRAME_RMS
         else:
-            pass
+            is_quiet = True
         if text:
             self.transcript += text
             events.append(TextDelta(response_id, item_id, text))
+            self.has_spoken = True
+            self.quiet_frames = 0
+        elif not is_quiet:
+            self.quiet_frames = 0
+        elif self.has_spoken:
+            self.quiet_frames += 1
+        else:
+            pass
+        if self.quiet_frames == TURN_END_QUIET_FRAMES:
+            # note (Haoling Pu): The audio stream goes on in the next response, so the pause reason tells a client to keep playing what it has buffered.
+            events.extend(self.finish("completed", "pause"))
         else:
             pass
         return events
@@ -153,6 +175,8 @@ class HaruOutput:
         self.response_number += 1
         self.transcript = ""
         self.has_audio = False
+        self.has_spoken = False
+        self.quiet_frames = 0
         return events
 
 
@@ -229,10 +253,16 @@ class HaruRealtimeAdapter(CoordinatorAdapter):
                     await self.output_sink(event)
 
 
+# note (Haoling Pu): About 300 tokens, like a persona card. A prompt this long prefilled beside four or more frames makes the GDN conv1d use its block table, whose Triton kernel variants would otherwise compile on every tensor-parallel rank after ready on a cold cache, stalling every open call for about 400 ms.
+WARM_UP_INSTRUCTIONS = " ".join(
+    ["You are a friendly voice assistant who answers briefly."] * 30
+)
+
+
 async def warm_up(
     client: Client, pipeline_config: HaruPipelineConfig, timeout_seconds: float
 ) -> None:
-    """Step every frame batch size up to max_sessions, and prompts beside the frames of open conversations, before admission."""
+    """Step every frame batch size up to max_sessions, and card-length prompts beside the frames of open conversations, before admission."""
     max_sessions = pipeline_config.max_sessions
 
     async def discard_output(event: OutputEvent, unit: Unit | None = None) -> None:
@@ -249,6 +279,7 @@ async def warm_up(
         reference_wav.setframerate(SAMPLE_RATE_HZ)
         reference_wav.writeframes(b"\x00\x40\x00\xc0" * (SAMPLE_RATE_HZ // 2))
     session: SessionConfiguration = {
+        "instructions": WARM_UP_INSTRUCTIONS,
         "audio": {"input": {"format": {"type": "audio/pcm", "rate": SAMPLE_RATE_HZ}}},
         "sglang": {
             "reference_audio": AudioReference(
@@ -322,7 +353,9 @@ def create_realtime_deployment(
             RuntimeLimits(
                 max_input_bytes=MAX_BUFFERED_INPUT_S
                 * SAMPLE_RATE_HZ
-                * PCM16_BYTES_PER_SAMPLE
+                * PCM16_BYTES_PER_SAMPLE,
+                # note (Haoling Pu): Haru-122B can write text on every frame for tens of minutes without going quiet, so a response's text has no cap of its own; at one text token per frame, the context length bounds it.
+                max_history_chars=sys.maxsize,
             ),
         ),
         max_connections=pipeline_config.max_sessions,

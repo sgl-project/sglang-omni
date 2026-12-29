@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Annotated, Literal, NoReturn
 
 import click
@@ -31,7 +32,7 @@ from sglang_omni.models.minimax_music3.config import MiniMaxMusic3PipelineConfig
 from sglang_omni.mps.control import SubprocessMpsControlClient
 from sglang_omni.mps.devices import NvmlDeviceInfo
 from sglang_omni.mps.replica_profiles import decide_replica_profile, placed_gpu_ids
-from sglang_omni.platforms import current_platform
+from sglang_omni.platforms import cpu_numa, cpu_numa_memory, current_platform
 from sglang_omni.preprocessing.resource_connector import (
     resolve_allowed_local_media_path,
 )
@@ -191,16 +192,16 @@ def patches_from_broadcast_flags(
     *,
     mem_fraction_static: float | None,
 ) -> ConfigPatchSet:
-    """Translate ``--mem-fraction-static`` into CLI-layer patches.
+    """Translate --mem-fraction-static into CLI-layer patches.
 
     The one broadcast flag left: it fans a single value out to every SGLang
     engine stage, which a single dotted path cannot express. As patches the
     fan-out resolves together with the dotted overrides at declared
-    precedence -- ``Specificity.BROADCAST``, so an explicit dotted path for
-    one stage still outranks it -- and ``sgl-omni config explain`` can name
+    precedence -- Specificity.BROADCAST, so an explicit dotted path for
+    one stage still outranks it -- and sgl-omni config explain can name
     the flag that set a value.
 
-    The value's range is the schema's rule (``engine.mem_fraction_static``
+    The value's range is the schema's rule (engine.mem_fraction_static
     refuses anything outside (0, 1) at resolution); only the broadcast's own
     precondition -- an engine stage to fan out to -- is checked here.
     """
@@ -244,6 +245,115 @@ def stage_tp_gpu_ids(stage) -> list[int]:
     return [int(g) for g in gpu]
 
 
+def split_cpu_placement(
+    config: PipelineConfig, cli_patches: ConfigPatchSet
+) -> tuple[ConfigPatchSet, dict[str, int | list[int]]]:
+    """Keep CLI NUMA ids out of the pipeline's logical GPU topology."""
+    cli_patches.require_no_conflicts()
+    winners = cli_patches.winners()
+    topology_patches = ConfigPatchSet()
+    stage_gpus: dict[str, int | list[int]] = {}
+    for patch in cli_patches:
+        parts = patch.key.split(".")
+        if (
+            len(parts) == 3
+            and parts[0] == "stages"
+            and parts[2] == "gpu"
+            and patch.value is not None
+        ):
+            name = parts[1]
+            try:
+                stage = config.stage_named(name)
+            except KeyError as exc:
+                raise ValueError(f"Unknown stage {name!r} for --{name}.gpu") from exc
+            stage_gpus[name] = patch.value
+            nodes = patch.value if isinstance(patch.value, list) else [patch.value]
+            tp_patch = winners.get(f"stages.{name}.tp_size")
+            rank_count = tp_patch.value if tp_patch else stage.tp_size
+            if len(nodes) not in (1, rank_count) or min(nodes) < 0:
+                raise ValueError(
+                    f"--{name}.gpu requires one non-negative NUMA node or one per TP rank (tp_size={rank_count})."
+                )
+            else:
+                pass
+            if rank_count != stage.tp_size:
+                logical_ids = list(range(rank_count)) if rank_count > 1 else 0
+                topology_patches.add(replace(patch, value=logical_ids))
+            else:
+                pass
+        else:
+            topology_patches.add(patch)
+    for key, patch in winners.items():
+        parts = key.split(".")
+        if (
+            len(parts) != 3
+            or parts[0] != "stages"
+            or parts[2] != "tp_size"
+            or f"stages.{parts[1]}.gpu" in winners
+        ):
+            continue
+        else:
+            pass
+        name = parts[1]
+        stage = config.stage_named(name)
+        rank_count = patch.value
+        if rank_count == stage.tp_size:
+            continue
+        else:
+            pass
+        logical_ids = list(range(rank_count)) if rank_count > 1 else 0
+        topology_patches.add(
+            ConfigPatch.create(
+                f"stages.{name}.gpu",
+                logical_ids,
+                patch.source,
+                root=type(config),
+                layer=patch.layer,
+                specificity=patch.specificity,
+            )
+        )
+    return topology_patches, stage_gpus
+
+
+def mem_fraction_static_stages(user_patches: ConfigPatchSet) -> set[str]:
+    """Stages whose engine.mem_fraction_static a user source sets, as opposed to a model or builder default."""
+    stages: set[str] = set()
+    for key, patch in user_patches.winners().items():
+        parts = key.split(".")
+        if (
+            len(parts) == 4
+            and parts[0] == "stages"
+            and parts[2:] == ["engine", "mem_fraction_static"]
+            and patch.value is not None
+        ):
+            stages.add(parts[1])
+        else:
+            pass
+    return stages
+
+
+def cpu_stage_env_writes(
+    *,
+    stage_gpus: dict[str, int | list[int]],
+    mem_fraction_static_stages: set[str],
+) -> dict[str, object]:
+    """Stage env writes that carry what CPU placement and KV sizing need to know about the user's settings.
+
+    A stage's --<stage>.gpu ids name its NUMA nodes, beneath any NUMA map the worker's env sets. A stage the user gave a static memory fraction keeps SGLang's own KV sizing.
+    """
+    writes: dict[str, object] = {
+        f"stages.{stage}.env.{cpu_numa.STAGE_NODES_ENV}": "+".join(
+            map(str, [gpus] if isinstance(gpus, int) else gpus)
+        )
+        for stage, gpus in stage_gpus.items()
+    }
+    for stage in mem_fraction_static_stages:
+        writes[f"stages.{stage}.env.{cpu_numa_memory.MEM_FRACTION_STATIC_SET_ENV}"] = (
+            "1"
+        )
+    return writes
+
+
 def gate_custom_all_reduce_on_topology(
     stage: object,
     updates: dict[str, object],
@@ -251,12 +361,12 @@ def gate_custom_all_reduce_on_topology(
     gpu_ids: tuple[int, ...],
     should_disable: bool,
 ) -> dict[str, object]:
-    """Relax a TP ``disable_custom_all_reduce=True`` override on a P2P-capable topology.
+    """Relax a TP disable_custom_all_reduce=True override on a P2P-capable topology.
 
     The config-level overrides disable custom all-reduce for every TP thinker.
     Custom (P2P/NVLink) all-reduce is faster than NCCL and safe when the TP GPUs
     form a P2P mesh, so re-enable it when the caller's topology probe confirms one
-    (``should_disable`` is False); otherwise keep it disabled. SGLang still performs
+    (should_disable is False); otherwise keep it disabled. SGLang still performs
     its own communicator support checks during worker startup before using the
     custom all-reduce path.
     """
@@ -330,7 +440,7 @@ def apply_tensor_parallel_engine_overrides(
 
     Derived from the *resolved* configuration (TP size, GPU topology), so it
     cannot be a patch: the value does not exist until every source has been
-    merged. Written through ``ConfigPath`` into a dump and re-validated, so
+    merged. Written through ConfigPath into a dump and re-validated, so
     the derivation goes through the same door as every other write.
 
     A derivation only fills gaps: a key the merged configuration already sets
@@ -526,7 +636,8 @@ def serve(
     ] = "0.0.0.0",
     port: Annotated[int, typer.Option(help="Server bind port (default: 8000).")] = 8000,
     model_name: Annotated[
-        str, typer.Option(help="Model name for /v1/models (default: pipeline name).")
+        str | None,
+        typer.Option(help="Model name for /v1/models (default: pipeline name)."),
     ] = None,
     allowed_local_media_path: Annotated[
         str | None,
@@ -641,11 +752,11 @@ def serve(
 ) -> None:
     """Serve the pipeline.
 
-    Per-stage settings are dotted flags mirroring the YAML ``stages:``
-    mapping, with the ``stages.`` prefix implied:
-    ``--thinker.engine.mem_fraction_static 0.6``,
-    ``--vocoder.factory.max_concurrency 8``, ``--talker_ar.gpu 1``,
-    ``--thinker.process thinker``.
+    Per-stage settings are dotted flags mirroring the YAML stages:
+    mapping, with the stages. prefix implied:
+    --thinker.engine.mem_fraction_static 0.6,
+    --vocoder.factory.max_concurrency 8, --talker_ar.gpu 1,
+    --thinker.process thinker.
     """
     root_logger = logging.getLogger()
     logging.basicConfig(level=log_level.upper(), format=LOG_FORMAT)
@@ -729,13 +840,29 @@ def serve(
     else:
         pass
     try:
-        merged_config = config_manager.merge_config(
-            extra_args,
-            extra_patches=flag_patches,
-        )
         cli_patches = patches_from_dotted_cli(extra_args, config_manager.config).merge(
             flag_patches
         )
+        stage_gpus = {}
+        if current_platform.is_cpu():
+            cli_patches, stage_gpus = split_cpu_placement(
+                config_manager.config, cli_patches
+            )
+        else:
+            pass
+        merged_config = config_manager.merge_config({}, extra_patches=cli_patches)
+        if current_platform.is_cpu():
+            merged_config = apply_engine_writes(
+                merged_config,
+                cpu_stage_env_writes(
+                    stage_gpus=stage_gpus,
+                    mem_fraction_static_stages=mem_fraction_static_stages(
+                        config_manager.source_patches.merge(cli_patches)
+                    ),
+                ),
+            )
+        else:
+            pass
     except (ConfigPathError, ValueError) as exc:
         # Unknown path, unwritable path, two sources disagreeing at one
         # precedence, or a value the schema refuses. Every one of these

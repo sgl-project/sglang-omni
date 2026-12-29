@@ -84,6 +84,8 @@ The current server exposes these main routes:
 | `GET` | `/v1/models` | Single-model listing for the active pipeline |
 | `POST` | `/v1/chat/completions` | Chat completions, including streaming and optional audio |
 | `POST` | `/v1/audio/speech` | Text-to-speech, raw audio response or raw PCM chunks when `stream=true` |
+| `POST` | `/flush_cache` | Flush stage and API-process caches; see `docs/developer_reference/rl_admin_control.md` |
+| `GET` | `/cache_stats` | Snapshot prefix, stage, and API-process cache statistics; see `docs/developer_reference/rl_admin_control.md` |
 | `POST` | `/start_profile` | Torch trace + (optional) request-level events. Added by the built-in launcher |
 | `POST` | `/stop_profile` | Stops both torch trace and request-level events |
 | `POST` | `/start_request_profile` | Request-level event recorder only (no torch trace) |

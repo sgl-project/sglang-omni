@@ -66,7 +66,7 @@ class SemanticVADConfig:
         return cls(eagerness=eagerness, **presets[eagerness])
 
     def required_silence_ms(self, probability: float | None) -> int:
-        """The silence that ends the turn after the end-of-turn model scored it `probability`; the longest pause when it did not score."""
+        """The silence that ends the turn after the end-of-turn model scored it probability; the longest pause when it did not score."""
         if probability is None:
             return self.max_pause_ms
         elif probability >= self.immediate_confidence_threshold:
@@ -80,7 +80,7 @@ class SemanticVADConfig:
 def end_of_turn_probability(
     eou_model: SemanticEOUModel, pcm16: bytes, max_utterance_seconds: int
 ) -> float:
-    """Score the last `max_utterance_seconds` of a 16 kHz pcm16 utterance."""
+    """Score the last max_utterance_seconds of a 16 kHz pcm16 utterance."""
     audio = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) / 32768.0
     return float(
         eou_model.predict(

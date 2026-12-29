@@ -223,7 +223,7 @@ def setup_scoring_venv(settings: Settings) -> None:
     )
     # note (luojiaxuan): torchcodec installs without FFmpeg and only fails when
     # its decoder library loads, which the pinned backchannel evaluator does in
-    # `judge`; loading it here surfaces a missing FFmpeg during setup.
+    # judge; loading it here surfaces a missing FFmpeg during setup.
     probe = subprocess.run(
         [
             str(settings.scoring_python),

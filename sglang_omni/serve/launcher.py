@@ -37,12 +37,12 @@ from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from types import FrameType
-from typing import Protocol, TypedDict
+from typing import Literal, Protocol, TypedDict
 
 import httpx
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sglang.srt.entrypoints.server_utils import set_prometheus_multiproc_dir
 from sglang.srt.utils.network import NetworkAddress
 
@@ -58,6 +58,7 @@ from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
 from sglang_omni.preprocessing.resource_connector import export_media_policy
 from sglang_omni.profiler.event_recorder import DEFAULT_FINALIZATION_TIMEOUT_SECONDS
 from sglang_omni.profiler.event_recorder import get_recorder as _get_event_recorder
+from sglang_omni.profiler.event_recorder_types import DEFAULT_MAX_EVENT_FILE_BYTES
 from sglang_omni.profiler.profiler_control import ProfilerControlClient
 from sglang_omni.proto.messages import StreamMessage
 from sglang_omni.serve.audio_metrics import OmniMetrics, create_omni_metrics
@@ -149,7 +150,7 @@ class PipelineUvicornServer(uvicorn.Server):
     """Keep Uvicorn's graceful handling without re-raising process signals.
 
     Uvicorn re-raises a captured SIGTERM after HTTP shutdown. That terminates
-    the interpreter before ``_run_server`` can stop spawned pipeline workers.
+    the interpreter before _run_server can stop spawned pipeline workers.
     The pipeline launcher owns child-process cleanup, so it restores the
     original handlers but deliberately consumes the already-handled signal.
 
@@ -383,6 +384,33 @@ class StartRequestProfileReq(BaseModel):
     run_id: str | None = None
     event_dir: str | None = None
     event_buffer_capacity: int | None = Field(default=None, gt=0, strict=True)
+    mode: Literal["performance", "runtime"] = "performance"
+    sampling_unit: Literal["request", "session"] | None = None
+    sample_rate: float | None = Field(
+        default=None,
+        gt=0,
+        le=1,
+        allow_inf_nan=False,
+        strict=True,
+    )
+    max_event_file_bytes: int | None = Field(default=None, gt=0, strict=True)
+
+    @model_validator(mode="after")
+    def validate_runtime_configuration(self) -> StartRequestProfileReq:
+        if self.mode == "runtime":
+            if self.sampling_unit is None or self.sample_rate is None:
+                raise ValueError("runtime mode requires sampling_unit and sample_rate")
+            else:
+                pass
+        elif (
+            self.sampling_unit is not None
+            or self.sample_rate is not None
+            or self.max_event_file_bytes is not None
+        ):
+            raise ValueError("runtime options require mode='runtime'")
+        else:
+            pass
+        return self
 
 
 def default_event_dir(profiler_dir: str, run_id: str) -> str:
@@ -487,11 +515,20 @@ def mount_profiler_routes(
         else:
             pass
         try:
+            max_event_file_bytes = req.max_event_file_bytes
+            if req.mode == "runtime" and max_event_file_bytes is None:
+                max_event_file_bytes = DEFAULT_MAX_EVENT_FILE_BYTES
+            else:
+                pass
             _get_event_recorder().start(
                 run_id=run_id,
                 event_dir=event_dir,
                 stage="coordinator",
                 event_buffer_capacity=req.event_buffer_capacity,
+                mode=req.mode,
+                sampling_unit=req.sampling_unit,
+                sample_rate=req.sample_rate,
+                max_event_file_bytes=max_event_file_bytes,
             )
         except RuntimeError as exc:
             logger.warning(
@@ -511,8 +548,27 @@ def mount_profiler_routes(
             event_dir=event_dir,
             enable_torch=False,
             event_buffer_capacity=req.event_buffer_capacity,
+            mode=req.mode,
+            sampling_unit=req.sampling_unit,
+            sample_rate=req.sample_rate,
+            max_event_file_bytes=max_event_file_bytes,
         )
-        return {"run_id": run_id, "event_dir": event_dir}
+        response: dict[str, str | float | int | None] = {
+            "run_id": run_id,
+            "event_dir": event_dir,
+        }
+        if req.mode == "runtime":
+            response.update(
+                {
+                    "mode": req.mode,
+                    "sampling_unit": req.sampling_unit,
+                    "sample_rate": req.sample_rate,
+                    "max_event_file_bytes": max_event_file_bytes,
+                }
+            )
+        else:
+            pass
+        return response
 
     @router.post("/stop_profile")
     async def stop(req: StopReq):
@@ -718,7 +774,7 @@ async def run_server(
 ) -> None:
     """Start the pipeline and run the OpenAI server.
 
-    This is the async entry point.  For a blocking call use :func:`launch_server`.
+    This is the async entry point.  For a blocking call use launch_server.
     """
     export_media_policy(allowed_local_media_path, allowed_media_domains)
     deployment_factory = type(pipeline_config).realtime_deployment_factory
@@ -774,7 +830,7 @@ async def run_server(
         pipeline_elapsed_seconds = http_setup_start_seconds - pipeline_start_seconds
         coordinator = mp_runner.coordinator
 
-        # Plans are resolved once inside ``mp_runner.start()`` (which applies
+        # Plans are resolved once inside mp_runner.start() (which applies
         # stage fusion); read them back from the runner for logging rather than
         # recomputing on the un-fused config.
         placement_plan = mp_runner.prep.placement_plan
@@ -1063,18 +1119,18 @@ def launch_server(
             Defaults to the pipeline name.
         log_level: Uvicorn log level.
         client_kwargs: Extra keyword arguments forwarded to
-            :class:`~sglang_omni.client.Client`.
-        enable_realtime: If True, mount the WebSocket ``/v1/realtime``
+            sglang_omni.client.Client.
+        enable_realtime: If True, mount the WebSocket /v1/realtime
             endpoint (OpenAI Realtime API).
         realtime_session_update_timeout_s: Set the timeout for the first session.update, in seconds. To keep the pipeline configuration, use None.
         realtime_idle_timeout_s: Set the idle timeout for shared sessions, in seconds. To keep the pipeline configuration, use None.
         allowed_local_media_path: Directory that local media references in TTS
-            requests must resolve inside. ``file://`` references are disabled
+            requests must resolve inside. file:// references are disabled
             when omitted; bare local paths remain allowed by default but are
             also restricted to this directory once it is configured.
         allowed_media_domains: Domains allowed for remote TTS reference audio.
         tts_batch_max_items: Maximum items accepted by
-            ``/v1/audio/speech/batch``.
+            /v1/audio/speech/batch.
         enable_speech_sse_named_events: Add event names to speech SSE frames.
         skip_server_warmup: Report ready without running the pipeline's
             warmup requests or its realtime deployment's warmup first.

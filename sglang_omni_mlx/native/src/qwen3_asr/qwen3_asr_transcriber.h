@@ -122,6 +122,9 @@ public:
   omni_common::TranscriptionResult Transcribe(
       const std::vector<float> &samples, const TranscriptionOptions &options,
       const std::atomic<bool> &cancel, RefreshReuse *reuse = nullptr) const;
+  // Runs the encoder and the decoder on every row tile of a quantized matmul,
+  // so that a backend which compiles kernels on first use does it now.
+  void WarmKernels() const;
   // Extends final_reuse, a Final's, by the prompt's head and the recording's
   // complete windows, a chunk of the head or a window at a time; false once
   // nothing is left to extend it by. A window recording_reuse has encoded is
@@ -135,16 +138,19 @@ public:
                           const std::atomic<bool> &cancel,
                           RefreshReuse &final_reuse) const;
   // Whether the request can decode together with others: the batched loop
-  // has neither the draft nor the repetition penalty, and decodes a request's
-  // audio whole.
+  // has no repetition penalty, decodes a request's audio whole and ignores
+  // guesses, which a request keeps by decoding alone.
   bool CanBatch(size_t sample_count,
                 const TranscriptionOptions &options) const {
-    return sample_count <= kMaxChunkSamples && !draft_.has_value() &&
-           options.repetition_penalty == 1.0f;
+    return sample_count <= kMaxChunkSamples &&
+           options.repetition_penalty == 1.0f &&
+           options.guessed_token_ids.empty();
   }
-  // Transcribes several requests, decoding them together. Greedy output
-  // matches Transcribe's. on_finished gets each request's index and outcome as
-  // soon as that request finishes, once per request.
+  // Transcribes several requests, decoding them together, with the draft
+  // when there is one (without its backoff). Output is greedy, as
+  // Transcribe's, though a batch's products round differently and can flip a
+  // near tie. on_finished gets each request's index and outcome as soon as
+  // that request finishes, once per request.
   using BatchFinished = std::function<void(size_t, BatchOutcome)>;
   void TranscribeBatch(const std::vector<BatchRequest> &requests,
                        const BatchFinished &on_finished) const;
@@ -217,6 +223,7 @@ private:
   int im_end_id_;
   std::vector<int> asr_text_ids_;
   std::optional<omni_common::DFlashDraft> draft_;
+  int draft_bits_ = 0;
 };
 
 // One request the worker may decode together with others. Called alone it

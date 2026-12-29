@@ -13,11 +13,19 @@ from pydantic import (
     Field,
     TypeAdapter,
     field_validator,
+    model_validator,
     with_config,
 )
 from typing_extensions import NotRequired, Required, TypedDict
 
 from sglang_omni.audio.segmentation import MinimumSpeechDurationMs
+from sglang_omni.proto.avatar import (
+    MAX_AVATAR_PROMPT_CHARACTERS,
+    MAX_AVATAR_SEED,
+    AvatarSetting,
+    check_avatar_image,
+    decode_avatar_image,
+)
 from sglang_omni.serve.realtime.reference_audio import (
     MAX_REFERENCE_AUDIO_BYTES,
     normalize_reference_wav,
@@ -55,6 +63,9 @@ class ImageFormat(TypedDict):
     max_bytes: int
     max_frames_per_unit: int
     max_slice_nums: int
+    default_max_slice_nums: int
+    max_stack_frames: int
+    max_stack_slice_nums: int
 
 
 class TurnDetectionConfig(TypedDict, total=False):
@@ -139,12 +150,21 @@ class SamplingConfig(TypedDict, total=False):
     top_p: Annotated[float, Field(gt=0, le=1)]
     repetition_penalty: Annotated[float, Field(ge=1)]
     listen_prob_scale: Annotated[float, Field(ge=0)]
+    length_penalty: Annotated[float, Field(gt=0)]
     greedy: bool
     force_listen_count: Annotated[int, Field(ge=0)]
     max_new_tokens_per_unit: Annotated[int, Field(ge=1)]
     repetition_window_size: Annotated[int, Field(ge=1)]
+    listen_speak_decision_mode: Literal["legacy", "binary"]
+    speak_threshold: Annotated[float, Field(gt=0, lt=1)]
+    strict_unit: bool
+    log_prob: bool
     talker_temperature: Annotated[float, Field(ge=0, le=2)]
     talker_repetition_penalty: Annotated[float, Field(ge=1)]
+    duplex_protocol: Literal["chat", "fc"]
+    non_spoken_budget_while_listening: Annotated[int, Field(ge=0)]
+    non_spoken_budget_while_speaking: Annotated[int, Field(ge=0)]
+    tts_pad_protocol: Literal["legacy", "revised"]
     talker_top_k: Annotated[
         int, Field(ge=-1), AfterValidator(disabled_or_positive_top_k)
     ]
@@ -187,6 +207,32 @@ class AudioReference(BaseModel):
             return normalize_reference_wav(audio)
 
 
+class AvatarImage(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    media_type: Literal["image/png", "image/jpeg"]
+    data: bytes = Field(repr=False)
+
+    @field_validator("data", mode="before", json_schema_input_type=str)
+    @classmethod
+    def decode_image(cls, value: JsonValue) -> bytes:
+        if not isinstance(value, str):
+            raise ValueError("avatar image must be base64 text")
+        else:
+            return decode_avatar_image(value)
+
+    @model_validator(mode="after")
+    def check_image(self) -> "AvatarImage":
+        check_avatar_image(self.data, self.media_type)
+        return self
+
+
+class AvatarConfig(TypedDict, total=False):
+    image: AvatarImage
+    prompt: Annotated[str, Field(max_length=MAX_AVATAR_PROMPT_CHARACTERS)]
+    seed: Annotated[int, Field(ge=0, le=MAX_AVATAR_SEED)]
+
+
 class SessionExtension(TypedDict, total=False):
     interaction: Interaction
     tail_policy: TailPolicy
@@ -195,10 +241,18 @@ class SessionExtension(TypedDict, total=False):
     timebase: TimebaseConfig
     sampling: SamplingConfig
     priority_output_control: bool
+    tentative_barge_in: bool
     voice: str
     reference_audio: AudioReference
     tts_reference_audio: AudioReference
     max_slice_nums: Annotated[int, Field(ge=1)]
+    # Options of the Session's nodes by node name, for a graph whose nodes take options (a cascade).
+    nodes: dict[str, dict[str, object]]
+    stack_frames: Annotated[int, Field(ge=1)]
+    avatar: AvatarConfig
+    # Options of the deployment's own engine by name, for an engine that takes them per session (Sophon-Realtime v2)
+    engine: dict[str, object]
+    post_audio_instructions: str
 
 
 class FunctionTool(TypedDict, total=False):
@@ -247,13 +301,17 @@ class GrantedCapabilities(TypedDict, total=False):
     supports_resume: bool
     supports_natural_finish: bool
     supports_priority_output_control: bool
+    supports_tentative_barge_in: bool
+    tentative_barge_in: bool
     partial_style: PartialStyle
     pressure_policy: Literal["reject"]
     strict_order: bool
     sampling_parameters: list[str]
     supports_reference_audio: bool
+    avatar_settings: list[AvatarSetting]
     supports_instruction_updates: bool
     supports_sampling_updates: bool
+    supports_text_injection: bool
     skips_screen_blocks: bool
     voices: list[str]
     input_audio_channels: list[int]
@@ -324,11 +382,43 @@ class FunctionCallOutputItem(BaseModel):
     output: str
 
 
+class InputTextContent(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    type: Literal["input_text"]
+    text: str
+
+
+class MessageItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    type: Literal["message"]
+    role: Literal["user", "system"]
+    content: list[InputTextContent] = Field(min_length=1)
+
+
+ConversationItem = Annotated[
+    FunctionCallOutputItem | MessageItem,
+    Field(discriminator="type"),
+]
+
+
 class ConversationItemCreateEvent(ClientEvent):
-    """The result of a function call the session asked the client to run."""
+    """A function call output or an injected text message for the open session."""
 
     type: Literal["conversation.item.create"]
-    item: FunctionCallOutputItem
+    item: ConversationItem
+
+
+# The longest text a client asks the session to speak
+MAX_SPOKEN_TEXT_LENGTH = 4000
+
+
+class SayEvent(ClientEvent):
+    """Words the session speaks verbatim in its voice, after what it is saying now."""
+
+    type: Literal["sglang.say"]
+    text: str = Field(min_length=1, max_length=MAX_SPOKEN_TEXT_LENGTH)
 
 
 class SessionCommandEvent(ClientEvent):
@@ -348,6 +438,7 @@ CLIENT_EVENT: TypeAdapter[
     | ImageAppendEvent
     | ConversationItemTruncateEvent
     | ConversationItemCreateEvent
+    | SayEvent
     | SessionCommandEvent
 ] = TypeAdapter(
     Annotated[
@@ -356,6 +447,7 @@ CLIENT_EVENT: TypeAdapter[
         | ImageAppendEvent
         | ConversationItemTruncateEvent
         | ConversationItemCreateEvent
+        | SayEvent
         | SessionCommandEvent,
         Field(discriminator="type"),
     ]

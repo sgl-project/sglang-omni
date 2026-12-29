@@ -100,8 +100,8 @@ def _extract_numbers(s: str) -> list[str]:
 def _parse_open_answer_tag(response: str) -> str | None:
     """Try to extract the answer from an explicit 'Answer: ...' line.
 
-    Supports formats like ``Answer: 42``, ``Answer: MgS``,
-    ``Answer: \\boxed{13.0}``.  Returns ``None`` when no match is found.
+    Supports formats like Answer: 42, Answer: MgS,
+    Answer: \\boxed{13.0}.  Returns None when no match is found.
     """
     matches = re.findall(
         r"[Aa]nswer\s*:\s*\*?\*?\s*(.+)",
@@ -122,7 +122,7 @@ def _parse_open_answer_tag(response: str) -> str | None:
 def parse_open_response(response: str) -> list[float | str]:
     """Extract answer candidates from an open-ended model response.
 
-    First tries to extract from an explicit ``Answer: ...`` line.
+    First tries to extract from an explicit Answer: ... line.
     Falls back to heuristic key-subresponse extraction.
     """
     # Fast path: explicit "Answer: ..."
@@ -199,6 +199,7 @@ def parse_multi_choice_response(
 
     Priority: Answer: X, then (A), then a space-padded letter, then the option text, with the last occurrence breaking ties.
     Returns (choice, is_unparseable); a response that names no option returns an empty choice, which scores as wrong.
+    An option quoted at the start of a line, such as "B. Black.", counts as a space-padded letter.
     """
     # note (ratish): a lowercase letter counts only when no word follows it, so the article in "Answer: a dog" is not read as A.
     answer_matches = re.findall(
@@ -222,6 +223,14 @@ def parse_multi_choice_response(
         if f"({choice})" in response:
             candidates.append(choice)
     if not candidates:
+        quoted_option = rf"^\s*([{''.join(all_choices)}])(?:\.(?!\S)[^.\n]*| $)"
+        quoted_letters = re.findall(quoted_option, response, re.MULTILINE)
+        if quoted_letters[-len(all_choices) :] == all_choices:
+            # note (sakura657): a full option list with no option quoted after it restates the question.
+            pass
+        else:
+            # note (sakura657): only the letter is kept, so the article in "B. A coconut tree." is not read as A.
+            response = re.sub(quoted_option, r" \1 ", response, flags=re.MULTILINE)
         for choice in all_choices:
             if f" {choice} " in response:
                 candidates.append(choice)
@@ -260,11 +269,11 @@ def make_mmmu_send_fn(
 ) -> SendFn:
     """Return a *send_fn* that sends an MMMUSample to /v1/chat/completions.
 
-    Uses the sglang-omni request format with a top-level ``images`` field.
-    When *enable_audio* is ``False`` (default), requests text-only output.
-    When ``True``, requests ``["text", "audio"]`` modalities, decodes the
+    Uses the sglang-omni request format with a top-level images field.
+    When *enable_audio* is False (default), requests text-only output.
+    When True, requests ["text", "audio"] modalities, decodes the
     audio response, saves it as a WAV file under *audio_dir*, and stores
-    the path in ``RequestResult.wav_path``.
+    the path in RequestResult.wav_path.
     """
     if stream and enable_audio:
         raise ValueError("Streaming MMMU supports text output only")

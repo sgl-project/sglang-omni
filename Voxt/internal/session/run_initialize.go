@@ -11,7 +11,7 @@ import (
 )
 
 func (r *run) resolve(speech bool) {
-	if speech && r.req.Kind == store.KindTranscribe && !r.req.Note && !r.req.Try && r.req.Text == nil &&
+	if speech && r.req.Kind == store.KindTranscribe && !r.req.aside() && !r.req.Try && r.req.Text == nil &&
 		r.m.cfg.ResolveASR != nil && r.m.cfg.ResolveLLM != nil {
 		r.resolveIndependent()
 		return
