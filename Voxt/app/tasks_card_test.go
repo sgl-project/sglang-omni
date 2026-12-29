@@ -89,7 +89,7 @@ func TestTasksFailuresInWords(t *testing.T) {
 		{harness.ReasonPath, "x", "Voxt blocked this change because the file path was unclear. Ask the task to use the full path without . or .. components.", ""},
 		{harness.ReasonVersion, "x", "Voxt could not save the original file. This edit was blocked.", taskFixContinue},
 		{harness.ReasonStop, "x", "Voxt could not confirm that all background processes stopped.", ""},
-		{harness.ReasonInstall, "x", "DeepSeek Harness is not on this Mac yet.", taskFixSetup},
+		{harness.ReasonInstall, "x", i18n.Platform("DeepSeek Harness is not on this Mac yet.", "DeepSeek Harness is not installed on this PC yet."), taskFixSetup},
 		{harness.ReasonKey, "x", "DeepSeek did not accept the API key.", taskFixKey},
 		{harness.ReasonBalance, "x", "The DeepSeek account has no balance left.", taskFixTopUp},
 		{harness.ReasonNetwork, "x", "Could not reach DeepSeek. Check the network.", taskFixContinue},

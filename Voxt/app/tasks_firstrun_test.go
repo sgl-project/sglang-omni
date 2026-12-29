@@ -290,6 +290,7 @@ func TestTasksDesktopRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	if runtime.GOOS == "windows" {
+		a.connectTaskRuntime()
 		rejectMacTaskRuntime(t, a, bin)
 		return
 	}
@@ -576,9 +577,10 @@ func checkNewerDesktop(t *testing.T, system bool) {
 	newer := write(shared, "1.0.0")
 	if runtime.GOOS == "windows" {
 		// Check both the shared and the private install locations.
+		a.connectTaskRuntime()
 		rejectMacTaskRuntime(t, a, newer)
 		write(shared, "unknown")
-		if _, err := a.harnessBinary(); err != harness.ErrDesktopUnknown {
+		if _, err := harness.FindRuntime(shared); err != harness.ErrDesktopUnknown {
 			t.Fatalf("unrecognized desktop: %v", err)
 		}
 		private := write(a.taskInstallDir(harness.ErrDesktopUnknown), harness.DesktopVersion)
@@ -637,13 +639,19 @@ func checkNewerDesktop(t *testing.T, system bool) {
 // A copied .app can have a valid plist but must never be a Windows runtime.
 func rejectMacTaskRuntime(t *testing.T, a *app, bin string) {
 	t.Helper()
-	if harness.Runs() {
-		t.Fatal("offered macOS Desktop on Windows")
+	if a.findHarness == nil || a.documentTasks != (runtime.GOARCH == "amd64") {
+		t.Fatal("unexpected Windows task runtime")
+	}
+	// An existing private directory keeps discovery out of the real Windows install folders.
+	if err := os.MkdirAll(a.taskInstallDir(nil), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	if got, err := a.harnessBinary(); got != "" || err != harness.ErrDesktopInvalid {
 		t.Fatalf("accepted a Mac launcher: %q, %v", got, err)
 	}
-	if err := harness.VerifyDesktop(t.Context(), filepath.ToSlash(bin)); err != harness.ErrDesktopInvalid {
-		t.Fatalf("accepted an unsigned Mac bundle: %v", err)
+	for _, path := range []string{bin, filepath.ToSlash(bin)} {
+		if err := harness.VerifyDesktop(t.Context(), path); err != harness.ErrDesktopInvalid {
+			t.Fatalf("accepted a Mac launcher %q: %v", path, err)
+		}
 	}
 }
