@@ -19,6 +19,7 @@ from gateway.executor.executor import IGNORED, Executor, Ignored
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.requests import model_call, start_turn
 from gateway.executor.tabs import Tabs
+from gateway.router import route_request
 from gateway.session import first_words
 from gateway.session.front import REQUEST_ID
 from gateway.session.gateway import Gateway
@@ -2224,6 +2225,28 @@ def test_a_typed_request_names_its_model_calls_after_its_id(
             assert [call["id"] for call in calls] == sent_ids
 
     asyncio.run(run())
+
+
+def test_router_http_error_is_not_a_model_reply() -> None:
+    """A rate limit was logged as a returned route with a time to first text."""
+    events: list[dict] = []
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    async def run() -> None:
+        start_turn(emit, "voxt-7")
+        transport = httpx.MockTransport(lambda _: httpx.Response(429))
+        async with httpx.AsyncClient(transport=transport) as http:
+            with pytest.raises(httpx.HTTPStatusError):
+                await route_request(
+                    http, "http://model/v1", "model", "look at this", [], "", ""
+                )
+
+    asyncio.run(run())
+    [call] = events
+    assert call["turn"] == "voxt-7" and call["kind"] == "route"
+    assert call["outcome"] == "raised" and call["first_text_ms"] is None
 
 
 @pytest.mark.parametrize(
