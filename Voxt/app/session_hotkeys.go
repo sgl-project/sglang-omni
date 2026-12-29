@@ -55,6 +55,9 @@ func (a *app) strictFeature() string {
 	case a.sess.Note:
 		return hotkey.Note
 	case a.sess.Task:
+		if a.sess.ID != "" && a.sess.ID == a.panel.micSession {
+			return a.panel.micFeature
+		}
 		return hotkey.Task
 	case a.sess.Kind == store.KindTranslate:
 		return hotkey.Translate
@@ -135,6 +138,20 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			a.sgliveKeyPressed() // sglive_run.go: no session of Voxt's
 		}
 		return
+	}
+	if e.Binding == proto.HotkeyCancel && !a.sess.State.Live() {
+		menu := &a.answer.ui.sessionAddOpen
+		if a.taskInFront() {
+			menu = &a.tasksUI.sessions.sessionAddOpen
+			if a.tasksUI.sessionMoreOpen {
+				menu = &a.tasksUI.sessionMoreOpen
+			}
+		}
+		if *menu {
+			*menu = false
+			a.overlaySync()
+			return
+		}
 	}
 	if e.Binding == proto.HotkeyCancel && a.taskInFront() && !a.sess.State.Live() {
 		a.panelFold()
@@ -242,6 +259,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		hold := ""
 		if d.Hold {
 			hold = e.Binding
+		}
+		if (d.Feature == hotkey.Task || d.Feature == hotkey.Transcribe) && isSelf(target) && a.focusedTaskSpeech() {
+			a.recordTaskCard(d.Feature, hold)
+			return
 		}
 		if d.Feature == hotkey.Rewrite || d.Feature == hotkey.Translate && !a.leavesCard(store.KindTranslate, false) {
 			a.panel.selected = false

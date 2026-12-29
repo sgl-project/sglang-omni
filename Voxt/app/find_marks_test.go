@@ -272,7 +272,7 @@ func TestSettingsFind(t *testing.T) {
 	}
 	// A section whose name matches shows whole: Return scrolls its match
 	// into view in a short window.
-	tt.SetSize(800, 180)
+	tt.SetSize(400, 180)
 	a.navigate("/settings/audio")
 	a.settingsForm.search = "audio"
 	frames(tt)

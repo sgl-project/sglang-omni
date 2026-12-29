@@ -58,7 +58,7 @@ func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActio
 				actions.searchMeetings(local.query)
 			}
 		}
-		if state.SettingsAvailable && iconButton(c.Key("mt-settings"), icons.LineSliders, i18n.T("Meeting settings")).Shrink(0).Clicked() {
+		if state.SettingsAvailable && iconButton(c.Key("mt-settings"), icons.Tuning2, i18n.T("Meeting settings")).Shrink(0).Clicked() {
 			actions.navigate("/settings/meetings")
 		}
 		if state.Stopped {
@@ -120,14 +120,14 @@ func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActio
 
 func meetingsEmpty(c *ui.Context, state *meetingsViewState, local *meetingsLocalUI, actions meetingsActions) {
 	if query := strings.TrimSpace(local.query); query != "" {
-		emptyState(c, icons.LineSearch, i18n.T("Nothing matches “%s”", query), "", func() {
+		emptyState(c, icons.Magnifer, i18n.T("Nothing matches “%s”", query), "", func() {
 			if ghostButton(c.Key("meetings-clear"), i18n.T("Clear search")).Clicked() {
 				actions.searchMeetings("")
 			}
 		})
 		return
 	}
-	emptyState(c, icons.LinePeople, i18n.T("No meetings yet"), i18n.T("Start one before your next call. You get a live transcript of both sides, then the summary."), func() {
+	emptyState(c, icons.Dialog, i18n.T("No meetings yet"), i18n.T("Start one before your next call. You get a live transcript of both sides, then the summary."), func() {
 		if state.Active {
 			return
 		}
@@ -155,7 +155,7 @@ func meetingRow(c *ui.Context, row *meetingRowViewState, query string, at int, a
 		rowText(c).Grow(1).Children(func() {
 			markedText(c, row.Title, query, curIn(at, 0)).FontWeight(500).SingleLine().Ellipsis("…").MinWidth(0)
 			ui.Row(c).Gap(px(t, 6)).MinWidth(0).Children(func() {
-				caption(c, meta).TextColor(k.Ink(.55)).SingleLine().Shrink(0)
+				caption(c, meta).TextColor(k.Text2).SingleLine().Shrink(0)
 				if query != "" && row.Snippet != "" {
 					markedText(c, row.Snippet, query, curIn(at, len(findFolded(row.Title, query)))).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0)
 				}

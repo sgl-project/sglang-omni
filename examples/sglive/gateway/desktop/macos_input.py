@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import itertools
 import os
 import threading
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
+from time import monotonic_ns
 from typing import Protocol
 
 import AppKit
@@ -86,10 +89,28 @@ DRAG_STEP_COUNT = 16
 DRAG_STEP_S = 0.01
 # How often a hold checks that it still has the window.
 HOLD_CHECK_S = 0.1
+# Let a queued Stop cross the socket and focus changes land between typing chunks.
+TYPE_CHUNK_SLEEP_S = 0.05
+NATIVE_DISPATCH: ContextVar[list[int] | None] = ContextVar(
+    "native_dispatch", default=None
+)
+
+
+def mark_dispatch() -> None:
+    times = NATIVE_DISPATCH.get()
+    if times is not None and not times:
+        times.append(monotonic_ns())
 
 
 def post(event: Q.CGEventRef) -> None:
     Q.CGEventSetIntegerValueField(event, Q.kCGEventSourceUserData, MARKER)
+    if Q.CGEventGetType(event) in (
+        Q.kCGEventLeftMouseDown,
+        Q.kCGEventRightMouseDown,
+        Q.kCGEventKeyDown,
+        Q.kCGEventScrollWheel,
+    ):
+        mark_dispatch()
     Q.CGEventPost(Q.kCGHIDEventTap, event)
 
 
@@ -196,14 +217,26 @@ async def hold(combo: str, milliseconds: int, check_target: Callable[[], None]) 
             post(event)
 
 
-def type_characters(text: str) -> None:
-    """Press one key per character, whatever the keyboard layout."""
-    for character in text:
-        for down in (True, False):
-            event = Q.CGEventCreateKeyboardEvent(None, 0, down)
-            Q.CGEventSetFlags(event, 0)
-            Q.CGEventKeyboardSetUnicodeString(event, len(character), character)
-            post(event)
+async def type_characters(text: str, check: Callable[[], None] | None = None) -> None:
+    """Type in small chunks, yielding so a queued Stop can run between them."""
+    if "\n" in text or "\r" in text:
+        raise PlaywrightError(
+            "The clipboard could not be backed up, so typing newlines is refused"
+        )
+    for start in range(0, len(text), 16):
+        if check is not None:
+            result = check()
+            if inspect.isawaitable(result):
+                await result
+        for character in text[start : start + 16]:
+            for down in (True, False):
+                event = Q.CGEventCreateKeyboardEvent(None, 0, down)
+                Q.CGEventSetFlags(event, 0)
+                length = len(character.encode("utf-16-le")) // 2
+                Q.CGEventKeyboardSetUnicodeString(event, length, character)
+                post(event)
+        if start + 16 < len(text):
+            await asyncio.sleep(TYPE_CHUNK_SLEEP_S)
 
 
 def modifier_flags(names: list[str]) -> int:

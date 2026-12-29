@@ -49,6 +49,12 @@ def test_client_screen_needs_action_lines(capsys: pytest.CaptureFixture[str]) ->
     assert "--client-screen requires --executor-style line" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("screen", ["--desktop", "--client-screen"])
+def test_the_tick_style_needs_the_browser(screen: str) -> None:
+    with pytest.raises(SystemExit):
+        config.from_command_line([screen, "--executor-style", "tick"])
+
+
 @pytest.mark.parametrize(
     ("file_value", "argument", "enabled"),
     [
@@ -69,7 +75,7 @@ def test_tts_options_and_command_line_overrides(tmp_path: Path) -> None:
     file = tmp_path / "sglive.yaml"
     file.write_text(
         "tts_base_url: http://speech/v1//\ntts_voice: original\n"
-        "tts_model: clone\ntts_ref_audio: voice.wav\n"
+        "tts_model: clone\ntts_ref_audio: voice.wav\ntts_progress: false\n"
     )
     loaded = config.from_command_line(
         ["--config", str(file), "--tts-voice", "speaker", "--tts-ref-text", "Hello"]
@@ -77,6 +83,10 @@ def test_tts_options_and_command_line_overrides(tmp_path: Path) -> None:
     assert loaded.tts_base_url == "http://speech/v1"
     assert (loaded.tts_model, loaded.tts_voice) == ("clone", "speaker")
     assert (loaded.tts_ref_audio, loaded.tts_ref_text) == ("voice.wav", "Hello")
+    assert not loaded.tts_progress
+    assert config.from_command_line(
+        ["--config", str(file), "--tts-progress"]
+    ).tts_progress
     disabled = config.from_command_line(
         [
             "--config",
@@ -238,6 +248,8 @@ def test_invalid_numeric_arguments_are_rejected(
         ("vad_rms: -.inf", "vad_rms"),
         ("vad_rms: true", "vad_rms"),
         ("vad_rms: yes", "vad_rms"),
+        ("reply_seconds: true", "reply_seconds"),
+        ("tts_barge_in_min_seconds: off", "tts_barge_in_min_seconds"),
     ],
 )
 def test_invalid_numeric_yaml_values_are_rejected(
@@ -260,8 +272,10 @@ def test_numeric_boundary_values_are_accepted(tmp_path: Path) -> None:
     ephemeral = config.from_command_line(["--port", "0"])
     assert ephemeral.port == 0
     file = tmp_path / "ephemeral.yaml"
-    file.write_text("port: 0\n")
-    assert config.from_command_line(["--config", str(file)]).port == 0
+    file.write_text("port: 0\nreply_seconds: 1\ntts_barge_in_min_seconds: 0\n")
+    loaded = config.from_command_line(["--config", str(file)])
+    assert loaded.port == 0
+    assert (loaded.reply_seconds, loaded.tts_barge_in_min_seconds) == (1, 0)
     low = config.from_command_line(
         ["--port", "1", "--cdp-port", "65535", "--max-steps", "1", "--vad-rms", "0.5"]
     )

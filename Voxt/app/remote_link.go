@@ -16,6 +16,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -107,10 +108,53 @@ func setupModel(kind local.Kind, p settings.Provider) string {
 	return providers.Model(p)
 }
 
+// customServiceEndpointHost is the host (and port) of a custom service's
+// configured address.
+func customServiceEndpointHost(p settings.Provider) string {
+	endpoint := strings.TrimSpace(p.Endpoint)
+	if endpoint == "" {
+		endpoint = lookupService(local.LLM, p.ID).endpoint
+	}
+	if u, err := url.Parse(endpoint); err == nil {
+		return u.Host
+	}
+	return ""
+}
+
+// customServiceName names a custom OpenAI-compatible service by what the
+// user configured: the model ID, or the endpoint host when no model ID is
+// set. It returns "" for other services.
+func customServiceName(kind local.Kind, p settings.Provider) string {
+	if kind != local.LLM || !llm.IsCustom(p.ID) {
+		return ""
+	}
+	if model := setupModel(kind, p); model != "" {
+		return model
+	}
+	return customServiceEndpointHost(p)
+}
+
+// customServiceNameWithDuplicates appends the endpoint host only when
+// another service shares the same display name.
+func customServiceNameWithDuplicates(kind local.Kind, p settings.Provider, duplicate bool) string {
+	name := customServiceName(kind, p)
+	if name == "" || !duplicate {
+		return name
+	}
+	host := customServiceEndpointHost(p)
+	if host == "" || strings.Contains(name, " @ "+host) {
+		return name
+	}
+	return name + " @ " + host
+}
+
 // setupName is how a ready setup is named where a model is chosen: what
 // people call it ("GPT-4.1 mini", "Kimi"), else its service. A service has
 // one setup, so no two share a name.
 func setupName(kind local.Kind, p settings.Provider) string {
+	if name := customServiceName(kind, p); name != "" {
+		return name
+	}
 	if kind == local.LLM {
 		switch p.ID {
 		case "openai":
@@ -148,9 +192,27 @@ type keyring interface {
 // keychain is the macOS Keychain (internal/secrets).
 type keychain struct{}
 
-func (keychain) Get(account string) (string, error) { return secrets.Key(account, "").Get() }
+func (keychain) Get(account string) (string, error) {
+	if err := checkRealKeychain(); err != nil {
+		return "", err
+	}
+	return secrets.Key(account, "").Get()
+}
 func (keychain) Set(account, label, value string) error {
+	if err := checkRealKeychain(); err != nil {
+		return err
+	}
 	return secrets.Key(account, label).Set(value)
+}
+
+// libraryHasKey reports whether an account has a saved key, without exposing it.
+func libraryHasKey(account string) bool {
+	if err := checkRealKeychain(); err != nil {
+		return false
+	}
+	// Vacant returns true only on a definite absence, so an uncertain lookup
+	// keeps the service's address protected.
+	return !secrets.Key(account, "").Vacant()
 }
 
 // newKeyring is the keyring a new app uses; tests swap in a memory one.

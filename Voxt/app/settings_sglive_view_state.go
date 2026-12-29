@@ -32,6 +32,7 @@ type settingsSGLiveViewState struct {
 	KeysNote string             `json:"keys_note,omitempty"`
 	Problems []string           `json:"problems"` // of the shortcut
 	Steps    int                `json:"steps"`    // the most in one task
+	LargeBar bool               `json:"large_bar,omitempty"`
 	// ApproveAll is that only what costs money or cannot be undone asks.
 	ApproveAll bool `json:"approve_all,omitempty"`
 	// Polish is that a spoken request is cleaned up first.
@@ -85,7 +86,7 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 	state := settingsSGLiveViewState{
 		On: s.On, Models: in.Models, Model: translator.T("Choose a model"), Check: buildSGLiveCheckViewState(translator, in.Check),
 		Problems: uitext.HotkeyProblemsFor(translator, in.Features, hotkey.SGLive)[0],
-		Steps:    s.Steps(), ApproveAll: s.ApproveAll, Polish: s.Polish,
+		Steps:    s.Steps(), ApproveAll: s.ApproveAll, Polish: s.Polish, LargeBar: s.LargeBar,
 		KeysDo:   translator.T("Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off."),
 		StopKeys: uitext.HotkeyTextFor(translator, hotkey.SGLiveStopKeys(in.Features)), StopProblems: uitext.HotkeyProblemsFor(translator, in.Features, hotkey.SGLiveStop)[0],
 	}

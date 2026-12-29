@@ -12,6 +12,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 const (
@@ -179,7 +180,7 @@ func (a *app) syncTaskPanel() {
 }
 
 func (a *app) taskPanelLook() taskPanelLook {
-	return taskPanelLook{Palette: a.prefs.Appearance.Palette, Dark: a.prefs.Overlay.Dark, Radius: faceRadius(a.prefs.Overlay, ovAnswer, panelCardH),
+	return taskPanelLook{Palette: a.prefs.Appearance.Palette, CardTint: a.prefs.Appearance.CardTint, Dark: a.prefs.Overlay.Dark, Black: a.prefs.Appearance.Theme == settings.ThemeBlack, Radius: faceRadius(a.prefs.Overlay, ovAnswer, panelCardH),
 		Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Motion: a.overlayMotion()}
 }
 
@@ -195,11 +196,6 @@ func (a *app) panelFace() (int, int) {
 			h := panelCardH
 			if a.panel.current == "" {
 				h = panelDraftH
-			} else if item := a.task(a.panel.current); item != nil && len(item.snap.Asks) > 0 {
-				ask := item.snap.Asks[0]
-				if ask.Mail != nil || ask.Step.Tool == "send_mail" || ask.Step.Tool == "send_email" {
-					h = 540 // Leave room for the recipient list and message before the fixed send controls.
-				}
 			}
 			frame.W, frame.H = cmp.Or(frame.W, panelCardW), cmp.Or(frame.H, h)
 		}
@@ -207,6 +203,9 @@ func (a *app) panelFace() (int, int) {
 		w, h := layout.FitFace(frame.W, frame.H, minW, minH, pw.area, a.prefs.Overlay.Margin)
 		if a.prefs.Features.SessionsOn && pw.resize.edges == 0 {
 			w = a.sessionWidth(pw.area)
+			if a.sharedSessionFace() {
+				h = a.sessionHeight(pw.area)
+			}
 		}
 		return fitSessionFace(w, h, pw.area)
 	case pw.capsuleW > 0:

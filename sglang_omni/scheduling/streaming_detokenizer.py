@@ -112,6 +112,8 @@ class StreamingDetokenizeScheduler:
                     return
                 else:
                     pass
+            # note (shichangs): A timed-out receive leaves the previous payload alive.
+            msg = None
             try:
                 msg = self.inbox.get(timeout=0.1)
             except queue.Empty:

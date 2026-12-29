@@ -400,7 +400,7 @@ func TestCheck(t *testing.T) {
 		SessionsOn: true,
 	}
 	got := map[string]Problem{}
-	for _, p := range Check(f) {
+	for _, p := range checkOn("darwin", f) {
 		got[ID(p.Feature, p.Index)+" "+p.Code] = p
 	}
 	for key, check := range map[string]func(Problem) bool{

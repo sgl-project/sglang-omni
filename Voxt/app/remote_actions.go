@@ -4,6 +4,7 @@ package main
 type remoteCardsActions interface {
 	openRemoteProvider(kind, id string)
 	testRemoteProvider(kind, id string)
+	setRemoteSpeechStreaming(id string, on bool)
 	openModelAssignment(kind, id string)
 	addCustomProvider()
 }

@@ -1,0 +1,44 @@
+diff --git a/ui/headless.go b/ui/headless.go
+index ed0d1e0e4a..004a79b13a 100644
+--- a/ui/headless.go
++++ b/ui/headless.go
+@@ -394,7 +394,7 @@ func (t *Tester) SetDark(dark bool) {
+ // the user does in the system's settings.
+ func (t *Tester) SetPreferences(p Preferences) {
+ 	t.h.prefs = platform.Preferences{Accent: platform.Color{R: p.Accent.R, G: p.Accent.G, B: p.Accent.B, A: p.Accent.A}, ReduceMotion: p.ReduceMotion,
+-		HighContrast: p.HighContrast, TextScale: float64(p.TextScale)}
++		ReduceTransparency: p.ReduceTransparency, HighContrast: p.HighContrast, TextScale: float64(p.TextScale)}
+ 	t.rt.themeChanged()
+ 	t.settle()
+ }
+diff --git a/ui/preferences.go b/ui/preferences.go
+index 9bc078fef3..04f92aaf4c 100644
+--- a/ui/preferences.go
++++ b/ui/preferences.go
+@@ -13,6 +13,10 @@ type Preferences struct {
+ 	// goes to its target at once; Loop, which shows that something is
+ 	// going on, goes on.
+ 	ReduceMotion bool
++	// ReduceTransparency asks for opaque surfaces in place of translucent
++	// ones: macOS's Reduce Transparency, Windows's transparency effects
++	// turned off, and prefers-reduced-transparency in browsers.
++	ReduceTransparency bool
+ 	// HighContrast asks for more contrast: macOS's Increase Contrast,
+ 	// Windows's contrast themes, the desktop portal's higher contrast. The
+ 	// default theme then draws borders and secondary text darker (lighter
+@@ -33,10 +37,11 @@ func (rt *engine) preferences() Preferences {
+ 	if !rt.prefsKnown {
+ 		p := rt.host.preferences()
+ 		rt.prefs = Preferences{
+-			Accent:       Color{R: p.Accent.R, G: p.Accent.G, B: p.Accent.B, A: p.Accent.A},
+-			ReduceMotion: p.ReduceMotion,
+-			HighContrast: p.HighContrast,
+-			TextScale:    float32(p.TextScale),
++			Accent:             Color{R: p.Accent.R, G: p.Accent.G, B: p.Accent.B, A: p.Accent.A},
++			ReduceMotion:       p.ReduceMotion,
++			ReduceTransparency: p.ReduceTransparency,
++			HighContrast:       p.HighContrast,
++			TextScale:          float32(p.TextScale),
+ 		}
+ 		if rt.prefs.TextScale <= 0 {
+ 			rt.prefs.TextScale = 1

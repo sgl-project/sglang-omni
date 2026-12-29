@@ -434,6 +434,14 @@ def test_memory_keeps_a_growing_text_as_one_action() -> None:
     grown = {"type": "action_text", "action": {"action": "type", "text": "Dear team"}}
     asyncio.run(gateway.on_executor_event(grown))
     assert gateway.memory.lines() == ['User: "Write the mail"']
-    gateway.memory.record(EventKind.ACTION, "type Dear")
+    assert not gateway.task_actions
+    first = {
+        "type": "action",
+        "action": {"action": "type", "text": "Dear"},
+        "model_ms": 0,
+        "prompt_tokens": 0,
+    }
+    asyncio.run(gateway.on_executor_event(first))
     asyncio.run(gateway.on_executor_event(grown))
     assert gateway.memory.lines()[1:] == ["  you: type Dear team"]
+    assert gateway.task_actions == ["type Dear team"]

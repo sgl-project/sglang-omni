@@ -34,6 +34,7 @@ from sglang_omni.models.fun_cosyvoice3.packed_dit import PackedDiT
 from sglang_omni.models.fun_cosyvoice3.payload_types import FunCosyVoice3State
 from sglang_omni.models.fun_cosyvoice3.solve_graph_capture import SolveGraphCapture
 from sglang_omni.models.fun_cosyvoice3.streaming_vocoder import (
+    PEAK_MEMORY_EULER_STEPS,
     CosyVoice3StreamState,
     FunCosyVoice3StreamingVocoderScheduler,
 )
@@ -1850,7 +1851,10 @@ def test_a_cpu_vocoder_serves_without_the_default_prefix_cache(
 def step_measurement_vocoder(
     flow_rows: list[tuple[int, int]], hift_shapes: list[tuple[int, int]]
 ) -> SimpleNamespace:
-    def decode(items: list[stages.FlowBatchInput]) -> list[torch.Tensor]:
+    def decode(
+        items: list[stages.FlowBatchInput], *, eager_euler_steps: int
+    ) -> list[torch.Tensor]:
+        assert eager_euler_steps == PEAK_MEMORY_EULER_STEPS
         flow_rows.extend(
             (int(item.prompt_token.shape[1]), int(item.token.shape[1]))
             for item in items

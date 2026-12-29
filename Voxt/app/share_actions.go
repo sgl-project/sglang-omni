@@ -31,6 +31,7 @@ type shareActions interface {
 
 // insightsActions are Home's Insights intents (insights_controller.go).
 type insightsActions interface {
+	openShare()
 	openInsightsShare()
 	closeInsightsShare()
 	// pickInsightsShare shows one of the six cards Share offers;

@@ -362,6 +362,13 @@ def create_thinker_scheduler(
     request_builder, result_adapter = make_thinker_scheduler_adapters(
         tokenizer=tokenizer,
         vocab_size=model_config.vocab_size,
+        canvas_mrope=bool(
+            getattr(
+                getattr(getattr(model_worker, "model_runner", None), "model", None),
+                "hybrid_backbone",
+                False,
+            )
+        ),
     )
 
     return OmniScheduler(

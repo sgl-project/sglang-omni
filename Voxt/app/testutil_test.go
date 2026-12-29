@@ -52,6 +52,9 @@ func failListModels(context.Context, settings.Provider, string, *http.Client) ([
 }
 
 func TestMain(m *testing.M) {
+	// Install this before any test or helper process can build an app: the
+	// real Keychain has no login keychain in the tests' temporary HOME.
+	newKeyring = func() keyring { return &memKeys{m: map[string]string{}} }
 	// The tests read testdata/, docs/ and scripts/ by their paths from the
 	// module root, one level up; a test process started from there stays.
 	if _, err := os.Stat("go.mod"); err != nil {
@@ -75,6 +78,8 @@ func TestMain(m *testing.M) {
 	runListModels = failListModels
 	meetingFixtureAdapt = adaptMeetingFixtureTestdata
 	omniRuns = func(string) bool { return true } // the tests are of every model, as on macOS
+	omniWarmOnInstall = false                    // and a model loads at its first use, as there
+	tasksRunHere = func() bool { return true }   // and of Vocode, as on a Mac with Apple silicon
 	os.Exit(runIsolated(m))
 }
 
@@ -636,7 +641,7 @@ func recordingPillFaceW(snapshot session.Snapshot) int {
 }
 
 func (a *app) cardBodyHeight(card *sessionCardViewState) (int, bool) {
-	body, streamHeight, exact := sessionOverlayCardBodyHeight(a.ov.projection.view.SessionID, card, a.ovTextHeight, a.sessionOverlayPreviewHeights(&a.ov.projection.view), a.cardBodyMax(card), a.ov.stream.h, layout.CardSizes[card.SizeStep].Width(a.ov.area, a.prefs.Overlay.Margin), a.prefs.Overlay.Dark, settings.ResolveFont(a.prefs.Appearance.Font))
+	body, streamHeight, exact := sessionOverlayCardBodyHeight(a.ov.projection.view.SessionID, card, a.ovTextHeight, a.sessionOverlayPreviewHeights(&a.ov.projection.view), a.cardBodyMax(card), a.ov.stream.h, cardWidthForTest(a, card), a.prefs.Overlay.Dark, settings.ResolveFont(a.prefs.Appearance.Font))
 	a.ov.stream.h = streamHeight
 	return body, exact
 }

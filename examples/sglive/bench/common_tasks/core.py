@@ -200,7 +200,6 @@ class Env:
     before_action: Callable[[dict], Awaitable[None]] | None = None
     # What an offline, deterministic page must not do.
     problems: list[str] = field(default_factory=list)
-    confirm_on: str = ""
     identical_resubmits: int | None = None
     identical_chat_sends: int | None = None
 
@@ -244,13 +243,7 @@ class Env:
         """Clicks the middle of the only element that matches, scrolling to it first; times=2 double-clicks."""
         x, y = await self.point(target)
         kind = "double_click" if times == 2 else "click"
-        action = {"action": kind, **grid(x, y), "element": ""}
-        # The gateway need not ask about an ordinary send unless the model marks the click.
-        if self.confirm_on and re.search(
-            self.confirm_on, await self.locate(target).inner_text(), re.IGNORECASE
-        ):
-            action["ask"] = True
-        await self.begin(action)
+        await self.begin({"action": kind, **grid(x, y), "element": ""})
         await self.page.mouse.click(x, y, click_count=times)
         await asyncio.sleep(PAUSE_S)
 
@@ -271,15 +264,6 @@ class Env:
         action = (
             {"action": "enter"} if key == "Enter" else {"action": "key", "key": key}
         )
-        if self.confirm_on and key == "Enter":
-            # In the chat and support forms Enter presses the submit button.
-            label = await self.page.evaluate(
-                """document.activeElement.form?.querySelector(
-                    'button:not([type=button]):not([type=reset]), input[type=submit]'
-                )?.innerText"""
-            )
-            if label and re.search(self.confirm_on, label, re.IGNORECASE):
-                action["ask"] = True
         await self.begin(action)
         await self.page.keyboard.press(key)
         await asyncio.sleep(PAUSE_S)
@@ -379,7 +363,7 @@ async def open_task(browser: Browser, task: Task) -> AsyncIterator[Env]:
     """The task's tabs in a browser context of their own, as the gateway opens them, for a script to drive."""
     context = await browser.new_context(viewport=VIEWPORT, offline=True)
     try:
-        env = Env(context, [await context.new_page()], confirm_on=task.confirm_on)
+        env = Env(context, [await context.new_page()])
         while len(env.pages) < len(task.pages):
             await context.new_page()
         for page, url in zip(env.pages, task.urls):
@@ -399,19 +383,32 @@ async def judge(task: Task, env: Env) -> tuple[bool, str]:
 def mentions(answer: str, *forms: str) -> bool:
     """Whether an answer contains one of the forms as a whole word or number: 12 is not in 112, 12.5 or 12:30."""
 
+    numerals = "零〇一二两三四五六七八九十百千万亿"
+
     def plain(text: str) -> str:
         text = unicodedata.normalize("NFKC", text).casefold()
-        return " ".join(re.sub(r"(?<=\d),(?=\d{3})", "", text).split())
-
-    return any(
-        re.search(
-            r"(?<![a-z0-9])(?<!\d[.:])"
-            + re.escape(plain(form))
-            + r"(?![a-z0-9])(?![.:]\d)",
-            plain(answer),
+        text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
+        text = re.sub(r"(?<![\d.])(\d+\.\d*?[1-9])0+(?!\d|[.:]\d)", r"\1", text)
+        text = re.sub(
+            rf"((?:周|星期|礼拜)[一二三四五六])(?=[{numerals}]+[点时])", r"\1 ", text
         )
-        for form in forms
-    )
+        return " ".join(text.split())
+
+    text = plain(answer)
+    for form in map(plain, forms):
+        left = numerals + "点" if form and form[0] in numerals else ""
+        right = numerals + "点" if form and form[-1] in numerals else ""
+        padding = "[零〇]*" if re.search(r"点[零〇一二三四五六七八九]+$", form) else ""
+        pattern = (
+            rf"(?<![a-z0-9{left}])(?<!\d[.:])"
+            rf"{re.escape(form)}{padding}"
+            rf"(?![a-z0-9{right}])(?![.:]\d)"
+        )
+        if re.search(pattern, text):
+            return True
+        else:
+            pass
+    return False
 
 
 def load_tasks(families: list[str] | None = None) -> list[Task]:
