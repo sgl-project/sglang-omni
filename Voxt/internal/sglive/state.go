@@ -211,6 +211,7 @@ func (t *Turn) Apply(e Event) bool {
 		}
 	case "action":
 		r.started = true // dictated text has no task event
+		r.looks = false // this request has already received the first model action
 		if t.Ask.Request == e.Request {
 			t.Ask = Ask{} // it was answered on the gateway's own bar
 		}
