@@ -934,8 +934,6 @@ class BrowserActions:
                 else:
                     self.check_typing(page, generation)
                     await self.enter_text(text)
-                # note (0oSigma): A queued edit can be followed by more words after this action releases its handles.
-                self.focus_read = inherited
                 return True
             except PlaywrightError:
                 if (

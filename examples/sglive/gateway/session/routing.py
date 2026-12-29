@@ -2172,7 +2172,8 @@ class Routing:
             await self.broadcast(
                 {"type": "dictation", "on": True, "typing": bool(text)}
             )
-        continuation = None
+        owner = None
+        field = None
         try:
             untyped = None
             if not text:
@@ -2188,29 +2189,32 @@ class Routing:
                     previous = self.executor
                     untyped = previous.untyped_dictation
                     focus = previous.focus_read
-                    if untyped and focus is not None:
-                        focused = await asyncio.shield(focus)
+                    if untyped and untyped[0] == target and focus is not None:
+                        # note (0oSigma): Releasing the old field can cancel its read, but only a stop or newer speech should cancel this utterance.
+                        await asyncio.wait([focus])
+                        focused = None if focus.cancelled() else focus.result()
                         if (
                             focused is None
                             or await previous.left_field(focus)
                             or previous is not self.executor
                             or previous.stopped.is_set()
                             or previous.untyped_dictation is not untyped
+                            or previous.focus_read is not focus
+                            or self.tabs.typing_target != target
                         ):
                             untyped = None
                         else:
                             # note (0oSigma): The field must outlive both the old task and the next action's permission checks.
-                            continuation = self.make_executor(
-                                False, self.on_executor_event
-                            )
-                            if focused[1] in previous.handles:
-                                previous.handles.remove(focused[1])
+                            owner = self.make_executor(False, self.on_executor_event)
+                            field = focused[1]
+                            if field in previous.handles:
+                                previous.handles.remove(field)
                             else:
                                 pass
-                            previous.focus_read, continuation.focus_read = None, focus
+                            previous.focus_read, owner.focus_read = None, focus
                     else:
                         pass
-                await self.begin_task(text, since, vision=False, executor=continuation)
+                await self.begin_task(text, since, vision=False, executor=owner)
             else:
                 pass
             self.memory.record(
@@ -2234,19 +2238,33 @@ class Routing:
             if target is None or not self.executor:
                 await self.fast(actions[0], 0.0)
                 return True
+            owner = self.executor
             while actions:
                 action = actions[0]
                 if action["action"] == "type_text":
-                    self.executor.untyped_dictation = target, actions
+                    owner.untyped_dictation = target, actions
                 if not await self.fast(
                     action, 0.0, more=len(actions) > 1, key_target=target
                 ):
                     break
+                # note (0oSigma): Autofocus may have found the field only after the handoff. Keep it for the queued edit.
+                if field is None and owner.focus_read is not None:
+                    focused = owner.focus_read.result()
+                    if focused is not None:
+                        field = focused[1]
+                        owner.handles.remove(field)
+                    else:
+                        pass
+                else:
+                    pass
                 actions.pop(0)
         finally:
-            if continuation is not None and continuation.focus_read is focus:
-                continuation.handles.append(focused[1])
-                await asyncio.shield(continuation.release())
+            if owner is not None and (owner.handles or owner.focus_read is not None):
+                if field is not None and owner.focus_read is not None:
+                    owner.handles.append(field)
+                else:
+                    pass
+                await asyncio.shield(owner.release())
             else:
                 pass
             if leaving and self.dictating:
@@ -2411,11 +2429,21 @@ class Routing:
                     else:
                         pass
                     # note (Songyi Li): Stopping dictation can interrupt the disposal of iframe handles.
-                    if executor.handles or executor.focus_read is not None:
+                    if key_target is None and executor.handles:
                         await asyncio.shield(executor.release())
                     else:
                         pass
             elif kind == "press_key":
+                if key_target is not None and self.executor.focus_read is not None:
+                    executor = self.executor
+                    generation = executor.may_act.generation
+                    if await executor.left_field(executor.focus_read):
+                        raise PlaywrightError(
+                            "The field changed before the dictation key"
+                        )
+                    executor.check_typing(page, generation)
+                else:
+                    pass
                 if key_target is not None and key_target != self.tabs.typing_target:
                     raise PlaywrightError("The page changed before the dictation key")
                 async with released_on_cancel(page):
