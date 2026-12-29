@@ -233,14 +233,15 @@ def test_default_pipeline_needs_no_accelerator() -> None:
 
 
 @pytest.mark.parametrize(
-    ("is_cpu", "node_cores", "allowed_cores", "written", "expected"),
+    ("is_cpu", "node_cores", "allowed_cores", "written", "engine_env", "expected"),
     [
-        (True, 128, 512, {}, "32"),
-        (True, 48, 192, {}, "16"),
-        (True, 128, 12, {}, "4"),
-        (True, 2, 2, {}, "1"),
-        (True, 128, 512, {"OMP_NUM_THREADS": "7"}, "7"),
-        (False, None, 512, {}, None),
+        (True, 128, 512, {}, {}, ["32", "32", "32"]),
+        (True, 48, 192, {}, {}, ["16", "16", "16"]),
+        (True, 128, 12, {}, {}, ["4", "4", "4"]),
+        (True, 2, 2, {}, {}, ["1", "1", "1"]),
+        (True, 128, 512, {"OMP_NUM_THREADS": "7"}, {}, ["7", "7", "7"]),
+        (True, 128, 512, {}, {"OMP_NUM_THREADS": "16"}, ["32", "16", None]),
+        (False, None, 512, {}, {}, [None, None, None]),
     ],
 )
 def test_the_engine_process_openmp_teams_fit_one_numa_node(
@@ -249,7 +250,8 @@ def test_the_engine_process_openmp_teams_fit_one_numa_node(
     node_cores: int | None,
     allowed_cores: int,
     written: dict[str, str],
-    expected: str | None,
+    engine_env: dict[str, str],
+    expected: list[str | None],
 ) -> None:
     monkeypatch.setattr(
         drama3_config,
@@ -260,7 +262,11 @@ def test_the_engine_process_openmp_teams_fit_one_numa_node(
     )
     monkeypatch.setattr(drama3_config, "effective_cpu_count", lambda: allowed_cores)
     config = Drama3PipelineConfig(model_path="unused", env_defaults=written)
+    config.stage_named("tts_engine").env = engine_env
 
-    defaults = config.resolved_env_defaults()
+    threads = [
+        config.resolved_stage_env_defaults(stage.name).get("OMP_NUM_THREADS")
+        for stage in config.stages
+    ]
 
-    assert defaults.get("OMP_NUM_THREADS") == expected
+    assert threads == expected

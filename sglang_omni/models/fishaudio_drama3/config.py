@@ -351,16 +351,29 @@ class Drama3PipelineConfig(PipelineConfig):
         else:
             return {}
 
-    def resolved_env_defaults(self) -> dict[str, str]:
-        if current_platform.is_cpu():
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        env_defaults = super().resolved_stage_env_defaults(stage_name)
+        process_name = stage_process_name(self.stage_named(stage_name))
+        # A value written on any stage of the process wins.
+        if (
+            current_platform.is_cpu()
+            and "OMP_NUM_THREADS" not in env_defaults
+            and not any(
+                "OMP_NUM_THREADS" in stage.env
+                for stage in self.stages
+                if stage_process_name(stage) == process_name
+            )
+        ):
             cores = min(
                 effective_cpu_count(),
                 current_platform.get_process_thread_budget() or CPU_MAX_OPENMP_THREADS,
             )
-            threads = min(max(cores // CPU_OPENMP_TEAMS, 1), CPU_MAX_OPENMP_THREADS)
-            return {"OMP_NUM_THREADS": str(threads), **self.env_defaults}
+            env_defaults["OMP_NUM_THREADS"] = str(
+                min(max(cores // CPU_OPENMP_TEAMS, 1), CPU_MAX_OPENMP_THREADS)
+            )
         else:
-            return dict(self.env_defaults)
+            pass
+        return env_defaults
 
     def supports_uploaded_voice_references(self) -> bool:
         return True
