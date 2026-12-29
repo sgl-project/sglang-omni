@@ -19,6 +19,7 @@ from gateway.executor.page_scripts import (
     ANY_OPEN_SELECT_JS,
     AREA_PLACES_JS,
     CLICKED_CONTROL_JS,
+    FRAME_POINT_JS,
     INNERMOST_JS,
     MARK_JS,
     ON_AREA_JS,
@@ -1662,13 +1663,7 @@ class BrowserActions:
                         inner = await element.content_frame()
                         if inner is None:
                             return None
-                        coords = await element.evaluate(
-                            "(frame,[x,y])=>{const rect=frame.getBoundingClientRect();"
-                            "if(!rect.width||!rect.height)return null;"
-                            "return [(x-rect.left)*frame.offsetWidth/rect.width-frame.clientLeft,"
-                            "(y-rect.top)*frame.offsetHeight/rect.height-frame.clientTop]}",
-                            [x, y],
-                        )
+                        coords = await element.evaluate(FRAME_POINT_JS, [x, y])
                         if coords is None:
                             return None
                         x, y = coords
