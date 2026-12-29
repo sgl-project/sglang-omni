@@ -1,9 +1,12 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -660,16 +663,39 @@ func TestAboutAndBundle(t *testing.T) {
 }
 
 // TestSaveDiagnosticsNamesTheMachine: Save diagnostics is in Settings →
-// General, so what it saves names the machine without a visit to About.
+// General, so what it saves names the machine without a visit to About,
+// also when it is clicked before anything was read.
 func TestSaveDiagnosticsNamesTheMachine(t *testing.T) {
 	read := readSysInfo
-	t.Cleanup(func() { readSysInfo = read })
+	bundleDir = t.TempDir()
+	t.Cleanup(func() { readSysInfo, bundleDir = read, "" })
 	readSysInfo = func() sysInfo {
 		return sysInfo{OS: "Windows 11", GPUs: []gpuInfo{{Name: "NVIDIA GeForce RTX 3050"}}}
 	}
 	a, _, _ := newTestApp(t)
+	var posts []func() // what background work hands back, held until after the click
+	a.postQueue = func(fn func()) { posts = append(posts, fn) }
 	a.navigate("/settings/general")
-	if d := a.diagnosticsText(); !strings.Contains(d, "System: Windows 11\n") || !strings.Contains(d, "GPU: NVIDIA GeForce RTX 3050\n") {
+	a.saveBundle()
+	for len(posts) > 0 {
+		fn := posts[0]
+		posts = posts[1:]
+		fn()
+	}
+	files, _ := filepath.Glob(filepath.Join(bundleDir, "*.zip"))
+	if len(files) != 1 {
+		t.Fatalf("bundle: %v", files)
+	}
+	z, err := zip.OpenReader(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	d, err := fs.ReadFile(z, "diagnostics.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(d), "System: Windows 11\n") || !strings.Contains(string(d), "GPU: NVIDIA GeForce RTX 3050\n") {
 		t.Errorf("diagnostics:\n%s", d)
 	}
 }

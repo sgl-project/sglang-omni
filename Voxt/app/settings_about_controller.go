@@ -237,6 +237,13 @@ var bundleDir string
 
 // saveBundle asks where, then writes the diagnostic bundle.
 func (a *app) saveBundle() {
+	if a.sys == nil { // About was not opened, or is still reading
+		a.async(func() {
+			s := readSysInfo()
+			a.post(func() { a.sys = &s; a.saveBundle() })
+		})
+		return
+	}
 	diag, prefs, logs := a.diagnosticsText(), a.prefs, a.logDir
 	name := "Voxt diagnostics " + time.Now().Format("2006-01-02 1504") + ".zip"
 	write := func(dst string) {
