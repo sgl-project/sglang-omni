@@ -506,7 +506,7 @@ def test_voice_cloning_similarity(
         summary.get("skipped", 0) == 0,
         f"speaker similarity: {summary.get('skipped')} skipped samples != 0",
     )
-    if omni_ci_model.name == "minicpmo" and thresholds.calibrated:
+    if omni_ci_model.is_minicpmo and thresholds.calibrated:
         assert_similarity_results(results, thresholds.similarity, collector=checks)
     thresholds.require_calibrated(omni_ci_model.name, "tts", checks)
     checks.assert_all()

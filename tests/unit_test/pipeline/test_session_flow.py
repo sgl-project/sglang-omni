@@ -443,3 +443,25 @@ async def test_a_control_follows_the_appends_accepted_before_it(linear_pair) -> 
             "configure",
             2,
         ]
+
+
+@pytest.mark.asyncio
+async def test_clean_session_close_releases_its_read_without_an_abort_log(
+    tmp_path, caplog
+) -> None:
+    """Closing a session after a completed turn is a normal release, not an abort."""
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="sglang_omni.pipeline.coordinator"):
+        async with pipeline(tmp_path) as (coordinator, _, _):
+            session_identity = await coordinator.open_session(OmniRequest(None))
+            outputs = coordinator.session_outputs(session_identity)
+            await coordinator.append_session(session_identity, chunk(0))
+            data = await asyncio.wait_for(anext(outputs), STAGE_REPLY_TIMEOUT_S)
+            receipt = await asyncio.wait_for(anext(outputs), STAGE_REPLY_TIMEOUT_S)
+            assert data.kind == "data" and receipt.kind == "input_done"
+            await outputs.aclose()
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert not any("Coordinator aborted" in message for message in messages)
+    assert any("released req=" in message for message in messages)

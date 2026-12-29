@@ -172,6 +172,11 @@ class EngineArgs(BaseModel):
     cpu_offload_gb: int | None = Field(default=None, ge=0)
     quantization: str | None = Field(default=None, min_length=1)
     disable_custom_all_reduce: bool | None = None
+    ep_size: int | None = Field(
+        default=None,
+        ge=1,
+        description="Expert parallel size forwarded to SGLang ServerArgs ep_size; values above 1 require stage tp_size above 1.",
+    )
     kv_cache_bytes: int | None = Field(
         default=None,
         description="Authoritative KV pool size in bytes, per rank; accepts an int or an exact binary-size string such as 2GiB. Consumed by the omni KV configurator, never forwarded to SGLang ServerArgs.",
@@ -545,6 +550,17 @@ class StageConfig(BaseModel):
         if self.engine is not None and (not type(self).engine_stage):
             raise ValueError(
                 f"Stage {self.name!r} is not an engine stage; the engine block only exists on stages whose factory drives an SGLang engine"
+            )
+        else:
+            pass
+        if (
+            self.engine is not None
+            and self.engine.ep_size is not None
+            and self.engine.ep_size > 1
+            and self.tp_size <= 1
+        ):
+            raise ValueError(
+                f"Stage {self.name!r}: engine.ep_size={self.engine.ep_size} requires tp_size > 1"
             )
         else:
             pass
