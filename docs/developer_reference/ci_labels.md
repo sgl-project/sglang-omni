@@ -178,7 +178,7 @@ Every job runs the selected model unless noted otherwise. A job named "Talker" a
 | stages 5 and 6 - MMSU, MMSU Talker | Spoken audio understanding: accuracy and speed. |
 | stages 7 and 8 - Video-MME, Video-MME Talker | Video understanding: accuracy and speed. |
 | stage 9 - Video-AMME | Video with its audio track: accuracy and speed. |
-| stage 10 - Video-AMME Talker | Video with audio and spoken answers, with the thinker sharded across two GPUs (tensor parallel size 2). |
+| stage 10 - Video-AMME Talker | Video with audio and spoken answers, with the thinker on both GPUs: tensor parallel size 2 for Qwen3-Omni and MiniCPM-o 5.5, and two data-parallel workers for MiniCPM-o 4.5. |
 | stage 11 - process replicas | A two-GPU deployment with one code2wav replica on each GPU; checks that both replicas start, register and receive requests. Runs only for Qwen3-Omni. |
 
 `run-omni-ci` runs these jobs on a model drawn at random unless a model label pins it. An Omni model label alone runs them on its model. Neither runs Duplex, whose jobs each have their own stage label (see [Duplex](#duplex)).
@@ -187,6 +187,9 @@ Every job runs the selected model unless noted otherwise. A job named "Talker" a
 | --- | --- | --- |
 | `run-qwen3-omni-30b-a3b-instruct` | `Qwen/Qwen3-Omni-30B-A3B-Instruct` | Yes |
 | `run-minicpm-o-4.5` | `openbmb/MiniCPM-o-4_5` | Yes |
+| `run-minicpm-o-5.5` | `openbmb/MiniCPM-o-5_5` | No |
+
+MiniCPM-o 4.5 runs as two one-GPU data-parallel workers behind the router. MiniCPM-o 5.5 is a 35B-A3B hybrid model that needs both H100s: one worker runs the thinker at tensor parallel size 2 with `downsample_mode` set to `4x`. MiniCPM-o 5.5 has no H100 calibration baseline yet. Its thresholds reuse the MiniCPM-o 4.5 reference numbers as uncalibrated placeholders: the stages collect metrics and reach an explicit calibration gate instead of gating on the placeholder thresholds, and only its model label selects it.
 
 ### Duplex
 
@@ -228,6 +231,8 @@ The stage label is `run-npu-ci`. It selects both jobs for PRs that touch NPU CI 
 
 Mac CI runs the native runtime job on the MLX VM and the Voxt helper job on GitHub macOS. The native runtime job builds the MLX runtime and a stub server, then tests the protocol every native server shares on the stub server, each server's startup checks, and that the installed runtime links only the system and itself. The Voxt helper tests job builds the helper once, runs its Swift tests, and runs six headless end-to-end tests: the helper's read-only, icon and file-input checks, both text-fit checks, and a session over fake local models. For real-model API and accuracy checks, maintainers can select `run-mac-metal-ci` separately. The workflow starts when the pull request touches `sglang_omni_mlx/`, `Voxt/`, `.github/workflows/mac-ci.yaml` or `.github/workflows/voxt*.yaml`; otherwise it does not appear on the pull request at all. Unlike the other hardware gates, its gate fails without a CI label, because Omni CI does not start on an MLX-only pull request. On a pull request, the native runtime job runs only when `sglang_omni_mlx/` changes, while the Voxt helper tests job runs for any non-Markdown change under `Voxt/`; a change to the workflow itself runs both, and Voxt Nightly always runs both. A pull request that changes only Voxt documentation runs neither job and passes the gate without a label.
 
+Mac Metal CI also runs every night on main, where it measures Voxt's speech recognition with Qwen3-ASR and MOSS-Transcribe-Diarize instead: the wait for the text after Stop, and the word and character error rates. The numbers are in the run's summary.
+
 The stage label is `run-mac-ci`. Use it for any change on the MLX path: the SGLang Omni MLX runtime in `sglang_omni_mlx/`, such as a runtime optimization or a new native server, as well as the Voxt app. It runs only this workflow, which waits for lint to pass and then starts the Mac jobs. It does not run PR Test or any other H100 job, because the Mac jobs test the MLX runtime and the Voxt helper, not the `sglang_omni` Python package that PR Test covers.
 
 ## Label rules
@@ -267,6 +272,7 @@ The table is for a pull request that is not MLX-only and lists only the self-hos
 | `run-mac-ci` | Mac CI only, once lint passes. Omni CI passes its gate and skips setup and PR Test. |
 | `run-omni-ci` | PR Test, then Omni on a random model from its pool. |
 | `run-minicpm-o-4.5` | PR Test, then Omni on MiniCPM-o 4.5. Duplex does not run. |
+| `run-minicpm-o-5.5` | PR Test, then Omni on MiniCPM-o 5.5. Duplex does not run. |
 | `run-tts-ci`, `run-minicpm-o-4.5` | PR Test, then TTS on a random model and Omni on MiniCPM-o 4.5. |
 | `run-tts-ci`, `run-higgs-tts-3-4b`, `run-moss-tts-local-transformer-v1.5` | Nothing. The gate fails, because TTS and MPS accept two model labels. |
 
@@ -302,7 +308,7 @@ Maintainers with CI permissions can comment `/tag-and-rerun-ci` with one or more
 | `unit-test`, `asr`, `tts`, `mps`, `omni`, `full-duplex`, `turn-based`, `cascaded`, `intel-cpu`, `intel-xpu`, `npu`, `mac`, `mac-metal` | That stage's label |
 | `moss-td-asr`, `ark-asr`, `fun-asr`, `qwen3-asr`, `whisper-asr` | That ASR model's label |
 | `higgs`, `moss`, `qwen3-tts`, `qwen3-tts-custom-voice`, `cosyvoice3` | That TTS model's label |
-| `qwen3-omni`, `minicpmo` | That Omni model's label |
+| `qwen3-omni`, `minicpmo`, `minicpmo5` | That Omni model's label |
 | `mps-higgs`, `mps-moss` | `run-mps-ci` and the Higgs or MOSS model label |
 
 An ASR, TTS or Omni model target adds only its model label, which runs the jobs for that model. The command needs at least one target and does not accept full label names such as `run-tts-ci`; manual dispatch still takes them through its `ci_labels` input.

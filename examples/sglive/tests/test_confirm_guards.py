@@ -13,6 +13,7 @@ from gateway.executor.actions import (
     SENDS,
     is_checkout,
     is_command,
+    is_harmless_button,
     parse_action,
     presses_enter,
     presses_focused,
@@ -22,10 +23,79 @@ from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page, async_playwright
+from playwright.async_api import JSHandle, Page, async_playwright
 
 MAIL = """<form onsubmit="event.preventDefault();document.title='sent '+(++window.n)">
 <input id=to value=a@b.c><button id=send>Send</button></form><script>window.n=0</script>"""
+
+
+@pytest.mark.parametrize(
+    ("name", "is_harmless"),
+    [
+        *(
+            (name, True)
+            for name in (
+                "Reply",
+                "Reply all",
+                "Next page",
+                "Back to results",
+                "Search mail",
+                "Open report.pdf",
+                "View details",
+                "Show more",
+                "Settings",
+                "首页",
+                "回复",
+                "下一步",
+                "返 回",
+                "查看详情",
+            )
+        ),
+        *(
+            (name, False)
+            for name in (
+                "Approve",
+                "批准",
+                "Don't Save",
+                "不保存",
+                "格式化",
+                "Unsubscribe",
+                "Merge",
+                "Log out",
+                "Move to Trash",
+                "Overwrite",
+                "Clear all",
+                "Send",
+                "Delete",
+                "Pay",
+                "OK",
+                "Item 3",
+                "View and approve",
+                "Next: Merge",
+                "查看并批准",
+                "Back without saving",
+                "Back up now",
+                "设置为默认",
+                "编辑后发布",
+                "Home delivery order",
+                "Settings reset",
+                "Open and delete",
+                "×",
+                "",
+            )
+        ),
+    ],
+)
+def test_only_a_button_that_opens_or_moves_around_is_harmless(
+    name: str, is_harmless: bool
+) -> None:
+    assert is_harmless_button([name], "") is is_harmless
+
+
+def test_every_label_and_the_words_of_the_model_count() -> None:
+    assert is_harmless_button(["Reply", "Reply to Ann", "×"], "the reply button")
+    assert not is_harmless_button(["Reply", "Approve"], "")
+    assert not is_harmless_button(["Reply"], "Delete")
 
 
 @pytest.fixture(autouse=True)
@@ -101,15 +171,20 @@ def test_enter_after_clicking_send_is_flagged() -> None:
     run_on_page(MAIL, check)
 
 
+# Ant Design draws a space inside a button of two Chinese characters. A dictated newline must not send either.
+@pytest.mark.parametrize(
+    "label,dictating",
+    [("Pay", False), ("支 付", False), ("Send", True), ("发 送", True)],
+)
 def test_windows_enter_on_focused_payment_asks_first(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, label: str, dictating: bool
 ) -> None:
     class Desktop:
         def foreground(self) -> int:
             return 1
 
         async def focused_label(self) -> str:
-            return "Pay"
+            return label
 
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", False)
@@ -117,8 +192,9 @@ def test_windows_enter_on_focused_payment_asks_first(
     async def run() -> None:
         runner = Executor("", "", Tabs([Desktop()]), no_events, decline)
         runner.may_act.set()
-        assert not await runner.allowed({"action": "key", "key": "enter"}, 1)
-        assert await runner.allowed({"action": "key", "key": "ArrowLeft"}, 1)
+        enter, left = ({"action": "key", "key": key} for key in ("enter", "ArrowLeft"))
+        assert not await runner.allowed(enter, 1, dictating=dictating)
+        assert await runner.allowed(left, 1, dictating=dictating)
 
     asyncio.run(run())
 
@@ -217,6 +293,53 @@ def test_send_rechecks_the_address_after_confirmation(recipient: str) -> None:
             await runner.allowed({"action": "enter", "ask": True}, None)
 
     run_on_page(MAIL, check)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "document.querySelector('textarea').value = 'Blue'",
+        "document.querySelector('button').setAttribute('form', 'other')",
+    ],
+)
+def test_confirmation_cannot_send_a_changed_message(change: str) -> None:
+    """A change while the user answered sent a different message under the old approval."""
+
+    async def check(page) -> None:
+        async def confirm(action: dict) -> bool:
+            assert action["again"]
+            await page.evaluate(change)
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            assert await runner.allowed({"action": "enter"}, None)
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({"action": "enter"}, None)
+            assert await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(
+        "<form><textarea>Red</textarea><button>Send</button></form><form id=other></form>",
+        check,
+    )
+
+
+def test_an_approved_repeat_on_a_row_goes_through() -> None:
+    """A row named Send is no button, so the check of the draft refused every approval."""
+
+    async def check(page) -> None:
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        action = {"action": "click", "x": 40, "y": 40}
+        async with runner.reading():
+            assert await runner.allowed(dict(action), None)
+            assert await runner.allowed(dict(action), None)
+        assert confirm.await_args.args[0]["again"]
+
+    run_on_page(f'<ul><li style="{PLACE}">Send</li></ul>', check)
 
 
 def test_a_risky_key_that_presses_no_button_still_asks() -> None:
@@ -330,7 +453,13 @@ def test_a_subject_or_a_draft_is_no_send(name: str) -> None:
             "草稿已写好，没有发送成功。",
             False,
         ),
-        (["done The invoice was sent."], "The invoice was sent.", False),
+        (
+            ["done The invoice was sent.", "done The invoice was not sent."],
+            "The invoice was not sent.",
+            False,
+        ),
+        # Note (Jiaxin Deng): a sent claim without any action is questioned once, so a true answer comes twice.
+        (["done The invoice was sent."] * 2, "The invoice was sent.", False),
     ],
 )
 def test_typing_is_not_reported_as_sent(
@@ -591,6 +720,44 @@ def test_alt_arrow_edits_nested_text_without_navigating(content: str) -> None:
     run_on_page(content, check)
 
 
+@pytest.mark.parametrize("interruption", ["pause", "pause and resume", "stop", "tab"])
+def test_an_interruption_before_a_double_click_presses_nothing(
+    monkeypatch: pytest.MonkeyPatch, interruption: str
+) -> None:
+    """Reading the icon can take a second, and a pause in that time did not stop the first click."""
+
+    async def check(page: Page) -> None:
+        other = await page.context.browser.new_page()
+        await other.set_content(await page.content())
+        runner = Executor("", "", Tabs([page, other]), no_events, decline)
+        runner.may_act.set()
+        read_icon = runner.read_icon
+
+        async def interrupt(action: dict) -> JSHandle | None:
+            icon = await read_icon(action)
+            if interruption == "stop":
+                runner.stopped.set()
+            elif interruption == "tab":
+                runner.tabs.select(1)
+            else:
+                runner.may_act.clear()
+            if interruption == "pause and resume":
+                runner.may_act.set()
+            return icon
+
+        monkeypatch.setattr(runner, "read_icon", interrupt)
+        with pytest.raises(PlaywrightError, match="Nothing was clicked"):
+            await runner.execute({"action": "double_click", "x": 500, "y": 500})
+        for tab in (page, other):
+            assert await tab.evaluate("clicks") == 0
+
+    run_on_page(
+        """<button style="position:fixed;inset:0"><svg></svg></button>
+<script>let clicks = 0; document.onclick = () => clicks++</script>""",
+        check,
+    )
+
+
 NESTED = {
     "frame": frame(PLAIN),
     # Without allow-same-origin a frame is another site to the page around it.
@@ -838,6 +1005,99 @@ def test_select_next_to_something_greyed_out_still_chooses(dropdown: str) -> Non
         assert await page.locator("select").input_value() == "B"
 
     run_on_page(dropdown.format(f'style="{PLACE}"'), check)
+
+
+@pytest.mark.parametrize(
+    "choices,option,chosen",
+    [
+        ("<option>All<option value=b>&nbsp;&nbsp;Laptops", "Laptops", "b"),
+        ("<option>Choose<option value=b>New&nbsp;York", "New York", "b"),
+        ("<option>Choose<option value=b>10&#8201;kg", "10 kg.", "b"),
+        ("<option>Choose<option value=b>東京&#12288;都", "東京 都", "b"),
+        ("<option>Choose<option value=b label='  New   York '>", "new york", "b"),
+        ("<option>Choose<option value=b>New York", "New \xa0York", "b"),
+        ("<option>All<option value=b>&nbsp;Laptops", "Kind: Laptops", "b"),
+        ("<option>Choose<option value=a>Mb<option value=b>MB", "MB", "b"),
+        ("<option>Choose<option value=a>&nbsp;m<option value=b>&nbsp;M", "M", "b"),
+        (
+            "<option>Choose<option value=a>&nbsp;Inc<option value=b>&nbsp;Inc.",
+            "inc.",
+            "b",
+        ),
+        # The last two chose the first label before the change as well, and must go on doing so.
+        ("<option>Choose<option value=a>Mb<option value=b>MB", "mb", "a"),
+        (
+            "<option>Choose<option value=a>New York<option value=b>New&nbsp;York",
+            "New York",
+            "a",
+        ),
+    ],
+    ids=[
+        "indented",
+        "no-break space",
+        "thin space and a full stop",
+        "ideographic space",
+        "spaces in a label attribute",
+        "spaces written by the model",
+        "name of the dropdown",
+        "capitals as written",
+        "capitals as written, indented",
+        "full stop kept, indented",
+        "no label written this way",
+        "same label twice",
+    ],
+)
+def test_select_reads_a_label_as_it_is_shown(
+    choices: str, option: str, chosen: str
+) -> None:
+    """A label with a no-break space could not be chosen, and of two labels that differ in capitals only the first could."""
+
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": option}
+        await runner.execute(action)
+        assert await page.locator("select").input_value() == chosen
+
+    run_on_page(f'Kind <select style="{PLACE}">{choices}</select>', check)
+
+
+@pytest.mark.parametrize("option", ["missing", "NewYork", "New-York", "B"])
+def test_select_lists_the_labels_as_they_can_be_written(option: str) -> None:
+    """The list showed a no-break space as \\xa0, which the model cannot copy into the next line."""
+
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": option}
+        failure = (
+            "the option '\\xa0B' is greyed out"
+            if option == "B"
+            else f"no option '{option}'; the options are ['A', 'New York', 'B']"
+        )
+        with pytest.raises(PlaywrightError) as error:
+            await asyncio.wait_for(runner.execute(action), timeout=3)
+        assert str(error.value).startswith(failure)
+        assert await page.locator("select").input_value() == "A"
+
+    run_on_page(
+        f'<select style="{PLACE}"><option>A<option>&nbsp;New&nbsp;York<option disabled>&nbsp;B</select>',
+        check,
+    )
+
+
+def test_select_does_not_choose_another_label_for_a_greyed_one() -> None:
+    """With Mb and a greyed-out MB, select MB chose Mb."""
+
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": "MB"}
+        with pytest.raises(PlaywrightError, match="the option 'MB' is greyed out"):
+            await asyncio.wait_for(runner.execute(action), timeout=3)
+        assert await page.locator("select").input_value() == "A"
+
+    run_on_page(
+        f'<select style="{PLACE}"><option>A<option>Mb<option disabled>MB</select>',
+        check,
+    )
 
 
 def test_select_does_not_wait_long_for_a_dropdown_that_cannot_be_used() -> None:
@@ -1661,6 +1921,38 @@ def test_the_name_of_a_record_does_not_hide_a_payment_or_deletion(name: str) -> 
 
 
 @pytest.mark.parametrize(
+    "name,is_risky",
+    [
+        ("Format", True),
+        ("Format…", True),
+        ("Reformat", True),
+        ("Format disk", True),
+        ("Format disks", True),
+        ("Format this drive", True),
+        ("Format volume", True),
+        ("Format partition", True),
+        ("Format SD card", True),
+        ("Format USB", True),
+        ("Format storage", True),
+        ("Format device", True),
+        ("Format D:", True),
+        ("Format (D:)", True),
+        ("Reformat disk", True),
+        ("Format painter", False),
+        ("Format cells", False),
+        ("Format as table", False),
+        ("Format selection", False),
+        ("Format document", False),
+        ("Format: Plain text", False),
+        ("Reformat code", False),
+    ],
+)
+def test_only_formatting_storage_asks_first(name: str, is_risky: bool) -> None:
+    """Formatting cells or text asked for confirmation as if it erased a disk."""
+    assert risky_control(name) == is_risky
+
+
+@pytest.mark.parametrize(
     "name",
     [
         "Payment history",
@@ -1773,6 +2065,149 @@ def test_a_real_action_still_asks_inside_a_list(markup: str) -> None:
         )
 
     run_on_page(f"<style>button,a,span{{{PLACE}}}</style>" + markup, check)
+
+
+@pytest.mark.parametrize(
+    "markup,pressed",
+    [
+        (
+            "<label for=order><span>Continue</span></label><button id=order>Pay</button>",
+            True,
+        ),
+        (
+            "<label for=order><span id=host></span></label><button id=order>Pay</button>"
+            "<script>host.attachShadow({mode:'open'}).innerHTML="
+            "'<div style=\"position:fixed;inset:0\">Continue</div>'</script>",
+            True,
+        ),
+        (
+            '<label>Proceed<input type=submit id=order value="Place order"></label>',
+            True,
+        ),
+        (
+            "<label for=order role=button>Pay</label><button id=order>Continue</button>",
+            True,
+        ),
+        (
+            '<label for=order><a href="#help">Help</a></label><button id=order>Pay</button>',
+            False,
+        ),
+    ],
+)
+def test_click_checks_the_button_activated_by_a_label(
+    markup: str, pressed: bool
+) -> None:
+    """Clicking a label activated a payment button without asking."""
+    content = (
+        f"<style>label,span,a{{{PLACE}}}#order{{display:none}}</style>{markup}"
+        "<script>order.onclick = () => document.title = 'ordered'</script>"
+    )
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        action = {"action": "click", "x": 40, "y": 40}
+        allowed = await runner.allowed(action, None)
+        await runner.execute(action)
+        assert (await page.title() == "ordered") == pressed
+        assert allowed != pressed
+
+    run_on_page(content, check)
+
+
+@pytest.mark.parametrize(
+    "markup,waits",
+    [
+        ("<label for=go>Next</label><button id=go>Next</button>", False),
+        ("<label for=go>Next</label><button id=go>Save</button>", True),
+        ("<label for=go>Save</label><button id=go>Next</button>", True),
+        ("<label for=go>Save</label><input id=go type=checkbox>", False),
+        (
+            "<label for=go>Next</label><form method=post><button id=go>Next</button></form>",
+            True,
+        ),
+    ],
+)
+def test_a_label_waits_for_the_words_as_its_button_does(
+    markup: str, waits: bool
+) -> None:
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "click", "x": 40, "y": 40}
+        assert await runner.may_lose(action, ()) is waits
+
+    run_on_page(f"<style>label{{{PLACE}}}#go{{display:none}}</style>{markup}", check)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "document.querySelector('label').htmlFor = 'other'",
+        "step.value = 'Pay'",
+    ],
+)
+def test_label_confirmation_rechecks_the_button(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """A label could activate a different button or action after confirmation."""
+    patch_all(monkeypatch, "executor", "STYLE", "tick")
+
+    async def check(page: Page) -> None:
+        async def confirm(question: dict) -> bool:
+            assert question["target"] == "Send"
+            await page.evaluate(change)
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        with pytest.raises(PlaywrightError, match="confirmation target changed"):
+            await runner.allowed({"action": "click", "x": 40, "y": 40}, None)
+
+    run_on_page(
+        f'<label for=step style="{PLACE}">Next</label>'
+        '<input hidden type=submit id=step value="Send">'
+        '<input hidden type=submit id=other value="Send">',
+        check,
+    )
+
+
+def test_send_after_clicking_its_label_is_a_repeat() -> None:
+    """The executor counted a Send label and its button as separate sends."""
+
+    async def check(page: Page) -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        async with runner.reading():
+            assert await runner.allowed({"action": "click", "x": 250, "y": 500}, None)
+            assert not await runner.allowed(
+                {"action": "click", "x": 750, "y": 500}, None
+            )
+        assert confirm.await_args.args[0]["again"]
+
+    run_on_page(
+        '<label for=submit role=button style="position:fixed;inset:0 50% 0 0">Next</label>'
+        '<button id=submit style="position:fixed;inset:0 0 0 50%">Send</button>',
+        check,
+    )
+
+
+def test_click_on_a_checkout_label_asks_about_the_associated_button() -> None:
+    """A checkout step reached through its label ran without a confirmation."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        action = {"action": "click", "x": 40, "y": 40}
+        assert not await runner.allowed(action, None)
+        assert action["target"] == "Continue"
+
+    on_shop(
+        {
+            SHOP: f'<label for=step style="{PLACE}">Next</label><button hidden id=step>Continue</button>'
+        },
+        check,
+    )
 
 
 def test_a_confirmation_ends_at_a_whole_word() -> None:
@@ -1946,11 +2381,15 @@ def test_paid_or_permanent_action_requires_confirmation(label):
         ("Inbox", "Delete", False),
         ("Trash", "Pay", True),
         ("回收站", "删除", True),
+        ("回收站", "删 除", True),
         ("This cannot be undone", "Pay", True),
         ("Weekly updates", "Subscribe", False),
         ("Billing", "Upgrade plan", True),
         ("Free newsletter", "Subscribe", False),
         ("每月 18 元", "立即订阅", True),
+        ("新用户 1 元起", "立即订阅", True),
+        ("Premium 9,99 €", "Subscribe", True),
+        ("Pull requests", "升级 Vue 3 元件库", False),
         ("A free letter, sent every month", "Subscribe", False),
         ("Renews each month until cancelled", "Subscribe", True),
         ("到期自动续费", "订阅", True),
@@ -1980,6 +2419,7 @@ def test_the_same_control_depends_on_its_context(context, label, asks):
         # The model marked these for a reason that the page or the name confirms.
         ("Amount due $36.00", "Continue", True),
         ("This cannot be undone", "OK", True),
+        ("Noch 20\xa0$", "Weiter", True),
         ("Renews each month", "Confirm", True),
         ("Inbox", "Delete", True),
         ("Inbox", "Send", True),
@@ -2029,6 +2469,28 @@ def test_a_mark_counts_on_a_windows_desktop(monkeypatch: pytest.MonkeyPatch) -> 
     runner.table = [{"name": "Continue"}]
     action = {"action": "click", "x": 1, "y": 1, "element": "Continue", "ask": True}
     assert not asyncio.run(runner.is_mark_needless(action))
+
+
+def test_a_send_drawn_with_a_space_is_a_send_on_a_windows_desktop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Desktop:
+        def foreground(self) -> int:
+            return 1
+
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+
+    async def run() -> None:
+        runner = Executor("", "local", Tabs([Desktop()]), no_events, decline)
+        runner.may_act.set()
+        runner.table = [{"name": "发 送"}]
+        click = {"action": "click", "x": 1, "y": 1, "element": "发 送"}
+        assert not await runner.allowed({**click, "ask": True}, 1)
+        assert await runner.allowed(click, 1)
+        assert runner.irreversible == [click]
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("ask", [True, False])
@@ -2251,6 +2713,8 @@ def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, a
         (("I agree", "This removes all members from the team."), False),
         (("Proceed", "Transfer ownership to bob"), False),
         (("继续", "即将删除 3 个仓库"), False),
+        (("确 定", "即将删除 3 个仓库"), False),
+        (("确 定", "编 辑删 除"), False),
         (("Continue", "This will cancel your subscription"), False),
         (("OK", "This will reset all settings"), False),
         (("Continue", "Step 2 of 2\nCancel"), True),
@@ -2258,6 +2722,26 @@ def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, a
         (("Continue", "Amount due $36.00"), False),
         (("Cancel", "Amount due $36.00"), True),
         (("Cancel subscription", "Amount due $36.00"), False),
+        # Prices as plan pages in several countries write them.
+        (("Get started", "11,99 €/Monat"), False),
+        (("Get started", "11,99 $/mois"), False),
+        (("Get started", "9,50 $US par place"), False),
+        (("Get started", "₩6,600/월"), False),
+        (("Get started", "￦7,900 / 월"), False),
+        (("Get started", "฿149 ต่อเดือน"), False),
+        (("Get started", "RMB 12/月"), False),
+        (("Get started", "18元每月"), False),
+        (("Get started", "9.99美元起"), False),
+        (("Get started", "月額1,180円で楽しめます"), False),
+        (("Get started", "2,980\n円 / 月"), False),
+        (("Get started", "월 14,900원부터"), False),
+        (("Get started", "4,900\n원"), False),
+        # A tuple, New Year's Day, two circles and shell sessions are not prices.
+        (("Get started", "返回一个 3 元组"), True),
+        (("Get started", "2027元旦放假安排"), True),
+        (("Get started", "2円の位置関係"), True),
+        (("Get started", "bash-3.2$\nkill -9 $PID"), True),
+        (("Get started", "v24.14.0\n$\nnvm use 22\nv24.14.0 $ nvm use 22"), True),
         (("确定", "此操作无法撤销"), False),
         (("Send", "Draft to Kai"), True),
         (("Yes, delete", "Delete your account? All data will be removed."), False),
@@ -2275,6 +2759,7 @@ def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, a
         # A native window may draw the amount itself.
         (("Continue", "Welcome", False), False),
         (("Next", "Welcome", False), False),
+        (("确 定", "Welcome", False), False),
         (("", "Welcome", False), True),
         (None, False),
     ],

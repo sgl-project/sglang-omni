@@ -12,6 +12,7 @@ from gateway.desktop.system_prompts import (
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
 )
 from gateway.executor.checks import Unanswered
+from gateway.executor.model import BrokenReply, FilteredReply
 from gateway.session import failures
 from gateway.session.gateway import ModelClient
 from playwright.async_api import Error as PlaywrightError
@@ -41,18 +42,18 @@ def refusals(status_code: int) -> list[Exception]:
                 httpx.RemoteProtocolError("closed"),
                 anthropic.APIConnectionError(request=REQUEST),
             ],
-            "连不上模型",
+            "无法连接模型",
         ),
         (
             [httpx.ReadTimeout("timed out"), anthropic.APITimeoutError(REQUEST)],
-            "没有及时回答",
+            "响应超时",
         ),
         (
             [
                 PlaywrightError('Keyboard.press: Unknown key: "Nope"'),
                 PlaywrightError("Unknown macOS shortcut 'nope'"),
             ],
-            "不认识这个按键",
+            "不支持此按键",
         ),
         (
             [PlaywrightError("Lost desktop control permission or input monitoring")],
@@ -65,8 +66,10 @@ def refusals(status_code: int) -> list[Exception]:
             ],
             "系统对话框",
         ),
-        ([Unanswered("The app did not confirm AXPress")], "可能已经完成"),
-        ([ValueError("no such route"), PlaywrightError("No display")], "再试一次"),
+        ([Unanswered("The app did not confirm AXPress")], "操作可能已完成"),
+        ([BrokenReply("abort")], "多次中断"),
+        ([FilteredReply("content_filter")], "内容过滤"),
+        ([ValueError("no such route"), PlaywrightError("No display")], "请重试"),
     ],
 )
 def test_the_bar_says_which_service_failed(errors: list[Exception], words: str) -> None:

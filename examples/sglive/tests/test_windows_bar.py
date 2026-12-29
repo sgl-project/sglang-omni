@@ -380,11 +380,13 @@ def test_the_text_field_sends_once_and_gives_the_keyboard_back(
     bar = FakeWindows(monkeypatch, has_field=True)
     entry = MagicMock(get=Mock(return_value=text))
     monkeypatch.setattr(bar.module.tkinter, "Toplevel", MagicMock())
-    monkeypatch.setattr(bar.module.tkinter, "Entry", Mock(return_value=entry))
+    monkeypatch.setattr(bar.module, "tkinter_font", MagicMock())
+    monkeypatch.setattr(bar.module, "ttk", MagicMock())
+    monkeypatch.setattr(bar.module.tkinter, "Text", Mock(return_value=entry))
     bar.user.GetForegroundWindow.return_value = 500
     bar.user.GetAncestor.return_value = 600
     field = bar.module.TextField(bar.root, 1.0)
-    field.open(question_id, "100x24+0+0")
+    field.open(question_id)
     bar.user.GetForegroundWindow.return_value = 600
     field.close(submit=is_submitted)
     # Hiding the field takes its focus, which asks to close it once more.
@@ -401,11 +403,13 @@ def test_leaving_the_text_field_for_another_window_keeps_that_window_in_front(
     pytest.importorskip("tkinter")
     bar = FakeWindows(monkeypatch, has_field=True)
     monkeypatch.setattr(bar.module.tkinter, "Toplevel", MagicMock())
-    monkeypatch.setattr(bar.module.tkinter, "Entry", MagicMock())
+    monkeypatch.setattr(bar.module, "tkinter_font", MagicMock())
+    monkeypatch.setattr(bar.module, "ttk", MagicMock())
+    monkeypatch.setattr(bar.module.tkinter, "Text", MagicMock())
     bar.user.GetForegroundWindow.return_value = 500
     bar.user.GetAncestor.return_value = 600
     field = bar.module.TextField(bar.root, 1.0)
-    field.open(None, "100x24+0+0")
+    field.open(None)
     bar.user.GetForegroundWindow.return_value = 700
     field.close(submit=False)
     bar.user.SetForegroundWindow.assert_called_once_with(600)

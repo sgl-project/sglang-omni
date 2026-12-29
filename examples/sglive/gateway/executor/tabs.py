@@ -81,10 +81,14 @@ class Tabs:
         if self.page is not previous:
             self.generation += 1
 
+    def watch_page(self, page: Page) -> None:
+        # Note (TtoastXin): Playwright stores its wrapper on the callback. A built-in set method cannot hold it.
+        page.on("crash", lambda crashed: self.crashed.add(crashed))
+        page.on("framenavigated", self.navigated)
+
     def watch(self, context: BrowserContext) -> None:
         for page in self.pages:
-            page.on("crash", self.crashed.add)
-            page.on("framenavigated", self.navigated)
+            self.watch_page(page)
         context.on("page", self.add)
         context.on("dialog", self.close_dialog)
         context.on("request", self.expect)
@@ -190,8 +194,7 @@ class Tabs:
         )
 
     async def add(self, page: Page) -> None:
-        page.on("crash", self.crashed.add)
-        page.on("framenavigated", self.navigated)
+        self.watch_page(page)
         # F5 on the answer to a form with target=_blank sent the form again unasked: its request came before the page.
         # Only the last request counts, as a form answered with a redirect is not sent again.
         resends = False
@@ -208,8 +211,8 @@ class Tabs:
             self.posted.add(page)
         else:
             pass
-        # A window whose link downloaded a file has no address and never loads.
-        if page.url:
+        # Note (TtoastXin): Chromium can report the empty page of a download as ":" before it closes.
+        if page.url not in ("", ":"):
             self.expect_window(page)
         else:
             pass
@@ -272,7 +275,10 @@ class Tabs:
             # A window with no opener to go back to, as from a link with rel=noopener, goes back to the page in front.
             self.openers.setdefault(page, front)
             self.pages.append(page)
-            front = page
+            if page.is_closed():
+                continue
+            else:
+                front = page
         while front in self.openers and front.is_closed():
             front = self.openers[front]
         self.pages = [
@@ -317,13 +323,17 @@ class Tabs:
     async def titles(self) -> list[str]:
         return await asyncio.gather(*(self.title(page) for page in self.pages))
 
-    async def describe_for_executor(self) -> str:
+    async def describe_for_executor(self, size: tuple[int, int]) -> str:
+        """size is the range of the coordinates that the model writes."""
         if CLIENT:
             return f"Active window: {self.page.shown}"
         # The screenshot shows one display. Without this line the model guesses application names or asks where a window is.
         apps = self.page.apps_on_other_screens() if MACOS else []
         there = f"\nOn another screen, not in the screenshot: {', '.join(apps)}"
-        return await self.describe() + (there if apps else "")
+        described = await self.describe()
+        # The title in describe() has just read the windows.
+        windows = self.page.windows_on_screen(size) if MACOS else ""
+        return described + windows + (there if apps else "")
 
     async def describe(self) -> str:
         if DESKTOP:

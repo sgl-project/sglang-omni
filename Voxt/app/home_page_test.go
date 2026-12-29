@@ -19,6 +19,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 // homeTester is the test app on Home, in a window tall enough to show all
@@ -53,7 +54,7 @@ func allowAll(a *app) {
 func TestHomeReadiness(t *testing.T) {
 	a, tt := homeTester(t)
 	for _, s := range []string{
-		"No speech model yet", "No AI service yet", "2 steps to go",
+		"No speech model yet", "No LLM service yet", "2 steps to go",
 		platformText("Without Accessibility access, results are copied for you to paste, and shortcuts such as Right ⌥ do not work."),
 	} {
 		if !has(tt, s) {
@@ -71,19 +72,21 @@ func TestHomeReadiness(t *testing.T) {
 	}
 	a.perms.access = false
 	// The Models card has the way to each: speech models are local,
-	// AI services are set up on their page.
+	// LLM services are set up on their page.
 	if _, ok := tt.Find("Hears your voice: Download (" + a.obDownloadLeft() + ")"); !ok {
 		t.Fatalf("no download on the speech line: %q", tt.Texts())
 	}
 	clickControl(t, tt, "Polishes, translates and writes: Set up…")
-	if a.shownPath() != remotePath {
-		t.Fatalf("went to %s", a.shownPath())
+	if a.shownPath() != remotePath || !a.provDlg.open || a.provDlg.id != "custom" {
+		t.Fatalf("Home LLM setup opened %q on %s, dialog %v", a.provDlg.id, a.shownPath(), a.provDlg.open)
 	}
+	a.provDlg = providerDialog{}
+	frames(tt)
 	a.navigate("/home")
 
 	// A speech model only: the language model is missing.
 	a.local = &fakeLocal{ASRP: &fakeTranscriptions{}}
-	if !has(tt, "No AI service yet") || !has(tt, fakeASRModel.Name) {
+	if !has(tt, "No LLM service yet") || !has(tt, fakeASRModel.Name) {
 		t.Errorf("no language model: %q", tt.Texts())
 	}
 
@@ -99,11 +102,12 @@ func TestHomeReadiness(t *testing.T) {
 		t.Errorf("ready, still the list: %q", tt.Texts())
 	}
 
-	// A shortcut macOS takes says so, and opens Transcribe.
+	// A shortcut the system takes says so, and opens Transcribe.
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.Transcribe.Hotkeys = []settings.Hotkey{{Keys: "Command+Space", Trigger: settings.TriggerTap}}
 	})
-	if !has(tt, "1 step to go") || !has(tt, "Transcribe's shortcut ⌘Space: macOS uses these keys for Spotlight.") {
+	clash := "Transcribe's shortcut " + uitext.HotkeyText("Command+Space") + ": " + i18n.Platform("macOS uses these keys for Spotlight.", "Windows uses these keys for switching the input language.")
+	if !has(tt, "1 step to go") || !has(tt, clash) {
 		t.Errorf("no clash: %q", tt.Texts())
 	}
 	// What is ready shows again, quieter, under what is missing.
@@ -136,7 +140,7 @@ func TestHomeReadinessLive(t *testing.T) {
 	}
 	// The language model removed.
 	a.local.(*fakeLocal).Chat = nil
-	if !has(tt, "No AI service yet") {
+	if !has(tt, "No LLM service yet") {
 		t.Errorf("model deleted: %q", tt.Texts())
 	}
 	readyModels(a)
@@ -224,7 +228,7 @@ func TestReadHomeUsage(t *testing.T) {
 	h, now := a.lib.store.History(), time.Now()
 	put := func(id string, kind store.Kind, status store.Status, result string) {
 		t.Helper()
-		if err := h.Put(context.Background(), store.Entry{ID: id, Kind: kind, CreatedAt: now, Status: status, Result: result}); err != nil {
+		if err := h.Put(context.Background(), store.Entry{ID: id, Kind: kind, CreatedAt: now, Status: status, Result: result, ASRMS: 320}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -232,14 +236,14 @@ func TestReadHomeUsage(t *testing.T) {
 	put("blank", store.KindRewrite, store.StatusDone, "  ")
 	put("spoken", store.KindTranscribe, store.StatusDone, "Hello.")
 	put("translated", store.KindTranslate, store.StatusDone, "Bonjour.")
-	usage, err := readHomeUsage(context.Background(), h)
-	if err != nil || usage.count != 2 || !usage.used["transcribe"] || !usage.used["translate"] || usage.used["rewrite"] {
+	usage, err := readHomeUsage(context.Background(), h, now)
+	if err != nil || usage.count != 2 || usage.asrCount != 2 || usage.asrMS != 640 || !usage.used["transcribe"] || !usage.used["translate"] || usage.used["rewrite"] {
 		t.Fatalf("usage %+v, %v", usage, err)
 	}
 	for index := range homeNewResults {
 		put(fmt.Sprintf("more-%d", index), store.KindTranscribe, store.StatusDone, "More.")
 	}
-	if usage, err = readHomeUsage(context.Background(), h); err != nil || usage.count < homeNewResults {
+	if usage, err = readHomeUsage(context.Background(), h, now); err != nil || usage.count < homeNewResults {
 		t.Fatalf("a user with many results counts %d, %v", usage.count, err)
 	}
 	if groupDigits(1234567) != "1,234,567" || groupDigits(999) != "999" {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime"
 	"slices"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
@@ -72,21 +73,28 @@ func buildSettingsShortcutsViewState(translator *i18n.Translator, input settings
 			feature == hotkey.Task && !input.Features.TasksOn || (feature == hotkey.SGLive || feature == hotkey.SGLiveStop) && !input.Features.SGLive.On {
 			continue
 		}
-		bindings := hotkey.HotkeysOf(input.Features, feature)
-		problems := uitext.HotkeyProblemsFor(translator, input.Features, feature)
-		if len(bindings) == 0 {
-			state.Rows = append(state.Rows, buildSettingsShortcutRow(translator, feature, 0, nil, nil, input.Recording))
-			continue
-		}
-		for index := range bindings {
-			state.Rows = append(state.Rows, buildSettingsShortcutRow(translator, feature, index, &bindings[index], problems[index], input.Recording))
-		}
+		state.Rows = append(state.Rows, buildSettingsShortcutRows(translator, input.Features, feature, input.Recording)...)
 	}
 	for _, feature := range hotkey.Features {
 		id := hotkey.ID(feature, len(hotkey.HotkeysOf(input.Features, feature))) + "/new"
 		state.Added[feature] = buildKeyButtonViewState(translator, input.Recording, id, uitext.FeatureTitleFor(translator, feature), "")
 	}
 	return state
+}
+
+// buildSettingsShortcutRows is one feature's rows in both places its
+// shortcuts are changed: Settings → Shortcuts and its own page.
+func buildSettingsShortcutRows(translator *i18n.Translator, features settings.Features, feature string, recording keyRecording) []settingsShortcutRowViewState {
+	bindings := hotkey.HotkeysOf(features, feature)
+	if len(bindings) == 0 {
+		return []settingsShortcutRowViewState{buildSettingsShortcutRow(translator, feature, 0, nil, nil, recording)}
+	}
+	problems := uitext.HotkeyProblemsFor(translator, features, feature)
+	rows := make([]settingsShortcutRowViewState, 0, len(bindings))
+	for index := range bindings {
+		rows = append(rows, buildSettingsShortcutRow(translator, feature, index, &bindings[index], problems[index], recording))
+	}
+	return rows
 }
 
 func buildSettingsShortcutRow(translator *i18n.Translator, feature string, index int, binding *settings.Hotkey, problems []string, recording keyRecording) settingsShortcutRowViewState {
@@ -113,8 +121,6 @@ func buildSettingsShortcutRow(translator *i18n.Translator, feature string, index
 		row.Title = translator.T("Save a note")
 	case hotkey.Meeting:
 		row.Title = translator.T("Start or end a meeting")
-	case hotkey.Task:
-		row.Title = translator.T("Speak a task")
 	case hotkey.CancelID:
 		row.Title = translator.T("Cancel")
 	}
@@ -172,6 +178,17 @@ func presetAboutFor(translator *i18n.Translator, preset string) string {
 	return ""
 }
 
+// offeredPresets are the presets the pickers offer on goos, and current
+// when it is one goos cannot run (settings brought from a Mac), so the
+// picker still names what the shortcuts are.
+func offeredPresets(goos, current string) []string {
+	offered := settings.PresetsOn(goos)
+	if current != "" && !slices.Contains(offered, current) {
+		offered = append(slices.Clone(offered), current)
+	}
+	return offered
+}
+
 func buildShortcutPresetPickerViewState(translator *i18n.Translator, features settings.Features, accessibilityInstalled, onboarding bool) shortcutPresetPickerViewState {
 	current := settings.PresetOf(features)
 	state := shortcutPresetPickerViewState{
@@ -181,7 +198,7 @@ func buildShortcutPresetPickerViewState(translator *i18n.Translator, features se
 	if onboarding {
 		state.About = translator.T("You can change them later in Settings › Shortcuts.")
 	}
-	for _, preset := range settings.Presets {
+	for _, preset := range offeredPresets(runtime.GOOS, current) {
 		state.Options = append(state.Options, shortcutPresetOptionViewState{
 			ID: preset, Title: presetTitleFor(translator, preset), About: presetAboutFor(translator, preset),
 		})
@@ -191,6 +208,9 @@ func buildShortcutPresetPickerViewState(translator *i18n.Translator, features se
 	}
 	switch current {
 	case settings.PresetFn:
+		if runtime.GOOS == "windows" {
+			break // the shortcut rows say fn never fires
+		}
 		state.Warnings = append(state.Warnings,
 			translator.T("Auralink uses fn too, so while it runs, both apps react to these keys."),
 			translator.T("macOS may react to fn too (the Globe key). If it gets in the way, set it to Do Nothing in System Settings → Keyboard."))

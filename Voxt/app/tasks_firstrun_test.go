@@ -79,7 +79,7 @@ func blockTexts(view tasksViewState) []string {
 func TestTasksFirstRun(t *testing.T) {
 	a, r := newFirstRunApp(t)
 	view := a.tasksPageModel(time.Now())
-	if want := []string{"Install the DeepSeek Harness app for tasks (377 MB). [Install]"}; !slices.Equal(blockTexts(view), want) {
+	if want := []string{"Install the DeepSeek Harness app for tasks (376 MB). [Install]"}; !slices.Equal(blockTexts(view), want) {
 		t.Fatalf("blocks %q", blockTexts(view))
 	}
 	if len(view.Examples) != 4 || !view.NoKeys || view.Hint != "" || view.Settings != "Task folder: ~/Voxt Tasks" {
@@ -273,7 +273,7 @@ func TestTasksDesktopRuntime(t *testing.T) {
 	}{
 		{"0.2.3", harness.ErrDesktopOld},
 		{"0.3.0-rc.1", harness.ErrDesktopOld},
-		{"0.3.1", harness.ErrDesktopUnknown},
+		{"unknown", harness.ErrDesktopUnknown},
 		{harness.DesktopVersion, harness.ErrDesktopInvalid}, // missing launcher
 	} {
 		version(tc.version)
@@ -299,7 +299,7 @@ func TestTasksDesktopRuntime(t *testing.T) {
 	a.newTaskRun = nil
 	run := a.taskRunFor(cfg)
 	t.Cleanup(run.Close)
-	if err := run.SayWithBackup("hello", "", ""); err != nil {
+	if err := run.SayWithBackup("hello", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	timeout := time.After(15 * time.Second)
@@ -359,7 +359,7 @@ func TestTasksShowsByDefault(t *testing.T) {
 		t.Fatalf("Experiments: %q", tt.Texts())
 	}
 	a.navigate("/home")
-	click(t, tt, "Tasks")
+	click(t, tt, "Vocode")
 	if a.shownPath() != tasksPath {
 		t.Fatal("could not start setup from the sidebar")
 	}
@@ -393,7 +393,7 @@ func TestTaskKeyReturnsToDraft(t *testing.T) {
 		t.Error("the floating panel did not bring the key dialog forward")
 	}
 	frames(tt)
-	if !has(tt, "API key") || !has(tt, "Get a key") || !has(tt, "For Tasks") ||
+	if !has(tt, "API key") || !has(tt, "Get a key") || !has(tt, "For Vocode") ||
 		slices.Contains(tt.Texts(), "Address") || slices.Contains(tt.Texts(), "Model") || slices.Contains(tt.Texts(), "Test connection") {
 		t.Error("Tasks should offer just the key, without the language model editor")
 	}
@@ -566,12 +566,16 @@ func checkNewerDesktop(t *testing.T, system bool) {
 		}
 		return bin
 	}
-	write(shared, "0.3.1")
+	newer := write(shared, "1.0.0")
+	if got, err := a.harnessBinary(); got != newer || err != nil {
+		t.Fatalf("newer shared desktop: %q, %v", got, err)
+	}
+	write(shared, "unknown")
 	a.tasksShown()
 	r.drain(func() bool { return a.tasks.setup.lookupErr == harness.ErrDesktopUnknown })
 	b := a.tasksPageModel(time.Now()).Blocks[0]
 	if b.Action != taskFixCompatible {
-		t.Fatalf("newer desktop: %+v", b)
+		t.Fatalf("unknown desktop: %+v", b)
 	}
 	old := installHarness
 	t.Cleanup(func() { installHarness = old })

@@ -11,19 +11,16 @@ import (
 // the keyboard ⌘⏎ allows and Esc refuses; Enter alone does nothing, so a
 // slip of the hand allows nothing.
 func taskPermissionButtons(c *ui.Context, task string, ask *taskAskViewState, actions tasksActions, keys bool) {
-	if ask.OpenPage || ask.ReadOrigin != "" || ask.Reusable {
+	if ask.OfferMore != "" || ask.Reusable {
 		ui.Row(c.Key("scope-" + ask.ID)).Gap(8).Shrink(0).Children(func() {
 			ui.Spacer(c)
-			if ask.OpenPage && ui.Button(c.Key("allow-page"), i18n.T("Open and read")).Clicked() {
-				actions.allowTaskReads(task, ask.ID)
+			if ask.OfferMore != "" && cardCapsule(c.Key("allow-more"), ask.OfferMore, true) {
+				actions.allowTaskMore(task, ask.ID)
 			}
-			if ask.ReadOrigin != "" && ui.Button(c.Key("allow-reads"), i18n.T("Allow reads for this turn")).Clicked() {
-				actions.allowTaskReads(task, ask.ID)
-			}
-			if ask.Reusable && ui.Button(c.Key("allow-file"), i18n.T("This file for this turn")).Clicked() {
+			if ask.Reusable && cardCapsule(c.Key("allow-file"), i18n.T("This file for this turn"), true) {
 				actions.allowTaskFile(task, ask.ID, false)
 			}
-			if ask.ForFolder && ui.Button(c.Key("allow-folder"), i18n.T("This folder for this turn")).Clicked() {
+			if ask.ForFolder && cardCapsule(c.Key("allow-folder"), i18n.T("This folder for this turn"), true) {
 				actions.allowTaskFile(task, ask.ID, true)
 			}
 		})
@@ -34,19 +31,24 @@ func taskPermissionButtons(c *ui.Context, task string, ask *taskAskViewState, ac
 		} else {
 			ui.Spacer(c)
 		}
-		strong := primaryButton
-		if ask.Warning != "" && ask.Mail == nil {
-			strong = recordButton // with no limits: the colour of what cannot be undone
-		}
 		label := cmp.Or(ask.Confirm, i18n.T("Allow once"))
-		allow := strong(c.Key("allow"), "").Label(label).Disabled(ask.Checking)
-		allow.Children(func() { keyedLabel(c, label, "⌘⏎", keys && ask.Confirm == "") })
+		danger := ask.Warning != "" && ask.Mail == nil // with no limits: the colour of what cannot be undone
+		var allow ui.Element
+		if danger {
+			allow = recordButton(c.Key("allow"), "").Label(label).Disabled(ask.Checking)
+			allow.Children(func() { keyedLabel(c, label, "⌘⏎", keys && ask.Confirm == "") })
+		} else {
+			allow = cardButton(c.Key("allow"), label, !ask.Checking, true, func(ink ui.Color) {
+				keyedLabel(c, label, "⌘⏎", keys && ask.Confirm == "", ink)
+			})
+		}
 		no := i18n.T("Don't allow")
-		if ask.MailLogin {
+		if ask.SignIn {
 			no = i18n.T("Cancel")
 		}
-		deny := ui.Button(c.Key("deny"), "").Label(no)
-		deny.Children(func() { keyedLabel(c, no, "Esc", keys) })
+		deny := cardButton(c.Key("deny"), no, true, false, func(ink ui.Color) {
+			keyedLabel(c, no, "Esc", keys, ink)
+		})
 		switch {
 		case deny.Clicked() || keys && c.Shortcut(0, ui.KeyEscape):
 			actions.replyTask(task, ask.ID, false)

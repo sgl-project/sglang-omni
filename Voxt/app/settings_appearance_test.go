@@ -463,18 +463,12 @@ func TestTurnFeatureOff(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) { s.Features.Hidden = []string{settings.HideMeetings} })
 	a.navigate("/notes")
 	a.navigate("/settings/appearance")
-	frames(tt)
-	if a.settingsForm.meetings || !a.settingsForm.notes {
-		t.Fatalf("the switches: notes %v, meetings %v", a.settingsForm.notes, a.settingsForm.meetings)
-	}
+	scrollSettingsToText(tt, "Features in the sidebar")
+	clickControl(t, tt, "Show selected features")
+	clickControl(t, tt, "Enable or disable features")
 	clickSwitch := func(want ...string) {
 		t.Helper()
-		row, ok := tt.Find("Off turns the feature off: its page and its shortcut. Your notes are kept.")
-		if !ok {
-			t.Fatalf("no switch for Notes: %q", tt.Texts())
-		}
-		tt.ClickAt(windowWidth-60, row.Y)
-		frames(tt)
+		clickSidebarSwitch(t, tt, "Notes")
 		if got := a.settings.Get().Features.Hidden; !slices.Equal(got, want) {
 			t.Fatalf("features.hidden %q, want %q", got, want)
 		}

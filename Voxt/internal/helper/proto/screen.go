@@ -27,8 +27,8 @@ const ScreenMaxSide = 1600
 
 // ---- clipboard.image ----
 
-// ClipboardImageParams asks for the picture on the clipboard, for
-// Rewrite's language model (Privacy.SendClipboardImage). No permission.
+// ClipboardImageParams asks for the picture on the clipboard for a
+// composer paste. Opening Rewrite never calls it. No permission.
 type ClipboardImageParams struct {
 	// MaxSide bounds the picture's longer side in pixels
 	// (ScreenMaxSide when 0, at most ScreenMaxSide).

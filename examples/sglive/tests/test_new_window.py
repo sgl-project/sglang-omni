@@ -253,6 +253,24 @@ def test_the_client_sees_the_opener_once_the_window_closed(
     asyncio.run(scenario())
 
 
+def test_a_new_tab_can_replace_the_last_closed_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, run):
+            context = tabs.page.context
+            for page in context.pages:
+                await page.close()
+            replacement = await context.new_page()
+            async with asyncio.timeout(5):
+                while replacement not in tabs.opened:
+                    await asyncio.sleep(0)
+            tabs.follow()
+            assert tabs.page is replacement
+
+    asyncio.run(scenario())
+
+
 def test_a_window_goes_back_to_the_page_that_opened_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -274,6 +292,31 @@ def test_a_window_goes_back_to_the_page_that_opened_it(
             tabs.follow()
             assert tabs.page is first
             assert popup not in tabs.openers
+
+    asyncio.run(scenario())
+
+
+def test_a_popup_closed_before_the_next_look_does_not_steal_focus(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A background popup that closed before it was shown switched the active tab to its opener."""
+
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, run):
+            first, second = tabs.pages
+            async with first.expect_popup() as opening:
+                await first.evaluate("show()")
+            popup = await opening.value
+            tabs.select(1)
+            generation = tabs.generation
+            async with asyncio.timeout(5):
+                while popup not in tabs.opened:
+                    await asyncio.sleep(0)
+            await popup.close()
+            tabs.follow()
+            assert tabs.page is second
+            assert tabs.generation == generation
+            assert await tabs.titles() == ["opener", "second"]
 
     asyncio.run(scenario())
 

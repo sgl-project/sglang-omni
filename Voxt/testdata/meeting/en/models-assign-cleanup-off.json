@@ -260,6 +260,29 @@
             ]
           }
         ]
+      },
+      {
+        "key": "model-asr.xasr",
+        "rows": [
+          {
+            "id": "asr.xasr",
+            "kind": "asr",
+            "name": "X-ASR Zipformer (int8, CPU)",
+            "default": false,
+            "installed": false,
+            "size_text": "173.6 MB download",
+            "status_text": "Not downloaded",
+            "languages": "Chinese and English · CPU only, no custom vocabulary",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.xasr",
+                "label": "Download",
+                "accessibility_label": "Download X-ASR Zipformer (int8, CPU)"
+              }
+            ]
+          }
+        ]
       }
     ],
     "dictation": {
@@ -362,8 +385,8 @@
       "rows": [
         {
           "key": "transcribe",
-          "title": "Transcribe clean-up",
-          "label": "Apply model to Transcribe clean-up",
+          "title": "Transcribe",
+          "label": "Apply model to Transcribe",
           "current": "Current: Automatic (now: Fixture language model)",
           "note": "Clean-up is off. This model will be used when you turn it on."
         },
@@ -384,6 +407,14 @@
           "title": "Meetings",
           "label": "Apply model to Meetings",
           "current": "Current: Automatic (now: Fixture language model)"
+        },
+        {
+          "key": "sglive",
+          "title": "SGLive",
+          "label": "Apply model to SGLive",
+          "current": "Current: Automatic (now: Fixture language model)",
+          "note": "This model does not support this feature.",
+          "disabled": true
         }
       ],
       "checked": [

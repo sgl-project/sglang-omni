@@ -878,6 +878,8 @@ def test_chat_stream_failure_before_output_reports_error_before_done_sentinel(
         ({"max_completion_tokens": 2**64, "stream": True}, "max_completion_tokens"),
         ({"top_k": -(2**63) - 1}, "top_k"),
         ({"top_k": 2**64}, "top_k"),
+        ({"num_beams": 2**64}, "num_beams"),
+        ({"beam_width": 2**64}, "beam_width"),
         ({"talker_top_k": 2**64}, "talker_top_k"),
         ({"talker_max_new_tokens": 2**64}, "talker_max_new_tokens"),
         ({"video_max_frames": 2**64}, "video_max_frames"),
@@ -899,6 +901,65 @@ def test_chat_rejects_invalid_envelope_before_generation(
 
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["body", field]
+
+
+@pytest.mark.parametrize(
+    ("invalid_fields", "expected_detail"),
+    [
+        ({"num_beams": 2, "temperature": 0.7}, "needs temperature 0"),
+        ({"beam_width": 2, "logprobs": True}, "does not support logprobs"),
+        ({"num_beams": 2, "stream": True}, "returns final text only"),
+        ({"num_beams": 2, "stop": ["</s>"]}, "does not support stop strings"),
+    ],
+)
+def test_chat_rejects_unsupported_beam_options_with_400(
+    invalid_fields: dict[str, object], expected_detail: str
+) -> None:
+    client = TestClient(create_app(fault_client("qwen3-omni"), model_name="qwen3-omni"))
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "hello"}], **invalid_fields},
+    )
+
+    assert response.status_code == 400
+    assert expected_detail in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_detail"),
+    [
+        (
+            {"prompt": "hi", "sampling_params": {"beam_width": 2}},
+            "does not support logprobs",
+        ),
+        (
+            {
+                "prompt": "hi",
+                "return_logprob": False,
+                "sampling_params": {"beam_width": 2, "stop": ["</s>"]},
+            },
+            "does not support stop strings",
+        ),
+        (
+            {
+                "prompt": "hi",
+                "return_logprob": False,
+                "sampling_params": {"beam_width": 2, "temperature": 0.5},
+            },
+            "needs temperature 0",
+        ),
+    ],
+)
+def test_generate_rejects_unsupported_beam_options_with_400(
+    body: dict[str, object], expected_detail: str
+) -> None:
+    client = TestClient(create_app(fault_client("qwen3-omni"), model_name="qwen3-omni"))
+
+    response = client.post("/generate", json=body)
+
+    assert response.status_code == 400
+    assert expected_detail in response.json()["detail"]
 
 
 @pytest.mark.parametrize(
@@ -1879,20 +1940,41 @@ def test_chat_request_forwards_video_options(
 
 
 @pytest.mark.parametrize(
-    ("token_field", "top_k"),
-    [("max_tokens", -(2**63)), ("max_completion_tokens", 2**64 - 1)],
+    ("token_field", "beam_field", "top_k"),
+    [
+        ("max_tokens", "num_beams", -(2**63)),
+        ("max_completion_tokens", "beam_width", 2**64 - 1),
+    ],
 )
-def test_chat_forwards_messagepack_integer_limits(token_field: str, top_k: int) -> None:
-    req = ChatCompletionRequest(
+def test_chat_forwards_messagepack_integer_limits(
+    token_field: str, beam_field: str, top_k: int
+) -> None:
+    request = ChatCompletionRequest(
         messages=[{"role": "user", "content": "hello"}],
         top_k=top_k,
-        **{token_field: 2**64 - 1},
+        **{token_field: 2**64 - 1, beam_field: 2**64 - 1},
     )
 
-    params = Client.build_omni_request(build_chat_generate_request(req)).params
+    params = Client.build_omni_request(build_chat_generate_request(request)).params
 
     assert params["max_new_tokens"] == 2**64 - 1
+    assert params["beam_width"] == 2**64 - 1
     assert params["top_k"] == top_k
+
+
+def test_chat_request_forwards_mm_processor_kwargs() -> None:
+    req = ChatCompletionRequest(
+        model="MiniCPM-o-5.5",
+        messages=[{"role": "user", "content": "hello"}],
+        mm_processor_kwargs={"max_slice_nums": 1, "use_image_id": False},
+    )
+
+    omni_request = Client.build_omni_request(build_chat_generate_request(req))
+
+    assert omni_request.metadata["mm_processor_kwargs"] == {
+        "max_slice_nums": 1,
+        "use_image_id": False,
+    }
 
 
 def test_chat_request_keeps_every_set_sampling_value() -> None:
@@ -3278,6 +3360,97 @@ def test_streaming_transcription_probes_the_upload_once(monkeypatch) -> None:
 
     assert response.status_code == 200
     assert len(calls) == 1
+
+
+class RequestIdRecordingTranscriptionClient(SuccessfulTranscriptionClient):
+    """Keeps the request ID of every generation."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.request_ids: list[str | None] = []
+
+    async def completion(
+        self,
+        request: GenerateRequest,
+        *,
+        request_id: str,
+        audio_format: str = "wav",
+    ):
+        self.request_ids.append(request_id)
+        return await super().completion(
+            request, request_id=request_id, audio_format=audio_format
+        )
+
+    async def generate(
+        self,
+        request: GenerateRequest,
+        request_id: str | None = None,
+    ):
+        self.request_ids.append(request_id)
+        async for chunk in super().generate(request, request_id):
+            yield chunk
+
+
+@pytest.mark.parametrize("stream", ["false", "true"])
+@pytest.mark.parametrize("caller_request_id", [None, "turn-ab12-partial_asr-cd34.5"])
+def test_a_transcription_is_named_after_the_callers_request_id(
+    stream: str, caller_request_id: str | None
+) -> None:
+    """The server took its own ID over the caller's X-Request-Id and sent no ID in a non-stream answer."""
+    transcription_client = RequestIdRecordingTranscriptionClient()
+    client = chunking_test_client(transcription_client)
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "asr", "stream": stream},
+        files={"file": ("short.wav", wav_upload(0.5), "audio/wav")},
+        headers=(
+            {} if caller_request_id is None else {"X-Request-Id": caller_request_id}
+        ),
+    )
+
+    assert response.status_code == 200
+    answered_request_id = response.headers["X-Request-Id"]
+    assert transcription_client.request_ids == [answered_request_id]
+    if caller_request_id is None:
+        assert answered_request_id.startswith("transcription-")
+    else:
+        assert answered_request_id == caller_request_id
+
+
+@pytest.mark.parametrize("caller_request_id", ["", "a" * 129, "turn:1", "turn/1"])
+def test_a_transcription_refuses_a_malformed_request_id(caller_request_id: str) -> None:
+    transcription_client = RequestIdRecordingTranscriptionClient()
+    client = chunking_test_client(transcription_client)
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "asr"},
+        files={"file": ("short.wav", wav_upload(0.5), "audio/wav")},
+        headers={"X-Request-Id": caller_request_id},
+    )
+
+    assert response.status_code == 400
+    assert "X-Request-Id" in response.json()["detail"]
+    assert transcription_client.request_ids == []
+
+
+@pytest.mark.parametrize("stream", ["false", "true"])
+def test_a_request_id_in_use_answers_409(stream: str) -> None:
+    """A second request with the ID of one in flight answered 400, as if its body were wrong."""
+    client = chunking_test_client(
+        FailingTranscriptionClient("Request turn-ab12-asr-cd34 already exists")
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "asr", "stream": stream},
+        files={"file": ("short.wav", wav_upload(0.5), "audio/wav")},
+        headers={"X-Request-Id": "turn-ab12-asr-cd34"},
+    )
+
+    assert response.status_code == 409
+    assert "already exists" in response.json()["detail"]
 
 
 def test_streamed_audio_within_the_native_limit_streams_whole() -> None:

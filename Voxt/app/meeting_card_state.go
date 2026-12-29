@@ -53,7 +53,11 @@ type meetingProblemViewState struct {
 	Key    string `json:"key"`
 	Text   string `json:"text"`
 	Short  string `json:"short"`
-	Action string `json:"action,omitempty"` // Allow…, which opens System Settings
+	Action string `json:"action,omitempty"` // Allow…, or Retry for a failed mode or Resume
+	// ActionKind selects which existing card action the button runs. ActionID
+	// is the mode to retry, when ActionKind is meetingProblemActionMode.
+	ActionKind string `json:"action_kind,omitempty"`
+	ActionID   string `json:"action_id,omitempty"`
 }
 
 type meetingQuestionViewState struct {
@@ -103,6 +107,7 @@ type meetingOverlayViewState struct {
 	Rows             []meetingOverlayTranscriptRow `json:"rows"`                  // of captions, the newest pair; of a voice memo, seen under the pointer
 	Levels           []float64                     `json:"levels,omitempty"`      // a voice memo's waveform, oldest first
 	Font             string                        `json:"-"`                     // the reading font
+	Scale            float64                       `json:"-"`                     // Appearance.Scale, for the body's text
 	Size             settings.CardFrame            `json:"-"`                     // the open card's; H 0: as high as its lines
 }
 
@@ -112,10 +117,28 @@ func (s meetingOverlayViewState) resizes() bool {
 	return s.Controls && s.Shape == meetingShapeChat
 }
 
+// meetingActionError is a failed mode change or Resume whose reason stays on
+// the card until the user retries it or another meeting starts.
+type meetingActionError struct {
+	err    error
+	mode   meeting.Mode // the mode a failed change was heading for
+	resume bool
+}
+
+// Card actions offered for meetingActionError. Empty keeps the card's existing
+// system-audio permission action.
+const (
+	meetingProblemActionMode   = "mode"
+	meetingProblemActionResume = "resume"
+)
+
 // meetingCardInput is what the card shows a meeting with, besides its snapshot.
 type meetingCardInput struct {
 	App       string // the call's app, "" when Voxt knows none
 	Collapsed bool
+	// ActionError is a mode change or Resume that did not happen. It takes the
+	// card's problem slot; it is not a transient toast.
+	ActionError *meetingActionError
 	// CaptionsTop and OnlyTranslation are the settings' for Subtitles.
 	CaptionsTop, OnlyTranslation bool
 	Question                     string
@@ -126,6 +149,7 @@ type meetingCardInput struct {
 	// AutoTarget is the language Automatic translates into now.
 	AutoTarget string
 	Size       settings.CardFrame
+	Scale      float64 // Appearance.Scale; zero is the usual size
 }
 
 // meetingTargetAuto is the language list's Automatic.
@@ -134,6 +158,15 @@ const meetingTargetAuto = "auto"
 // meetingCardLines is how many of the last lines the card shows, but for one
 // the user made higher: it has as many as fit.
 const meetingCardLines = 3
+
+// meetingTextScale is Appearance.Scale for the meeting's body; fixtures and
+// the settings default leave it at zero for the usual size.
+func meetingTextScale(scale float64) float32 {
+	if scale <= 0 {
+		return 1
+	}
+	return float32(scale)
+}
 
 // meetingMemoLines is how many a voice memo shows under the pointer.
 const meetingMemoLines = 2
@@ -147,7 +180,7 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 		Visible: snapshot.State.Active() || input.After, ID: snapshot.ID, State: string(snapshot.State), Mode: string(snapshot.Mode),
 		Shape: meetingShapeChat, AtEdge: captions && !folded, CaptionsTop: input.CaptionsTop && captions, OnlyTranslation: input.OnlyTranslation && captions,
 		Dot: meetingDotOff, ElapsedText: formatMeetingOverlayElapsed(snapshot.Elapsed),
-		Collapsed: folded, Starting: starting, Paused: paused, Font: input.Font, Size: input.Size,
+		Collapsed: folded, Starting: starting, Paused: paused, Font: input.Font, Size: input.Size, Scale: float64(meetingTextScale(input.Scale)),
 		ModeTitle: meetingOverlayModeTitle(translator, snapshot.Mode),
 	}
 	if live || starting {
@@ -190,7 +223,11 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	if !paused {
 		state.Dot = meetingDotLive
 	}
-	if state.Problem = meetingCardProblem(translator, snapshot, input.App); state.Problem != nil {
+	state.Problem = meetingCardProblem(translator, snapshot, input.App)
+	if actionProblem := meetingCardActionProblem(translator, input.ActionError); actionProblem != nil {
+		state.Problem = actionProblem
+	}
+	if state.Problem != nil {
 		state.Dot = meetingDotProblem
 	}
 	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meeting.ModeCaptions, meeting.ModeRecording} {
@@ -236,7 +273,8 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	if memo {
 		lines = meetingMemoLines
 	} else if !captions && input.Size.H > 0 {
-		lines = max(lines, int(float32(input.Size.H-meetingCardRowH)/(meetingCardLineH+meetingCardGap))+1)
+		lineH := meetingCardLineH * meetingTextScale(state.Scale)
+		lines = max(lines, int(float32(input.Size.H-meetingCardRowH)/(lineH+meetingCardGap))+1)
 	}
 	state.NoSpeakers = memo || !captions && !meetingOverlayOthersSpoke(snapshot)
 	state.Rows = meetingOverlayTranscriptRows(translator, snapshot)
@@ -270,6 +308,30 @@ func meetingCardQuestion(translator *i18n.Translator, id string) *meetingQuestio
 		return &meetingQuestionViewState{ID: id, Title: translator.T("Discard this meeting?"), Detail: translator.T("Recording stops and everything so far is deleted"), No: keep, Yes: translator.T("Discard"), Danger: true}
 	}
 	return nil
+}
+
+func meetingCardActionProblem(translator *i18n.Translator, action *meetingActionError) *meetingProblemViewState {
+	if action == nil || action.err == nil {
+		return nil
+	}
+	problem := &meetingProblemViewState{
+		Key:   "meeting.mode.failed",
+		Text:  buildMeetingStartViewState(translator, action.err).Text,
+		Short: translator.T("Recording problem"),
+	}
+	switch {
+	case meetingStartAction(action.err) == actionPermissions:
+		// Allow… opens System Settings; after the grant, the same menu or
+		// Continue button retries the operation.
+		problem.Action = translator.T("Allow…")
+	case action.resume:
+		problem.Key, problem.ActionKind = "meeting.resume.failed", meetingProblemActionResume
+		problem.Action = translator.T("Retry")
+	default:
+		problem.ActionKind, problem.ActionID = meetingProblemActionMode, string(action.mode)
+		problem.Action = translator.T("Retry")
+	}
+	return problem
 }
 
 func meetingCardProblem(translator *i18n.Translator, snapshot meeting.Snapshot, app string) *meetingProblemViewState {

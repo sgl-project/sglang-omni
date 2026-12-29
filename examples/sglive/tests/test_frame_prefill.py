@@ -37,6 +37,33 @@ def reply(text: str) -> httpx.Response:
 
 
 class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
+    async def test_claim_does_not_cancel_a_running_prefix(self) -> None:
+        started, release = asyncio.Event(), asyncio.Event()
+        events = AsyncMock()
+
+        async def respond(request):
+            started.set()
+            await release.wait()
+            return reply("x")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            owner = executor.ScreenPrefill("http://localhost/v1", client, events)
+            owner.busy = AsyncMock(return_value=False)
+            frame = body(10)
+            owner.warm(frame, origin="listen_prefill")
+            await started.wait()
+            claim = asyncio.create_task(owner.claim(frame))
+            await asyncio.sleep(0)
+            release.set()
+            self.assertTrue(await claim)
+            await asyncio.sleep(0)
+            states = [
+                call.args[0]["state"]
+                for call in events.await_args_list
+                if call.args[0]["type"] == "draft_timing"
+            ]
+            self.assertEqual(states, ["scheduled", "sent", "completed"])
+
     async def test_only_the_full_draft_has_a_call_id(self) -> None:
         sent = []
         record = AsyncMock()
@@ -167,7 +194,11 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             side_effect=lambda **kwargs: next(shots) if shots else jpeg(200)
         )
         page.wait_for_load_state = AsyncMock()
-        page.evaluate_handle = AsyncMock()
+        page.evaluate_handle = AsyncMock(
+            return_value=MagicMock(
+                as_element=MagicMock(return_value=None), dispose=AsyncMock()
+            )
+        )
         page.evaluate = AsyncMock(
             side_effect=lambda script, *args: (
                 ["", False, False] if script.startswith("([x,y])=>") else None
@@ -234,13 +265,10 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     [metric.prefilled for metric in metrics], [False, True]
                 )
+                system = steps[0]["messages"][0]
+                self.assertEqual(system["content"].count(executor.WAIT_INSTRUCTION), 1)
                 for request in steps[1:]:
-                    self.assertEqual(
-                        request["messages"][0]["content"].count(
-                            executor.WAIT_INSTRUCTION
-                        ),
-                        int(event_driven),
-                    )
+                    self.assertEqual(request["messages"][0], system)
 
     async def test_prefill_uses_the_vision_key_and_reasoning_body(self) -> None:
         with patch.dict(
@@ -360,6 +388,11 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(writer.cancelled())
         self.assertTrue(step.done())
         self.assertFalse(step.result())
+        prefill.warm(frame)
+        writer = next(iter(prefill.inflight.values()))
+        self.assertFalse(await prefill.claim(frame, wait_for_text=False))
+        await asyncio.wait([writer])
+        self.assertTrue(writer.cancelled())
 
     async def test_a_step_cancels_a_prefill_of_another_frame(self) -> None:
         gate = asyncio.Event()
