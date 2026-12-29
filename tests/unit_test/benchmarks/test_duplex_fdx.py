@@ -371,8 +371,12 @@ def test_cascade_long_hold_is_acoustic_silence_and_recovery(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize("replacement", [False, True])
+@pytest.mark.parametrize("delayed_send", [False, True])
 def test_cascade_stale_trigger_waits_for_voiced_response(
-    tmp_path: Path, timer_loop: asyncio.SelectorEventLoop, replacement: bool
+    tmp_path: Path,
+    timer_loop: asyncio.SelectorEventLoop,
+    replacement: bool,
+    delayed_send: bool,
 ) -> None:
     async def run() -> SessionResult:
         script = [
@@ -410,6 +414,14 @@ def test_cascade_stale_trigger_waits_for_voiced_response(
             timeout_s=1,
             cascade_playback="tentative",
         )
+        send_audio = endpoint.send_audio
+
+        async def delayed_send_audio(chunk: bytes, stream_offset_s: float) -> None:
+            if delayed_send and abs(stream_offset_s - 0.8) < 1e-6:
+                await asyncio.sleep(0.25)
+            await send_audio(chunk, stream_offset_s)
+
+        endpoint.send_audio = delayed_send_audio
         playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.5)
         trace = Trace(tmp_path / "trace.jsonl")
         collector = asyncio.create_task(
@@ -440,6 +452,11 @@ def test_cascade_stale_trigger_waits_for_voiced_response(
     if replacement:
         assert result["u2_response_id"] == "r2"
         assert 1.28 <= result["u2_start_s"] < 1.4
+        assert result["u2_actual_start_s"] >= 1.28
+        assert result["inject_error_ms"] > 300
+        assert result["inject_error_ms"] == pytest.approx(
+            (result["u2_actual_start_s"] - result["trigger_s"]) * 1000
+        )
     else:
         assert result["status"] == "untriggered"
         assert "u2_start_s" not in result
@@ -634,6 +651,44 @@ def test_cascade_control_events_cross_the_wire(tmp_path: Path) -> None:
     assert samples["played"] > 0 and samples["discarded"] > 0
     assert samples["received"] == samples["played"] + samples["discarded"]
     assert result["output_packets"] == 2
+
+
+def test_cascade_failed_response_is_a_session_error(tmp_path: Path) -> None:
+    class FailingSession(MockSession):
+        async def speak(self) -> None:
+            await self.emit("response.created", response=dict(id="r1"))
+            await self.emit(
+                "response.done",
+                response=dict(
+                    id="r1", status="failed", status_details=dict(reason="speech_error")
+                ),
+            )
+
+    async def run() -> SessionResult:
+        async def handle(connection: ServerConnection) -> None:
+            await FailingSession(
+                connection, MockOptions(cascade_capabilities=True)
+            ).run()
+
+        async with serve(handle, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            endpoint = RealtimeEndpoint(
+                EndpointSettings(
+                    endpoint_url=f"ws://127.0.0.1:{port}",
+                    profile_name="cascade",
+                    timeout_s=5,
+                    cascade_playback="tentative",
+                )
+            )
+            return await run_item(
+                tone_item(tmp_path, t_ms=100), endpoint, tmp_path / "out", SETTINGS
+            )
+
+    result = asyncio.run(run())
+    assert result["status"] == "error"
+    assert result["failed_response_id"] == "r1"
+    assert result["terminal_status"] == "failed"
+    assert result["terminal_reason"] == "speech_error"
 
 
 def test_trigger_bridges_short_gaps_and_defers_into_resumed_speech() -> None:

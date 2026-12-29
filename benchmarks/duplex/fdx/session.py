@@ -19,7 +19,7 @@ from pydantic import JsonValue
 
 from benchmarks.duplex.fdx.items import SAMPLE_RATE_HZ, Item, load_pcm
 from benchmarks.duplex.fdx.playback import Playback
-from benchmarks.duplex.fdx.realtime_endpoint import RealtimeEndpoint
+from benchmarks.duplex.fdx.realtime_endpoint import RealtimeEndpoint, ResponseFailure
 from benchmarks.duplex.fdx.trace import Trace
 
 logger = logging.getLogger(__name__)
@@ -42,6 +42,7 @@ class SessionResult(TypedDict, total=False):
     u2_start_s: float
     u2_end_s: float
     u2_response_id: str
+    u2_actual_start_s: float
     late_unit_rate: float | None
     late_output_s: float
     output_packets: int
@@ -52,6 +53,9 @@ class SessionResult(TypedDict, total=False):
     responses_heard_ms: dict[str, float]
     repeat: int
     cascade_diagnostics: dict[str, JsonValue]
+    failed_response_id: str
+    terminal_status: str
+    terminal_reason: str | None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -348,7 +352,8 @@ async def stream_item(
             max(0.0, wall_origin_s + stream_offset_s - event_loop.time())
         )
         if is_cascade and is_armed:
-            if origin_s + stream_offset_s >= deadline_s:
+            send_s = trace.now_s()
+            if send_s >= deadline_s:
                 first_onset_s = playback.first_onset(armed_at_s)
                 result.update(
                     status="untriggered",
@@ -361,16 +366,18 @@ async def stream_item(
             if trigger_times is not None:
                 onset_s, nominal_s, due_s = trigger_times
                 position = playback.next_voiced_position(
-                    max(origin_s + stream_offset_s, due_s),
+                    max(send_s, due_s),
                     min(
-                        origin_s + (sent_samples + chunk_samples) / SAMPLE_RATE_HZ,
+                        send_s + chunk_samples / SAMPLE_RATE_HZ,
                         deadline_s,
                     ),
                 )
             if position is not None:
-                due_s = position[0]
-                inject_sample = math.ceil((due_s - origin_s) * SAMPLE_RATE_HZ - 1e-8)
-                sample_time_s = origin_s + inject_sample / SAMPLE_RATE_HZ
+                offset_samples = math.ceil(
+                    (position[0] - send_s) * SAMPLE_RATE_HZ - 1e-8
+                )
+                inject_sample = sent_samples + offset_samples
+                sample_time_s = send_s + offset_samples / SAMPLE_RATE_HZ
                 position = playback.next_voiced_position(
                     sample_time_s, sample_time_s + 1e-9
                 )
@@ -390,7 +397,7 @@ async def stream_item(
                         chunk_samples = regular_chunk_samples
                     chunk_samples = min(chunk_samples, end_sample - sent_samples)
                     u2_start_s = inject_sample / SAMPLE_RATE_HZ
-                    inject_error_ms = (origin_s + u2_start_s - due_s) * 1000
+                    inject_error_ms = (sample_time_s - due_s) * 1000
                     result.update(
                         onset_s=onset_s - origin_s,
                         trigger_s=due_s - origin_s,
@@ -399,13 +406,15 @@ async def stream_item(
                         u2_start_s=u2_start_s,
                         u2_end_s=len(planned_input) / SAMPLE_RATE_HZ,
                         u2_response_id=position[1],
+                        u2_actual_start_s=sample_time_s - origin_s,
                     )
                     trace.record(
                         "inject",
                         onset_s=onset_s,
                         nominal_s=nominal_s,
                         due_s=due_s,
-                        at_s=origin_s + u2_start_s,
+                        at_s=sample_time_s,
+                        stream_at_s=origin_s + u2_start_s,
                         error_ms=inject_error_ms,
                         response_id=position[1],
                     )
@@ -414,8 +423,7 @@ async def stream_item(
                     chunk_samples,
                     max(
                         1,
-                        math.ceil((deadline_s - origin_s) * SAMPLE_RATE_HZ)
-                        - sent_samples,
+                        math.ceil((deadline_s - send_s) * SAMPLE_RATE_HZ),
                     ),
                 )
             chunk = fit_length(
@@ -529,6 +537,12 @@ async def run_item(
         )
     except Exception as exc:
         result.update(status="error", error=f"{type(exc).__name__}: {exc}")
+        if isinstance(exc, ResponseFailure):
+            result.update(
+                failed_response_id=exc.response_id,
+                terminal_status=exc.status,
+                terminal_reason=exc.reason,
+            )
         trace.record("error", error=result["error"])
     finally:
         try:

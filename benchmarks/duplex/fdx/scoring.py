@@ -280,9 +280,10 @@ def cascade_diagnostic(
         if event["response_id"] == original and event["t_s"] < cutoff
     ]
     spans = diagnostics["audible_spans"]
-    onset = result["u2_start_s"] + metadata["u2_speech"][0]
-    end = result["u2_start_s"] + metadata["u2_speech"][1]
-    interaction = [event for event in events if event["t_s"] >= result["u2_start_s"]]
+    u2_start_s = result.get("u2_actual_start_s", result["u2_start_s"])
+    onset = u2_start_s + metadata["u2_speech"][0]
+    end = u2_start_s + metadata["u2_speech"][1]
+    interaction = [event for event in events if event["t_s"] >= u2_start_s]
     terminals = [event for event in events if event["command"] == "terminal"]
     playback_end = diagnostics["response_end_s"].get(original)
     cuts = [
@@ -359,27 +360,10 @@ def cascade_diagnostic(
         and not any(
             event["command"] in ("pause", "replaced")
             for event in events
-            if event["t_s"] >= result["u2_start_s"]
+            if event["t_s"] >= u2_start_s
         )
     ):
-        reason = completed["reason"]
-        outcome = (
-            "input_terminated"
-            if reason in ("input_end", "session_closed")
-            else (
-                "token_limit"
-                if reason == "max_output_tokens"
-                else (
-                    "incomplete"
-                    if completed["status"] == "incomplete"
-                    else (
-                        "completed"
-                        if completed["status"] == "completed"
-                        else "unavailable"
-                    )
-                )
-            )
-        )
+        outcome = "completed"
     else:
         outcome = "censored"
     first_onsets = {}
@@ -389,7 +373,7 @@ def cascade_diagnostic(
         (
             start
             for response_id, start in first_onsets.items()
-            if response_id != original and result["u2_start_s"] <= start < cutoff
+            if response_id != original and u2_start_s <= start < cutoff
         ),
         None,
     )
