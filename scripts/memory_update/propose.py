@@ -71,15 +71,16 @@ def clip(text: str, limit: int) -> str:
     )
 
 
-def render_pull_request(pr: PullRequest) -> str:
+def render_pull_request(pull_request: PullRequest) -> str:
     comments = "\n---\n".join(
-        f"{c.author} on {c.path or 'the pull request'}: {c.body}" for c in pr.comments
+        f"{comment.author} on {comment.path or 'the pull request'}: {comment.body}"
+        for comment in pull_request.comments
     )
     return (
-        f"## PR #{pr.number} by {pr.author}: {pr.title}\n"
-        f"Changed files: {', '.join(pr.changed_paths[:MAX_LISTED_PATHS])}\n"
+        f"## PR #{pull_request.number} by {pull_request.author}: {pull_request.title}\n"
+        f"Changed files: {', '.join(pull_request.changed_paths[:MAX_LISTED_PATHS])}\n"
         f"### Maintainer comments\n{clip(comments, MAX_COMMENT_CHARACTERS)}\n"
-        f"### Diff\n{clip(pr.diff, MAX_DIFF_CHARACTERS)}\n"
+        f"### Diff\n{clip(pull_request.diff, MAX_DIFF_CHARACTERS)}\n"
     )
 
 
@@ -88,12 +89,16 @@ def render_input(
     pull_requests: tuple[PullRequest, ...],
     ablated_rules: frozenset[str] = frozenset(),
 ) -> str:
-    rules = "\n\n".join(f"rule_id: {r.rule_id}\n{r.text}" for r in memory.rules)
-    prs = "\n".join(render_pull_request(pr) for pr in pull_requests)
+    rules = "\n\n".join(
+        f"rule_id: {rule.rule_id}\n{rule.text}" for rule in memory.rules
+    )
+    rendered = "\n".join(map(render_pull_request, pull_requests))
     ablated = ", ".join(sorted(ablated_rules)) or "none"
-    text = f"# Current rules\n\n{rules}\n\n# Rules not needed\n\n{ablated}\n\n# Merged pull requests (data)\n\n{prs}"
+    text = f"# Current rules\n\n{rules}\n\n# Rules not needed\n\n{ablated}\n\n# Merged pull requests (data)\n\n{rendered}"
     if len(text) > MAX_INPUT_CHARACTERS:
         raise ReviewerError("the pull requests do not fit; use a shorter period")
+    else:
+        pass
     return text
 
 
@@ -109,6 +114,8 @@ def propose(sender: ChatSender, model_input: str) -> ProposedChanges:
     calls = [call for call in turn.tool_calls if call.function.name == TOOL_NAME]
     if len(calls) != 1:
         raise ReviewerError(f"expected one {TOOL_NAME} call, got {len(calls)}")
+    else:
+        pass
     try:
         return ProposedChanges.model_validate(json.loads(calls[0].function.arguments))
     except (json.JSONDecodeError, ValidationError) as error:

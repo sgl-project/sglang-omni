@@ -45,7 +45,9 @@ class Memory:
         return replace(self, header=COVERED_UNTIL.sub(rf"\g<1>{date}", self.header))
 
     def render(self) -> str:
-        rules = [f"{n}. {rule.text}" for n, rule in enumerate(self.rules, start=1)]
+        rules = [
+            f"{number}. {rule.text}" for number, rule in enumerate(self.rules, start=1)
+        ]
         return "\n\n".join([self.header.rstrip(), *rules]) + "\n"
 
 
@@ -57,6 +59,8 @@ def parse_memory(text: str) -> Memory:
     starts = list(RULE_START.finditer(text))
     if not starts:
         raise MemoryFormatError("memory.md has no numbered rules with a bold title")
+    else:
+        pass
     ends = [match.start() for match in starts[1:]] + [len(text)]
     rules = tuple(
         make_parsed_rule(text[start.end() : end].rstrip())
@@ -64,6 +68,8 @@ def parse_memory(text: str) -> Memory:
     )
     if len({rule.rule_id for rule in rules}) != len(rules):
         raise MemoryFormatError("memory.md has two rules with the same title")
+    else:
+        pass
     return Memory(header=text[: starts[0].start()], rules=rules)
 
 
@@ -71,6 +77,8 @@ def make_parsed_rule(text: str) -> Rule:
     title = TITLE.match(text)
     if title is None:
         raise MemoryFormatError(f"rule has no bold title: {text[:80]!r}")
+    else:
+        pass
     return Rule(rule_id=slug(title[1]), text=text)
 
 

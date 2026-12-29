@@ -11,6 +11,12 @@ from datetime import date, timedelta
 from pathlib import PurePosixPath
 
 from scripts.docs_review.collect import DOCUMENTATION_SUFFIXES
+from scripts.memory_update.github_types import (
+    GitHubComment,
+    GitHubFile,
+    GitHubPullRequest,
+    GitHubReply,
+)
 from scripts.memory_update.models import Comment, PullRequest
 
 MAINTAINERS = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -74,11 +80,13 @@ def run_gh(arguments: list[str], attempts: int = 1) -> str:
             continue
         if result.returncode == 0:
             return result.stdout
+        else:
+            pass
         failure = f"gh {arguments[0]} failed: {result.stderr.strip()[:300]}"
     raise CollectError(failure)
 
 
-def query(text: str, **variables: str | int) -> dict:
+def query(text: str, **variables: str | int) -> GitHubReply:
     fields = [
         part
         for name, value in variables.items()
@@ -88,21 +96,25 @@ def query(text: str, **variables: str | int) -> dict:
     return json.loads(reply)["data"]
 
 
-def merged_on(repository: str, day: date) -> list[dict]:
+def merged_on(repository: str, day: date) -> list[GitHubPullRequest]:
     search = f"repo:{repository} is:pr is:merged merged:{day}"
-    nodes: list[dict] = []
+    nodes: list[GitHubPullRequest] = []
     after: dict[str, str] = {}
     while True:
         page = query(SEARCH_QUERY, search=search, **after)["search"]
         if page["issueCount"] > SEARCH_RESULT_LIMIT:
             raise CollectError(f"too many pull requests merged on {day}")
+        else:
+            pass
         nodes = [*nodes, *page["nodes"]]
         if not page["pageInfo"]["hasNextPage"]:
             return nodes
+        else:
+            pass
         after = {"after": page["pageInfo"]["endCursor"]}
 
 
-def read_files(repository: str, number: int) -> list[dict]:
+def read_files(repository: str, number: int) -> list[GitHubFile]:
     path = f"repos/{repository}/pulls/{number}/files?per_page=100"
     pages = json.loads(run_gh(["api", "--paginate", "--slurp", path], GH_ATTEMPTS))
     return [file for page in pages for file in page]
@@ -115,47 +127,50 @@ def is_documentation(path: str) -> bool:
     )
 
 
-def login(item: dict) -> str:
-    return (item["author"] or {}).get("login", "")
+def login(comment: GitHubComment | GitHubPullRequest) -> str:
+    return (comment["author"] or {}).get("login", "")
 
 
-def is_reviewer(item: dict, pull_request: dict) -> bool:
+def is_reviewer(comment: GitHubComment, pull_request: GitHubPullRequest) -> bool:
     """A maintainer, not a bot, and not the author of the pull request."""
-    name = login(item)
+    name = login(comment)
     return (
         name not in ("", login(pull_request))
         and name.lower().removesuffix("[bot]") not in BOTS
-        and item["author"].get("__typename") != "Bot"
-        and item["authorAssociation"] in MAINTAINERS
+        and comment["author"].get("__typename") != "Bot"
+        and comment["authorAssociation"] in MAINTAINERS
     )
 
 
-def is_approved(pull_request: dict) -> bool:
+def is_approved(pull_request: GitHubPullRequest) -> bool:
     return any(
         review["state"] == "APPROVED" and is_reviewer(review, pull_request)
         for review in pull_request["reviews"]["nodes"]
     )
 
 
-def documentation_comments(node: dict, every_comment: bool) -> tuple[Comment, ...]:
+def documentation_comments(
+    node: GitHubPullRequest, every_comment: bool
+) -> tuple[Comment, ...]:
     """Reviewer comments on documentation lines, and general ones when every_comment is set."""
     inline = [
-        (thread["path"], item)
+        (thread["path"], comment)
         for thread in node["reviewThreads"]["nodes"]
         if every_comment or is_documentation(thread["path"])
-        for item in thread["comments"]["nodes"]
+        for comment in thread["comments"]["nodes"]
     ]
     general = [
-        (None, item) for item in [*node["reviews"]["nodes"], *node["comments"]["nodes"]]
+        (None, comment)
+        for comment in [*node["reviews"]["nodes"], *node["comments"]["nodes"]]
     ]
     return tuple(
-        Comment(author=login(item), path=path, body=item["body"])
-        for path, item in [*inline, *(general if every_comment else [])]
-        if item["body"].strip() and is_reviewer(item, node)
+        Comment(author=login(comment), path=path, body=comment["body"])
+        for path, comment in [*inline, *(general if every_comment else [])]
+        if comment["body"].strip() and is_reviewer(comment, node)
     )
 
 
-def is_cut(node: dict) -> bool:
+def is_cut(node: GitHubPullRequest) -> bool:
     """GitHub returned only the first part of the reviews or comments."""
     threads = node["reviewThreads"]
     lists = [node["comments"], node["reviews"], threads]
@@ -163,13 +178,15 @@ def is_cut(node: dict) -> bool:
     return any(found["totalCount"] > len(found["nodes"]) for found in lists)
 
 
-def fetch_node(repository: str, number: int) -> dict:
+def fetch_node(repository: str, number: int) -> GitHubPullRequest:
     owner, name = repository.split("/")
     found = query(ONE_QUERY, owner=owner, name=name, number=number)
     return found["repository"]["pullRequest"]
 
 
-def make_pull_request(repository: str, node: dict, every_file: bool) -> PullRequest:
+def make_pull_request(
+    repository: str, node: GitHubPullRequest, every_file: bool
+) -> PullRequest:
     """every_file adds the diff of code files. Comments on code lines never count."""
     files = read_files(repository, node["number"])
     paths = tuple(file["filename"] for file in files)
@@ -190,7 +207,7 @@ def make_pull_request(repository: str, node: dict, every_file: bool) -> PullRequ
     )
 
 
-def may_change_documentation(node: dict) -> bool:
+def may_change_documentation(node: GitHubPullRequest) -> bool:
     """True also when GitHub cut the file list, so the full list is read later."""
     files = node["files"]
     cut = files["totalCount"] > len(files["nodes"])
@@ -201,6 +218,8 @@ def fetch_one(repository: str, number: int) -> PullRequest:
     node = fetch_node(repository, number)
     if not node["mergedAt"] or not is_approved(node):
         raise CollectError(f"#{number} is not merged and approved by a maintainer")
+    else:
+        pass
     return make_pull_request(repository, node, every_file=True)
 
 
@@ -213,35 +232,47 @@ def collect(
 ) -> Collected:
     if excluded.intersection(included):
         raise CollectError("an included pull request is also excluded")
-    days = [since + timedelta(days=n) for n in range((until - since).days + 1)]
+    else:
+        pass
+    days = [
+        since + timedelta(days=offset) for offset in range((until - since).days + 1)
+    ]
     with ThreadPoolExecutor(PARALLEL_REQUESTS) as pool:
         by_day = list(pool.map(lambda day: merged_on(repository, day), days))
         merged = {node["number"]: node for nodes in by_day for node in nodes}
-        candidates = [n for n in merged.values() if may_change_documentation(n)]
-        listed = [n for n in candidates if n["number"] not in excluded]
+        candidates = [
+            node for node in merged.values() if may_change_documentation(node)
+        ]
+        listed = [node for node in candidates if node["number"] not in excluded]
         allowed = list(
             pool.map(
-                lambda n: fetch_node(repository, n["number"]) if is_cut(n) else n,
+                lambda node: (
+                    fetch_node(repository, node["number"]) if is_cut(node) else node
+                ),
                 listed,
             )
         )
         commented = [
-            n
-            for n in allowed
-            if n["number"] not in included
-            and is_approved(n)
-            and documentation_comments(n, True)
+            node
+            for node in allowed
+            if node["number"] not in included
+            and is_approved(node)
+            and documentation_comments(node, True)
         ]
         read = list(
-            pool.map(lambda n: make_pull_request(repository, n, False), commented)
+            pool.map(lambda node: make_pull_request(repository, node, False), commented)
         )
-        extra = list(pool.map(lambda n: fetch_one(repository, n), included))
-    useful = [pr for pr in read if pr.comments]
+        extra = list(pool.map(lambda number: fetch_one(repository, number), included))
+    useful = [pull_request for pull_request in read if pull_request.comments]
     return Collected(
-        pull_requests=tuple(sorted([*useful, *extra], key=lambda pr: pr.number)),
+        pull_requests=tuple(
+            sorted([*useful, *extra], key=lambda pull_request: pull_request.number)
+        ),
         merged_count=len(merged),
         documentation_count=len(candidates),
-        not_approved=tuple(sorted(n["number"] for n in allowed if not is_approved(n))),
+        not_approved=tuple(
+            sorted(node["number"] for node in allowed if not is_approved(node))
+        ),
         excluded_count=len(candidates) - len(allowed),
-        cut=tuple(sorted(n["number"] for n in allowed if is_cut(n))),
+        cut=tuple(sorted(node["number"] for node in allowed if is_cut(node))),
     )

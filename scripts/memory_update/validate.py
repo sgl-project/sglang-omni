@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Review recent pull requests with the current and the proposed memory, and compare.
 
-The memory learned only from older pull requests. What maintainers said in the recent ones shows
-whether the reviewer got worse. This is a check inside the update, not a benchmark: the pull
-requests change every time, so its numbers cannot be compared between updates.
+The memory learned only from older pull requests. What maintainers said in the recent ones shows whether the reviewer got worse. This is a check inside the update, not a benchmark: the pull requests change every time, so its numbers cannot be compared between updates.
 """
 
 from __future__ import annotations
@@ -20,9 +18,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from statistics import mean
 from tempfile import TemporaryDirectory
+from typing import Literal
+
+from pydantic import JsonValue
 
 from scripts.docs_review.models import ModelSettings
-from scripts.memory_update.models import PullRequest
+from scripts.memory_update.models import (
+    Finding,
+    LabeledComment,
+    NewFinding,
+    PullRequest,
+    ReviewCase,
+    RunCount,
+    ValidationResult,
+)
 
 RUN_COUNT = 3
 WORKERS_PER_RUN = 4
@@ -85,6 +94,8 @@ def run_python(framework: Path, arguments: list[str]) -> str:
         raise ValidationFailed(f"the reviewer could not run: {error}") from error
     if result.returncode != 0:
         raise ValidationFailed(f"the reviewer failed: {result.stderr.strip()[-500:]}")
+    else:
+        pass
     return result.stdout.strip()
 
 
@@ -97,6 +108,8 @@ def export_reviewer(root: Path, memory_text: str, target: Path) -> None:
     )
     if archive.returncode != 0:
         raise ValidationFailed("the reviewer could not be exported from git")
+    else:
+        pass
     with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as files:
         files.extractall(target, filter="data")
     (target / MEMORY_FILE).write_text(memory_text, encoding="utf-8")
@@ -107,15 +120,22 @@ def make_cases(
     root: Path,
     repository: str,
     pull_requests: tuple[PullRequest, ...],
-) -> list[dict]:
+) -> list[ReviewCase]:
     """Each review round as the maintainer saw it, with only maintainers' comments as its target."""
-    maintainers = {pr.number: {c.author for c in pr.comments} for pr in pull_requests}
+    maintainers = {
+        pull_request.number: {comment.author for comment in pull_request.comments}
+        for pull_request in pull_requests
+    }
     if not maintainers:
         return []
+    else:
+        pass
     clone = ["git", "-C", str(validation.repository), "fetch", "--quiet"]
     fetched = subprocess.run([*clone, validation.remote], check=False)
     if fetched.returncode != 0:
         raise ValidationFailed(f"{validation.repository} could not be updated")
+    else:
+        pass
     with TemporaryDirectory() as directory:
         output = Path(directory) / "cases.json"
         numbers = [
@@ -154,12 +174,14 @@ def reviewer_files(root: Path) -> str:
     )
     if listed.returncode != 0 or not listed.stdout:
         raise ValidationFailed("the reviewer files could not be listed from git")
+    else:
+        pass
     lines = listed.stdout.splitlines()
     return "\n".join(line for line in lines if not line.endswith(MEMORY_FILE))
 
 
 def run_key(
-    root: Path, prompt: str, unlabeled: list[dict], model: ModelSettings
+    root: Path, prompt: str, unlabeled: list[dict[str, JsonValue]], model: ModelSettings
 ) -> str:
     """Everything that can change a finding, so a finished run is reused only for the same input."""
     parts = [reviewer_files(root), prompt, unlabeled, behaviour(model.model_dump())]
@@ -167,23 +189,35 @@ def run_key(
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
-def behaviour(settings: dict) -> dict:
-    return {k: v for k, v in settings.items() if k not in NOT_BEHAVIOUR}
+def behaviour(settings: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    return {
+        name: value for name, value in settings.items() if name not in NOT_BEHAVIOUR
+    }
 
 
-def check_run(run: Path, cases: list[dict], prompt: str, model: ModelSettings) -> None:
+def check_run(
+    run: Path, cases: list[ReviewCase], prompt: str, model: ModelSettings
+) -> None:
     """Refuse a run of other cases, another prompt or model, or one with failed reviews."""
     record = json.loads((run / "baseline.json").read_text(encoding="utf-8"))
     entries = json.loads((run / "cases.json").read_text(encoding="utf-8"))
     ran = {entry["sample_id"] for entry in entries}
     if ran != {case["sample_id"] for case in cases}:
         raise ValidationFailed(f"{run} holds other cases")
+    else:
+        pass
     if record["prompt_versions"] != [prompt]:
         raise ValidationFailed(f"{run} used another prompt")
+    else:
+        pass
     if behaviour(record["model_settings"]) != behaviour(model.model_dump()):
         raise ValidationFailed(f"{run} used another model or settings")
+    else:
+        pass
     if record["complete_case_count"] != len(cases):
         raise ValidationFailed(f"{run} has incomplete reviews")
+    else:
+        pass
 
 
 def replay(validation: Validation, framework: Path, cases: Path, run: Path) -> None:
@@ -200,7 +234,7 @@ def replay(validation: Validation, framework: Path, cases: Path, run: Path) -> N
 
 
 def is_finished(
-    run: Path, cases: list[dict], prompt: str, model: ModelSettings
+    run: Path, cases: list[ReviewCase], prompt: str, model: ModelSettings
 ) -> bool:
     try:
         check_run(run, cases, prompt, model)
@@ -215,10 +249,12 @@ def replay_again(
     """Start clean: the ledger of a failed run also keeps its incomplete reviews."""
     if run.exists():
         shutil.rmtree(run)
+    else:
+        pass
     replay(validation, framework, cases, run)
 
 
-def overlaps(one: dict, other: dict) -> bool:
+def overlaps(one: LabeledComment | Finding, other: Finding) -> bool:
     return (
         one["file_path"] == other["file_path"]
         and one["line_start"] <= other["line_end"]
@@ -226,14 +262,14 @@ def overlaps(one: dict, other: dict) -> bool:
     )
 
 
-def read_findings(run: Path, case: dict) -> list[dict]:
+def read_findings(run: Path, case: ReviewCase) -> list[Finding]:
     path = run / case["sample_id"] / "report.json"
     findings = json.loads(path.read_text(encoding="utf-8"))["findings"]
     ignored = case.get("ignored_rule_ids", [])
-    return [f for f in findings if f["rule_id"] not in ignored]
+    return [finding for finding in findings if finding["rule_id"] not in ignored]
 
 
-def count_run(run: Path, cases: list[dict]) -> dict:
+def count_run(run: Path, cases: list[ReviewCase]) -> RunCount:
     """caught: maintainer comments on lines that the reviewer also reported."""
     pairs = [(case, read_findings(run, case)) for case in cases]
     return {
@@ -247,35 +283,40 @@ def count_run(run: Path, cases: list[dict]) -> dict:
 
 
 def new_findings(
-    before: list[Path], after: list[Path], cases: list[dict]
-) -> list[dict]:
+    before: list[Path], after: list[Path], cases: list[ReviewCase]
+) -> list[NewFinding]:
     """Findings that several runs of the proposed memory share and no run of the current one has.
 
     Nobody has judged them. They may be real problems that no maintainer mentioned.
     """
-    shown: list[dict] = []
+    shown: list[NewFinding] = []
     for case in cases:
-        old = [f for run in before for f in read_findings(run, case)]
+        old = [finding for run in before for finding in read_findings(run, case)]
         runs = [read_findings(run, case) for run in after]
-        kept: list[dict] = []
-        for finding in [f for run in runs for f in run]:
-            repeated = sum(any(overlaps(finding, f) for f in run) for run in runs)
+        kept: list[Finding] = []
+        for finding in [found for run in runs for found in run]:
+            repeated = sum(
+                any(overlaps(finding, other) for other in run) for run in runs
+            )
             if repeated >= MIN_RUNS_WITH_FINDING and not any(
-                overlaps(finding, f) for f in [*old, *kept]
+                overlaps(finding, other) for other in [*old, *kept]
             ):
                 kept = [*kept, finding]
+            else:
+                pass
         shown = [
             *shown,
             *(
                 {
                     "pull_request": case["pull_request_number"],
                     "commit": case["head_commit_sha"],
-                    "file_path": f["file_path"],
-                    "line_start": f["line_start"],
-                    "quote": f["quote"],
-                    "claim": f["claim"],
+                    "file_path": finding["file_path"],
+                    "line_start": finding["line_start"],
+                    "quote": finding["quote"],
+                    "claim": finding["claim"],
+                    "new_rule_id": None,
                 }
-                for f in kept
+                for finding in kept
             ),
         ]
     return shown
@@ -286,24 +327,31 @@ def review(
     root: Path,
     memory_text: str,
     model: ModelSettings,
-    cases: list[dict],
+    cases: list[ReviewCase],
 ) -> list[Path]:
     """The finished runs with this memory, running what is not there yet."""
-    unlabeled = [{k: c[k] for k in UNLABELED_FIELDS if k in c} for c in cases]
+    unlabeled = [
+        {field: case[field] for field in UNLABELED_FIELDS if field in case}
+        for case in cases
+    ]
     with TemporaryDirectory() as directory:
         framework = Path(directory) / "reviewer"
         framework.mkdir()
         export_reviewer(root, memory_text, framework)
         prompt = run_python(framework, ["-c", PROMPT_VERSION_CODE])
         key = run_key(root, prompt, unlabeled, model)
-        runs = [validation.output / key / f"run{n}" for n in range(1, RUN_COUNT + 1)]
+        runs = [
+            validation.output / key / f"run{number}"
+            for number in range(1, RUN_COUNT + 1)
+        ]
         inputs = Path(directory) / "inputs.json"
         inputs.write_text(json.dumps(unlabeled), encoding="utf-8")
-        missing = [r for r in runs if not is_finished(r, cases, prompt, model)]
+        missing = [run for run in runs if not is_finished(run, cases, prompt, model)]
         with ThreadPoolExecutor(RUN_COUNT) as pool:
             list(
                 pool.map(
-                    lambda r: replay_again(validation, framework, inputs, r), missing
+                    lambda run: replay_again(validation, framework, inputs, run),
+                    missing,
                 )
             )
         for run in runs:
@@ -311,11 +359,13 @@ def review(
     return runs
 
 
-def average(runs: list[dict], name: str) -> float:
+def average(runs: list[RunCount], name: Literal["caught", "findings"]) -> float:
     return round(mean(run[name] for run in runs), 2)
 
 
-def compare(before: list[Path], after: list[Path], cases: list[dict]) -> dict:
+def compare(
+    before: list[Path], after: list[Path], cases: list[ReviewCase]
+) -> ValidationResult:
     """Pass unless the proposed memory clearly misses more of what maintainers said."""
     old = [count_run(run, cases) for run in before]
     new = [count_run(run, cases) for run in after]
@@ -337,11 +387,13 @@ def validate(
     before: str,
     after: str,
     model: ModelSettings,
-    cases: list[dict],
-) -> dict:
+    cases: list[ReviewCase],
+) -> ValidationResult:
     """Without a recent maintainer comment nothing can be checked, so the update does not pass."""
     if not cases:
         return {"passed": False, "case_count": 0}
+    else:
+        pass
     old = review(validation, root, before, model, cases)
     new = review(validation, root, after, model, cases)
     return compare(old, new, cases)

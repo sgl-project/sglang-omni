@@ -411,10 +411,11 @@ def test_a_dropped_rule_is_traced_and_the_rest_is_validated_again(
 
     def judge(sender, validation, rules, findings, cases):
         found = [rule.rule_id for rule in rules]
-        return [
+        judged = [
             {"rule_id": i, "not_followed": [7, 8, 9], "dropped": i == "bad-rule"}
             for i in found
         ]
+        return judged, findings
 
     monkeypatch.setattr(cli, "make_cases", lambda *_: [])
     monkeypatch.setattr(cli, "validate", fake_validate)

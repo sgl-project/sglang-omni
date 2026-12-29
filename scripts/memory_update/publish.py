@@ -8,8 +8,16 @@ import re
 import subprocess
 from pathlib import Path
 from statistics import mean
+from typing import Literal
 
 from scripts.memory_update.collect import CollectError, run_gh
+from scripts.memory_update.models import (
+    ChangeRecord,
+    NewFinding,
+    RunCount,
+    UpdateTrace,
+    ValidationResult,
+)
 from scripts.memory_update.validate import MAX_SHOWN_FINDINGS, MIN_RUNS_WITH_FINDING
 
 BRANCH_PREFIX = "memory-update/"
@@ -36,6 +44,8 @@ def git(root: Path, *arguments: str) -> str:
         raise PublishError(f"git {arguments[0]} could not run: {error}") from error
     if result.returncode != 0:
         raise PublishError(f"git {arguments[0]} failed: {result.stderr.strip()[:300]}")
+    else:
+        pass
     return result.stdout.strip()
 
 
@@ -45,21 +55,27 @@ def check_ready(root: Path, repository: str, remote: str) -> None:
     git(root, "var", "GIT_COMMITTER_IDENT")
     if git(root, "status", "--porcelain"):
         raise PublishError("the checkout has local changes")
+    else:
+        pass
     git(root, "fetch", "--quiet", f"https://github.com/{repository}.git", "main")
     if git(root, "rev-parse", "HEAD") != git(root, "rev-parse", "FETCH_HEAD"):
         raise PublishError(f"check out the current main of {repository} first")
+    else:
+        pass
     fields = ["--json", "number,headRefName"]
     listed = run_gh(
         ["pr", "list", "-R", repository, "--state", "open", "--limit", "20"]
         + ["--search", f'"{TITLE}" in:title', *fields]
     )
     waiting = [
-        pr["number"]
-        for pr in json.loads(listed)
-        if pr["headRefName"].startswith(BRANCH_PREFIX)
+        pull_request["number"]
+        for pull_request in json.loads(listed)
+        if pull_request["headRefName"].startswith(BRANCH_PREFIX)
     ]
     if waiting:
         raise PublishError(f"update #{waiting[0]} is still open; merge or close it")
+    else:
+        pass
 
 
 def literal(text: str) -> str:
@@ -68,8 +84,8 @@ def literal(text: str) -> str:
     return f"`{flat[:MAX_TEXT_CHARACTERS]}`"
 
 
-def render_change(change: dict) -> str:
-    rule = literal(change["rule_id"])
+def render_change(change: ChangeRecord) -> str:
+    rule = literal(change["rule_id"] or "")
     lines = [f"- **{change['action']}** {rule} ({change['reason']})"]
     lines = [*lines, f"  - Why: {literal(change['detail'])}"]
     if change["action"] == "add" and len(change["maintainers"]) == 1:
@@ -77,20 +93,34 @@ def render_change(change: dict) -> str:
             *lines,
             "  - **Only one maintainer asked for this.** Is it a shared convention?",
         ]
+    else:
+        pass
     quotes = [
-        f"  - #{item['pull_request']}: {literal(item['quote'])}"
-        for item in change["evidence"]
+        f"  - #{quotation['pull_request']}: {literal(quotation['quote'])}"
+        for quotation in change["evidence"]
     ]
     return "\n".join([*lines, *quotes])
 
 
-def average(runs: list[dict], name: str) -> str:
+def average(runs: list[RunCount], name: Literal["caught", "findings"]) -> str:
     return f"{mean(run[name] for run in runs):.1f}"
 
 
-def render_validation(result: dict) -> list[str]:
+def render_findings(findings: list[NewFinding]) -> list[str]:
+    return [
+        f"- #{finding['pull_request']} {literal(finding['file_path'])} "
+        f"line {finding['line_start']}: {literal(finding['claim'])}"
+        for finding in findings[:MAX_SHOWN_FINDINGS]
+    ] + (
+        [f"- {len(findings) - MAX_SHOWN_FINDINGS} more are in the trace."]
+        if len(findings) > MAX_SHOWN_FINDINGS
+        else []
+    )
+
+
+def render_validation(result: ValidationResult, added_rule_ids: list[str]) -> list[str]:
+    """Findings are grouped by the added rule they apply, so a person can judge each rule."""
     old, new = result["before"], result["after"]
-    shown = result["new_findings"][:MAX_SHOWN_FINDINGS]
     lines = [
         f"The agent reviewed {len(result['pull_requests'])} newer pull requests with each memory, "
         f"{len(new)} times each. The rules were not learned from them.",
@@ -103,41 +133,48 @@ def render_validation(result: dict) -> list[str]:
         "",
         "This shows no clear loss, not that the rules help.",
         "",
-    ]
-    if not shown:
-        return [
-            *lines,
-            "No new finding was repeated, so the rules show no effect here.",
-        ]
-    return [
-        *lines,
         "**New findings to judge.** Only the proposed memory reports these, in at least "
         f"{MIN_RUNS_WITH_FINDING} runs. Are they real problems?",
+    ]
+    for rule_id in added_rule_ids:
+        found = [
+            finding
+            for finding in result["new_findings"]
+            if finding["new_rule_id"] == rule_id
+        ]
+        shown = render_findings(found) or ["- None repeated, so no clear effect here."]
+        lines = [*lines, "", f"From {literal(rule_id)}:", "", *shown]
+    others = [
+        finding
+        for finding in result["new_findings"]
+        if finding["new_rule_id"] not in added_rule_ids
+    ]
+    if not others:
+        return lines
+    else:
+        pass
+    return [
+        *lines,
         "",
-        *[
-            f"- #{f['pull_request']} {literal(f['file_path'])} line {f['line_start']}: "
-            f"{literal(f['claim'])}"
-            for f in shown
-        ],
-        *(
-            [f"- {len(result['new_findings']) - len(shown)} more are in the trace."]
-            if len(result["new_findings"]) > len(shown)
-            else []
-        ),
+        "Not from an added rule. Runs differ, so these may be chance:",
+        "",
+        *render_findings(others),
     ]
 
 
-def render_body(lines: list[dict]) -> str:
+def render_body(trace: UpdateTrace) -> str:
     """Describe the applied changes. The model name and rejected proposals stay in the trace."""
-    run, *changes = lines
-    applied = [change for change in changes if change["status"] == "applied"]
+    applied = [change for change in trace.changes if change["status"] == "applied"]
+    added_rule_ids = [
+        change["rule_id"] or "" for change in applied if change["action"] == "add"
+    ]
     return "\n".join(
         [
             "## Motivation",
             "",
             "Keep the documentation review conventions in line with recent reviews. Learned from "
-            f"{len(run['pull_requests'])} pull requests merged from {run['prs_merged_from']} "
-            f"through {run['prs_merged_until']}.",
+            f"{len(trace.run['pull_requests'])} pull requests merged from {trace.run['prs_merged_from']} "
+            f"through {trace.run['prs_merged_until']}.",
             "",
             "## Modifications",
             "",
@@ -145,7 +182,7 @@ def render_body(lines: list[dict]) -> str:
             "",
             "## Accuracy Test",
             "",
-            *render_validation(run["validation"]),
+            *render_validation(trace.run["validation"], added_rule_ids),
             "",
             "Generated by `scripts/memory_update`. Code checked that each quote exists. Please check "
             "that the quotes support the rule before merging.",
@@ -159,15 +196,17 @@ def head_reference(root: Path, remote: str, repository: str, branch: str) -> str
     match = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url)
     if match is None:
         raise PublishError(f"remote {remote} is not a GitHub repository")
+    else:
+        pass
     same = f"{match[1]}/{match[2]}".lower() == repository.lower()
     return branch if same else f"{match[1]}:{branch}"
 
 
 def publish(
-    root: Path, memory_path: Path, repository: str, remote: str, lines: list[dict]
+    root: Path, memory_path: Path, repository: str, remote: str, trace: UpdateTrace
 ) -> str:
     """Commit memory.md alone on a new branch, push it, and return the pull request's URL."""
-    branch = f"{BRANCH_PREFIX}{lines[0]['run_id']}"
+    branch = f"{BRANCH_PREFIX}{trace.run['run_id']}"
     head = head_reference(root, remote, repository, branch)
     try:
         git(root, "switch", "--quiet", "-c", branch)
@@ -180,7 +219,7 @@ def publish(
     try:
         return run_gh(
             ["pr", "create", "-R", repository, "--base", "main", "--head", head]
-            + ["--title", TITLE, "--body", render_body(lines)]
+            + ["--title", TITLE, "--body", render_body(trace)]
         ).strip()
     except CollectError as error:
         raise PublishError(f"pushed {branch}, but {error}") from error

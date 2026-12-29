@@ -9,7 +9,7 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from scripts.docs_review.models import ModelSettings
 from scripts.docs_review.transport import ChatSender, HttpChatSender, ReviewerError
@@ -21,7 +21,14 @@ from scripts.memory_update.memory_file import (
     parse_memory,
     slug,
 )
-from scripts.memory_update.models import CheckedChange
+from scripts.memory_update.models import (
+    ChangeRecord,
+    CheckedChange,
+    ReviewCase,
+    RulePractice,
+    UpdateTrace,
+    ValidationResult,
+)
 from scripts.memory_update.practice import judge_practice
 from scripts.memory_update.propose import PROMPT_PATH, propose, render_input
 from scripts.memory_update.publish import PublishError, check_ready, publish
@@ -29,8 +36,8 @@ from scripts.memory_update.trace import (
     RunInfo,
     append_trace,
     apply_change,
+    make_trace,
     sha256,
-    trace_lines,
 )
 from scripts.memory_update.validate import (
     Validation,
@@ -44,16 +51,18 @@ ROOT = Path(__file__).resolve().parents[2]
 LEARNING_DAYS = 30
 # The latest days are kept for the validation and never learned from.
 VALIDATION_DAYS = 10
+PULL_REQUEST_NUMBERS = TypeAdapter(set[int])
+RULE_IDS = TypeAdapter(frozenset[str])
 APPLIED_ADD = ("applied", "add")
 MEMORY_PATH = ROOT / "scripts" / "docs_review" / "memory.md"
-
-
 VALIDATION_ARGUMENTS = ("validation-repository", "validation-output", "budget-file")
 
 
 def read_validation(arguments: argparse.Namespace) -> Validation | None:
     if arguments.validation_repository is None:
         return None
+    else:
+        pass
     return Validation(
         repository=arguments.validation_repository.resolve(),
         remote=arguments.validation_remote,
@@ -90,60 +99,70 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     arguments.learn_until = arguments.until - timedelta(days=VALIDATION_DAYS)
     if arguments.since is None:
         arguments.since = arguments.learn_until - timedelta(days=LEARNING_DAYS)
+    else:
+        pass
     if arguments.trace_path.resolve().is_relative_to(ROOT):
         parser.error("--trace-path must be outside this public repository")
+    else:
+        pass
     given = [
         getattr(arguments, name.replace("-", "_")) for name in VALIDATION_ARGUMENTS
     ]
     if any(given) and not all(given):
         parser.error(f"give all of --{', --'.join(VALIDATION_ARGUMENTS)}")
+    else:
+        pass
     if arguments.publish and not all(given):
         parser.error("--publish needs the validation arguments")
+    else:
+        pass
     if (
         arguments.validation_output is not None
         and arguments.validation_output.resolve().is_relative_to(ROOT)
     ):
         parser.error("--validation-output must be outside this public repository")
+    else:
+        pass
     if arguments.publish and arguments.memory_path.resolve() != MEMORY_PATH:
         parser.error("--publish only works with the memory.md of this checkout")
+    else:
+        pass
     if arguments.since > arguments.learn_until:
         parser.error("--since must be more than 10 days before --until")
+    else:
+        pass
     return arguments
 
 
-def read_list(path: Path | None, item_type: type) -> list:
-    if path is None:
-        return []
-    values = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(values, list) or not all(type(v) is item_type for v in values):
-        raise ValueError(f"{path} must be a JSON list of {item_type.__name__}")
-    return values
+def read_json_list(path: Path | None) -> str:
+    return "[]" if path is None else path.read_text(encoding="utf-8")
 
 
 def apply_all(
     memory: Memory, checked: tuple[CheckedChange, ...], until: str
-) -> tuple[Memory, list[dict]]:
-    fields: list[dict] = []
-    for item in checked:
-        memory, change = apply_change(memory, item)
+) -> tuple[Memory, list[ChangeRecord]]:
+    fields: list[ChangeRecord] = []
+    for checked_change in checked:
+        memory, change = apply_change(memory, checked_change)
         fields = [*fields, change]
     return (memory.covered_until(until) if has_applied(fields) else memory), fields
 
 
-def has_applied(changes: list[dict]) -> bool:
+def has_applied(changes: list[ChangeRecord]) -> bool:
     return any(change["status"] == "applied" for change in changes)
 
 
-def block(changes: list[dict]) -> list[dict]:
+def block(changes: list[ChangeRecord]) -> list[ChangeRecord]:
     """The rules were validated together, so a clear loss blocks all of them."""
     return [
-        {**c, "status": "blocked"} if c["status"] == "applied" else c for c in changes
+        {**change, "status": "blocked"} if change["status"] == "applied" else change
+        for change in changes
     ]
 
 
 def recent_cases(
     arguments: argparse.Namespace, validation: Validation, excluded: set[int]
-) -> list[dict]:
+) -> list[ReviewCase]:
     """The approved pull requests merged after the learning period."""
     recent = collect(
         arguments.repository,
@@ -156,20 +175,29 @@ def recent_cases(
 
 
 def drop_rules(
-    checked: tuple[CheckedChange, ...], practice: list[dict]
+    checked: tuple[CheckedChange, ...], practice: list[RulePractice]
 ) -> tuple[CheckedChange, ...]:
-    dropped = {p["rule_id"]: p["not_followed"] for p in practice if p["dropped"]}
+    dropped = {
+        judged["rule_id"]: judged["not_followed"]
+        for judged in practice
+        if judged["dropped"]
+    }
 
-    def decide(item: CheckedChange) -> CheckedChange:
-        rule_id = slug(item.change.title or "")
-        applies = item.rejected_because is None and item.change.action == "add"
+    def decide(checked_change: CheckedChange) -> CheckedChange:
+        rule_id = slug(checked_change.change.title or "")
+        applies = (
+            checked_change.rejected_because is None
+            and checked_change.change.action == "add"
+        )
         if not applies or rule_id not in dropped:
-            return item
+            return checked_change
+        else:
+            pass
         numbers = ", ".join(f"#{number}" for number in dropped[rule_id])
         reason = f"merged without following it, and no maintainer asked: {numbers}"
-        return item.model_copy(update={"rejected_because": reason})
+        return checked_change.model_copy(update={"rejected_because": reason})
 
-    return tuple(decide(item) for item in checked)
+    return tuple(map(decide, checked))
 
 
 def validate_changes(
@@ -180,7 +208,7 @@ def validate_changes(
     memory: Memory,
     checked: tuple[CheckedChange, ...],
     excluded: set[int],
-) -> tuple[str, list[dict], dict | None]:
+) -> tuple[str, list[ChangeRecord], ValidationResult | None]:
     """Repeat after a rule is dropped, so the published memory is the one that was validated."""
     before = arguments.memory_path.read_text(encoding="utf-8")
     until = str(arguments.learn_until)
@@ -188,7 +216,7 @@ def validate_changes(
     cases = (
         recent_cases(arguments, validation, excluded) if has_applied(changes) else []
     )
-    rounds: list[dict] = []
+    rounds: list[ValidationResult] = []
     while has_applied(changes):
         after = updated.render()
         result = validate(validation, ROOT, before, after, model, cases)
@@ -196,28 +224,45 @@ def validate_changes(
             rounds = [*rounds, result]
             changes = block(changes)
             break
+        else:
+            pass
         ids = {
-            c["rule_id"] for c in changes if (c["status"], c["action"]) == APPLIED_ADD
+            change["rule_id"]
+            for change in changes
+            if (change["status"], change["action"]) == APPLIED_ADD
         }
         added = tuple(rule for rule in updated.rules if rule.rule_id in ids)
-        practice = judge_practice(
+        practice, new_findings = judge_practice(
             sender, validation, added, result["new_findings"], cases
         )
-        rounds = [*rounds, {**result, "practice": practice}]
-        if not any(p["dropped"] for p in practice):
+        rounds = [
+            *rounds,
+            {**result, "new_findings": new_findings, "practice": practice},
+        ]
+        if not any(judged["dropped"] for judged in practice):
             break
+        else:
+            pass
         checked = drop_rules(checked, practice)
         updated, changes = apply_all(memory, checked, until)
-    final = {**rounds[-1], "earlier_rounds": rounds[:-1]} if rounds else None
+    final: ValidationResult | None = (
+        {**rounds[-1], "earlier_rounds": rounds[:-1]} if rounds else None
+    )
     return (updated.render() if has_applied(changes) else before), changes, final
 
 
-def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettings):
+def update(
+    arguments: argparse.Namespace, sender: ChatSender, model: ModelSettings
+) -> UpdateTrace:
     started = datetime.now(UTC)
     before = arguments.memory_path.read_text(encoding="utf-8")
     memory = parse_memory(before)
-    excluded = set(read_list(arguments.exclude_file, int))
-    ablated = frozenset(read_list(arguments.ablation_file, str))
+    excluded = PULL_REQUEST_NUMBERS.validate_json(
+        read_json_list(arguments.exclude_file), strict=True
+    )
+    ablated = RULE_IDS.validate_json(
+        read_json_list(arguments.ablation_file), strict=True
+    )
     collected = collect(
         arguments.repository,
         arguments.since,
@@ -228,6 +273,8 @@ def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettin
     pull_requests = collected.pull_requests
     if not pull_requests:
         raise CollectError("no maintainer commented on documentation in this period")
+    else:
+        pass
     proposals = propose(sender, render_input(memory, pull_requests, ablated))
     checked = check_changes(proposals.changes, memory, pull_requests, ablated)
     run = RunInfo(
@@ -251,26 +298,30 @@ def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettin
             )
         except (CollectError, ReviewerError, ValidationFailed, OSError) as error:
             _, proposed = apply_all(memory, checked, str(arguments.learn_until))
-            failed = {"passed": False, "error": str(error)}
-            lines = trace_lines(run, collected, block(proposed), before, before, failed)
-            append_trace(arguments.trace_path, lines)
+            failed: ValidationResult = {"passed": False, "error": str(error)}
+            trace = make_trace(run, collected, block(proposed), before, before, failed)
+            append_trace(arguments.trace_path, trace)
             raise
-    lines = trace_lines(run, collected, changes, before, after, result)
-    append_trace(arguments.trace_path, lines)
+    trace = make_trace(run, collected, changes, before, after, result)
+    append_trace(arguments.trace_path, trace)
     if after != before:
         arguments.memory_path.write_text(after, encoding="utf-8")
-    return lines
+    else:
+        pass
+    return trace
 
 
-def publish_changes(arguments: argparse.Namespace, lines: list[dict]) -> str | None:
-    if lines[0]["applied"] == 0:
+def publish_changes(arguments: argparse.Namespace, trace: UpdateTrace) -> str | None:
+    if trace.run["applied"] == 0:
         return None
+    else:
+        pass
     return publish(
         ROOT,
         arguments.memory_path,
         arguments.repository,
         arguments.push_remote,
-        lines,
+        trace,
     )
 
 
@@ -281,8 +332,10 @@ def main(argv: list[str] | None = None) -> int:
         model = ModelSettings.model_validate_json(text)
         if arguments.publish:
             check_ready(ROOT, arguments.repository, arguments.push_remote)
-        lines = update(arguments, HttpChatSender(model), model)
-        url = publish_changes(arguments, lines) if arguments.publish else None
+        else:
+            pass
+        trace = update(arguments, HttpChatSender(model), model)
+        url = publish_changes(arguments, trace) if arguments.publish else None
     except (
         CollectError,
         MemoryFormatError,
@@ -295,7 +348,7 @@ def main(argv: list[str] | None = None) -> int:
     ) as error:
         print(f"memory update failed: {error}", file=sys.stderr)
         return 1
-    print(json.dumps({**lines[0], "pull_request_url": url}, ensure_ascii=False))
+    print(json.dumps({**trace.run, "pull_request_url": url}, ensure_ascii=False))
     return 0
 
 

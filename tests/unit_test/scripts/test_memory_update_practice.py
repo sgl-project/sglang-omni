@@ -42,7 +42,9 @@ def judgement(finding: int, **changes) -> dict:
     return {**values, "maintainer_quote": "", **changes}
 
 
-def judge(monkeypatch, judgements: list[dict], numbers=(1, 2, 3)) -> list[dict]:
+def judge(
+    monkeypatch, judgements: list[dict], numbers=(1, 2, 3)
+) -> tuple[list[dict], list[dict]]:
     monkeypatch.setattr(practice, "merged_heads", lambda _, n: dict.fromkeys(n, "c0"))
     monkeypatch.setattr(practice, "merged_page", lambda *_: "page")
     findings = [
@@ -72,13 +74,15 @@ def test_a_rule_is_dropped_only_when_three_merges_break_it_unnoticed(
     monkeypatch, third, dropped
 ):
     judged = [judgement(1), judgement(2), judgement(3, **third)]
-    first, other = judge(monkeypatch, judged)
+    (first, other), linked = judge(monkeypatch, judged)
     assert first["dropped"] is dropped and other["dropped"] is False
+    expected = None if third.get("rule_id") == "none" else RULE.rule_id
+    assert linked[2]["new_rule_id"] == expected
 
 
 def test_several_findings_in_one_pull_request_count_once(monkeypatch):
     judged = [judgement(n) for n in (1, 2, 3)]
-    first, _ = judge(monkeypatch, judged, numbers=(1, 1, 2))
+    (first, _), _ = judge(monkeypatch, judged, numbers=(1, 1, 2))
     assert first["not_followed"] == [1, 2] and first["dropped"] is False
 
 
