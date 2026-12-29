@@ -16,6 +16,7 @@ from dataclasses import replace
 from tkinter import font as tkinter_font
 from tkinter import ttk
 
+from gateway.bar.annotate import draw_annotations
 from gateway.bar.colors import COLORS
 from gateway.bar.image import (
     BUTTON_LEFT,
@@ -656,6 +657,22 @@ def main() -> None:
         panels = panel, reply_panel, step_panel
     else:
         panels = (panel,)
+    # Kept separate from interactive panels so clicks always pass through the full-screen overlay.
+    annotate_panel: PictureWindow | None = None
+    annotate_revision = 0
+    annotate_deadline: float | None = None
+    raw_w = user32.GetSystemMetrics(0)
+    raw_h = user32.GetSystemMetrics(1)
+    screen_w = (
+        raw_w
+        if isinstance(raw_w, int) and raw_w > 0
+        else (work_area.right - work_area.left)
+    )
+    screen_h = (
+        raw_h
+        if isinstance(raw_h, int) and raw_h > 0
+        else (work_area.bottom - work_area.top)
+    )
 
     def place() -> None:
         """Puts the bar where the user left it, inside the work area. A wider box has its middle over the capsule as far as it fits."""
@@ -1143,6 +1160,60 @@ def main() -> None:
         else:
             pass
 
+    def update_annotations() -> None:
+        nonlocal annotate_panel, annotate_revision, annotate_deadline
+        if current is None:
+            return
+        else:
+            pass
+        if current.annotate_revision != annotate_revision:
+            annotate_revision = current.annotate_revision
+            if not current.annotations_json:
+                annotate_deadline = None
+                if annotate_panel is not None:
+                    annotate_panel.set_visible(False)
+                else:
+                    pass
+            else:
+                try:
+                    items = json.loads(current.annotations_json)
+                except ValueError:
+                    items = []
+                if items:
+                    if annotate_panel is None:
+                        annotate_panel = PictureWindow(
+                            tkinter.Toplevel(root), "1x1+0+0", is_shown=False
+                        )
+                    else:
+                        pass
+                    picture = draw_annotations(
+                        items,
+                        (screen_w, screen_h),
+                        scale,
+                        fonts.body,
+                    )
+                    annotate_panel.show(picture, 0, 0)
+                    annotate_panel.set_visible(True)
+                    annotate_deadline = (
+                        time.monotonic() + current.annotate_seconds
+                        if current.annotate_seconds > 0
+                        else None
+                    )
+                elif annotate_panel is not None:
+                    annotate_deadline = None
+                    annotate_panel.set_visible(False)
+                else:
+                    pass
+        elif (
+            annotate_deadline is not None
+            and time.monotonic() >= annotate_deadline
+            and annotate_panel is not None
+        ):
+            annotate_deadline = None
+            annotate_panel.set_visible(False)
+        else:
+            pass
+
     def refresh() -> None:
         nonlocal phase, received, current, pressed_at
         hand_back()
@@ -1207,6 +1278,7 @@ def main() -> None:
             close_old_reply()
         else:
             pass
+        update_annotations()
         root.after(POLL_MILLISECONDS, refresh)
 
     try:
@@ -1215,6 +1287,10 @@ def main() -> None:
     finally:
         for shown in panels:
             shown.close()
+        if annotate_panel is not None:
+            annotate_panel.close()
+        else:
+            pass
 
 
 if __name__ == "__main__":
