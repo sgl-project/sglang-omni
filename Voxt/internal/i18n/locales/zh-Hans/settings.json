@@ -348,7 +348,7 @@
   "Larger floating bar": "大号悬浮条",
   "Use larger text, buttons and captions the next time you open SGLive.": "下次打开 SGLive 时，使用更大的文字、按钮和字幕",
   "Polish what you say to SGLive": "整理语音指令",
-  "The model for text clean-up takes fillers and false starts out of a spoken request, so a task can start a moment later. Stop does not wait. A request with text to type, search for or send stays as you say it. A change closes SGLive.": "使用文字整理模型去除语音指令中的口头语和口误，任务可能稍晚开始。停止指令不受影响。涉及输入、搜索或发送文字的指令保留原话。更改后 SGLive 会关闭。",
+  "What you say goes through the text clean-up of Transcribe, and SGLive shows and uses the result. A task can start a moment later. Stop does not wait. A change closes SGLive.": "语音指令会先经过“转录”的文字整理，SGLive 显示并使用整理后的文字。任务可能稍晚开始，停止指令不受影响。更改后 SGLive 会关闭。",
   "No model for text clean-up is ready, so SGLive acts on your words as you say them.": "没有可用的文字整理模型，SGLive 将直接按原话执行",
   "Most steps in one task": "单次任务的步数上限",
   "At the limit, the task stops. A change closes SGLive.": "达到上限后，任务会停止。更改后 SGLive 会关闭。",
