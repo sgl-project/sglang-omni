@@ -135,6 +135,32 @@ REACTION_S = 0.6
 WHEEL_WAIT_MS = 300
 # Note (Jiaxin Deng): macOS springs a page back after a scroll past its end, for about 0.3 s, and scrollY does not show it.
 EDGE_BOUNCE_S = 0.35 if sys.platform == "darwin" else 0
+# A snapping list can keep moving after the first painted frame. A two-card carousel took up to 351 ms more.
+SNAP_WAIT_MS = 400
+SCROLL_FRAME_JS = """([bounce,limit])=>new Promise(done=>{
+  const watch=new AbortController(), options={capture:true,signal:watch.signal};
+  let moving, edge, path;
+  const finish=()=>{clearTimeout(timer);watch.abort();done(edge)};
+  let timer=setTimeout(finish,1000);
+  document.addEventListener("wheel",e=>path=e.composedPath(),{...options,once:true,passive:true});
+  document.addEventListener("scroll",({target})=>{
+    const element=target===document?document.scrollingElement:target;
+    if(moving||!(path?path.includes(target):element.matches(":scope:hover")))return;
+    if(getComputedStyle(element).scrollSnapType!=="none")moving=target;
+  },options);
+  document.addEventListener("scrollend",({target})=>{
+    if(target!==moving)return;
+    moving=null;
+    if(edge!==undefined)finish();
+  },options);
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    const last=document.documentElement.scrollHeight-innerHeight;
+    edge=last>1&&(scrollY<=0||scrollY>=last-1);
+    if(!moving||(edge&&bounce))return finish();
+    clearTimeout(timer);
+    timer=setTimeout(finish,limit);
+  }));
+})"""
 # Whether the wheel would step the focused field: Chromium does that to a number field under the pointer and leaves the page where it is.
 TAKES_WHEEL_JS = "e=>e.matches('input[type=number]:hover:read-write')"
 # Makes it read-only, which the wheel leaves alone, and listens for the wheel in its window.
@@ -1556,11 +1582,7 @@ class BrowserActions:
         # is shifted or blank. The second callback comes after a drawn frame.
         try:
             at_edge = await self.answered(
-                self.page.evaluate(
-                    "()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>{"
-                    "const last=document.documentElement.scrollHeight-innerHeight;"
-                    "r(last>1&&(scrollY<=0||scrollY>=last-1))})))"
-                )
+                self.page.evaluate(SCROLL_FRAME_JS, [bool(EDGE_BOUNCE_S), SNAP_WAIT_MS])
             )
         except PlaywrightError:
             return
