@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from gateway.bar.state import Bar
 from gateway.executor import actions
 from gateway.executor import browser as executor_browser
 from gateway.executor import executor, model
@@ -1472,7 +1473,7 @@ def test_a_give_up_is_retried_with_a_new_screenshot_then_succeeds(
 ) -> None:
     agent, prompts, closed = line_executor(
         monkeypatch,
-        ["ignore", "done Finished."],
+        ["cannot I cannot finish this task.", "done Finished."],
     )
     agent.may_act.set()
     assert asyncio.run(agent.run("Do it")) == "Finished."
@@ -1484,13 +1485,19 @@ def test_a_give_up_stops_after_two_retries(monkeypatch: pytest.MonkeyPatch) -> N
     agent, prompts, closed = line_executor(
         monkeypatch,
         [
-            "ignore",
-            "ignore",
-            "done I cannot finish this task.",
+            "cannot I cannot finish this task.",
+            "cannot I cannot finish this task.",
+            "cannot I cannot finish this task.",
         ],
     )
     agent.may_act.set()
-    assert asyncio.run(agent.run("Do it")) == "I cannot finish this task."
+    assert asyncio.run(agent.run("Do it")) is None
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert events[-1] == {
+        "type": "done",
+        "status": "failed",
+        "answer": "I cannot finish this task.",
+    }
     assert sum("previous attempt failed" in prompt for prompt in prompts) >= 1
     assert len(agent.metrics) == 0
 
@@ -1589,3 +1596,28 @@ def test_a_normal_done_does_not_ask_the_model_again(
 
     assert asyncio.run(agent.run("继续")) == "已完成"
     assert len(prompts) == 1
+
+
+def test_ignore_is_not_retried_and_ends_like_main(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["ignore"])
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is IGNORED
+    assert len(prompts) == 1
+
+
+def test_cannot_failure_shows_the_model_reason_in_the_bar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["cannot 找不到按钮"] * 3)
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is None
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    bar = Bar(chinese=True)
+    bar.apply({"type": "task", "text": "继续", "route": "look"})
+    view = bar.apply(events[-1])
+    assert "找不到按钮" in view.notice
+    assert "The model stopped without completing the task." not in view.notice

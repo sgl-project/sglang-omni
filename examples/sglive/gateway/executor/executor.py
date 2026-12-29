@@ -1700,7 +1700,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         give_up_answer = (
                             action.get("answer") or action.get("text") or guessed
                         )
-                        give_up = action["action"] in ("ignore", "cannot")
+                        give_up = action["action"] == "cannot"
                         if (
                             give_up
                             and give_up_retries < 2
