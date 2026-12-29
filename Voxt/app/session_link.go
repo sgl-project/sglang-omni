@@ -136,8 +136,11 @@ type sessionState struct {
 	// events it decides under it; hotkeyFired drops the rest.
 	hotkeyGen int64
 	keyRec    keyRecorderState // the shortcut being recorded (key_recorder_controller.go)
-	// lastLoaded: the last result was read from the history at start.
-	lastLoaded bool
+	// lastLoaded: the last result was read at start. Its own document keeps
+	// paste-last usable after a restart even when history is off.
+	lastLoaded      bool
+	lastResultSeq   atomic.Int64
+	lastResultWrite sync.Mutex
 	// followUp is the answer card's session a running Rewrite follows up
 	// on ("" for none): its answer joins the card's conversation.
 	followUp string
@@ -297,6 +300,7 @@ func orderedModels(models []local.Model, order []string) []local.Model {
 // updates the overlay, the shortcuts and the menu bar. The backgrounded
 // answer's snapshots go to its card (backgroundChanged).
 func (a *app) sessionChanged(s session.Snapshot) {
+	a.rememberLastResult(s)
 	if a.detachedAnswers[s.ID] {
 		if s.State.Ended() {
 			delete(a.detachedAnswers, s.ID)

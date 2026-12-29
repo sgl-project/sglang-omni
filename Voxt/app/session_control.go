@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -259,30 +260,83 @@ func (a *app) pasteLast(target proto.App) {
 	})
 }
 
-// loadLast reads the newest delivered result from the history, for
-// "paste the last result" after a restart.
+const lastResultKey = "last-result"
+
+// rememberLastResult persists the result paste-last can still insert. The
+// document is separate from history: turning history off must not take the
+// last insert away.
+func (a *app) rememberLastResult(s session.Snapshot) {
+	if a.mgr == nil || s.State != session.Done || s.Result == "" || s.Try || s.Note || s.Task {
+		return
+	}
+	a.saveLastResult(a.mgr.Last())
+}
+
+// saveLastResult writes the newest insertable result, never an older write
+// over a newer one. The in-memory result remains usable if the write fails.
+func (a *app) saveLastResult(text string) {
+	if text == "" || a.lib == nil || a.lib.store == nil {
+		return
+	}
+	data, err := json.Marshal(text)
+	if err != nil {
+		return
+	}
+	seq := a.lastResultSeq.Add(1)
+	documents := a.lib.store.Documents()
+	a.async(func() {
+		a.lastResultWrite.Lock()
+		defer a.lastResultWrite.Unlock()
+		if seq != a.lastResultSeq.Load() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = documents.Put(ctx, lastResultKey, data) // a failed write must not clear the live result
+	})
+}
+
+// loadLast restores the last result for "paste the last result" after a
+// restart. Its own document works with history off; the history remains the
+// fallback for results saved before that document existed.
 func (a *app) loadLast() {
 	if a.lastLoaded || a.mgr == nil {
 		return
 	}
 	a.lastLoaded = true
-	if !a.prefs.Privacy.KeepHistory {
-		return
-	}
-	h, mgr := a.lib.store.History(), a.mgr
+	keepHistory := a.prefs.Privacy.KeepHistory
+	documents, history, mgr := a.lib.store.Documents(), a.lib.store.History(), a.mgr
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		es, err := h.List(ctx, store.HistoryQuery{Limit: 20})
-		if err != nil {
-			return
+		var text string
+		if data, ok, err := documents.Get(ctx, lastResultKey); err == nil && ok {
+			_ = json.Unmarshal(data, &text) // a malformed document falls back to the history
 		}
-		for _, e := range es {
-			if e.Status == store.StatusDone && strings.TrimSpace(e.Result) != "" {
-				mgr.SetLast(e.Result)
+		fromHistory := false
+		if text == "" && keepHistory {
+			es, err := history.List(ctx, store.HistoryQuery{Limit: 20})
+			if err != nil {
 				return
 			}
+			for _, e := range es {
+				if e.Status == store.StatusDone && strings.TrimSpace(e.Result) != "" {
+					text, fromHistory = e.Result, true
+					break
+				}
+			}
 		}
+		if text == "" {
+			return
+		}
+		a.post(func() {
+			mgr.SetLast(text)
+			// Do not write a stale fallback over a result completed while the
+			// history was being read.
+			if fromHistory && mgr.Last() == text {
+				a.saveLastResult(text)
+			}
+		})
 	})
 }
 
