@@ -10,6 +10,7 @@ import torch
 from safetensors.torch import save_file
 
 from sglang_omni.models.yue2 import engine_builder, stages
+from sglang_omni.models.yue2.engine_builder import Yue2EngineBuilder
 from sglang_omni.models.yue2.layers import Yue2ModelConfig
 from sglang_omni.models.yue2.model import Yue2Model
 from sglang_omni.models.yue2.request import CODEC_OFFSET
@@ -86,3 +87,22 @@ def test_cpu_host_without_the_cpu_engine_is_told_how_to_enable_it(
 
     with pytest.raises(ValueError, match="SGLANG_USE_CPU_ENGINE=1"):
         engine_builder.create_ar_executor("model", max_concurrency=1, device="cpu")
+
+
+@pytest.mark.parametrize(
+    ("platform", "expected_memory_fraction"),
+    [(CPUOmniPlatform(), None), (CUDAOmniPlatform(), 0.5)],
+    ids=["cpu", "cuda"],
+)
+def test_gpu_memory_fraction_does_not_reach_the_cpu_engine(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: CPUOmniPlatform | CUDAOmniPlatform,
+    expected_memory_fraction: float | None,
+) -> None:
+    monkeypatch.setattr(engine_builder, "current_platform", platform)
+
+    defaults = Yue2EngineBuilder(max_running_requests=16).generation_defaults(
+        dtype="bfloat16"
+    )
+
+    assert defaults.get("mem_fraction_static") == expected_memory_fraction

@@ -25,6 +25,7 @@ from sglang_omni.models.yue2.sglang_request_builder import (
 )
 from sglang_omni.models.yue2.shared_weights import export_ar_weights
 from sglang_omni.models.yue2.stages import serving_device
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
     SchedulerExtras,
@@ -64,7 +65,7 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
         register_yue2_config()
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
-        return {
+        defaults: GenerationDefaults = {
             "disable_cuda_graph": False,
             "disable_overlap_schedule": True,
             "disable_radix_cache": True,
@@ -76,6 +77,12 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
             "dtype": dtype,
             "trust_remote_code": False,
         }
+        if current_platform.is_cpu():
+            # The token cap already sizes the pool, and the GPU colocation fraction refuses to start on a half-used NUMA node.
+            defaults.pop("mem_fraction_static")
+        else:
+            pass
+        return defaults
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         if int(overrides.get("tp_size", 1)) != 1:
