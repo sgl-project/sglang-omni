@@ -293,7 +293,10 @@ class ActionPermission(asyncio.Event):
             return None
         else:
             self.press = asyncio.Event()
-            self.press.set()
+            if self.is_set():
+                self.press.set()
+            else:
+                pass
             return self.press
 
     def clear(self) -> None:
@@ -1427,7 +1430,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 async with aclosing(self.until_lost(response)) as stream:
                     async for action, call in stream:
                         if speech is not None:
-                            if calls and (
+                            first_screen_action = len(calls) == communication_results
+                            if not first_screen_action and (
                                 speech.pending or not self.may_act.understood.is_set()
                             ):
                                 break
@@ -1439,7 +1443,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 speech.remember(self.last_reply)
                             else:
                                 pass
-                            may_continue = not calls and can_continue(action)
+                            may_continue = first_screen_action and can_continue(action)
                             if not may_continue:
                                 await self.may_act.understood.wait()
                             else:

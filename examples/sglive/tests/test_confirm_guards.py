@@ -22,7 +22,7 @@ from gateway.executor.actions import (
     presses_focused,
     risky_control,
 )
-from gateway.executor.executor import Executor
+from gateway.executor.executor import ActionPermission, Executor
 from gateway.executor.tabs import Tabs
 from gateway.executor.task_speech import TaskSpeech
 from patching import patch_all
@@ -646,6 +646,17 @@ def test_a_risky_key_that_presses_no_button_still_asks() -> None:
     run_on_page("<input value=me@x.org autofocus>", check)
 
 
+def test_a_press_armed_during_speech_stays_blocked_when_the_task_resumes() -> None:
+    permission = ActionPermission()
+    permission.speech = TaskSpeech()
+    permission.set()
+    permission.user_speaks()
+    press = permission.press_guard()
+    assert press is not None and not press.is_set()
+    permission.set()
+    assert permission.is_set() and not press.is_set()
+
+
 @pytest.mark.parametrize(
     ("command", "when"),
     [
@@ -679,7 +690,7 @@ def test_speech_while_checking_a_press(
                 yield f"{command}\n"
             else:
                 assert len(prompts) == 2 and "The order is wrong" in text
-                yield "retain 1\ndone Left the order unchanged.\n"
+                yield 'retain ["The order is wrong"]\ndone Left the order unchanged.\n'
 
         def speak() -> None:
             runner.may_act.user_speaks()

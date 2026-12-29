@@ -211,7 +211,7 @@ def test_spoken_update_during_a_click(
                 assert words in text
                 assert len(desktop.injected) == (0 if correction else 1)
                 if correction:
-                    yield "retain 1\nclick 300 200 Saturday\nclick 300 200 Saturday\n"
+                    yield f'retain ["{words}"]\nclick 300 200 Saturday\nclick 300 200 Saturday\n'
                 else:
                     yield "retain none\ndone Selected\n"
             else:
@@ -262,7 +262,7 @@ def test_a_correction_already_in_the_request(
             else:
                 assert len(prompts) == 2 and f"{final_day} instead." in text
                 assert len(desktop.injected) == int(final_day == "Saturday")
-                yield "retain 1\ndone Checked\n"
+                yield f'retain ["{final_day} instead"]\ndone Checked\n'
 
         monkeypatch.setattr(agent, "deltas", reply)
         async with session.http:
@@ -285,9 +285,15 @@ def test_a_correction_already_in_the_request(
     asyncio.run(asyncio.wait_for(scenario(), 5))
 
 
+@pytest.mark.parametrize(
+    "prefix", ["", "progress Checking the calendar\n", "note Calendar is open\n"]
+)
 def test_long_speech_does_not_wait_on_the_rest_of_a_reply(
     monkeypatch: pytest.MonkeyPatch,
+    prefix: str,
 ) -> None:
+    patch_all(monkeypatch, "executor", "NOTES", prefix.startswith("note"))
+
     async def scenario() -> None:
         router = AsyncMock(return_value={"action": "ignore"})
         desktop = Desktop()
@@ -308,7 +314,7 @@ def test_long_speech_does_not_wait_on_the_rest_of_a_reply(
                     await asyncio.sleep(0)
                 assert session.first_words.job is not None
                 await session.first_words.job
-                yield "click 200 300 Calendar\nclick 400 400 Friday\n"
+                yield f"{prefix}click 200 300 Calendar\nclick 400 400 Friday\n"
             elif len(prompts) == 2:
                 assert "Lunch is ready" in text
                 monkeypatch.setattr(
@@ -329,7 +335,7 @@ def test_long_speech_does_not_wait_on_the_rest_of_a_reply(
                 yield "done Selected Friday\n"
             else:
                 assert len(prompts) == 4 and "Saturday instead" in text
-                yield "retain 1\ndone Left open\n"
+                yield 'retain ["Saturday instead"]\ndone Left open\n'
 
         monkeypatch.setattr(agent, "deltas", reply)
         async with session.http:
@@ -371,7 +377,7 @@ def test_long_speech_without_punctuation(
                     await session.pending
                 else:
                     pass
-                yield "retain 1\ndone Checked\n"
+                yield f'retain ["{phrase}"]\ndone Checked\n'
             else:
                 assert phrase in text
                 monkeypatch.setattr(session, "transcribe", AsyncMock(return_value=more))
@@ -476,7 +482,7 @@ def test_speech_during_the_last_check(
         ) -> AsyncIterator[str]:
             if heard:
                 assert "Saturday instead" in text
-                yield "retain 1\ndone Left open\n"
+                yield 'retain ["Saturday instead"]\ndone Left open\n'
             elif when == "press":
                 yield "click 200 300 Friday\n"
             else:

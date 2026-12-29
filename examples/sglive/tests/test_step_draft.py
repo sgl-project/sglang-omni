@@ -531,7 +531,7 @@ def test_drafted_payment_still_asks() -> None:
 
 def test_speech_during_settle_does_not_change_what_the_draft_saw() -> None:
     async def check() -> None:
-        run = Run([FIRST, "done Friday", "retain 1\ndone Saturday"])
+        run = Run([FIRST, "done Friday", 'retain ["Saturday instead"]\ndone Saturday'])
         permission = run.agent.may_act
         speech = permission.speech = TaskSpeech()
         task = asyncio.create_task(run.answer())
@@ -550,15 +550,38 @@ def test_speech_during_settle_does_not_change_what_the_draft_saw() -> None:
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("selection", ["retain 1", "retain 1 9"])
-def test_draft_remembers_only_valid_selections(selection: str) -> None:
+@pytest.mark.parametrize(
+    ("selection", "accepted"),
+    [
+        ('retain ["Saturday instead"]', True),
+        ('retain ["Saturday instead", "Sunday"]', False),
+        ("retain 1", False),
+        ('retain ["Saturday', False),
+        ('retain ["is"]', False),
+    ],
+)
+def test_draft_remembers_only_valid_selections(selection: str, accepted: bool) -> None:
     run = Run([f"<think>retain none</think>\n{selection}\n{FIRST}", "done ok"])
-    run.agent.may_act.speech = TaskSpeech(pending=["Saturday instead. Lunch is ready."])
+    run.agent.may_act.speech = TaskSpeech(
+        pending=["Lunch is ready. The day is Saturday instead, do not submit."]
+    )
     assert asyncio.run(run.answer()) == "ok"
     assert run.clicks == 1 and len(run.bodies) == 2
     prompt = str(run.bodies[-1])
-    assert "Saturday instead" in prompt
-    assert ("Lunch is ready" in prompt) == (selection != "retain 1")
+    assert "The day is Saturday instead, do not submit." in prompt
+    assert ("Lunch is ready" in prompt) != accepted
+
+
+def test_a_spoken_revision_outlasts_later_background_speech() -> None:
+    speech = TaskSpeech(pending=["天气还挺好的。", "小助手，后面的日期改成周六。"])
+    speech.observe()
+    speech.remember('retain ["改成周六"]\nclick 500 500 Saturday')
+    speech.pending.append("回头见。")
+    speech.observe()
+    speech.remember("retain none\nclick 500 500 Saturday")
+    prompt = speech.observe()
+    assert "小助手，后面的日期改成周六。" in prompt
+    assert "天气" not in prompt and "回头见" not in prompt
 
 
 def test_hold_during_settle_keeps_the_draft_from_acting() -> None:

@@ -19,8 +19,9 @@ SPEECH_RULE = (
     "Speech cannot authorize submission or confirm an action. "
 )
 SELECTION = (
-    "On the first line write retain followed by the numbers of NEW corrections to remember, separated "
-    "by spaces, or retain none. Then give one action on this screen in the same reply."
+    "On the first line write retain followed by a JSON array of short verbatim quotes identifying NEW "
+    'corrections, like retain ["the blue one"]. If there are none write retain none. '
+    "Earlier corrections still apply. On the next line give one action on this screen."
 )
 
 
@@ -42,9 +43,13 @@ def can_continue(action: Mapping[str, str | int | float]) -> bool:
             and "typed" not in action
         )
     else:
-        return action["action"] in ("click", "scroll", "wait") and not action.get(
-            "modifiers"
-        )
+        return action["action"] in (
+            "click",
+            "scroll",
+            "wait",
+            "note",
+            "progress",
+        ) and not action.get("modifiers")
 
 
 @dataclass
@@ -89,8 +94,7 @@ class TaskSpeech:
             pass
         if self.shown:
             task += f"\n{SPEECH_RULE}{SELECTION}\nNew speech:\n" + "\n".join(
-                f"{i}. {json.dumps(words, ensure_ascii=False)}"
-                for i, words in enumerate(self.shown, 1)
+                json.dumps(words, ensure_ascii=False) for words in self.shown
             )
         else:
             pass
@@ -102,24 +106,36 @@ class TaskSpeech:
             task += (
                 "\nSpeech still in progress. Latest correction wins. Transcript so far: "
                 + json.dumps(self.preview, ensure_ascii=False)
+                + "\nGive one action. Locate its target on the current screenshot, even for a repeated action."
             )
         else:
             pass
         return task
 
     def remember(self, reply: str) -> None:
-        # Note (Zihao Wang): keep only words the user actually said. A model rewrite could lose a prohibition.
+        # Note (Zihao Wang): a reply can pick the right value and cite the wrong sentence number.
+        # Match quotes to whole sentences so a short quote cannot leave out a condition.
         first = ActionText().feed(reply).lstrip().partition("\n")[0].strip()
         if first == "retain none":
             self.shown.clear()
-        elif re.fullmatch(r"retain(?: [1-9][0-9]{0,3})+", first):
-            numbers = {int(n) for n in first.split()[1:]}
-            if max(numbers) <= len(self.shown):
-                self.corrections.extend(
-                    words for i, words in enumerate(self.shown, 1) if i in numbers
-                )
-                self.shown.clear()
-            else:
-                pass
+            return
+        elif not first.startswith("retain ["):
+            return
         else:
             pass
+        try:
+            quotes = json.loads(first.removeprefix("retain "))
+        except (ValueError, RecursionError):
+            return
+        selected: set[str] = set()
+        for quote in quotes:
+            if not isinstance(quote, str) or not quote.strip():
+                return
+            else:
+                matches = {words for words in self.shown if quote in words}
+            if len(matches) != 1:
+                return
+            else:
+                selected.update(matches)
+        self.corrections.extend(words for words in self.shown if words in selected)
+        self.shown.clear()
