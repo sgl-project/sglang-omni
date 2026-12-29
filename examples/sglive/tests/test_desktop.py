@@ -4569,6 +4569,76 @@ def test_typing_allows_replacing_a_sixteen_character_selection(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_typing_checks_value_growth_without_character_count(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When AXNumberOfCharacters is absent, AXValue must still advance before the next chunk."""
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    original_attribute = ax.attribute
+
+    def attribute(element, name):
+        if name == "AXValue":
+            return "unchanged"
+        return original_attribute(element, name)
+
+    monkeypatch.setattr(ax, "attribute", attribute)
+    with pytest.raises(macos.Unanswered, match="Text did not change"):
+        asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+    assert sum(event in ("key", "release") for event in events) == 32
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_typing_rechecks_stop_and_window_while_waiting_for_change(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stop/window change raised while waiting between chunks must cancel before chunk two."""
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    original_attribute = ax.attribute
+    values = iter(["old", "old", "old+chunk1"])
+    waited = False
+    original_sleep = asyncio.sleep
+
+    async def sleep(seconds: float) -> None:
+        nonlocal waited
+        if seconds == 0.01:
+            waited = True
+        await original_sleep(seconds)
+
+    def attribute(element, name):
+        if name == "AXValue":
+            return next(values)
+        return original_attribute(element, name)
+
+    def check_target(current_target, window=True):
+        if waited:
+            raise PlaywrightError("Stopped while waiting")
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(ax, "attribute", attribute)
+    page.check = check_target
+    with pytest.raises(PlaywrightError, match="Stopped while waiting"):
+        asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+    assert waited
+    assert sum(event in ("key", "release") for event in events) == 32
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
 def test_clipboard_managers_are_told_to_skip_pasted_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

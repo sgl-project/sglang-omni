@@ -1378,6 +1378,7 @@ class DesktopPage:
             chromium = is_chromium(target.pid)
         pending_insert = None
 
+        initialized = False
         previous_count = None
         previous_value = None
 
@@ -1391,11 +1392,12 @@ class DesktopPage:
                 pass
 
         async def check_typing() -> None:
-            nonlocal previous_count, previous_value
+            nonlocal initialized, previous_count, previous_value
             check_input()
             self.check(target)
             check_typing_target()
-            if previous_count is None:
+            if not initialized:
+                initialized = True
                 previous_count = ax.attribute(element, "AXNumberOfCharacters")
                 previous_value = ax.attribute(element, "AXValue")
                 check_typing_target()
@@ -1403,10 +1405,6 @@ class DesktopPage:
             else:
                 deadline = time.monotonic() + 1.0
             while True:
-                if ax.focus(target.pid) != element:
-                    raise PlaywrightError(
-                        "Text focus changed while typing; action cancelled"
-                    )
                 value = ax.attribute(element, "AXValue")
                 count = ax.attribute(element, "AXNumberOfCharacters")
                 if value is not None and previous_value is not None:
@@ -1418,14 +1416,18 @@ class DesktopPage:
                 elif count is not None and previous_count is not None:
                     if count != previous_count:
                         previous_count = count
+                        previous_value = value
                         return
                 else:
                     return
                 if time.monotonic() >= deadline:
-                    raise PlaywrightError(
+                    raise Unanswered(
                         "Text did not change while typing; action cancelled"
                     )
                 await asyncio.sleep(0.01)
+                check_input()
+                self.check(target)
+                check_typing_target()
 
         _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
         if role in (
