@@ -989,8 +989,12 @@ ws.onmessage = (message) => {
     if (validPoint(e.px) && pointerMotion) pointerMotion.confirmed = true;
     if (e.status === "succeeded") showClick(e.action.action, e.px);
     showMetrics(e.summary);
-    if (taskRoute !== "look" && taskRoute !== "dictation" && taskActive) finishTask(status === "failed" ? "failed" : "completed", () => status === "failed" ? texts.actionFailed : texts.actionDone, () => e.message || describe(e.action));
-    else if (taskActive && taskRoute === "look") setTaskState("working", () => status === "failed" ? texts.reassessing : texts.phases.verifying);
+    if (taskRoute !== "look" && taskRoute !== "dictation" && taskActive) {
+      if (status === "uncertain") {
+        setTaskState("working", () => texts.statuses.uncertain);
+        setResult(() => e.message || "");
+      } else finishTask(status === "failed" ? "failed" : "completed", () => status === "failed" ? texts.actionFailed : texts.actionDone, () => e.message || describe(e.action));
+    } else if (taskActive && taskRoute === "look") setTaskState("working", () => status === "failed" ? texts.reassessing : texts.phases.verifying);
   }
   if (e.type === "action_text" && actionRows.has(e.action_id)) showText(actionRows.get(e.action_id).description, () => describe(e.action));
   if (e.type === "action_feedback") {

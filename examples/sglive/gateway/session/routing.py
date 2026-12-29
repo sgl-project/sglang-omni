@@ -2408,13 +2408,12 @@ class Routing:
                 raise ValueError(f"unknown route {kind}")
         except Exception as exc:
             # Note (Zihao Wang): A timed-out input may have taken effect. Keep the attempt out of latency samples and its text out of the summary.
+            status = "uncertain" if isinstance(exc, Unanswered) else "failed"
             if self.task is asyncio.current_task():
                 self.task_steps.append(
                     {
                         "action": {"action": kind} if kind == "type_text" else action,
-                        "status": (
-                            "uncertain" if isinstance(exc, Unanswered) else "failed"
-                        ),
+                        "status": status,
                         "step": action_details["step"],
                     }
                 )
@@ -2429,11 +2428,7 @@ class Routing:
                     "model_ms": route_ms,
                     "exec_ms": (time.perf_counter() - started) * 1000,
                     "prompt_tokens": None,
-                    "status": (
-                        "uncertain"
-                        if CLIENT and isinstance(exc, Unanswered)
-                        else "failed"
-                    ),
+                    "status": status,
                     "message": str(exc)[:200],
                     "summary": self.summary(),
                 }

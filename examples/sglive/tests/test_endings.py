@@ -263,16 +263,15 @@ def test_fast_action_error_reports_the_attempt_without_repeating_typed_text(
         (attempt,) = [event for event in events if event["type"] == "action"]
         (error,) = [event for event in events if event["type"] == "error"]
         assert attempt["action"] == action and error["terminal"]
+        assert attempt["status"] == ("uncertain" if unanswered else "failed")
         assert gateway.summary()["model_ms"] is None
         assert gateway.summary()["speech_end_to_first_action_ms"] is None
         if client:
-            assert attempt["status"] == "uncertain"
             assert error["message"].startswith(
                 "执行 1 步后停止，最后一步：按下 Enter。"
             )
             assert "操作可能已完成" in error["message"]
         else:
-            assert attempt["status"] == "failed"
             assert "private text" not in error["message"]
             if unanswered:
                 assert error["message"].startswith(

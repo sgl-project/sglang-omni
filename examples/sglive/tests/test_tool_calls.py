@@ -1645,7 +1645,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                             await gateway.fast(action, 0)
                     last = gateway.broadcast.await_args.args[0]
                     if is_error:
-                        self.assertEqual(last["status"], "failed")
+                        self.assertEqual(last["type"], "action")
+                        self.assertEqual(last["status"], "uncertain")
                     else:
                         event = gateway.on_executor_event.await_args.args[0]
                         self.assertEqual(event["status"], "uncertain")
