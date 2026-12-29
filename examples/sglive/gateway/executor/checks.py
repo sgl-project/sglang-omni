@@ -581,7 +581,9 @@ class PageChecks:
                     "while(!fields.length&&n&&!n.matches?.('main,dialog,[role=dialog],[role=alertdialog]')&&"
                     "n.parentNode&&n.parentNode!==document.body&&n.parentNode!==document.documentElement)"
                     "{n=n.parentNode;fields=own(n)}}"
-                    "const draft=Array.from(new Set(fields),field=>[field,field.value??field.innerText??'']);"
+                    # Disabled fieldsets omit their controls from form submission without changing the visible text.
+                    "const draft=Array.from(new Set(fields),field=>[field,field.value??field.innerText??'',"
+                    "field.name,field.matches(':disabled')]);"
                     "const messages=draft.filter(([field])=>!field.matches(email));"
                     "const [field,text]=messages.length===1?messages[0]:[null,''];"
                     "return {b,form,label:t(b),field,text,draft}}"
@@ -974,8 +976,8 @@ class PageChecks:
                     unchanged = await self.answered(
                         current.evaluate(
                             "(now,old)=>!old||!!now&&now.b===old.b&&now.form===old.form&&now.label===old.label&&"
-                            "now.draft.length===old.draft.length&&now.draft.every(([field,text],i)=>"
-                            "field===old.draft[i][0]&&text===old.draft[i][1])",
+                            "now.draft.length===old.draft.length&&now.draft.every((row,i)=>"
+                            "row.every((value,j)=>value===old.draft[i][j]))",
                             self.send_buttons[-1][1],
                         )
                     )

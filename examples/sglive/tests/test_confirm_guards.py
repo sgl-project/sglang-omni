@@ -330,6 +330,8 @@ def test_send_rechecks_the_address_after_confirmation(recipient: str) -> None:
     "change",
     [
         "document.querySelector('textarea').value = 'Blue'",
+        "document.querySelector('textarea').name = 'note'",
+        "document.querySelector('fieldset').disabled = true",
         "document.querySelector('button').setAttribute('form', 'other')",
     ],
 )
@@ -352,7 +354,7 @@ def test_confirmation_cannot_send_a_changed_message(change: str) -> None:
             assert await runner.allowed({"action": "enter"}, None)
 
     run_on_page(
-        "<form><textarea>Red</textarea><button>Send</button></form><form id=other></form>",
+        "<form><fieldset><textarea name=body>Red</textarea></fieldset><button>Send</button></form><form id=other></form>",
         check,
     )
 
