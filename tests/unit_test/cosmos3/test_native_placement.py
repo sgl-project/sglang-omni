@@ -152,13 +152,14 @@ def test_generation_factory_rejects_cpu_before_native_startup(monkeypatch):
     from sglang_omni.native_generation.stage import create_generation_scheduler
     from sglang_omni.utils import device as device_utils
 
-    monkeypatch.setattr(current_platform, "device_type", "cuda")
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: False)
+    monkeypatch.setattr(current_platform, "device_type", "cpu")
     monkeypatch.setattr(
         device_utils,
         "resolve_concrete_device",
         lambda device, index: SimpleNamespace(index=None),
     )
-    with pytest.raises(ValueError, match="indexed accelerator"):
+    with pytest.raises(ValueError, match="SGLANG_USE_CPU_ENGINE=1"):
         create_generation_scheduler("checkpoint", device="cpu")
 
 
@@ -375,7 +376,7 @@ def test_reasoner_kv_pool_is_capped_on_cpu_only(
 
 
 def test_cpu_stage_starts_native_at_its_first_bind_group(monkeypatch):
-    monkeypatch.setattr(current_platform, "device_type", "cpu")
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: True)
     assert resolve_native_device_index("cpu", 1) == 0
 
 
