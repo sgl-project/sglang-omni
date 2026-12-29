@@ -8,14 +8,17 @@ import json
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from gateway.executor import browser, model, prompts
 from gateway.executor.executor import Executor
+from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
 from patching import patch_all
 from PIL import Image, ImageDraw
@@ -142,7 +145,10 @@ class Play:
             )
 
             async def execute(action: dict) -> None:
-                self.page.inputs.append(action)
+                if action["action"] == "wait":
+                    await runner.wait_still()
+                else:
+                    self.page.inputs.append(action)
 
             runner.execute = execute
             runner.may_act.set()
@@ -506,3 +512,124 @@ print(json.dumps([[len(urls) for urls in play.pictures()], play.bodies]))
     has_notes = screens == [1, 1, 1]
     for part in ("\\nnote TEXT", "without a note is lost", "Notes:", "HELD ONCE"):
         assert (part in sent) == has_notes, part
+
+
+def ticking(looks: int) -> tuple[Box, ...]:
+    return ((1200 + looks % 4 * 14, 10, 1208 + looks % 4 * 14, 26),)
+
+
+NEWS = (300, 500, 340, 516)
+
+
+class SleepTime:
+    """Time that passes only in a sleep, so that a slow machine gets as many looks as a fast one."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now_s = 0.0
+        clock = {**vars(time), "monotonic": lambda: self.now_s}
+        monkeypatch.setattr(browser, "time", SimpleNamespace(**clock))
+        loop = {**vars(asyncio), "sleep": self.sleep}
+        monkeypatch.setattr(browser, "asyncio", SimpleNamespace(**loop))
+
+    async def sleep(self, seconds: float) -> None:
+        self.now_s += seconds
+        await asyncio.sleep(0)
+
+
+def watch(monkeypatch, news_at: int, news: Box = NEWS) -> Play:
+    """Two waits in front of a clock that moves at every look, and something that comes with one of the looks."""
+    SleepTime(monkeypatch)
+
+    async def look(runner: Executor) -> ScreenSample:
+        return ScreenSample(await runner.screenshot())
+
+    monkeypatch.setattr(Executor, "until_still", look)
+    return Play(
+        monkeypatch,
+        ["wait", "wait", "done It came."],
+        lambda inputs, looks: picture(
+            90, ticking(looks) + ((news,) if looks >= news_at else ())
+        ),
+    )
+
+
+# The model has seen the third look when the second wait starts.
+@pytest.mark.parametrize("news_at", [4, 6, 12])
+@pytest.mark.parametrize("news", [NEWS, (1130, 10, 1160, 26)])
+def test_a_second_wait_lasts_until_something_happens(
+    monkeypatch, news_at: int, news: Box
+) -> None:
+    play = watch(monkeypatch, news_at, news).start()
+    assert play.runner.quiet_waits == 0 and len(play.bodies) == 3
+    assert play.page.looks > news_at
+
+
+def test_news_away_from_a_known_clock_ends_a_wait_at_once(monkeypatch) -> None:
+    play = watch(monkeypatch, news_at=12)
+    monkeypatch.setattr(browser, "WATCH_REST_S", 10)
+    play.start()
+    assert play.runner.quiet_waits == 0 and play.page.looks <= 14
+
+
+def test_a_clock_alone_does_not_end_a_wait(monkeypatch) -> None:
+    play = watch(monkeypatch, news_at=10**6)
+    play.start()
+    assert browser.time.monotonic() >= browser.WATCH_S[1]
+    assert play.runner.quiet_waits == 2
+
+
+def test_a_wait_after_an_action_is_a_first_wait_again(monkeypatch) -> None:
+    play = watch(monkeypatch, news_at=10**6)
+    play.replies[1:1] = ["click 300 300 Next"]
+    assert play.start().runner.quiet_waits == 1
+
+
+def test_a_first_wait_that_the_screen_moved_on_in_was_not_quiet(monkeypatch) -> None:
+    play = watch(monkeypatch, news_at=10**6)
+    play.replies[1:2] = []
+    play.page.draw = lambda inputs, looks: picture(90 if looks < 2 else 200)
+    assert play.start().runner.quiet_waits == 0
+
+
+class Uncompressed(ScreenSample):
+    """A step's screen on a Mac: the bitmap itself, while every look after it is a JPEG."""
+
+    @property
+    def comparison_image(self) -> Image.Image:
+        return Image.new("RGB", (1280, 800), "white")
+
+
+@pytest.mark.parametrize("may_act, quiet_waits", [(True, 2), (False, 0)])
+def test_a_watch_of_a_still_screen_is_quiet_unless_the_user_steps_in(
+    monkeypatch, may_act: bool, quiet_waits: int
+) -> None:
+    play = watch(monkeypatch, news_at=10**6)
+    play.page.draw = lambda inputs, looks: picture(90)
+
+    async def second_wait() -> int:
+        runner = Executor("", play.model, Tabs([play.page]), AsyncMock(), AsyncMock())
+        runner.seen, runner.quiet_waits = Uncompressed(picture(90)), 1
+        if may_act:
+            runner.may_act.set()
+        else:
+            runner.may_act.clear()
+        await runner.wait_still()
+        return runner.quiet_waits
+
+    assert asyncio.run(second_wait()) == quiet_waits
+
+
+def test_words_of_the_user_end_a_wait(monkeypatch) -> None:
+    play = watch(monkeypatch, news_at=10**6)
+    draw = play.page.draw
+
+    def speak(inputs: int, looks: int) -> bytes:
+        if looks == 10:
+            play.runner.clarifications.append(("Anything else?", "Skip it."))
+        else:
+            pass
+        return draw(inputs, looks)
+
+    play.page.draw = speak
+    play.start()
+    assert play.runner.quiet_waits == 0 and play.page.looks < 15
