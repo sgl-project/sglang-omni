@@ -260,6 +260,10 @@ func (host *meetingDemoHost) changeShortcutPrompt(path string) {
 	host.record("changeShortcutPrompt %s", path)
 }
 
+func (host *meetingDemoHost) setCardTint(color string) {
+	host.record("setCardTint %s", color)
+}
+
 func (host *meetingDemoHost) setPaletteColor(color string) {
 	host.record("setPaletteColor %s", color)
 }

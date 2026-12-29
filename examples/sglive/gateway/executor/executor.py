@@ -466,6 +466,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
+        self.annotated_in_run = False
         # A run that was cancelled between two looks leaves these.
         self.bad_replies, self.retry_note, self.has_more_room = 0, "", False
         self.retry_rows = ()
@@ -1155,17 +1156,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     recent_screen_actions = [rounds[-2]]
                 else:
                     pass
-                if (
-                    last_note.startswith("FAILED:")
-                    and previous_shot is not None
-                    and context == last_context
-                    and not change
-                    and classify_wait_change(previous_shot, sample, strong_only=True)
-                    is VisualChange.UNCHANGED
+                if failures_since_change and (
+                    previous_shot is None
+                    or context != last_context
+                    or change
+                    or classify_wait_change(previous_shot, sample, strong_only=True)
+                    is not VisualChange.UNCHANGED
                 ):
-                    failures_since_change += 1
-                else:
                     failures_since_change = 0
+                else:
+                    pass
                 last_context = context
                 previous_shot = sample
                 repeated_failure = (
@@ -1502,7 +1502,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     last_screen_tool_id = (
                                         call["id"] if isinstance(call, dict) else None
                                     )
-                                    if action["action"] in ENDS_STEP:
+                                    if action["action"] in ENDS_STEP and not (
+                                        DESKTOP and action["action"] == "annotate"
+                                    ):
                                         break
                                     started = time.perf_counter()
                                     continue
@@ -2354,7 +2356,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     status, message = "uncertain", client_message
                                 elif client_outcome != "done":
                                     raise PlaywrightError(client_message)
-                            elif MACOS and action["action"] != "wait":
+                            elif MACOS and action["action"] not in ("wait", "annotate"):
                                 if self.stopped.is_set() or not self.may_act.is_set():
                                     raise PlaywrightError(
                                         "Action interrupted by user input"
@@ -2571,9 +2573,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             successful_actions += 1
                             terminal_result_count = len(results)
                         if (
+                            status == "succeeded"
+                            and DESKTOP
+                            and action["action"] == "annotate"
+                        ):
+                            # Desktop overlays are excluded from screenshots, so a same-turn done needs no follow-up look.
+                            communication_results += 1
+                        if (
                             MACOS
                             and status == "succeeded"
-                            and action["action"] != "wait"
+                            and action["action"] not in ("wait", "annotate")
                         ):
                             settle_origin = action_origin
                             started = monotonic()
@@ -2632,6 +2641,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else:
                             pass
                         screen_action_history_indices.append(last_screen_history_index)
+                        failures_since_change = (
+                            failures_since_change + 1 if status == "failed" else 0
+                        )
                         last_screen_tool_id = (
                             call["id"] if isinstance(call, dict) else None
                         )
@@ -2755,7 +2767,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         # A field that was rebuilt can be another conversation's: nothing is sent before the next look.
                         if (
                             execution_method == "taskbar_button"
-                            or action["action"] in ENDS_STEP
+                            or (
+                                action["action"] in ENDS_STEP
+                                and not (DESKTOP and action["action"] == "annotate")
+                            )
                             or typed_in_rebuilt_field
                             or any(
                                 history_parts(history[-1])[1].startswith(word)
@@ -2855,7 +2870,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         communication_results += 1
                         previous_shot, clicked_at, needs_settle = None, None, False
                 elif len(results) == communication_results:
-                    previous_shot = None
+                    previous_shot = sample if failures_since_change else None
                 elif not last_screen_result:
                     last_screen_history_index = len(history) - 1
                     last_screen_tool_id = None

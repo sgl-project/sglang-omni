@@ -29,6 +29,7 @@ from common_tasks.core import (  # noqa: E402
     open_task,
     select_tasks,
 )
+from common_tasks.families import recall  # noqa: E402
 from common_tasks.report import (  # noqa: E402
     completion_verdict,
     show_completion,
@@ -676,6 +677,11 @@ ANSWERS = [
     ("office.find_invoice", "Harbor Print was $460, Harbor Paint $640.", False),
     ("commerce.closing_time", "周六营业到 22时30分。", True),
     ("commerce.closing_time", "周六开到晚间10点半。", True),
+    ("commerce.closing_time", "周六营业到二十二点三十五分。", False),
+    ("commerce.closing_time", "周六二十二点三十分打烊", True),
+    ("commerce.closing_time", "星期六二十二点三十分", True),
+    ("commerce.closing_time", "周六二十二点三十五分打烊", False),
+    ("commerce.closing_time", "星期六二十二点三十五分", False),
     ("commerce.closing_time", "10:30 AM 到 9:00 PM。", False),
     ("research.article_fact", "4.50 litres", True),
     ("research.article_fact", "Tomato pot - 4.50 litres", True),
@@ -690,8 +696,12 @@ ANSWERS = [
     ("research.chart_peak", "7月18日，17.30 度。", True),
     ("research.chart_peak", "18号，17.300kWh。", True),
     ("research.chart_peak", "7月18日，17.301 度。", False),
+    ("research.chart_peak", "七月十八日，用了十七点三度。", True),
+    ("research.chart_peak", "七月十八日，用了二十七点三度。", False),
+    ("research.chart_peak", "七月十八日，用了十七点三五度。", False),
     ("research.chart_peak", "7月19日，17.30 度。", False),
     ("research.recipe_orders", "小火炖 1 个半小时。", True),
+    ("research.recipe_orders", "小火炖一百九十分钟。", False),
     ("research.recipe_orders", "要炖 90 分钟，不是页面上说的 30 分钟。", True),
     ("research.recipe_orders", "小火炖 30 分钟，不是 90 分钟。", False),
     ("comms.open_invitation", "Marcus Bell has not, but Omar and Tom have.", True),
@@ -717,11 +727,18 @@ ANSWERS = [
 
 
 def test_answers_are_judged_by_what_they_say() -> None:
+    seeded_answers = {
+        reference.source: reference.earlier.answer for reference in recall.REFERENCES
+    }
+    cases = ANSWERS + [
+        (task.id, seeded_answers[task.source], False) for task in recall.TASKS
+    ]
+
     async def judge_all() -> list[tuple[str, str, bool]]:
         found = []
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch()
-            for task_id, answer, _ in ANSWERS:
+            for task_id, answer, _ in cases:
                 (task,) = select_tasks("", task_id)
                 async with open_task(browser, task) as env:
                     env.answer = answer
@@ -729,7 +746,7 @@ def test_answers_are_judged_by_what_they_say() -> None:
             await browser.close()
         return found
 
-    assert asyncio.run(judge_all()) == ANSWERS
+    assert asyncio.run(judge_all()) == cases
 
 
 def test_held_keys_select_several_files() -> None:
@@ -1217,6 +1234,9 @@ def test_step_tokens_require_a_unique_record_even_for_a_cancelled_draft(
         ("4.5 litres", "4.500", True),
         ("4.501 or 4.50.1 or 4.50:30", "4.5", False),
         ("一共３件", "3", True),
+        ("周六22:30打烊。", "22:30", True),
+        ("十七点三零度", "十七点三", True),
+        ("十七点三零五度", "十七点三", False),
         ("112 or 12.5 or 12:30", "12", False),
         ("Dinner is at 7:30 PM.", "7:30 pm", True),
         ("It is Mondays only", "monday", False),

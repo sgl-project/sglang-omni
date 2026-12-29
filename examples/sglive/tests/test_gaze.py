@@ -112,3 +112,18 @@ class GazeTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("刚才那里 to previous" in task, expected)
             self.assertNotIn("gaze", str(gateway.memory.lines()))
             run.reset_mock()
+
+        gateway.input_target = target
+        page.foreground.return_value = target
+        # Typed input can replace speech while recognition is pending.
+        gateway.pending_text = "typed replacement"
+        gateway.pending_text_received = None
+        gateway.pending = asyncio.create_task(
+            gateway.handle_utterance(b"audio", None, final)
+        )
+        await gateway.pending
+        run.assert_awaited_once()
+        task = run.await_args.args[0]
+        self.assertIn("typed replacement", task)
+        self.assertNotIn("current (80%, 20%)", task)
+        self.assertNotIn("previous (10%, 50%)", task)

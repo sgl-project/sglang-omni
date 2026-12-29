@@ -170,7 +170,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if old.Overlay != new.Overlay || old.Appearance.Scale != new.Appearance.Scale {
 		a.overlayStyleChanged()
 	}
-	if old.Appearance.Palette != new.Appearance.Palette {
+	if old.Appearance.Palette != new.Appearance.Palette || old.Appearance.CardTint != new.Appearance.CardTint {
 		a.invalidatePaletteOverlays()
 	}
 	if old.Appearance.Font != new.Appearance.Font {
@@ -245,7 +245,7 @@ func (a *app) settingsShown(sub string) {
 	case "/models":
 		a.modelsShown() // models_memory.go
 	case "/appearance":
-		a.colorEditorOpen = false
+		a.colorEditorOpen, a.cardEditorOpen = false, false
 	case "/permissions":
 		a.recheckPermissions() // permissions.go
 	case "/audio":

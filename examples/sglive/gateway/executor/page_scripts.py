@@ -465,16 +465,42 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
   function locate(text) {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     const nodes = [];
+    const shown = new WeakMap();
+    const hiddenInDetails = (el) => {
+      for (let d = el.closest("details:not([open])"); d; d = d.parentElement?.closest("details:not([open])")) {
+        const sum = d.querySelector(":scope > summary");
+        if (!sum || !sum.contains(el)) return true;
+      }
+      return false;
+    };
+    const isVisible = (el) => {
+      if (!el) return false;
+      let ok = shown.get(el);
+      if (ok !== undefined) return ok;
+      if (hiddenInDetails(el)) ok = false;
+      else {
+        let box = el;
+        while (box && getComputedStyle(box).display === "contents") box = box.parentElement;
+        ok =
+          !!box &&
+          (box === el
+            ? el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+            : getComputedStyle(el).visibility === "visible" && box.checkVisibility({ opacityProperty: true }));
+      }
+      shown.set(el, ok);
+      return ok;
+    };
     let str = "";
     let previousBlock;
     for (let n; (n = walker.nextNode());) {
       if (n.nodeType === Node.ELEMENT_NODE) {
-        if (n.tagName === "BR") previousBlock = null;
+        if (n.tagName === "BR" && isVisible(n)) previousBlock = null;
         continue;
       }
-      if (!n.data || n.parentElement.closest("script,style,noscript,[hidden],template")) continue;
+      const el = n.parentElement;
+      if (!n.data || !isVisible(el)) continue;
       // Preserve words split by inline formatting, but not words across paragraphs.
-      let block = n.parentElement;
+      let block = el;
       while (block !== document.body && ["inline", "contents"].includes(getComputedStyle(block).display))
         block = block.parentElement;
       if (nodes.length && block !== previousBlock) str += " ";
@@ -496,7 +522,6 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
       const a = nodes[index];
       while (nodes[index + 1]?.start < end) index++;
       const b = nodes[index];
-      if (!a.n.parentElement.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
       const range = new Range();
       range.setStart(a.n, i - a.start);
       range.setEnd(b.n, end - b.start);
@@ -507,7 +532,7 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
   }
 
   function lines(range) {
-    const result = [];
+    let result = [];
     for (const r of range.getClientRects()) {
       if (!r.width || !r.height) continue;
       const prev = result.at(-1);
@@ -521,6 +546,23 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
         prev.right = Math.max(prev.right, r.right);
         prev.h = Math.max(prev.h, r.height);
       } else result.push({ left: r.left, right: r.right, y: r.top + r.height / 2, h: r.height });
+    }
+    // Range rectangles include text scrolled out of an overflow container.
+    const common = range.commonAncestorContainer;
+    let parent = common.nodeType === Node.ELEMENT_NODE ? common : common.parentElement;
+    for (; parent && parent !== document.body && result.length; parent = parent.parentElement) {
+      const { overflowX, overflowY, display } = getComputedStyle(parent);
+      if (display === "inline" || display === "contents") continue;
+      if (overflowX === "visible" && overflowY === "visible") continue;
+      const box = parent.getBoundingClientRect();
+      if (overflowY !== "visible") result = result.filter((r) => r.y >= box.top && r.y <= box.bottom);
+      if (overflowX !== "visible") {
+        for (const row of result) {
+          row.left = Math.max(row.left, box.left);
+          row.right = Math.min(row.right, box.right);
+        }
+        result = result.filter((r) => r.left < r.right);
+      }
     }
     return result;
   }
@@ -546,6 +588,7 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
     observer.observe(document.body);
     // Reflow can move a range without resizing the body. The overlay lives outside it.
     mutations = new MutationObserver(schedule);
+    mutations.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
     mutations.observe(document.body, {
       subtree: true,
       childList: true,
@@ -561,6 +604,8 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
 
   function render() {
     frame = 0;
+    // Range coordinates already include the page's CSS zoom.
+    host.style.setProperty("zoom", 1 / document.documentElement.currentCSSZoom, "important");
     const content = document.createDocumentFragment();
     const width = document.documentElement.clientWidth;
     const height = innerHeight;

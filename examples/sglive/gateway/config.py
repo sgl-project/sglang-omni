@@ -189,6 +189,11 @@ class Settings(BaseModel):
         "include calibrated gaze locations in macOS desktop vision requests",
     )
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
+    annotate: bool = option(
+        False,
+        "screen",
+        "let the model draw on-screen highlights, circles and arrows in desktop mode",
+    )
     client_screen: bool = option(
         False,
         "screen",
