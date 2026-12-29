@@ -240,6 +240,19 @@ def test_cpu_kv_pool_covers_the_running_requests(
     assert resolved.get("max_total_tokens") == expected_tokens
 
 
+def test_cpu_engine_refuses_float32_before_loading_weights(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        engine_builder, "resolved_view", lambda server_args: server_args
+    )
+    builder = MingTtsEngineBuilder()
+
+    builder.validate_before_infrastructure(SimpleNamespace(dtype="bfloat16"))
+    with pytest.raises(ValueError, match="requires a bfloat16 tts_engine"):
+        builder.validate_before_infrastructure(SimpleNamespace(dtype="float32"))
+
+
 def test_cpu_audio_decode_stage_streams_and_decodes_float32(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

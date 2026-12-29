@@ -7,6 +7,7 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from transformers import PretrainedConfig
 
 from sglang_omni.model_runner.model_worker import ModelWorker
@@ -222,6 +223,19 @@ class MingTtsEngineBuilder(TtsEngineBuilder["MingTTSSGLangRequestData"]):
         ):
             overrides["max_total_tokens"] = (
                 int(overrides["max_running_requests"]) * self.context_length
+            )
+        else:
+            pass
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        super().validate_before_infrastructure(server_args)
+        if current_platform.is_cpu() and resolved_view(server_args).dtype in (
+            "float",
+            "float32",
+        ):
+            raise ValueError(
+                "Ming-Omni-TTS on CPU requires a bfloat16 tts_engine because "
+                "SGLang's CPU RMSNorm kernel has no float32 path. Set dtype=bfloat16."
             )
         else:
             pass
