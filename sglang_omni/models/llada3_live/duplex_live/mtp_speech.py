@@ -1,0 +1,345 @@
+"""Isolated MTP sessions sharing stage engines behind the speech HTTP API."""
+
+import asyncio
+import base64
+import concurrent.futures
+import gc
+import os
+import queue
+import threading
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from .mapped_tts import MappedTTS
+from .mtp_runtime import OnlineInput, SpeechCancelled, load_reference
+from .talker_instruct import PRIORITIES, select_instruct
+
+
+@dataclass
+class Speech:
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    events: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=256))
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    samples: int = 0
+    input_done: bool = False
+    done: bool = False
+    mapped: object = None
+
+
+class MTPIngress:
+    def __init__(self, service, sid, byte_table):
+        self.job = service.jobs[sid]
+
+    async def push(self, ids):
+        try:
+            self.job.input.packets.put_nowait(ids)
+        except queue.Full as error:
+            raise ValueError("MTP input queue full") from error
+
+    async def finish(self):
+        try:
+            self.job.input.packets.put_nowait(None)
+        except queue.Full as error:
+            raise ValueError("MTP input queue full") from error
+
+
+class MTPSpeech:
+    def __init__(self):
+        self.model_package = os.environ["DUPLEX_MTP_MODEL"]
+        self.backend = os.getenv("DUPLEX_MTP_RUNTIME", "sglang")
+        if self.backend not in ("torch", "sglang"):
+            raise ValueError("DUPLEX_MTP_RUNTIME must be torch or sglang")
+        self.batch_adapters = {}
+        self.batch_wait_ms = float(os.environ.get("DUPLEX_MTP_BATCH_WAIT_MS", "1"))
+        if not 0 <= self.batch_wait_ms <= 10:
+            raise ValueError("DUPLEX_MTP_BATCH_WAIT_MS must be between 0 and 10")
+        reference = (
+            Path(__file__).resolve().parents[2] / "src/talker/infer_reindex.py"
+        )
+        self.reference = load_reference(
+            os.environ.get("DUPLEX_MTP_REFERENCE") or reference
+        )
+        self.jobs = {}
+        self.cleanup_tasks = set()
+        self.speaker = os.getenv("DUPLEX_TALKER_SPEAKER", "llada_female")
+        self.mapper = MappedTTS(MTPIngress)
+        self.slots = int(os.environ.get("DUPLEX_TTS_SLOTS_PER_WORKER", "2"))
+        if self.backend == "torch":
+            self.slots = 1  # One eager stream per worker.
+        if not 1 <= self.slots <= 8:
+            raise ValueError("DUPLEX_TTS_SLOTS_PER_WORKER must be 1 through 8")
+        self.executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=self.slots, thread_name_prefix="mtp"
+        )
+        self.runtime = None
+        self.text_tokenizer = None
+        self.total_steps = self.total_sessions = self.total_eos = self.failures = 0
+        self.total_prefills = 0
+        self.last_metrics = {}
+
+    def initialize(self):
+        import torch
+
+        accelerated = self.backend == "sglang"
+        torch.set_num_threads(
+            1 if accelerated else int(os.getenv("DUPLEX_MTP_THREADS", "6"))
+        )
+        engine_options = dict(
+            backend=self.backend,
+            device="cuda" if accelerated else os.getenv("DUPLEX_MTP_DEVICE", "cpu"),
+        )
+        self.pin_first_frames = int(os.getenv("DUPLEX_MTP_PIN_FIRST_FRAMES", "4"))
+        if not 1 <= self.pin_first_frames <= 4:
+            raise ValueError("DUPLEX_MTP_PIN_FIRST_FRAMES must be 1 through 4")
+        config = self.reference.ReindexConfig(pin_first_frames=self.pin_first_frames)
+        stride = int(os.getenv("DUPLEX_MTP_REINDEX_STRIDE", "0"))
+        if stride < 0:
+            raise ValueError("DUPLEX_MTP_REINDEX_STRIDE must be nonnegative")
+        if stride:
+            if not hasattr(config, "reindex_stride"):
+                raise ValueError("MTP runtime does not support intra-segment reindex")
+            config.reindex_stride = stride
+        self.runtime = self.reference.LLaDA3LiveTalker(
+            self.model_package, config=config, **engine_options
+        )
+        from tokenizers import Tokenizer
+
+        # Keep ordinary speech encoding independent of the HF tokenizer used
+        # for cached instruction prefixes. Literal special-token spellings in
+        # speech remain ordinary bytes; concurrent speech cannot change prefix
+        # tokenization options on the shared delivery tokenizer.
+        self.text_tokenizer = Tokenizer.from_str(
+            self.runtime.rt.tokenizer.backend_tokenizer.to_str()
+        )
+        self.text_tokenizer.no_padding()
+        self.text_tokenizer.no_truncation()
+        self.text_tokenizer.encode_special_tokens = True
+        if self.backend == "torch":
+            self.pin_first_frames = 0
+            self.runtime.rt.prewarm(self.speaker, "chinese", "")
+            return
+        from .mtp_sglang import attach_sglang
+
+        self.batch_adapters = attach_sglang(
+            self.runtime.rt, self.slots, self.batch_wait_ms
+        )
+        # Cache all supported instruction prefixes before admitting callers.
+        for language in ("chinese", "english"):
+            for instruct in ("", *PRIORITIES):
+                self.runtime.rt.prewarm(self.speaker, language, instruct)
+        # Warm both languages and all first-frame graphs before accepting calls.
+        for language, text in [
+            ("chinese", "你好，语音服务已准备好。"),
+            ("english", "Hello, the speech service is ready."),
+        ]:
+            for _ in range(2):
+                _, metrics = self.runtime.synthesize(
+                    text, language=language, speaker=self.speaker
+                )
+                if not metrics.get("eos") or metrics.get("silence_early_stops"):
+                    raise RuntimeError(f"MTP warmup failed: {metrics}")
+        for adapter in self.batch_adapters.values():
+            adapter.warm()
+        if self.batch_adapters:
+            torch.cuda.empty_cache()
+
+    async def start(self):
+        await asyncio.get_running_loop().run_in_executor(self.executor, self.initialize)
+        if self.backend == "sglang":
+            # Move the initial full heap scan off the audio path, as in the
+            # frontend process. Session objects remain subject to normal GC.
+            gc.collect()
+            gc.freeze()
+
+    def health(self):
+        active = sum(not j.done for j in self.jobs.values())
+        graphs = sum(a.health()["cuda_graphs"] for a in self.batch_adapters.values())
+        return {
+            "ready": self.runtime is not None,
+            "backend": f"mtp-llada-live-{self.backend}",
+            "model": "LLaDA-Live Talker (MTP)",
+            "model_package": self.model_package,
+            "speaker": self.speaker,
+            "sample_rate": 24000,
+            "token_transport": "llada_live_ids",
+            "active": active,
+            "normalization": "streaming text normalization and incremental BPE",
+            "text_tokenization": "one-token tail; immediate first token; 500ms idle bound",
+            "instruct_policy": "one label: dialect > emotion > style; first peer wins",
+            "engine": {
+                "active_sessions": active,
+                "frontend_active_sessions": active,
+                "active_slots": active,
+                "free_slots": self.slots - active,
+                "pin_first_frames": self.pin_first_frames,
+                "total_steps": self.total_steps,
+                "total_prefills": self.total_prefills,
+                "prefix_cache_entries": (
+                    len(self.runtime.rt.prefix_cache) if self.runtime else 0
+                ),
+                "total_sessions": self.total_sessions,
+                "total_eos": self.total_eos,
+                "decode_cuda_graph": {
+                    "enabled": self.backend == "sglang",
+                    "cached_graphs": graphs,
+                    "failures": 0,
+                },
+                "execution_failures": self.failures,
+                "slots_per_worker": self.slots,
+                "batching": {
+                    name: adapter.health()
+                    for name, adapter in self.batch_adapters.items()
+                },
+                "max_batch_size": self.slots if self.batch_adapters else 1,
+                "steady_max_batch_size": min(self.slots, 4)
+                if self.batch_adapters
+                else 1,
+                "reindex_stride": (
+                    getattr(self.runtime.config, "reindex_stride", 0)
+                    if self.runtime
+                    else 0
+                ),
+                "batch_wait_ms": self.batch_wait_ms if self.batch_adapters else 0,
+                "graph_scope": (
+                    "SRT talker and acoustic decode buckets"
+                    if self.backend == "sglang"
+                    else "none"
+                ),
+                "last_metrics": self.last_metrics,
+            },
+        }
+
+    async def create(self, language="chinese", attributes=None):
+        instruct = select_instruct(attributes)
+        if sum(not j.done for j in self.jobs.values()) >= self.slots:
+            from fastapi import HTTPException
+
+            raise HTTPException(429, "MTP synthesis slots busy")
+        j = Speech()
+        j.cancelled = threading.Event()
+        j.input = OnlineInput(
+            self.mapper.router.qwen_bytes,
+            j.cancelled,
+            language,
+            self.reference,
+            self.text_tokenizer,
+        )
+        self.jobs[j.id] = j
+        j.mapped = self.mapper.session(self, j.id)
+        loop = asyncio.get_running_loop()
+        j.future = loop.run_in_executor(
+            self.executor, self.run, j, language, instruct, loop
+        )
+        return j
+
+    def run(self, j, language, instruct, loop):
+        import torch
+
+        def emit(event):
+            j.input.check_cancelled()
+            future = asyncio.run_coroutine_threadsafe(j.events.put(event), loop)
+            try:
+                while True:
+                    try:
+                        future.result(timeout=0.05)
+                        return
+                    except concurrent.futures.TimeoutError:
+                        j.input.check_cancelled()
+            except BaseException:
+                future.cancel()
+                raise
+
+        metrics = {}
+        self.total_sessions += 1
+        try:
+            with torch.inference_mode():
+                for pcm in self.runtime.synthesize_units(
+                    j.input,
+                    language=language,
+                    speaker=self.speaker,
+                    instruct=instruct,
+                    stats_out=metrics,
+                ):
+                    j.input.check_cancelled()
+                    pcm = np.asarray(pcm, dtype="<f4")
+                    if len(pcm) != 1920 or not np.isfinite(pcm).all():
+                        raise RuntimeError("MTP returned invalid PCM frame")
+                    j.samples += len(pcm)
+                    self.total_steps += 1
+                    emit(
+                        {
+                            "type": "audio",
+                            "speech_id": j.id,
+                            "sample_rate": 24000,
+                            "samples": len(pcm),
+                            "audio_samples_end": j.samples,
+                            "pcm_f32_base64": base64.b64encode(pcm.tobytes()).decode(),
+                        }
+                    )
+            metrics["natural_eos"] = bool(
+                metrics.get("eos") and not metrics.get("silence_early_stops")
+            )
+            metrics.update(
+                instruct=instruct,
+                normalized_packets=j.input.normalized_packets,
+                tn_applied=bool(j.input.normalized_packets),
+                tn_ms=round(j.input.tn_ms, 3),
+                tokenization=j.input.token_stream.metrics(),
+            )
+            self.last_metrics = metrics
+            self.total_prefills += not metrics.get("prefix_cache_hit", False)
+            if not j.input_done or not metrics.get("eos") or not j.samples:
+                raise RuntimeError(f"MTP incomplete output: {metrics}")
+            self.total_eos += 1
+            emit(
+                {
+                    "type": "done",
+                    "speech_id": j.id,
+                    "audio_samples": j.samples,
+                    "metrics": metrics,
+                }
+            )
+        except SpeechCancelled:
+            pass
+        except Exception as error:
+            self.failures += 1
+            if not j.cancelled.is_set():
+                emit(
+                    {
+                        "type": "error",
+                        "speech_id": j.id,
+                        "reason": str(error),
+                        "metrics": metrics,
+                    }
+                )
+        finally:
+            # A slot remains reserved until its GPU thread has really returned.
+            loop.call_soon_threadsafe(setattr, j, "done", True)
+
+    async def cancel(self, rid):
+        j = self.jobs.get(rid)
+        if j is None:
+            return
+        async with j.lock:
+            j.cancelled.set()
+            await asyncio.shield(j.future)
+            j.done = True
+            self.jobs.pop(rid, None)
+            while not j.events.empty():
+                j.events.get_nowait()
+            j.events.put_nowait({"type": "cancelled", "speech_id": rid})
+
+    async def close_stream(self, rid):
+        task = asyncio.create_task(self.cancel(rid))
+        self.cleanup_tasks.add(task)
+        task.add_done_callback(self.cleanup_tasks.discard)
+        await asyncio.shield(task)
+
+    async def stop(self):
+        await asyncio.gather(*(self.close_stream(rid) for rid in list(self.jobs)))
+        for adapter in self.batch_adapters.values():
+            await asyncio.to_thread(adapter.stop)
+        self.executor.shutdown(wait=True)

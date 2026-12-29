@@ -1,0 +1,99 @@
+{
+  "tools": [
+    {
+      "function": {
+        "description": "为新的独立工作创建后台任务。创建成功后回执返回 task_id，后续更新、查询和控制沿用该标识。",
+        "name": "start_task",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "goal": {
+              "description": "后台可独立理解的任务说明，完整传递已知目标、资料和用户约束，不补造信息或扩大授权。",
+              "type": "string"
+            }
+          },
+          "required": [
+            "goal"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "沿用原 task_id，更新任务要求、补充资料或转交用户对后台问题的答复。通过 control_task 暂停的任务仍可更新，更新不会解除暂停。",
+        "name": "update_task",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "goal": {
+              "description": "后台可独立理解的完整任务说明，用于替换原 goal。合并新信息，保留仍有效的已知目标、资料和用户约束，不补造信息或扩大授权。",
+              "type": "string"
+            },
+            "task_id": {
+              "description": "要更新的任务标识。",
+              "type": "string"
+            }
+          },
+          "required": [
+            "task_id",
+            "goal"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "读取单个任务当前已知的状态、进展和已有结果，不触发执行；已有信息足够时无需查询。有结果时提供具体内容或可用产物引用；待用户回答的问题、结果适用范围和影响推进的限制按实际情况说明。",
+        "name": "inspect_task",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "task_id": {
+              "description": "要查询的单个任务标识。",
+              "type": "string"
+            }
+          },
+          "required": [
+            "task_id"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "暂停、恢复或取消指定任务，回执返回操作生效后的结果；这些控制操作不写入业务 goal。",
+        "name": "control_task",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "description": "pause：暂停任务并保留进展。\nresume：仅在任务已确认暂停且用户明确要求恢复时，按最新要求继续执行。\ncancel：取消任务，停止后续执行；已产生的修改或结果会保留。如需重新开展，使用 start_task 创建新任务。",
+              "enum": [
+                "pause",
+                "resume",
+                "cancel"
+              ],
+              "type": "string"
+            },
+            "task_id": {
+              "description": "要控制的任务标识。",
+              "type": "string"
+            }
+          },
+          "required": [
+            "task_id",
+            "action"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    }
+  ]
+}
