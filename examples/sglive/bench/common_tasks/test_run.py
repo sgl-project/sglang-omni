@@ -29,6 +29,7 @@ from common_tasks.core import (  # noqa: E402
     open_task,
     select_tasks,
 )
+from common_tasks.families import recall  # noqa: E402
 from common_tasks.report import (  # noqa: E402
     completion_verdict,
     show_completion,
@@ -726,8 +727,12 @@ ANSWERS = [
 
 
 def test_answers_are_judged_by_what_they_say() -> None:
-    (invitation,) = select_tasks("", "recall.open_invitation")
-    cases = [*ANSWERS, (invitation.id, invitation.history[-1].answer, False)]
+    seeded_answers = {
+        reference.source: reference.earlier.answer for reference in recall.REFERENCES
+    }
+    cases = ANSWERS + [
+        (task.id, seeded_answers[task.source], False) for task in recall.TASKS
+    ]
 
     async def judge_all() -> list[tuple[str, str, bool]]:
         found = []
