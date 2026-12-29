@@ -266,6 +266,13 @@ INNERMOST_JS = (
     "([x,y])=>{const find=root=>x===undefined?root.activeElement:root.elementFromPoint(x,y);let e=find(document);"
     "for(let h;e?.shadowRoot&&(h=find(e.shadowRoot))&&h!==e;)e=h;return e}"
 )
+# Translate a viewport point into an iframe's inner viewport, accounting for scale, border, and CSS padding.
+FRAME_POINT_JS = (
+    "(frame,[x,y])=>{const rect=frame.getBoundingClientRect(),style=getComputedStyle(frame);"
+    "if(!rect.width||!rect.height||!frame.offsetWidth||!frame.offsetHeight)return null;"
+    "return [(x-rect.left)*frame.offsetWidth/rect.width-frame.clientLeft-(parseFloat(style.paddingLeft)||0),"
+    "(y-rect.top)*frame.offsetHeight/rect.height-frame.clientTop-(parseFloat(style.paddingTop)||0)]}"
+)
 # Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
 BUTTONS = "button,a,input[type=submit],input[type=button],input[type=image],input[type=reset],[role=button]"
 # Note (shichangs): Clicking a label activates its control, but clicking a link inside the label does not.
@@ -335,7 +342,10 @@ PAGE_LINES_JS = (
 )
 # The kind of control that a click gave the focus to, and where a slider stands, as numbers only: a page must not write into the prompt.
 CLICKED_CONTROL_JS = (
-    "point=>{const e=document.activeElement,hit=document.elementFromPoint(...point);if(!e?.contains(hit))return null;"
+    "point=>{let root=document,e=document.activeElement,hit=document.elementFromPoint(...point);const roots=[];"
+    "while(e&&e===hit&&e.shadowRoot){const next=e.shadowRoot.activeElement,over=e.shadowRoot.elementFromPoint(...point);"
+    "if(!next||!over)break;root=e.shadowRoot;roots.push(root);e=next;hit=over}"
+    "if(!e?.contains(hit))return null;"
     "const slider=(now,low,high)=>['slider',`${+now} (${+(low||0)} to ${+(high||100)})`];"
     "if(e.matches('input[type=range]'))return slider(e.value,e.min,e.max);"
     "if(e.matches('[role=slider][aria-valuenow]'))return slider(e.ariaValueNow,e.ariaValueMin,e.ariaValueMax);"
@@ -344,16 +354,22 @@ CLICKED_CONTROL_JS = (
     "getComputedStyle(hit).webkitUserModify!=='read-only'&&"
     "hit.checkVisibility({opacityProperty:true,visibilityProperty:true})&&"
     f"!hit.closest('{CONTROLS},summary,[role=link],[role=slider],[aria-readonly=true i],[aria-disabled=true i]')){{"
-    "const caret=document.caretPositionFromPoint?.(...point),selection=getSelection();"
+    "const caret=roots.length?document.caretPositionFromPoint?.(...point,{shadowRoots:roots}):document.caretPositionFromPoint?.(...point);"
+    "const selection=root.getSelection?.()||getSelection();"
     "if(caret&&selection?.isCollapsed&&e.contains(caret.offsetNode)&&"
     "selection.focusNode===caret.offsetNode&&selection.focusOffset===caret.offset)return ['editor','']}"
     "return null}"
 )
 
-# Note (Jiaxin Deng): each command of the path is sampled on its own, so its corners stay sharp.
-STROKES_JS = """d=>{const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+# Note (Jiaxin Deng): each segment is sampled on its own, so corners stay sharp, also where the letter is not repeated. Lengths start
+# again at each M, as rounding in a longer path moved the points, and a path that came in parts was drawn differently.
+STROKES_JS = r"""d=>{const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+const counts={M:2,L:2,H:1,V:1,C:6,S:4,Q:4,T:2},number=/[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?/gi,parts=[];
+for(let [command,name] of d.matchAll(/([a-df-z])[^a-df-z]*/gi)){const count=counts[name.toUpperCase()],values=command.match(number)||[];
+if(!count)parts.push(command);else for(let i=0;i+count<=values.length;i+=count){parts.push(name+values.slice(i,i+count).join(' '));
+name={M:'L',m:'l'}[name]||name}}
 const at=length=>{const p=path.getPointAtLength(length);return [p.x,p.y]};const strokes=[];let data='',from=0;
-for(const part of d.match(/[a-df-z][^a-df-z]*/gi)||[]){data+=part;path.setAttribute('d',data);const to=path.getTotalLength();
+for(const part of parts){if(part[0]==='M'){data='';from=0}data+=part;path.setAttribute('d',data);const to=path.getTotalLength();
 if(/m/i.test(part[0]))strokes.push([]);const stroke=strokes.at(-1);if(to>from){if(!stroke.length)stroke.push(at(from+.01));
 const steps=Math.ceil((to-from)/Math.max(4,Math.min(16,(to-from)/12)));
 for(let i=1;i<=steps;i++)stroke.push(at(from+(to-from)*i/steps));from=to}}return strokes.filter(s=>s.length)}"""
@@ -371,6 +387,18 @@ ON_AREA_JS = (
 OPEN_SELECT_JS = (
     "e=>{for(let root=e?.getRootNode()||document;root;root=root.host?.getRootNode()){"
     "const field=root.querySelector('select:is(:open)');if(field||root===document)return field}}"
+)
+ANY_OPEN_SELECT_JS = (
+    "()=>{const find=root=>{const found=root.querySelector('select:is(:open)');"
+    "if(found)return found;for(const element of root.querySelectorAll('*')){"
+    "if(element.shadowRoot){const nested=find(element.shadowRoot);if(nested)return nested}}"
+    "return null};return find(document)}"
+)
+# The document and where all such areas under a point are. The page may have moved if the first one is not among them later.
+# Note (Jiaxin Deng): whiteboards change the address and add a layer with each stroke, so neither means that the page moved.
+AREA_PLACES_JS = (
+    f"p=>{{{BIG_JS}const areas=document.elementsFromPoint(...p).map(n=>n.closest('canvas,svg')).filter(n=>n&&big(n));"
+    "return [performance.timeOrigin,areas.map(n=>n.getBoundingClientRect()).map(r=>[r.x,r.y,r.width,r.height])]}"
 )
 # Which of draw, hold and select the page needs. The names of buttons that show only a picture count as its words.
 OFFERS_JS = (
@@ -406,10 +434,270 @@ PRESS_TARGET_JS = (
     f".find(control=>control.form===form):up(e,'{BUTTONS}')||made(e);"
     "return {target,form}};"
 )
-# The email addresses in the text fields next to a button: those in the smallest part of the page that has the button and a field.
 ADDRESSES_JS = (
-    f"e=>{{const s='{TEXT_INPUTS}:not([type=submit]):not([type=password])';"
-    "let n=e;while(n&&!n.querySelector(s))n=n.parentElement;"
-    "return [...n?.querySelectorAll(s)||[]].filter(f=>f.checkVisibility())"
+    f"e=>{{{ANCESTOR_JS}{BUTTON_LABEL_JS}const s='{TEXT_INPUTS}:not([type=submit]):not([type=password])';"
+    f"const control=buttonLabel(e)?.control||up(e,'{BUTTONS},input,textarea,select');"
+    "const form=control?.form;let fields;"
+    "if(form)fields=[...Reflect.get(HTMLFormElement.prototype,'elements',form)].filter(f=>f.matches(s));"
+    "else{let n=e;while(n&&!n.querySelector(s))n=n.parentElement;fields=[...n?.querySelectorAll(s)||[]]}"
+    "return fields.filter(f=>f.checkVisibility())"
     '.flatMap(f=>f.value.match(/[^\\s,;<>"]+@[^\\s,;<>"]+/g)||[])}'
 )
+
+ANNOTATE_JS = r"""({ kind, text, note }) => {
+  const slot = Symbol.for("sglive.annotations");
+  if (kind === "clear") {
+    window[slot]?.clear();
+    return;
+  }
+  if (window[slot]) return window[slot].mark(kind, text, note);
+  const key = "sglive-ink";
+  const records = [];
+  let frame = 0,
+    host,
+    sheet,
+    layer,
+    observer,
+    mutations,
+    events,
+    marks;
+
+  function locate(text) {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    const nodes = [];
+    let str = "";
+    let previousBlock;
+    for (let n; (n = walker.nextNode());) {
+      if (n.nodeType === Node.ELEMENT_NODE) {
+        if (n.tagName === "BR") previousBlock = null;
+        continue;
+      }
+      if (!n.data || n.parentElement.closest("script,style,noscript,[hidden],template")) continue;
+      // Preserve words split by inline formatting, but not words across paragraphs.
+      let block = n.parentElement;
+      while (block !== document.body && ["inline", "contents"].includes(getComputedStyle(block).display))
+        block = block.parentElement;
+      if (nodes.length && block !== previousBlock) str += " ";
+      previousBlock = block;
+      nodes.push({ n, start: str.length });
+      str += n.data;
+    }
+    const words = text
+      .trim()
+      .split(/\s+/)
+      .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    if (!words[0]) throw Error("Empty text");
+    const pattern = new RegExp(words.join("\\s+"), "g");
+    let index = 0;
+    for (const match of str.matchAll(pattern)) {
+      const i = match.index,
+        end = i + match[0].length;
+      while (nodes[index + 1]?.start <= i) index++;
+      const a = nodes[index];
+      while (nodes[index + 1]?.start < end) index++;
+      const b = nodes[index];
+      if (!a.n.parentElement.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+      const range = new Range();
+      range.setStart(a.n, i - a.start);
+      range.setEnd(b.n, end - b.start);
+      if (lines(range).some((r) => r.y > 0 && r.y < innerHeight && r.left < innerWidth && r.right > 0))
+        return range;
+    }
+    throw Error("No visible match for the requested text");
+  }
+
+  function lines(range) {
+    const result = [];
+    for (const r of range.getClientRects()) {
+      if (!r.width || !r.height) continue;
+      const prev = result.at(-1);
+      if (
+        prev &&
+        Math.abs(prev.y - (r.top + r.height / 2)) < r.height * 0.35 &&
+        r.left <= prev.right + 4 &&
+        r.right >= prev.left - 4
+      ) {
+        prev.left = Math.min(prev.left, r.left);
+        prev.right = Math.max(prev.right, r.right);
+        prev.h = Math.max(prev.h, r.height);
+      } else result.push({ left: r.left, right: r.right, y: r.top + r.height / 2, h: r.height });
+    }
+    return result;
+  }
+
+  function mount() {
+    host = document.createElement("sglive-ink");
+    host.style.cssText =
+      "all:initial!important;position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483647!important;overflow:hidden!important";
+    layer = host.attachShadow({ mode: "open" });
+    sheet = document.createElement("style");
+    sheet.textContent = "::highlight(sglive-ink){background-color:#87caff45}";
+    if (CSS.highlights && window.Highlight && !CSS.highlights.has(key)) {
+      marks = new Highlight();
+      CSS.highlights.set(key, marks);
+      document.head.append(sheet);
+    }
+    document.documentElement.append(host);
+    events = new AbortController();
+    for (const type of ["scroll", "resize", "load"]) {
+      window.addEventListener(type, schedule, { capture: true, passive: true, signal: events.signal });
+    }
+    observer = new ResizeObserver(schedule);
+    observer.observe(document.body);
+    // Reflow can move a range without resizing the body. The overlay lives outside it.
+    mutations = new MutationObserver(schedule);
+    mutations.observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["class", "style", "hidden", "open"],
+    });
+  }
+
+  function schedule() {
+    if (!frame && records.length) frame = requestAnimationFrame(render);
+  }
+
+  function render() {
+    frame = 0;
+    const content = document.createDocumentFragment();
+    const width = document.documentElement.clientWidth;
+    const height = innerHeight;
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.style.cssText = "position:absolute;inset:0;width:100%;height:100%";
+    content.append(svg);
+    function stroke(d, color, size, blur = 0) {
+      const path = document.createElementNS(svg.namespaceURI, "path");
+      path.setAttribute("d", d);
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", color);
+      path.setAttribute("stroke-width", size);
+      path.setAttribute("stroke-linecap", "round");
+      if (blur) path.style.filter = "blur(" + blur + "px)";
+      svg.append(path);
+    }
+    const occupied = [];
+    for (const { range, kind, note } of records) {
+      const all = lines(range);
+      const rows = all.filter((r) => r.y >= 0 && r.y <= height && r.right > 0 && r.left < width);
+      if (!rows.length) continue;
+      if (kind === "ring") {
+        // A loose loop around the entire range, including offscreen lines.
+        const l = Math.min(...all.map((r) => r.left)) - 13;
+        const t = Math.min(...all.map((r) => r.y - r.h / 2)) - 10;
+        const w = Math.max(...all.map((r) => r.right)) + 13 - l;
+        const h = Math.max(...all.map((r) => r.y + r.h / 2)) + 10 - t;
+        const p = (u, v) => l + w * u + " " + (t + h * v);
+        const d = `M${p(0.74, 0.012)} C${p(0.52, -0.027)} ${p(0.054, -0.043)} ${p(0.015, 0.081)}
+          C${p(-0.007, 0.15)} ${p(-0.006, 0.83)} ${p(0.013, 0.912)}
+          C${p(0.046, 1.058)} ${p(0.862, 1.006)} ${p(0.961, 0.956)}
+          C${p(1.015, 0.929)} ${p(1.006, 0.116)} ${p(0.973, 0.064)}
+          C${p(0.94, 0.012)} ${p(0.69, -0.047)} ${p(0.582, 0.017)}`;
+        stroke(d, "#78c7ff70", 5, 2.6);
+        stroke(d, "#349cebe0", 2.25);
+        svg.lastChild.setAttribute("fill", "#8ed4ff16");
+        stroke(`M${p(0.59, 0.024)} Q${p(0.65, -0.019)} ${p(0.79, 0.033)}`, "#2e94da96", 1);
+      }
+      if (kind === "arrow") {
+        const row = rows[0];
+        const x = (row.left + row.right) / 2;
+        const dir = width - x >= 120 + Math.min(170, note.length * 16) || x < width / 2 ? 1 : -1;
+        const v = row.y > 90 ? -1 : 1;
+        const y = row.y + v * (row.h / 2 + 4);
+        const p = (a, b) => x + dir * a + " " + (y + v * b);
+        const d = `M${p(108, 55)} C${p(76, 61)} ${p(26, 53)} ${p(0, 0)}
+          M${p(1, 16)} Q${p(-1, 8)} ${p(0, 0)} Q${p(7, 3)} ${p(15, 8)}`;
+        stroke(d, "#75caff88", 4.5, 2.3);
+        stroke(d, "#238fe7", 2.5);
+        stroke(`M${p(0, 1)} Q${p(19, 42)} ${p(58, 49)}`, "#389be4b0", 1);
+        if (note) {
+          const label = document.createElement("div");
+          label.textContent = note;
+          label.style.cssText =
+            "position:absolute;overflow-wrap:anywhere;max-width:184px;color:#1477ba;font:500 15px system-ui;text-shadow:0 0 3px white;writing-mode:horizontal-tb;top:" +
+            (y + v * 55 - 12) +
+            "px;" +
+            (dir > 0 ? "left:" : "right:") +
+            ((dir > 0 ? x : width - x) + 115) +
+            "px";
+          content.append(label);
+        }
+        continue;
+      }
+      if (kind !== "ring")
+        for (const { left: l, right: r, y, h } of rows) {
+          stroke(
+            `M${l + 2} ${y}H${r - 2}`,
+            kind === "highlight" && !marks ? "#85ccff77" : "#83cdff40",
+            h * 0.88,
+            3,
+          );
+          if (kind !== "circle") continue;
+          // Two unequal arcs with a short overlapping, tapered pen exit.
+          const x = (l + r) / 2,
+            a = (r - l) / 2 + 6,
+            b = h * 0.62;
+          const p = (u, v) => x + a * u + " " + (y + b * v);
+          const d = `M${p(0.46, -0.92)} C${p(-0.15, -1.27)} ${p(-1.04, -0.91)} ${p(-1, 0.1)}
+          C${p(-0.96, 1.32)} ${p(0.96, 1.21)} ${p(1, -0.03)}
+          C${p(1.02, -0.76)} ${p(0.36, -1.21)} ${p(-0.21, -0.94)}`;
+          stroke(d, "#57afff56", 3.4, 1.7);
+          stroke(d, "#3299e8ed", 1.85);
+          stroke(`M${p(0.63, -0.85)} Q${p(0.25, -1.23)} ${p(-0.44, -0.81)}`, "#3299e8ad", 0.85);
+        }
+      if (!note) continue;
+      const { right, y, h: lineHeight } = rows[0];
+      const label = document.createElement("div");
+      label.textContent = note;
+      label.style.cssText =
+        "position:absolute;box-sizing:border-box;width:max-content;max-width:min(184px,90vw);padding:5px 10px;background:#edf8fff5;color:#116293;border-left:2px solid #69baff;border-radius:2px 8px 8px 2px;box-shadow:0 3px 12px #195f9220;font:500 14px/1.5 system-ui;overflow-wrap:anywhere;writing-mode:horizontal-tb";
+      content.append(label);
+      occupied.push({ label, right, y, lineHeight });
+    }
+    layer.replaceChildren(content);
+    let bottom = 5;
+    for (const { label, right, y, lineHeight } of occupied.sort((a, b) => a.y - b.y)) {
+      const w = label.offsetWidth,
+        h = label.offsetHeight;
+      const x = Math.max(6, Math.min(width - w - 10, right + 13));
+      const above = y - lineHeight / 2 - 12 - h;
+      const top = Math.min(
+        height - h - 6,
+        Math.max(bottom, above >= bottom ? above : y + lineHeight / 2 + 12),
+      );
+      bottom = top + h + 6;
+      label.style.left = x + "px";
+      label.style.top = top + "px";
+      const end = Math.max(x + 4, Math.min(x + w - 5, right + 12));
+      const sign = top < y ? -1 : 1;
+      const start = y + sign * lineHeight * 0.53;
+      stroke(
+        `M${right - 5} ${start} Q${right + 3} ${start + sign * 7} ${end} ${sign < 0 ? top + h - 2 : top + 2}`,
+        "#5cb3efcc",
+        1.35,
+      );
+    }
+  }
+
+  function clear() {
+    cancelAnimationFrame(frame);
+    events.abort();
+    observer.disconnect();
+    mutations.disconnect();
+    if (marks && CSS.highlights.get(key) === marks) CSS.highlights.delete(key);
+    host.remove();
+    sheet.remove();
+    delete window[slot];
+  }
+
+  function mark(kind, text, note) {
+    const range = locate(text);
+    if (!host) mount();
+    records.push({ range, kind, note });
+    if (kind === "highlight") marks?.add(range);
+    window[slot] = { mark, clear };
+    schedule();
+  }
+  mark(kind, text, note);
+}"""

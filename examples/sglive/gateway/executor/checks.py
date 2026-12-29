@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from typing import Awaitable
+from typing import Awaitable, Sequence
 
 from gateway.config import settings
 from gateway.executor.actions import (
@@ -21,12 +21,14 @@ from gateway.executor.actions import (
     is_checkout,
     is_deletion_key,
     is_generic,
+    is_harmless_button,
     is_risky_key,
     one_word,
     opens_only,
     presses_enter,
     presses_focused,
     risky_control,
+    shortcut_tokens,
 )
 from gateway.executor.browser import LEAVE_ASKS, has_page, page_move
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE, WINDOWS
@@ -36,6 +38,7 @@ from gateway.executor.page_scripts import (
     BUTTONS,
     CONTROL_JS,
     DESCRIBE_JS,
+    FRAME_POINT_JS,
     IN_PLACE_JS,
     INNERMOST_JS,
     LAYOUT_JS,
@@ -73,6 +76,18 @@ SNAP_RADIUS_PX = 80
 CHINESE_ROLE = re.compile(
     rf"\W*(\w.*?)(?![+#])\W*({'|'.join(word for word, role in CHINESE_ROLES.items() if role in KINDS)})\W*"
 )
+# Some libraries draw a checkbox, a radio button or a switch as a button element.
+PLAIN_BUTTONS = (
+    "button:not([role=checkbox],[role=radio],[role=switch]),[role=button],"
+    "input[type=submit],input[type=button],input[type=image],input[type=reset],[role=menuitem]"
+)
+# Any other kind waits for the words, such as a drag, which can drop a file into the trash.
+UNDONE = ("scroll", "select", "tab", "goto", "open_app", "draw", "wait")
+# A single letter can be a shortcut: "e" archives a mail.
+CARET_KEYS = frozenset(
+    "tab shift arrowup arrowdown arrowleft arrowright up down left right pageup pagedown home end".split()
+)
+DIALOGS = "dialog,[role=dialog],[role=alertdialog],[aria-modal=true]"
 
 
 APPROVE_ALL = settings.approve_all
@@ -469,12 +484,9 @@ class PageChecks:
                     if not inner:
                         return handle
                     if point:
-                        point = await handle.evaluate(
-                            "(frame,[x,y])=>{const rect=frame.getBoundingClientRect();"
-                            "return [(x-rect.left)*frame.offsetWidth/rect.width-frame.clientLeft,"
-                            "(y-rect.top)*frame.offsetHeight/rect.height-frame.clientTop]}",
-                            point,
-                        )
+                        point = await handle.evaluate(FRAME_POINT_JS, list(point))
+                        if point is None:
+                            return None
                     frame = inner
                     # A frame whose site has not answered yet can be read only once it has.
                     limit.reschedule(asyncio.get_running_loop().time() + 1)
@@ -547,16 +559,23 @@ class PageChecks:
         if element is None:
             return None
         else:
-            # A chat can use one Send button for a whole conversation. Keep the draft in
-            # the page and only compare it when there is one unambiguous message field.
+            # note (shichangs): Only a single editor identifies a new chat message, but any edit to the form invalidates approval.
             enter = presses_enter(action)
             return await self.answered(
                 element.evaluate_handle(
                     f"e=>{{{PRESS_TARGET_JS}const {{target:b}}=pressTarget(e,{json.dumps(enter)},{json.dumps('x' in action)});"
-                    "if(!b)return null;const fields=(b.form||b.parentElement)?.querySelectorAll("
-                    "'input:not([type]),input[type=text],textarea,[contenteditable=true]');"
-                    "const field=fields?.length===1?fields[0]:null;"
-                    "return {b,form:b.form,label:t(b),field,text:field?.value??field?.innerText??''}}"
+                    "if(!b)return null;const inputs='input:not([type]),input[type=text],textarea';"
+                    "const editors='[contenteditable=true]',email='input[type=email]';"
+                    # note (shichangs): Named controls can shadow both properties on the form.
+                    "const fields=b.form?[...Reflect.get(HTMLFormElement.prototype,'elements',b.form)]"
+                    ".filter(field=>field.matches(inputs+','+email))"
+                    ".concat([...Element.prototype.querySelectorAll.call(b.form,editors)]):"
+                    "b.parentElement?.querySelectorAll(inputs+','+editors);"
+                    "const draft=b.form||fields?.length===1?Array.from(new Set(fields),"
+                    "field=>[field,field.value??field.innerText??'']):[];"
+                    "const messages=b.form?draft.filter(([field])=>!field.matches(email)):draft;"
+                    "const [field,text]=messages.length===1?messages[0]:[null,''];"
+                    "return {b,form:b.form,label:t(b),field,text,draft}}"
                 )
             )
 
@@ -604,8 +623,52 @@ class PageChecks:
         except PlaywrightError:
             return bool(matching or prior)
 
+    async def may_lose(self, action: dict, hits: Sequence[tuple | None]) -> bool:
+        """Whether the action may not be undone, or what it presses does not say so."""
+        activates = presses_focused(action)
+        kind = action["action"]
+        named = str(action.get("element") or "")
+        if action.get("ask"):
+            return True
+        elif presses_enter(action):
+            # Note (Jiaxin Deng): in a field it sends a message or presses the button of the form.
+            return True
+        elif kind in ("type", "append"):
+            # Note (Jiaxin Deng): a terminal runs a line that is pasted with its break. A page only inserts the break.
+            return DESKTOP and bool(re.search(r"[\r\n]", action["text"]))
+        elif kind in ("key", "press_key", "hold") and not activates:
+            return not CARET_KEYS.issuperset(shortcut_tokens(str(action.get("key"))))
+        elif not activates and kind not in ("click", "double_click", "long_press"):
+            return kind not in UNDONE
+        elif MACOS:
+            return any(
+                self.page.may_lose(hit[0], activates, named) for hit in hits if hit
+            )
+        elif DESKTOP:
+            # Note (Jiaxin Deng): the role of what a click on Windows hits is not known here, and "Clear all" went through.
+            return True
+        else:
+            try:
+                (waits, link, labels) = await self.read_pressed(
+                    f"e=>{{{PRESSED_JS}{BUTTON_LABEL_JS}const label={json.dumps(not activates)}?buttonLabel(e):null;"
+                    f"const b=up(label?.control||e,'{PLAIN_BUTTONS}');"
+                    "const posts=b?.type==='submit'&&!!b.form&&(b.hasAttribute('formmethod')?b.formMethod==='post':"
+                    "b.form.matches('form[method=post i]'));"
+                    f"return [posts||!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
+                    f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}')),up(e,'a[href]')?.href||'',b&&[t(b),t(label),...said(b).map(s=>s||'')]]}}",
+                    *(() if activates else self.pixel(action)),
+                )
+            except PlaywrightError:
+                return True
+            else:
+                return bool(
+                    waits
+                    or (labels and not is_harmless_button(labels, named))
+                    or (link and await self.leaving_loses(destination=link))
+                )
+
     async def addresses(self, action: dict) -> list[str]:
-        """The email addresses typed next to the button that a browser action presses, if it presses one."""
+        """The visible email addresses in the targeted form or near a standalone button."""
         # Note (Wilson Zheng): fields only. A mail site that turns a recipient into a chip shows no address here.
         if DESKTOP or not ("x" in action or presses_focused(action)):
             return []
@@ -670,6 +733,7 @@ class PageChecks:
     ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         previous, self.retry_candidate = self.retry_candidate, None
+        self.may_act.be_careful(False)
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
@@ -718,7 +782,7 @@ class PageChecks:
                     "it, leave it out and say so when done"
                 )
             risky = True
-        switch = None
+        switch, pressed = None, hits
         if MACOS and not risky:
             switch = self.page.security_switch(target, action, hits, self.table, entry)
             if switch is not None:
@@ -732,7 +796,8 @@ class PageChecks:
             else:
                 listed = []
             enter = presses_enter(action)
-            for item in (*hits, *listed):
+            pressed = (*hits, *listed)
+            for item in pressed:
                 if item and self.page.presses_checkout(item, enter):
                     action["checkout"] = True
                     # The question names the button, not the group around it.
@@ -749,6 +814,11 @@ class PageChecks:
         else:
             again = any(same_target(done, action) for done in self.irreversible)
         sensitive = risky or checkout
+        # Note (Jiaxin Deng): also while nobody speaks, as the user can begin after this check and before the press.
+        if sensitive or await self.may_lose(action, pressed):
+            self.may_act.be_careful()
+        else:
+            pass
         # A deletion meant for a text must not reach a file or a message, so the field is checked again right before the press.
         deletes_text = (
             MACOS
@@ -859,6 +929,7 @@ class PageChecks:
                 and not await self.is_risky({**action, "ask": False}, focus)
             )
             if not repeated and not await self.confirm(prompt):
+                self.declined = True
                 await self.emit({"type": "declined", "action": action})
                 return False
             else:
@@ -894,7 +965,8 @@ class PageChecks:
                     unchanged = await self.answered(
                         current.evaluate(
                             "(now,old)=>!old||!!now&&now.b===old.b&&now.form===old.form&&now.label===old.label&&"
-                            "now.field===old.field&&now.text===old.text",
+                            "now.draft.length===old.draft.length&&now.draft.every(([field,text],i)=>"
+                            "field===old.draft[i][0]&&text===old.draft[i][1])",
                             self.send_buttons[-1][1],
                         )
                     )

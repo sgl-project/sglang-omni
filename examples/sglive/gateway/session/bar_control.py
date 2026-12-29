@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import sys
 import time
 from collections.abc import Callable
 
-from fastapi import WebSocketDisconnect
+from fastapi import WebSocket, WebSocketDisconnect
 from gateway.bar.state import BarProcess
 from gateway.child_process import child_options, interpreter_options
 from gateway.config import settings
@@ -39,33 +40,56 @@ class BarControl:
             args += ["--bar-color", settings.bar_color]
         else:
             pass
-        if DESKTOP:
-            args += ["--controls", *(["--cursor"] if MACOS else [])]
-            if REPLY_SECONDS is not None:
-                args += ["--reply-seconds", str(REPLY_SECONDS)]
-            else:
-                pass
-            process = subprocess.Popen(
-                args,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                cwd=ROOT,
-                **child_options(),
-            )
-            self.bar = BarProcess(
-                process,
-                control_loop=asyncio.get_running_loop(),
-                command=self.schedule_bar_command,
-                text=self.submit_bar_text,
-                reply=self.submit_bar_reply,
-                closed=lambda: self.schedule_bar_exit(process),
-            )
+        # Note (Jiaxin Deng): a page in browser mode is driven without the real pointer, so only the bar can show one.
+        shows_pointer = MACOS or (not DESKTOP and sys.platform == "darwin")
+        args += ["--controls", *(["--cursor"] if shows_pointer else [])]
+        if REPLY_SECONDS is not None:
+            args += ["--reply-seconds", str(REPLY_SECONDS)]
         else:
-            self.bar = BarProcess(
-                subprocess.Popen(
-                    args, stdin=subprocess.PIPE, cwd=ROOT, **child_options()
-                )
-            )
+            pass
+        process = subprocess.Popen(
+            args,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            cwd=ROOT,
+            **child_options(),
+        )
+        self.bar = BarProcess(
+            process,
+            control_loop=asyncio.get_running_loop(),
+            command=self.schedule_bar_command,
+            text=self.submit_bar_text,
+            reply=self.submit_bar_reply,
+            closed=lambda: self.schedule_bar_exit(process),
+        )
+
+    def connect_browser_bar(self) -> None:
+        """Shows the bar with the first page. Only the bar is told: a page keeps its own buttons, as it can be on another computer."""
+        if self.native_controls_active:
+            return
+        else:
+            self.native_controls_active = self.desktop_connected = True
+            self.bar.send({"type": "session_state", "connected": True})
+        # Note (Jiaxin Deng): in browser mode a task outlives its pages, and the bar forgot it when the last one left.
+        if self.task and not self.task.done() and self.task_event is not None:
+            self.bar.send(self.task_event)
+        else:
+            pass
+
+    def disconnect_browser_bar(self) -> None:
+        self.set_composing(False)
+        if self.native_controls_active and self.bar:
+            self.bar.send({"type": "session_state", "connected": False})
+        else:
+            pass
+        self.mic_active = self.mic_pending = self.native_controls_active = False
+        self.desktop_connected = self.desktop_ending = False
+
+    def show_pen(self, point: tuple[float, float]) -> None:
+        if self.bar:
+            self.bar.send({"type": "pointer", "desktop_point": point})
+        else:
+            pass
 
     def bar_is_available(self) -> bool:
         return bool(self.bar and self.bar.is_open and self.bar.process.poll() is None)
@@ -99,7 +123,7 @@ class BarControl:
             self.tabs.page.monitor.composing = composing
         if composing:
             if self.executor:
-                self.executor.may_act.clear()
+                self.executor.may_act.user_types()
             else:
                 pass
             if self.pending_executor:
@@ -195,35 +219,56 @@ class BarControl:
         await self.stop(self.input_stop_reason, since)
 
     async def handle_bar_command(self, command: str) -> None:
-        if (
-            not DESKTOP
-            or not self.desktop_connected
-            or self.desktop_ending
-            or not self.clients
-        ):
+        if not self.desktop_connected or self.desktop_ending or not self.clients:
             return
         client = next(iter(self.clients))
         if command == "toggle_mic":
             if self.mic_pending or (self.microphone_held and not self.mic_active):
                 return
             requested = not self.mic_active
+            if not DESKTOP and requested and not self.local_pages:
+                return
             self.mic_pending = True
             await self.broadcast(
                 {"type": "mic_state", "active": self.mic_active, "pending": True}
             )
-            if client in self.clients and not self.desktop_ending:
-                await self.broadcast({"type": "mic_control", "active": requested})
+            control = {"type": "mic_control", "active": requested}
+            if not DESKTOP and requested:
+                # Two open microphones would mix their sound; closing goes to every page.
+                for page in self.local_pages[:1]:
+                    self.asked_page = page
+                    self.browser_senders[page].enqueue(
+                        control["type"], json.dumps(control)
+                    )
+            elif client in self.clients and not self.desktop_ending:
+                await self.broadcast(control)
         elif command == "stop":
             await self.stop("bar")
         elif command == "end":
             self.closed_by_user = True
             self.desktop_ending = True
             await self.stop("bar")
-            try:
-                await client.close(code=1000)
-            except (RuntimeError, WebSocketDisconnect):
-                # The client may disconnect while the native session is closing.
-                pass
+            for client in list(self.clients):
+                try:
+                    await client.close(code=1000)
+                except (RuntimeError, WebSocketDisconnect):
+                    # The client may disconnect while the native session is closing.
+                    pass
+
+    def changes_microphone(self, page: WebSocket, event: dict[str, object]) -> bool:
+        """Whether what a page tells about its own microphone is news in browser mode, where another page can be listening."""
+        was_open = page in self.open_microphones or page is self.asked_page
+        if page is self.asked_page:
+            self.asked_page = None
+        else:
+            pass
+        self.open_microphones.discard(page)
+        is_other_open = bool(self.open_microphones)
+        if event.get("active") is True or event.get("pending") is True:
+            self.open_microphones.add(page)
+            return event.get("active") is True or not is_other_open
+        else:
+            return was_open and not is_other_open
 
     async def receive_mic_state(self, event: dict[str, object]) -> None:
         active = event.get("active")

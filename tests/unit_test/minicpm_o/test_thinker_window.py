@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
 from sglang.srt.managers.req import ReqKvInfo
 from sglang.srt.mem_cache.memory_pool import (
+    HybridLinearKVPool,
     MHATokenToKVPool,
     NoOpMHATokenToKVPool,
     ReqToTokenPool,
@@ -356,6 +357,8 @@ def test_window_settings_reach_the_thinker_stage() -> None:
                 "7000",
                 "--window.basic_window_low_tokens",
                 "5000",
+                "--window.cut_strategy",
+                "replay",
             ]
         )
     )
@@ -363,6 +366,7 @@ def test_window_settings_reach_the_thinker_stage() -> None:
     kwargs = config.stage_factory_kwargs("thinker")
 
     assert kwargs["sliding_window_mode"] == "off"
+    assert kwargs["cut_strategy"] == "replay"
     assert (kwargs["basic_window_high_tokens"], kwargs["basic_window_low_tokens"]) == (
         7000,
         5000,
@@ -371,3 +375,40 @@ def test_window_settings_reach_the_thinker_stage() -> None:
         MiniCPMODuplexWindow(
             basic_window_high_tokens=6000, basic_window_low_tokens=6000
         )
+
+
+class FakeHybridKVPool(HybridLinearKVPool):
+    """A hybrid pool surface: only the full-attention layers have token KV rows."""
+
+    def __init__(
+        self,
+        kv_cache: MHATokenToKVPool,
+        layer_ids: list[int],
+    ) -> None:
+        self.full_kv_pool = kv_cache
+        self.full_attention_layer_id_mapping = {
+            layer_id: index for index, layer_id in enumerate(layer_ids)
+        }
+        self.size = kv_cache.size
+        self.page_size = kv_cache.page_size
+
+    def get_key_buffer(self, layer_id: int) -> torch.Tensor:
+        return self.full_kv_pool.get_key_buffer(
+            self.full_attention_layer_id_mapping[layer_id]
+        )
+
+    def get_value_buffer(self, layer_id: int) -> torch.Tensor:
+        return self.full_kv_pool.get_value_buffer(
+            self.full_attention_layer_id_mapping[layer_id]
+        )
+
+
+def test_window_accepts_a_hybrid_full_attention_pool_and_skips_replay() -> None:
+    hybrid = FakeHybridKVPool(make_kv_cache(torch.bfloat16, "cpu"), [3, 7])
+    check_window_kv_cache(MiniCPMODuplexWindow(), hybrid)
+    hnd_hybrid = FakeHybridKVPool(
+        make_kv_cache(torch.bfloat16, "cpu", kv_cache_layout="hnd"), [3, 7]
+    )
+    check_window_kv_cache(MiniCPMODuplexWindow(cut_strategy="replay"), hnd_hybrid)
+    with pytest.raises(ValueError, match="window.sliding_window_mode off"):
+        check_window_kv_cache(MiniCPMODuplexWindow(), hnd_hybrid)

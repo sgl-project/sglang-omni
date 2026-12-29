@@ -43,7 +43,7 @@ type tasksActions interface {
 	continueTask(id string)
 	replyTask(id, ask string, allow bool)
 	allowTaskFile(id, ask string, folder bool)
-	allowTaskReads(id, ask string)
+	allowTaskMore(id, ask string)
 	chooseTaskOption(id, ask, question, label string)
 	sendTaskAnswers(id, ask string)
 	declineTask(id, ask string)
@@ -66,6 +66,7 @@ type tasksActions interface {
 
 // tasksLocalUI is the drawing's own state, the page's and the panel's.
 type tasksLocalUI struct {
+	sessionMoreOpen                     bool
 	renameTaskID, taskName, renamePress string
 	taskNameFocused                     bool
 	draft                               string

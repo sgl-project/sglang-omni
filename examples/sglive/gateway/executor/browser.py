@@ -10,16 +10,19 @@ import sys
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
-from typing import Protocol
+from typing import Literal, Protocol
 
 import httpx
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
+    ANNOTATE_JS,
+    ANY_OPEN_SELECT_JS,
+    AREA_PLACES_JS,
     CLICKED_CONTROL_JS,
+    FRAME_POINT_JS,
     INNERMOST_JS,
     MARK_JS,
     ON_AREA_JS,
-    OPEN_SELECT_JS,
     OWN_NAMES_JS,
     PAGE_LINES_JS,
     SAME_ICON_JS,
@@ -47,6 +50,7 @@ from gateway.executor.screen import (
     ScreenSample,
     comparable_previous,
     history_parts,
+    left_line,
     looks_same,
     no_effect,
     ordinary_settle_ready,
@@ -146,6 +150,7 @@ RELEASE_NUMBER_JS = """async(e,[wheel,ms])=>{
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
+PEN_SHOWN_EVERY_S = 1 / 30
 # note (Songyi Li): Allow a frame or a short timer to advance focus without a long pause on a standalone field.
 AUTO_ADVANCE_TIMEOUT_MS = 60
 # A page that has changed, waits for no answer and looks the same here as at the last early frame gets no more time. Of 245 clicks on 24 public sites, 73 ended here, and one of them showed something else at 0.4 s.
@@ -372,6 +377,26 @@ async def fill_time_field(
                 await owned_handle.dispose()
 
 
+async def find_open_select(page: Page) -> ElementHandle | None:
+    """Return an open native select in any frame or open shadow root, if any."""
+    try:
+        async with asyncio.timeout(1):
+            for frame in page.frames:
+                try:
+                    handle = await frame.evaluate_handle(ANY_OPEN_SELECT_JS)
+                except PlaywrightError:
+                    continue
+                element = handle.as_element()
+                if element is not None:
+                    return element
+                else:
+                    with suppress(PlaywrightError):
+                        await handle.dispose()
+    except TimeoutError:
+        return None
+    return None
+
+
 async def press_shortcut(page: Page, shortcut: str) -> str | None:
     """Release keys Playwright pressed before it rejected an unknown key. Returns go_back, go_forward or reload when the key did that."""
     shortcut = normalize_shortcut(shortcut, desktop=DESKTOP)
@@ -394,16 +419,19 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
     else:
         pass
     try:
-        if not DESKTOP and key == "Escape":
-            field = await page.evaluate_handle(f"()=>({OPEN_SELECT_JS})(document)")
-            field = field.as_element()
+        if not DESKTOP and not held and key == "Escape":
+            field = await find_open_select(page)
             if field is not None:
-                # On macOS Escape leaves a native picker open; Tab dismisses it without
-                # firing the editor's Escape keyup handler. Focus the select again so
-                # Enter cannot activate the control after it.
-                await page.keyboard.press("Tab")
-                await field.evaluate("e=>e.focus()")
-                await field.dispose()
+                try:
+                    # On macOS Escape leaves a native picker open; Tab dismisses it without
+                    # firing the editor's Escape keyup handler. Focus the select again so
+                    # Enter cannot activate the control after it.
+                    await field.press("Tab")
+                    with suppress(PlaywrightError):
+                        await field.focus()
+                finally:
+                    with suppress(PlaywrightError):
+                        await field.dispose()
             else:
                 await page.keyboard.press(shortcut)
         else:
@@ -532,6 +560,27 @@ class TextTooLong(PlaywrightError):
 
 class SecondClickSkipped(PlaywrightError):
     """The first click went through and may already have had an effect."""
+
+
+async def height_above_page(page: Page) -> float | None:
+    """The height of the browser's own bars. None when the page does not tell it."""
+    # Note (Jiaxin Deng): outerHeight - innerHeight is wrong, as Playwright keeps the size of the page whatever the window's is.
+    for _ in range(2):
+        try:
+            async with asyncio.timeout(2):
+                await page.evaluate(
+                    "addEventListener('mousemove',e=>window.sgliveAbove=e.screenY-e.clientY-screenY,{capture:true,once:true})"
+                )
+                await page.mouse.move(1, 1)
+                return await page.evaluate("window.sgliveAbove")
+        except PlaywrightError:
+            # A start page can send the browser on to another one.
+            with suppress(PlaywrightError, TimeoutError):
+                async with asyncio.timeout(2):
+                    await page.wait_for_load_state()
+        except TimeoutError:
+            return None
+    return None
 
 
 class BrowserActions:
@@ -768,29 +817,49 @@ class BrowserActions:
         else:
             pass
 
-    async def check_text_length(self, text: str, *, append: bool) -> None:
-        """Check the native limit before selecting or typing, including for each new part."""
-        generation = self.may_act.generation
-        page = self.page
-        limits = await self.answered(
-            self.read_pressed(
-                "field=>field?.matches('input,textarea')&&field.maxLength>=0&&"
-                "['text','search','url','tel','email','password','textarea'].includes(field.type)"
-                "?[field.localName,field.maxLength,field.value.length]:[]"
-            )
+    async def focused_field_limits(self) -> list[str | int]:
+        """An empty list while waiting for autofocus, otherwise the tag and any native limit."""
+        return await self.read_pressed(
+            "field=>!field||field.matches('body,html')?[]:"
+            "field.matches('input,textarea')&&field.maxLength>=0&&"
+            "['text','search','url','tel','email','password','textarea'].includes(field.type)"
+            "?[field.localName,field.maxLength,field.value.length,"
+            "field.selectionStart===null?field.ownerDocument.getSelection().toString().length:field.selectionEnd-field.selectionStart]"
+            ":[field.localName]"
         )
-        self.check_typing(page, generation)
+
+    async def check_text_length(
+        self,
+        text: str,
+        *,
+        mode: Literal["type", "append", "dictate"],
+        limits: list[str | int] | None = None,
+    ) -> None:
+        """Typing replaces the field, appending keeps it, and dictation replaces the selection."""
+        if limits is None:
+            generation = self.may_act.generation
+            page = self.page
+            limits = await self.answered(self.focused_field_limits())
+            self.check_typing(page, generation)
+        else:
+            pass
         # note (Songyi Li): Chromium turns line breaks in an input into spaces and drops trailing ones.
         match limits:
-            case ["input", maximum, used]:
+            case ["input", int(maximum), int(used), int(selected)]:
                 text = text.rstrip("\r\n")
-            case ["textarea", maximum, used]:
+            case ["textarea", int(maximum), int(used), int(selected)]:
                 pass
             case _:
                 return
         normalized = text.replace("\r\n", "\n")
         required = len(normalized.encode("utf-16-le", errors="surrogatepass")) // 2
-        available = max(0, maximum - used) if append else maximum
+        if mode == "dictate":
+            used -= selected
+        elif mode == "type":
+            used = 0
+        else:
+            pass
+        available = max(0, maximum - used)
         if required > available:
             raise TextTooLong(
                 f"Field maxlength={maximum}. This text needs {required} UTF-16 units "
@@ -968,7 +1037,7 @@ class BrowserActions:
         text = action["typed"] + action["text"]
         kept = kept and await self.holds(action["typed"])
         if kept and action["text"]:
-            await self.check_text_length(action["text"], append=True)
+            await self.check_text_length(action["text"], mode="append")
             await self.enter_text(action["text"], action["inserted"])
             kept = not action["final"] or await self.holds(text)
         else:
@@ -1045,30 +1114,106 @@ class BrowserActions:
         await mouse.up(**options)
 
     async def draw(self, path: str) -> None:
-        strokes = await self.page.evaluate(STROKES_JS, path)
-        width, height = self.image_size
-        if not strokes:
+        """Draws the first strokes, and the later ones while the model still writes."""
+        self.drawing_place = None
+        try:
+            drawn = await self.draw_strokes(path, "nothing was drawn")
+            if self.later_strokes is not None:
+                async for part in self.later_strokes:
+                    missing = "the rest is missing" if drawn else "nothing was drawn"
+                    # The user may have begun to speak since the last part.
+                    await self.may_act.wait()
+                    if self.stopped.is_set():
+                        raise PlaywrightError(f"the task was stopped, so {missing}")
+                    else:
+                        drawn = await self.draw_strokes(part, missing) or drawn
+            else:
+                pass
+        finally:
+            await self.drop_drawing()
+        if not drawn:
             raise PlaywrightError(
                 "the path has no line to draw or was too long, so nothing was drawn; draw fewer things at a time"
             )
+        elif self.cut_off:
+            raise PlaywrightError(
+                "the path was cut off, so the rest is missing; draw only what is missing"
+            )
+
+    async def draw_strokes(self, path: str, missing: str) -> bool:
+        """Draws a part of the path if it may be drawn there; whether it had any line."""
+        strokes = await self.page.evaluate(STROKES_JS, path)
+        width, height = self.image_size
         if not all(
             0 <= x <= width and 0 <= y <= height
             for stroke in strokes
             for x, y in stroke
         ):
             raise PlaywrightError(
-                f"the path leaves the screenshot, which is {width} wide and {height} high, so nothing was drawn"
+                f"the path leaves the screenshot, which is {width} wide and {height} high, so {missing}"
             )
         # Note (Jiaxin Deng): a small closed stroke on a button is a click on it, so no stroke may start on one.
         if not await self.page.evaluate(ON_AREA_JS, [stroke[0] for stroke in strokes]):
             raise PlaywrightError(
-                "a line starts on a button or outside the drawing area, so nothing was drawn"
+                f"a line starts on a button or outside the drawing area, so {missing}"
             )
+        is_first = self.drawing_place is None and bool(strokes)
+        if is_first:
+            start = strokes[0][0]
+            page, places = await self.page.evaluate(AREA_PLACES_JS, start)
+            self.drawing_place = start, page, places[0]
+        elif self.drawing_place is not None:
+            start, page, place = self.drawing_place
+            page_now, places = await self.page.evaluate(AREA_PLACES_JS, start)
+            if page_now != page or place not in places:
+                raise PlaywrightError(f"the page moved, so {missing}")
+            else:
+                pass
+        else:
+            pass
+        corner = await self.on_screen((0, 0))
+        shown_at = 0.0
         for start, *points in strokes:
             await self.page.mouse.move(*start)
             async with self.button_down():
-                for point in points:
-                    await self.page.mouse.move(*point)
+                for x, y in points:
+                    await self.page.mouse.move(x, y)
+                    now = time.monotonic()
+                    if corner is not None and now - shown_at >= PEN_SHOWN_EVERY_S:
+                        shown_at = now
+                        self.show_pen((corner[0] + x, corner[1] + y))
+        if corner is not None and strokes:
+            x, y = strokes[-1][-1]
+            self.show_pen((corner[0] + x, corner[1] + y))
+        if is_first and not await self.shows_line(strokes):
+            raise PlaywrightError(
+                "there is no line where the pen went, so the drawing was stopped; "
+                "look at the screenshot, and choose the pen tool if it is not chosen"
+            )
+        else:
+            return bool(strokes)
+
+    async def shows_line(self, strokes: list) -> bool:
+        if left_line(self.before_drawing, await self.screenshot(), strokes):
+            return True
+        else:
+            # Some pages show a stroke only a moment after the button is released.
+            await asyncio.sleep(0.3)
+            return left_line(self.before_drawing, await self.screenshot(), strokes)
+
+    async def on_screen(self, pixel: tuple[int, int]) -> tuple[float, float] | None:
+        """Where a point of the page is on the screen, only for the pointer that the floating bar shows."""
+        if self.show_pen is None:
+            return None
+        else:
+            try:
+                left, top = await self.answered(
+                    self.page.evaluate("[screenX, screenY]")
+                )
+            except PlaywrightError:
+                return None
+            else:
+                return left + pixel[0], top + self.page_top + pixel[1]
 
     async def execute(self, action: dict) -> None:
         kind = action["action"]
@@ -1121,6 +1266,8 @@ class BrowserActions:
                         start_x + step_x, start_y + step_y, steps=2
                     )
                     await self.page.mouse.move(end_x, end_y, steps=16)
+        elif kind == "annotate" and not DESKTOP:
+            await self.page.evaluate(ANNOTATE_JS, action)
         elif kind == "draw":
             await self.draw(action["path"])
         elif kind == "long_press":
@@ -1162,7 +1309,7 @@ class BrowserActions:
                 self.check_typing(page, generation)
                 if await fill_time_field(page, action["text"], focused):
                     return
-                await self.check_text_length(action["text"], append=kind == "append")
+                await self.check_text_length(action["text"], mode=kind)
                 self.check_typing(page, generation)
                 await page.keyboard.press("ControlOrMeta+a")
                 if focused is not None and not await self.answered(
@@ -1513,6 +1660,40 @@ class BrowserActions:
             except PlaywrightError:
                 return None
 
+    async def clicked_control(self, point: tuple[int, int]) -> list[str] | None:
+        """Identify the focused control at point, descending into shadow roots and frames."""
+        frame = self.page
+        x, y = float(point[0]), float(point[1])
+        try:
+            async with asyncio.timeout(1):
+                if len(self.page.frames) <= 1:
+                    return await frame.evaluate(CLICKED_CONTROL_JS, [x, y])
+                while True:
+                    handle = await frame.evaluate_handle(
+                        f"([x,y])=>{{const e=({INNERMOST_JS})([]),hit=({INNERMOST_JS})([x,y]);"
+                        "return e&&e===hit&&e.matches('iframe,frame')?e:null}",
+                        [x, y],
+                    )
+                    element = handle.as_element()
+                    if element is None:
+                        with suppress(PlaywrightError):
+                            await handle.dispose()
+                        return await frame.evaluate(CLICKED_CONTROL_JS, [x, y])
+                    try:
+                        inner = await element.content_frame()
+                        if inner is None:
+                            return None
+                        coords = await element.evaluate(FRAME_POINT_JS, [x, y])
+                        if coords is None:
+                            return None
+                        x, y = coords
+                    finally:
+                        with suppress(PlaywrightError):
+                            await handle.dispose()
+                    frame = inner
+        except (PlaywrightError, TimeoutError):
+            return None
+
     async def screen_note(
         self,
         sample: ScreenSample,
@@ -1533,9 +1714,7 @@ class BrowserActions:
         if observed_wait and note == WAITED_NOTE:
             note = ""
         clicked_control = (
-            await self.page.evaluate(CLICKED_CONTROL_JS, list(clicked_at))
-            if note and clicked_at
-            else None
+            await self.clicked_control(clicked_at) if note and clicked_at else None
         )
         if clicked_control:
             control, position = clicked_control

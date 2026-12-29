@@ -123,7 +123,9 @@ The sections below describe the first version and are kept for the breakdown.
 
 The 300 ms requirement holds for the button and the key. For voice, no action starts from the moment speech is
 detected, so nothing new happens while "停" is being said, but the stop itself is confirmed only after the VAD's 0.6 s
-of silence plus ASR.
+of silence plus ASR. Since then steps that can be undone go on until the words are judged. Enter, a confirmation, a
+question, the end of the task, and any button whose name does not say that it only opens, moves around, searches or
+starts a reply wait for the verdict.
 
 ## GPU memory
 

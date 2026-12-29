@@ -10,9 +10,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from gateway import server
 from gateway.bar import state as bar
 from gateway.bar.state import MAX_TEXT_CHARACTERS, BarProcess
-from gateway.executor.executor import Executor
+from gateway.executor.executor import ActionPermission, Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
 from gateway.session.progress import TaskProgress
@@ -263,7 +264,7 @@ def test_muting_discards_only_unfinished_speech_without_canceling_active_task(
         gateway.pending = pending
         gateway.utterance_final = final
         gateway.task = active
-        gateway.executor = Mock(may_act=asyncio.Event())
+        gateway.executor = Mock(may_act=ActionPermission())
         try:
             await gateway.receive_mic_state({"active": False, "pending": False})
             assert pending.cancelled() == (not finished)
@@ -449,7 +450,7 @@ def test_native_typed_commands_and_control_clicks_preserve_pending_confirmation(
         gateway = Gateway()
         gateway.desktop_connected = True
         gateway.clients.add(AsyncMock())
-        gateway.executor = Mock(may_act=asyncio.Event())
+        gateway.executor = Mock(may_act=ActionPermission())
         gateway.executor.may_act.set()
         gateway.task = asyncio.create_task(asyncio.Event().wait())
         gateway.pending_confirm = asyncio.get_running_loop().create_future()
@@ -586,6 +587,7 @@ def test_hit_inspection_waits_only_for_overlapping_panel_and_rechecks_gate(
         page.hit = Mock(side_effect=hit)
         monkeypatch.setattr(macos, "window_frames", frames)
         monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
+        monkeypatch.setattr(macos, "is_electron", lambda pid: False)
         assert await page.action_hits(target, action) == ((1, "Delete"),)
         assert not hidden
         click = AsyncMock()
@@ -963,7 +965,7 @@ def test_rejected_bar_submissions_release_composing_and_executor_gate(
         gateway = Gateway()
         gateway.desktop_connected = True
         gateway.clients.add(AsyncMock())
-        gateway.executor = Mock(may_act=asyncio.Event())
+        gateway.executor = Mock(may_act=ActionPermission())
         gateway.executor.may_act.set()
         monitor = SimpleNamespace(composing=False)
         gateway.tabs = Tabs([SimpleNamespace(monitor=monitor)])
@@ -1074,3 +1076,289 @@ def test_rejected_bar_submissions_release_composing_and_executor_gate(
             await gateway.http.aclose()
 
     asyncio.run(run())
+
+
+class BarStub:
+    """A bar that is running and keeps what it is sent."""
+
+    def __init__(self) -> None:
+        self.process = SimpleNamespace(poll=lambda: None)
+        self.is_open = True
+        self.sent: list[dict] = []
+
+    def send(self, event: dict) -> None:
+        self.sent.append(event)
+
+    def close(self) -> None:
+        self.is_open = False
+
+
+def browser_socket(inbox: asyncio.Queue, host: str, is_script: bool) -> Mock:
+    name = "localhost" if host == "127.0.0.1" else host
+    headers = {} if is_script else {"origin": f"http://{name}:8930"}
+    url = Mock(hostname=name, port=8930)
+    socket = Mock(client=Mock(host=host), headers=headers, url=url)
+    socket.accept, socket.send_text = AsyncMock(), AsyncMock()
+    socket.receive = AsyncMock(side_effect=inbox.get)
+
+    async def close(code: int = 1000) -> None:
+        inbox.put_nowait(GONE)
+
+    socket.close = AsyncMock(side_effect=close)
+    return socket
+
+
+GONE = {"type": "websocket.disconnect"}
+SHOWN = {"type": "session_state", "connected": True}
+
+
+class BrowserPage:
+    def __init__(self, host: str, is_script: bool) -> None:
+        self.inbox: asyncio.Queue = asyncio.Queue()
+        self.socket = browser_socket(self.inbox, host, is_script)
+        self.task = asyncio.create_task(server.client_socket(self.socket))
+
+    def tell(self, **event: object) -> None:
+        self.inbox.put_nowait({"type": "websocket.receive", "text": json.dumps(event)})
+
+    async def leave(self) -> None:
+        self.inbox.put_nowait(GONE)
+        await self.task
+
+    def received(self, kind: str) -> list[dict]:
+        events = [
+            json.loads(call.args[0]) for call in self.socket.send_text.call_args_list
+        ]
+        return [event for event in events if event["type"] == kind]
+
+
+def on_browser_gateway(monkeypatch: pytest.MonkeyPatch, check) -> None:
+    async def run() -> None:
+        gateway = Gateway()
+        monkeypatch.setattr(server, "gateway", gateway)
+        monkeypatch.setattr(server, "DESKTOP", False)
+        patch_all(monkeypatch, "session", "DESKTOP", False)
+        monkeypatch.setattr(gateway, "start_front", Mock())
+        gateway.tabs, gateway.bar = Mock(), BarStub()
+        try:
+            async with asyncio.timeout(5):
+                await check(gateway)
+        finally:
+            others = asyncio.all_tasks() - {asyncio.current_task()}
+            for task in others:
+                task.cancel()
+            await asyncio.gather(*others, return_exceptions=True)
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+async def until(is_true) -> None:
+    while not is_true():
+        await asyncio.sleep(0.01)
+
+
+async def connected_page(
+    gateway: Gateway, host: str = "127.0.0.1", is_script: bool = False
+) -> BrowserPage:
+    count = len(gateway.clients)
+    page = BrowserPage(host, is_script)
+    await until(lambda: len(gateway.clients) > count and SHOWN in gateway.bar.sent)
+    return page
+
+
+def test_the_bar_of_a_browser_shows_while_a_page_is_connected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(gateway) -> None:
+        page = await connected_page(gateway)
+        assert gateway.native_controls_active
+        await page.leave()
+        assert gateway.bar.sent[-1] == {"type": "session_state", "connected": False}
+        assert not gateway.native_controls_active and not gateway.desktop_connected
+        # The page keeps its own buttons, as Confirm is only there and it can be on another computer.
+        assert not page.received("session_state")
+
+    on_browser_gateway(monkeypatch, check)
+
+
+def test_the_bar_of_a_browser_takes_typed_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(gateway) -> None:
+        await connected_page(gateway)
+        gateway.start_text = Mock()
+        gateway.submit_bar_text("Draw a cat")
+        assert gateway.start_text.call_args.args[0] == "Draw a cat"
+
+    on_browser_gateway(monkeypatch, check)
+
+
+def test_the_microphone_button_of_the_bar_opens_one_microphone_and_closes_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(gateway) -> None:
+        first = await connected_page(gateway)
+        second = await connected_page(gateway)
+        gateway.schedule_bar_command("toggle_mic")
+        await until(lambda: first.received("mic_control"))
+        first.tell(type="mic_state", active=True)
+        await until(lambda: gateway.mic_active)
+        gateway.schedule_bar_command("toggle_mic")
+        await until(lambda: second.received("mic_control"))
+        assert [event["active"] for event in first.received("mic_control")] == [
+            True,
+            False,
+        ]
+        assert [event["active"] for event in second.received("mic_control")] == [False]
+        first.tell(type="mic_state", active=False)
+        await first.leave()
+        gateway.schedule_bar_command("toggle_mic")
+        await until(lambda: len(second.received("mic_control")) == 2)
+        assert second.received("mic_control")[-1]["active"]
+
+    on_browser_gateway(monkeypatch, check)
+
+
+def test_the_bar_does_not_open_the_microphone_of_another_computer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(gateway) -> None:
+        page = await connected_page(gateway, "192.168.1.9")
+        await gateway.handle_bar_command("toggle_mic")
+        await asyncio.sleep(0.05)
+        assert not page.received("mic_control") and not gateway.mic_pending
+
+    on_browser_gateway(monkeypatch, check)
+
+
+def test_the_bar_knows_the_running_task_again_after_a_reload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(gateway) -> None:
+        page = await connected_page(gateway)
+        event = {"type": "task", "text": "Draw a cat", "route": "look"}
+        await gateway.broadcast(event)
+        gateway.task = asyncio.create_task(asyncio.sleep(60))
+        await page.leave()
+        assert not gateway.task.done()
+        gateway.bar.sent.clear()
+        page = await connected_page(gateway)
+        assert gateway.bar.sent[:2] == [SHOWN, event]
+        gateway.task.cancel()
+        await asyncio.gather(gateway.task, return_exceptions=True)
+        await page.leave()
+        gateway.bar.sent.clear()
+        await connected_page(gateway)
+        assert event not in gateway.bar.sent
+
+    on_browser_gateway(monkeypatch, check)
+
+
+def test_a_task_goes_on_when_the_page_leaves_while_the_user_types_in_the_bar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(gateway) -> None:
+        page = await connected_page(gateway)
+        gateway.executor = gateway.make_executor(True, AsyncMock())
+        gateway.executor.may_act.set()
+        gateway.schedule_bar_command("compose")
+        assert not gateway.executor.may_act.is_set()
+        await page.leave()
+        assert gateway.executor.may_act.is_set() and not gateway.composing
+
+    on_browser_gateway(monkeypatch, check)
+
+
+@pytest.mark.parametrize("does_bar_leave_first", [False, True])
+def test_the_end_button_of_a_browser_closes_the_session_and_the_next_page_can_connect(
+    monkeypatch: pytest.MonkeyPatch, does_bar_leave_first: bool
+) -> None:
+    async def check(gateway) -> None:
+        page = await connected_page(gateway)
+        if does_bar_leave_first:
+            stop = gateway.stop
+
+            async def stop_without_bar(*arguments) -> None:
+                await stop(*arguments)
+                await gateway.close_bar()
+
+            gateway.stop = stop_without_bar
+        else:
+            pass
+        gateway.schedule_bar_command("end")
+        await page.task
+        page.socket.close.assert_awaited_once_with(code=1000)
+        assert not gateway.desktop_ending and not gateway.clients
+        assert not gateway.desktop_connected
+
+    on_browser_gateway(monkeypatch, check)
+
+
+def test_a_silent_page_that_leaves_does_not_end_the_speech_of_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(gateway) -> None:
+        speaking = await connected_page(gateway)
+        silent = await connected_page(gateway)
+        speaking.tell(type="mic_state", active=True)
+        await until(lambda: gateway.mic_active)
+        gateway.dictating = True
+        silent.tell(type="mic_state", active=False)
+        await silent.leave()
+        assert gateway.mic_active and gateway.dictating
+        await connected_page(gateway)
+        await speaking.leave()
+        assert not gateway.mic_active
+
+    on_browser_gateway(monkeypatch, check)
+
+
+def test_the_microphone_button_asks_a_page_and_works_again_when_that_page_is_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(gateway) -> None:
+        script = await connected_page(gateway, is_script=True)
+        first = await connected_page(gateway)
+        second = await connected_page(gateway)
+        gateway.schedule_bar_command("toggle_mic")
+        await until(lambda: first.received("mic_control"))
+        assert gateway.mic_pending and not script.received("mic_control")
+        await first.leave()
+        assert not gateway.mic_pending
+        gateway.schedule_bar_command("toggle_mic")
+        await until(lambda: second.received("mic_control"))
+
+    on_browser_gateway(monkeypatch, check)
+
+
+def test_a_page_that_may_not_use_the_microphone_answers_the_button(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(gateway) -> None:
+        page = await connected_page(gateway)
+        gateway.schedule_bar_command("toggle_mic")
+        await until(lambda: page.received("mic_control"))
+        page.tell(type="mic_state", active=False, message="No microphone")
+        await until(lambda: not gateway.mic_pending)
+        [answer] = [event for event in gateway.bar.sent if event.get("message")]
+        assert answer["message"] == "No microphone" and not answer["active"]
+
+    on_browser_gateway(monkeypatch, check)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the pointer of the Mac bar")
+def test_the_pointer_is_at_the_pen_and_does_not_trail_it() -> None:
+    from gateway.bar.pointer import AgentPointerOverlay
+
+    overlay = Mock(last_view_cursor_point=(0, 0), motion=object())
+    state = bar.Bar()
+    state.apply({"type": "session_state", "connected": True})
+    state.apply({"type": "task", "text": "Draw", "route": "look"})
+    drawing = {"action": "draw", "element": "a cat"}
+    state.apply({"type": "action_started", "step": 0, "action": drawing})
+    view = state.apply({"type": "pointer", "desktop_point": (300, 200)})
+    AgentPointerOverlay.apply(overlay, view)
+    overlay.place_cursor.assert_called_once_with((300, 200))
+    overlay.approach.assert_not_called()
+    assert overlay.motion is None

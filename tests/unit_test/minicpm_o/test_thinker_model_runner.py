@@ -727,6 +727,7 @@ def test_speech_capture_copies_the_prefill_ceiling_and_text_capture_stays_empty(
         thinker_module.MiniCPMOThinkerForCausalLM
     )
     torch.nn.Module.__init__(model)
+    model.hybrid_backbone = False
     model.config = SimpleNamespace(hidden_size=2)
     model.language_model = SimpleNamespace(
         lm_head=torch.nn.Linear(2, 2, bias=False), model=torch.nn.Identity()
@@ -940,7 +941,7 @@ def duplex_runner(
 
 
 def session_state(
-    **sampling_overrides: float | int | bool,
+    **sampling_overrides: float | int | bool | str,
 ) -> MiniCPMOThinkerSessionState:
     sampling = {"greedy": True, "repetition_penalty": 1.0, **sampling_overrides}
     return MiniCPMOThinkerSessionState(
@@ -2393,6 +2394,10 @@ def test_listen_prob_scale_rescales_the_listen_logit(
     logits = unit_logits({SPECIAL_TOKENS.listen: 10.0, PLAIN_TOKEN_ID: 8.0})
 
     assert sample(runner, logits, [unit_request(state)]) == [expected_token_id]
+
+
+def binary_state(**overrides: float | int | bool | str) -> MiniCPMOThinkerSessionState:
+    return session_state(listen_speak_decision_mode="binary", **overrides)
 
 
 def test_sampled_and_greedy_rows_share_one_step() -> None:

@@ -15,6 +15,7 @@ from sglang.srt.utils import use_intel_amx_backend
 from torch import nn
 
 from sglang_omni.models.nemotron_voicechat.fusion import AddFusion
+from sglang_omni.models.weight_loader import quantize_weight_int8
 
 FUNCTION_HEAD_KEY = "stt_model.function_head.weight"
 INT8_WEIGHTS = re.compile(
@@ -25,13 +26,6 @@ BACKBONE_RENAMES_MAP = (
     ("stt_model.embed_tokens.", "backbone.embeddings."),
     ("stt_model.lm_head.", "lm_head."),
 )
-
-
-def quantize_weight_int8(weight: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Symmetric INT8 rows of a [output, input] weight, and the [output, 1] scale that restores them."""
-    weight = weight.float()
-    scale = weight.abs().amax(dim=1, keepdim=True).clamp_min(1e-12) / 127
-    return (weight / scale).round().to(torch.int8), scale
 
 
 class NemotronVoiceChatForCausalLM(nn.Module):

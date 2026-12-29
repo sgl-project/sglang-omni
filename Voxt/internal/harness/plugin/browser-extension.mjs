@@ -1,94 +1,90 @@
-// One connection and one new extension-owned tab per foreground task.
-// Disconnect is also a cancellation signal to the native host.
-import { randomUUID } from 'node:crypto';
+// Drives one page in the user's own Chrome, through the Voxt extension and its host. The page has a connection of its
+// own, whose end closes it. Voxt grants each step to the host: nothing here can.
 import { lstat, realpath } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { pause, wait } from './browser-pipe.mjs';
 
-const unavailable = 'Connect the Voxt extension in Chrome, then start a new task.';
-const refused = 'The Chrome task was blocked, paused or stopped. Ask the user before trying again.';
+const why = {
+    paused: 'Task browser paused. The user took over its page in their Chrome. Stop and ask them to choose Continue there when they are done.',
+    closed: 'The user or Voxt closed this page in the user’s Chrome. Do not open it again in any browser. Tell the user.',
+    slow: 'The page did not load in time, and nothing of it was read. Open it again or tell the user.',
+    'not granted': 'Voxt did not allow this step in the user’s Chrome. Tell the user.',
+};
 
-// Use the same checks before showing a Voxt prompt and again at dispatch.
-export function checkAction({ action, url: raw }, target) {
-    const url = new URL(raw);
-    if (url.protocol !== 'https:' || url.port || url.username || url.password || url.search ||
-        (url.hash && url.hash !== '#inbox') || url.href.length > 2048 ||
-        !(action === 'open' && !target || action === 'read' && url.href === target)) {
-        throw Error('Chrome extension tasks can only open and read one approved HTTPS page.');
-    }
-}
-
-export async function extensionBrowser(onDisconnect) {
-    const root = join(await realpath(homedir()), 'Library/Application Support/Voxt/ChromeBridge');
-    const path = join(root, 'bridge.sock');
+export async function extensionDriver(session, origin) {
+    let socket;
     try {
-        const dir = await lstat(root);
-        const sock = await lstat(path);
+        const root = join(await realpath(homedir()), 'Library/Application Support/Voxt/ChromeBridge'), path = join(root, 'bridge.sock');
+        const dir = await lstat(root), sock = await lstat(path);
         if (!dir.isDirectory() || !sock.isSocket() || await realpath(root) !== root ||
-            [dir, sock].some(stat => stat.uid !== process.getuid() || (stat.mode & 0o077))) throw Error();
+            [dir, sock].some((stat) => stat.uid !== process.getuid() || (stat.mode & 0o077))) throw Error();
+        socket = createConnection(path);
     } catch {
-        throw Error(unavailable);
+        throw missing();
     }
-    const session = randomUUID();
-    const socket = createConnection(path);
-    let target, pending, closed = false;
-    function close() {
-        if (closed) return;
+    let closed = false, opened = false, version = 0, waiting, last = Promise.resolve();
+    const close = async () => {
         closed = true;
-        onDisconnect?.();
         socket.destroy();
-        pending?.finish(Error(refused));
-    }
-    socket.on('end', close);
-    socket.on('error', close);
-    socket.on('close', close);
-    socket.setEncoding('utf8');
-    socket.on('data', part => {
-        if (!pending) return close();
-        pending.text += part;
-        if (Buffer.byteLength(pending.text) > 65536) return close();
-        if (!pending.text.includes('\n')) return;
-        try {
-            const response = JSON.parse(pending.text);
-            if (response.id !== pending.id || response.session !== session || response.ok !== true ||
-                typeof response.result !== 'string') return close();
-            if (pending.action === 'read') {
-                const result = JSON.parse(response.result);
-                if (typeof result.text !== 'string' || result.text.length > 4096 || !Array.isArray(result.controls) ||
-                    result.controls.length !== 0 || typeof result.truncated !== 'boolean') return close();
-                pending.finish(null, JSON.stringify({ text: result.text, controls: [], truncated: result.truncated }));
-            } else {
-                pending.finish(null, 'Navigation started. Read the requested URL separately.');
-            }
-        } catch { close(); }
+        waiting?.reject(Error('Task browser closed'));
+        waiting = undefined;
+    };
+    for (const event of ['error', 'close', 'end']) socket.on(event, close);
+    createInterface({ input: socket }).on('error', close).on('line', (line) => {
+        waiting?.resolve(line);
+        waiting = undefined;
     });
-    async function run(args, signal) {
-        signal.throwIfAborted();
-        check(args);
-        const action = args.action;
-        target = new URL(args.url).href;
-        return new Promise((resolve, reject) => {
-            const id = randomUUID();
-            const timer = setTimeout(close, action === 'open' ? 65000 : 20000);
-            signal.addEventListener('abort', close, { once: true });
-            pending = { action, id, text: '', finish(error, result) {
-                clearTimeout(timer);
-                signal.removeEventListener('abort', close);
-                pending = undefined;
-                if (error) reject(error);
-                else resolve(result);
-            }};
-            socket.write(JSON.stringify({ session, id, action, url: target }) + '\n');
-        });
-    }
-    function check(args) {
-        if (closed || pending) throw Error(refused);
-        checkAction(args, target);
-    }
-    return { run, check, close() {
-        // Host cleanup after a completed task is not a refusal.
-        onDisconnect = undefined;
-        close();
-    } };
+    // One request at a time, as the host answers them.
+    const ask = (message) => last = last.catch(() => {}).then(async () => {
+        if (closed) throw Error('Task browser closed');
+        const reply = JSON.parse(await new Promise((resolve, reject) => {
+            waiting = { resolve, reject };
+            socket.write(JSON.stringify(message) + '\n');
+        }));
+        if (!reply.ok) throw Object.assign(Error(why[reply.error] ?? 'Page changed or Chrome refused. Read the page again.'), { ended: reply.error === 'closed' });
+        return reply;
+    });
+    const timer = setTimeout(close, 5000);
+    const hello = await ask({ session, origin }).catch(() => { throw missing(); }).finally(() => clearTimeout(timer));
+    const driver = {
+        account: 'chrome:' + hello.account,
+        gesture: false, // Chrome takes no click of an extension for the user's own
+        close,
+        closed: () => closed,
+        async open(url) {
+            await ask({ action: 'open', url });
+            opened = true;
+        },
+        async where() {
+            if (!opened) return { href: 'about:blank', version, hidden: false, paused: false };
+            const now = (await ask({ action: 'where' })).result;
+            if (now.version !== version) driver.changed?.();
+            version = now.version;
+            return now;
+        },
+        show: () => ask({ action: 'show' }),
+        call: async (name, args = []) => (await ask({ action: 'call', name, args })).result,
+        async loaded() {
+            for (let i = 0; i < 30; i++) {
+                const { ok = -1 } = await driver.call('settled');
+                if (ok !== -1) return;
+                await pause(100);
+            }
+        },
+        // Waits until the text stops growing. Behind another tab a page is not drawn, and a read says that more can be there.
+        async draw() {
+            for (let i = 0, before; i < 8; i++) {
+                const { ok } = await driver.call('settled');
+                if (i && ok === before) return;
+                before = ok;
+                await pause(wait.ms / 2);
+            }
+        },
+    };
+    return driver;
 }
+
+const missing = () => Error('Voxt is not connected to the user’s Chrome. Stop and tell the user to choose Connect in the Voxt extension there, or Voxt’s own browser in the settings for tasks. Do not use another browser instead.');

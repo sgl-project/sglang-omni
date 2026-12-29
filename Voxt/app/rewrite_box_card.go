@@ -384,6 +384,10 @@ func boxMore(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions
 				local.moreOpen = false
 				actions.removeSelection()
 			}
+			if canClearSessions(state.Sessions) && menuRow(c.Key("clear-sessions"), i18n.T("Clear all sessions…"), "", false, true) {
+				local.moreOpen = false
+				actions.card.askClearSessions()
+			}
 			if menuRow(c.Key("box-reset-place"), i18n.T("Reset position"), "", false, false) {
 				local.moreOpen = false
 				actions.resetPlace()

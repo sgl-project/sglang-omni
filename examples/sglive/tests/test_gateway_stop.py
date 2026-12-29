@@ -11,9 +11,11 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from gateway import server
+from gateway.executor.executor import ActionPermission
 from gateway.executor.tabs import Tabs
 from gateway.session import front as session_front
 from gateway.session import phrases, routing, speech
+from gateway.session.failures import stopped_at
 from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind
 from gateway.session.progress import TaskProgress
@@ -124,6 +126,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             patched("session", "DESKTOP", False),
             patched("session", "FRONT_WS", ""),
             patch.object(routing, "route_request", router),
+            patch.object(
+                routing, "answer_when_spoken_to", AsyncMock(return_value=None)
+            ),
         ):
             gateway.start_text("Start dictation.", 0.0)
             await gateway.pending
@@ -344,7 +349,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             client_task = asyncio.create_task(server.client_socket(socket))
             while socket not in gateway.clients:
                 await asyncio.sleep(0)
-            gateway.executor = AsyncMock(may_act=asyncio.Event())
+            gateway.executor = AsyncMock(may_act=ActionPermission())
             gateway.task = asyncio.create_task(task_done.wait())
             gateway.task_progress = TaskProgress()
             try:
@@ -417,6 +422,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         with (
             patched("session", "DESKTOP", False),
             patch.object(routing, "route_request", router),
+            patch.object(
+                routing, "answer_when_spoken_to", AsyncMock(return_value=None)
+            ),
         ):
             gateway.start_text("Start dictation.", 0.0)
             await gateway.pending
@@ -1150,6 +1158,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             patched("session", "SPECULATE", False),
             patch.object(gateway, "transcribe", AsyncMock(return_value="Scroll down.")),
             patch.object(routing, "route_request", route),
+            patch.object(
+                routing, "answer_when_spoken_to", AsyncMock(return_value=None)
+            ),
         ):
             # A finishes ASR after the endpoint. B carries A. C repeats the same request independently.
             for i in range(3):
@@ -1453,6 +1464,57 @@ def test_stop_phrases_stop_the_agent() -> None:
         "不對，停",
         "哎，停一下",
         "No, stop.",
+        "SGLive, stop.",
+        "S G Live stop",
+        "小助手，停。",
+        "小助手停一下",
+        "Nora, I left your lunch in the fridge. SGLive, stop.",
+        "Nora, I left your lunch in the fridge, SGLive stop",
+        "Nora, I left your lunch in the fridge. SGLive. Stop.",
+        "妈，你们先吃吧，不用等我，小助手，停。",
+        "你们先吃吧。小助手，先停一下！",
+        "停下来",
+        "停下来。",
+        "停下来吧",
+        "急停",
+        "急停！",
+        "快停下来",
+        "快急停",
+        "馬上停下來",
+        "你们都停下来",
+        "好了停下来",
+        "好的，停下来",
+        "请停下来",
+        "停下来停下来",
+        "停下来，停下来",
+        "先停一下，停下来",
+        "继续。停下来。",
+        "不。停下来。",
+        "小助手，停下来",
+        "小助手，急停",
+        "Stop it",
+        "STOP NOW",
+        "Stop it now!",
+        "OK, stop it",
+        "Okay, stop now.",
+        "No, stop it.",
+        "stop it please",
+        "Stop now, please.",
+        "Stop it, stop it!",
+        "Keep going. Stop it.",
+        "Don't. Stop it.",
+        "Don't. Stop now.",
+        "SGLive, stop it.",
+        "S G Live, stop now.",
+        "急停急停",
+        "stop it stop it",
+        "紧急停止",
+        "緊急停下",
+        "急停下来",
+        # 请 is a filler like "please", so it goes before any of these phrases.
+        "请停",
+        "请先停一下",
+        "请住手",
     ):
         assert phrases.is_stop(text), text
     for text in (
@@ -1491,8 +1553,73 @@ def test_stop_phrases_stop_the_agent() -> None:
         "別點第一個，點第二個",
         "停手以后告诉我",
         "No, stop the music",
+        "SGLive, stop clicking the blue button. Use red instead.",
+        "SGLive, stop. Use red instead.",
+        "Nora, I am late. SGLive, stop clicking the blue button",
+        "小助手，停止播放音乐",
+        "小助手，别点第一个，点第二个",
+        "SGLive, don't stop",
+        "Search for SGLive stop",
+        "The bus to SGLive stop.",
+        "Nora, tell the kids to stop.",
+        "I told him he should stop, so he did",
+        "Nora, the bus did not stop.",
+        "妈，你让他停，别玩了行不行",
+        # 急停, 停下来 and "stop it|now" in a longer sentence are left to the model.
+        "不要停下来",
+        "不要停下来，继续玩",
+        "好的，别停下来",
+        "不用停下来",
+        "不要急停",
+        "不要停下來",
+        "让音乐停下来",
+        "视频怎么停下来",
+        "停下来以后往左跳",
+        "输入停下来",
+        "按一下急停按钮",
+        "写急停两个字",
+        "停下来。改搜 vLLM。",
+        "小助手，别停下来",
+        "小助手，让音乐停下来",
+        "小助手，你听得见吗，先停下来",
+        "不，停下来",
+        "别，停下来",
+        "Don't stop it",
+        "Never stop it.",
+        "Please don't stop now",
+        "Search for how to stop it",
+        "Make it stop now",
+        "Can you stop it from playing?",
+        "I can't stop now, keep going",
+        "Stop now and open Safari",
+        "Stop it. Open Safari instead.",
+        "Don't, stop now.",
+        "SGLive, don't stop now",
+        "SGLive, stop it from playing",
+        "别急停",
+        "不要紧急停止",
+        "请别停下来",
+        "请不要停",
     ):
         assert not phrases.is_stop(text), text
+
+
+# A recognizer drops the spoken pause: "别，停下来" and "别停下来" both arrive as "别停下来。", and "Don't. Stop now." arrives
+# as "Don't stop now.". The words alone cannot tell the two apart, so these are left to the model. The punctuated cases
+# above only cover text that still has its pause.
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        "别停下来。",
+        "別停下來。",
+        "不要停下来。",
+        "Don't stop now.",
+        "Do not stop now.",
+        "Do not stop it.",
+    ],
+)
+def test_a_pause_lost_in_recognition_is_left_to_the_model(transcript: str) -> None:
+    assert not phrases.is_stop(transcript), transcript
 
 
 class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
@@ -1532,7 +1659,7 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_leaving_mid_sentence_releases_the_running_task(self) -> None:
         gateway = self.gateway
-        gateway.executor = AsyncMock(may_act=asyncio.Event())
+        gateway.executor = AsyncMock(may_act=ActionPermission())
         gateway.speech = [b"\0" * 64]
         gateway.pending = waiting = asyncio.create_task(asyncio.sleep(10))
         socket = AsyncMock()
@@ -1768,3 +1895,58 @@ def test_a_long_dictation_stays_one_utterance() -> None:
     """The user's own voice must not become the noise level that speech is compared with."""
     dictation = [2500, 1800, 900, 2600, 1200, 700, 150] * 60
     assert speech_events(dictation) == ["speech_started"]
+
+
+class TestStopSummarySteps(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_actions_count_in_the_stop_summary(self) -> None:
+        gateway = Gateway()
+        await gateway.http.aclose()
+        for status in ("failed", "succeeded"):
+            await gateway.on_executor_event(
+                {
+                    "type": "action",
+                    "status": status,
+                    "action": {"action": "click"},
+                    "model_ms": 0,
+                    "prompt_tokens": 0,
+                }
+            )
+        self.assertEqual(len(gateway.task_steps), 2)
+
+
+class TestStopSummaryDetails(unittest.IsolatedAsyncioTestCase):
+    async def test_two_actions_in_one_reply_count_separately(self) -> None:
+        gateway = Gateway()
+        await gateway.http.aclose()
+        for step in (0, 1):
+            await gateway.on_executor_event(
+                {
+                    "type": "action",
+                    "status": "succeeded",
+                    "action": {"action": "click"},
+                    "step": step,
+                    "model_ms": 0,
+                    "prompt_tokens": 0,
+                }
+            )
+        summary = stopped_at(gateway.task_steps, False, True)
+        self.assertIn("执行 2 步", summary)
+
+    async def test_no_action_reply_has_no_steps(self) -> None:
+        self.assertIn("未完成任何操作", stopped_at([], False, True))
+
+    async def test_a_failed_last_action_is_reported_as_failed(self) -> None:
+        gateway = Gateway()
+        await gateway.http.aclose()
+        await gateway.on_executor_event(
+            {
+                "type": "action",
+                "status": "failed",
+                "action": {"action": "click"},
+                "step": 0,
+                "model_ms": 0,
+                "prompt_tokens": 0,
+            }
+        )
+        summary = stopped_at(gateway.task_steps, False, True)
+        self.assertIn("（失败）", summary)

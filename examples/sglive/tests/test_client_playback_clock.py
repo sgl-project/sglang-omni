@@ -528,6 +528,23 @@ async function run() {
   emit({ type: "stopped", reason: "button" });
   assert.equal(taskState(), "completed");
 
+  emit({ type: "task", text: "输入示例", route: "type_text" });
+  const typing = { action_id: 1, action: { action: "type_text", text: "示例" } };
+  emit({ type: "action_started", ...typing });
+  emit({ type: "action", ...typing, status: "uncertain" });
+  assert.equal(taskState(), "working");
+  assert.equal(getElement("taskState").textContent, "结果待确认");
+  emit({ type: "error", terminal: true, message: "请检查输入框。" });
+  assert.equal(taskState(), "failed");
+  assert.equal(status(0), "uncertain");
+  assert.equal(getElement("taskResult").textContent, "请检查输入框。");
+
+  emit({ type: "task", text: "打开计算器", route: "open_app" });
+  emit({ type: "action", action: { action: "open_app", name: "Calculator" }, status: "uncertain", message: "应用仍在启动" });
+  emit({ type: "done", status: "completed", answer: "" });
+  assert.equal(taskState(), "completed");
+  assert.equal(getElement("taskResult").textContent, "应用仍在启动");
+
   emit({ type: "task", text: "向下滚动", route: "look" });
   emit({ type: "assistant_message", kind: "progress", text: "向下滚动中" });
   emit({ type: "speech_started" });
@@ -867,7 +884,7 @@ async function run() {
   assert.equal(contexts[0].disconnected, 2);
   assert.equal(worklet.port.onmessage, null);
   assert.equal(getElement("mic").disabled, true);
-  assert.match(getElement("status").textContent, /另一个 SGLive 页面正在使用/);
+  assert.match(getElement("status").textContent, /SGLive 正在另一个页面中使用/);
   deliverAudio({ data: { pcm: new Int16Array(2048).buffer, silentSeconds: 0 } });
   assert.equal(sentPcm.length, 1);
   console.log(JSON.stringify({ passed: true }));
@@ -964,6 +981,22 @@ assert.equal(getElement("subtitleText").textContent, "请选择一份报告。")
 input("修改后的草稿");
 assert.deepEqual(sent.pop(), {type: "question_response", id: 4, text: "修改后的草稿"});
 emit({type: "question_answered", id: 4});
+
+// Another client approved Send while this browser still held a typed yes.
+const sendAction = {action: "click", element: "Send"};
+emit({type: "confirm_request", id: 5, action: sendAction});
+input("yes", false);
+emit({type: "action", action_id: 1, action: sendAction});
+emit({type: "confirm_request", id: 6, action: {action: "click", element: "Delete"}});
+const beforeConfirmation = sent.length;
+getElement("textform").onsubmit({preventDefault() {}});
+assert.equal(sent.length, beforeConfirmation);
+assert.equal(getElement("text").value, "yes");
+assert.match(getElement("voiceState").textContent, /问题已更新.*输入已保留/);
+input("no");
+assert.deepEqual(sent.pop(), {type: "text", text: "no"});
+emit({type: "declined"});
+begin();
 
 // Clarification never replaces the independent dangerous-action confirmation.
 emit({type: "confirm_request", id: 7, action: {action: "click", target: "删除"}});
@@ -1366,7 +1399,7 @@ async function run() {
 
   await choose("microphone", "busy");
   assert.deepEqual(states(), []);
-  assert.match(getElement("micStatus").textContent, /新选的麦克风打不开/);
+  assert.match(getElement("micStatus").textContent, /无法打开所选麦克风/);
   assert.deepEqual([getElement("microphone").value, getElement("microphone").disabled, sandbox.localStorage.microphone, tracks[1].stopped], ["usb", false, "usb", 0]);
 
   await start();
@@ -1502,7 +1535,7 @@ const begin = (action_id, text) => {
 };
 emit({ type: "dictation", on: true });
 const first = begin(1, "旧句。");
-const message = "页面变了，这句没有输入。";
+const message = "页面已变化，这句话未输入。";
 emit({ type: "action", ...first, status: "failed", message });
 emit({ type: "done", dictation: true, status: "stuck", answer: message });
 assert.equal(getElement("activity").children[0].children[2].textContent, message);

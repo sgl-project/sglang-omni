@@ -197,6 +197,13 @@ def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
     return body
 
 
+def least_reasoning(model: str) -> str | None:
+    """The effort for a one-word answer of a model that cannot stop thinking, unless the user set how it thinks."""
+    chosen = config.request_shape.extra_body if config.request_shape else {}
+    is_set = {"thinking", "reasoning", "reasoning_effort"} & chosen.keys()
+    return None if model_profile(model).thinking_switch or is_set else "low"
+
+
 def with_more_room(body: dict) -> dict:
     """The request again after its reply was all thinking or cut off: a higher limit and less thinking."""
     roomy = dict(body)
@@ -294,6 +301,7 @@ async def chunks_in_time(
 async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
     """Read nonempty SSE lines. HTTPX also splits text at Unicode separators inside JSON."""
     pending = bytearray()
+    encoding = "utf-8-sig"
     clock = asyncio.get_running_loop().time
     heard = [clock()]
     chunks = chunks_in_time(reply, heard)
@@ -302,10 +310,10 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
         for part in chunk.splitlines(keepends=True):
             pending.extend(part)
             if part.endswith((b"\r", b"\n")):
-                line = pending.rstrip(b"\r\n")
+                text = pending.rstrip(b"\r\n").decode(encoding, errors="replace")
+                encoding = "utf-8"
                 pending.clear()
-                if line:
-                    text = line.decode(errors="replace")
+                if text:
                     yield text
                     payload = sse_payload(text)
                     if payload == "[DONE]":
@@ -327,8 +335,9 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
                     pass
             else:
                 pass
-    if pending:
-        yield pending.decode(errors="replace")
+    tail = pending.decode(encoding, errors="replace")
+    if tail:
+        yield tail
     else:
         pass
 
