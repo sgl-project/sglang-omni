@@ -732,10 +732,12 @@ func (a *app) overlayView(context *ui.Context) {
 // timed path matches the production content closure.
 func (a *app) overlayBenchmarkView(context *ui.Context) {
 	a.refreshSessionOverlay(time.Now())
-	sessionOverlayView(context, a.ov.projection.drawn(), a.currentSessionOverlayLayout(), a,
-		sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui},
-		sessionOverlayAnimation{Motion: a.overlayMotion(), Phase: a.overlayPhase()},
-		a.postSessionOverlayMeasurements, func() { a.ov.reveal = false; a.post(a.revealOverlay) })
+	scaledCardView(a.prefs.Appearance.Scale, func(context *ui.Context) {
+		sessionOverlayView(context, a.ov.projection.drawn(), a.currentSessionOverlayLayout(), a,
+			sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui},
+			sessionOverlayAnimation{Motion: a.overlayMotion(), Phase: a.overlayPhase()},
+			a.postSessionOverlayMeasurements, func() { a.ov.reveal = false; a.post(a.revealOverlay) })
+	})(context)
 }
 
 func (a *app) langMenuView(context *ui.Context) {
