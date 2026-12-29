@@ -27,7 +27,7 @@ from sglang_omni.config.schema import (
     parse_replica_instance_name,
     replica_instance_name,
 )
-from sglang_omni.config.topology import LogicalProcessPlan
+from sglang_omni.config.topology import LogicalProcess, LogicalProcessPlan
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,7 @@ __all__ = [
     "warn_replica_device_overrides",
     "BindingPolicy",
     "RoundRobinBindingPolicy",
+    "FillFirstBindingPolicy",
     "assign_replica_bindings",
 ]
 
@@ -320,6 +321,43 @@ class RoundRobinBindingPolicy:
             index = self.counters.get(process_name, 0)
             self.counters[process_name] = index + 1
         return index % num_replicas
+
+
+class ReplicaRequestCounter(Protocol):
+    """Counts the unfinished requests on each replica of a process."""
+
+    def __call__(self, process: LogicalProcess) -> list[int]: ...
+
+
+class FillFirstBindingPolicy:
+    """Fills each replica to its process's fill_requests before the next one, then picks the least loaded."""
+
+    def __init__(
+        self,
+        plan: LogicalProcessPlan,
+        count_requests_by_replica: ReplicaRequestCounter,
+    ) -> None:
+        self.plan = plan
+        self.count_requests_by_replica = count_requests_by_replica
+        self.round_robin = RoundRobinBindingPolicy()
+
+    def bind(self, process_name: str, num_replicas: int, request_id: str) -> int:
+        process = self.plan.get(process_name)
+        bound_requests = self.round_robin.counters.get(process_name, 0)
+        round_robin_index = self.round_robin.bind(
+            process_name, num_replicas, request_id
+        )
+        # note (XXXXRT666): the server warms up with one request per replica, sent one at a time.
+        if process.fill_requests is None or bound_requests < num_replicas:
+            return round_robin_index
+        else:
+            request_counts = self.count_requests_by_replica(process)
+            for replica_index, request_count in enumerate(request_counts):
+                if request_count < process.fill_requests:
+                    return replica_index
+                else:
+                    pass
+            return request_counts.index(min(request_counts))
 
 
 def assign_replica_bindings(

@@ -105,7 +105,7 @@ func main() {
 	}
 	// The data folder may have moved (Settings → Storage); a move or an
 	// erase asked for finishes here, before the library opens.
-	dataDir, libraryKeys, err := datadir.ResolveWithLibraryKeys(home) // internal/datadir
+	dataDir, libraryKeys, err := datadir.ResolveWithLibraryKeys(home, libraryHasKey) // internal/datadir
 	if err != nil {
 		showFatal(err)
 		return

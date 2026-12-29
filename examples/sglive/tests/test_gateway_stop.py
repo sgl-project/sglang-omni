@@ -6,7 +6,7 @@ import unittest
 from array import array
 from collections.abc import AsyncIterator
 from typing import Literal
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
@@ -126,6 +126,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             patched("session", "DESKTOP", False),
             patched("session", "FRONT_WS", ""),
             patch.object(routing, "route_request", router),
+            patch.object(
+                routing, "answer_when_spoken_to", AsyncMock(return_value=None)
+            ),
         ):
             gateway.start_text("Start dictation.", 0.0)
             await gateway.pending
@@ -171,7 +174,8 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(pending.cancelled())
 
         gateway.clients.add(AsyncMock())
-        gateway.tabs.pages.append(AsyncMock())
+        self.page.is_closed = Mock(return_value=False)
+        gateway.tabs.pages.append(AsyncMock(is_closed=Mock(return_value=False)))
         gateway.start_text("切换到第二个标签页", 0.0)
         await gateway.pending
         self.assertEqual(gateway.tabs.index, 1)
@@ -419,6 +423,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         with (
             patched("session", "DESKTOP", False),
             patch.object(routing, "route_request", router),
+            patch.object(
+                routing, "answer_when_spoken_to", AsyncMock(return_value=None)
+            ),
         ):
             gateway.start_text("Start dictation.", 0.0)
             await gateway.pending
@@ -1152,6 +1159,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             patched("session", "SPECULATE", False),
             patch.object(gateway, "transcribe", AsyncMock(return_value="Scroll down.")),
             patch.object(routing, "route_request", route),
+            patch.object(
+                routing, "answer_when_spoken_to", AsyncMock(return_value=None)
+            ),
         ):
             # A finishes ASR after the endpoint. B carries A. C repeats the same request independently.
             for i in range(3):
@@ -1464,6 +1474,48 @@ def test_stop_phrases_stop_the_agent() -> None:
         "Nora, I left your lunch in the fridge. SGLive. Stop.",
         "妈，你们先吃吧，不用等我，小助手，停。",
         "你们先吃吧。小助手，先停一下！",
+        "停下来",
+        "停下来。",
+        "停下来吧",
+        "急停",
+        "急停！",
+        "快停下来",
+        "快急停",
+        "馬上停下來",
+        "你们都停下来",
+        "好了停下来",
+        "好的，停下来",
+        "请停下来",
+        "停下来停下来",
+        "停下来，停下来",
+        "先停一下，停下来",
+        "继续。停下来。",
+        "不。停下来。",
+        "小助手，停下来",
+        "小助手，急停",
+        "Stop it",
+        "STOP NOW",
+        "Stop it now!",
+        "OK, stop it",
+        "Okay, stop now.",
+        "No, stop it.",
+        "stop it please",
+        "Stop now, please.",
+        "Stop it, stop it!",
+        "Keep going. Stop it.",
+        "Don't. Stop it.",
+        "Don't. Stop now.",
+        "SGLive, stop it.",
+        "S G Live, stop now.",
+        "急停急停",
+        "stop it stop it",
+        "紧急停止",
+        "緊急停下",
+        "急停下来",
+        # 请 is a filler like "please", so it goes before any of these phrases.
+        "请停",
+        "请先停一下",
+        "请住手",
     ):
         assert phrases.is_stop(text), text
     for text in (
@@ -1514,8 +1566,61 @@ def test_stop_phrases_stop_the_agent() -> None:
         "I told him he should stop, so he did",
         "Nora, the bus did not stop.",
         "妈，你让他停，别玩了行不行",
+        # 急停, 停下来 and "stop it|now" in a longer sentence are left to the model.
+        "不要停下来",
+        "不要停下来，继续玩",
+        "好的，别停下来",
+        "不用停下来",
+        "不要急停",
+        "不要停下來",
+        "让音乐停下来",
+        "视频怎么停下来",
+        "停下来以后往左跳",
+        "输入停下来",
+        "按一下急停按钮",
+        "写急停两个字",
+        "停下来。改搜 vLLM。",
+        "小助手，别停下来",
+        "小助手，让音乐停下来",
+        "小助手，你听得见吗，先停下来",
+        "不，停下来",
+        "别，停下来",
+        "Don't stop it",
+        "Never stop it.",
+        "Please don't stop now",
+        "Search for how to stop it",
+        "Make it stop now",
+        "Can you stop it from playing?",
+        "I can't stop now, keep going",
+        "Stop now and open Safari",
+        "Stop it. Open Safari instead.",
+        "Don't, stop now.",
+        "SGLive, don't stop now",
+        "SGLive, stop it from playing",
+        "别急停",
+        "不要紧急停止",
+        "请别停下来",
+        "请不要停",
     ):
         assert not phrases.is_stop(text), text
+
+
+# A recognizer drops the spoken pause: "别，停下来" and "别停下来" both arrive as "别停下来。", and "Don't. Stop now." arrives
+# as "Don't stop now.". The words alone cannot tell the two apart, so these are left to the model. The punctuated cases
+# above only cover text that still has its pause.
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        "别停下来。",
+        "別停下來。",
+        "不要停下来。",
+        "Don't stop now.",
+        "Do not stop now.",
+        "Do not stop it.",
+    ],
+)
+def test_a_pause_lost_in_recognition_is_left_to_the_model(transcript: str) -> None:
+    assert not phrases.is_stop(transcript), transcript
 
 
 class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):

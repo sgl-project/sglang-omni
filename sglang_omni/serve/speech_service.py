@@ -858,6 +858,14 @@ class SpeechRequestValidator:
         )
         payload = batch.model_dump(exclude={"items"}, exclude_none=True)
         item_payload = item.model_dump(exclude_none=True)
+        if (
+            "ref_audio" in payload or payload.get("references")
+        ) and self.batch_item_sets_voice(item_payload):
+            # note (xinlij): a clip and its transcript are one unit. Merged field by field, an item's clip kept the default clip's transcript, and an item's uploaded voice lost to the default clip.
+            for field in ("ref_audio", "ref_text", "references"):
+                payload.pop(field, None)
+        else:
+            pass
         payload.update(item_payload)
         self.validate_raw_payload(payload)
         if item_payload.get("stream"):
@@ -881,6 +889,26 @@ class SpeechRequestValidator:
                 validation_error_message(exc),
                 param=validation_error_param(exc, prefix=f"items.{index}"),
             ) from exc
+
+    def batch_item_sets_voice(self, item_payload: Mapping[str, object]) -> bool:
+        """Whether a batch item brings its own reference or names an uploaded voice; where the model accepts only uploaded names, an unknown name counts too, so the item reports it."""
+        if "ref_audio" in item_payload or item_payload.get("references"):
+            return True
+        elif self.voice_store is None or not self.supports_uploaded_voice_references:
+            return False
+        else:
+            pass
+        voice = item_payload.get("voice")
+        if not isinstance(voice, str) or voice.lower() in ("", "default"):
+            return False
+        elif self.requires_uploaded_voice_for_named_voice:
+            return True
+        else:
+            name = voice.strip().lower()
+            return any(
+                name == uploaded.lower()
+                for uploaded in self.voice_store.uploaded_voice_names()
+            )
 
     def validate_batch_defaults(self, batch: CreateSpeechBatchRequest) -> None:
         response_format = normalize_response_format(batch.response_format)

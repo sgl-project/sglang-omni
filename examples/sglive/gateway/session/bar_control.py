@@ -181,6 +181,10 @@ class BarControl:
         )
 
     def on_input(self, is_escape: bool, is_bar_input: bool = False) -> None:
+        if is_escape and self.bar is not None:
+            self.bar.send({"type": "clear_annotations"})
+        else:
+            pass
         if is_bar_input and not is_escape:
             return
         # Note (Jinyan): without native controls, a browser client without hello.pid receives the clicks and keys used to answer.
@@ -226,8 +230,13 @@ class BarControl:
             if self.mic_pending or (self.microphone_held and not self.mic_active):
                 return
             requested = not self.mic_active
-            if not DESKTOP and requested and not self.local_pages:
-                return
+            if not DESKTOP and requested:
+                if not self.local_pages:
+                    return
+                else:
+                    client = self.microphone_page = self.local_pages[0]
+            else:
+                pass
             self.mic_pending = True
             await self.broadcast(
                 {"type": "mic_state", "active": self.mic_active, "pending": True}
@@ -235,11 +244,12 @@ class BarControl:
             control = {"type": "mic_control", "active": requested}
             if not DESKTOP and requested:
                 # Two open microphones would mix their sound; closing goes to every page.
-                for page in self.local_pages[:1]:
-                    self.asked_page = page
-                    self.browser_senders[page].enqueue(
+                if self.microphone_page is client:
+                    self.browser_senders[client].enqueue(
                         control["type"], json.dumps(control)
                     )
+                else:
+                    pass
             elif client in self.clients and not self.desktop_ending:
                 await self.broadcast(control)
         elif command == "stop":
@@ -255,22 +265,9 @@ class BarControl:
                     # The client may disconnect while the native session is closing.
                     pass
 
-    def changes_microphone(self, page: WebSocket, event: dict[str, object]) -> bool:
-        """Whether what a page tells about its own microphone is news in browser mode, where another page can be listening."""
-        was_open = page in self.open_microphones or page is self.asked_page
-        if page is self.asked_page:
-            self.asked_page = None
-        else:
-            pass
-        self.open_microphones.discard(page)
-        is_other_open = bool(self.open_microphones)
-        if event.get("active") is True or event.get("pending") is True:
-            self.open_microphones.add(page)
-            return event.get("active") is True or not is_other_open
-        else:
-            return was_open and not is_other_open
-
-    async def receive_mic_state(self, event: dict[str, object]) -> None:
+    async def receive_mic_state(
+        self, event: dict[str, object], *, page: WebSocket | None = None
+    ) -> None:
         active = event.get("active")
         pending = event.get("pending", False)
         message = event.get("message", "")
@@ -280,6 +277,37 @@ class BarControl:
             or not isinstance(message, str)
         ):
             return
+        elif page is not None:
+            if page in self.refused_microphones:
+                if not active and not pending:
+                    self.refused_microphones.discard(page)
+                else:
+                    pass
+                return
+            elif active or pending:
+                if (
+                    self.microphone_page is not None
+                    and self.microphone_page is not page
+                ):
+                    self.refused_microphones.add(page)
+                    self.browser_senders[page].enqueue(
+                        "mic_control",
+                        json.dumps(
+                            {
+                                "type": "mic_control",
+                                "active": False,
+                                "reason": "microphone_in_use",
+                            }
+                        ),
+                    )
+                    return
+                self.microphone_page = page
+            elif self.microphone_page is page:
+                self.microphone_page = None
+            else:
+                return
+        else:
+            pass
         if active and not self.mic_active:
             self.is_first_reply_awaited = MACOS and settings.native_client
             self.is_loud_chunk_held = False

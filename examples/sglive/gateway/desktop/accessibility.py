@@ -241,6 +241,18 @@ def label(element: AXUIElementRef) -> str:
     }.get(attribute(element, "AXSubrole")) or UNNAMED.get(role, "")
 
 
+def is_named_by_placeholder(element: AXUIElementRef) -> bool:
+    """Whether label() has only the placeholder of a text field, which some search boxes change every few seconds."""
+    return attribute(element, "AXRole") in TEXT_ROLES and not any(
+        attributes(element, ("AXTitle", "AXDescription"))
+    )
+
+
+def is_renamed(control: Control) -> bool:
+    element = control["element"]
+    return label(element) != control["name"] and not is_named_by_placeholder(element)
+
+
 def pressed_labels(element: AXUIElementRef) -> list[str]:
     """The labels of an element and of the control around it. A page can answer a hit test with the text or the icon in a
     button, which has no label of its own."""
@@ -551,11 +563,7 @@ def in_place(control: Control, x: float, y: float) -> bool:
     if rect is None:
         return False
     left, top, right, bottom = rect
-    return (
-        left <= x < right
-        and top <= y < bottom
-        and label(control["element"]) == control["name"]
-    )
+    return left <= x < right and top <= y < bottom and not is_renamed(control)
 
 
 def contains(ancestor: AXUIElementRef, element: AXUIElementRef) -> bool:
@@ -650,7 +658,7 @@ def press_control(
         and attribute(parent, "AXRole") not in CONTAINERS
         and any(label(item) == control["name"] for item in chain[: chain.index(parent)])
     )
-    if label(element) != control["name"] or is_disabled(element):
+    if is_renamed(control) or is_disabled(element):
         raise ControlMoved("Control changed; look again")
     # Note (Jiaxin Deng): an app can answer a hit test with the group or toolbar around the control instead of the control.
     # That container does not cover it; a popup or another control at the point is not an ancestor.

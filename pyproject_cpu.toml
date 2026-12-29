@@ -31,7 +31,7 @@ dependencies = [
     "pybase64>=1.4.0",
     "tabulate",
     "pandas",
-    "typer>=0.9.0",
+    "typer>=0.19.0",
 
     # CPU PyTorch stack
     "torch==2.14.0",
@@ -69,6 +69,8 @@ dependencies = [
     "soundfile>=0.12.0",
     "scipy>=1.10.0",
     "einops",
+    "omegaconf",              # Released AuK checkpoints use OmegaConf YAML
+    "x-transformers",         # AuK DiT rotary embeddings
 
 ]
 

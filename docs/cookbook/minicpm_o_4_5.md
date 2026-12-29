@@ -1,4 +1,4 @@
-# MiniCPM-o
+# MiniCPM-o 4.5
 
 [MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5) accepts text, images, audio, and video, and can respond with text or speech. It also supports live full-duplex conversations:
 
@@ -7,6 +7,8 @@
 | Chat | `/v1/chat/completions` | One request, one reply, in text or speech |
 | Text to speech | `/v1/audio/speech` | Generate speech from text |
 | Full duplex | `/v1/realtime` (WebSocket) | A live voice or video call where the model listens and speaks at the same time |
+
+For the MiniCPM-o 5.5 Omni Agent (FC) tool-calling protocol, see [MiniCPM-o 5.5](minicpm_o_5_5.md#full-duplex-agent-fc).
 
 ## Quick start
 
@@ -183,4 +185,4 @@ On non-streaming speech requests, `seed` controls the Talker's codec proposal, a
 
 ## Next steps
 
-For more request examples, see [Omni Model Usage](../basic_usage/omni.md). Its examples use `qwen3-omni` on port 8008; use port 8000 for MiniCPM-o. You can omit `model` in raw HTTP requests, while the OpenAI Python SDK requires the served model ID from `/v1/models`.
+For more request examples, see [Omni Model Usage](../basic_usage/omni.md). Its examples use `qwen3-omni` on port 8008; use port 8000 for MiniCPM-o. You can omit `model` in raw HTTP requests, while the OpenAI Python SDK requires the served model ID from `/v1/models`. For MiniCPM-o 5.5, see [MiniCPM-o 5.5](minicpm_o_5_5.md).

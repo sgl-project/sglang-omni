@@ -713,6 +713,86 @@ def test_dropdown_close_keeps_enter_away_from_the_next_button(
     )
 
 
+@pytest.mark.parametrize("case", ["shadow", "shadow_button", "iframe"])
+def test_escape_dismisses_open_select_in_shadow_root_or_iframe(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Escape must dismiss an open native select inside a shadow root or iframe without firing Escape keyup or activating Pay."""
+    if case == "shadow":
+        page_html = (
+            "<script>window.escs=0;document.onkeyup=e=>{if(e.key==='Escape')window.escs++}</script>"
+            '<div id=host style="position:absolute;left:100px;top:100px;width:200px;height:40px"></div>'
+            '<button id=pay style="position:absolute;left:100px;top:280px;width:200px;height:40px" '
+            "onclick=\"document.title+='Pay'\">Pay</button>"
+            "<script>const r=host.attachShadow({mode:'open'});"
+            "r.innerHTML='<select id=month style=\"width:200px;height:40px\"><option>January<option>July</select>';"
+            "window.month=r.querySelector('select');</script>"
+        )
+        opening = "click 156 150 Month"
+    elif case == "shadow_button":
+        page_html = (
+            "<script>window.escs=0;document.onkeyup=e=>{if(e.key==='Escape')window.escs++}</script>"
+            '<button style="position:absolute;left:10px;top:5px;width:80px;height:30px" onclick="window.month.showPicker()">Open</button>'
+            '<div id=host style="position:absolute;left:100px;top:100px;width:200px;height:40px"></div>'
+            '<button id=pay style="position:absolute;left:100px;top:280px;width:200px;height:40px" '
+            "onclick=\"document.title+='Pay'\">Pay</button>"
+            "<script>const r=host.attachShadow({mode:'open'});"
+            "r.innerHTML='<select id=month style=\"width:200px;height:40px\"><option>January<option>July</select>';"
+            "window.month=r.querySelector('select');</script>"
+        )
+        opening = "click 40 24 Open"
+    else:
+        page_html = (
+            '<iframe id=f style="position:absolute;left:100px;top:100px;width:220px;height:60px;border:0" '
+            "srcdoc=\"<script>window.escs=0;document.onkeyup=e=>{if(e.key==='Escape')window.escs++}</script>"
+            "<select id=month style=&quot;position:absolute;left:0;top:0;width:200px;height:40px&quot;>"
+            '<option>January<option>July</select>"></iframe>'
+            '<button id=pay style="position:absolute;left:100px;top:280px;width:200px;height:40px" '
+            "onclick=\"document.title+='Pay'\">Pay</button>"
+        )
+        opening = "click 156 150 Month"
+
+    async def check(page, runner, answer, texts) -> None:
+        if case == "iframe":
+            frame = page.frames[1]
+            assert await frame.evaluate("window.escs") == 0
+            assert not await frame.evaluate("month.matches(':is(:open)')")
+        else:
+            assert await page.evaluate("window.escs") == 0
+            assert not await page.evaluate("window.month.matches(':is(:open)')")
+        await runner.execute({"action": "enter"})
+        assert await page.title() == ""
+
+    run_script(
+        monkeypatch,
+        [opening, "key Escape", "done"],
+        check,
+        page_html,
+    )
+
+
+def test_modified_escape_is_not_rewritten_to_tab_when_select_is_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a bare Escape dismisses an open select; Shift+Escape must still reach the page."""
+    page_html = (
+        "<script>window.seen=[];document.onkeyup=e=>window.seen.push([e.key,e.shiftKey])</script>"
+        '<select id=month style="position:absolute;left:100px;top:100px;width:200px;height:40px">'
+        "<option>January<option>July</select>"
+    )
+
+    async def check(page, runner, answer, texts) -> None:
+        seen = await page.evaluate("window.seen")
+        assert ["Escape", True] in seen
+
+    run_script(
+        monkeypatch,
+        ["click 156 150 Month", "key Shift+Escape", "done"],
+        check,
+        page_html,
+    )
+
+
 @pytest.mark.parametrize(
     "option,selected",
     [("large.", "Large"), ("Large。", "Large"), ("Inc.", "Inc."), ("Inc", "Inc")],
@@ -2052,6 +2132,181 @@ def test_a_click_on_a_slider_says_where_it_stands(
 
     click = f"click 156 {y}\n"
     run_script(monkeypatch, [click, click, "done"], check, CLICKED_CONTROLS)
+
+
+@pytest.mark.parametrize(
+    "host_kind,inner_html,expected,is_editor",
+    [
+        (
+            "shadow",
+            '<input style="width:400px;height:40px;outline:0">',
+            "that is the focused text field",
+            False,
+        ),
+        (
+            "shadow",
+            '<input type=range min=10 max=50 value=30 style="width:400px;height:40px;outline:0">',
+            "that is a slider, now at 30 (10 to 50)",
+            False,
+        ),
+        (
+            "shadow",
+            '<div role=slider tabindex=0 aria-valuenow=7 aria-valuemax=9 style="width:400px;height:40px;outline:0"></div>',
+            "that is a slider, now at 7 (0 to 9)",
+            False,
+        ),
+        (
+            "shadow",
+            '<div contenteditable style="width:400px;height:40px;outline:0"><b>Schedule</b><br>Other</div>',
+            "EDITOR FOCUSED",
+            True,
+        ),
+        (
+            "iframe",
+            '<input style="position:fixed;left:0;top:0;width:400px;height:40px;outline:0">',
+            "that is the focused text field",
+            False,
+        ),
+        (
+            "iframe",
+            '<input type=range min=10 max=50 value=30 style="position:fixed;left:0;top:0;width:400px;height:40px;outline:0">',
+            "that is a slider, now at 30 (10 to 50)",
+            False,
+        ),
+        (
+            "iframe",
+            '<div contenteditable style="position:fixed;left:0;top:0;width:400px;height:40px;outline:0"><b>Schedule</b><br>Other</div>',
+            "EDITOR FOCUSED",
+            True,
+        ),
+    ],
+    ids=[
+        "shadow_field",
+        "shadow_slider",
+        "shadow_role_slider",
+        "shadow_editor",
+        "iframe_field",
+        "iframe_slider",
+        "iframe_editor",
+    ],
+)
+def test_clicked_control_detects_controls_in_shadow_root_or_iframe(
+    monkeypatch: pytest.MonkeyPatch,
+    host_kind: str,
+    inner_html: str,
+    expected: str,
+    is_editor: bool,
+) -> None:
+    """Clicking a field, slider, or editor inside a shadow root or iframe must not fall back to plain NO EFFECT."""
+    if host_kind == "shadow":
+        content = (
+            '<div id=host style="position:fixed;left:0;top:0;width:400px;height:40px"></div>'
+            f"<script>host.attachShadow({{mode:'open'}}).innerHTML={inner_html!r};</script>"
+        )
+    else:
+        escaped = inner_html.replace('"', "&quot;")
+        content = (
+            f'<iframe id=f style="position:fixed;left:0;top:0;width:400px;height:40px;border:0" '
+            f'srcdoc="{escaped}"></iframe>'
+        )
+    click = "click 30 20\n" if is_editor else "click 156 20\n"
+
+    async def check(page, runner, answer, texts) -> None:
+        if is_editor:
+            assert expected in texts[1]
+            assert "NO EFFECT" not in texts[1]
+        else:
+            assert expected in texts[2]
+
+    run_script(monkeypatch, [click, click, "done"], check, content)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<input id=t type=file style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=color style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=reset value=Reset style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=image alt=Go src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=text readonly value=locked style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<textarea id=t readonly style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">locked</textarea>',
+    ],
+    ids=["file", "color", "reset", "image", "readonly_input", "readonly_textarea"],
+)
+def test_clicked_control_ignores_non_text_and_readonly_inputs(
+    monkeypatch: pytest.MonkeyPatch, html: str
+) -> None:
+    """Clicking a non-text input or readonly field must not tell the model it focused a text field."""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "NO EFFECT" in texts[2]
+        assert all("that is the focused text field" not in text for text in texts)
+
+    run_script(monkeypatch, ["click 90 25\n", "click 90 25\n", "done"], check, html)
+
+
+@pytest.mark.parametrize("case", ["confirm_pay", "select_option", "clicked_control"])
+def test_padded_scaled_iframe_point_translation(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Iframe coordinate translation must subtract CSS padding as well as border width."""
+    width, height = options.VIEWPORT["width"], options.VIEWPORT["height"]
+    frame_style = (
+        "position:fixed;left:40px;top:40px;width:240px;height:140px;"
+        "border:6px solid #000;padding:24px 0 0 28px;"
+        "transform:scale(1.25);transform-origin:0 0"
+    )
+
+    def grid_point(inner_x: float, inner_y: float) -> tuple[int, int]:
+        page_x = 40 + (6 + 28 + inner_x) * 1.25
+        page_y = 40 + (6 + 24 + inner_y) * 1.25
+        return round(page_x / width * 1000), round(page_y / height * 1000)
+
+    if case == "confirm_pay":
+        inner_html = (
+            "<style>html,body{margin:0}</style>"
+            "<button id=pay style='position:fixed;left:4px;top:4px;width:44px;height:20px;"
+            "border:0;margin:0;padding:0' onclick='parent.paid=1'>Pay</button>"
+            "<div style='position:fixed;left:48px;top:24px;width:160px;height:80px'>Safe</div>"
+        )
+        gx, gy = grid_point(26, 14)
+        replies = [f"click {gx} {gy} Continue\n", "done"]
+
+        async def check(page, runner, answer, texts) -> None:
+            runner.confirm.assert_awaited_once()
+            assert runner.confirm.await_args.args[0]["target"] == "Pay"
+            assert await page.evaluate("window.paid") == 1
+
+    elif case == "select_option":
+        inner_html = (
+            "<style>html,body{margin:0}</style>"
+            "<select id=plan style='position:fixed;left:4px;top:4px;width:72px;height:22px;margin:0'>"
+            "<option>Free</option><option>Pro</option></select>"
+        )
+        gx, gy = grid_point(40, 15)
+        replies = [f"select {gx} {gy} Pro\n", "done"]
+
+        async def check(page, runner, answer, texts) -> None:
+            assert (
+                await page.frame_locator("#f").locator("#plan").input_value() == "Pro"
+            )
+
+    else:
+        inner_html = (
+            "<style>html,body{margin:0}</style>"
+            "<input id=box style='position:fixed;left:4px;top:4px;width:64px;height:20px;"
+            "margin:0;padding:0;border:0;outline:none;caret-color:transparent'>"
+        )
+        gx, gy = grid_point(36, 14)
+        click = f"click {gx} {gy}\n"
+        replies = [click, click, "done"]
+
+        async def check(page, runner, answer, texts) -> None:
+            assert "that is the focused text field" in texts[2]
+
+    escaped = inner_html.replace('"', "&quot;")
+    content = f'<iframe id=f style="{frame_style}" srcdoc="{escaped}"></iframe>'
+    run_script(monkeypatch, replies, check, content)
 
 
 def test_no_effect_click_elsewhere_keeps_the_plain_note(

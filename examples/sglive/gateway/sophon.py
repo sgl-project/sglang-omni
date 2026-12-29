@@ -438,6 +438,7 @@ class SophonFront(FrontHooks):
         )
         self.task_lang = "zh"  # language of the running task's instruction, for the prompts the gateway speaks itself
         self.task_instruction = ""
+        self.task_call_generation: int = 0
         self.task_said_from = 0.0
         self.decide_timer: asyncio.TimerHandle | None = None
         # brain: Sophon called a tool since the user last started to speak.
@@ -512,12 +513,16 @@ class SophonFront(FrontHooks):
             return True
         else:
             pass
-        if (
+        if kind == "response.cancelled" or (
             kind == "response.done"
             and (event.get("response") or {}).get("status") == "cancelled"
         ):
-            response_id = event["response"].get("id") or self.response_id
-            if response_id is not None:
+            response_id = (
+                (event.get("response") or {}).get("id")
+                or event.get("response_id")
+                or self.response_id
+            )
+            if isinstance(response_id, str):
                 self.gateway.remember_cancelled_response(response_id)
             else:
                 pass
@@ -770,12 +775,16 @@ class SophonFront(FrontHooks):
             args = {}
         else:
             pass
+        call_generation = self.task_call_generation
         await gateway.broadcast(
             {"type": "sophon_call", "name": name, "arguments": args}
         )
         if (
             voice_connection is not gateway.front
             or response_id in gateway.cancelled_response_ids
+            or (
+                name == "computer_task" and call_generation != self.task_call_generation
+            )
         ):
             return
         else:
@@ -793,7 +802,10 @@ class SophonFront(FrontHooks):
             instruction = args.get("instruction")
             try:
                 await self.run_task(
-                    call_id, instruction.strip() if isinstance(instruction, str) else ""
+                    call_id,
+                    instruction.strip() if isinstance(instruction, str) else "",
+                    voice_connection,
+                    response_id,
                 )
             except asyncio.CancelledError:
                 pass
@@ -908,53 +920,99 @@ class SophonFront(FrontHooks):
             self.task_instruction,
             self.said_since(self.task_said_from),
         )
-        return prefix[self.task_lang] + outcome, spoken or SAY_DONE[self.task_lang]
+        if voice_connection is not gateway.front:
+            return prefix[self.task_lang] + outcome, None
+        elif response_id in gateway.cancelled_response_ids:
+            # end_task handed the outcome solely to outcome_waiter, so cancelling the approval reply must not drop it.
+            await self.send(
+                self.notes.add(
+                    f"执行器已完成：{outcome}"
+                    if finished
+                    else f"执行器停下了，任务没有完成：{outcome}"
+                )
+            )
+            if voice_connection is gateway.front:
+                await self.send(say(spoken or SAY_DONE[self.task_lang]))
+            else:
+                pass
+            return prefix[self.task_lang] + outcome, None
+        else:
+            return prefix[self.task_lang] + outcome, spoken or SAY_DONE[self.task_lang]
 
-    async def run_task(self, call_id: str, instruction: str) -> None:
+    async def run_task(
+        self,
+        call_id: str,
+        instruction: str,
+        voice_connection: websockets.ClientConnection,
+        response_id: str | None,
+    ) -> None:
         """The call is answered at once (handed off), so Sophon stays free to hear "确认", "停" or a change of plan; the
         outcome is spoken with sglang.say when the executor finishes."""
         gateway = self.gateway
-        voice_connection = gateway.front
+        call_generation = self.task_call_generation
+
+        def call_is_current() -> bool:
+            return (
+                voice_connection is gateway.front
+                and call_generation == self.task_call_generation
+            )
+
+        def reply_is_current() -> bool:
+            return (
+                call_is_current() and response_id not in gateway.cancelled_response_ids
+            )
+
         if not instruction:
-            await self.send(tool_result(call_id, "没有收到要做的事。"))
-            # The executor must not stay paused on a call that starts nothing.
-            if voice_connection is gateway.front:
-                await self.send(say("没有收到要做的事。"))
-                if voice_connection is gateway.front:
-                    gateway.release()
+            message = "没有收到要做的事。"
+            for event in (tool_result(call_id, message), say(message)):
+                if reply_is_current():
+                    await self.send(event)
                 else:
-                    pass
+                    break
+            # The executor must not stay paused on a call that starts nothing.
+            if call_is_current():
+                gateway.release()
             else:
                 pass
             return
+        elif not reply_is_current():
+            return
+        else:
+            self.task_call_generation += 1
+            call_generation = self.task_call_generation
+        stops = gateway.stop_generation
         if self.running():
-            # The task this one replaces is stopped first. begin_task then takes over without waiting, so the
-            # gateway's pending slot is never this task's while the microphone can cancel or finish it.
-            # The gateway counts a stop that ends a task for good as soon as it is asked for, before the browser has stopped loading.
-            stops = gateway.stop_generation
             await gateway.stop("superseded", self.last_speech_end)
-            if voice_connection is not gateway.front:
-                return
-            elif gateway.stop_generation != stops:
-                # The user stopped everything while the old task was unwinding: the new one does not start.
-                await self.send(tool_result(call_id, STOPPED_BEFORE_START))
-                return
-            else:
-                pass
         else:
             pass
-        gateway.pending = asyncio.current_task()
+        if not reply_is_current():
+            return
+        elif gateway.stop_generation != stops:
+            # The user stopped everything while the old task was unwinding: the new one does not start.
+            await self.send(tool_result(call_id, STOPPED_BEFORE_START))
+            return
+        else:
+            gateway.pending = current_task = asyncio.current_task()
+
+        def can_execute() -> bool:
+            return reply_is_current() and gateway.task is current_task
+
         self.last_answer = self.task_end = None
         self.task_instruction = instruction
         self.task_refused = self.task_failed = False
         self.starting_own = True
+        execution_started = False
         outcome, finished = None, False
         try:
             # on_task: Sophon's acknowledgement starts after the request's end, before or while the call is made.
             await gateway.begin_task(instruction, self.last_speech_end, vision=True)
-            if gateway.speech:
+            if not can_execute():
+                return
+            elif gateway.speech:
                 # The user is talking (it may be "停"): the new task waits for the decision on those words too.
                 gateway.executor.may_act.clear()
+            else:
+                pass
             await self.send(
                 tool_result(
                     call_id,
@@ -963,17 +1021,24 @@ class SophonFront(FrontHooks):
                     "已经交给执行器，正在屏幕上操作；进度和结果会由系统播报，不要自己说结果。",
                 )
             )
+            if not can_execute():
+                return
+            else:
+                pass
             session = "\n".join(gateway.memory.lines())
             gateway.record("context_characters", len(session))
             session = session or "(nothing yet)"
-            gateway.memory.record(EventKind.INSTRUCTION, instruction)
-            # A screen task like the router's "look": the status bar shows its steps.
+            task = f'Session so far:\n{session}\nThe user now asks: "{instruction}"\n(If this revises or continues an earlier request, carry on from the current state of the screen.)'
             await gateway.broadcast(
                 {"type": "task", "text": instruction, "route": "look"}
             )
-            task = f'Session so far:\n{session}\nThe user now asks: "{instruction}"\n(If this revises or continues an earlier request, carry on from the current state of the screen.)'
-            await gateway.executor.run(task)
-            outcome, finished = self.task_outcome()
+            if not can_execute():
+                return
+            else:
+                gateway.memory.record(EventKind.INSTRUCTION, instruction)
+                execution_started = True
+                await gateway.executor.run(task)
+                outcome, finished = self.task_outcome()
         except asyncio.CancelledError:
             # Stopped or replaced: the stop or the new task speaks for itself, and a confirmation that waits for the
             # outcome is told so.
@@ -985,11 +1050,26 @@ class SophonFront(FrontHooks):
                 {"type": "error", "message": f"{type(exc).__name__}: {exc}"}
             )
         finally:
-            if gateway.pending is asyncio.current_task():
-                gateway.pending = None
-                gateway.release()
-            self.starting_own = False
-            await self.end_task(outcome, finished, instruction)
+            if call_generation == self.task_call_generation:
+                self.starting_own = False
+                if gateway.pending is current_task:
+                    gateway.pending = None
+                    gateway.release()
+                elif not execution_started and gateway.task is current_task:
+                    self.own_task = False
+                    self.task_instruction = ""
+                    gateway.task_event = None
+                    await gateway.stop("superseded", self.last_speech_end)
+                else:
+                    pass
+            else:
+                pass
+            if execution_started or (
+                outcome not in (None, STOPPED) and reply_is_current()
+            ):
+                await self.end_task(outcome, finished, instruction)
+            else:
+                pass
 
     def said_since(self, t: float) -> str:
         """What Sophon said since perf_counter time t."""
