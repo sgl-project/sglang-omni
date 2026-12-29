@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Model hooks preserve audio content and session lifetime across units."""
 
+import asyncio
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from unittest.mock import Mock
 
@@ -19,7 +21,8 @@ from sglang_omni.models.tools.session import ToolHooks
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import TOOL, TOOL_CALL, TOOL_RESPONSE
-from sglang_omni.scheduling.session import SessionContext
+from sglang_omni.proto.tools import ToolCall, tool_call_chunk, tool_responses_of
+from sglang_omni.scheduling.session import DEFAULT_MAX_CONCURRENCY, SessionContext
 
 
 def stage_payload(
@@ -302,6 +305,91 @@ def test_codec_preserves_reply_turn_separately_from_call_ids(reply_turn) -> None
         "call_1_0",
         "call_1_1",
     ]
+
+
+def test_cancelled_tool_releases_append_but_keeps_its_slot_until_return() -> None:
+    """A timed-out tool held up close and still ran the next call after returning."""
+    entered = threading.Event()
+    release = threading.Event()
+    running: list[threading.Thread] = []
+    later_call = Mock(return_value=1)
+
+    def blocked(arguments: dict[str, int]) -> bool:
+        running.append(threading.current_thread())
+        entered.set()
+        return release.wait(10)
+
+    hooks = ToolHooks(ToolRunner({"blocked": blocked, "later": later_call}))
+    emitted: list[TimedChunk] = []
+    context = SessionContext(
+        session_identity=SessionIdentity("fresh"),
+        cancelled=threading.Event(),
+        emit=emitted.append,
+    )
+    calls = [
+        ToolCall(id="1", name="blocked", arguments={}),
+        ToolCall(id="2", name="later", arguments={}),
+    ]
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        try:
+            for i in range(DEFAULT_MAX_CONCURRENCY):
+                entered.clear()
+                old = replace(
+                    context,
+                    session_identity=SessionIdentity("old", i),
+                    cancelled=threading.Event(),
+                )
+                append = worker.submit(
+                    hooks.append, tool_call_chunk(calls, turn=1), stage_payload(), old
+                )
+                assert entered.wait(2)
+                old.cancelled.set()
+                append.result(timeout=2)
+            hooks.append(tool_call_chunk(calls[1:], turn=2), stage_payload(), context)
+            assert tool_responses_of(emitted[0])[0].response == {
+                "error": "tool stage busy"
+            }
+        finally:
+            release.set()
+    for thread in running:
+        thread.join(timeout=2)
+        assert not thread.is_alive()
+    later_call.assert_not_called()
+    hooks.append(tool_call_chunk(calls[1:], turn=3), stage_payload(), context)
+    assert [chunk.turn for chunk in emitted] == [2, 3]
+    assert tool_responses_of(emitted[1])[0].response == 1
+    later_call.assert_called_once_with({})
+
+
+def test_cancelled_async_tool_can_clean_up() -> None:
+    """Cancelling an append used to leave a cooperative async tool waiting forever."""
+    entered = threading.Event()
+    cleaned = threading.Event()
+
+    async def blocked(arguments: dict[str, int]) -> None:
+        entered.set()
+        try:
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=6)
+        finally:
+            cleaned.set()
+
+    hooks = ToolHooks(ToolRunner({"blocked": blocked}))
+    emitted: list[TimedChunk] = []
+    context = SessionContext(
+        session_identity=SessionIdentity("call"),
+        cancelled=threading.Event(),
+        emit=emitted.append,
+    )
+    call = ToolCall(id="1", name="blocked", arguments={})
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        append = worker.submit(
+            hooks.append, tool_call_chunk([call], turn=1), stage_payload(), context
+        )
+        assert entered.wait(2)
+        context.cancelled.set()
+        append.result(timeout=2)
+        assert cleaned.wait(2)
+        assert not emitted
 
 
 def test_codec_empty_session_drains_without_audio() -> None:

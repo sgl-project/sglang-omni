@@ -5,17 +5,20 @@ from __future__ import annotations
 
 import asyncio
 import multiprocessing
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from multiprocessing.synchronize import Event
 from pathlib import Path
 from queue import Queue
+from unittest.mock import AsyncMock
 
 import pytest
 
 from sglang_omni.admission import QueueFullError
 from sglang_omni.config.session_audio import REALTIME_MAX_PENDING_CHUNKS
+from sglang_omni.models.tools import session as tool_session
+from sglang_omni.models.tools.runner import ToolRunner
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
@@ -37,6 +40,7 @@ from sglang_omni.proto.streams import (
     TURN_INTERRUPTED,
     control_type,
 )
+from sglang_omni.proto.tools import ToolCall, tool_call_chunk, tool_responses_of
 from sglang_omni.scheduling.session import (
     DEFAULT_MAX_OPEN_SESSIONS,
     ChunkEmitter,
@@ -63,6 +67,7 @@ SPEECH_STOPPED = {"text": "speech_stopped"}
 # A chunk crosses an inbox, a node session, a stage process and its pump; this outlasts those hops.
 SETTLE_S = 0.3
 FACTORY = f"{__name__}.create_edge_stage"
+TOOL_LIMITS = SessionLimits(operation_timeout_s=1)
 
 
 @dataclass
@@ -308,12 +313,13 @@ async def open_graph(
     params: dict[str, object] | None = None,
     limits: SessionLimits = LIMITS,
     max_open_sessions: int = DEFAULT_MAX_OPEN_SESSIONS,
+    factory: str = FACTORY,
 ) -> AsyncIterator[tuple[Coordinator, SessionIdentity, Gates, Log]]:
     gates = Gates(names)
     async with pipeline(
         tmp_path,
         names=list(names),
-        factories={name: FACTORY for name in names},
+        factories={name: factory for name in names},
         factory_kwargs={"gates": gates.events, "max_open_sessions": max_open_sessions},
     ) as (coordinator, events, _):
         coordinator.session_graph = graph
@@ -598,6 +604,142 @@ async def test_a_tool_response_on_a_control_edge_passes_the_queued_audio(tmp_pat
             (identity.id + ":chat", "pcm16:f1"),
             (identity.id + ":chat", "pcm16:f2"),
         ]
+
+
+# note (sena1818): Adapted from @onedaydayy's two VoiceChat reproductions in #6430.
+class VoiceChatHooks(EdgeHooks):
+    """Send each input to the tool stage and record the reply on the control edge."""
+
+    def append(
+        self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
+    ) -> StagePayload:
+        call = ToolCall(id="call", name="lookup", arguments=chunk.payload)
+        context.emit(tool_call_chunk([call], turn=1))
+        payload.data = {}
+        return payload
+
+    def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
+        (answer,) = tool_responses_of(event)
+        self.events.put(("control", self.name, session_identity.id, answer.response))
+
+
+def create_voicechat_stage(
+    name: str,
+    events: Queue[StageEvent],
+    gates: dict[str, Event],
+    max_open_sessions: int,
+) -> SessionScheduler:
+    def lookup(arguments: Mapping[str, str]) -> str:
+        text = arguments["text"]
+        if text == "fresh":
+            return text
+        else:
+            events.put(("append", "tool", text, 0))
+            gates["tool.push"].wait(30)
+            events.put(("finished", "tool", text))
+            return text
+
+    if name == "tool":
+        hooks = tool_session.ToolHooks(ToolRunner({"lookup": lookup}))
+    else:
+        hooks = VoiceChatHooks(name, events, gates)
+    return SessionScheduler(hooks, max_open_sessions=max_open_sessions)
+
+
+@asynccontextmanager
+async def blocked_tool_graph(
+    tmp_path: Path,
+) -> AsyncIterator[tuple[Coordinator, SessionIdentity, Gates, Log]]:
+    graph = SessionGraph(
+        {
+            "voicechat": SessionNode(
+                ("voicechat",),
+                ("input:text",),
+                controls=(ControlEdge("tool", TOOL_RESPONSE),),
+            ),
+            "tool": SessionNode(("tool",), (f"voicechat:{TOOL_CALL}",)),
+        },
+        {"voicechat": ("text",)},
+    )
+    async with open_graph(
+        tmp_path,
+        graph,
+        ("voicechat", "tool"),
+        limits=TOOL_LIMITS,
+        factory=f"{__name__}.create_voicechat_stage",
+    ) as (coordinator, identity, gates, log):
+        gates.hold("tool")
+        yield coordinator, identity, gates, log
+
+
+@pytest.mark.asyncio
+async def test_tool_timeout_releases_session_before_tool_returns(
+    tmp_path: Path,
+) -> None:
+    """A stuck tool delayed the client's timeout and kept the model session open."""
+    async with blocked_tool_graph(tmp_path) as (coordinator, identity, gates, log):
+        graph = coordinator.graphs[identity.id]
+        client = asyncio.create_task(next_data(coordinator.session_outputs(identity)))
+        try:
+            await append(coordinator, identity, text_chunk("held", 0))
+            await wait_until(lambda: "tool" in log.names("append"))
+            await wait_until(client.done)
+            with pytest.raises(TimeoutError, match="^session append timed out$"):
+                await client
+            assert log.of("close", "voicechat") == [graph.nodes["voicechat"].id]
+            assert graph.cleanup_error is None
+            assert identity.id not in coordinator.graphs
+            for node in graph.nodes.values():
+                assert node.id not in coordinator.sessions
+                assert node not in coordinator.graph_node_associations
+            assert not log.of("finished", "tool")
+        finally:
+            gates.release("tool")
+            await asyncio.wait_for(
+                asyncio.gather(client, return_exceptions=True), OUTPUT_TIMEOUT_S
+            )
+
+
+@pytest.mark.asyncio
+async def test_two_timed_out_tools_allow_a_new_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two stuck tools and their ordered closes occupied all four workers, blocking new opens."""
+    async with blocked_tool_graph(tmp_path) as (coordinator, first, gates, log):
+        second = await coordinator.open_session(OmniRequest(None), limits=TOOL_LIMITS)
+        finish = AsyncMock(wraps=coordinator.finish_session_operation)
+        monkeypatch.setattr(coordinator, "finish_session_operation", finish)
+        for identity in (first, second):
+            await append(coordinator, identity, text_chunk(identity.id, 0))
+        await wait_until(lambda: log.names("append").count("tool") == 2)
+        await wait_until(
+            lambda: sum(
+                call.args[1] == "close" and call.args[0].stages == ("tool",)
+                for call in finish.await_args_list
+            )
+            == 2
+        )
+        opening = asyncio.create_task(
+            coordinator.open_session(OmniRequest(None), limits=TOOL_LIMITS)
+        )
+        try:
+            await wait_until(opening.done)
+            fresh = opening.result()
+            graph = coordinator.graphs[fresh.id]
+            await append(coordinator, fresh, text_chunk("fresh", 0))
+            reply = ("control", "voicechat", graph.nodes["voicechat"].id, "fresh")
+            await wait_until(lambda: reply in log.read())
+            assert graph.error is None
+            assert not log.of("finished", "tool")
+        finally:
+            gates.release("tool")
+            (opened,) = await asyncio.wait_for(
+                asyncio.gather(opening, return_exceptions=True), OUTPUT_TIMEOUT_S
+            )
+            if isinstance(opened, SessionIdentity):
+                await coordinator.close_session(opened)
+            else:
+                pass
 
 
 @pytest.mark.asyncio
