@@ -36,6 +36,7 @@ from common_tasks.report import (  # noqa: E402
 )
 from common_tasks.run import (  # noqa: E402
     NO_MORE,
+    UNMEASURED,
     Client,
     MeteredStream,
     action_lines,
@@ -1018,6 +1019,26 @@ def test_report_distinguishes_missing_evidence_from_no_claims(capsys) -> None:
         in shown
     )
     assert "| runs missing ending field | 1 | 0 | 0 |" in shown
+
+
+def test_report_keeps_unicode_line_breaks_inside_replies(tmp_path: Path) -> None:
+    """A Unicode line break in a model reply used to make the report reject valid JSONL."""
+    path = tmp_path / "rows.jsonl"
+    with path.open("w", encoding="utf-8") as output:
+        for separator in ("\u2028", "\u2029", "\u0085"):
+            row = {
+                **UNMEASURED,
+                "variant": "base",
+                "task": "sample.count_open",
+                "tags": [],
+                "ok": True,
+                "calls": [{"kind": "step", "reply": f"done Four{separator}errands."}],
+            }
+            output.write(json.dumps(row, ensure_ascii=False) + "\n")
+    shown = subprocess.check_output(
+        [sys.executable, str(HERE / "report.py"), str(path)], encoding="utf-8"
+    )
+    assert "| **all** | 3/3 (100%) |" in shown
 
 
 def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
