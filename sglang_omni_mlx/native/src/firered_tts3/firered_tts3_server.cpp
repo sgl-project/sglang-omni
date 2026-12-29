@@ -10,7 +10,7 @@
 //       --model-directory DIR [--max-queued-requests N]
 //       [--request-timeout-s S] [--allowed-local-media-path DIR]
 //       [--full-precision]
-#include <cmath>
+#include <algorithm>
 #include <filesystem>
 #include <limits>
 #include <memory>
@@ -39,6 +39,14 @@ constexpr size_t kMaxInputCharacters = 4096;
 constexpr size_t kMaxRequestBodyBytes = 32 * 1024 * 1024;
 constexpr size_t kReferenceCacheCapacity = 16;
 constexpr double kMaxEditSeconds = 20.0;
+
+const speech_service::UnsupportedFields kUnsupportedFields = {
+    {"duration_tokens", "initial_codec_chunk_frames", "max_new_tokens",
+     "repetition_penalty", "stream_codec_output", "suppress_bootstrap_silence",
+     "token_count", "x_vector_only_mode"},
+    {},
+    {},
+};
 
 int PositiveIntField(const Json &object, const char *name, int fallback) {
   const Json value = FieldOr(object, name, Json());
@@ -87,6 +95,10 @@ ParsedSpeechRequest ParseRequest(const Json &body,
     throw std::invalid_argument("speech request body must be a JSON object");
   } else {
   }
+  speech_service::RejectUnsupportedFields(
+      body, kUnsupportedFields, "FireRedTTS3",
+      "task_type, language, instructions, ref_audio, ref_text, references, "
+      "speed, temperature, top_p, top_k, seed and stage_params");
   const speech_service::SpeechJob common =
       speech_service::ParseCommonFields(body);
   speech_service::RequireDefaultVoice(body);
@@ -203,6 +215,13 @@ ParsedSpeechRequest ParseRequest(const Json &body,
     request.options.instructions =
         firered_tts3::FormatAcousticInstruction(attribute, value);
   } else {
+    const Json speed = PresentFieldOr(body, "speed", Json(1.0));
+    if (!speed.is_number() || speed.get<double>() != 1.0) {
+      throw std::invalid_argument(
+          "speed must be 1.0 unless task_type is AcousticEdit without "
+          "instructions");
+    } else {
+    }
   }
 
   request.options.n_timesteps =
@@ -216,8 +235,10 @@ ParsedSpeechRequest ParseRequest(const Json &body,
                   1.0, "between 0.0 and 1.0");
   request.options.min_patches =
       NonNegativeIntField(talker, "min_patches", cfg.default_min_patches);
+  // As CUDA, a request may shorten the model's limit but not raise it.
   request.options.max_patches =
-      PositiveIntField(talker, "max_patches", cfg.default_max_patches);
+      std::min(PositiveIntField(talker, "max_patches", cfg.default_max_patches),
+               cfg.default_max_patches);
 
   const Json seed_field =
       FieldOr(body, "seed", FieldOr(talker, "seed", Json()));
