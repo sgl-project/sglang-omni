@@ -226,6 +226,33 @@ def test_events_name_their_request(
     asyncio.run(run())
 
 
+def test_browser_keeps_text_when_the_question_changes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An early command answered an unseen question and a second reply was silently dropped."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("ask") | {"question_id": 0})
+            await until(lambda: socket.of("assistant_message"))
+            socket.send(
+                text("Open notes") | {"question_id": 0},
+                text("Friday") | {"question_id": 1},
+                text("Read notes") | {"question_id": 1},
+            )
+            await until(lambda: socket.of("done"))
+            assert [event["text"] for event in socket.of("question_changed")] == [
+                "Open notes",
+                "Read notes",
+            ]
+            assert [event["text"] for event in socket.of("question_answered")] == [
+                "Friday"
+            ]
+            assert session.acted == ["ask"]
+
+    asyncio.run(run())
+
+
 def seen(kind: str) -> Callable[[Socket], object]:
     return lambda socket: socket.of(kind)
 

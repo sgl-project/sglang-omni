@@ -24,6 +24,7 @@ from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
 from gateway.session.front import valid_request_id
 from gateway.session.gateway import Gateway, ModelClient
 from gateway.session.options import ASR_URL, FRONT_WS, ROOT, VOCABULARY
+from gateway.session.phrases import is_stop
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
@@ -433,7 +434,26 @@ async def client_socket(socket: WebSocket) -> None:
                     if await gateway.open_conversation(
                         valid_request_id(event.get("conversation")), client=socket
                     ):
-                        gateway.start_text(event["text"], received, event.get("id"))
+                        text = event["text"]
+                        # Zero is a command. Clients without a snapshot keep their usual routing.
+                        has_snapshot = sender is not None and "question_id" in event
+                        if not has_snapshot or is_stop(text):
+                            gateway.start_text(text, received, event.get("id"))
+                        elif event["question_id"] != (
+                            gateway.current_question_id() or 0
+                        ):
+                            notice = {"type": "question_changed", "text": text}
+                            writable = sender.enqueue(
+                                notice["type"], json.dumps(notice)
+                            )
+                            if writable is not None:
+                                await writable.wait()
+                            else:
+                                pass
+                        elif event["question_id"]:
+                            await gateway.answer_question(event["question_id"], text)
+                        else:
+                            gateway.start_text(text, received, event.get("id"))
                     elif request := valid_request_id(event.get("id")):
                         await gateway.broadcast({"type": "ended", "request": request})
                     else:

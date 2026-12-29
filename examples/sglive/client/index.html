@@ -177,6 +177,8 @@ const TEXTS = {
     notACommand: "未识别为操作指令",
     dictating: "听写中 · 说「结束听写」退出",
     dictationEnded: "听写已结束",
+    reviewDraft: "问题已更新，请检查输入，确认后重新发送",
+    unsentDraft: text => `问题已更新，上一条消息未发送：${text}`,
     answerReceived: "回答已收到",
     questionEnded: "问题已结束，输入已保留，请编辑后重新发送",
     questionChanged: "问题已更新，输入已保留，请检查问题并编辑后发送",
@@ -306,6 +308,8 @@ const TEXTS = {
     notACommand: "Not taken as a command",
     dictating: "Dictating · Say “stop dictation” to finish",
     dictationEnded: "Dictation ended",
+    reviewDraft: "The question has changed. Check your text before sending it again.",
+    unsentDraft: text => `The question changed. This message was not sent: ${text}`,
     answerReceived: "Answer received",
     questionEnded: "The question is closed. Your text is kept: edit it and send it again.",
     questionChanged: "The question has changed. Your text is kept: check the question, then edit and send it.",
@@ -961,6 +965,16 @@ ws.onmessage = (message) => {
     }
     return;
   }
+  if (e.type === "question_changed") {
+    if ($("text").value) {
+      showText($("voiceState"), () => texts.unsentDraft(e.text));
+    } else {
+      $("text").value = e.text;
+      draftTarget = inputTarget();
+      showText($("voiceState"), () => texts.reviewDraft);
+    }
+    return;
+  }
   if (e.type === "question_answered") {
     if (e.id === pendingQuestionId) {
       clearSubtitle();
@@ -1144,8 +1158,15 @@ function inputTarget() {
   if (pendingQuestionId !== null) return `question:${pendingQuestionId}`;
   return dictating ? `dictation:${dictationId}` : "command";
 }
+function canReview(target) {
+  return !dictating && (target === "command" || (browserSession && target.startsWith("question:")));
+}
 function sendText(text) {
-  send(pendingQuestionId === null ? { type: "text", text } : { type: "question_response", id: pendingQuestionId, text });
+  if (canReview(inputTarget())) {
+    send({ type: "text", text, question_id: pendingQuestionId ?? 0 });
+  } else {
+    send(pendingQuestionId === null ? { type: "text", text } : { type: "question_response", id: pendingQuestionId, text });
+  }
   $("text").value = "";
   draftTarget = null;
 }
@@ -1159,6 +1180,11 @@ $("textform").onsubmit = (e) => {
   if (!text || !connected()) return;
   const target = inputTarget();
   if (draftTarget !== null && draftTarget !== target) {
+    if (canReview(draftTarget) && canReview(target)) {
+      draftTarget = target;
+      showText($("voiceState"), () => texts.reviewDraft);
+      return;
+    }
     const changedDictation = target.startsWith("dictation:") || draftTarget.startsWith("dictation:");
     showText($("voiceState"), () => changedDictation ? texts.dictationChanged : target === "command" ? texts.questionEnded : texts.questionChanged);
     return;
