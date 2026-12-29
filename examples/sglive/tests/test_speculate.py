@@ -103,12 +103,20 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         for patcher in (
             patch.object(routing, "SPECULATE", True, create=True),
             patch.object(routing, "route_request", self.route_request),
+            patch.object(routing, "answer_when_spoken_to", self.no_answer),
             patch.object(Executor, "deltas", self.fake_deltas()),
             patch.object(browser, "SETTLE_S", 0),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
         await self.make_gateway()
+
+    async def no_answer(self, *args) -> None:
+        self.running_at_check = [
+            task
+            for task in asyncio.all_tasks()
+            if task.get_coro().__name__ == "speculate" and not task.cancelling()
+        ]
 
     async def make_gateway(self, route: dict = LOOK, reply: str = "type hello") -> None:
         self.gateway = Gateway()
@@ -287,6 +295,7 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
                         await asyncio.wait_for(ready.wait(), 2)
                         self.route_gate.set()
                         await self.finish()
+                self.assertEqual(self.running_at_check, [])
                 totals = self.gateway.speculation
                 self.assertEqual(totals["started"], 1)
                 self.assertEqual(totals["discarded"], 1)
