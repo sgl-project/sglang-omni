@@ -29,7 +29,7 @@ Checked from source and rendering only: [the claims no run confirmed, for exampl
 
 Verification:
 
-- `python .claude/skills/sglang-omni-cookbook/scripts/check_cookbook_refactor.py <merge-base> HEAD docs/cookbook/<page>.md [subpages]`: 0 failures; warnings: [list each removed row or block and where it lives now, each reworded description, and each dropped column with why its values are no longer needed].
+- `python .claude/skills/sglang-omni-cookbook/scripts/check_cookbook_refactor.py <merge-base> HEAD docs/cookbook/<page>.md [subpages]`: 0 failures; warnings: [list each removed row or block and where it lives now, each removed block next to the added block that now holds its command, compared by hand, each reworded description, and each dropped column with why its values are no longer needed].
 - `scripts/check_doc_style.py` and `scripts/check_doc_headings.py`: pass.
 - Sphinx: [N] warnings on the merge base and [N] on this head, none for the page.
 - Inbound links: [list the pages that link here] still resolve.

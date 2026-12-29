@@ -2620,6 +2620,33 @@ def test_a_block_of_another_language_in_a_commands_place_is_not_a_replacement() 
     assert report.notes == ["fenced block added: import x"]
 
 
+def test_an_edited_copy_left_where_a_moved_command_stood_fails() -> None:
+    """A launch command moved to a subpage while a copy with another port stayed in its place used to be only a warning."""
+    edited = SERVE.replace("8000", "9000")
+    base = [bash_page("p.md", FETCH, SERVE, HEALTH)]
+    head = [bash_page("p.md", FETCH, edited, HEALTH), bash_page("p/sub.md", SERVE)]
+    report = fences_report(base, head)
+    assert report.warnings == [], report
+    assert len(report.failures) == 1, report
+    assert report.failures[0].startswith(
+        f"fenced block moved and an edited copy took its place {SERVE_LABEL}"
+    )
+    assert "-  --port 8000\n      +  --port 9000" in report.failures[0]
+
+
+def test_an_edited_copy_fails_whichever_moved_block_comes_first() -> None:
+    """With a health check and a launch command moved together and an edited launch command in their place, the check passed when the health check came first."""
+    edited = SERVE.replace("8000", "9000")
+    for moved in ((HEALTH, SERVE), (SERVE, HEALTH)):
+        base = [bash_page("p.md", FETCH, *moved, MODELS)]
+        head = [bash_page("p.md", FETCH, edited, MODELS), bash_page("p/sub.md", *moved)]
+        report = fences_report(base, head)
+        assert len(report.failures) == 1, (moved, report)
+        assert report.failures[0].startswith(
+            f"fenced block moved and an edited copy took its place {SERVE_LABEL}"
+        )
+
+
 def test_each_moved_block_explains_at_most_one_new_block() -> None:
     base = [bash_page("p.md", FETCH, SERVE, HEALTH)]
     head = [

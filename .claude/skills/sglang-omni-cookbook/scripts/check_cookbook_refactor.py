@@ -26,8 +26,12 @@ The script compares the base and head versions of every named page and reports:
   version before the checker looks for moves. A missing copy with a different
   block of the same language in its place between kept blocks fails. If the
   original appears elsewhere, a replacement can look like a move plus an
-  addition. The non-blocking warning includes a diff for human review.
-  Inspect both locations even when the checker exits 0. Where blocks are
+  addition. A new block there that is as similar to the original as a changed
+  block is an edited copy and fails; any other is a non-blocking warning that
+  includes a diff for human review. Inspect both locations even when the
+  checker exits 0. A block rewritten past that similarity while the sections
+  around it were reordered lands between other kept blocks, so it is only a
+  removed block and an added one. Where blocks are
   paired by language, the language is compared without case, a code-block or
   code-tab directive counts as its argument, and bash, sh, shell, zsh,
   console and shell-session count as one language, as do py, python and
@@ -866,24 +870,25 @@ def replaced_in_place(
     old_gap: Gaps,
     new_gap: Gaps,
 ) -> list[tuple[Block, Block]]:
-    """Pair removed and added blocks of one language between the same kept blocks of a page."""
-    pairs: list[tuple[Block, Block]] = []
-    free = list(added)
-    for block in removed:
-        place = old_gap.get(block)
-        same_place = [
-            b
-            for b in free
-            if place and new_gap.get(b) == place and b.language == block.language
-        ]
-        if same_place:
-            other = max(
-                same_place,
-                key=lambda b: difflib.SequenceMatcher(None, block.body, b.body).ratio(),
-            )
-            free.remove(other)
-            pairs.append((block, other))
-    return pairs
+    """Pair removed and added blocks of one language between the same kept blocks of a page.
+
+    The most similar pairs are taken first, so the order of the removed blocks does not decide.
+    """
+    ranked = sorted(
+        (-difflib.SequenceMatcher(None, block.body, other.body).ratio(), i, j)
+        for i, block in enumerate(removed)
+        for j, other in enumerate(added)
+        if old_gap.get(block)
+        and new_gap.get(other) == old_gap.get(block)
+        and other.language == block.language
+    )
+    partners: dict[int, int] = {}
+    for _, i, j in ranked:
+        if i not in partners and j not in partners.values():
+            partners[i] = j
+        else:
+            pass
+    return [(removed[i], added[partners[i]]) for i in sorted(partners)]
 
 
 def compare_fences(
@@ -985,13 +990,22 @@ def compare_fences(
         report.warn(f"fenced block removed {block.label}")
     # A new block where a moved one stood may be a move plus a new command or a
     # replacement whose old text survives elsewhere; a reviewer has to decide.
+    # One as similar to the moved block as a changed block is an edited copy.
     for block, other in replaced_in_place(moved, added, old_gap, new_gap):
         added.remove(other)
-        report.warn(
-            f"fenced block moved and a new block of the same language took its place"
-            f" {block.label}; confirm the new block is not a replacement"
-            f"\n      {block_diff(block.body, other.body)}"
-        )
+        diff = block_diff(block.body, other.body)
+        ratio = difflib.SequenceMatcher(None, block.body, other.body).ratio()
+        if ratio >= CHANGED_RATIO:
+            report.fail(
+                f"fenced block moved and an edited copy took its place {block.label}"
+                f"\n      {diff}"
+            )
+        else:
+            report.warn(
+                f"fenced block moved and a new block of the same language took its place"
+                f" {block.label}; confirm the new block is not a replacement"
+                f"\n      {diff}"
+            )
     for block in added:
         report.note(f"fenced block added: {first_line(block.body)}")
 
