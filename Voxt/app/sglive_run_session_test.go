@@ -195,6 +195,7 @@ func TestSGLiveMicSounds(t *testing.T) {
 	mic(true)
 	heard = nil
 	b.record(store.KindTranscribe)
+	b.said(`{"hold":true}`, 1)
 	want("a dictation starts", "pebble")
 	b.setSGLiveMic(false)
 	mic(false)
