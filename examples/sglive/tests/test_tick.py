@@ -17,6 +17,7 @@ from gateway.executor.tabs import Tabs
 from gateway.executor.tick_executor import TickExecutor, gated
 from gateway.session import gateway as session_gateway
 from gateway.session.gateway import Gateway
+from gateway.session.routing import WaitingRequest
 from gateway.tick import (
     Phone,
     TickConfig,
@@ -629,7 +630,9 @@ def test_only_a_change_replaces_the_running_task(
                     await asyncio.sleep(0)
             assert not gateway.task.done() and gateway.executor.may_act.is_set()
             assert [event["text"] for event in client.of("task")] == tasks
-            assert list(gateway.waiting) == ([words] if route == "other" else [])
+            assert list(gateway.waiting) == (
+                [WaitingRequest(words, from_text=True)] if route == "other" else []
+            )
             await gateway.stop("button")
 
     asyncio.run(run())

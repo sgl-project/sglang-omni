@@ -10,7 +10,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS, shortcut_key_names
-from gateway.executor.options import CLIENT, DESKTOP, NOTES
+from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.executor.screen import MOUSE_HOLD_LINE
 from gateway.tool_calls import tool_parameters, validate_tool_call
@@ -170,6 +170,12 @@ DRAG_COORDINATES_LINE = re.compile(
     re.IGNORECASE,
 )
 DRAW_LINE = re.compile(r"^(\d+)[\s,]+(\d+)\s+(\S.*)$")
+ANNOTATE_SHAPES = ("highlight", "circle", "ring", "arrow")
+DESKTOP_ANNOTATE_SHAPES = ("highlight", "circle", "arrow")
+ANNOTATE_REGION_COORDS = re.compile(
+    rf"^{DRAG_POINT}(?:\s*,\s*|\s+)(?:to\s+)?{DRAG_POINT}$", re.IGNORECASE
+)
+ANNOTATE_POINT_COORDS = re.compile(rf"^{DRAG_POINT}$")
 SCROLL_AT_LINE = re.compile(rf"^{DRAG_POINT}(?:\s*,\s*|\s+)([+-]?\d+)(?:\s+.*)?$")
 HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join(BROWSER_KEYS)})|\S)"
 HOLD_LINE = re.compile(rf"^({HOLD_KEY}(?:\+{HOLD_KEY})*)\s+(\d+)(?:\s*ms)?[.。]?$")
@@ -216,7 +222,7 @@ def is_command(line: str, in_text: bool = False) -> bool:
             DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
         )
     elif kind == "annotate":
-        return not DESKTOP and not in_text
+        return (ANNOTATE if DESKTOP else True) and not in_text
     elif kind == "draw":
         return not DESKTOP and bool(DRAW_LINE.match(rest.strip()))
     elif kind == "hold":
@@ -313,7 +319,7 @@ def parse_action(line: str) -> dict:
             return {"action": kind, "kind": "clear"}
         shape, _, target = rest.partition(" ")
         text, _, note = target.partition(" | ")
-        if shape not in ("highlight", "circle", "ring", "arrow") or not text.strip():
+        if shape not in ANNOTATE_SHAPES or not text.strip():
             raise ValueError(
                 "Expected annotate highlight/circle/ring/arrow TEXT or annotate clear"
             )
@@ -327,6 +333,42 @@ def parse_action(line: str) -> dict:
             "text": text.strip(),
             "note": note.strip(),
         }
+    elif kind == "annotate" and ANNOTATE:
+        if rest == "clear":
+            return {"action": kind, "kind": "clear"}
+        shape, _, target = rest.partition(" ")
+        if shape not in DESKTOP_ANNOTATE_SHAPES or not target.strip():
+            raise ValueError(
+                "Expected annotate highlight/circle/arrow X1 Y1 X2 Y2 [| LABEL] or annotate clear"
+            )
+        coords_raw, _, note_raw = target.partition("|")
+        coords = coords_raw.strip()
+        note = note_raw.strip()
+        if len(note) > 120:
+            raise ValueError("Use up to 120 characters for the annotation label")
+        if region := ANNOTATE_REGION_COORDS.match(coords):
+            return {
+                "action": kind,
+                "kind": shape,
+                "x": int(region.group(1)),
+                "y": int(region.group(2)),
+                "to_x": int(region.group(3)),
+                "to_y": int(region.group(4)),
+                "note": note,
+            }
+        elif shape == "arrow" and (point := ANNOTATE_POINT_COORDS.match(coords)):
+            return {
+                "action": kind,
+                "kind": shape,
+                "x": int(point.group(1)),
+                "y": int(point.group(2)),
+                "note": note,
+            }
+        else:
+            raise ValueError(
+                "Expected annotate highlight/circle X1 Y1 X2 Y2 [| LABEL], "
+                "annotate arrow X1 Y1 [X2 Y2] [| LABEL], or annotate clear"
+            )
     elif kind == "draw" and (drawing := DRAW_LINE.match(rest)):
         return {
             "action": "draw",

@@ -559,23 +559,32 @@ class PageChecks:
         if element is None:
             return None
         else:
-            # note (shichangs): Only a single editor identifies a new chat message, but any edit to the form invalidates approval.
+            # note (shichangs): Only a single editor identifies a new chat message, but any edit to the draft invalidates approval.
             enter = presses_enter(action)
             return await self.answered(
                 element.evaluate_handle(
                     f"e=>{{{PRESS_TARGET_JS}const {{target:b}}=pressTarget(e,{json.dumps(enter)},{json.dumps('x' in action)});"
                     "if(!b)return null;const inputs='input:not([type]),input[type=text],textarea';"
-                    "const editors='[contenteditable=true]',email='input[type=email]';"
+                    "const email='input[type=email]',textFields=inputs+','+email;"
+                    "const isEditor=field=>field.isContentEditable&&!field.parentElement?.isContentEditable;"
+                    "const form='form' in b?b.form:b.closest('form');let fields;"
                     # note (shichangs): Named controls can shadow both properties on the form.
-                    "const fields=b.form?[...Reflect.get(HTMLFormElement.prototype,'elements',b.form)]"
-                    ".filter(field=>field.matches(inputs+','+email))"
-                    ".concat([...Element.prototype.querySelectorAll.call(b.form,editors)]):"
-                    "b.parentElement?.querySelectorAll(inputs+','+editors);"
-                    "const draft=b.form||fields?.length===1?Array.from(new Set(fields),"
-                    "field=>[field,field.value??field.innerText??'']):[];"
-                    "const messages=b.form?draft.filter(([field])=>!field.matches(email)):draft;"
+                    "if(form)fields=[...Reflect.get(HTMLFormElement.prototype,'elements',form)]"
+                    ".filter(field=>field.matches(textFields))"
+                    ".concat([...Element.prototype.querySelectorAll.call(form,'[contenteditable]')]"
+                    ".filter(field=>(!field.form||field.form===form)&&isEditor(field)));"
+                    "else{const dialog=b.closest('dialog,[role=dialog],[role=alertdialog]');"
+                    "const own=root=>[...root.querySelectorAll(textFields+',[contenteditable]')]"
+                    ".filter(field=>!field.form&&field.closest('dialog,[role=dialog],[role=alertdialog]')===dialog"
+                    "&&(field.matches(textFields)||isEditor(field)));"
+                    "let n=b.parentNode;fields=n?own(n):[];"
+                    "while(!fields.length&&n&&!n.matches?.('main,dialog,[role=dialog],[role=alertdialog]')&&"
+                    "n.parentNode&&n.parentNode!==document.body&&n.parentNode!==document.documentElement)"
+                    "{n=n.parentNode;fields=own(n)}}"
+                    "const draft=Array.from(new Set(fields),field=>[field,field.value??field.innerText??'']);"
+                    "const messages=draft.filter(([field])=>!field.matches(email));"
                     "const [field,text]=messages.length===1?messages[0]:[null,''];"
-                    "return {b,form:b.form,label:t(b),field,text,draft}}"
+                    "return {b,form,label:t(b),field,text,draft}}"
                 )
             )
 

@@ -59,9 +59,23 @@ struct ConverterFixture {
             "reference_channels_only": convert([0] + Array(repeating: 0.5, count: 8), voiceProcessing: true),
             "raw_stereo_right": convert([0, 0.25], voiceProcessing: false),
         ]
+        let routes = [
+            "physical_input": shouldEnableVoiceProcessing(
+                requested: true, inputTransportType: kAudioDeviceTransportTypeBuiltIn
+            ),
+            "raw_requested": shouldEnableVoiceProcessing(
+                requested: false, inputTransportType: kAudioDeviceTransportTypeBuiltIn
+            ),
+            "unknown_input": shouldEnableVoiceProcessing(requested: true, inputTransportType: nil),
+            "virtual_input": shouldEnableVoiceProcessing(
+                requested: true, inputTransportType: kAudioDeviceTransportTypeVirtual
+            ),
+        ]
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         let encoded = try encoder.encode(results)
         print(String(data: encoded, encoding: .utf8)!)
+        let encodedRoutes = try encoder.encode(routes)
+        print(String(data: encodedRoutes, encoding: .utf8)!)
     }
 }

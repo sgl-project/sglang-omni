@@ -155,6 +155,7 @@ const TEXTS = {
     microphoneOffCanType: "麦克风已关闭 · 可以继续输入文字",
     microphoneOpening: "正在打开麦克风 · 如有提示，请允许浏览器访问麦克风",
     microphoneOn: "麦克风已开启 · 可以随时暂停监听",
+    microphoneInUse: "另一个页面正在使用麦克风。请先在那个页面暂停监听。",
     microphoneUnplugged: "麦克风已断开，请检查输入设备后重试。",
     microphoneNotAllowed: "请在 SGLive 网页点击麦克风按钮，允许浏览器访问麦克风。",
     microphoneNotFound: "未找到麦克风，请检查输入设备。",
@@ -281,6 +282,7 @@ const TEXTS = {
     microphoneOffCanType: "Microphone off · You can still type",
     microphoneOpening: "Opening the microphone · Allow the browser to use it if asked",
     microphoneOn: "Microphone on · You can pause listening at any time",
+    microphoneInUse: "Another page is using the microphone. Pause listening on that page first.",
     microphoneUnplugged: "The microphone was disconnected. Check it and try again.",
     microphoneNotAllowed: "Click the microphone button on the SGLive page and allow the browser to use the microphone.",
     microphoneNotFound: "No microphone found. Check your input device.",
@@ -392,7 +394,7 @@ let hasSpeechText = false;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
 let confirmationId = null, draftTarget = null;
-let nativeControls = false;
+let browserSession = false, nativeControls = false;
 // note (Haoling Pu): a working microphone picks up some noise even in a quiet room, so samples that are all exactly zero mean a muted or virtual device.
 const SILENT_AFTER_SECONDS = 3;
 let wantedMicrophoneId = localStorage.microphone;
@@ -817,8 +819,10 @@ function disconnect() {
   releaseMic();
   ended = true;
   stopPlayback();
-  finishPending("cancelled", () => texts.sessionDisconnected);
-  if (taskActive) finishTask("stopped", () => texts.sessionEnded, () => texts.unfinishedStopped);
+  // A browser task can outlive the page that started it.
+  finishPending(browserSession ? "uncertain" : "cancelled", () => texts.sessionDisconnected);
+  if (taskActive && browserSession) finishTask("uncertain", () => texts.sessionEnded, () => texts.statuses.uncertain);
+  else if (taskActive) finishTask("stopped", () => texts.sessionEnded, () => texts.unfinishedStopped);
   $("confirm").style.display = "none";
   showText($("status"), () => texts.connectionClosed);
   $("status").dataset.state = "offline";
@@ -847,6 +851,7 @@ ws.onopen = () => {
 ws.onmessage = (message) => {
   if (ended) return;
   const e = JSON.parse(message.data);
+  if (e.type === "ready") browserSession = e.screen === "browser";
   if (e.type === "session_state") {
     if (e.connected) updateAgentPoint(e.px);
     else clearAgentPoint();
@@ -867,7 +872,10 @@ ws.onmessage = (message) => {
       if ($("heard").textContent === "…") showText($("heard"), () => "—");
     }
   }
-  if (e.type === "mic_control") return setMicActive(e.active === true);
+  if (e.type === "mic_control") {
+    if (e.reason === "microphone_in_use") return releaseMic(() => texts.microphoneInUse);
+    return setMicActive(e.active === true);
+  }
   if (e.type === "session_end") { disconnect(); ws.close(); return; }
   if (e.type === "frame") {
     if (!previewEnabled) return;
@@ -911,7 +919,11 @@ ws.onmessage = (message) => {
       pendingSpeech = false;
       showText($("voiceState"), () => texts.waitingForCommand);
     }
-    if (e.offer) { setResult(() => e.text); return; }
+    if (e.offer) {
+      setResult(() => e.text);
+      showSubtitle(e.text, "final");
+      return;
+    }
     // An independent answer can arrive after the last action. Keep the task result in its own row.
     if (e.side_answer && !taskActive && $("taskState").dataset.state === "completed") {
       showSubtitle(e.text, "final");

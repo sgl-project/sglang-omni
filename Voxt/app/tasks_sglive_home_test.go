@@ -82,7 +82,7 @@ func TestSGLiveSaysThatTheUserLeft(t *testing.T) {
 
 // Voxt keeps the keyboard while the user types in one of its text fields.
 func TestSGLiveLeavesTheKeyboardInATextField(t *testing.T) {
-	a, tt := pageTester(t, "/transcribe")
+	a, tt := pageTester(t, "/settings/general")
 	readyModels(a)
 	drain := queuePosts(a)
 	old, got := activateTarget, 0
