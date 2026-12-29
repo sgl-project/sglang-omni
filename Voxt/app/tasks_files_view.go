@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -78,13 +79,15 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 					})
 				})
 				deleted := file.Kind == "deleted"
-				if canOpen && !task.documents[path] {
+				// A Windows preview never launches a document on a single click.
+				single := task.documents[path] && runtime.GOOS == "darwin"
+				if canOpen && !single {
 					row.Tooltip(i18n.T("Double-click to open"))
 					if row.DoubleClicked() || row.Shortcut(ui.Cmd, ui.KeyO) {
 						actions.openTaskFile(task.ID, path)
 					}
 				}
-				if canOpen && task.documents[path] && (row.Clicked() || row.Shortcut(ui.Cmd, ui.KeyO)) {
+				if canOpen && single && (row.Clicked() || row.Shortcut(ui.Cmd, ui.KeyO)) {
 					actions.openTaskFile(task.ID, path)
 				}
 				row.ContextMenu(func(m *ui.Menu) {

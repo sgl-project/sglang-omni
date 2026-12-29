@@ -124,6 +124,7 @@ type taskStateInput struct {
 	NoRepeat             bool // its words must not go out again by themselves (tasks_sglive_screen.go)
 	Reports              bool // the answer only says what it did to files
 	FinderOnly           map[string]bool
+	images               *taskImageSet
 	Files                []foldersnap.Change
 	Undo                 taskUndo
 	Services             *taskServices
@@ -223,6 +224,10 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		task.Files = in.Files
 		task.videos = taskLocalPaths(in.Dir, in.Home, in.Files)
 		for path := range task.videos {
+			if !in.images.allows(path) {
+				delete(task.videos, path)
+				continue
+			}
 			if taskDocumentPreview(path) {
 				if task.documents == nil {
 					task.documents = map[string]bool{}

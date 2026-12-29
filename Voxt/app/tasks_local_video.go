@@ -19,6 +19,12 @@ func taskLocalVideo(path string) bool {
 }
 
 func taskDocumentPreview(path string) bool {
+	if runtime.GOOS == "windows" {
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".png", ".jpg", ".jpeg", ".gif":
+			return true
+		}
+	}
 	if runtime.GOOS != "darwin" {
 		return false
 	}

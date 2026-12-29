@@ -64,6 +64,7 @@ func (s *taskFolderScan) overlaps(other *taskFolderScan) bool {
 // Only accepted turns can interfere. Direct write and edit steps still
 // identify a file task when a shared snapshot cannot establish attribution.
 func (a *app) startTaskScan(item *taskItem, scan *taskFolderScan, active []*taskFolderScan) {
+	item.images = nil
 	item.before = scan
 	if scan == nil {
 		return
@@ -90,28 +91,37 @@ func (a *app) startTaskScan(item *taskItem, scan *taskFolderScan, active []*task
 // taskFolderChanged finds what item's turn, which is over, changed.
 func (a *app) taskFolderChanged(item *taskItem) {
 	turn, before := item.snap.Started, item.before
+	dir := item.dir
+	preview := dir != "" && dir == a.prefs.Features.TaskDir && taskGives(item.snap) && !turn.IsZero()
 	archive, steps := item.snap.Backup, item.snap.Steps
 	if before == nil || before.shared || before.files == nil {
 		item.before = nil
 		return
 	}
 	a.async(func() {
+		var pins taskImagePins
+		if preview {
+			pins = pinTaskImages(dir, before.root, steps)
+			defer pins.close()
+		}
 		now, err := foldersnap.Look(before.path, taskFilesMost)
-		root, statErr := os.Stat(item.dir)
+		root, statErr := os.Stat(dir)
 		valid := err == nil && statErr == nil && os.SameFile(before.root, root)
 		var files []foldersnap.Change
 		var undo taskUndo
 		var finderOnly map[string]bool
+		var images *taskImageSet
 		if valid {
 			files = foldersnap.Diff(before.files, now)
-			finderOnly = taskFinderOnly(before.path, files)
+			images, files = pins.changed(dir, turn, before, now, files)
+			finderOnly = taskFinderOnly(before.path, files, images)
 			if archive != nil && len(files) != 0 {
 				choices := foldersnap.UndoFiles(before.path, archive, before.files, now)
-				undo = undoChoices(turn, undoTargets(item.dir, before.path, steps, choices))
+				undo = undoChoices(turn, undoTargets(dir, before.path, steps, choices))
 			}
 		}
 		a.post(func() {
-			if item.before != before || !item.snap.Started.Equal(turn) {
+			if item.before != before || item.dir != dir || !item.snap.Started.Equal(turn) {
 				return
 			}
 			item.before = nil
@@ -119,6 +129,9 @@ func (a *app) taskFolderChanged(item *taskItem) {
 				return
 			}
 			item.files, item.undo, item.finderOnly = files, undo, finderOnly
+			if dir == a.prefs.Features.TaskDir {
+				item.images = images
+			}
 			for path := range taskLocalPaths(item.dir, a.homeDir, files) {
 				if !finderOnly[path] {
 					a.requestTaskPreview(item.id, path, false)
@@ -230,12 +243,19 @@ func undoTargets(dir, resolved string, steps []harness.Step, files []foldersnap.
 
 // Only regular documents get an Open action or automatic preview. Check
 // again on click because a file can change after the scan.
-func taskFinderOnly(root string, files []foldersnap.Change) map[string]bool {
+func taskFinderOnly(root string, files []foldersnap.Change, images *taskImageSet) map[string]bool {
 	hidden := make(map[string]bool)
 	for _, file := range files[:min(len(files), taskFilesMax)] {
 		path := cmp.Or(file.To, file.Path)
 		if file.Kind == foldersnap.Deleted {
 			continue
+		}
+		if taskDocumentPreview(path) && !images.allows(path) {
+			hidden[path] = true
+			continue
+		}
+		if images != nil && images.allows(path) {
+			continue // already verified on a handle, do not follow a name again
 		}
 		if !filepath.IsLocal(path) {
 			hidden[path] = true

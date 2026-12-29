@@ -7,12 +7,31 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
+
+// Created only by a successful, unshared final scan. Never stored in history.
+type taskImageSet struct {
+	dir  string
+	turn time.Time
+	read map[string]func() *taskCoverBitmap
+}
+
+func (item *taskItem) currentImages() *taskImageSet {
+	if s := item.images; s != nil && item.dir == s.dir && item.snap.Started.Equal(s.turn) && taskGives(item.snap) {
+		return s
+	}
+	return nil
+}
+
+func (s *taskImageSet) allows(path string) bool {
+	return runtime.GOOS != "windows" || (s != nil && s.read[path] != nil)
+}
 
 type taskLocalCoverKey struct {
 	id, path string
@@ -60,6 +79,10 @@ func (a *app) requestTaskPreview(id, path string, manual bool) {
 	if !taskPreviewable(path) || !taskVideoChanged(item, path) {
 		return
 	}
+	images := item.currentImages()
+	if !images.allows(path) || item.finderOnly[path] || (images != nil && images.dir != a.prefs.Features.TaskDir) {
+		return
+	}
 	key := taskLocalCoverKey{id, path, item.snap.Started}
 	if _, ok := a.localCovers[key]; ok {
 		return
@@ -87,10 +110,15 @@ func (a *app) requestTaskPreview(id, path string, manual bool) {
 	a.async(func() {
 		previewSlots <- struct{}{}
 		defer func() { <-previewSlots }()
-		img := taskVideoThumbnail(dir, path)
+		var img *taskCoverBitmap
+		if images != nil {
+			img = images.read[path]()
+		} else {
+			img = taskVideoThumbnail(dir, path)
+		}
 		a.post(func() {
 			delete(a.localCovers, key)
-			if a.task(id) != item || item.dir != dir || item.snap.Started != key.turn || !taskVideoChanged(item, path) {
+			if a.task(id) != item || item.currentImages() != images || (images != nil && images.dir != a.prefs.Features.TaskDir) || item.finderOnly[path] || item.dir != dir || item.snap.Started != key.turn || !taskVideoChanged(item, path) {
 				return
 			}
 			if img == nil {
