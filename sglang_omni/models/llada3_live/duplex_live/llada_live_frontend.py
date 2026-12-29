@@ -182,9 +182,6 @@ class LLaDA3LiveFrontend(LLaDA3LivePromptMixin):
         torch.set_num_threads(1)
         torch.cuda.set_device(gpu)
         self.device = f"cuda:{gpu}"
-        self.path = os.environ.get(
-            "DUPLEX_LLADA_LIVE_NATIVE_MODEL", "/tmp/duplex_llada_live_native"
-        )
         self.model = Path(os.environ["DUPLEX_LLADA_LIVE_MODEL"])
         protocol = json.loads((self.model / "duplex_protocol.json").read_text())
         self.ids = protocol["ids"]
@@ -245,8 +242,9 @@ class LLaDA3LiveFrontend(LLaDA3LivePromptMixin):
                 self.audio_pending = queue.Queue()
                 self.audio_wait = wait_ms / 1000
                 self.audio_batch_counts = self.audio_graphs.counts
+        register_llada_live_backbone()
         args = build_sglang_server_args(
-            self.path,
+            str(self.model),
             32768,
             # Omni retains one request slot for a session that already owns KV.
             # Public admission remains `slots`; provide its internal reserve.
@@ -270,7 +268,6 @@ class LLaDA3LiveFrontend(LLaDA3LivePromptMixin):
             disable_cuda_graph=os.environ.get("DUPLEX_LLADA_LIVE_EAGER") == "1",
             cuda_graph_bs=[1, 2, 4, 8],
         )
-        register_llada_live_backbone()
         worker, cache, reqpool, kvpool, modelcfg = create_sglang_infrastructure(
             args,
             gpu,

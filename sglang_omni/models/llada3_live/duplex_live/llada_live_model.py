@@ -2,8 +2,12 @@
 
 from sglang.srt.models.bailing_moe_v3 import BailingMoeV3ForCausalLM
 from sglang.srt.models.registry import ModelRegistry
+from transformers import AutoConfig
 
 from sglang_omni.model_runner.sglang_model_runner import filter_weights_by_prefix
+from sglang_omni.models.llada3_live.sglang_ext.configs.llada_live import (
+    LLaDA3LiveConfig,
+)
 
 
 class LLaDA3LiveTextModel(BailingMoeV3ForCausalLM):
@@ -37,3 +41,4 @@ def register_llada_live_backbone():
     # ModelConfig keeps the recognized Bailing architecture for hybrid cache
     # selection. This registry is private to the LLaDA-Live stage's OS process.
     ModelRegistry.models["BailingMoeV3ForCausalLM"] = LLaDA3LiveTextModel
+    AutoConfig.register(LLaDA3LiveConfig.model_type, LLaDA3LiveConfig, exist_ok=True)
