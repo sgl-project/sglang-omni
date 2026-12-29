@@ -1,7 +1,5 @@
 """Cross-packet merge, immediate start, bounded tail and byte conservation."""
 
-import sys
-from pathlib import Path
 
 from sglang_omni.models.llada3_live.duplex_live.qwen_token_stream import QwenTokenStream
 

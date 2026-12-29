@@ -2,8 +2,6 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-import sys
 import threading
 import unittest
 from unittest.mock import Mock, patch

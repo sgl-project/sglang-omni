@@ -2,9 +2,7 @@
 
 import concurrent.futures
 import queue
-import sys
 import threading
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 

@@ -1,8 +1,6 @@
 """MTP ingress boundaries: partial UTF-8, exact fourth-token PAD and cancellation."""
 
-import sys
 import threading
-from pathlib import Path
 from types import SimpleNamespace
 
 from sglang_omni.models.llada3_live.duplex_live.mtp_runtime import OnlineInput, SpeechCancelled

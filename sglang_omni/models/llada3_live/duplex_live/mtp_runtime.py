@@ -1,104 +1,19 @@
 """Online token ingress for the streaming MTP controller.
 
-Reuse the delivery's sampling, external RoPE, acoustic loop and KV reindex.
-Only replace its full-text iterator with a blocking, cancellable token iterator.
-The source anchors deliberately fail closed if the delivery changes.
+`LLaDA3LiveTalker.synthesize_units` keeps the delivery's sampling, external
+RoPE, acoustic loop and KV reindex. This module supplies its blocking,
+cancellable token iterator in place of the full-text iterator.
 """
 
 import codecs
-import importlib.util
-import inspect
 import queue
-import sys
-import textwrap
 import time
-from pathlib import Path
 
 from .qwen_token_stream import QwenTokenStream
 
 
 class SpeechCancelled(Exception):
     pass
-
-
-def load_reference(path):
-    spec = importlib.util.spec_from_file_location("duplex_mtp_reference", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    source = textwrap.dedent(
-        inspect.getsource(module.LLaDA3LiveTalker.synthesize_stream)
-    )
-
-    def replace(old, new):
-        nonlocal source
-        if source.count(old) != 1:
-            raise RuntimeError(f"MTP delivery changed: missing unique anchor {old!r}")
-        source = source.replace(old, new)
-
-    replace("text: str,", "chunks,")
-    replace(
-        "lang = resolve_language(language, text)",
-        'lang = resolve_language(language, "")',
-    )
-    # Offline TN and sentence segmentation require a complete string. Online
-    # ingress uses the delivery's zero-hold TN on each incoming packet instead.
-    start = source.index("    t0 = time.perf_counter()")
-    end = source.index("    rt = self.rt", start)
-    source = (
-        source[:start]
-        + "    t0 = time.perf_counter()\n"
-        + "    tn_applied = False\n"
-        + "    max_frames = cfg.max_frames_override or lang.max_frames\n"
-        + source[end:]
-    )
-    replace("total_chunks = len(seg_texts)", "total_chunks = 0")
-    start = source.index("    for k, stext in enumerate(seg_texts):")
-    end = source.index("        seen_mask =", start)
-    source = (
-        source[:start]
-        + """    for k, chunk in enumerate(chunks):
-        total_chunks += 1
-        is_last = False
-        text_done = False
-        toks = iter(chunk.values(rt))
-"""
-        + source[end:]
-    )
-    start = source.index("        budget_basis =")
-    end = source.index("        consec_silence =", start)
-    source = (
-        source[:start]
-        + "        chunk_max_frames = max_frames - global_frame\n"
-        + source[end:]
-    )
-    start = source.index("            if cf < n_tok:")
-    end = source.index("            max_pos =", start)
-    source = (
-        source[:start]
-        + """            chunk.check_cancelled()
-            if not text_done:
-                try:
-                    text_add = next(toks)
-                except StopIteration:
-                    text_done = True
-                    is_last = chunk.is_last
-                    text_add = eos if is_last else self.seg_text_eos_emb
-                    basis = count_spoken_units(chunk.text, lang.canonical_lang) if lang.canonical_lang == "english" else len(chunk.text)
-                    chunk_max_frames = min(max_frames - global_frame + cf,
-                        max(lang.chunk_max_frames_min, int(basis * lang.chunk_max_frames_mult)))
-            else:
-                text_add = pad
-            if cf >= chunk_max_frames:
-                raise RuntimeError(f"MTP chunk frame budget exhausted: chunk={k}, frame={cf}, chars={len(chunk.text)}, global_frames={global_frame}, evictions={evictions}")
-
-"""
-        + source[end:]
-    )
-    namespace = dict(vars(module))
-    exec(compile(source, str(Path(path)) + ":online", "exec"), namespace)
-    module.LLaDA3LiveTalker.synthesize_units = namespace["synthesize_stream"]
-    return module
 
 
 class OnlineInput:

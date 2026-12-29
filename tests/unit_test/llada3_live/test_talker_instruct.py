@@ -1,8 +1,6 @@
 """Delivery priority, legacy label compatibility and deterministic peer ties."""
 
 import itertools
-import sys
-from pathlib import Path
 
 from sglang_omni.models.llada3_live.duplex_live.thinker_api import ATTRIBUTES
 from sglang_omni.models.llada3_live.duplex_live.talker_instruct import DIALECTS, EMOTIONS, STYLES, select_instruct

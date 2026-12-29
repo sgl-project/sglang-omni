@@ -19,10 +19,8 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-import os
 from pathlib import Path
 import re
-import sys
 import time
 from typing import Iterator, Iterable, Optional
 
@@ -33,9 +31,9 @@ import torch
 # 1. 路径与固定 Token ID 常量
 # =============================================================================
 
-# The matching stage runtime, external RoPE and text cleanup ship together.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from text_normalization import strip_emoji as _strip_emoji  # noqa: E402
+from .external_rope_runtime import patch_external_rope
+from .mtp_streaming.torch_runtime import TorchRuntime
+from .text_normalization import strip_emoji as _strip_emoji
 
 SEG_TEXT_EOS_ID = 151690   # 文本侧非末块结束符 <seg_text_eos>
 CODEC_SEG_EOS_ID = 2158    # 声学侧非末块结束符 <codec_seg_eos>（最终结束符 codec_eos = 2150）
@@ -665,20 +663,16 @@ class LLaDA3LiveTalker:
         self.model_dir = Path(model_dir)
         self.config = config or ReindexConfig()
 
-        os.environ["LLADA_LIVE_TTS_CARRY_TRAILING_SPACE"] = "1" if self.config.carry_trailing_space else "0"
-        os.environ["LLADA_LIVE_TTS_INSERT_PAD_AFTER_TOKEN"] = str(self.config.pad_after)
-
-        from external_rope_runtime import patch_external_rope
-
-        from mtp_streaming.torch_runtime import TorchRuntime
-
         classes = None
         if backend == "sglang":
-            from duplex_live.mtp_sglang import srt_classes
+            from sglang_omni.models.llada3_live.duplex_live.mtp_sglang import srt_classes
+
             classes = srt_classes(device)
         elif backend != "torch":
             raise ValueError(f"Unknown MTP backend: {backend}")
         self.rt = TorchRuntime(self.model_dir, device, classes=classes)
+        self.rt.carry_trailing_space = self.config.carry_trailing_space
+        self.rt.pad_after = self.config.pad_after
         if any("rope_cos" in st.inputs for st in self.rt.stages.values()):
             patch_external_rope(self.rt)
 
@@ -775,8 +769,8 @@ class LLaDA3LiveTalker:
 
         rt = self.rt
         m = rt.manifest
-        os.environ["LLADA_LIVE_TTS_CARRY_TRAILING_SPACE"] = "1" if cfg.carry_trailing_space else "0"
-        os.environ["LLADA_LIVE_TTS_INSERT_PAD_AFTER_TOKEN"] = str(cfg.pad_after)
+        rt.carry_trailing_space = cfg.carry_trailing_space
+        rt.pad_after = cfg.pad_after
 
         prefix, prefix_hit = rt._prefix(speaker, lang.runtime_lang_arg, instruct, True)
         plen = prefix["prefix_len"]
@@ -839,6 +833,267 @@ class LLaDA3LiveTalker:
                 else:
                     text_add = pad
                     text_done = True
+
+                max_pos = max(max_pos, kv_len)
+                pin_this = (k == 0 and global_frame < cfg.pin_first_frames)
+                hidden, logits, tnew = rt._talker(feedback + text_add, kv_len, tcache, pin=pin_this)
+                allow_e = (cf >= 2) and text_done and is_last
+                allow_se = (cf >= 2) and text_done and (not is_last)
+
+                if cfg.sliding_seen > 0:
+                    seen_mask.zero_()
+                    if seen_win:
+                        seen_mask[list(seen_win)] = True
+
+                codec0 = sample_codec0_with_seg(
+                    logits,
+                    seen_mask if cf > 0 else None,
+                    allow_eos=allow_e,
+                    allow_seg_eos=allow_se,
+                    vocab_size=rt.vocab_size,
+                    eos_id=rt.eos_id,
+                    seg_eos_id=CODEC_SEG_EOS_ID,
+                    temperature=cfg.temperature,
+                    top_k=cfg.top_k,
+                    top_p=cfg.top_p,
+                    repetition_penalty=cfg.repetition_penalty,
+                    generator=gen,
+                )
+                selected = int(codec0.item())
+
+                if selected == rt.eos_id:
+                    status = "eos"
+                    chunk_done = True
+                    break
+
+                if selected == CODEC_SEG_EOS_ID:
+                    seg_eos_hits += 1
+                    chunk_done = True
+                    tcache = tnew
+                    kv_len += 1
+                    if k == 0:
+                        anchor_end = min(kv_len, plen + cfg.anchor_frames)
+                    if cfg.do_reindex and k >= 1:
+                        tcache, mcache, kv_len, evicted = self._apply_reindex(
+                            tcache, mcache, plen, anchor_end, chunk_start_kv, kv_len, cfg
+                        )
+                        if evicted:
+                            evictions += 1
+                    feedback = self.codec_seg_eos_emb
+                    break
+
+                if cfg.sliding_seen > 0:
+                    seen_win.append(selected)
+                else:
+                    seen_mask[selected] = True
+
+                u = torch.empty((1, 15, rt.logits_topk), device=rt.device, dtype=torch.float32).uniform_(
+                    1e-6, 1.0 - 1e-6, generator=gen
+                )
+                sub_gumbel = -torch.log(-torch.log(u))
+                m_len = mcache[0].shape[2]
+                positions = torch.arange(m_len, device=rt.device, dtype=torch.long).reshape(1, -1)
+                bias = torch.zeros(1, 1, 1, 72, device=rt.device)
+                invalid = max(0, 71 - global_frame)
+                if invalid:
+                    bias[:, :, :, :invalid] = -1e4
+
+                values = dict(
+                    hidden=hidden,
+                    codec0=codec0,
+                    detail=detail,
+                    inv_temp=inv_temp,
+                    sub_gumbel=sub_gumbel,
+                    positions=torch.tensor([[m_len]], device=rt.device, dtype=torch.long),
+                    past_positions=positions,
+                    past_valid=torch.ones_like(positions, dtype=torch.bool),
+                    cache_position=torch.tensor([[float(global_frame)]], device=rt.device),
+                    c2w_attention_bias=bias,
+                )
+                for i, (mk, mv) in enumerate(zip(mcache[::2], mcache[1::2])):
+                    values[f"mtp_past_{i}_k"] = mk
+                    values[f"mtp_past_{i}_v"] = mv
+                for n, v in cstate.items():
+                    values["c2w_" + n] = v
+
+                out = rt.stages["acoustic"].run(values, pin=pin_this)
+                frame_pcm = out["wav"][0].float().cpu().numpy().copy()
+                if ttfa_ms is None:
+                    ttfa_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+                # 即时吐出当前 80ms 帧（1920 samples @ 24kHz），零块级缓冲！
+                yield frame_pcm
+
+                tcache = tnew
+                mcache = [out[f"mtp_present_{i}_{s}"] for i in range(m["mtp_layers"]) for s in ("k", "v")]
+                cstate = {n: out["c2w_new_" + n] for n in cstate}
+                feedback = out["feedback"]
+                detail = out["next_detail"]
+                kv_len += 1
+                global_frame += 1
+
+                # Long acoustic segments can otherwise exceed the steady KV
+                # window before the first segment boundary. Keep the prefix,
+                # first voice anchor and the full recent window. Only the KV
+                # coordinates change, never the playback or text cursor.
+                if cfg.do_reindex and cfg.reindex_stride > 0:
+                    anchor = plen + cfg.anchor_frames if k == 0 else anchor_end
+                    if kv_len >= anchor + cfg.keep_recent_frames + cfg.reindex_stride:
+                        before = kv_len
+                        tcache, mcache, kv_len, evicted = self._apply_reindex(
+                            tcache, mcache, plen, anchor, anchor, kv_len, cfg
+                        )
+                        if evicted:
+                            chunk_start_kv = max(anchor, chunk_start_kv - (before - kv_len))
+                            evictions += 1
+
+                # 在线防静音卡死兜底（text_done 后连续 >=3s 静音即主动切块/收尾）
+                if cfg.silence_early_stop_frames > 0 and text_done:
+                    rms = float(np.sqrt(np.mean(frame_pcm * frame_pcm)))
+                    if rms < cfg.silence_rms_threshold:
+                        consec_silence += 1
+                        if consec_silence >= cfg.silence_early_stop_frames:
+                            silence_early_stops += 1
+                            chunk_done = True
+                            if is_last:
+                                status = "eos"
+                            else:
+                                seg_eos_hits += 1
+                                if k == 0:
+                                    anchor_end = min(kv_len, plen + cfg.anchor_frames)
+                                if cfg.do_reindex and k >= 1:
+                                    tcache, mcache, kv_len, evicted = self._apply_reindex(
+                                        tcache, mcache, plen, anchor_end, chunk_start_kv, kv_len, cfg
+                                    )
+                                    if evicted:
+                                        evictions += 1
+                                feedback = self.codec_seg_eos_emb
+                            break
+                    else:
+                        consec_silence = 0
+
+            if (not chunk_done) and status not in ("eos", "kv_limit"):
+                if (not is_last) and cfg.advance_on_chunk_limit and global_frame < max_frames:
+                    forced_chunk_advances += 1
+                    if k == 0:
+                        anchor_end = min(kv_len, plen + cfg.anchor_frames)
+                    if cfg.do_reindex and k >= 1:
+                        tcache, mcache, kv_len, evicted = self._apply_reindex(
+                            tcache, mcache, plen, anchor_end, chunk_start_kv, kv_len, cfg
+                        )
+                        if evicted:
+                            evictions += 1
+                    feedback = self.codec_seg_eos_emb
+                else:
+                    status = "chunk_frame_limit"
+                    break
+
+            if status in ("eos", "kv_limit") or global_frame >= max_frames:
+                break
+
+        if stats_out is not None:
+            stats_out.update(
+                language=lang.canonical_lang,
+                codec_language_id=lang.codec_language_id,
+                speaker=speaker,
+                prefix_cache_hit=prefix_hit,
+                status=status,
+                eos=(status == "eos"),
+                frames=global_frame,
+                duration_seconds=round(global_frame * 0.08, 2),
+                ttfa_ms=ttfa_ms,
+                max_pos=max_pos,
+                evictions=evictions,
+                seg_eos_hits=seg_eos_hits,
+                total_chunks=total_chunks,
+                silence_early_stops=silence_early_stops,
+                forced_chunk_advances=forced_chunk_advances,
+                tn_enabled=cfg.enable_tn,
+                tn_applied=tn_applied,
+                retries=0,
+                wall_s=round(time.perf_counter() - t0, 2),
+            )
+
+    def synthesize_units(
+        self,
+        chunks,
+        *,
+        language: str | int | None = "auto",
+        speaker: str = "llada_female",
+        instruct: str = "",
+        seed: int = 43,
+        config: Optional[ReindexConfig] = None,
+        stats_out: Optional[dict] = None,
+    ) -> Iterator[np.ndarray]:
+        """Online form of `synthesize_stream`: `chunks` yields acoustic text segments as their tokens arrive."""
+        cfg = config or self.config
+        lang = resolve_language(language, "")
+        t0 = time.perf_counter()
+        tn_applied = False
+        max_frames = cfg.max_frames_override or lang.max_frames
+        rt = self.rt
+        m = rt.manifest
+        rt.carry_trailing_space = cfg.carry_trailing_space
+        rt.pad_after = cfg.pad_after
+
+        prefix, prefix_hit = rt._prefix(speaker, lang.runtime_lang_arg, instruct, True)
+        plen = prefix["prefix_len"]
+        tcache = prefix["talker"]
+        mcache = prefix["mtp"]
+        cstate = self._initial_state
+        detail = self._initial_detail
+        feedback = rt.conditioning["codec_bos"]
+        pad = rt.conditioning["pad"]
+        eos = rt.conditioning["eos"]
+
+        gen = torch.Generator(device=rt.device)
+        gen.manual_seed(int(seed))
+        inv_temp = torch.full((1, 1), 1.0 / cfg.temperature, device=rt.device, dtype=torch.float32)
+
+        kv_len = plen
+        anchor_end = plen
+        global_frame = 0
+        max_pos = plen
+        evictions = 0
+        seg_eos_hits = 0
+        silence_early_stops = 0
+        forced_chunk_advances = 0
+        ttfa_ms = None
+        status = "frame_limit"
+
+        total_chunks = 0
+        for k, chunk in enumerate(chunks):
+            total_chunks += 1
+            is_last = False
+            text_done = False
+            toks = iter(chunk.values(rt))
+            seen_mask = torch.zeros(3072, device=rt.device, dtype=torch.bool)
+            seen_win = deque(maxlen=cfg.sliding_seen) if cfg.sliding_seen > 0 else None
+            chunk_start_kv = kv_len
+            chunk_max_frames = max_frames - global_frame
+            consec_silence = 0
+            chunk_done = False
+
+            for cf in range(chunk_max_frames):
+                if kv_len >= m["max_past"] - 2:
+                    status = "kv_limit"
+                    break
+
+                chunk.check_cancelled()
+                if not text_done:
+                    try:
+                        text_add = next(toks)
+                    except StopIteration:
+                        text_done = True
+                        is_last = chunk.is_last
+                        text_add = eos if is_last else self.seg_text_eos_emb
+                        basis = count_spoken_units(chunk.text, lang.canonical_lang) if lang.canonical_lang == "english" else len(chunk.text)
+                        chunk_max_frames = min(max_frames - global_frame + cf,
+                            max(lang.chunk_max_frames_min, int(basis * lang.chunk_max_frames_mult)))
+                else:
+                    text_add = pad
+                if cf >= chunk_max_frames:
+                    raise RuntimeError(f"MTP chunk frame budget exhausted: chunk={k}, frame={cf}, chars={len(chunk.text)}, global_frames={global_frame}, evictions={evictions}")
 
                 max_pos = max(max_pos, kv_len)
                 pin_this = (k == 0 and global_frame < cfg.pin_first_frames)
