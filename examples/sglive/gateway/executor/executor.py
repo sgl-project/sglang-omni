@@ -2757,10 +2757,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             execution_method == "taskbar_button"
                             or action["action"] in ENDS_STEP
                             or typed_in_rebuilt_field
-                            or any(
-                                history_parts(history[-1])[1].startswith(word)
-                                for word in ("FAILED:", "UNSURE:")
-                            )
+                            or status == "failed"
+                            or (status == "uncertain" and client_outcome != "unchanged")
                         ):
                             break
                 if self.bad_replies and not self.stopped.is_set():

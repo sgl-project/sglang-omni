@@ -1256,6 +1256,11 @@ class BrowserActions:
             await self.page.mouse.move(*self.pixel(action))
             async with self.button_down():
                 await asyncio.sleep(action["ms"] / 1000)
+        elif kind == "type" and not DESKTOP and not action["text"]:
+            raise PlaywrightError(
+                f"{NOT_TYPED}, empty text does not clear the field. "
+                "To clear it, select its contents and press Backspace."
+            )
         elif kind in ("type", "append"):
             if DESKTOP:
                 focused = None
