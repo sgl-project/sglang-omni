@@ -99,7 +99,7 @@ class TalkerAdapter(ARSessionAdapter):
             return self.boundary_token_ids
 
     def drop_out_of_range_conditions(
-        self, thinker_result: dict
+        self, thinker_result: dict[str, object]
     ) -> list[tuple[int, torch.Tensor, bool]]:
         """Drop conditions whose token id cannot index the talker's text embedding."""
         conditions = thinker_result["talker_conditions"]
@@ -124,10 +124,8 @@ class TalkerAdapter(ARSessionAdapter):
                 dropped.append(token_id)
         if dropped:
             logger.warning(
-                "Talker dropped %d condition token ids outside its text embedding (%d rows): %s",
-                len(dropped),
-                embedding_limit,
-                dropped,
+                f"Talker dropped {len(dropped)} condition token ids outside its text "
+                f"embedding ({embedding_limit} rows): {dropped}"
             )
             thinker_result["talker_conditions"] = kept
             return kept
