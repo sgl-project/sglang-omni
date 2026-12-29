@@ -820,7 +820,7 @@ class BrowserActions:
 
     async def focused_field_limits(self) -> list[str | int]:
         """An empty list while waiting for autofocus, otherwise the tag and any native limit."""
-        return await self.read_pressed(
+        limits = await self.read_pressed(
             "field=>!field||field.matches('body,html')?[]:"
             "field.matches('input,textarea')&&field.maxLength>=0&&"
             "['text','search','url','tel','email','password','textarea'].includes(field.type)"
@@ -828,6 +828,16 @@ class BrowserActions:
             "field.selectionStart===null?field.ownerDocument.getSelection().toString().length:field.selectionEnd-field.selectionStart]"
             ":[field.localName]"
         )
+        if limits and self.untyped_dictation and self.focus_read is None:
+            _, actions = self.untyped_dictation
+            if self.needs_number_check(actions[0]["text"]):
+                # note (0oSigma): Bind the phrase only once autofocus has found a field.
+                await asyncio.shield(self.read_focus())
+            else:
+                pass
+        else:
+            pass
+        return limits
 
     async def check_text_length(
         self,
@@ -959,14 +969,30 @@ class BrowserActions:
             progress = f"Entered {index} of {len(text)} characters."
         raise TextTooLong(f"{progress} Check the fields and focus before continuing.")
 
+    @staticmethod
+    def needs_number_check(text: str) -> bool:
+        return not DESKTOP and ("−" in text or "," in text)
+
     async def enter_text(self, text: str, inserted: bool = False) -> None:
         """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
         # note (Songyi Li): Chromium drops U+2212 in number fields, turning negative numbers positive.
-        if not DESKTOP and ("−" in text or "," in text):
+        if self.needs_number_check(text):
             page, generation = self.page, self.may_act.generation
             number = await self.answered(
                 self.read_pressed("e=>[!!e?.matches('input[type=number]:read-write')]")
             )
+            # note (0oSigma): A continuation can still take these words until the first key goes out.
+            if self.untyped_dictation is not None:
+                moved = await self.left_field(self.focus_read)
+                await self.may_act.wait()
+                if moved:
+                    raise PlaywrightError(
+                        "The field changed before dictation could type"
+                    )
+                else:
+                    pass
+            else:
+                pass
             self.check_typing(page, generation)
             if number == [True] and "," in text:
                 raise PlaywrightError(
@@ -979,6 +1005,7 @@ class BrowserActions:
                 pass
         else:
             pass
+        self.untyped_dictation = None
         if DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
             await self.page.keyboard.type(text)
         else:

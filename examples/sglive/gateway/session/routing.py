@@ -2172,6 +2172,7 @@ class Routing:
             await self.broadcast(
                 {"type": "dictation", "on": True, "typing": bool(text)}
             )
+        continuation = None
         try:
             untyped = None
             if not text:
@@ -2184,8 +2185,32 @@ class Routing:
                     and self.executor
                     and not self.executor.stopped.is_set()
                 ):
-                    untyped = self.executor.untyped_dictation
-                await self.begin_task(text, since, vision=False)
+                    previous = self.executor
+                    untyped = previous.untyped_dictation
+                    focus = previous.focus_read
+                    if untyped and focus is not None:
+                        focused = await asyncio.shield(focus)
+                        if (
+                            focused is None
+                            or await previous.left_field(focus)
+                            or previous is not self.executor
+                            or previous.stopped.is_set()
+                            or previous.untyped_dictation is not untyped
+                        ):
+                            untyped = None
+                        else:
+                            # note (0oSigma): The field must outlive both the old task and the next action's permission checks.
+                            continuation = self.make_executor(
+                                False, self.on_executor_event
+                            )
+                            if focused[1] in previous.handles:
+                                previous.handles.remove(focused[1])
+                            else:
+                                pass
+                            previous.focus_read, continuation.focus_read = None, focus
+                    else:
+                        pass
+                await self.begin_task(text, since, vision=False, executor=continuation)
             else:
                 pass
             self.memory.record(
@@ -2196,7 +2221,7 @@ class Routing:
                 ),
                 text,
             )
-            # Only words still waiting for focus can be transferred to the next utterance.
+            # Only words still waiting for the browser can be transferred to the next utterance.
             actions = []
             if untyped and (key or untyped[0] == target):
                 target, actions = untyped
@@ -2219,6 +2244,11 @@ class Routing:
                     break
                 actions.pop(0)
         finally:
+            if continuation is not None and continuation.focus_read is focus:
+                continuation.handles.append(focused[1])
+                await asyncio.shield(continuation.release())
+            else:
+                pass
             if leaving and self.dictating:
                 self.dictating, self.typed_target = False, None
                 await self.broadcast({"type": "dictation", "on": False})
@@ -2388,7 +2418,6 @@ class Routing:
                         if executor.stopped.is_set():
                             return
                         pending = executor.untyped_dictation
-                        executor.untyped_dictation = None
                         if executor.tabs.typing_target != target or (
                             pending and pending[0] != target
                         ):
@@ -2400,11 +2429,17 @@ class Routing:
                             )
                             result = {"status": "failed", "message": answer}
                         else:
+                            # note (0oSigma): Capturing a field can outlast autofocus. Read its limits again before typing.
+                            if not limits and executor.focus_read is not None:
+                                limits = None
+                            else:
+                                pass
                             try:
                                 await executor.check_text_length(
                                     action["text"], mode="dictate", limits=limits
                                 )
                             except TextTooLong:
+                                executor.untyped_dictation = None
                                 if not await executor.type_across_fields(
                                     action["text"], append=True
                                 ):
@@ -2416,8 +2451,9 @@ class Routing:
                     else:
                         await executor.enter_text(action["text"])
                 finally:
+                    executor.untyped_dictation = None
                     # note (Songyi Li): Stopping dictation can interrupt the disposal of iframe handles.
-                    if executor.handles:
+                    if executor.handles or executor.focus_read is not None:
                         await asyncio.shield(executor.release())
                     else:
                         pass
