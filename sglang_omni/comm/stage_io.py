@@ -389,6 +389,13 @@ def pack_stream_chunk_batch(
 ) -> StreamChunkBatchMessage:
     tensor_bytes: list[bytes] = []
     for chunk in chunks:
+        dtype = chunk.data.dtype
+        if not dtype.is_floating_point and not dtype.is_complex:
+            # note (XXXXRT666): each torch call below can hand the GIL to a busy stage thread; numpy copies a small integer tensor in one call that keeps it.
+            tensor_bytes.append(chunk.data.numpy().tobytes())
+            continue
+        else:
+            pass
         # note (ratish): flattening first lets a 0-dim tensor take the byte view, which needs stride 1 and no lazy conjugate or negative bit, and contiguous() keeps both bits and any stride on a tensor of at most one element.
         flat = chunk.data.contiguous().reshape(-1)
         if flat.stride(0) != 1 or flat.is_conj() or flat.is_neg():
@@ -460,7 +467,12 @@ def unpack_stream_chunk_batch(
             pass
         dtype = torch_dtype(dtype_name)
         if chunk_bytes:
-            data = torch.frombuffer(bytearray(chunk_bytes), dtype=dtype).reshape(shape)
+            data = torch.frombuffer(bytearray(chunk_bytes), dtype=dtype)
+            # note (XXXXRT666): reshape can hand the GIL to a busy stage thread, and most chunks are already flat.
+            if len(shape) != 1:
+                data = data.reshape(shape)
+            else:
+                pass
         else:
             data = torch.empty(shape, dtype=dtype)
         chunks.append(

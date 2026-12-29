@@ -272,7 +272,6 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 func (host *meetingDemoHost) resetSettingsNav() {
 	host.settingsNav = buildNavViewState(i18n.CurrentTranslator(), navViewStateInput{
 		Current: "/home", SettingsOpen: host.settingsOpen,
-		SettingsSections: settingsSections(settings.Defaults().Features), SettingsPath: host.settingsRouter.Path(),
 	})
 }
 

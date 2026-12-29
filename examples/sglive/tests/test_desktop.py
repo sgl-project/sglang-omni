@@ -84,7 +84,7 @@ def batch_accessibility_reads(monkeypatch: pytest.MonkeyPatch) -> None:
         pass
 
 
-@dataclass
+@dataclass(eq=False)
 class Desktop:
     window: int = 1
     editable: int = 2

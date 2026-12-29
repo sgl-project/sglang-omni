@@ -301,6 +301,7 @@ async def chunks_in_time(
 async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
     """Read nonempty SSE lines. HTTPX also splits text at Unicode separators inside JSON."""
     pending = bytearray()
+    encoding = "utf-8-sig"
     clock = asyncio.get_running_loop().time
     heard = [clock()]
     chunks = chunks_in_time(reply, heard)
@@ -309,10 +310,10 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
         for part in chunk.splitlines(keepends=True):
             pending.extend(part)
             if part.endswith((b"\r", b"\n")):
-                line = pending.rstrip(b"\r\n")
+                text = pending.rstrip(b"\r\n").decode(encoding, errors="replace")
+                encoding = "utf-8"
                 pending.clear()
-                if line:
-                    text = line.decode(errors="replace")
+                if text:
                     yield text
                     payload = sse_payload(text)
                     if payload == "[DONE]":
@@ -334,8 +335,9 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
                     pass
             else:
                 pass
-    if pending:
-        yield pending.decode(errors="replace")
+    tail = pending.decode(encoding, errors="replace")
+    if tail:
+        yield tail
     else:
         pass
 

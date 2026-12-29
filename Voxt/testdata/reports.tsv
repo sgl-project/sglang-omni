@@ -86,6 +86,7 @@ report	fix	symptom	level	check
 #4799	#4800	With sessions on, the Rewrite shortcut in another app than the open card's follows up the card instead of starting a new session there	L	TestRewriteShortcutWhileTheCardShows
 #4801	#4800	The answer card only cycles four fixed sizes; its edges and corners cannot resize it	L	TestCardResizesFromItsEdges
 #4798	#4800	The answer card's c and r keys swallow typing in other apps while the card is open	L	TestAnswerCardKeysOnlyUnderThePointer
+#4151	#4813	The answer card's text already on screen cannot be selected or copied while the rest of the answer is still paced in	L	TestCardRevealedTextSelectable
 #4573	#4573	Muting a chat call before the detection hold elapses restarts the wait on every unmute	L	TestChatHoldSurvivesMute
 #4573	#4573	Transcribe shows a Meetings hint while the meeting confirmation card already asks the same decision	L	TestTranscribeSaysNothingOfMeetings
 #4573	#4573	The detected-meeting card has no direct action to persistently stop detection	L	TestMeetingDetectOff
@@ -172,3 +173,4 @@ report	fix	symptom	level	check
 #6048	#6815	On Windows a Ctrl+C saved before the fix still takes copy from every app after the update	L	TestBuildLeavesWindowsEditingKeys
 #6107	#6114	Google Gemini preset exposes only budget thinking instead of thinking effort for Gemini 3.x and 4 models	L	TestGeminiThinkingEffort
 #6107	#6114	Google Gemini settings dialog and thinking menu do not offer per-model effort levels	L	TestGeminiGenerationDialogAndMenu
+#5406	#6726	Choosing a non-default built-in microphone while macOS default input is Bluetooth stalls on noCallback and falls back to silent Bluetooth audio	M	testChosenNonDefaultInputPrefersDirectReadWhenDefaultIsBluetooth
