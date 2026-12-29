@@ -158,20 +158,22 @@
             "while_recording": false,
             "title": "Shortcut",
             "icon": "transcribe",
-            "key_text": "Not set",
-            "trigger_text": "",
+            "key_text": "⌃⌥C",
+            "hint": "Press once to record a task. Press again to finish and review the draft.",
+            "trigger_text": "Tap",
             "trigger": 0,
+            "triggers": true,
             "key": {
               "id": "task/0",
               "label": "Shortcut",
-              "text": "Not set"
+              "text": "⌃⌥C"
             },
             "second": {
               "id": "task/0/second",
               "label": "Shortcut 1: Vocode",
-              "text": "Not set"
+              "text": "⌃⌥C"
             },
-            "has_shortcut": false,
+            "has_shortcut": true,
             "needs_accessibility": false,
             "problems": null
           }

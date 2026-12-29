@@ -57,6 +57,9 @@ func TestEveryShortcutFeatureHasBothSettingsEntries(t *testing.T) {
 			if feature == hotkey.Task && central.Title != "Vocode" {
 				t.Errorf("Vocode's central shortcut name = %q, want the sidebar name Vocode", central.Title)
 			}
+			if feature == hotkey.Task && central.Hint != "Press once to record a task. Press again to finish and review the draft." {
+				t.Errorf("Vocode recording hint: %q", central.Hint)
+			}
 			a.navigate(routes[feature])
 			frames(tt)
 			want := central.Key.Label + " " + central.Key.Text
