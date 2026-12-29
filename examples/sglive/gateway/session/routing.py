@@ -11,7 +11,7 @@ import anthropic
 import httpx
 from gateway.bar.state import BarProcess
 from gateway.config import settings
-from gateway.executor.browser import TextTooLong, press_shortcut, released_on_cancel
+from gateway.executor.browser import press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
@@ -2390,68 +2390,26 @@ class Routing:
             elif kind == "type_text":
                 executor = self.executor
                 try:
-                    if not DESKTOP:
-                        target = executor.tabs.typing_target
-                        limits = []
-                        # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
-                        try:
-                            async with asyncio.timeout(0.6):
-                                while executor.may_act.is_set():
-                                    try:
-                                        limits = await executor.focused_field_limits()
-                                    except PlaywrightError:
-                                        limits = []
-                                    if limits and limits[0]:
-                                        break
-                                    else:
-                                        await asyncio.sleep(0.02)
-                        except TimeoutError:
-                            pass
-                        while not executor.may_act.is_set():
-                            await executor.may_act.wait()
-                            if executor.stopped.is_set():
-                                break
-                            else:
-                                limits = await executor.answered(
-                                    executor.focused_field_limits()
-                                )
+                    if DESKTOP:
+                        await executor.enter_text(action["text"])
+                    elif not await executor.type_dictation(action["text"]):
                         if executor.stopped.is_set():
                             return
-                        pending = executor.untyped_dictation
-                        if executor.tabs.typing_target != target or (
-                            pending and pending[0] != target
-                        ):
-                            self.typed_target = None
-                            answer = (
-                                "页面已变化，这句话未输入。"
-                                if CJK_CHARACTER.search(action["text"])
-                                else "The page changed. This sentence was not typed."
-                            )
-                            result = {"status": "failed", "message": answer}
-                        else:
-                            # note (0oSigma): Capturing a field can outlast autofocus. Read its limits again before typing.
-                            if not limits and executor.focus_read is not None:
-                                limits = None
-                            else:
-                                pass
-                            try:
-                                await executor.check_text_length(
-                                    action["text"], mode="dictate", limits=limits
-                                )
-                            except TextTooLong:
-                                executor.untyped_dictation = None
-                                if not await executor.type_across_fields(
-                                    action["text"], append=True
-                                ):
-                                    raise
-                                else:
-                                    pass
-                            else:
-                                await executor.enter_text(action["text"])
+                        self.typed_target = None
+                        answer = (
+                            "页面已变化，这句话未输入。"
+                            if CJK_CHARACTER.search(action["text"])
+                            else "The page changed. This sentence was not typed."
+                        )
+                        result = {"status": "failed", "message": answer}
                     else:
-                        await executor.enter_text(action["text"])
+                        pass
                 finally:
-                    executor.untyped_dictation = None
+                    # note (0oSigma): A rejected or cancelled action can end without ever reaching the keyboard.
+                    if executor.untyped_dictation is not None:
+                        executor.untyped_dictation = None
+                    else:
+                        pass
                     # note (Songyi Li): Stopping dictation can interrupt the disposal of iframe handles.
                     if executor.handles or executor.focus_read is not None:
                         await asyncio.shield(executor.release())

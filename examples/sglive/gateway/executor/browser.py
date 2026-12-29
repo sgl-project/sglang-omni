@@ -819,25 +819,27 @@ class BrowserActions:
             pass
 
     async def focused_field_limits(self) -> list[str | int]:
-        """An empty list while waiting for autofocus, otherwise the tag and any native limit."""
-        limits = await self.read_pressed(
+        """An empty list while waiting for autofocus, otherwise the field kind and any native limit."""
+        script = (
             "field=>!field||field.matches('body,html')?[]:"
             "field.matches('input,textarea')&&field.maxLength>=0&&"
             "['text','search','url','tel','email','password','textarea'].includes(field.type)"
             "?[field.localName,field.maxLength,field.value.length,"
             "field.selectionStart===null?field.ownerDocument.getSelection().toString().length:field.selectionEnd-field.selectionStart]"
-            ":[field.localName]"
+            ":[field.isContentEditable?'contenteditable':field.localName]"
         )
-        if limits and self.untyped_dictation and self.focus_read is None:
-            _, actions = self.untyped_dictation
-            if self.needs_number_check(actions[0]["text"]):
-                # note (0oSigma): Bind the phrase only once autofocus has found a field.
-                await asyncio.shield(self.read_focus())
-            else:
-                pass
-        else:
-            pass
-        return limits
+        if self.untyped_dictation is None:
+            return await self.read_pressed(script)
+        if self.focus_read is None:
+            limits = await self.read_pressed(script)
+            if not limits or limits[0] not in ("input", "textarea", "contenteditable"):
+                return limits
+            self.read_focus()
+        # note (0oSigma): Autofocus can move while the browser returns the element. Use that element's own limits.
+        focused = await asyncio.shield(self.focus_read)
+        if focused is None:
+            return await self.read_pressed(script)
+        return await focused[1].evaluate(script)
 
     async def check_text_length(
         self,
@@ -878,6 +880,72 @@ class BrowserActions:
             )
         else:
             pass
+
+    async def type_dictation(self, text: str) -> bool:
+        """Type on the original page. Return False if the page changed or the task stopped."""
+        page, target = self.page, self.tabs.typing_target
+        inherited = self.focus_read
+        generation = self.may_act.generation
+        limits = []
+        # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
+        try:
+            async with asyncio.timeout(0.6):
+                while self.may_act.is_set() and generation == self.may_act.generation:
+                    try:
+                        limits = await self.focused_field_limits()
+                    except PlaywrightError:
+                        limits = []
+                    if limits and limits[0]:
+                        break
+                    else:
+                        await asyncio.sleep(0.02)
+        except TimeoutError:
+            # note (0oSigma): Capturing the field can outlast autofocus. Recheck its limits before typing.
+            if self.focus_read is not None:
+                limits = None
+            else:
+                pass
+        while not self.stopped.is_set():
+            if not self.may_act.is_set():
+                await self.may_act.wait()
+                continue
+            pending = self.untyped_dictation
+            if self.tabs.typing_target != target or (pending and pending[0] != target):
+                return False
+            try:
+                # note (0oSigma): A whole pause can fit inside one browser read. Only a field inherited from an earlier phrase stays fixed.
+                if generation != self.may_act.generation:
+                    if inherited is None and self.focus_read is not None:
+                        self.focus_read.cancel()
+                        self.focus_read = None
+                    else:
+                        pass
+                    generation = self.may_act.generation
+                    limits = await self.answered(self.focused_field_limits())
+                    continue
+                try:
+                    await self.check_text_length(text, mode="dictate", limits=limits)
+                except TextTooLong:
+                    self.check_typing(page, generation)
+                    if not await self.type_across_fields(text, append=True):
+                        raise
+                    else:
+                        pass
+                else:
+                    self.check_typing(page, generation)
+                    await self.enter_text(text)
+                # note (0oSigma): A queued edit can be followed by more words after this action releases its handles.
+                self.focus_read = inherited
+                return True
+            except PlaywrightError:
+                if (
+                    self.untyped_dictation is None
+                    or generation == self.may_act.generation
+                ):
+                    raise
+                else:
+                    pass
+        return False
 
     async def type_across_fields(self, text: str, *, append: bool) -> bool:
         """Follow page-driven focus changes. False leaves the original length error intact."""
@@ -958,7 +1026,7 @@ class BrowserActions:
             elif result == "done":
                 return True
             elif result == "type":
-                await page.keyboard.type(character)
+                await self.write_text(character)
             elif not index:
                 return False
             else:
@@ -969,30 +1037,14 @@ class BrowserActions:
             progress = f"Entered {index} of {len(text)} characters."
         raise TextTooLong(f"{progress} Check the fields and focus before continuing.")
 
-    @staticmethod
-    def needs_number_check(text: str) -> bool:
-        return not DESKTOP and ("−" in text or "," in text)
-
     async def enter_text(self, text: str, inserted: bool = False) -> None:
         """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
         # note (Songyi Li): Chromium drops U+2212 in number fields, turning negative numbers positive.
-        if self.needs_number_check(text):
+        if not DESKTOP and ("−" in text or "," in text):
             page, generation = self.page, self.may_act.generation
             number = await self.answered(
                 self.read_pressed("e=>[!!e?.matches('input[type=number]:read-write')]")
             )
-            # note (0oSigma): A continuation can still take these words until the first key goes out.
-            if self.untyped_dictation is not None:
-                moved = await self.left_field(self.focus_read)
-                await self.may_act.wait()
-                if moved:
-                    raise PlaywrightError(
-                        "The field changed before dictation could type"
-                    )
-                else:
-                    pass
-            else:
-                pass
             self.check_typing(page, generation)
             if number == [True] and "," in text:
                 raise PlaywrightError(
@@ -1005,7 +1057,23 @@ class BrowserActions:
                 pass
         else:
             pass
-        self.untyped_dictation = None
+        if self.untyped_dictation is not None and self.focus_read is not None:
+            page, generation = self.page, self.may_act.generation
+            if await self.left_field(self.focus_read):
+                raise PlaywrightError("The field changed before dictation could type")
+            self.check_typing(page, generation)
+        else:
+            pass
+        await self.write_text(text, inserted)
+
+    async def write_text(self, text: str, inserted: bool = False) -> None:
+        # note (0oSigma): Even a partial keyboard write makes it unsafe to replay this phrase.
+        if self.untyped_dictation is not None:
+            if self.tabs.typing_target != self.untyped_dictation[0]:
+                raise PlaywrightError("The page changed before dictation could type")
+            self.untyped_dictation = None
+        else:
+            pass
         if DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
             await self.page.keyboard.type(text)
         else:
