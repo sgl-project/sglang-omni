@@ -127,7 +127,7 @@ class TaskSpeech:
         if first == "retain none":
             self.shown.clear()
             return
-        elif not first.startswith("retain ["):
+        elif not first.startswith(("retain [", 'retain "')):
             return
         else:
             pass
@@ -135,6 +135,11 @@ class TaskSpeech:
             quotes = json.loads(first.removeprefix("retain "))
         except (ValueError, RecursionError):
             return
+        # Note (Zihao Wang): a single correction sometimes comes back without the surrounding array.
+        if isinstance(quotes, str):
+            quotes = [quotes]
+        else:
+            pass
         selected: set[str] = set()
         for quote in quotes:
             if not isinstance(quote, str) or not quote.strip():

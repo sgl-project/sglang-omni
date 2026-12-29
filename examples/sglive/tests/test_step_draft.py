@@ -561,6 +561,9 @@ def test_speech_during_settle_does_not_change_what_the_draft_saw(
     ("selection", "accepted"),
     [
         ('retain ["Saturday instead"]', True),
+        ('retain "Saturday instead"', True),
+        ('retain "is"', False),
+        ('retain "Saturday', False),
         ('retain ["Saturday instead", "Sunday"]', False),
         ("retain 1", False),
         ('retain ["Saturday', False),
@@ -582,7 +585,7 @@ def test_draft_remembers_only_valid_selections(selection: str, accepted: bool) -
 def test_a_spoken_revision_outlasts_later_background_speech() -> None:
     speech = TaskSpeech(pending=["天气还挺好的。", "小助手，后面的日期改成周六。"])
     speech.observe()
-    speech.remember('retain ["改成周六"]\nclick 500 500 Saturday')
+    speech.remember('retain "改成周六"\nclick 500 500 Saturday')
     speech.pending.append("回头见。")
     speech.observe()
     speech.remember("retain none\nclick 500 500 Saturday")
