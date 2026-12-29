@@ -279,6 +279,7 @@ def test_the_question_before_send_shows_the_address(fields: str, asked: str) -> 
     [
         "header_search_textarea_composer",
         "other_form_search",
+        "split_composer",
         "shadow_composer",
         "form_role_button",
     ],
@@ -301,6 +302,16 @@ def test_standalone_addresses_stay_within_composer_and_open_shadow_root(
             "<div class=actions><button id=send type=button>Send</button></div></section>"
         )
         expected_target = "Send"
+    elif case == "split_composer":
+        content = (
+            "<header><input id=search value=boss@example.com></header>"
+            "<section id=compose>"
+            "<div class=header><input id=to type=email value=alice@example.org></div>"
+            "<div class=body-row><textarea id=msg>Hello team</textarea>"
+            "<div class=actions><button id=send type=button>Send</button></div></div>"
+            "</section>"
+        )
+        expected_target = "Send (alice@example.org)"
     elif case == "shadow_composer":
         content = (
             "<div id=host></div><script>"
