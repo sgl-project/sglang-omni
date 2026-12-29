@@ -279,21 +279,32 @@ class Tabs:
                 continue
             else:
                 front = page
-        while front in self.openers and front.is_closed():
+        if len(self.pages) == 1:
+            return
+        else:
+            closed = {page for page in self.pages if page.is_closed()}
+        while front in closed and front in self.openers:
             front = self.openers[front]
+        if front in closed:
+            index = self.pages.index(front)
+            neighbors = self.pages[index + 1 :] + self.pages[:index][::-1]
+            front = next((page for page in neighbors if page not in closed), front)
+        else:
+            pass
+        # Note (XXXXRT666): Keep a current page until a replacement arrives if the last tab closed.
         self.pages = [
-            page
-            for page in self.pages
-            if page not in self.openers or not page.is_closed()
+            page for page in self.pages if page is front or page not in closed
         ]
-        for page in [page for page in self.openers if page.is_closed()]:
-            opener = self.openers.pop(page)
+        for page in closed:
+            opener = self.openers.pop(page, None)
             # A window that the closed one opened goes back to where the closed one would have.
-            for child, parent in self.openers.items():
-                if parent is page:
-                    self.openers[child] = opener
+            for child, parent in list(self.openers.items()):
+                if parent is not page:
+                    continue
+                elif opener is None:
+                    self.openers.pop(child)
                 else:
-                    pass
+                    self.openers[child] = opener
         self.index = self.pages.index(front)
         if front is not previous:
             self.generation += 1
