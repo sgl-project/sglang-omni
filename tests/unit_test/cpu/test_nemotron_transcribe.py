@@ -29,6 +29,7 @@ from sglang_omni.models.nemotron_transcribe.sglang_model import (
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
+from sglang_omni.scheduling.engine_factory import AsrEngineBuilder
 from sglang_omni.scheduling.stage_kv_budget import (
     consume_stage_kv_cache_bytes,
     stage_kv_cache_budget,
@@ -197,6 +198,64 @@ def test_accelerator_stages_keep_the_shared_thread_plan(
     config = NemotronTranscribePipelineConfig(model_path="unused")
 
     assert "OMP_NUM_THREADS" not in config.resolved_stage_env_defaults("asr")
+
+
+@pytest.mark.parametrize(
+    ("tp_size", "dtype", "speculative_algorithm", "message"),
+    [
+        (1, "float32", None, "requires dtype=bfloat16"),
+        (1, "float", None, "requires dtype=bfloat16"),
+        (2, "bfloat16", None, "set tp_size 1, not 2"),
+        (1, "bfloat16", "NEXTN", "leave speculative_algorithm unset"),
+    ],
+    ids=["float32", "float", "two-ranks", "mtp-draft"],
+)
+def test_cpu_server_refuses_unsupported_settings_at_startup(
+    monkeypatch: pytest.MonkeyPatch,
+    tp_size: int,
+    dtype: str,
+    speculative_algorithm: str | None,
+    message: str,
+) -> None:
+    monkeypatch.setattr(engine_builder, "current_platform", CPUOmniPlatform())
+    server_args = SimpleNamespace(
+        dtype=dtype, speculative_algorithm=speculative_algorithm
+    )
+
+    with pytest.raises(ValueError, match=message):
+        make_builder(tp_size).validate_before_infrastructure(server_args)
+
+
+@pytest.mark.parametrize(
+    ("platform", "tp_size", "dtype", "speculative_algorithm"),
+    [
+        (CPUOmniPlatform(), 1, "bfloat16", None),
+        (CUDAOmniPlatform(), 1, "float32", "NEXTN"),
+        (XPUOmniPlatform(), 4, "bfloat16", "NEXTN"),
+    ],
+    ids=["cpu-default", "cuda-float32-mtp", "xpu-four-ranks-mtp"],
+)
+def test_supported_settings_reach_the_shared_validation(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: CPUOmniPlatform | CUDAOmniPlatform | XPUOmniPlatform,
+    tp_size: int,
+    dtype: str,
+    speculative_algorithm: str | None,
+) -> None:
+    monkeypatch.setattr(engine_builder, "current_platform", platform)
+    validated: list[SimpleNamespace] = []
+    monkeypatch.setattr(
+        AsrEngineBuilder,
+        "validate_before_infrastructure",
+        lambda builder, server_args: validated.append(server_args),
+    )
+    server_args = SimpleNamespace(
+        dtype=dtype, speculative_algorithm=speculative_algorithm
+    )
+
+    make_builder(tp_size).validate_before_infrastructure(server_args)
+
+    assert validated == [server_args]
 
 
 @pytest.mark.parametrize(
