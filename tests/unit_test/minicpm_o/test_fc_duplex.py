@@ -111,6 +111,42 @@ def test_fc_forbidden_mask_blocks_bad_and_slot_tokens_but_keeps_tts_pad_and_chun
     assert SPECIAL_TOKENS.chunk_eos not in forbidden
 
 
+def test_fc_spoken_forbidden_mask_blocks_fc_protocol_marks_and_keeps_control_tokens() -> (
+    None
+):
+    forbidden = build_fc_forbidden_token_index(
+        SPECIAL_TOKENS, VOCAB_SIZE, torch.device("cpu"), spoken_content=True
+    ).tolist()
+
+    assert BAD_TOKEN_IDS[0] in forbidden
+    assert SPECIAL_TOKENS.ai_spoken_slot_start in forbidden
+    assert SPECIAL_TOKENS.fc is not None
+    assert SPECIAL_TOKENS.fc.input_event_slot_start in forbidden
+    assert SPECIAL_TOKENS.fc.input_event_slot_end in forbidden
+    assert SPECIAL_TOKENS.fc.no_action in forbidden
+    assert SPECIAL_TOKENS.fc.tool_call_start in forbidden
+    assert SPECIAL_TOKENS.fc.ai_non_spoken_slot_start in forbidden
+    assert SPECIAL_TOKENS.fc.ai_non_spoken_slot_end in forbidden
+    assert SPECIAL_TOKENS.tts_pad not in forbidden
+    assert SPECIAL_TOKENS.chunk_eos not in forbidden
+    assert SPECIAL_TOKENS.listen not in forbidden
+    assert SPECIAL_TOKENS.speak not in forbidden
+    assert SPECIAL_TOKENS.turn_eos not in forbidden
+    assert PLAIN_TOKEN_ID not in forbidden
+
+
+def test_fc_non_spoken_forbidden_mask_keeps_fc_protocol_marks_reachable() -> None:
+    forbidden = build_fc_forbidden_token_index(
+        SPECIAL_TOKENS, VOCAB_SIZE, torch.device("cpu")
+    ).tolist()
+
+    assert SPECIAL_TOKENS.fc is not None
+    assert SPECIAL_TOKENS.fc.no_action not in forbidden
+    assert SPECIAL_TOKENS.fc.non_spoken_eos not in forbidden
+    assert SPECIAL_TOKENS.fc.ai_non_spoken_slot_end not in forbidden
+    assert SPECIAL_TOKENS.fc.tool_call_start not in forbidden
+
+
 def test_fc_sample_step_never_draws_a_forbidden_token() -> None:
     state = fc_state()
     forbidden = build_fc_forbidden_token_index(
@@ -128,6 +164,57 @@ def test_fc_sample_step_never_draws_a_forbidden_token() -> None:
 
     assert token_id == PLAIN_TOKEN_ID
     assert state.fc_step_kind == "fc_spoken_content"
+
+
+def test_fc_sample_step_spoken_content_never_draws_fc_protocol_marks() -> None:
+    state = fc_state()
+    forbidden = build_fc_forbidden_token_index(
+        SPECIAL_TOKENS, VOCAB_SIZE, torch.device("cpu")
+    )
+    spoken_forbidden = build_fc_forbidden_token_index(
+        SPECIAL_TOKENS, VOCAB_SIZE, torch.device("cpu"), spoken_content=True
+    )
+    logits = logits_for(
+        **{
+            str(SPECIAL_TOKENS.fc.input_event_slot_start): 100.0,
+            str(SPECIAL_TOKENS.fc.no_action): 90.0,
+            str(SPECIAL_TOKENS.fc.tool_call_start): 80.0,
+            str(PLAIN_TOKEN_ID): 0.0,
+        }
+    )
+
+    token_id = fc_sample_step(
+        logits,
+        state,
+        SPECIAL_TOKENS,
+        forbidden_index=forbidden,
+        spoken_forbidden_index=spoken_forbidden,
+    )
+
+    assert token_id == PLAIN_TOKEN_ID
+    assert state.fc_step_kind == "fc_spoken_content"
+
+
+def test_fc_sample_step_non_spoken_still_draws_fc_protocol_marks() -> None:
+    state = fc_state()
+    state.fc_phase = "non_spoken"
+    forbidden = build_fc_forbidden_token_index(
+        SPECIAL_TOKENS, VOCAB_SIZE, torch.device("cpu")
+    )
+    logits = logits_for(**{str(SPECIAL_TOKENS.fc.no_action): 10.0})
+
+    token_id = fc_sample_step(
+        logits,
+        state,
+        SPECIAL_TOKENS,
+        forbidden_index=forbidden,
+        spoken_forbidden_index=build_fc_forbidden_token_index(
+            SPECIAL_TOKENS, VOCAB_SIZE, torch.device("cpu"), spoken_content=True
+        ),
+    )
+
+    assert token_id == SPECIAL_TOKENS.fc.no_action
+    assert state.fc_step_kind == "fc_non_spoken_term"
 
 
 def test_fc_non_spoken_budget_zero_closes_without_sampling_content() -> None:

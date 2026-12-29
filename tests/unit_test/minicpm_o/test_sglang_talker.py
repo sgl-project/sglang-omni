@@ -703,3 +703,55 @@ def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
         TURN_END_UNIT,
         TURN_END_UNIT + 1,
     ], "31-token units pass 200 tokens at units 6 and 10, each rollover keeps two units, and the next turn starts empty"
+
+
+def test_talker_drops_out_of_range_condition_token_ids() -> None:
+    """A thinker-sampled protocol mark past the talker's text vocabulary is dropped instead of crashing its condition embedding."""
+    model = bare_model(o5_5=True)
+    model.num_audio_tokens = NUM_AUDIO_TOKENS
+    model.codec_eos_id = CODEC_EOS
+    adapter = TalkerAdapter(model, max_request_length=TALKER_MAX_REQUEST_LENGTH)
+    adapter.open(IDENTITY, None)
+
+    def payload_for(conditions: list[tuple[int, torch.Tensor, bool]]) -> StagePayload:
+        return StagePayload(
+            "unit",
+            OmniRequest(
+                None,
+                params={
+                    "talker_temperature": 0.8,
+                    "talker_repetition_penalty": 1.05,
+                },
+            ),
+            {
+                "talker_conditions": conditions,
+                "text": "",
+                "is_listen": False,
+                "end_of_turn": False,
+                "is_interrupted": False,
+                "hears_user": False,
+            },
+        )
+
+    bad_id = NUM_TEXT + 100
+    bad_only = payload_for([(bad_id, torch.zeros(LLM_DIM), False)])
+    preparation = adapter.prepare_unit(
+        IDENTITY, TimedChunk("audio", 0, 1000, 0, b""), bad_only
+    )
+    assert preparation.bypass_generation is True
+    assert bad_only.data["talker_conditions"] == []
+
+    mixed = payload_for(
+        [
+            (bad_id, torch.zeros(LLM_DIM), False),
+            (3, torch.zeros(LLM_DIM), False),
+        ]
+    )
+    chunk = TimedChunk("audio", 1000, 1000, 1, b"")
+    preparation = adapter.prepare_unit(IDENTITY, chunk, mixed)
+    assert preparation.bypass_generation is False
+    assert [token_id for token_id, _, _ in mixed.data["talker_conditions"]] == [3]
+    request_data = adapter.build(IDENTITY, chunk, mixed)
+    assert request_data.unit_embedding_spans[-1].input_embeds.shape[0] == (
+        1 + len(adapter.boundary_tokens_for(False))
+    )

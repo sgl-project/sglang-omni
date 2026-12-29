@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Incremental speech conditions over the shared SGLang talker and native KV."""
 
+import logging
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -31,6 +32,7 @@ from sglang_omni.scheduling.sglang_backend.request_data import (
 TALKER_TOKENS_PER_UNIT = CODEC_CHUNK_SIZE + 1
 # note (wenyao): Drain units speak text a turn the model ended still owes; input_end speaks it in one request, since no unit follows the input end.
 TalkerUnitKind = Literal["reply", "turn_end", "drain", "input_end"]
+logger = logging.getLogger(__name__)
 
 
 @dataclass(kw_only=True)
@@ -96,6 +98,42 @@ class TalkerAdapter(ARSessionAdapter):
         else:
             return self.boundary_token_ids
 
+    def drop_out_of_range_conditions(
+        self, thinker_result: dict
+    ) -> list[tuple[int, torch.Tensor, bool]]:
+        """Drop conditions whose token id cannot index the talker's text embedding."""
+        conditions = thinker_result["talker_conditions"]
+        embedding_limit = getattr(
+            getattr(self.model, "emb_text", None), "num_embeddings", None
+        )
+        if not conditions or not isinstance(embedding_limit, int):
+            return conditions
+        else:
+            pass
+        kept = []
+        dropped = []
+        for condition in conditions:
+            token_id = condition[0]
+            if (
+                isinstance(token_id, int)
+                and not isinstance(token_id, bool)
+                and 0 <= token_id < embedding_limit
+            ):
+                kept.append(condition)
+            else:
+                dropped.append(token_id)
+        if dropped:
+            logger.warning(
+                "Talker dropped %d condition token ids outside its text embedding (%d rows): %s",
+                len(dropped),
+                embedding_limit,
+                dropped,
+            )
+            thinker_result["talker_conditions"] = kept
+            return kept
+        else:
+            return conditions
+
     def prepare_unit(
         self,
         session_identity: SessionIdentity,
@@ -104,7 +142,8 @@ class TalkerAdapter(ARSessionAdapter):
     ) -> ARSessionPreparation:
         state = self.states[session_identity]
         thinker_result = payload.data
-        has_text = bool(thinker_result["talker_conditions"]) and (
+        talker_conditions = self.drop_out_of_range_conditions(thinker_result)
+        has_text = bool(talker_conditions) and (
             not thinker_result["is_listen"] or thinker_result["end_of_turn"]
         )
         ends_previous_turn = (

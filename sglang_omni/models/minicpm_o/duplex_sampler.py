@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 
 import torch
 import torch.nn.functional as F
@@ -24,20 +24,43 @@ def build_forbidden_token_index(
     return torch.tensor(forbidden_token_ids, dtype=torch.long, device=device)
 
 
+def fc_protocol_token_ids(special_tokens: MiniCPMOSpecialTokenIds) -> frozenset[int]:
+    """Every token id the FC slot protocol defines; none of them is spoken text."""
+    fc = special_tokens.fc
+    if fc is None:
+        return frozenset()
+    else:
+        return frozenset(getattr(fc, item.name) for item in fields(fc))
+
+
 def build_fc_forbidden_token_index(
-    special_tokens: MiniCPMOSpecialTokenIds, vocab_size: int, device: torch.device
+    special_tokens: MiniCPMOSpecialTokenIds,
+    vocab_size: int,
+    device: torch.device,
+    *,
+    spoken_content: bool = False,
 ) -> torch.Tensor:
     """Rows FC sampling never picks: bad tokens and slot boundaries.
+
+    Spoken-content draws also forbid the FC protocol's own marks. Those marks
+    belong to the non-spoken slot and are not talker text tokens, so sampling
+    one as speech would index the talker's text embedding out of range. The
+    non-spoken slot keeps them reachable, so it uses the default mask.
 
     Unlike the chat sampler's second stage, FC keeps <tts_pad> and <chunk_eos>
     reachable because the protocol decides them itself.
     """
+    forbidden_ids = {
+        *special_tokens.forbidden,
+        *special_tokens.slot_boundary_tokens,
+    }
+    if spoken_content:
+        forbidden_ids.update(fc_protocol_token_ids(special_tokens))
+    else:
+        pass
     forbidden_token_ids = sorted(
         token_id
-        for token_id in {
-            *special_tokens.forbidden,
-            *special_tokens.slot_boundary_tokens,
-        }
+        for token_id in forbidden_ids
         if token_id != special_tokens.tts_pad and token_id < vocab_size
     )
     return torch.tensor(forbidden_token_ids, dtype=torch.long, device=device)
@@ -249,6 +272,7 @@ def fc_sample_step(
     special_tokens: MiniCPMOSpecialTokenIds,
     *,
     forbidden_index: torch.Tensor | None = None,
+    spoken_forbidden_index: torch.Tensor | None = None,
     listen_forced: bool = False,
 ) -> int:
     """One FC protocol token: spoken slot, then the non-spoken slot inside the same unit."""
@@ -306,7 +330,11 @@ def fc_sample_step(
             token_id = fc_draw_token(
                 logits,
                 thinker_state,
-                forbidden_index=forbidden_index,
+                forbidden_index=(
+                    spoken_forbidden_index
+                    if spoken_forbidden_index is not None
+                    else forbidden_index
+                ),
                 turn_eos=special_tokens.turn_eos,
             )
         else:
@@ -419,6 +447,7 @@ def duplex_sample_batch(
     unit_indices: list[int],
     slot_forbidden_index: torch.Tensor | None = None,
     fc_forbidden_index: torch.Tensor | None = None,
+    fc_spoken_forbidden_index: torch.Tensor | None = None,
 ) -> list[int]:
     """Apply the two-stage unit sampler to every row with two token-id transfers per step.
 
@@ -435,6 +464,7 @@ def duplex_sample_batch(
                 thinker_state,
                 special_tokens,
                 forbidden_index=fc_forbidden_index,
+                spoken_forbidden_index=fc_spoken_forbidden_index,
                 listen_forced=listen_forced_flags[row],
             )
         elif generation_steps[row] >= sampling.max_new_tokens_per_unit - 1:
