@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -261,7 +262,11 @@ func TestSGLiveNeedsScreenRecording(t *testing.T) {
 	if item.snap.State != harness.Failed || item.snap.Reason != reasonSGLiveUnseen {
 		t.Fatalf("state %s, reason %s", item.snap.State, item.snap.Reason)
 	}
-	if problem := sgliveCard(a, item).Problem; problem == nil || problem.Action != taskFixContinue || !strings.Contains(problem.Text, "System Settings") {
+	want := "System Settings"
+	if runtime.GOOS == "windows" {
+		want = "SGLive could not capture this screen. Check Windows privacy settings and try again."
+	}
+	if problem := sgliveCard(a, item).Problem; problem == nil || problem.Action != taskFixContinue || !strings.Contains(problem.Text, want) {
 		t.Errorf("the card says %+v", problem)
 	}
 }

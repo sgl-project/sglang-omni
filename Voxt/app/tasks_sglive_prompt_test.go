@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime"
 	"slices"
 	"testing"
 
@@ -66,7 +67,11 @@ func saysTheSystemAsks(t *testing.T, a *sessionApp, item *taskItem) {
 	}
 	i18n.SetLocale("zh-Hans")
 	defer i18n.SetLocale("en")
-	if problem := sgliveCard(a, item).Problem; problem == nil || problem.Text != "macOS 正用系统弹窗向你询问，这类弹窗只能由你自己处理，所以 SGLive 停下了。请先处理弹窗，再重试。" {
+	want := "macOS 正用系统弹窗向你询问，这类弹窗只能由你自己处理，所以 SGLive 停下了。请先处理弹窗，再重试。"
+	if runtime.GOOS == "windows" {
+		want = "Windows 正在等待你回应系统对话框。回应后请重试 SGLive。"
+	}
+	if problem := sgliveCard(a, item).Problem; problem == nil || problem.Text != want {
 		t.Errorf("the card says %+v", problem)
 	}
 }

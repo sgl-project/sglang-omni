@@ -336,15 +336,19 @@ func TestReturnReplacesInAChatApp(t *testing.T) {
 	a, fs, _, pasted := newAnswerKeyTest(t)
 	slack := proto.App{PID: 812, BundleID: "com.tinyspeck.slackmacgap", Name: "Slack"}
 	a.front = slack
+	over := proto.TextRange{Location: 2, Length: 4, Field: "chat-body"}
+	fs.handlers[proto.MethodTextFocus] = func(json.RawMessage) (any, error) {
+		return proto.FocusResult{PID: slack.PID, Role: "AXTextArea", Editable: true, Selection: &over}, nil
+	}
 	snap(a, session.Snapshot{ID: "chat", Target: slack, State: session.Recording})
-	snap(a, session.Snapshot{ID: "chat", Target: slack, State: session.Done, Result: "New text", Card: true, Replace: true, Delivery: deliver.ReasonCard})
+	snap(a, session.Snapshot{ID: "chat", Target: slack, State: session.Done, Result: "New text", Card: true, Replace: true, OverAt: &over, Delivery: deliver.ReasonCard})
 	a.syncHotkeys()
 	copyID, insertID := configuredCardKeys(fs)
 	if copyID != "" || insertID == "" {
 		t.Fatalf("a replacement waits in Slack: copy %q, insert %q", copyID, insertID)
 	}
 	fireAnswerKey(a, insertID)
-	if len(*pasted) != 1 {
+	if len(*pasted) != 1 || (*pasted)[0].Text != "New text" || (*pasted)[0].TargetPID != slack.PID || (*pasted)[0].TaskField != over.Field {
 		t.Errorf("Return pasted %v", *pasted)
 	}
 }

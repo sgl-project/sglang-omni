@@ -15,7 +15,10 @@ import (
 // of the place it was had in, and returns those that are there.
 func dshKeeps(t *testing.T, a *app, names ...string) func() []string {
 	t.Helper()
-	sessions := filepath.Join(a.harnessDir(), "home", "sessions")
+	if err := harness.PrepareHome(a.taskHome()); err != nil {
+		t.Fatal(err)
+	}
+	sessions := filepath.Join(a.taskHome(), "sessions")
 	for _, name := range names {
 		if err := os.MkdirAll(filepath.Join(sessions, name), 0o700); err != nil {
 			t.Fatal(err)
