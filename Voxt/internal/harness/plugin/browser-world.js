@@ -278,6 +278,13 @@
             });
     };
 
+    // A page can let Chrome skip what is not on the screen, and the text of that is empty. Behind another tab nothing is
+    // on the screen, so all of it was missing, such as each row of a mailbox. What a page hides stays hidden.
+    const drawAll = () => {
+        for (const e of all('*'))
+            if (getComputedStyle(e).contentVisibility === 'auto') e.style.setProperty('content-visibility', 'visible', 'important');
+    };
+
     const functions = {
         // Whether the page is there, loaded, and asks for no sign-in. It returns nothing the page says.
         probe: (url) =>
@@ -286,7 +293,9 @@
         // The length of its text, -1 while it loads and -2 while it asks to sign in.
         settled() {
             if (has(loginFields + ',input[autocomplete~=username]')) return -2;
-            return document.readyState === 'complete' ? document.body.innerText.trim().length : -1;
+            if (document.readyState !== 'complete') return -1;
+            drawAll();
+            return document.body.innerText.trim().length;
         },
         // The user has the page: what was read no longer holds.
         forget() {
@@ -297,6 +306,7 @@
         read({ url, account, plain }) {
             if (has(loginFields + (plain ? ',input[autocomplete~=username]' : ''))) return { login: true };
             if (location.href !== url || (plain && self.origin !== location.origin)) throw Error('Another page');
+            drawAll();
             const opens = (raw) => {
                 if (typeof raw !== 'string' || raw.length > 2048) return false;
                 const to = URL.parse(raw); // a page can hold a link that is none

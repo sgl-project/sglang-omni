@@ -24,6 +24,8 @@ const pages = {
     '/list': `<title>List</title><div id=l></div><div id=end>.</div><script>let n = 0;
         const add = () => { for (let i = 0; i < 10; i++) { const d = document.createElement('div'); d.style.height = '20px'; d.textContent = 'row ' + n++; l.append(d); } };
         add(); new IntersectionObserver(([e]) => { if (e.isIntersecting && n < 20) add(); }).observe(end);</script>`,
+    '/skipped': `<title>Skipped</title><style>.row { content-visibility: auto; cursor: pointer } .shut { content-visibility: hidden }</style>
+        <div class=row onclick="this.append(' opened')">Ann: lunch</div><div style="height: 5000px"></div><div class=row>Bob: plan</div><div class=shut>not shown</div>`,
     '/compose': `<title>Compose</title><form action="/sent"><input name=from value="me@a.example"><input name=to value="you@b.example"><input name=subject value=Plan>
         <textarea name=body>Text</textarea><button formtarget=_blank>Send</button></form>`,
     '/new': '<title>New</title><form action="/mail/1" target=_blank><button>Go on</button></form>',
@@ -163,6 +165,12 @@ async function pageCases(browser, allow, signal, behind) {
     assert.match((await act(page, 'fill', '/', 'Search', { value: 'plan' })).result, /^Filled/);
     page = JSON.parse(await run('read', '/'));
     assert.match((await act(page, 'fill', '/', 'Sort', { value: 'Old' })).result, /^Selected/);
+
+    page = await read('/skipped');
+    assert.match(page.text, /Ann: lunch[^]*Bob: plan/, 'what Chrome would draw only on the screen');
+    assert.doesNotMatch(page.text, /not shown/);
+    await act(page, 'click', '/skipped', 'Ann: lunch');
+    assert.match(JSON.parse(await run('read', '/skipped')).text, /lunch opened/);
 
     await run('open', '/list');
     if (behind) assert.equal(JSON.parse(await run('read', '/list')).incomplete, true);
