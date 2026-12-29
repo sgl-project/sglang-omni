@@ -1807,3 +1807,52 @@ def test_native_and_xml_cannot_tools_fail_with_the_model_reason(
             "answer": "找不到按钮",
             "reason": "cannot",
         }
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["tools", "native"])
+def test_a_cannot_retry_result_is_paired_with_the_tool_call(
+    monkeypatch: pytest.MonkeyPatch, native: bool
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, [])
+    patch_all(monkeypatch, "executor", "STYLE", "tools")
+    agent.may_act.set()
+    requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        if native:
+            delta = {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "cannot-id",
+                        "type": "function",
+                        "function": {
+                            "name": "cannot",
+                            "arguments": json.dumps({"text": "cannot find the button"}),
+                        },
+                    }
+                ]
+            }
+        else:
+            delta = {
+                "content": "<function=cannot><parameter=text>cannot find the button</parameter></function>"
+            }
+        event = {
+            "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls"}]
+        }
+        return httpx.Response(
+            200, text="data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n"
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            agent.http = client
+            assert await agent.run("Do it") is None
+
+    asyncio.run(run())
+    assert len(requests) >= 2
+    assert any(
+        "previous attempt failed" in json.dumps(body, ensure_ascii=False)
+        for body in requests[1:]
+    )

@@ -1779,6 +1779,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 else f"progress The previous attempt failed: {failure_note}. Try a different approach ({give_up_retries}/2). If the target is not found, say so instead of substituting a similar target."
                             )
                             history.append(history_note)
+                            results.append(history_note)
                             await self.emit(
                                 {
                                     "type": "assistant_message",
