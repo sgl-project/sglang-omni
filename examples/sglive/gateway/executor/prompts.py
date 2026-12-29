@@ -55,7 +55,7 @@ progress TEXT        a short, important update for the user, not routine clicks;
 question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
 ignore               the user's words are not a request for the browser
-cannot REASON       every method tried still cannot finish the request; REASON is what to tell the user, do not use done
+cannot WHY       every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
     + HOLD_RULE
 )
@@ -76,6 +76,7 @@ progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
+cannot WHY           every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 Prefer keyboard shortcuts to clicking menus.
 Asked to play, you play: opening the game is not the end. Playing has no natural end, so it is never done: every turn
 write {calls} key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play
@@ -89,6 +90,7 @@ progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
+cannot WHY           every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 You can only click what the Controls list has. You cannot type, press keys, scroll, drag or open applications yet. If the
 request needs that and no click does the same, write done and tell the user what you could not do."""
 # After every other line, like hold: a form in the command list makes Qwen fail ordinary tasks.

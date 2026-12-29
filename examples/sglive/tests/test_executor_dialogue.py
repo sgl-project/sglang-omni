@@ -21,6 +21,7 @@ from gateway.executor import wait as executor_wait
 from gateway.executor.executor import IGNORED, Ask, Executor
 from gateway.executor.screen import ScreenSample, reacted_to_send
 from gateway.executor.tabs import Tabs
+from gateway.session.tts import speech_text_for_event
 from patching import patch_all
 from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import Error as PlaywrightError
@@ -1621,3 +1622,148 @@ def test_cannot_failure_shows_the_model_reason_in_the_bar(
     view = bar.apply(events[-1])
     assert "找不到按钮" in view.notice
     assert "The model stopped without completing the task." not in view.notice
+
+
+def test_cannot_is_in_every_line_format_and_not_copied_from_the_placeholder() -> None:
+    assert "cannot WHY" in executor_prompts.BROWSER_LINES
+    assert "cannot WHY" in executor_prompts.DESKTOP_LINES
+    assert "cannot WHY" in executor_prompts.CLIENT_LINES
+    assert "REASON" not in executor_prompts.BROWSER_LINES
+    assert "REASON" not in executor_prompts.DESKTOP_LINES
+    assert "REASON" not in executor_prompts.CLIENT_LINES
+
+
+def test_cannot_plus_click_does_not_execute_the_click(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "cannot 找不到按钮\nclick 500 500 Continue",
+            "cannot 找不到按钮",
+            "cannot 找不到按钮",
+        ],
+    )
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is None
+    assert len(prompts) == 3
+    agent.execute.assert_not_awaited()
+
+
+def test_cannot_plus_done_does_not_execute_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        ["cannot 找不到按钮\ndone 已完成", "cannot 找不到按钮", "cannot 找不到按钮"],
+    )
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is None
+    assert len(prompts) == 3
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert events[-1]["status"] == "failed"
+    assert events[-1]["answer"] == "找不到按钮"
+
+
+def test_cannot_inside_typed_text_is_not_a_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        ["type first line\ncannot this is text\ndone Finished", "done Finished"],
+    )
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("Write the document")) == "Finished"
+    agent.execute.assert_awaited_once_with(
+        {"action": "type", "text": "first line\ncannot this is text"}
+    )
+
+
+def test_retry_progress_and_failure_are_visible_and_spoken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["cannot 找不到按钮"] * 3)
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is None
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    progress = [event for event in events if event.get("kind") == "progress"]
+    assert progress
+    assert not any("progress 正在重试" in event["text"] for event in progress)
+    assert any("换个办法" in event["text"] for event in progress)
+    assert speech_text_for_event(events[-1]) == ("done", "找不到按钮")
+
+
+def test_no_steps_left_does_not_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["cannot 找不到按钮"] * 3)
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 3)
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is None
+    assert len(prompts) == 3
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert sum(event.get("kind") == "progress" for event in events) == 2
+
+
+def test_retry_prompt_says_to_say_not_found_instead_of_substituting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["cannot 找不到按钮"] * 3)
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is None
+    assert any("找不到就说找不到" in prompt for prompt in prompts)
+    assert any("不要拿相近的代替" in prompt for prompt in prompts)
+
+
+def test_native_and_xml_cannot_tools_fail_with_the_model_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for native in (True, False):
+        agent, prompts, closed = line_executor(monkeypatch, [])
+        patch_all(monkeypatch, "executor", "STYLE", "tools")
+        agent.may_act.set()
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            if native:
+                delta = {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "cannot-id",
+                            "type": "function",
+                            "function": {
+                                "name": "cannot",
+                                "arguments": json.dumps({"text": "找不到按钮"}),
+                            },
+                        }
+                    ]
+                }
+            else:
+                delta = {
+                    "content": "<function=cannot><parameter=text>找不到按钮</parameter></function>"
+                }
+            event = {
+                "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls"}]
+            }
+            return httpx.Response(
+                200, text="data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n"
+            )
+
+        async def run() -> None:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(respond)
+            ) as client:
+                agent.http = client
+                assert await agent.run("继续") is None
+
+        asyncio.run(run())
+        events = [call.args[0] for call in agent.emit.await_args_list]
+        assert [event for event in events if event["type"] == "done"][-1] == {
+            "type": "done",
+            "status": "failed",
+            "answer": "找不到按钮",
+        }

@@ -205,6 +205,8 @@ def is_command(line: str, in_text: bool = False) -> bool:
     elif kind == "note":
         # "note that ..." is ordinary prose, so inside a typed text or a question it stays text.
         return NOTES and not in_text
+    elif kind == "cannot":
+        return not in_text
     elif kind == "drag":
         arguments = rest.strip()
         return bool(

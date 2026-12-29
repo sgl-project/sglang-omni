@@ -1716,20 +1716,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             failure_note = give_up_answer or last_note
                             give_up_retries += 1
                             previous_shot = None
-                            needs_settle = False
                             pending_frame = None
                             last_note = ""
                             last_screen_result = ""
                             chinese = any("\u4e00" <= char <= "\u9fff" for char in task)
                             retry_note = (
-                                f"progress 正在重试 {give_up_retries}/2"
+                                f"换个办法再试（{give_up_retries}/2）"
                                 if chinese
-                                else f"progress Retrying {give_up_retries}/2"
+                                else f"Trying a different approach ({give_up_retries}/2)"
                             )
                             history_note = (
-                                f"progress 上一次失败：{failure_note}。请换办法重试（{give_up_retries}/2）。"
+                                f"progress 上一次失败：{failure_note}。请换办法重试（{give_up_retries}/2）。找不到就说找不到，不要拿相近的代替。"
                                 if chinese
-                                else f"progress The previous attempt failed: {failure_note}. Try a different approach ({give_up_retries}/2)."
+                                else f"progress The previous attempt failed: {failure_note}. Try a different approach ({give_up_retries}/2). If the target is not found, say so instead of substituting a similar target."
                             )
                             history.append(history_note)
                             await self.emit(
@@ -1739,7 +1738,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     "text": retry_note,
                                 }
                             )
-                            continue
+                            break
                         if action["action"] == "ignore" and (
                             self.accept_request is not None
                             or (step == 0 and len(calls) == communication_results + 1)
@@ -2818,7 +2817,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         continue
                 else:
                     review = None
-                dump("  did: " + "\n    ".join(results or calls or ["(no command)"]))
+                dump(
+                    "  did: "
+                    + "\n    ".join(
+                        results or [str(call) for call in calls] or ["(no command)"]
+                    )
+                )
                 if not calls or self.has_refused:
                     if self.stopped.is_set():
                         return None
