@@ -204,6 +204,9 @@ func (r *run) composeScene() *compose.Scene {
 func (r *run) press(replace bool) []proto.KeyPress {
 	switch {
 	case r.kindNow() == store.KindTranscribe:
+		if r.settings.Features.EndWordAutoKeyOnly && !r.endWordConfirmed {
+			return nil
+		}
 	case r.kindNow() == store.KindRewrite && !replace:
 	default:
 		return nil

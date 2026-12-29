@@ -92,8 +92,12 @@ type run struct {
 	// never comes while that loop still runs.
 	recorded chan struct{}
 	stopOnce sync.Once
-	pcm      *pcmBuffer
-	ended    bool // guarded by m.mu
+	// stoppedByEndWord is set by the winning stopOnce callback before stop
+	// closes. endWordConfirmed is set by the session goroutine after final ASR.
+	stoppedByEndWord bool
+	endWordConfirmed bool
+	pcm              *pcmBuffer
+	ended            bool // guarded by m.mu
 	// historyRetry owns a private snapshot instead of a Manager session.
 	// onDraft optionally receives its streaming answer.
 	historyRetry bool
@@ -236,7 +240,12 @@ func (r *run) stoppedAt() time.Time {
 }
 
 func (r *run) stopRecording() {
+	r.stopRecordingWithEndWord(false)
+}
+
+func (r *run) stopRecordingWithEndWord(spoken bool) {
 	r.stopOnce.Do(func() {
+		r.stoppedByEndWord = spoken
 		r.recordStopAt(r.now())
 		close(r.stop)
 	})

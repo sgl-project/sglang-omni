@@ -285,6 +285,14 @@ func TestTranscribeEndWord(t *testing.T) {
 	if w := a.lib.settings.Get().Features.EndWord; w != "完毕" {
 		t.Fatalf("end word %q", w)
 	}
+	clickSwitch(t, tt, "Press the app key only after the stop word")
+	if !a.lib.settings.Get().Features.EndWordAutoKeyOnly {
+		t.Fatal("end word auto-key gate did not persist")
+	}
+	clickSwitch(t, tt, "Press the app key only after the stop word")
+	if a.lib.settings.Get().Features.EndWordAutoKeyOnly {
+		t.Fatal("end word auto-key gate did not turn off")
+	}
 	clickControl(t, tt, "Say a word to stop")
 	click(t, tt, "Custom…")
 	click(t, tt, "Your word that stops the recording")

@@ -47,6 +47,9 @@ func (host *meetingDemoHost) addFeatureTargetVariable() { host.record("addFeatur
 func (host *meetingDemoHost) setFeatureEndWord(word string) {
 	host.record("setFeatureEndWord %q", word)
 }
+func (host *meetingDemoHost) setFeatureEndWordAutoKeyOnly(on bool) {
+	host.record("setFeatureEndWordAutoKeyOnly %t", on)
+}
 
 // transcriptResult (onboardingActions, historyActions): the demo has no WebView, so results draw as plain text.
 func (host *meetingDemoHost) transcriptResult(*uiContext, string, string, bool, bool) bool {

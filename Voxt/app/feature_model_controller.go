@@ -141,7 +141,7 @@ func (a *app) featureEndWordModel(feature string) *featureEndWordViewState {
 		return nil
 	}
 	model, ok := a.featureModel(local.ASR, hotkey.Transcribe)
-	input := featureEndWordStateInput{Current: a.prefs.Features.EndWord, Streaming: ok && model.Stream, Local: &a.fui(hotkey.Transcribe).endWord}
+	input := featureEndWordStateInput{Current: a.prefs.Features.EndWord, AutoKeyOnly: a.prefs.Features.EndWordAutoKeyOnly, Streaming: ok && model.Stream, Local: &a.fui(hotkey.Transcribe).endWord}
 	return buildFeatureEndWordViewState(i18n.CurrentTranslator(), input)
 }
 
@@ -208,5 +208,11 @@ func (a *app) setFeatureEndWord(word string) {
 func (a *app) setEndWord(word string) {
 	a.updateSettings(func(settings *settings.Settings) {
 		settings.Features.EndWord = word
+	})
+}
+
+func (a *app) setFeatureEndWordAutoKeyOnly(on bool) {
+	a.updateSettings(func(settings *settings.Settings) {
+		settings.Features.EndWordAutoKeyOnly = on
 	})
 }

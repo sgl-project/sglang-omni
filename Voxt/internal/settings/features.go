@@ -85,6 +85,9 @@ type Features struct {
 	// voiceEndCommandText), and is left out of the text; "" is off. Only
 	// a speech model that streams hears it (internal/session).
 	EndWord string `json:"endWord,omitempty"`
+	// EndWordAutoKeyOnly restricts Transcribe's configured App Enhancement
+	// auto key to a recording stopped by the confirmed spoken end word.
+	EndWordAutoKeyOnly bool `json:"endWordAutoKeyOnly,omitempty"`
 	// Hidden are the pages left out of the sidebar, Home and the command
 	// palette (the settings file only): HideNotes, HideMeetings. A hidden
 	// page's shortcut is off; its settings and saved data stay. The other
