@@ -6,19 +6,37 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+import torch
+from sglang.srt.layers.amx_utils import amx_process_weight_after_loading
+from sglang.srt.models.nemotron_h import NemotronHMoE
+from sglang.srt.utils import cpu_has_amx_support
 
-from sglang_omni.models.nemotron_transcribe import engine_builder
+from sglang_omni.models.nemotron_transcribe import engine_builder, sglang_model
 from sglang_omni.models.nemotron_transcribe.config import (
     NemotronTranscribePipelineConfig,
 )
+from sglang_omni.models.nemotron_transcribe.cpu_moe import (
+    route_and_run_experts,
+    use_cpu_experts,
+)
 from sglang_omni.models.nemotron_transcribe.engine_builder import (
     NemotronTranscribeEngineBuilder,
+)
+from sglang_omni.models.nemotron_transcribe.sglang_model import (
+    NemotronTranscribeForConditionalGeneration,
 )
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
 
 CONTEXT_LENGTH = 4096
+EXPERTS = 16
+EXPERTS_PER_TOKEN = 3
+HIDDEN = 32
+INTERMEDIATE = 16
+ROUTED_SCALING_FACTOR = 2.5
+BF16_TOLERANCE = 0.02
+TOKENS = 7
 
 
 def make_builder(tp_size: int = 1) -> NemotronTranscribeEngineBuilder:
@@ -40,6 +58,66 @@ def make_builder(tp_size: int = 1) -> NemotronTranscribeEngineBuilder:
 class RecordingMambaBackend:
     def __init__(self, model_runner: SimpleNamespace) -> None:
         self.model_runner = model_runner
+
+
+def make_moe(*, pack_gate: bool, with_shared_expert: bool) -> SimpleNamespace:
+    generator = torch.Generator().manual_seed(0)
+    gate_weight = torch.randn(EXPERTS, HIDDEN, generator=generator).bfloat16()
+    shared_weight = torch.randn(HIDDEN, HIDDEN, generator=generator).bfloat16()
+    return SimpleNamespace(
+        gate=SimpleNamespace(
+            weight=(
+                amx_process_weight_after_loading(gate_weight)
+                if pack_gate
+                else gate_weight
+            ),
+            use_intel_amx_backend=pack_gate,
+            dense_weight=gate_weight,
+        ),
+        shared_experts=(
+            (lambda hidden_states: hidden_states @ shared_weight.T)
+            if with_shared_expert
+            else None
+        ),
+        topk=SimpleNamespace(
+            topk_config=SimpleNamespace(
+                correction_bias=torch.randn(EXPERTS, generator=generator),
+                top_k=EXPERTS_PER_TOKEN,
+                renormalize=True,
+                num_expert_group=1,
+                topk_group=1,
+            )
+        ),
+        routed_scaling_factor=ROUTED_SCALING_FACTOR,
+        experts=SimpleNamespace(
+            num_experts=EXPERTS,
+            w13_weight=torch.randn(
+                EXPERTS, INTERMEDIATE, HIDDEN, generator=generator
+            ).bfloat16(),
+            w2_weight=torch.randn(
+                EXPERTS, HIDDEN, INTERMEDIATE, generator=generator
+            ).bfloat16(),
+        ),
+    )
+
+
+def reference_routed_output(
+    moe: SimpleNamespace, hidden_states: torch.Tensor
+) -> torch.Tensor:
+    routing = moe.topk.topk_config
+    outputs = torch.zeros(hidden_states.shape)
+    for token, hidden in enumerate(hidden_states.float()):
+        scores = (moe.gate.dense_weight.float() @ hidden).sigmoid()
+        chosen = (scores + routing.correction_bias).topk(routing.top_k).indices
+        weights = scores[chosen] / scores[chosen].sum() * moe.routed_scaling_factor
+        for expert, weight in zip(chosen.tolist(), weights, strict=True):
+            activations = (
+                (moe.experts.w13_weight[expert].float() @ hidden).relu().square()
+            )
+            outputs[token] += weight * (
+                moe.experts.w2_weight[expert].float() @ activations
+            )
+    return outputs
 
 
 @pytest.mark.parametrize(
@@ -80,3 +158,110 @@ def test_only_cpu_replaces_the_mamba_backend(
         assert linear_backend.model_runner is model_runner
     else:
         pass
+
+
+@pytest.mark.parametrize(
+    ("platform", "uses_cpu_experts"),
+    [
+        (CPUOmniPlatform(), True),
+        (CUDAOmniPlatform(), False),
+        (XPUOmniPlatform(), False),
+    ],
+    ids=["cpu", "cuda", "xpu"],
+)
+def test_only_cpu_decoders_take_the_cpu_expert_path(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: CPUOmniPlatform | CUDAOmniPlatform | XPUOmniPlatform,
+    uses_cpu_experts: bool,
+) -> None:
+    monkeypatch.setattr(sglang_model, "current_platform", platform)
+    monkeypatch.setattr(
+        sglang_model, "build_perception", lambda config: torch.nn.Identity()
+    )
+    monkeypatch.setattr(
+        sglang_model,
+        "NemotronHForCausalLM",
+        lambda config, quant_config, prefix: torch.nn.Identity(),
+    )
+    cpu_decoders: list[torch.nn.Module] = []
+    monkeypatch.setattr(sglang_model, "use_cpu_experts", cpu_decoders.append)
+
+    model = NemotronTranscribeForConditionalGeneration(
+        SimpleNamespace(audio_token_id=7)
+    )
+
+    assert cpu_decoders == ([model.language_model] if uses_cpu_experts else [])
+
+
+@pytest.mark.parametrize(
+    ("pack_gate", "with_shared_expert"),
+    [
+        (False, True),
+        (False, False),
+        pytest.param(
+            True,
+            True,
+            marks=pytest.mark.skipif(
+                not cpu_has_amx_support(),
+                reason="needs an AMX CPU and the SGLang CPU kernels",
+            ),
+        ),
+    ],
+    ids=["dense-gate", "no-shared-expert", "amx-packed-gate"],
+)
+def test_cpu_experts_match_the_routed_reference(
+    pack_gate: bool, with_shared_expert: bool
+) -> None:
+    moe = make_moe(pack_gate=pack_gate, with_shared_expert=with_shared_expert)
+    hidden_states = torch.randn(
+        TOKENS, HIDDEN, generator=torch.Generator().manual_seed(1)
+    ).bfloat16()
+
+    routed_output, shared_output = route_and_run_experts(moe, hidden_states)
+
+    expected = reference_routed_output(moe, hidden_states)
+    torch.testing.assert_close(
+        routed_output.float(),
+        expected,
+        atol=BF16_TOLERANCE * expected.abs().max().item(),
+        rtol=0,
+    )
+    if with_shared_expert:
+        assert torch.equal(shared_output, moe.shared_experts(hidden_states))
+    else:
+        assert shared_output is None
+
+
+def test_cpu_decoder_keeps_expert_weights_dense_and_routes_through_them() -> None:
+    fields = make_moe(pack_gate=False, with_shared_expert=True)
+    dense_weight = fields.experts.w13_weight.clone()
+    fields.experts.moe_runner_config = SimpleNamespace(activation="relu2")
+    fields.experts.quant_method = SimpleNamespace(
+        process_weights_after_loading=lambda layer: layer.w13_weight.zero_()
+    )
+    moe = NemotronHMoE.__new__(NemotronHMoE)
+    torch.nn.Module.__init__(moe)
+    for name, value in vars(fields).items():
+        setattr(moe, name, value)
+    moe.use_latent_moe = False
+    hidden_states = torch.randn(
+        TOKENS, HIDDEN, generator=torch.Generator().manual_seed(1)
+    ).bfloat16()
+
+    use_cpu_experts(torch.nn.ModuleList([moe]))
+    moe.experts.quant_method.process_weights_after_loading(moe.experts)
+    routed_output, shared_output = (
+        moe._forward_core_normal(  # noqa: leading-underscore  # upstream name
+            hidden_states
+        )
+    )
+
+    assert torch.equal(moe.experts.w13_weight, dense_weight)
+    expected = reference_routed_output(moe, hidden_states)
+    torch.testing.assert_close(
+        routed_output.float(),
+        expected,
+        atol=BF16_TOLERANCE * expected.abs().max().item(),
+        rtol=0,
+    )
+    assert torch.equal(shared_output, moe.shared_experts(hidden_states))
