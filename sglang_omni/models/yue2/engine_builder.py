@@ -4,6 +4,7 @@
 from collections.abc import Mapping
 from pathlib import Path
 
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
@@ -113,6 +114,18 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
             )
         else:
             pass
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        if current_platform.is_cpu() and resolved_view(server_args).dtype in (
+            "float",
+            "float32",
+        ):
+            raise ValueError(
+                "YuE2 on CPU requires a bfloat16 backbone because SGLang's CPU "
+                "RMSNorm kernel has no float32 path. Set dtype=bfloat16."
+            )
+        else:
+            super().validate_before_infrastructure(server_args)
 
     def setup_model(
         self,

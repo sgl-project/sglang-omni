@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -106,3 +107,30 @@ def test_gpu_memory_fraction_does_not_reach_the_cpu_engine(
     )
 
     assert defaults.get("mem_fraction_static") == expected_memory_fraction
+
+
+@pytest.mark.parametrize(
+    ("platform", "dtype", "is_rejected"),
+    [
+        (CPUOmniPlatform(), "float32", True),
+        (CPUOmniPlatform(), "float", True),
+        (CPUOmniPlatform(), "bfloat16", False),
+        (CUDAOmniPlatform(), "float32", False),
+    ],
+    ids=["cpu-float32", "cpu-float", "cpu-bfloat16", "cuda-float32"],
+)
+def test_cpu_engine_refuses_a_float32_backbone(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: CPUOmniPlatform | CUDAOmniPlatform,
+    dtype: str,
+    is_rejected: bool,
+) -> None:
+    monkeypatch.setattr(engine_builder, "current_platform", platform)
+    builder = Yue2EngineBuilder(max_running_requests=16)
+    server_args = SimpleNamespace(dtype=dtype)
+
+    if is_rejected:
+        with pytest.raises(ValueError, match="bfloat16 backbone"):
+            builder.validate_before_infrastructure(server_args)
+    else:
+        builder.validate_before_infrastructure(server_args)
