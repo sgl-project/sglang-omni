@@ -43,6 +43,7 @@ from gateway.session.failures import (
     paused_task_instruction,
 )
 from gateway.session.front import CONVERSATION_GENERATION, REQUEST_ID, valid_request_id
+from gateway.session.gaze import gaze_hint
 from gateway.session.listen_ahead import ListenAhead
 from gateway.session.memory import EventKind, SessionMemory, action_words
 from gateway.session.options import (
@@ -703,6 +704,19 @@ class Routing:
                 await self.broadcast({"type": "phase", "phase": "recognizing"})
             else:
                 pass
+            gaze = ""
+            if (
+                MACOS
+                and settings.gaze
+                and not from_text
+                and self.input_target is not None
+                and self.input_target.display[:2] == (0, 0)
+                and not self.dictating
+                and self.pending_confirm is None
+            ):
+                gaze = await gaze_hint()
+            else:
+                pass
             if isinstance(utterance, bytes):
                 try:
                     if carried_bytes:
@@ -751,6 +765,7 @@ class Routing:
                     final,
                     question_id=question_id,
                     from_text=from_text,
+                    gaze=gaze,
                     answer_only=answer_only,
                 )
                 if self.pending is asyncio.current_task() and not self.paused_change:
@@ -1019,6 +1034,7 @@ class Routing:
         question_id: int | None = None,
         from_text: bool = False,
         answer_only: bool = False,
+        gaze: str = "",
     ) -> None:
         recovery = self.pending_question if self.resume_question else None
         stopping = is_stop(text)
@@ -1302,6 +1318,7 @@ class Routing:
             # failed 3/7 that way.
             if (
                 SPECULATE
+                and not gaze
                 and not CLIENT
                 and not (MACOS and self.listen_ahead)
                 and progress is None
@@ -1378,7 +1395,7 @@ class Routing:
                 draft = None
                 try:
                     # Note (Zihao Wang): accepting a draft skips the router, which alone can choose progress.
-                    if self.listen_ahead and locked is None:
+                    if self.listen_ahead and locked is None and not gaze:
                         draft, route = await self.listen_ahead.route(text, routing)
                     else:
                         route = await routing
@@ -1774,7 +1791,13 @@ class Routing:
                     else:
                         pass
                     if not staged and (not run or draft is not None):
-                        task = self.look_task(text, earlier, alone=alone, heard=heard)
+                        task = self.look_task(
+                            text,
+                            earlier,
+                            alone=alone,
+                            heard=heard,
+                            gaze=gaze if look else "",
+                        )
                     else:
                         pass
                     previous_memory = deepcopy(self.memory) if look else None
@@ -1815,7 +1838,9 @@ class Routing:
                     executor.accept_request = activate
                     executor.click_count = route.get("click_count")
                     executor.screen = None
-                    task = self.look_task(text, earlier, superseding=True, heard=heard)
+                    task = self.look_task(
+                        text, earlier, superseding=True, heard=heard, gaze=gaze
+                    )
                     # Note (rickymao-apple): the executor can still reject the new words as a remark.
                     self.judging = None
                     change = self.pending_change = TaskChange(
@@ -1992,6 +2017,7 @@ class Routing:
         superseding: bool = False,
         memory: SessionMemory | None = None,
         heard: str | None = None,
+        gaze: str = "",
     ) -> str:
         """alone: the words need no earlier request, so the prompt is that of a first request.
         heard: the words before they were polished.
@@ -2045,6 +2071,10 @@ class Routing:
             # to do, and the polished ones how it is spelled.
             note = f'{note} The same words, cleaned up: "{text}". Take names and any text to type from there.'.strip()
             text = heard
+        else:
+            pass
+        if gaze and self.tabs.page.foreground() == self.input_target:
+            context = [*context, gaze.rstrip()]
         else:
             pass
         return f'{self.look_head(context)}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {note})'
