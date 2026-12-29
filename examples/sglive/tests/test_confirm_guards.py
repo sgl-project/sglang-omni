@@ -274,6 +274,86 @@ def test_the_question_before_send_shows_the_address(fields: str, asked: str) -> 
     )
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "header_search_textarea_composer",
+        "other_form_search",
+        "shadow_composer",
+        "form_role_button",
+    ],
+)
+def test_standalone_addresses_stay_within_composer_and_open_shadow_root(
+    case: str,
+) -> None:
+    """Recipient detection must not leak unrelated page inputs and must pierce open shadow roots."""
+    if case == "header_search_textarea_composer":
+        content = (
+            "<header><input id=search value=boss@example.com></header>"
+            "<main><textarea id=msg>Hello team</textarea>"
+            "<div class=actions><button id=send type=button>Send</button></div></main>"
+        )
+        expected_target = "Send"
+    elif case == "other_form_search":
+        content = (
+            "<form id=search><input id=q value=boss@example.com></form>"
+            "<section id=compose><textarea id=msg>Hello team</textarea>"
+            "<div class=actions><button id=send type=button>Send</button></div></section>"
+        )
+        expected_target = "Send"
+    elif case == "shadow_composer":
+        content = (
+            "<div id=host></div><script>"
+            "const root = host.attachShadow({mode: 'open'});"
+            "root.innerHTML = `<input id=to type=email value='bob@example.org'>"
+            "<textarea id=msg>Hello</textarea>"
+            "<div class=actions><button id=send type=button>Send</button></div>`;"
+            "</script>"
+        )
+        expected_target = "Send (bob@example.org)"
+    else:
+        content = (
+            "<input id=to type=email form=mail value=real@example.org>"
+            "<form id=mail><input name=elements><textarea id=msg>Hi</textarea>"
+            "<div id=send role=button tabindex=0>Send</div></form>"
+            "<form id=search><input id=q value=wrong@example.org></form>"
+        )
+        expected_target = "Send (real@example.org)"
+
+    async def check(page: Page) -> None:
+        seen_targets: list[str] = []
+
+        async def confirm(question: dict[str, str]) -> bool:
+            seen_targets.append(question["target"])
+            if case == "header_search_textarea_composer":
+                await page.eval_on_selector(
+                    "#search", "e => { e.value = 'other@example.com'; }"
+                )
+            elif case == "shadow_composer":
+                await page.evaluate(
+                    "host.shadowRoot.getElementById('to').value = 'eve@example.org'"
+                )
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        if case == "shadow_composer":
+            await page.evaluate("host.shadowRoot.getElementById('send').focus()")
+        else:
+            await page.focus("#send")
+        async with runner.reading():
+            if case == "shadow_composer":
+                with pytest.raises(
+                    PlaywrightError, match="confirmation target changed"
+                ):
+                    await runner.allowed({"action": "enter", "ask": True}, None)
+            else:
+                assert await runner.allowed({"action": "enter", "ask": True}, None)
+        assert seen_targets == [expected_target]
+
+    run_on_page(content, check)
+
+
 @pytest.mark.parametrize("enter", [False, True])
 def test_send_asks_about_the_recipient_of_its_form(enter: bool) -> None:
     """Send showed a search address while the actual recipient changed."""

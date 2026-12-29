@@ -435,11 +435,20 @@ PRESS_TARGET_JS = (
     "return {target,form}};"
 )
 ADDRESSES_JS = (
-    f"e=>{{{ANCESTOR_JS}{BUTTON_LABEL_JS}const s='{TEXT_INPUTS}:not([type=submit]):not([type=password])';"
+    f"e=>{{{ANCESTOR_JS}{BUTTON_LABEL_JS}const s='{TEXT_INPUTS}:not([type=submit]):not([type=password]):not([type=hidden])';"
     f"const control=buttonLabel(e)?.control||up(e,'{BUTTONS},input,textarea,select');"
-    "const form=control?.form;let fields;"
+    "const form=control?('form' in control?control.form:control.closest('form')):null;let fields;"
     "if(form)fields=[...Reflect.get(HTMLFormElement.prototype,'elements',form)].filter(f=>f.matches(s));"
-    "else{let n=e;while(n&&!n.querySelector(s))n=n.parentElement;fields=[...n?.querySelectorAll(s)||[]]}"
+    "else{const dialogs='dialog,[role=dialog],[role=alertdialog]';"
+    "const anchor=control||e,dialog=anchor.closest(dialogs);"
+    "const isEditor=f=>f.isContentEditable&&!f.parentElement?.isContentEditable;"
+    "const own=root=>[...root.querySelectorAll(s)].filter(f=>!f.form&&f.closest(dialogs)===dialog);"
+    "const hasComposer=root=>[...root.querySelectorAll(s+',textarea,[contenteditable]')]"
+    ".some(f=>!f.form&&f.closest(dialogs)===dialog&&(f.matches(s+',textarea')||isEditor(f))&&f.checkVisibility());"
+    "let n=anchor.parentNode;"
+    "while(n&&!hasComposer(n)&&!n.matches?.('main,'+dialogs)&&"
+    "n.parentNode&&n.parentNode!==document.body&&n.parentNode!==document.documentElement)n=n.parentNode;"
+    "fields=n?own(n):[]}"
     "return fields.filter(f=>f.checkVisibility())"
     '.flatMap(f=>f.value.match(/[^\\s,;<>"]+@[^\\s,;<>"]+/g)||[])}'
 )
