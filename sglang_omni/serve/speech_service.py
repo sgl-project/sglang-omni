@@ -613,6 +613,10 @@ class SpeechRequestValidator:
     def resolve_encode_speed(self, request: CreateSpeechRequest) -> float:
         return request.speed
 
+    def split_input_text(self, input_text: str) -> list[str]:
+        """The texts to speak one after another; a model that cannot speak a long text in one generation overrides this."""
+        return [input_text]
+
     @staticmethod
     def normalize_task_type(value: str) -> str:
         return normalize_task_type(value)
@@ -637,9 +641,21 @@ class SpeechRequestValidator:
         else:
             pass
 
+        input_texts = self.split_input_text(request.input)
         return GenerateRequest(
             model=request.model or self.default_model,
             prompt=build_speech_prompt(request, reference_descriptors),
+            prompt_parts=(
+                [
+                    build_speech_prompt(
+                        request.model_copy(update={"input": input_text}),
+                        reference_descriptors,
+                    )
+                    for input_text in input_texts
+                ]
+                if len(input_texts) > 1
+                else None
+            ),
             sampling=build_sampling_params(request),
             stage_params=request.stage_params,
             extra_params=(
