@@ -623,6 +623,36 @@ def test_stream_chunk_batch_round_trips_through_the_control_plane(
         assert received.data.untyped_storage().nbytes() == received.data.nbytes
 
 
+@pytest.mark.parametrize("declared_length", [1, 3])
+def test_stream_chunk_batch_rejects_a_mismatched_vector_length(
+    declared_length: int,
+) -> None:
+    """A truncated or oversized vector reached the scheduler despite its declared length."""
+
+    async def run() -> None:
+        control_plane = FakeControlPlane()
+        receiver = make_stage(name="decode", control_plane=control_plane)
+        receiver.stream_queue = StreamQueue()
+        receiver.stream_queue.open("req")
+        chunk = stage_io.BatchedStreamChunk(
+            request_id="req", chunk_id=0, data=torch.tensor([7, 8]), metadata=None
+        )
+        message = stage_io.pack_stream_chunk_batch(
+            [chunk], from_stage="thinker", to_stage="decode", replica_bindings={}
+        )
+        message.shapes[0] = [declared_length]
+        receiver.schedule_stream_chunk_batch(
+            deserialize_message(serialize_message(message))
+        )
+        await asyncio.gather(*receiver.receive_tasks)
+
+        assert receiver.scheduler.inbox.empty()
+        assert len(control_plane.completions) == 1
+        assert not control_plane.completions[0].success
+
+    asyncio.run(run())
+
+
 def test_data_ready_stream_session_identity_is_optional_and_round_trips(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
