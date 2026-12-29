@@ -173,6 +173,7 @@ async def test_next_input_is_accepted_while_one_unit_is_in_flight(
         owner: str | None = None,
         chunk: TimedChunk | None = None,
         request_id: str | None = None,
+        is_returned_turn_end: bool = False,
         should_preempt: bool = False,
     ) -> str:
         if operation == "append" and chunk is not None:
@@ -186,6 +187,7 @@ async def test_next_input_is_accepted_while_one_unit_is_in_flight(
             owner=owner,
             chunk=chunk,
             request_id=request_id,
+            is_returned_turn_end=is_returned_turn_end,
             should_preempt=should_preempt,
         )
 
@@ -331,6 +333,7 @@ async def test_a_control_stops_at_the_owners_a_close_overtakes(
         owner: str | None = None,
         chunk: TimedChunk | None = None,
         request_id: str | None = None,
+        is_returned_turn_end: bool = False,
         should_preempt: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
     ) -> None:
@@ -340,6 +343,7 @@ async def test_a_control_stops_at_the_owners_a_close_overtakes(
             owner=owner,
             chunk=chunk,
             request_id=request_id,
+            is_returned_turn_end=is_returned_turn_end,
             should_preempt=should_preempt,
             preempted_request_ids=preempted_request_ids,
         )
