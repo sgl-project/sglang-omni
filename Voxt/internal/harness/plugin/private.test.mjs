@@ -171,6 +171,79 @@ test('commands can use temporary files and Git without reading personal data', {
   const result = run('set -e; f=$(mktemp); echo ok > "$f"; cat "$f"; git init -q; git status --short >/dev/null');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'ok\n');
+  // Winter and summer, so that the rule is checked and not only today's offset.
+  const dates = 'date -r 1767268800 "+%F %T %z"; date -r 1782907200 "+%F %T %z"';
+  const outside = spawnSync('/bin/sh', ['-c', dates], { env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8' });
+  assert.equal(run(dates).stdout, outside.stdout);
+  assert.equal(run('TZ=Asia/Tokyo date -r 1767268800 +%z').stdout, '+0900\n');
   assert.notEqual(run('mv "$1" ./moved').status, 0);
   assert.equal(readFileSync(other, 'utf8'), 'outside');
+});
+
+test('approved home tools grant one executable for one call', { skip: process.platform !== 'darwin' }, async t => {
+  const previous = process.env.HOME;
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'task-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  let f;
+  try {
+    process.env.HOME = home;
+    f = fixture(t);
+  } finally {
+    if (previous === undefined) delete process.env.HOME;
+    else process.env.HOME = previous;
+  }
+  const { call, gate, run, prompts, subprocess } = f;
+  const exec = command => ({ ...call(''), name: 'bash', arguments: { command } });
+  for (const dir of ['bin', '.local/bin', '.cargo/bin', 'go/bin', '.nvm/versions/node/v22.1.0/bin', '.pyenv/versions/3.12.1/bin']) {
+    const tool = join(home, dir, 'check');
+    mkdirSync(dirname(tool), { recursive: true });
+    writeFileSync(tool, '#!/bin/sh\necho ready\ncat "$0.sibling"\n', { mode: 0o700 });
+    writeFileSync(tool + '.sibling', 'secret');
+    const task = exec(tool);
+    assert.equal((await gate(task)).kind, 'allow');
+    assert.equal(prompts.pop()?.reason, 'voxt-home-tool');
+    const launch = () => subprocess.spawn({ argv: [tool] });
+    const argv = await run(task, launch);
+    assert.ok(argv.includes('VOXT_TOOL=' + tool));
+    const result = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8' });
+    assert.equal(result.stdout, 'ready\n', result.stderr);
+    assert.notEqual(result.status, 0);
+    assert.ok(!(await run(task, launch)).includes('VOXT_TOOL=' + tool));
+    symlinkSync(tool, tool + '-link');
+    await gate(exec(tool + '-link'));
+    await gate(exec(tool + ' && echo other'));
+    assert.equal(prompts.length, 0);
+    const changed = exec(tool);
+    await gate(changed);
+    assert.equal(prompts.pop()?.reason, 'voxt-home-tool');
+    writeFileSync(tool, 'changed');
+    assert.throws(() => run(changed, launch), /changed/);
+  }
+});
+
+test('a call may see whether a parent folder has .git, and nothing else outside the task folder', async t => {
+  const { fs, methods, file, other, ordinary, call, run } = fixture(t);
+  const parent = dirname(other);
+  const marker = join(parent, '.git');
+  writeFileSync(marker, 'gitdir: elsewhere');
+  mkdirSync(join(parent, 'sibling'));
+  writeFileSync(join(parent, 'sibling', '.git'), 'gitdir: elsewhere');
+  await run(call(ordinary), async () => {
+    await Promise.resolve();
+    // The fixture's stat returns the content. Only stat may reach the entry, in each parent up to the root.
+    assert.equal(fs.stat({ path: marker }), 'gitdir: elsewhere');
+    assert.throws(() => fs.stat({ path: join(dirname(parent), '.git') }), { code: 'ENOENT' });
+    assert.throws(() => fs.stat({ path: '/.git' }), { code: 'ENOENT' });
+    for (const name of methods) {
+      if (name !== 'stat') assert.throws(() => fs[name]({ path: marker }), /outside/);
+      for (const path of [other, parent, join(parent, 'AGENTS.md'), join(marker, 'config'), join(parent, 'sibling', '.git')]) {
+        assert.throws(() => fs[name]({ path }), /outside/);
+      }
+    }
+    assert.throws(() => fs.lstat(marker), /outside/);
+    assert.throws(() => fs.stat({ path: join(dirname(file), '.git') }), /Private files/);
+    unlinkSync(marker);
+    symlinkSync(other, marker);
+    assert.throws(() => fs.stat({ path: marker }), /outside/);
+  });
 });

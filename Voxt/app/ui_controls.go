@@ -77,6 +77,9 @@ var headerNav struct {
 
 // topBar is a page's title bar, which drags the window: the way back (headerNav), the title and what the page is for (sub, "" for none), and on the right what trailing builds.
 func topBar(c *ui.Context, title, sub string, trailing func()) {
+	topBarWithMark(c, title, sub, nil, trailing)
+}
+func topBarWithMark(c *ui.Context, title, sub string, mark, trailing func()) {
 	t := c.Theme()
 	k := tok(t)
 	bar := ui.Row(c).MinHeight(titleBarHeight).Shrink(0).AlignItems(ui.Center).Padding(0, px(t, sp4), 0, px(t, sp5)+headerInset).Gap(px(t, sp2)).DragWindow()
@@ -92,7 +95,7 @@ func topBar(c *ui.Context, title, sub string, trailing func()) {
 			b := ghostBase(c.Key("top-back")).Height(px(t, 24)).Padding(0, px(t, 6), 0, px(t, 2)).Gap(px(t, 2)).AlignItems(ui.Center).
 				MaxWidth(px(t, 180)).Shrink(0).Label(label).Tooltip(label)
 			b.Children(func() {
-				ui.Icon(c, icons.LineBack.Linear).Size(px(t, 16), px(t, 16)).TextColor(k.Text70).Shrink(0)
+				ui.Icon(c, icons.AltArrowLeft.Linear).Size(px(t, 16), px(t, 16)).TextColor(k.Text70).Shrink(0)
 				ui.Text(c, headerNav.title).TextColor(k.Text70).SingleLine().Ellipsis("…").MinWidth(0)
 			})
 			if b.Clicked() {
@@ -100,6 +103,9 @@ func topBar(c *ui.Context, title, sub string, trailing func()) {
 			}
 		}
 		ui.Row(c).Grow(1).Basis(0).MinWidth(px(t, 60)).Gap(px(t, 10)).AlignItems(ui.Center).Children(func() {
+			if mark != nil {
+				mark()
+			}
 			ui.Text(c, title).FontSize(px(t, fsSection)).FontWeight(700).SingleLine().Ellipsis("…").MinWidth(0)
 			if sub != "" {
 				// Down to the title's baseline.

@@ -376,6 +376,8 @@ def test_generate_rejects_invalid_prompt_lists(field: str, value: list[int]) -> 
         ({"top_k": -(2**63) - 1}, ["top_k"]),
         ({"max_new_tokens": 2**64}, ["max_new_tokens"]),
         ({"max_tokens": 2**64}, ["max_tokens"]),
+        ({"num_beams": 2**64}, ["num_beams"]),
+        ({"beam_width": 2**64}, ["beam_width"]),
         ({"stop_token_ids": [1, 2**64]}, ["stop_token_ids", 1]),
     ],
 )
@@ -385,7 +387,8 @@ def test_generate_rejects_unserializable_sampling_integers(
     """An out-of-range sampling integer used to fail during pipeline submission."""
     client = RolloutClient(text_result())
     response = TestClient(create_app(client, model_name="qwen3-omni")).post(
-        "/generate", json={"prompt": "hi", "sampling_params": sampling}
+        "/generate",
+        json={"prompt": "hi", "sampling_params": sampling, "return_logprob": False},
     )
 
     assert response.status_code == 422

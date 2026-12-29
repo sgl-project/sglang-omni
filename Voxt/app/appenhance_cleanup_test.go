@@ -34,7 +34,7 @@ func TestAppEnhancementTranscribeCleanup(t *testing.T) {
 			}
 			choose := func(index int, want appctx.Cleanup) {
 				t.Helper()
-				clickControl(t, tt, i18n.T("AI polish in these apps"))
+				clickControl(t, tt, i18n.T("LLM polish in these apps"))
 				for _, option := range []string{defaultLabel, i18n.T("Always"), i18n.T("Never")} {
 					if !hasExact(tt, option) {
 						t.Fatalf("missing clean-up choice %q: %q", option, tt.Texts())
@@ -63,7 +63,7 @@ func TestAppEnhancementTranscribeCleanup(t *testing.T) {
 
 			// Removing Transcribe hides its override without erasing it.
 			useFor(t, tt, i18n.T("Transcribe"))
-			if hasExact(tt, i18n.T("AI polish in these apps")) {
+			if hasExact(tt, i18n.T("LLM polish in these apps")) {
 				t.Fatal("clean-up shown for a group that excludes Transcribe")
 			}
 			if g := stored("g-chat"); g.Features.Transcribe || g.TranscribeCleanup != appctx.CleanupOff {

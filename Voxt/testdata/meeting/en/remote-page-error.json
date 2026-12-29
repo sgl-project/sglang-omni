@@ -34,15 +34,14 @@
           ]
         },
         {
-          "key": "remote-here",
-          "title": "On this Mac",
-          "caption": "Free, and the text stays on this Mac.",
+          "key": "remote-online",
+          "title": "Online services",
           "cards": [
             {
               "kind": "llm",
-              "id": "local-fixture",
-              "account": "llm.local-fixture",
-              "name": "Local fixture",
+              "id": "online-fixture",
+              "account": "llm.online-fixture",
+              "name": "Online fixture",
               "model": "fixture-model",
               "where": "",
               "configured": false,
@@ -54,14 +53,15 @@
           ]
         },
         {
-          "key": "remote-online",
-          "title": "Online services",
+          "key": "remote-here",
+          "title": "On this Mac",
+          "caption": "Free, and the text stays on this Mac.",
           "cards": [
             {
               "kind": "llm",
-              "id": "online-fixture",
-              "account": "llm.online-fixture",
-              "name": "Online fixture",
+              "id": "local-fixture",
+              "account": "llm.local-fixture",
+              "name": "Local fixture",
               "model": "fixture-model",
               "where": "",
               "configured": false,

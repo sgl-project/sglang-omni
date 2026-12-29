@@ -9,12 +9,12 @@
       {
         "id": "models",
         "title": "Models",
-        "english": "Speech models AI services download delete install recognition"
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
         "title": "General",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -58,13 +58,13 @@
       },
       {
         "id": "language-models",
-        "title": "AI services",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
         "title": "Transcribe",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -83,8 +83,8 @@
       },
       {
         "id": "tasks",
-        "title": "Tasks",
-        "english": "Tasks model folder backup capsule agent"
+        "title": "Vocode",
+        "english": "Vocode model folder backup capsule agent"
       },
       {
         "id": "how-it-works",
@@ -128,10 +128,39 @@
         "note": "Corrects each line, writes the summary, answers questions"
       },
       "asr_label": "Speech model for meetings",
-      "llm_label": "AI service for meetings"
+      "llm_label": "LLM service for meetings"
     },
     "meeting": {
-      "shortcut": "Not set",
+      "shortcuts": {
+        "prefix": "mt",
+        "no_tap_notice": "Without Accessibility, only shortcuts like ⌃⌥Space work. fn, single modifiers, double taps and long presses need it.",
+        "hotkeys_installed": false,
+        "rows": [
+          {
+            "feature": "meeting",
+            "index": 0,
+            "while_recording": false,
+            "title": "Shortcut",
+            "icon": "transcribe",
+            "key_text": "Not set",
+            "trigger_text": "",
+            "trigger": 0,
+            "key": {
+              "id": "meeting/0",
+              "label": "Shortcut",
+              "text": "Not set"
+            },
+            "second": {
+              "id": "meeting/0/second",
+              "label": "Shortcut 1: Start or end a meeting",
+              "text": "Not set"
+            },
+            "has_shortcut": false,
+            "needs_accessibility": false,
+            "problems": null
+          }
+        ]
+      },
       "detect_meetings": true,
       "auto_start": false,
       "offer_captions": true,
@@ -273,21 +302,21 @@
         {
           "feature": "translate",
           "title": "Translate",
-          "note": "Needs a speech model. Needs an AI service"
+          "note": "Needs a speech model. Needs an LLM service"
         },
         {
           "feature": "rewrite",
           "title": "Rewrite",
-          "note": "Needs a speech model. Needs an AI service"
+          "note": "Needs a speech model. Needs an LLM service"
         },
         {
           "feature": "meetings",
           "title": "Meetings",
-          "note": "Needs a speech model. Needs an AI service"
+          "note": "Needs a speech model. Needs an LLM service"
         },
         {
           "feature": "tasks",
-          "title": "Tasks",
+          "title": "Vocode",
           "note": "Works in ~/Voxt Tasks"
         }
       ],
