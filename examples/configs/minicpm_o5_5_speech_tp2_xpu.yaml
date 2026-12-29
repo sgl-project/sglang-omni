@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: Apache-2.0
+# MiniCPM-o 5.5 simplex speech (text and audio output) on two Intel XPUs with a TP=2 thinker.
+# The thinker shards across both cards; Code2Wav shares card 0, the talker and the
+# pipeline stages (preprocessing and the encoders) share card 1.
+#
+#   ZE_AFFINITY_MASK=<card a>,<card b> sgl-omni serve \
+#     --config examples/configs/minicpm_o5_5_speech_tp2_xpu.yaml --model-path <checkpoint>
+#
+# Eager decode: add --thinker.engine.disable_decode_cuda_graph true and
+# --talker.engine.disable_decode_cuda_graph true. Without them both engines
+# capture their decode graphs, which is the platform default on XPU.
+config_cls: MiniCPMOSpeechPipelineConfig
+model_path: /path/to/MiniCPM-o-5_5
+# 4x matches the Vision evaluation setup; remove this line for the default 16x.
+downsample_mode: "4x"
+stages:
+  preprocessing:
+    # The pipeline stages run in one process, so they sit on one card.
+    gpu: 1
+    factory:
+      max_concurrency: 32
+  image_encoder:
+    gpu: 1
+  audio_encoder:
+    gpu: 1
+  thinker:
+    # A TP stage must run in its own process, apart from the pipeline stages.
+    process: thinker
+    gpu: [0, 1]
+    tp_size: 2
+    # A per-card stage budget in place of the CUDA config's mem_fraction_static: it
+    # holds the FP8 weights, the mamba cache and the KV pool, and leaves card 0 room
+    # for Code2Wav at its largest single call.
+    gpu_memory_fraction: 0.58
+    factory:
+      max_seq_len: 32768
+    engine:
+      # The BF16 thinker weights alone exceed two 32 GB cards; online FP8
+      # quantization of the text backbone makes them fit. The encoders, talker and
+      # Code2Wav stay in their own precision.
+      quantization: fp8
+      # A hybrid backbone needs the radix cache off; the thinker builder also sets this.
+      disable_radix_cache: true
+      max_running_requests: 32
+  talker:
+    gpu: 1
+    engine:
+      disable_radix_cache: true
+      # Sized from the KV use of concurrent long replies, with headroom for the
+      # requests the thinker admits; the budget default would reserve far more.
+      max_total_tokens: 20480
+  code2wav:
+    # Card 0 has room for Code2Wav's largest single call beside thinker rank 0;
+    # card 1 already holds the talker and the pipeline stages.
+    gpu: 0
+    factory:
+      # Code2Wav validates torch.compile on CUDA only and refuses it elsewhere.
+      enable_dit_torch_compile: false
+      enable_hift_torch_compile: false
+      # Vocoder activations grow with rows times padded length and have no
+      # memory budget; these bounds limit batched calls. A single request is
+      # admitted at any length, up to the talker's codec-token cap.
+      max_batch_size: 8
+      max_batch_cost: 1024

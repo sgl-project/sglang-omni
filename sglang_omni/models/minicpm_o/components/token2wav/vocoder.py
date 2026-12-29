@@ -39,6 +39,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.packed_dit_cuda_graph imp
 from sglang_omni.models.minicpm_o.components.token2wav.speech_tokenizer import (
     S3TokenizerV2,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import freeze_gc_for_capture
 from sglang_omni.preprocessing.cache_key import hash_bytes
 from sglang_omni.scheduling.reference_encoder import (
@@ -431,7 +432,7 @@ class Token2Wav(torch.nn.Module):
             dtype=prompt_speech_tokens.dtype,
         )
         with torch.amp.autocast(
-            "cuda", dtype=self.dtype, enabled=self.dtype != torch.float32
+            self.device.type, dtype=self.dtype, enabled=self.dtype != torch.float32
         ):
             flow_cache = self.flow.setup_cache(
                 torch.cat([prompt_speech_tokens, right_pad_speech_tokens], dim=1),
@@ -460,7 +461,7 @@ class Token2Wav(torch.nn.Module):
         A stream's history never exceeds the prompt plus FLOW_CACHE_TAIL_FRAMES; longer histories run eagerly.
         """
         flow_cache, _ = caches
-        if self.device.type in {"cuda", "npu"}:
+        if current_platform.get_device_graph_backend(self.device) is not None:
             with torch.amp.autocast(
                 self.device.type, dtype=self.dtype, enabled=self.dtype != torch.float32
             ):
@@ -576,7 +577,7 @@ class Token2Wav(torch.nn.Module):
     ) -> list[tuple[bytes, StreamCaches]]:
         """Decode one token chunk of each of several streams; each caller owns its caches and receives new ones."""
         with torch.amp.autocast(
-            "cuda", dtype=self.dtype, enabled=self.dtype != torch.float32
+            self.device.type, dtype=self.dtype, enabled=self.dtype != torch.float32
         ):
             decoded = self.flow.inference_chunks(
                 token_ids=[

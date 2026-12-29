@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.platforms.xpu import XpuDeviceMixin
+from torch.torch_version import TorchVersion
 
 from sglang_omni.platforms.interface import JointRopeInplaceKernel, OmniPlatform
 
@@ -18,6 +19,10 @@ XPU_DEFAULT_STREAM_PRIORITY = 0
 # Measured on Arc Pro B60 with oneMKL DFT 2026.1.0: FFTs up to 16 points capture at any
 # batch; larger ones can fail capture with UR error 44.
 XPU_GRAPH_CAPTURED_FFT_MAX_POINTS = 16
+# The oneDNN bundled with torch 2.16.0 fixes the fused SDPA kernel behind torch's default (overrideable) XPU backend (intel/torch-xpu-ops#5643): before it, half-precision calls with 16 query rows return NaN or wrong values and store past the output buffer.
+XPU_FUSED_SDPA_FIXED_TORCH_VERSION = (2, 16)
+# "1" keeps the fused kernel on an older torch whose oneDNN already has the fix.
+XPU_FUSED_SDPA_ENV = "SGLANG_OMNI_XPU_FUSED_SDPA"
 
 if TYPE_CHECKING:
     from sglang.srt.configs.model_config import ModelConfig
@@ -29,6 +34,14 @@ else:
     pass
 
 
+def avoids_fused_sdpa() -> bool:
+    """Whether this process keeps SDPA off the fused oneDNN kernel: torch before the fix and no opt-out."""
+    if os.environ.get(XPU_FUSED_SDPA_ENV, "").strip() == "1":
+        return False
+    else:
+        return TorchVersion(torch.__version__) < XPU_FUSED_SDPA_FIXED_TORCH_VERSION
+
+
 class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
     def set_device(self, device: "torch.device | int") -> None:
         index = device.index if isinstance(device, torch.device) else int(device)
@@ -36,6 +49,24 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
 
     def enable_code2wav_graph(self):
         return True
+
+    def prepare_worker_process(self) -> None:
+        # Stray stores of the fused kernel can corrupt other live tensors, so every SDPA call of the process leaves it, not only the shapes known to fail.
+        if avoids_fused_sdpa():
+            torch._C._set_sdp_use_overrideable(  # noqa: leading-underscore  # PyTorch has no public setter outside sdpa_kernel scopes
+                False
+            )
+            logger.info(
+                f"torch {torch.__version__} predates the oneDNN fix for its fused "
+                f"XPU SDPA kernel; SDPA uses flash or math attention instead "
+                f"({XPU_FUSED_SDPA_ENV}=1 keeps the fused kernel)"
+            )
+        else:
+            pass
+
+    def prefers_unmasked_attention(self) -> bool:
+        # The XPU flash kernel takes no mask and memory-efficient attention is not implemented on XPU, so once the fused kernel is off a masked half-precision call runs the math kernel.
+        return avoids_fused_sdpa()
 
     def get_encoder_decoder_attention_backend(self) -> str | None:
         # note (jianan): intel_xpu requires graphs disabled for encoder-decoder

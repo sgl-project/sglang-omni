@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from types import SimpleNamespace
+from typing import NoReturn
 
 import numpy as np
 import pytest
@@ -12,8 +13,10 @@ import torch
 from sglang_omni.models.minicpm_o.components.code2wav import OUTPUT_SAMPLE_RATE
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     SILENCE_TOKEN_ID,
+    SpeakerPrompt,
     StreamCaches,
     StreamChunk,
+    Token2Wav,
 )
 from sglang_omni.models.minicpm_o.components.tts_runtime import (
     CHUNK_GRAPH_MAX_STREAMS,
@@ -623,3 +626,79 @@ def test_speech_after_the_model_ends_its_turn_stays_in_that_turn_until_a_new_rep
     assert chunks[4].payload["pcm"] == fresh_chunks[0].payload["pcm"]
     assert [chunk.payload["delegates"] for chunk in chunks[:4]] == [[]] * 4
     assert chunks[4].payload["delegates"] == ["weather in Nanjing"]
+
+
+class FlowReached(Exception):
+    pass
+
+
+class AutocastRecordingFlow:
+    """Records the CPU autocast state each streaming flow entry sees, then stops the call."""
+
+    pre_lookahead_len = PRE_LOOKAHEAD
+    up_rate = UP_RATE
+
+    def __init__(self) -> None:
+        self.seen: tuple[bool, torch.dtype] | None = None
+
+    def stop_after_recording(self) -> NoReturn:
+        self.seen = (torch.is_autocast_enabled("cpu"), torch.get_autocast_dtype("cpu"))
+        raise FlowReached
+
+    def setup_cache(
+        self,
+        speech_tokens: torch.Tensor,
+        prompt_mels: torch.Tensor,
+        speaker_embedding: torch.Tensor,
+        *,
+        n_timesteps: int,
+    ) -> NoReturn:
+        self.stop_after_recording()
+
+    def inference_chunks(
+        self,
+        *,
+        token_ids: list[torch.Tensor],
+        speaker_embeddings: torch.Tensor,
+        caches: list[dict[str, torch.Tensor]],
+        is_last_chunk: list[bool],
+        n_timesteps: int,
+    ) -> NoReturn:
+        self.stop_after_recording()
+
+
+@pytest.mark.parametrize("entry_point", ["open_stream", "stream_batch"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_streaming_flow_autocasts_on_the_vocoder_device(
+    entry_point: str, dtype: torch.dtype
+) -> None:
+    """A half-precision flow must get half inputs off CUDA too, so autocast follows the vocoder device."""
+    token2wav = Token2Wav.__new__(Token2Wav)
+    torch.nn.Module.__init__(token2wav)
+    token2wav.device = torch.device("cpu")
+    token2wav.dtype = dtype
+    token2wav.n_timesteps = 2
+    token2wav.flow = AutocastRecordingFlow()
+    prompt = SpeakerPrompt(
+        prompt_tokens=torch.zeros(1, 4, dtype=torch.int32),
+        prompt_token_lengths=torch.tensor([4], dtype=torch.int32),
+        speaker_embedding=torch.zeros(1, 8),
+        prompt_mel=torch.zeros(1, 8, 80),
+    )
+
+    with pytest.raises(FlowReached):
+        if entry_point == "open_stream":
+            token2wav.open_stream(prompt)
+        else:
+            token2wav.stream_batch(
+                [
+                    StreamChunk(
+                        token_ids=[1, 2, 3],
+                        prompt=prompt,
+                        caches=({}, {}),
+                        is_last_chunk=False,
+                    )
+                ]
+            )
+
+    assert token2wav.flow.seen == (True, dtype)

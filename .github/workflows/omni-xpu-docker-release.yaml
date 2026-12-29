@@ -1,12 +1,13 @@
 name: XPU Docker Release
 
 # Publishes the XPU docker image to Docker Hub after every merge to main
-# that changes docker/xpu.Dockerfile or pyproject_xpu.toml -- the same
+# that changes docker/xpu.Dockerfile, pyproject_xpu.toml or
+# docker/patches/sglang -- the same
 # inputs that force omni-xpu-ci.yaml onto its build path, so the published
 # image tracks whatever PR CI just verified.
 #
 # Design:
-#   * Trigger on push to main, paths scoped to the two files that go into
+#   * Trigger on push to main, paths scoped to the files that go into
 #     the image. workflow_dispatch is available as a manual escape hatch
 #     (also used to seed the first image before any inputs change).
 #   * Build on the same self-hosted runner PR CI uses. BuildKit's persistent
@@ -19,7 +20,7 @@ name: XPU Docker Release
 #     this shared runner. Mirrors the same step in omni-xpu-ci.yaml.
 #   * Build and push only the immutable content tag ":img-<fp>", where
 #     <fp> is a 12-char sha256 of docker/xpu.Dockerfile +
-#     pyproject_xpu.toml. Then, in a separate step, promote that manifest
+#     pyproject_xpu.toml + docker/patches/sglang/*. Then, in a separate step, promote that manifest
 #     to ":latest" and ":dev-xpu-bmg-<YYYYMMDD>-<sha>" via
 #     `docker buildx imagetools create --tag <target> <source>`, which is
 #     a registry-side digest-preserving retag -- no layers re-upload, no
@@ -53,6 +54,7 @@ on:
     branches: [main]
     paths:
       - "docker/xpu.Dockerfile"
+      - "docker/patches/sglang/**"
       - "pyproject_xpu.toml"
   workflow_dispatch:
 
@@ -89,7 +91,7 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          fp=$(sha256sum docker/xpu.Dockerfile pyproject_xpu.toml | sha256sum | cut -c1-12)
+          fp=$(sha256sum docker/xpu.Dockerfile pyproject_xpu.toml docker/patches/sglang/* | sha256sum | cut -c1-12)
           echo "TAG_FP=img-${fp}" >> "$GITHUB_ENV"
           echo "TAG_DATED=dev-xpu-bmg-$(date -u +%Y%m%d)-${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
 

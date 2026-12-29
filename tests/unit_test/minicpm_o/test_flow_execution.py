@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
 import pytest
@@ -13,7 +14,10 @@ from sglang_omni.models.minicpm_o.components.token2wav.dit import DiT, DiTState
 from sglang_omni.models.minicpm_o.components.token2wav.fixed_packed import (
     build_fixed_packed_layout,
 )
-from sglang_omni.models.minicpm_o.components.token2wav.flow import CausalConditionalCFM
+from sglang_omni.models.minicpm_o.components.token2wav.flow import (
+    CausalConditionalCFM,
+    CausalMaskedDiffWithXvec,
+)
 from sglang_omni.models.minicpm_o.components.token2wav.flow_cuda_graph import (
     CapturedPackedFlowGraph,
     FlowCudaGraphRunner,
@@ -194,3 +198,45 @@ def test_flow_graph_replays_changed_inputs_and_falls_back(
         torch.testing.assert_close(actual, expected, atol=1e-3, rtol=1e-3)
     assert runner.graph_replays == 30
     assert runner.graph_misses == 1
+
+
+class UpsamplingEncoder(torch.nn.Module):
+    """Repeats each token embedding up_rate times; enough geometry for the flow's frame mask."""
+
+    def __init__(self, width: int, up_rate: int) -> None:
+        super().__init__()
+        self.output_dim = width
+        self.pre_lookahead_layer = SimpleNamespace(pre_lookahead_len=0)
+        self.up_layer = SimpleNamespace(stride=up_rate)
+
+    def forward(
+        self, embedded: torch.Tensor, lengths: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return embedded.repeat_interleave(self.up_layer.stride, dim=1), lengths
+
+
+def test_flow_key_lengths_match_its_frame_mask() -> None:
+    torch.manual_seed(0)
+    flow = CausalMaskedDiffWithXvec(
+        UpsamplingEncoder(8, 2),
+        MagicMock(),
+        input_size=8,
+        output_size=4,
+        spk_embed_dim=4,
+        vocab_size=16,
+    )
+    flow.decoder.forward = MagicMock(return_value=(torch.zeros(3, 4, 18), None))
+    prompt_lengths, token_lengths = torch.tensor([2, 3, 1]), torch.tensor([4, 6, 2])
+    flow.inference(
+        torch.randint(0, 16, (3, 6)),
+        token_lengths,
+        torch.randint(0, 16, (3, 3)),
+        prompt_lengths,
+        torch.randn(3, 6, 4),
+        torch.randn(3, 4),
+        n_timesteps=1,
+    )
+    arguments = flow.decoder.forward.call_args.kwargs
+    mask_lengths = arguments["mask"].squeeze(1).bool().sum(dim=1).tolist()
+    assert arguments["key_lengths"] == mask_lengths == [12, 18, 6]
+    assert arguments["packed_valid_frames"] == 2 * sum(mask_lengths)

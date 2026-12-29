@@ -36,6 +36,8 @@ The other places a version lives:
 | `.github/workflows/*.yaml` | Every `image:` line, pinned by digest |
 | `docker/cpu.Dockerfile` | `SGLANG_IMAGE` (digest of the new tag's `-xeon` manifest) |
 | `docker/xpu.Dockerfile` | `SGLANG_XPU_BRANCH` (the tag); SGLang's XPU manifest pins the `sglang-kernel-xpu` wheel |
+| `docker/patches/sglang` | SGLang fixes applied on top of `SGLANG_XPU_BRANCH`; when the tag moves, re-check each patch against its README row and drop the ones the new tag contains |
+| `XPU_FUSED_SDPA_FIXED_TORCH_VERSION` in `sglang_omni/platforms/xpu.py` | The torch release whose oneDNN fixes the fused XPU SDPA kernel; once `docker/xpu.Dockerfile` and `pyproject_xpu.toml` pin that torch or later, remove the workaround: the XPU `prepare_worker_process` override, `prefers_unmasked_attention` with the DiT `key_lengths` path, and the attention kernel workaround section of `docs/other_platforms/installation_xpu.md` |
 | `pyproject_cpu.toml`, `pyproject_xpu.toml`, `scripts/cpu/install_cpu.sh`, `scripts/xpu/install_xpu.sh` | The verified SGLang tag; the provider pyprojects cannot pin `sglang` because every wheel pulls CUDA torch |
 | `docs/get_started/installation.md`, `docs/other_platforms/installation_cpu.md`, `docs/other_platforms/installation_xpu.md`, `docs/basic_usage/tts.md`, `docs/cookbook/*.md`, model READMEs | Version names in install instructions |
 | Comments in `sglang_omni/` | Never name a version; state the invariant the code relies on so the text survives the next bump |

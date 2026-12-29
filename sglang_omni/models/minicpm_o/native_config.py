@@ -152,7 +152,7 @@ class MiniCPMODuplexSpeech(BaseModel):
     n_timesteps: int = Field(default=5, ge=1)
     enable_fused_qkv: bool = False
     enable_chunk_cuda_graph: bool = True
-    "Replay the flow's chunk loop from CUDA graphs captured at startup; false decodes every chunk eagerly."
+    "Replay the flow's chunk loop from CUDA or XPU graphs captured at startup; false decodes every chunk eagerly."
     enable_chunk_npu_graph: bool = False
     "Replay FP32 flow chunks on Ascend from graphs captured at startup."
     chunk_npu_graph_max_streams: int = Field(default=1, ge=1, le=4)

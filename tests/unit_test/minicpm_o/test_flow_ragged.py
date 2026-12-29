@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -12,6 +15,8 @@ import numpy as np
 import pytest
 import torch
 
+from sglang_omni.models.minicpm_o.components.token2wav import flow as flow_module
+from sglang_omni.models.minicpm_o.components.token2wav import vocoder as vocoder_module
 from sglang_omni.models.minicpm_o.components.token2wav.conformer import (
     UpsampleConformerEncoderV2,
 )
@@ -481,6 +486,92 @@ def record_pre_trim_flow_caches(
 
     vocoder.flow.inference_chunks = wrapped
     return recorded
+
+
+class RecordingGraphBackend:
+    """Device graph backend stand-in for CPU: capture runs the chunk once and hands out a replayable mock."""
+
+    def graph_pool_handle(self) -> None:
+        return None
+
+    @contextmanager
+    def capture(self, pool: None = None) -> Iterator[Mock]:
+        yield Mock()
+
+
+def test_forwards_outside_the_captured_graphs_run_eagerly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """More streams or a longer history than any graph holds decode eagerly, as the flow does without graphs."""
+    vocoder = tiny_token2wav()
+    eager = copy.deepcopy(vocoder.flow)
+    backend = RecordingGraphBackend()
+    platform = Mock()
+    platform.get_device_graph_backend.side_effect = lambda device: (
+        backend if device == vocoder.device else None
+    )
+    monkeypatch.setattr(vocoder_module, "current_platform", platform)
+    monkeypatch.setattr(flow_module, "current_platform", platform)
+    with torch.inference_mode():
+        # Two streams within the history capacity, one past it after three chunks.
+        speakers, caches = warmed_caches(vocoder.flow, [1, 1, 3])
+        prompt = SpeakerPrompt(
+            prompt_tokens=random_token_ids(PROMPT_TOKENS, 0),
+            prompt_token_lengths=torch.tensor([PROMPT_TOKENS]),
+            speaker_embedding=speakers[0],
+            prompt_mel=prompt_mel(0),
+        )
+        frame_count = (WINDOW_TOKENS - vocoder.flow.pre_lookahead_len) * UP_RATE
+        # The CPU stream API takes no device, so side-stream warm-up runs on stand-ins.
+        cpu_streams = Mock()
+        cpu_streams.stream.side_effect = lambda stream: nullcontext()
+        with monkeypatch.context() as capture_patch:
+            capture_patch.setattr(
+                torch, "get_device_module", lambda device: cpu_streams
+            )
+            vocoder.capture_chunk_graphs(
+                prompt,
+                (caches[0], {}),
+                stream_counts=(1,),
+                frame_counts=(frame_count,),
+            )
+        (graph,) = vocoder.flow.decoder.chunk_graphs
+        history_counts = [
+            cache["estimator_attention_cache"].shape[4] for cache in caches
+        ]
+        assert history_counts[0] <= graph.history_capacity < history_counts[2]
+        replay = Mock(wraps=vocoder.flow.decoder.replay_chunk)
+        vocoder.flow.decoder.replay_chunk = replay
+
+        for rows in ([0, 1], [2]):
+            token_ids = [random_token_ids(WINDOW_TOKENS, 500 + row) for row in rows]
+            expected = eager.inference_chunks(
+                token_ids,
+                torch.cat([speakers[row] for row in rows]),
+                [clone(caches[row]) for row in rows],
+                [False] * len(rows),
+                N_TIMESTEPS,
+            )
+            actual = vocoder.flow.inference_chunks(
+                token_ids,
+                torch.cat([speakers[row] for row in rows]),
+                [clone(caches[row]) for row in rows],
+                [False] * len(rows),
+                N_TIMESTEPS,
+            )
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        replay.assert_not_called()
+
+        # A forward that fits replays the graph.
+        vocoder.flow.inference_chunks(
+            [random_token_ids(WINDOW_TOKENS, 600)],
+            speakers[0],
+            [clone(caches[0])],
+            [False],
+            N_TIMESTEPS,
+        )
+        assert replay.call_count == 1
+        assert replay.call_args.args[0] is graph
 
 
 @torch.inference_mode()
