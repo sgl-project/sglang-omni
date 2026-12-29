@@ -11,6 +11,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from sglang_omni.models.zonos3 import config as zonos3_config
 from sglang_omni.models.zonos3 import mixers
 from sglang_omni.models.zonos3.backbone_kernels import (
     mix_blocks,
@@ -18,6 +19,7 @@ from sglang_omni.models.zonos3.backbone_kernels import (
     select_experts,
     store_and_mix_values,
 )
+from sglang_omni.models.zonos3.config import Zonos3PipelineConfig
 from sglang_omni.models.zonos3.mixers import Zonos3GatedDeltaNet
 from sglang_omni.models.zonos3.sampling_kernels import (
     NO_CODE,
@@ -25,6 +27,7 @@ from sglang_omni.models.zonos3.sampling_kernels import (
     sample_code_rows,
 )
 from sglang_omni.models.zonos3.sglang_model import Zonos3SGLangModel
+from sglang_omni.utils import cpu as cpu_utils
 
 HIDDEN_SIZE = 64
 CODEBOOK_COUNT = 3
@@ -292,3 +295,28 @@ def test_cpu_decode_gives_the_kernels_contiguous_rows(
     for name in ("mixed_qkv", "a", "b"):
         assert recorded[name].is_contiguous()
     assert recorded["gate"].shape == recorded["states"].shape
+
+
+@pytest.mark.parametrize(
+    ("node_cores", "expected"),
+    [(128, {"OMP_NUM_THREADS": "32"}), (8, {"OMP_NUM_THREADS": "2"}), (None, {})],
+)
+def test_cpu_stages_share_the_node_between_their_openmp_teams(
+    monkeypatch: pytest.MonkeyPatch, node_cores: int | None, expected: dict[str, str]
+) -> None:
+    monkeypatch.setattr(
+        zonos3_config,
+        "current_platform",
+        SimpleNamespace(
+            is_cpu=lambda: node_cores is not None,
+            get_process_thread_budget=lambda: node_cores,
+        ),
+    )
+    monkeypatch.setattr(cpu_utils, "effective_cpu_count", lambda: 512)
+    config = Zonos3PipelineConfig(model_path="Zyphra/ZONOS3-Mini")
+
+    for stage_name in ("preprocessing", "tts_engine", "vocoder"):
+        assert config.resolved_stage_env_defaults(stage_name) == expected
+
+    config.stage_named("vocoder").env = {"OMP_NUM_THREADS": "7"}
+    assert config.resolved_stage_env_defaults("vocoder")["OMP_NUM_THREADS"] == "7"
