@@ -398,6 +398,7 @@ let hasSpeechText = false;
 let dictationId = 0, pendingDictation = null;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
+let resumeQuestionOpen = false;
 let firstTaskSubtitle = false;
 let confirmationId = null, draftTarget = null;
 let browserSession = false, nativeControls = false;
@@ -498,11 +499,12 @@ function clearSubtitle() {
   subtitleTimer = null;
   subtitleRevision++;
   pendingQuestionId = null;
+  resumeQuestionOpen = false;
   $("subtitle").hidden = true;
   $("subtitleText").textContent = "";
   showPlaceholder();
 }
-function showSubtitle(text, kind, id = null) {
+function showSubtitle(text, kind, id = null, resume = false) {
   if (typeof text !== "string" || !text.trim() || ended) return;
   if (kind !== "final" && (!taskActive || subtitlesBlocked || $("confirm").style.display === "block")) return;
   if (pendingQuestionId !== null && kind !== "question") return;
@@ -524,6 +526,9 @@ function showSubtitle(text, kind, id = null) {
   if (kind === "question") {
     if (pendingDictation) pendingDictation.submitted = null;
     pendingQuestionId = id;
+    resumeQuestionOpen = resume;
+    // The resume question takes over the gateway's pause notice. A separate front error has no code.
+    if (resume && $("taskResult").errorCode) setResult(() => "");
     showPlaceholder();
     setTaskState("waiting", () => texts.waitingForAnswer);
   } else {
@@ -566,7 +571,8 @@ function setTaskState(state, label) {
   showText($("taskState"), label);
   $("taskState").dataset.state = state;
 }
-function setResult(text) {
+function setResult(text, errorCode = null) {
+  $("taskResult").errorCode = errorCode;
   showText($("taskResult"), text);
   $("taskResult").hidden = !text();
 }
@@ -627,6 +633,9 @@ function completedLabel() {
 }
 function listeningLabel() {
   return taskActive ? texts.listeningActionsOnHold : texts.listening;
+}
+function pausedListeningLabel() {
+  return texts.listeningPaused;
 }
 function finishTask(state, label, result = () => "", keepSpeech = false) {
   clearSubtitle();
@@ -893,8 +902,10 @@ ws.onmessage = (message) => {
     if (nativeControls) showDesktopMicState(e);
     if (!e.active && !e.pending && pendingSpeech) {
       pendingSpeech = false;
-      showText($("voiceState"), () => texts.listeningPaused);
+      showText($("voiceState"), pausedListeningLabel);
       if ($("heard").textContent === "…") showText($("heard"), () => "—");
+    } else if (e.active && !e.pending && $("voiceState").shownText === pausedListeningLabel) {
+      showText($("voiceState"), () => texts.waitingForCommand);
     }
   }
   if (e.type === "mic_control") {
@@ -956,7 +967,7 @@ ws.onmessage = (message) => {
       return;
     }
     if (e.kind === "progress" || e.kind === "question") {
-      showSubtitle(e.text, e.kind, e.id);
+      showSubtitle(e.text, e.kind, e.id, e.resume);
       if (taskActive && !subtitlesBlocked && typeof e.text === "string") caption(() => texts.modelSaid(e.text), "front");
     }
     return;
@@ -1128,9 +1139,10 @@ ws.onmessage = (message) => {
       finishPending("failed", () => friendlyMessage(e.message));
     }
     if (terminal || pendingQuestionId === null) clearSubtitle();
+    const repeatedPause = resumeQuestionOpen && e.terminal === false && e.code;
     // A transcription error can occur while another task is still running.
     if (terminal || !hasLiveWork) finishTask("failed", () => texts.failed, () => friendlyMessage(e.message) || texts.tryAgain);
-    else setResult(() => texts.failedBecause(friendlyMessage(e.message)));
+    else if (!repeatedPause) setResult(() => texts.failedBecause(friendlyMessage(e.message)), e.code);
     showText($("voiceState"), () => texts.errorOccurred);
     pendingSpeech = false;
   }
