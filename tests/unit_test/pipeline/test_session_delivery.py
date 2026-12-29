@@ -176,6 +176,29 @@ def test_an_interruption_drops_what_its_turn_still_holds(pacer):
     assert pacer.release(103.0) == [(unnumbered_audio, 3300)]
 
 
+def test_interrupt_preserves_input_receipts_for_the_same_turn(
+    pacer: DeliveryPacer,
+) -> None:
+    """Interrupting a reply also discarded receipts for inputs carrying its turn."""
+    first_receipt = replace(confirmation(0, 0), turn=1)
+    final_receipt = replace(confirmation(1, 200), turn=1, eos=True)
+    next_turn_audio = audio(0, turn=2)
+    interruption = control("turn.interrupted", turn=1)
+    pacer.offer(first_receipt, 20)
+    pacer.unsent.extend(pacer.release(100.0))
+    pacer.offer(audio(0), 3300)
+    pacer.offer(final_receipt, 30)
+    pacer.offer(next_turn_audio, 3300)
+
+    assert pacer.offer(interruption, 10) == 3300
+    assert list(pacer.unsent) == [(first_receipt, 20)]
+    assert pacer.release(100.0) == [
+        (final_receipt, 30),
+        (next_turn_audio, 3300),
+        (interruption, 10),
+    ]
+
+
 def test_a_pause_returns_unsent_audio_and_resumes_the_same_pcm_in_order(pacer):
     parts = [bytes([value]) * 3200 for value in range(1, 5)]
     for index, payload in enumerate(parts[:3]):
