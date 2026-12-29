@@ -2,15 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
 
@@ -24,9 +27,16 @@ func TestStorageLibraryExportImport(t *testing.T) {
 	useKeys(t, source)
 	a, _, tt := newTestApp(t)
 	a.updateSettings(func(s *settings.Settings) {
+		s.General.MainLanguage = "zh"
 		s.Providers.LLM = []settings.Provider{{ID: "openai"}, {ID: "codex"}, {ID: "custom-2"}}
 		s.Providers.ASR = []settings.Provider{{ID: "openai"}}
 	})
+	if err := a.lib.store.Dictionary().Put(context.Background(), store.Term{ID: "round-trip-term", Term: "RoundTrip", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.lib.store.History().Put(context.Background(), store.Entry{ID: "round-trip-history", Kind: store.KindTranscribe, CreatedAt: time.Now(), Result: "round trip"}); err != nil {
+		t.Fatal(err)
+	}
 	file := filepath.Join(t.TempDir(), "Voxt.voxtlibrary")
 	oldSave, oldOpen, oldRelaunch := chooseExportFile, chooseLibraryFile, appRelaunch
 	chooseExportFile = func(_ *app, _, _ string, then func(string)) { then(file) }
@@ -82,6 +92,7 @@ func TestStorageLibraryExportImport(t *testing.T) {
 	}
 	b, _, tt := newTestApp(t)
 	b.updateSettings(func(s *settings.Settings) {
+		s.General.MainLanguage = "en"
 		s.Providers.LLM = []settings.Provider{{ID: "openai", Endpoint: "https://example.org/v1"}}
 		s.Providers.ASR = []settings.Provider{{ID: "openai"}}
 	})
@@ -116,6 +127,17 @@ func TestStorageLibraryExportImport(t *testing.T) {
 	target := &memKeys{m: map[string]string{"llm.openai": "keep-local"}}
 	useKeys(t, target)
 	restored, _, _ := newTestAppIn(t, dir)
+	if restored.prefs.General.MainLanguage != "zh" {
+		t.Fatal("the import did not restore the exported settings")
+	}
+	terms, err := restored.lib.store.Dictionary().List(context.Background(), "")
+	if err != nil || len(terms) != 1 || terms[0].Term != "RoundTrip" {
+		t.Fatalf("the import did not restore the dictionary: %v %+v", err, terms)
+	}
+	entry, err := restored.lib.store.History().Get(context.Background(), "round-trip-history")
+	if err != nil || entry.Result != "round trip" {
+		t.Fatalf("the import did not restore history: %v", err)
+	}
 	restored.keyMasks["llm.custom"] = "unrelated"
 	keys.Values["llm.codex"], keys.Values["llm.deepseek"] = "not-a-key", "unconfigured"
 	restored.importLibraryKeys(keys)
