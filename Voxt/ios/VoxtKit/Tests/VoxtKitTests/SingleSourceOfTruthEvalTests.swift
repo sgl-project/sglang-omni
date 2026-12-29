@@ -1171,4 +1171,52 @@ struct SingleSourceOfTruthEvalTests {
         _ = app.applyCodexAuthResult(CodexAuthResult(item: "tok", email: "user@test.com", accountID: "acct-1"))
         #expect(app.settings.languageModel.preset == "openai")
     }
+
+    @Test @MainActor
+    func speechAndLanguageModelShortValuesNeverFallbackToDefaultOrProviderName() async throws {
+        let dir = scratchDirectory()
+        let suite = "voxt.nofallback.display.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let channel = DictationChannel(directory: dir.appendingPathComponent("channel"), name: "test.nofallback.\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let keys = MemoryKeyStore()
+        let app = AppModel(core: DualTestCore(), keys: keys, recorder: FakeRecorder(), directory: dir, saveDelay: .zero, channel: channel, defaults: defaults, microphoneAllowed: { true })
+        await app.loadCatalogues()
+
+        // 1. Local speech engines display concrete local model names.
+        app.settings.speech.engine = .onDevice
+        app.settings.speech.localModel = .appleSpeech
+        #expect(app.speechModelShortValue == L("Apple Speech"))
+        app.settings.speech.engine = SpeechEngineKind.localANE
+        #expect(app.speechModelShortValue == L("Qwen3-ASR 1.7B (ANE)"))
+
+        // 2. Remote speech with key + concrete model -> shows exact model ID.
+        app.settings.speech.engine = SpeechEngineKind.remote
+        app.settings.speech.preset = "soniox"
+        try keys.setKey("sk-soniox", for: KeyAccount.speech("soniox"))
+        app.settings.speech.model = "stt-rt-v6"
+        #expect(app.speechModelShortValue == "stt-rt-v6")
+
+        // 3. Remote speech with key + EMPTY model -> MUST show Not configured (NEVER "Soniox" or defaultModel).
+        app.settings.speech.model = ""
+        #expect(app.speechModelShortValue == L("Not configured"))
+        app.syncExperimentalKeyboardMicConfig()
+        #expect(channel.experimentalMicConfig()?.speechModel == "")
+
+        // 4. Remote LLM with key + concrete model -> shows exact model ID.
+        app.settings.transcribe.cleanup = true
+        app.settings.languageModel.preset = "openai"
+        try keys.setKey("sk-openai", for: KeyAccount.languageModel("openai"))
+        app.settings.languageModel.model = "gpt-6-luna"
+        #expect(app.pipelineLanguageName(.transcribe) == "gpt-6-luna")
+
+        // 5. Remote LLM with key + EMPTY model -> MUST show Not configured (NEVER provider name or defaultModel).
+        app.settings.languageModel.model = ""
+        #expect(app.pipelineLanguageName(.transcribe) == L("Not configured"))
+        app.syncExperimentalKeyboardMicConfig()
+        #expect(channel.experimentalMicConfig()?.llmModel == "")
+    }
 }

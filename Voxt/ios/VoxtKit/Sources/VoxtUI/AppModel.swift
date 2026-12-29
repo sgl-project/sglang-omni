@@ -4130,9 +4130,7 @@ public final class AppModel: ObservableObject {
                 : settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines))
             : ""
         let resolvedSpeechModel: String = speechConfigured
-            ? (settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? (sp?.defaultModel ?? "")
-                : settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines))
+            ? settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
             : ""
         let resolvedLLMBase: String = llmConfigured
             ? (settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -4140,9 +4138,7 @@ public final class AppModel: ObservableObject {
                 : settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines))
             : ""
         let resolvedLLMModel: String = llmConfigured
-            ? (settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? (lp?.defaultModel ?? "")
-                : settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines))
+            ? settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
             : ""
         let speechLang: String? = settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
         let terms = settings.activeTerms.map(\.term)
@@ -4316,12 +4312,35 @@ public final class AppModel: ObservableObject {
                 return settings.speech.localCleanupModel.name
             }
             if settings.speech.engine == .localANE {
-                return isActiveLanguageModelConfigured ? (settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? llmDisplayName : settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)) : L("Not configured")
+                guard isActiveLanguageModelConfigured else { return L("Not configured") }
+                let id = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                return id.isEmpty ? L("Not configured") : id
             }
         }
         guard isActiveLanguageModelConfigured else { return L("Not configured") }
         let id = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        return id.isEmpty ? llmDisplayName : id
+        return id.isEmpty ? L("Not configured") : id
+    }
+
+    /// Concrete model ID for Settings rows (zero fallback to preset defaultModel or provider name).
+    public var speechModelShortValue: String {
+        switch settings.speech.engine {
+        case .onDevice:
+            switch settings.speech.effectiveLocalModel {
+            case .appleSpeech:
+                return L("Apple Speech")
+            case .qwen3ASR17BANE:
+                return L("Qwen3-ASR 1.7B (ANE)")
+            }
+        case .localANE:
+            return L("Qwen3-ASR 1.7B (ANE)")
+        case .local:
+            return settings.speech.localRecognition.name
+        case .remote:
+            guard isActiveSpeechModelConfigured else { return L("Not configured") }
+            let id = settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return id.isEmpty ? L("Not configured") : id
+        }
     }
 
     /// Short display label for the currently selected speech recognition engine.

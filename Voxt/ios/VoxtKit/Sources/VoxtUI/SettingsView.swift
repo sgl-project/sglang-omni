@@ -54,7 +54,7 @@ struct SettingsView: View {
 
     private var showAISection: Bool {
         Self.showsAISection(query: query)
-            || matches(model.speechDisplayName, llmShortValue)
+            || matches(model.speechDisplayName, model.speechModelShortValue, llmShortValue)
     }
 
     private var showIntegrationsSection: Bool {
@@ -197,7 +197,7 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings.providers")
                     }
 
-                    if matches(L("Speech models"), model.speechDisplayName, "asr", "whisper", "soniox", "语音") {
+                    if matches(L("Speech models"), model.speechDisplayName, model.speechModelShortValue, "asr", "whisper", "soniox", "语音") {
                         let locked = model.isScopeLocked(.speechModel)
                         Button {
                             VoxtHaptics.selection()
@@ -207,7 +207,7 @@ struct SettingsView: View {
                                 VoxtSettingRow(
                                     title: L("Speech models"),
                                     subtitle: query.isEmpty ? nil : L("Models / Speech recognition"),
-                                    value: model.speechDisplayName
+                                    value: model.speechModelShortValue
                                 )
                                 Image(systemName: locked ? "lock.fill" : "chevron.up.chevron.down")
                                     .font(.system(size: 11, weight: .semibold))

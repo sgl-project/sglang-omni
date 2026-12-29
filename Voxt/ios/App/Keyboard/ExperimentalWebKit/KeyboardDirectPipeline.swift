@@ -32,7 +32,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
     private var onStarted: (@MainActor () -> Void)?
     private var onNoisyEnvironment: (@MainActor () -> Void)?
     private var onAvailabilityChanged: (@MainActor () -> Void)?
-    private var streamHighPass = PCM16HighPassFilter(sampleRate: 16_000, cutoffHz: 100)
+    private var streamHighPass = PCM16ButterworthHPF(sampleRate: 16_000, cutoffHz: 140)
     private var liveNoiseMonitor = LiveNoiseMonitor()
     private var activeConfig: ExperimentalKeyboardMicConfig?
     private var activeLLMKey: String = ""
@@ -956,6 +956,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 wsMs = outcome.wsConnectMs
                 turns = outcome.completedTurns
                 fallbackReason = outcome.fallbackReason
+                gainDB = outcome.appliedGainDB
                 if let streamed = outcome.text, !streamed.isEmpty {
                     streamedResult = Self.joinTranscripts(carriedTranscript, streamed)
                     path = hasResumedPrefix ? "realtime_resumed" : "realtime"
@@ -1158,7 +1159,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 audioStats = stats
                 channelRef?.appendKeyboardDiagnostic(
                     event: "kb.webkit.audio",
-                    detail: "\(stats.summary) rawMs=\(rawDurMs) startMs=\(startDelayMs) gainDB=+0.0 hpf=stream\(hasResumedPrefix ? " resumed=true" : "")"
+                    detail: "\(stats.summary) rawMs=\(rawDurMs) startMs=\(startDelayMs) gainDB=\(String(format: "%+.1f", gainDB)) hpf=140Hz_bw4_stream\(hasResumedPrefix ? " resumed=true" : "")"
                 )
             }
             channelRef?.appendKeyboardDiagnostic(
