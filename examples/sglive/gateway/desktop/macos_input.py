@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import itertools
+import math
 import os
 import threading
 from collections.abc import Awaitable, Callable
@@ -89,6 +90,8 @@ DRAG_STEP_COUNT = 16
 DRAG_STEP_S = 0.01
 # How often a hold checks that it still has the window.
 HOLD_CHECK_S = 0.1
+# An app may still read the pointer after the release, for example to see where something was dropped.
+POINTER_RETURN_S = 0.1
 # Let a queued Stop cross the socket and focus changes land between typing chunks.
 TYPE_CHUNK_SLEEP_S = 0.05
 NATIVE_DISPATCH: ContextVar[list[int] | None] = ContextVar(
@@ -102,7 +105,103 @@ def mark_dispatch() -> None:
         times.append(monotonic_ns())
 
 
+class SharedPointer:
+    """The only pointer of the Mac. An action takes it from where the user has it, and it goes back there afterwards."""
+
+    def __init__(self) -> None:
+        # Where the user would have the pointer now; None while no action has it.
+        self.user_point: tuple[float, float] | None = None
+        self.agent_point: tuple[float, float] | None = None
+        # Where it was put back, which tells whether the user moved it since.
+        self.returned_point: tuple[float, float] | None = None
+        self.timer: asyncio.TimerHandle | None = None
+
+    @staticmethod
+    def location() -> tuple[float, float] | None:
+        event = Q.CGEventCreate(None)
+        if event is None:
+            return None
+        else:
+            x, y = Q.CGEventGetLocation(event)
+            return float(x), float(y)
+
+    def was_returned(self) -> bool:
+        """Whether the pointer is where it was put back, so the last place of the agent still counts for a scroll."""
+        point = self.location()
+        return (
+            self.returned_point is not None
+            and point is not None
+            and math.dist(point, self.returned_point) < 1
+        )
+
+    def follow_user(self) -> None:
+        point = self.location()
+        if point is None:
+            pass
+        elif self.user_point is None:
+            self.user_point = point
+        elif math.dist(point, self.agent_point) >= 1:
+            # The hand moved during the action, and that counts from where the user had the pointer.
+            self.user_point = (
+                self.user_point[0] + point[0] - self.agent_point[0],
+                self.user_point[1] + point[1] - self.agent_point[1],
+            )
+        else:
+            pass
+
+    def move(self, event: Q.CGEventRef) -> None:
+        """Called before each mouse event of an action is posted."""
+        kind = Q.CGEventGetType(event)
+        if kind in (Q.kCGEventMouseMoved, Q.kCGEventLeftMouseDown):
+            self.follow_user()
+        elif kind != Q.kCGEventLeftMouseDragged:
+            return
+        else:
+            pass
+        x, y = Q.CGEventGetLocation(event)
+        self.agent_point = float(x), float(y)
+        self.returned_point = None
+
+    def keep(self) -> None:
+        """The next action follows at once, so the pointer does not go back in between."""
+        if self.timer is not None:
+            self.timer.cancel()
+            self.timer = None
+        else:
+            pass
+
+    def give_back_soon(self) -> None:
+        self.keep()
+        if self.user_point is not None:
+            self.timer = asyncio.get_running_loop().call_later(
+                POINTER_RETURN_S, self.give_back
+            )
+        else:
+            pass
+
+    def give_back(self) -> None:
+        self.timer = None
+        is_held = Q.CGEventSourceButtonState(
+            Q.kCGEventSourceStateHIDSystemState, Q.kCGMouseButtonLeft
+        )
+        if not is_held:
+            self.follow_user()
+            # Note (Jiaxin Deng): a warp sends no event, so a menu that opened under the pointer stays open. Without the
+            # second call macOS ignores the mouse for a moment.
+            Q.CGWarpMouseCursorPosition(self.user_point)
+            Q.CGAssociateMouseAndMouseCursorPosition(True)
+            self.returned_point = self.user_point
+        else:
+            # The user holds something where the pointer is now.
+            pass
+        self.user_point = None
+
+
+shared_pointer = SharedPointer()
+
+
 def post(event: Q.CGEventRef) -> None:
+    shared_pointer.move(event)
     Q.CGEventSetIntegerValueField(event, Q.kCGEventSourceUserData, MARKER)
     if Q.CGEventGetType(event) in (
         Q.kCGEventLeftMouseDown,

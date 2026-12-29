@@ -8358,6 +8358,120 @@ def test_a_cancelled_click_releases_the_button(
     assert log == ["move", "down", "up"]
 
 
+@pytest.fixture
+def pointer(quartz_page, monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+    """The one pointer, which posted mouse events and warps move, as on a Mac. It starts where the user left it."""
+    quartz, post = macos_input.Q, macos_input.Q.CGEventPost
+    state = {"at": (700.0, 600.0), "warps": [], "wheels": []}
+
+    def deliver(tap: int, event: Q.CGEventRef) -> None:
+        post(tap, event)
+        if quartz.CGEventGetType(event) == quartz.kCGEventScrollWheel:
+            state["wheels"].append(state["at"])
+        else:
+            state["at"] = tuple(quartz.CGEventGetLocation(event))
+
+    def warp(point: tuple[float, float]) -> None:
+        state["at"] = point
+        state["warps"].append(point)
+
+    monkeypatch.setattr(quartz, "CGEventPost", deliver)
+    monkeypatch.setattr(quartz, "CGWarpMouseCursorPosition", warp)
+    monkeypatch.setattr(quartz, "CGAssociateMouseAndMouseCursorPosition", Mock())
+    monkeypatch.setattr(
+        macos_input.SharedPointer, "location", staticmethod(lambda: state["at"])
+    )
+    for name, value in vars(macos_input.SharedPointer()).items():
+        monkeypatch.setattr(macos_input.shared_pointer, name, value)
+    return state
+
+
+POINTER_ACTIONS = [
+    {"action": "click", "x": 500, "y": 500},
+    {"action": "drag", "x": 100, "y": 200, "to_x": 900, "to_y": 600},
+    {"action": "scroll", "x": 900, "y": 500, "dy": 300},
+]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize("moved", [(0, 0), (30, -20)])
+@pytest.mark.parametrize("action", POINTER_ACTIONS)
+def test_an_action_gives_the_pointer_back_to_the_user(
+    quartz_page, pointer, monkeypatch: pytest.MonkeyPatch, action: dict, moved
+) -> None:
+    """What the hand moved meanwhile counts from where the user had the pointer."""
+    page, target, log = quartz_page
+    sleep = asyncio.sleep
+
+    async def sleep_while_the_user_moves(seconds: float) -> None:
+        await sleep(seconds)
+        if seconds == macos_input.HOVER_S:
+            pointer["at"] = pointer["at"][0] + moved[0], pointer["at"][1] + moved[1]
+
+    monkeypatch.setattr(asyncio, "sleep", sleep_while_the_user_moves)
+
+    async def run() -> None:
+        await page.act(target, action)
+        assert not pointer["warps"], "the action does not wait for the way back"
+        await REAL_SLEEP(2 * macos_input.POINTER_RETURN_S)
+
+    asyncio.run(run())
+    assert pointer["warps"] == [(700 + moved[0], 600 + moved[1])]
+    assert pointer["at"] == (700 + moved[0], 600 + moved[1])
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_the_pointer_stays_with_the_agent_between_actions_that_follow_at_once(
+    quartz_page, pointer
+) -> None:
+    page, target, _ = quartz_page
+
+    async def run() -> None:
+        for action in POINTER_ACTIONS:
+            await page.act(target, action)
+        assert not pointer["warps"]
+        await REAL_SLEEP(2 * macos_input.POINTER_RETURN_S)
+
+    asyncio.run(run())
+    assert pointer["warps"] == [(700, 600)]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_the_pointer_stays_where_the_user_holds_something(
+    quartz_page, pointer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page, target, _ = quartz_page
+
+    async def run() -> None:
+        await page.act(target, POINTER_ACTIONS[0])
+        monkeypatch.setattr(
+            macos_input.Q, "CGEventSourceButtonState", lambda state, button: True
+        )
+        await REAL_SLEEP(2 * macos_input.POINTER_RETURN_S)
+
+    asyncio.run(run())
+    assert not pointer["warps"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize("user_moves", [False, True])
+def test_a_scroll_without_a_place_goes_where_the_agent_clicked(
+    quartz_page, pointer, user_moves: bool
+) -> None:
+    page, target, _ = quartz_page
+
+    async def run() -> dict:
+        await page.act(target, POINTER_ACTIONS[0])
+        await REAL_SLEEP(2 * macos_input.POINTER_RETURN_S)
+        if user_moves:
+            pointer["at"] = (20.0, 30.0)
+        return await page.act(target, {"action": "scroll", "dy": 300})
+
+    place = (20, 30) if user_moves else (50, 50)
+    assert asyncio.run(run())["desktop_point"] == place
+    assert pointer["wheels"] == [place]
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 def test_a_user_who_takes_over_during_the_hover_prevents_the_click(
     quartz_page, monkeypatch: pytest.MonkeyPatch

@@ -39,6 +39,7 @@ from gateway.desktop.macos_input import (
     mark_dispatch,
     modifier_flags,
     scroll,
+    shared_pointer,
     type_characters,
     window_frames,
 )
@@ -1092,14 +1093,14 @@ class DesktopPage:
 
     @staticmethod
     def pointer_location() -> tuple[float, float] | None:
-        event = Q.CGEventCreate(None)
-        if event is None:
-            return None
-        x, y = Q.CGEventGetLocation(event)
-        return float(x), float(y)
+        """Where the user has the pointer, or the last place of the agent while the user has not moved it since."""
+        if shared_pointer.was_returned():
+            return shared_pointer.agent_point
+        else:
+            return shared_pointer.location()
 
     def pointer_position(self, target: Target) -> tuple[float, float] | None:
-        """Return the actual pointer location only when the captured display contains it."""
+        """Return the pointer location only when the captured display contains it."""
         point = self.pointer_location()
         return point if point is not None and target.contains(point) else None
 
@@ -1760,6 +1761,7 @@ class DesktopPage:
             raise PlaywrightError("Another native action is in progress")
         self.action_generation += 1
         self.dispatching = True
+        shared_pointer.keep()
         times = []
         token = NATIVE_DISPATCH.set(times)
         entered = time.monotonic_ns()
@@ -1775,6 +1777,7 @@ class DesktopPage:
             }
             self.action_generation += 1
             self.dispatching = False
+            shared_pointer.give_back_soon()
 
     async def _act(
         self,
@@ -2308,10 +2311,15 @@ class DesktopPage:
             elif kind == "scroll":
                 if "x" in action:
                     point = target.point(action["x"], action["y"])
+                else:
+                    point = self.pointer_position(target)
+                if "x" in action or (
+                    point is not None and shared_pointer.was_returned()
+                ):
                     await hover(*point)
                     await still_ours()
                 else:
-                    point = self.pointer_position(target)
+                    pass
                 scroll(action["dy"])
                 return {"execution_method": "pointer", "desktop_point": point}
             else:
