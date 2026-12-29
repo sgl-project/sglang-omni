@@ -1709,7 +1709,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and not self.declined
                             and not self.has_refused
                             and not self.irreversible
-                            and step < MAX_STEPS
+                            and step + 1 < MAX_STEPS
                         ):
                             # Re-read the screen and ask for a different approach, without
                             # repeating an irreversible action that already happened.
@@ -1751,7 +1751,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 or "The model could not complete the task."
                             )
                             await self.emit(
-                                {"type": "done", "status": "failed", "answer": answer}
+                                {
+                                    "type": "done",
+                                    "status": "failed",
+                                    "answer": answer,
+                                    "reason": "cannot",
+                                }
                             )
                             return None
                         if (

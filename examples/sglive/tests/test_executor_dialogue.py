@@ -1498,6 +1498,7 @@ def test_a_give_up_stops_after_two_retries(monkeypatch: pytest.MonkeyPatch) -> N
         "type": "done",
         "status": "failed",
         "answer": "I cannot finish this task.",
+        "reason": "cannot",
     }
     assert sum("previous attempt failed" in prompt for prompt in prompts) >= 1
     assert len(agent.metrics) == 0
@@ -1586,6 +1587,7 @@ def test_cannot_is_retried_twice_and_then_fails_with_the_model_reason(
         "type": "done",
         "status": "failed",
         "answer": "找不到按钮",
+        "reason": "cannot",
     }
 
 
@@ -1697,15 +1699,23 @@ def test_retry_progress_and_failure_are_visible_and_spoken(
     assert speech_text_for_event(events[-1]) == ("done", "找不到按钮")
 
 
-def test_no_steps_left_does_not_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("max_steps,expected_prompts", [(1, 1), (2, 2), (3, 3)])
+def test_no_steps_left_does_not_retry(
+    monkeypatch: pytest.MonkeyPatch, max_steps: int, expected_prompts: int
+) -> None:
     agent, prompts, closed = line_executor(monkeypatch, ["cannot 找不到按钮"] * 3)
-    patch_all(monkeypatch, "executor", "MAX_STEPS", 3)
+    patch_all(monkeypatch, "executor", "MAX_STEPS", max_steps)
     agent.may_act.set()
 
     assert asyncio.run(agent.run("继续")) is None
-    assert len(prompts) == 3
+    assert len(prompts) == expected_prompts
     events = [call.args[0] for call in agent.emit.await_args_list]
-    assert sum(event.get("kind") == "progress" for event in events) == 2
+    assert [event for event in events if event["type"] == "done"][-1] == {
+        "type": "done",
+        "status": "failed",
+        "answer": "找不到按钮",
+        "reason": "cannot",
+    }
 
 
 def test_retry_prompt_says_to_say_not_found_instead_of_substituting(
@@ -1766,4 +1776,5 @@ def test_native_and_xml_cannot_tools_fail_with_the_model_reason(
             "type": "done",
             "status": "failed",
             "answer": "找不到按钮",
+            "reason": "cannot",
         }
