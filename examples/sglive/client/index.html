@@ -392,7 +392,7 @@ let hasSpeechText = false;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
 let confirmationId = null, draftTarget = null;
-let nativeControls = false;
+let browserSession = false, nativeControls = false;
 // note (Haoling Pu): a working microphone picks up some noise even in a quiet room, so samples that are all exactly zero mean a muted or virtual device.
 const SILENT_AFTER_SECONDS = 3;
 let wantedMicrophoneId = localStorage.microphone;
@@ -817,8 +817,10 @@ function disconnect() {
   releaseMic();
   ended = true;
   stopPlayback();
-  finishPending("cancelled", () => texts.sessionDisconnected);
-  if (taskActive) finishTask("stopped", () => texts.sessionEnded, () => texts.unfinishedStopped);
+  // A browser task can outlive the page that started it.
+  finishPending(browserSession ? "uncertain" : "cancelled", () => texts.sessionDisconnected);
+  if (taskActive && browserSession) finishTask("uncertain", () => texts.sessionEnded, () => texts.statuses.uncertain);
+  else if (taskActive) finishTask("stopped", () => texts.sessionEnded, () => texts.unfinishedStopped);
   $("confirm").style.display = "none";
   showText($("status"), () => texts.connectionClosed);
   $("status").dataset.state = "offline";
@@ -847,6 +849,7 @@ ws.onopen = () => {
 ws.onmessage = (message) => {
   if (ended) return;
   const e = JSON.parse(message.data);
+  if (e.type === "ready") browserSession = e.screen === "browser";
   if (e.type === "session_state") {
     if (e.connected) updateAgentPoint(e.px);
     else clearAgentPoint();

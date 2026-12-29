@@ -490,6 +490,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             return
         if event["type"] == "task":
             self.task_event = event
+        elif event["type"] in ("done", "stopped", "declined") or event.get("terminal"):
+            self.task_event = None
         else:
             pass
         if self.bar and event["type"] not in (
@@ -704,8 +706,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             )
             event = {**event, "summary": self.summary()}
         elif event["type"] == "action_text":
-            action = event["action"]
-            self.memory.replace_action(f"{action['action']} {action['text']}"[:200])
+            description = action_words(event["action"])[:200]
+            self.memory.replace_action(description)
+            if self.task_actions:
+                self.task_actions[-1] = description
+            else:
+                pass
         elif event["type"] == "assistant_message":
             if self.task_progress is not None and event.get("kind") == "progress":
                 self.task_progress.record_update(event["text"])

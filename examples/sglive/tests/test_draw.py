@@ -26,7 +26,7 @@ from gateway.session.gateway import Gateway
 from patching import patch_all
 from PIL import Image, ImageDraw
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import async_playwright
+from playwright.async_api import Page, async_playwright
 
 PAGE = """<body style="margin:0"><canvas id=c width=1280 height=700 style="display:block;touch-action:none"></canvas>
 <button id=send style="position:absolute;left:0;top:720px;width:200px;height:60px">Send</button><script>
@@ -74,6 +74,35 @@ def script(monkeypatch: pytest.MonkeyPatch, *replies: str) -> list[tuple[str, st
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     patch_all(monkeypatch, "executor", "STYLE", "line")
     return requests
+
+
+def test_drag_along_canvas_edge_leaves_a_continuous_line() -> None:
+    """A horizontal drag used to leave the canvas and skip most of the bottom row."""
+
+    async def check(page: Page, gateway: Gateway) -> None:
+        executor = gateway.executor
+        await executor.execute(executor.read_action("drag 250 874 750 874 Pencil"))
+        assert await page.evaluate(
+            "pen.getImageData(320, 699, 640, 1).data.every((value, i) => i % 4 !== 3 || value > 0)"
+        )
+
+    on_page(check)
+
+
+def test_short_drag_from_a_narrow_handle_starts_native_drop() -> None:
+    """Moving straight to a nearby drop target can miss the browser's drag threshold."""
+
+    async def check(page: Page, gateway: Gateway) -> None:
+        await page.set_content(
+            """<div id="handle" draggable="true" style="position:absolute;left:638px;top:380px;width:4px;height:40px"></div>
+            <div id="target" style="position:absolute;left:642px;top:380px;width:80px;height:40px"
+                 ondragover="event.preventDefault()" ondrop="this.append(handle)"></div>"""
+        )
+        executor = gateway.executor
+        await executor.execute(executor.read_action("drag 500 500 502 500 Handle"))
+        assert await page.locator("#target > #handle").count() == 1
+
+    on_page(check)
 
 
 def test_a_drawing_is_asked_for_on_its_own_and_drawn_round(

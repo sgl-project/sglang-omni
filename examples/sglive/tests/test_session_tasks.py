@@ -682,7 +682,7 @@ def test_a_correction_late_in_a_long_session_keeps_the_rest_of_the_request(
     """The model books from what its prompt says. The number of guests is only in the first of many requests."""
 
     async def reply(prompt: str, step: int) -> str:
-        words = prompt.split("The user now says:")[1].split("(Speech transcript")[0]
+        words = prompt.split('The user now says: "', 1)[1].rsplit('"\n(', 1)[0]
         if "press" in words:
             place = ["300 300 First", "300 600 Second"][step % 2]
             return f"click {place}" if step <= 12 else "done"
@@ -3190,6 +3190,7 @@ def test_every_change_keeps_the_first_request(monkeypatch: pytest.MonkeyPatch) -
                 await asyncio.sleep(0.05)
             assert '"查周五的机票"; "改成周六的"' in prompts[-1]
             assert 'now says: "只要直飞的"' in prompts[-1]
+            assert all("(Speech transcript;" not in prompt for prompt in prompts)
             assert len(client.of("task")) == 3
 
     asyncio.run(run())

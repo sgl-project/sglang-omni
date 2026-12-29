@@ -298,12 +298,8 @@ class Tabs:
         if front is not previous:
             self.generation += 1
 
-    async def title(self, page: Page) -> str:
-        """The title of a tab, or its address while it has none or does not answer. A tab is not waited for again until it has answered."""
-        if page in self.unanswered:
-            return page.url
-        else:
-            asking = asyncio.ensure_future(page.title())
+    def ask_title(self, page: Page) -> asyncio.Future[str]:
+        asking = asyncio.ensure_future(page.title())
 
         def end(asking: asyncio.Future[str]) -> BaseException | None:
             self.unanswered.discard(page)
@@ -311,6 +307,28 @@ class Tabs:
             return None if asking.cancelled() else asking.exception()
 
         asking.add_done_callback(end)
+        return asking
+
+    async def title(self, page: Page, *, for_router: bool = False) -> str:
+        """A busy tab falls back to its URL in the tab list, but to no title in the single-tab router."""
+        if page in self.unanswered:
+            return "" if for_router else page.url
+        elif for_router:
+            # Note (Sh-Gao): keep the ordinary routing path inline. Only a timed-out read needs a probe to notice recovery.
+            try:
+                async with asyncio.timeout(TITLE_TIMEOUT_S):
+                    return await page.title()
+            except TimeoutError:
+                if page not in self.unanswered:
+                    self.unanswered.add(page)
+                    self.ask_title(page)
+                else:
+                    pass
+                return ""
+            except PlaywrightError:
+                return ""
+        else:
+            asking = self.ask_title(page)
         await asyncio.wait([asking], timeout=TITLE_TIMEOUT_S)
         if not asking.done():
             self.unanswered.add(page)

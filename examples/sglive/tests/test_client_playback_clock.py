@@ -1727,6 +1727,46 @@ console.log(JSON.stringify({passed: true}));
     def test_task_status_and_microphone_cleanup(self) -> None:
         self.assertEqual(self.run_client_harness(UX_SCENARIO_JS), {"passed": True})
 
+    def test_stop_after_joining_a_running_task(self) -> None:
+        """After a reload, the page lost progress and still showed a pending action after Stop."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+activeWs.onopen();
+emit({ type: "ready", screen: "browser" });
+emit({ type: "task", route: "look", text: "Next slide" });
+emit({ type: "assistant_message", kind: "progress", text: "Checking the slide" });
+const progress = getElement("subtitleText").textContent;
+const click = { action: "click", element: "Next" };
+emit({ type: "action", action_id: 1, action: click, status: "succeeded" });
+emit({ type: "action_started", action_id: 2, action: click });
+emit({ type: "stopped", reason: "button" });
+const statuses = getElement("activity").children.map(row => row.children[1].dataset.status);
+console.log(JSON.stringify([getElement("task").textContent, progress, getElement("taskState").dataset.state, statuses]));
+"""
+            ),
+            ["Next slide", "Checking the slide", "stopped", ["succeeded", "cancelled"]],
+        )
+
+    def test_browser_disconnect_during_an_action(self) -> None:
+        """The page reported cancellation even though the browser task could continue."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+activeWs.onopen();
+emit({ type: "ready", screen: "browser" });
+emit({ type: "task", route: "look", text: "Next slide" });
+emit({ type: "action_started", action_id: 1, action: { action: "click", element: "Next" } });
+activeWs.close(1006);
+console.log(JSON.stringify([getElement("taskResult").textContent,
+  getElement("activity").children[0].children[1].dataset.status]));
+"""
+            ),
+            ["结果待确认", "uncertain"],
+        )
+
     def test_a_finished_task_shows_its_steps_and_time(self) -> None:
         self.assertEqual(
             self.run_client_harness(TASK_TIME_SCENARIO_JS), {"passed": True}
