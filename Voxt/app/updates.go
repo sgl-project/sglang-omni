@@ -198,6 +198,7 @@ func (a *app) updatesSettingsModel(now time.Time) updatesViewState {
 	})
 	state.Preview = edition.Preview
 	state.Activity = a.projectWatch.view(i18n.CurrentTranslator(), now)
+	state.BundledMLX = bundledMLX().detail(i18n.CurrentTranslator())
 	a.updUI.autoCheck, a.updUI.autoInstall, a.updUI.beta = state.AutoCheck, state.AutoInstall, state.Beta
 	return state
 }

@@ -9,8 +9,11 @@ import (
 
 // All addresses are rebuilt from constant origins and validated tags or
 // commit IDs. GitHub subjects are plain UI text, never formatted Markdown.
-func projectActivitySection(c *ui.Context, state *projectActivityViewState, actions updatesActions) {
+func projectActivitySection(c *ui.Context, state *projectActivityViewState, bundled string, actions updatesActions) {
 	settingGroup(c, i18n.T("Development activity"), func() {
+		if bundled != "" {
+			settingRowNote(c, "activity-bundled", i18n.T("MLX in this installation"), bundled, func() {})
+		}
 		settingRowNote(c, "activity-watch", i18n.T("Follow Mac, Windows and MLX"), i18n.T("While open, checks GitHub every five minutes and upstream MLX every ten. Includes betas. No code is installed."), func() {
 			if state == nil {
 				if ui.Button(c.Key("activity-show"), i18n.T("Show changes")).Clicked() {

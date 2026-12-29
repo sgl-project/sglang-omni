@@ -63,7 +63,7 @@ func updateSettingsSection(c *ui.Context, state updatesViewState, version string
 	if state.Preview {
 		caption(c, i18n.T("Local preview with its own library and credentials. Quit the other Voxt before using global shortcuts."))
 	}
-	projectActivitySection(c, state.Activity, actions)
+	projectActivitySection(c, state.Activity, state.BundledMLX, actions)
 }
 
 // releaseDialog is Check for Updates…'s dialog: checking, then the new
