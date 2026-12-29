@@ -364,11 +364,11 @@ class Front:
                 images = []
             elif settings.front_frames_on_change:
                 # The session takes a few frames per second of audio, so frames wait while the microphone is paused.
-                if sample_mic_ms != gated_mic_ms:
-                    images = gate.frames_to_send(shot, sample_mic_ms / 1000)
+                if self.mic_ms != gated_mic_ms:
+                    images = gate.frames_to_send(shot, self.mic_ms / 1000)
                 else:
                     images = []
-                gated_mic_ms = sample_mic_ms
+                gated_mic_ms = self.mic_ms
             elif is_timer_due:
                 images = [shot]
                 heard_mic_ms = sample_mic_ms

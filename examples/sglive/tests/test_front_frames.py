@@ -389,3 +389,29 @@ def test_the_timer_retries_a_due_frame_after_capture_failure_or_url_change(
     asyncio.run(play(gateway, [shot] * 5, (1, "pause")))
     assert images(gateway.front) == [shot]
     assert page.screenshot.await_count == 2
+
+
+@pytest.mark.parametrize("gateway", [True], indirect=True)
+def test_change_mode_timestamps_gate_with_post_capture_mic_ms(
+    gateway: Gateway,
+) -> None:
+    """A slow capture must align ChangeGate's clock with the t_ms sent to the front."""
+    page = gateway.tabs.page
+    blank, message = screen(), screen(MESSAGE)
+    calls = 0
+
+    async def capture(**_: object) -> bytes:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            gateway.mic_ms += 1200  # slow capture: 200 -> 1400 ms before send
+            return blank
+        return message
+
+    page.screenshot.side_effect = capture
+    # Ticks after the first frame: 1600, 1800, 2000, 2200 (gap from 1400 is 0.8s < MIN_GAP_S=1.0).
+    # If sent_at lagged at 200 ms, the settled change would fire early at 2200 ms (0.8s after t_ms=1400).
+    asyncio.run(play(gateway, [blank] + [message] * 4))
+    events = [json.loads(call.args[0]) for call in gateway.front.send.await_args_list]
+    times = [event["sglang"]["t_ms"] for event in events]
+    assert times == [1400]
