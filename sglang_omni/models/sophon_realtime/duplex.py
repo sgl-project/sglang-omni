@@ -490,6 +490,11 @@ class SophonDuplexAdapter(InteractionAdapter):
             if self.first_audio_ms is not None
             else 0.0
         )
+        if reply.heard_ms is not None:
+            # note (shichangs): The client may have reported less playback than the input clock suggests.
+            played_ms = min(played_ms, reply.heard_ms)
+        else:
+            pass
         reply.heard_ms = max(0.0, min(played_ms, reply.progress[1]))
         self.playback_end_ms = self.input_ms
         self.end_reply()

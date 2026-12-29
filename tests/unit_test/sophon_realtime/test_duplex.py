@@ -6,6 +6,7 @@ from collections import deque
 from collections.abc import AsyncIterator
 
 import numpy as np
+import pytest
 
 from sglang_omni.models.sophon_realtime.duplex import SophonDuplexAdapter
 from sglang_omni.models.sophon_realtime.duplex_backend import ReplyPiece, ReplyRequest
@@ -253,6 +254,40 @@ def test_client_cancel_and_truncate() -> None:
         assert session.adapter.history.exchanges[-1].text == "Hello" + CUT_MARK
         assert session.adapter.history.exchanges[-1].audio is None
         assert session.adapter.history.last_said == "Hello"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("heard_ms", "said"), [(0, ""), (500, "Hello")])
+def test_truncate_before_cancel_limits_the_next_reply(heard_ms: int, said: str) -> None:
+    async def scenario() -> None:
+        backend = FakeBackend(
+            [WAITING] + [FINISHED] * 3,
+            hold=asyncio.Event(),
+            hold_at=10,
+            reply_seconds=4.0,
+        )
+        session = Session(backend, language="en")
+        await session.open()
+        await session.feed(0.2, voiced=True)
+        await session.feed(0.6, voiced=False)
+        await session.feed(1.2, voiced=False)
+        item_id = session.of(AudioDelta)[0].item_id
+        await session.adapter.truncate(item_id, heard_ms)
+        await session.adapter.cancel()
+        assert session.of(ResponseFinished)[-1].reason == "client_cancelled"
+        history = session.adapter.history
+        assert history.last_said == said
+        assert history.exchanges[-1].audio is None
+
+        backend.hold = None
+        backend.answers.extend([WAITING] + [FINISHED] * 3)
+        await session.feed(0.2, voiced=True)
+        await session.feed(0.6, voiced=False)
+        assert backend.requests[1].messages[-2] == {
+            "role": "assistant",
+            "content": said + CUT_MARK,
+        }
 
     asyncio.run(scenario())
 
