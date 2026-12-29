@@ -5687,6 +5687,7 @@ def test_a_listed_control_is_asked_where_it_is(
 ) -> None:
     monkeypatch.setattr(ax, "label", lambda element: name)
     monkeypatch.setattr(ax, "bounds", lambda element: rect)
+    monkeypatch.setattr(ax, "attribute", lambda element, key: None)
     assert ax.in_place({"name": "Archive", "element": "row"}, 150, 215) == expected
 
 
@@ -10127,6 +10128,41 @@ def test_dispatch_leaves_screen_settling_to_the_executor(
     )
 
 
+def loop_ahead_of_monotonic() -> asyncio.AbstractEventLoop:
+    """An event loop like uvloop on a Mac that has slept: its clock also counts the time asleep."""
+    loop = asyncio.new_event_loop()
+    clock = loop.time
+    loop.time = lambda: clock() + 62057
+    return loop
+
+
+def test_an_observation_has_time_left_after_the_computer_slept() -> None:
+    page = Mock(
+        screen_stream=Mock(generation=0), screenshot=AsyncMock(return_value=b"frame")
+    )
+    page.elements = AsyncMock(return_value=["control"])
+    capture = FakeObservation(page, 1, 7)
+    with asyncio.Runner(loop_factory=loop_ahead_of_monotonic) as runner:
+        sample = runner.run(capture.capture(time.monotonic() + 5, required=True))
+    assert sample.data == b"frame"
+    assert capture.controls == ["control"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS capture contract")
+def test_macos_captures_after_the_computer_slept(quartz_page, monkeypatch) -> None:
+    page, target, _ = quartz_page
+    sample = Mock(data=b"frame", acquired_at=time.monotonic())
+    page.hidden_process_id = None
+    monkeypatch.setattr(macos, "screenshot", Mock(return_value=sample))
+    monkeypatch.setattr(page, "elements", AsyncMock(return_value=["control"]))
+    capture = page.observation(target, 7, lambda: True)
+    with asyncio.Runner(loop_factory=loop_ahead_of_monotonic) as runner:
+        assert (
+            runner.run(capture.capture(time.monotonic() + 5, required=True)) is sample
+        )
+    assert capture.controls == ["control"]
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS capture contract")
 def test_native_observation_belongs_to_its_target_and_permission(
     quartz_page, monkeypatch
@@ -10362,6 +10398,86 @@ def test_a_moved_control_is_read_again_once(
         with pytest.raises(ax.ControlMoved):
             asyncio.run(run)
         assert pressed == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "changes,accepted",
+    [
+        ({"AXPlaceholderValue": "new hint"}, True),
+        ({"AXTitle": "Password"}, False),
+        ({"AXPlaceholderValue": "new hint", "AXEnabled": False}, False),
+        ({"AXRole": "AXButton", "AXPlaceholderValue": "new hint"}, False),
+    ],
+)
+@pytest.mark.parametrize("chromium", [True, False])
+def test_a_search_box_that_changes_its_hint_is_still_the_same(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    changes: dict,
+    accepted: bool,
+    chromium: bool,
+) -> None:
+    page, target, _ = quartz_page
+    field = {"AXRole": "AXTextField", "AXPlaceholderValue": "old hint"}
+    field["AXEnabled"] = True
+    monkeypatch.setattr(ax, "hit", lambda x, y: "field")
+    monkeypatch.setattr(
+        ax,
+        "attribute",
+        lambda element, key: field.get(key) if element == "field" else None,
+    )
+    monkeypatch.setattr(ax, "attributes", lambda element, keys: map(field.get, keys))
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyActionNames", lambda element, out: (0, [])
+    )
+    monkeypatch.setattr(macos, "has_chromium_pages", lambda pid: chromium)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: chromium)
+    monkeypatch.setattr(macos, "bundle_id", lambda pid: "test")
+    rect = (10, 10, 20, 20)
+    control = ax.Control(
+        element="field", role="field", name="old hint", rect=rect, state=""
+    )
+    action = {"action": "click", "x": 150, "y": 150}
+    before = (page.hit(target, action),)
+    field.update(changes)
+    if field["AXEnabled"]:
+        after = (page.hit(target, action),)
+        assert page.same_hits(target, before, after) is accepted
+    monkeypatch.setattr(ax, "bounds", lambda element: rect)
+    if field["AXEnabled"]:
+        assert ax.in_place(control, 15, 15) is accepted
+    if accepted:
+        assert ax.press_control(control, 15, 15, False) is False
+    else:
+        with pytest.raises(ax.ControlMoved):
+            ax.press_control(control, 15, 15, False)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_a_search_box_that_moved_and_changed_its_hint_is_found_again(
+    quartz_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page, target, _ = quartz_page
+
+    def control(name: str, at: int) -> ax.Control:
+        rect = (at, at, at + 10, at + 10)
+        return ax.Control(element=10, role="field", name=name, rect=rect, state="")
+
+    pressed = []
+
+    def press(control, x, y, double, held, *, chromium) -> bool:
+        if control["rect"][0] == 10:
+            raise ax.ControlMoved("Control is covered")
+        pressed.append((x, y))
+        return True
+
+    monkeypatch.setattr(ax, "press_control", press)
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [control("new hint", 40)])
+    monkeypatch.setattr(ax, "is_named_by_placeholder", lambda element: element == 10)
+    action = {"action": "click", "x": 150, "y": 150}
+    asyncio.run(page.act(target, action, control("old hint", 10)))
+    assert pressed == [(45, 45)]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

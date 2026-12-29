@@ -165,7 +165,7 @@ func meetingMoreMenu(c *ui.Context, state *meetingDetailViewState, actions meeti
 // meetingProgress is what the app is still doing with the meeting, or that it was left unfinished.
 func meetingProgress(c *ui.Context, state *meetingDetailViewState, actions meetingsActions) {
 	if state.Filling {
-		meetingWorkRow(c, i18n.T("Checking speaker labels on this Mac…"), nil)
+		meetingWorkRow(c, i18n.Platform("Checking speaker labels on this Mac…", "Checking speaker labels on this PC…"), nil)
 	}
 	if state.Correcting {
 		meetingWorkRow(c, i18n.T("Correcting the transcript with the language model…"), nil)

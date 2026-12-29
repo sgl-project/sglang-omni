@@ -79,6 +79,7 @@ func TestMain(m *testing.M) {
 	meetingFixtureAdapt = adaptMeetingFixtureTestdata
 	omniRuns = func(string) bool { return true } // the tests are of every model, as on macOS
 	omniWarmOnInstall = false                    // and a model loads at its first use, as there
+	tasksRunHere = func() bool { return true }   // and of Vocode, as on a Mac with Apple silicon
 	os.Exit(runIsolated(m))
 }
 

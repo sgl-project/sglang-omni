@@ -6,6 +6,7 @@ package main
 // tray_test.go).
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -146,7 +147,7 @@ func TestShortcutPreset(t *testing.T) {
 		t.Errorf("no control named Shortcut set: %q", tt.AccessLabels())
 	}
 	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Rewrite.Hotkeys = []settings.Hotkey{{Keys: "RightCommand", Trigger: settings.TriggerTap}}
+		s.Features.Rewrite.Hotkeys = []settings.Hotkey{{Keys: "F7", Trigger: settings.TriggerTap}}
 	})
 	if settings.PresetOf(a.settings.Get().Features) != "" {
 		t.Fatal("one changed shortcut: preset should be custom")
@@ -159,13 +160,17 @@ func TestShortcutPreset(t *testing.T) {
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyEnter)
 	frames(tt)
+	// The second preset: fn's on macOS, Command's on Windows, which
+	// never reports fn.
+	second := settings.PresetsOn(runtime.GOOS)[1]
+	want := map[string][2]string{settings.PresetFn: {"Fn", "Fn+Shift"}, settings.PresetCommand: {"RightCommand", "RightCommand+Shift"}}[second]
 	f := a.settings.Get().Features
-	if f.Transcribe.Hotkeys[0].Keys != "Fn" || f.Translate.Hotkeys[0].Keys != "Fn+Shift" ||
-		f.PasteLast.Keys != "Control+Command+V" || f.Rewrite.Hotkeys[0].Keys != "RightCommand" {
-		t.Fatalf("fn: %+v", f)
+	if f.Transcribe.Hotkeys[0].Keys != want[0] || f.Translate.Hotkeys[0].Keys != want[1] ||
+		f.PasteLast.Keys != "Control+Command+V" || f.Rewrite.Hotkeys[0].Keys != "F7" {
+		t.Fatalf("%s: %+v", second, f)
 	}
 	if settings.PresetOf(f) != "" {
-		t.Fatalf("fn with your rewrite: preset %q", settings.PresetOf(f))
+		t.Fatalf("%s with your rewrite: preset %q", second, settings.PresetOf(f))
 	}
 	if !hasExact(tt, "Custom") {
 		t.Errorf("still custom after fn on other slots: %q", tt.Texts())
@@ -347,7 +352,7 @@ func TestExperimentalSessionsSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/experiments")
 	frames(tt)
-	if !has(tt, "Keep each card’s conversation in the menu bar and Dock") {
+	if !has(tt, i18n.Platform("Keep each card’s conversation in the menu bar and Dock", "Keep each card’s conversation in the tray and taskbar")) {
 		t.Errorf("no feature description: %q", firstTexts(tt))
 	}
 	if a.settings.Get().Features.SessionsOn {

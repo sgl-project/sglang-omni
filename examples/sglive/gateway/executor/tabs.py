@@ -81,10 +81,14 @@ class Tabs:
         if self.page is not previous:
             self.generation += 1
 
+    def watch_page(self, page: Page) -> None:
+        # Note (TtoastXin): Playwright stores its wrapper on the callback. A built-in set method cannot hold it.
+        page.on("crash", lambda crashed: self.crashed.add(crashed))
+        page.on("framenavigated", self.navigated)
+
     def watch(self, context: BrowserContext) -> None:
         for page in self.pages:
-            page.on("crash", lambda crashed: self.crashed.add(crashed))
-            page.on("framenavigated", self.navigated)
+            self.watch_page(page)
         context.on("page", self.add)
         context.on("dialog", self.close_dialog)
         context.on("request", self.expect)
@@ -190,8 +194,7 @@ class Tabs:
         )
 
     async def add(self, page: Page) -> None:
-        page.on("crash", self.crashed.add)
-        page.on("framenavigated", self.navigated)
+        self.watch_page(page)
         # F5 on the answer to a form with target=_blank sent the form again unasked: its request came before the page.
         # Only the last request counts, as a form answered with a redirect is not sent again.
         resends = False
@@ -208,8 +211,8 @@ class Tabs:
             self.posted.add(page)
         else:
             pass
-        # A window whose link downloaded a file has no address and never loads.
-        if page.url:
+        # Note (TtoastXin): Chromium can report the empty page of a download as ":" before it closes.
+        if page.url not in ("", ":"):
             self.expect_window(page)
         else:
             pass

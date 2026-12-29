@@ -23,6 +23,7 @@
   "30 languages and 22 Chinese dialects, including Chinese, English, Cantonese, Japanese and Korean": "30 种语言和 22 种中文方言，包括中文、英语、粤语、日语和韩语",
   "A downloaded file was damaged. Try again.": "下载的文件已损坏，请重试",
   "A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn.": "单独一个键会让所有 App 都用不了这个键，请加上 ⌃、⌥、⇧、⌘ 或 fn",
+  "Windows does not report the fn key, so these keys never start anything. Choose other keys.": "Windows 收不到 fn 键，这组按键永远不会触发，请换别的键",
   "A single key would be taken from every app. Add Ctrl, Alt, Shift or Win.": "单独一个键会让所有 App 都用不了这个键，请加上 Ctrl、Alt、Shift 或 Win",
   "Clear all sessions…": "清空所有会话…",
   "Unknown key. Type the modifiers first, then one key, as in Fn, RightCommand, Control+Option+Space or Fn+F5.": "有无法识别的按键。先输入修饰键，再输入一个键，例如 Fn、RightCommand、Control+Option+Space 或 Fn+F5。",
@@ -383,6 +384,7 @@
   "%s: %s": "%s：%s",
   "%s (default)": "%s（默认）",
   "%s uses these keys for %s.": "%s 已把这组按键用于%s",
+  "%s uses these keys for %s, so Voxt leaves them to it. Choose other keys.": "%s 已把这组按键用于%s，Voxt 不会占用它们，请换别的键",
   "On this PC": "本机",
   "The previous Voxt is on this PC": "这台电脑上有旧版 Voxt",
   "Windows": "Windows",
@@ -573,5 +575,13 @@
   "Never switches": "不切换",
   "LLM": "LLM",
   "%.1f s": "%.1f 秒",
-  "30 days": "30 天"
+  "30 days": "30 天",
+  "Windows search": "Windows 搜索",
+  "File Explorer": "文件资源管理器",
+  "switching the input language": "切换输入语言",
+  "Task view": "任务视图",
+  "one of its Win key shortcuts": "Win 键快捷键",
+  "Already on this PC": "已在这台电脑上",
+  "Type the keys, as in Ctrl+Alt+Space.": "请输入按键，例如 Ctrl+Alt+Space",
+  "Unknown key. Type the modifiers first, then one key, as in RightAlt, Ctrl+Alt+Space or Ctrl+F5.": "有无法识别的按键。先输入修饰键，再输入一个键，例如 RightAlt、Ctrl+Alt+Space 或 Ctrl+F5。"
 }

@@ -71,5 +71,9 @@
   "Add apps and websites": "添加 App 和网站",
   "Rule added": "已添加规则",
   "LLM polish in these apps": "在这些 App 里的 LLM 整理",
-  "whether an app rule is on\u0004Rule": "规则"
+  "whether an app rule is on\u0004Rule": "规则",
+  "Command+Return": "Command+Return",
+  "Ctrl+Enter": "Ctrl+Enter",
+  "Type the keys and press Enter: Ctrl+Enter, Shift+Enter, Tab.": "输入按键后按 Enter：Ctrl+Enter、Shift+Enter、Tab",
+  "Enter one key, with or without modifiers: Enter, Ctrl+Enter, Tab.": "只能填一个按键，可以带修饰键：Enter、Ctrl+Enter、Tab"
 }

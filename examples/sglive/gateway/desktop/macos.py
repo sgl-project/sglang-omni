@@ -972,7 +972,7 @@ class DesktopPage:
         timings = {}
         started = time.monotonic()
         try:
-            async with asyncio.timeout_at(deadline):
+            async with asyncio.timeout(deadline - time.monotonic()):
                 sample = await asyncio.to_thread(
                     screenshot,
                     target,
@@ -1006,7 +1006,7 @@ class DesktopPage:
     async def capture_controls(
         self, target: Target, deadline: float
     ) -> list[ax.Control]:
-        async with asyncio.timeout_at(deadline):
+        async with asyncio.timeout(deadline - time.monotonic()):
             while self.controls_work is not None:
                 previous_target, work = self.controls_work
                 try:
@@ -1597,8 +1597,12 @@ class DesktopPage:
             same = [
                 item
                 for item in found
-                if (item["element"], item["role"], item["name"])
-                == (control["element"], control["role"], control["name"])
+                if (item["element"], item["role"])
+                == (control["element"], control["role"])
+                and (
+                    item["name"] == control["name"]
+                    or ax.is_named_by_placeholder(item["element"])
+                )
             ]
             if not same:
                 raise
@@ -1702,11 +1706,16 @@ class DesktopPage:
 
         in_browser = is_chromium(target.pid)
 
+        def is_same_field(a, b) -> bool:
+            return bool(a and b and a[0] == b[0] and ax.is_named_by_placeholder(b[0]))
+
         def is_same(a, b) -> bool:
             if a == b:
                 return True
             if not (a and b) or self.is_page(a) or self.is_page(b):
                 return False
+            if is_same_field(a, b):
+                return True
             if risky_control(b[1]) and not risky_control(a[1]):
                 return False
             if self.presses_checkout(b) and not self.presses_checkout(a):
@@ -1717,9 +1726,9 @@ class DesktopPage:
                 return False
             return ax.contains(a[0], b[0]) or ax.contains(b[0], a[0])
 
-        return before == after or (
-            has_chromium_pages(target.pid)
-            and all(is_same(a, b) for a, b in zip(before, after, strict=True))
+        same = is_same if has_chromium_pages(target.pid) else is_same_field
+        return before == after or all(
+            a == b or same(a, b) for a, b in zip(before, after, strict=True)
         )
 
     async def settled_action_hits(

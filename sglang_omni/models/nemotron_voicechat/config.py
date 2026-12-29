@@ -11,12 +11,13 @@ from sglang_omni.config import (
     StageConfig,
 )
 from sglang_omni.models.nemotron_voicechat.duplex_config import (
+    STAGES,
     NemotronVoiceChatDuplexPipelineConfig,
     NemotronVoiceChatToolPipelineConfig,
-    compute_thread_defaults,
     require_single_rank,
 )
 from sglang_omni.platforms import current_platform
+from sglang_omni.utils.cpu import compute_thread_defaults
 
 # The ckpt is all saved in float32.
 MODEL_DTYPE = "float32"
@@ -126,7 +127,7 @@ class NemotronVoiceChatPipelineConfig(PipelineConfig):
 
     def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
         return {
-            **compute_thread_defaults(stage_name),
+            **compute_thread_defaults(stage_name, STAGES, current_platform),
             **super().resolved_stage_env_defaults(stage_name),
         }
 

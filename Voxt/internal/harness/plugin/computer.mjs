@@ -57,6 +57,9 @@ async function act(target, path, expectedPath, action, id, value) {
 export function program({ app, action, element, value }, lastRead, turn) {
     if (typeof app !== 'string' || !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(app))
         throw Error('Use a macOS bundle ID');
+    // In these a task could answer its own requests or change what it may do.
+    if (/^(?:dev\.hehehai\.voxt|com\.deepseek\.|com\.apple\.(?:systempreferences|systemsettings|securityagent)(?:\.|$))/i.test(app))
+        throw Error('Tasks cannot use Voxt, DeepSeek Harness or System Settings. Ask the user to do it.');
     const browser = /^(?:com\.apple\.safari(?:technologypreview)?|org\.mozilla\.(?:firefox|nightly|aurora))(?:\.|$)/i.test(app);
     if (turn?.stopped) throw Error('App or browser access stopped. Wait for a new user request.');
     if (turn && (turn.app || browser) && turn.app !== app)
@@ -122,7 +125,14 @@ export async function connect(ctx, command, browserLabels, turn = {}) {
                 if (turn.busy) throw Error('Wait for the previous computer action');
                 active = new AbortController();
                 const signal = AbortSignal.any([exec.signal, active.signal]);
-                const approve = approval(ctx, scopeTarget, exec, signal, 'voxt_computer');
+                const ask = approval(ctx, scopeTarget, exec, signal, 'voxt_computer', turn);
+                // A step the user refuses is over. It does not close the tools, as a failure does.
+                let refused;
+                const approve = async (reason) => {
+                    const { ok, why } = await ask(reason);
+                    if (!ok) refused = why;
+                    return ok;
+                };
                 turn.busy = true;
                 try {
                     const previous = lastRead;
@@ -130,19 +140,23 @@ export async function connect(ctx, command, browserLabels, turn = {}) {
                     const code = program(args, previous, turn);
                     turn.stopped = true;
                     const mailRead = args.app === 'com.apple.mail' && args.action === 'read';
-                    if (!(await approve(mailRead ? 'voxt-mail-read' : 'voxt-action'))) throw Error('Computer action declined. Stop here.');
+                    if (!(await approve(mailRead ? 'voxt-mail-read' : 'voxt-action'))) throw Error(refused);
                     signal.throwIfAborted();
                     client ??= start(command);
                     try {
                         const result = await client.run(code, args.description, approve, signal);
                         signal.throwIfAborted();
                         turn.stopped = false;
+                        turn.known?.saw(args.app);
                         if (args.action === 'read') lastRead = { app: args.app, tree: result };
                         return result;
                     } catch (error) {
                         close();
-                        throw error;
+                        throw refused ? Error(refused) : error;
                     }
+                } catch (error) {
+                    if (refused && !signal.aborted) turn.stopped = false;
+                    throw error;
                 } finally {
                     active = undefined;
                     turn.busy = false;
