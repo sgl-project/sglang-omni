@@ -1659,11 +1659,24 @@ def test_an_intermediate_screenshot_cannot_hide_a_zoom_change(
     async def run() -> None:
         async with profile_page(monkeypatch, tmp_path) as (page, zoom):
             await page.set_content(
-                '<canvas width="1280" height="800"></canvas><script>let points=[];'
-                "document.onpointerdown=e=>points.push(e.clientX)</script>"
+                """<style>button {position:absolute; width:80px; height:40px; transform:translate(-50%,-50%)}</style>
+                <button style="left:256px;top:200px">Blue</button>
+                <button style="left:768px;top:300px">Mint</button>
+                <button style="left:512px;top:200px">Gold</button>
+                <script>
+                const points = [], hits = [], hit = document.elementFromPoint.bind(document);
+                document.onpointerdown = e => points.push(e.clientX);
+                function track(x, y) {
+                    const element = hit(x, y);
+                    hits.push(element?.textContent);
+                    return element;
+                }
+                </script>"""
             )
             runner = runner_for(page)
-            replies = iter(["click 200 250\nclick 600 250\n", "done finished\n"])
+            replies = iter(
+                ["click 200 250 Blue\nclick 600 375 Mint\n", "done finished\n"]
+            )
 
             async def deltas(
                 self: Executor, client: httpx.AsyncClient, image: str, text: str
@@ -1676,6 +1689,9 @@ def test_an_intermediate_screenshot_cannot_hide_a_zoom_change(
                     await page.wait_for_function(
                         "devicePixelRatio === 1.5", timeout=5000
                     )
+                    await page.evaluate("() => {document.elementFromPoint = track}")
+                elif event["type"] == "action_feedback":
+                    await page.evaluate("() => {document.elementFromPoint = hit}")
                 else:
                     pass
 
@@ -1683,6 +1699,7 @@ def test_an_intermediate_screenshot_cannot_hide_a_zoom_change(
             runner.emit = emit
             await runner.run("Mark two points")
             assert await page.evaluate("points") == [256]
+            assert await page.evaluate("hits") == []
 
     asyncio.run(run())
 

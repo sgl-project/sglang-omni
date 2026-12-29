@@ -1246,10 +1246,13 @@ class PageChecks:
                 fresh = await (
                     self.page.screenshot(target=target) if MACOS else self.screenshot()
                 )
-                changed = any(
-                    changed_under(shot, fresh, (x * zoom, y * zoom), box_px)
-                    for x, y in points
-                )
+                if self.browser_zoom != zoom:
+                    return True
+                else:
+                    changed = any(
+                        changed_under(shot, fresh, (x * zoom, y * zoom), box_px)
+                        for x, y in points
+                    )
                 strong = spatial = context_changed = False
                 if check_context:
                     before, after = ScreenSample(shot), ScreenSample(fresh)
@@ -1273,12 +1276,7 @@ class PageChecks:
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
                 target_moved = place is False or (changed and not (again and place))
-                moved = (
-                    self.browser_zoom != zoom
-                    or target_moved
-                    or spatial
-                    or context_changed
-                )
+                moved = target_moved or spatial or context_changed
             if self.may_act.is_set():
                 if dispatch_screenshots is not None and fresh is not None and not moved:
                     dispatch_screenshots.append(fresh)

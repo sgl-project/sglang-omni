@@ -2018,7 +2018,76 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 pass
                         else:
                             pass
-                        aim = self.pixel(action) if "x" in action else None
+
+                        async def skip_moved(
+                            client_outcome: str = "", client_message: str = ""
+                        ) -> None:
+                            nonlocal skipped_step, skips
+                            # The step was planned on a screenshot the page no longer matches where it would click.
+                            self.forget_press(action)
+                            if client_outcome == "user_spoke":
+                                # The user's words are no sign of a screen that keeps changing.
+                                skips = 0
+                            elif (CLIENT or MACOS) and len(
+                                results
+                            ) > communication_results:
+                                # An earlier action of this reply was done, and may have moved the rest.
+                                skips = 1
+                            else:
+                                skips = skips + 1 if skipped_step == step - 1 else 1
+                            skipped_step = step
+                            if skips == SKIPS_IN_A_ROW:
+                                # Each new look was out of date in its turn, as on a list that keeps loading. Acting on
+                                # one of them anyway would press whatever is there by then.
+                                raise PlaywrightError(
+                                    f"{planned} was not done: {client_message}"
+                                    if client_message
+                                    else f"The screen keeps changing where {planned} would land; it was not done"
+                                )
+                            if (
+                                len(results) == communication_results
+                                and planned_url is not None
+                                and self.page.url != planned_url
+                            ):
+                                reason = (
+                                    f"changed before {planned}, so it was not done. You are on a different page. "
+                                    "Check the request against this page before acting. If it is the wrong page, "
+                                    "write done and explain. Do not repeat the old action."
+                                )
+                            else:
+                                reason = changed
+                            history.append(
+                                f"SKIPPED: {planned} was not done: {client_message} Look at this screenshot again"
+                                if client_message
+                                else f"SKIPPED: the screen {reason}"
+                            )
+                            results.append(history[-1])
+                            await self.emit(
+                                {
+                                    "type": "action_feedback",
+                                    "action_id": action_id,
+                                    "action": action,
+                                    "status": "skipped",
+                                    "message": history[-1],
+                                }
+                            )
+
+                        aimed = action["action"] in AIMED and "x" in action
+                        if (
+                            not DESKTOP
+                            and aimed
+                            and len(results) > communication_results
+                        ):
+                            # Earlier actions can redraw the page. Refresh before resolving the next target.
+                            shot = await self.screenshot()
+                        else:
+                            pass
+                        if aimed and self.browser_zoom != planned_zoom:
+                            action_id += 1
+                            await skip_moved()
+                            break
+                        else:
+                            aim = self.pixel(action) if "x" in action else None
                         if (
                             not DESKTOP
                             and action["action"]
@@ -2096,7 +2165,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                         # On a Mac, a listed control is checked as it is pressed, and a capture is too slow (60-120 ms) to
                         # take before every later action of a reply: only one that lands on no listed control needs it.
-                        aimed = action["action"] in AIMED and "x" in action
                         if MACOS:
                             pressed = (
                                 entry is not None
@@ -2131,9 +2199,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         click_input = (
                             wait_click_input(action) if wait_pace is not None else None
                         )
-                        if recheck and aimed and len(results) > communication_results:
-                            # This reply's earlier actions have redrawn the page themselves.
-                            shot = await self.screenshot()
                         try:
                             self.retry_candidate, retry = retry, None
                             read_only = bool(
@@ -2280,54 +2345,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             else:
                                 moved = client_outcome in ("view_changed", "user_spoke")
                         if moved:
-                            # The step was planned on a screenshot the page no longer matches where it would click.
-                            self.forget_press(action)
-                            if client_outcome == "user_spoke":
-                                # The user's words are no sign of a screen that keeps changing.
-                                skips = 0
-                            elif (CLIENT or MACOS) and len(
-                                results
-                            ) > communication_results:
-                                # An earlier action of this reply was done, and may have moved the rest.
-                                skips = 1
-                            else:
-                                skips = skips + 1 if skipped_step == step - 1 else 1
-                            skipped_step = step
-                            if skips == SKIPS_IN_A_ROW:
-                                # Each new look was out of date in its turn, as on a list that keeps loading. Acting on
-                                # one of them anyway would press whatever is there by then.
-                                raise PlaywrightError(
-                                    f"{planned} was not done: {client_message}"
-                                    if client_message
-                                    else f"The screen keeps changing where {planned} would land; it was not done"
-                                )
-                            if (
-                                len(results) == communication_results
-                                and planned_url is not None
-                                and self.page.url != planned_url
-                            ):
-                                changed = (
-                                    f"changed before {planned}, so it was not done. You are on a different page. "
-                                    "Check the request against this page before acting. If it is the wrong page, "
-                                    "write done and explain. Do not repeat the old action."
-                                )
-                            else:
-                                pass
-                            history.append(
-                                f"SKIPPED: {planned} was not done: {client_message} Look at this screenshot again"
-                                if client_message
-                                else f"SKIPPED: the screen {changed}"
-                            )
-                            results.append(history[-1])
-                            await self.emit(
-                                {
-                                    "type": "action_feedback",
-                                    "action_id": action_id,
-                                    "action": action,
-                                    "status": "skipped",
-                                    "message": history[-1],
-                                }
-                            )
+                            await skip_moved(client_outcome, client_message)
                             break
                         if not CLIENT:
                             started = time.perf_counter()
