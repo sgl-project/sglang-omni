@@ -144,8 +144,10 @@ func TestStorageLibraryExportImport(t *testing.T) {
 	if !strings.Contains(strings.Join(restored.toasts, " "), "skipped") {
 		t.Fatal("no notice for unmatched services")
 	}
-	if got := restored.prefs.Providers.LLM; len(got) != 1 || got[0].Endpoint != "https://example.org/v1" {
-		t.Fatal("import redirected a local service")
+	// The import adds missing services without redirecting a local one.
+	if got := restored.prefs.Providers.LLM; len(got) != 3 || got[0].ID != "openai" || got[0].Endpoint != "https://example.org/v1" ||
+		got[1].ID != "codex" || got[2].ID != "custom-2" {
+		t.Fatalf("import did not merge services and keep the local address: %+v", got)
 	}
 	if len(keys.Values) != 0 || restored.keyMasks["asr.openai"] != maskKey("example-speech-secret") || restored.keyMasks["llm.custom"] != "unrelated" {
 		t.Fatal("restart did not consume the transfer and refresh just the added key")

@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -50,7 +51,7 @@ func librarySettings(ctx context.Context, path string) (settings.Settings, bool,
 // Restore history, dictionaries, snippets and portable preferences. Full
 // restore is a different entry point from the selective importer, but
 // it must respect the same device, privacy and network trust boundaries.
-func protectedSettings(ctx context.Context, current, incoming string) ([]byte, error) {
+func protectedSettings(ctx context.Context, current, incoming string, hasKey func(account string) bool) ([]byte, error) {
 	dst, have, err := librarySettings(ctx, current)
 	if err != nil {
 		return nil, err
@@ -59,12 +60,32 @@ func protectedSettings(ctx context.Context, current, incoming string) ([]byte, e
 	if err != nil || !incomingSettings && !have {
 		return nil, err
 	}
-	// A Mac with no configured services has no local key whose address needs
-	// protecting: the imported services and feature selections are the setup.
-	fresh := len(dst.Providers.LLM) == 0 && len(dst.Providers.ASR) == 0
-	if !fresh {
-		src.Providers = dst.Providers
+	// Merge services with the selective importer's Keychain rules. A local
+	// setup keeps its address. An old key for a service not set up here must
+	// not be sent to the file's custom address: an empty endpoint resolves to
+	// the service's official address, or leaves a custom service incomplete.
+	hasProvider := func(list []settings.Provider, id string) bool {
+		return slices.ContainsFunc(list, func(p settings.Provider) bool { return p.ID == id })
 	}
+	merged := settings.Settings{Providers: dst.Providers, Features: dst.Features}
+	settings.PortableOf(src).ApplyKeys(&merged, func(account string) bool {
+		if hasKey != nil && hasKey(account) {
+			return true
+		}
+		kind, id, ok := strings.Cut(account, ".")
+		if !ok {
+			return false
+		}
+		list := dst.Providers.ASR
+		if kind == "llm" {
+			list = dst.Providers.LLM
+		} else if kind != "asr" {
+			return false
+		}
+		return hasProvider(list, id)
+	})
+	src.Providers = merged.Providers
+	fresh := len(dst.Providers.LLM) == 0 && len(dst.Providers.ASR) == 0
 	src.Network = dst.Network
 	src.Privacy = dst.Privacy
 	src.Audio = dst.Audio
@@ -87,14 +108,30 @@ func protectedSettings(ctx context.Context, current, incoming string) ([]byte, e
 	src.Features.Meeting.PowerSavingLiveOnly = dst.Features.Meeting.PowerSavingLiveOnly
 	src.Features.Meeting.PowerSavingModel = dst.Features.Meeting.PowerSavingModel
 	src.Features.Translate.Fallback = dst.Features.Translate.Fallback
-	for a, b := range map[*settings.Feature]settings.Feature{
-		&src.Features.Transcribe.Feature: dst.Features.Transcribe.Feature,
-		&src.Features.Translate.Feature:  dst.Features.Translate.Feature,
-		&src.Features.Rewrite.Feature:    dst.Features.Rewrite.Feature,
-		&src.Features.Meeting.Feature:    dst.Features.Meeting.Feature,
-	} {
-		if !fresh {
+	if !fresh {
+		// A fresh Mac takes the file's feature selections. Otherwise a valid
+		// local choice stays; an empty choice, or one whose provider is absent,
+		// takes the file's choice when that provider is available after merging.
+		for a, b := range map[*settings.Feature]settings.Feature{
+			&src.Features.Transcribe.Feature: merged.Features.Transcribe.Feature,
+			&src.Features.Translate.Feature:  merged.Features.Translate.Feature,
+			&src.Features.Rewrite.Feature:    merged.Features.Rewrite.Feature,
+			&src.Features.Meeting.Feature:    merged.Features.Meeting.Feature,
+		} {
 			a.ASR, a.LLM = b.ASR, b.LLM
+		}
+		for a, b := range map[*settings.Feature]settings.Feature{
+			&src.Features.Transcribe.Feature: dst.Features.Transcribe.Feature,
+			&src.Features.Translate.Feature:  dst.Features.Translate.Feature,
+			&src.Features.Rewrite.Feature:    dst.Features.Rewrite.Feature,
+			&src.Features.Meeting.Feature:    dst.Features.Meeting.Feature,
+		} {
+			if b.ASR != "" && hasProvider(merged.Providers.ASR, b.ASR) {
+				a.ASR = b.ASR
+			}
+			if b.LLM != "" && hasProvider(merged.Providers.LLM, b.LLM) {
+				a.LLM = b.LLM
+			}
 		}
 	}
 	return json.Marshal(src)
