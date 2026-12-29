@@ -1264,23 +1264,19 @@
 "Returns the full text once after you stop speaking." = "Returns the full text once after you stop speaking.";
 "Personal dictionary" = "Personal dictionary";
 
-"Canvas" = "Canvas";
-"Canvas shrinks the record button into a slim 44 pt bar to reveal a scrollable live transcript above it. Ribbon shows a calm 2-line preview below the bar." = "Canvas shrinks the record button into a slim 44 pt bar to reveal a scrollable live transcript above it. Ribbon shows a calm 2-line preview below the bar.";
 "Design foundation" = "Design foundation";
 "Design foundation V2" = "Design foundation V2";
 "Enable all Track 2 experiments" = "Enable all Track 2 experiments";
 "Enables tabular digits, frameless icons, calibrated semantic red, high-contrast dark capsules, collision-safe top bar layout, and pure status recording pills." = "Enables tabular digits, frameless icons, calibrated semantic red, high-contrast dark capsules, collision-safe top bar layout, and pure status recording pills.";
-"Instant" = "Instant";
 "Keyboard recording" = "Keyboard recording";
 "Original" = "Original";
 "Polishing & recovery" = "Polishing & recovery";
 "Private testing" = "Private testing";
-"Re-polish after failure" = "Re-polish after failure";
 "Reset to defaults" = "Reset to defaults";
-"Ribbon" = "Ribbon";
 "Slow polish raw shortcut" = "Slow polish raw shortcut";
-"Soft pace" = "Soft pace";
 "Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds.";
-"Transcript pacing" = "Transcript pacing";
 "UI Lab" = "UI Lab";
-"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. If polishing fails, raw text lands safely with a non-overwriting re-polish action." = "When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. If polishing fails, raw text lands safely with a non-overwriting re-polish action.";
+"Wave orb" = "Wave orb";
+"Wave capsule" = "Wave capsule";
+"Keeps the main voice button centered without jumping while the top bar steps aside for scrollable live text or a calm non-realtime listening notice." = "Keeps the main voice button centered without jumping while the top bar steps aside for scrollable live text or a calm non-realtime listening notice.";
+"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled." = "When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled.";

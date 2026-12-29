@@ -547,6 +547,47 @@ struct KeyboardLockDurabilityTests {
         #expect(reopened.status == .ready)
     }
 
+    @Test func cancelProcessingClearsPersistedInKeyboardProcessingOnReopenedModel() {
+        let dir = scratchDirectory()
+        let name = "test.lock.cancel.stuck.\(UUID().uuidString)"
+        let ch = DictationChannel(directory: dir, name: name)
+        ch.saveInKeyboardProcessing(InKeyboardProcessingState(
+            feature: .transcribe,
+            documentID: UUID().uuidString,
+            startedAt: Date(),
+            rawSpeech: "old partial"
+        ))
+
+        let reopened = KeyboardModel(channel: ch, input: FakeInput(), openApp: { _ in })
+        reopened.appear()
+        #expect(reopened.status == .processing(translating: false))
+        #expect(reopened.waitingMessage == "Finishing previous…")
+
+        // User taps X on the stuck "Finishing previous…" screen after lock screen.
+        reopened.cancelProcessing()
+        #expect(ch.peekInKeyboardProcessing() == nil)
+        #expect(reopened.waitingMessage == "")
+        #expect(reopened.rawSpeech == "")
+        #expect(reopened.status != .processing(translating: false))
+    }
+
+    @Test func peekInKeyboardProcessingAutoClearsDeadProcessState() {
+        let dir = scratchDirectory()
+        let name = "test.lock.deadpid.\(UUID().uuidString)"
+        let ch = DictationChannel(directory: dir, name: name)
+        ch.saveInKeyboardProcessing(InKeyboardProcessingState(
+            feature: .transcribe,
+            documentID: UUID().uuidString,
+            startedAt: Date(),
+            rawSpeech: "stale",
+            processID: 99_999
+        ))
+
+        #expect(ch.peekInKeyboardProcessing(currentProcessID: 12_345) == nil)
+        // Verify file was physically removed so subsequent peeks also return nil.
+        #expect(ch.peekInKeyboardProcessing(currentProcessID: 99_999) == nil)
+    }
+
     @Test func routeAAppearPreservesPendingReturnCheckWhileProcessing() throws {
         let dir = scratchDirectory()
         let name = "test.lock.returncheck.\(UUID().uuidString)"

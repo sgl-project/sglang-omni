@@ -2666,6 +2666,42 @@ public final class VoiceSession: ObservableObject {
         state = .done
     }
 
+    /// Re-runs LLM cleanup on the raw transcript of the last degraded result and publishes
+    /// the refreshed output through `.done` without overwriting the user's text field.
+    public func repolishLastResult() {
+        let raw = speech.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isBusy, !raw.isEmpty else { return }
+        let snap = effectiveSettingsSnapshot()
+        let currentFeature = feature
+        let request = Self.request(feature: currentFeature, speech: raw, source: source, turns: turns, settings: snap, keys: env.keys)
+        state = .composing
+        work = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let answer = try await LocalSwitchCore.$speech.withValue(snap.speech) {
+                    try await self.env.core.process(request)
+                }
+                guard !Task.isCancelled else { return }
+                if let rotated = answer.rotatedKey, !rotated.isEmpty {
+                    try? self.env.keys.setKey(rotated, for: KeyAccount.languageModel(snap.languageModel.preset))
+                }
+                let trimmed = answer.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.result = trimmed.isEmpty ? raw : trimmed
+                self.warning = answer.degraded == true ? (answer.warning ?? "") : ""
+                self.warningField = answer.degraded == true ? (answer.warningField ?? "") : ""
+                self.local = answer.local
+                self.state = .done
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.result = raw
+                self.warning = error.localizedDescription
+                self.warningField = ""
+                self.local = nil
+                self.state = .done
+            }
+        }
+    }
+
     /// Ends in problem, unless the session was cancelled meanwhile.
     private func finish(problem: SessionProblem) {
         guard !Task.isCancelled else { return }

@@ -1264,23 +1264,19 @@
 "Returns the full text once after you stop speaking." = "說完一次上傳，返回完整結果。";
 "Personal dictionary" = "個人詞典";
 
-"Canvas" = "畫布";
-"Canvas shrinks the record button into a slim 44 pt bar to reveal a scrollable live transcript above it. Ribbon shows a calm 2-line preview below the bar." = "畫布模式會在開口後將錄音按鈕收起為 44 pt 細條，釋放上方可捲動的即時轉錄區。雙行模式會在細條下方顯示克制的 2 行預覽。";
 "Design foundation" = "設計基礎";
 "Design foundation V2" = "設計基礎 V2";
 "Enable all Track 2 experiments" = "一鍵開啟全部實驗體驗";
 "Enables tabular digits, frameless icons, calibrated semantic red, high-contrast dark capsules, collision-safe top bar layout, and pure status recording pills." = "開啟等寬數字、無框圖示、校準語義紅、深色高對比膠囊、防碰撞頂欄佈局和純狀態錄音膠囊。";
-"Instant" = "即時";
 "Keyboard recording" = "鍵盤錄音體驗";
 "Original" = "原版";
 "Polishing & recovery" = "潤飾和復原";
 "Private testing" = "私人測試";
-"Re-polish after failure" = "潤飾失敗後提供重新整理";
 "Reset to defaults" = "恢復預設";
-"Ribbon" = "雙行";
 "Slow polish raw shortcut" = "慢潤飾快速採用原文";
-"Soft pace" = "柔和流速";
 "Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "開關會立即同步到主應用程式和 Voxt 鍵盤，僅在私人測試版中提供。";
-"Transcript pacing" = "轉錄呈現節奏";
 "UI Lab" = "UI Lab";
-"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. If polishing fails, raw text lands safely with a non-overwriting re-polish action." = "當潤飾超過 2.5 秒時出現快速採用原文入口。潤飾失敗時保留原文並提供不覆蓋目前文字的重新整理入口。";
+"Wave orb" = "銀黑波球";
+"Wave capsule" = "銀黑寬膠囊";
+"Keeps the main voice button centered without jumping while the top bar steps aside for scrollable live text or a calm non-realtime listening notice." = "主按鈕全程置中不動，說話時頂欄讓位放可捲動的即時文字，非即時介面安靜提示。";
+"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled." = "整理超過 2.5 秒時提供直取原文入口。整理失敗後的一鍵重新整理已預設開啟。";

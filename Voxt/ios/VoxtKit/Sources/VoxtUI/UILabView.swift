@@ -32,21 +32,15 @@ struct UILabView: View {
             Section {
                 Picker(L("Keyboard recording"), selection: $model.uiLab.keyboardRecordingUX) {
                     Text(L("Original")).tag(UILabKeyboardRecordingUX.legacy)
-                    Text(L("Canvas")).tag(UILabKeyboardRecordingUX.canvas)
-                    Text(L("Ribbon")).tag(UILabKeyboardRecordingUX.ribbon)
+                    Text(L("Wave orb")).tag(UILabKeyboardRecordingUX.waveOrb)
+                    Text(L("Wave capsule")).tag(UILabKeyboardRecordingUX.waveCapsule)
                 }
                 .accessibilityIdentifier("uiLab.keyboardUX")
-
-                Picker(L("Transcript pacing"), selection: $model.uiLab.transcriptPacing) {
-                    Text(L("Instant")).tag(UILabTranscriptPacing.instant)
-                    Text(L("Soft pace")).tag(UILabTranscriptPacing.soft)
-                }
-                .accessibilityIdentifier("uiLab.pacing")
             } header: {
                 VoxtSectionHeader(L("Keyboard recording"))
                     .textCase(nil)
             } footer: {
-                Text(L("Canvas shrinks the record button into a slim 44 pt bar to reveal a scrollable live transcript above it. Ribbon shows a calm 2-line preview below the bar."))
+                Text(L("Keeps the main voice button centered without jumping while the top bar steps aside for scrollable live text or a calm non-realtime listening notice."))
                     .voxtText(.footnote)
                     .foregroundStyle(theme.colors.textSecondary.color)
             }
@@ -54,13 +48,11 @@ struct UILabView: View {
             Section {
                 Toggle(L("Slow polish raw shortcut"), isOn: $model.uiLab.slowPolishSkipEnabled)
                     .accessibilityIdentifier("uiLab.slowPolishSkip")
-                Toggle(L("Re-polish after failure"), isOn: $model.uiLab.polishFailRepolishEnabled)
-                    .accessibilityIdentifier("uiLab.repolish")
             } header: {
                 VoxtSectionHeader(L("Polishing & recovery"))
                     .textCase(nil)
             } footer: {
-                Text(L("When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. If polishing fails, raw text lands safely with a non-overwriting re-polish action."))
+                Text(L("When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled."))
                     .voxtText(.footnote)
                     .foregroundStyle(theme.colors.textSecondary.color)
             }

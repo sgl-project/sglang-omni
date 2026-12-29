@@ -90,11 +90,16 @@ import VoxtBridge
         let loaded = channel.uiLabConfig()
         #expect(loaded == .dreamPreset)
         #expect(loaded.isAllDreamEnabled)
-        #expect(loaded.keyboardRecordingUX == .canvas)
-        #expect(loaded.transcriptPacing == .soft)
+        #expect(loaded.keyboardRecordingUX == .waveOrb)
+        #expect(loaded.transcriptPacing == .instant)
         #expect(loaded.slowPolishSkipEnabled)
         #expect(loaded.polishFailRepolishEnabled)
         #expect(loaded.designFoundationV2)
+
+        // Verify legacy persisted values migrate cleanly to .waveOrb
+        let legacyJSON = Data(#"{"keyboardRecordingUX":"canvas","transcriptPacing":"soft","slowPolishSkipEnabled":true,"polishFailRepolishEnabled":false,"designFoundationV2":true}"#.utf8)
+        let migrated = try JSONDecoder().decode(UILabConfig.self, from: legacyJSON)
+        #expect(migrated.keyboardRecordingUX == .waveOrb)
     }
 
     @Test @MainActor func slowPolishSkipAppearsAfterDelayAndResetsOnUseRaw() async throws {
@@ -191,5 +196,145 @@ import VoxtBridge
         #expect(input.inserted == ["um raw spoken text"])
         #expect(model.recoveryText == "Raw spoken text.")
         #expect(model.failedPolishRawText == nil)
+    }
+
+    @Test @MainActor func polishFailureOffersRepolishEvenWhenUILabClassic() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ui-lab-always-repolish-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let channel = DictationChannel(directory: dir, name: "test.voxt.always.repolish")
+        #expect(channel.uiLabConfig() == .classic)
+        let backend = MockInKeyboardBackend()
+        backend.degradeOnFinish = true
+        backend.finishOutcome = .success("raw fallback")
+        let model = KeyboardModel(channel: channel, input: MockTextInput(), openApp: { _ in }, inKeyboardBackend: backend)
+        model.appear()
+        defer { model.disappear() }
+
+        model.press()
+        model.release()
+        model.finish()
+        #expect(model.failedPolishRawText == "raw fallback")
+    }
+
+    @Test @MainActor func routeAPolishFailureExposesRepolishAndDeliversRecovery() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ui-lab-routea-repolish-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let channel = DictationChannel(directory: dir, name: "test.voxt.routea.repolish")
+        try channel.publish(DictationState(
+            phase: .ready,
+            result: "",
+            resultID: 0,
+            aliveUntil: Date().addingTimeInterval(60)
+        ))
+
+        let input = MockTextInput()
+        let model = KeyboardModel(channel: channel, input: input, openApp: { _ in })
+        model.appear()
+        defer { model.disappear() }
+
+        try channel.publish(DictationState(
+            phase: .done,
+            result: "raw route a text",
+            resultID: 1,
+            message: "Polish timed out.",
+            aliveUntil: Date().addingTimeInterval(60),
+            polishFailed: true
+        ))
+        model.refresh()
+
+        #expect(input.inserted == ["raw route a text"])
+        #expect(model.failedPolishRawText == "raw route a text")
+
+        model.repolishFailedTake()
+        #expect(channel.command()?.action == .repolish)
+
+        try channel.publish(DictationState(
+            phase: .done,
+            result: "Clean Route A text.",
+            resultID: 2,
+            message: "",
+            aliveUntil: Date().addingTimeInterval(60),
+            polishFailed: false
+        ))
+        model.refresh()
+
+        // Must land in safe non-overwriting recovery pill rather than typing again.
+        #expect(input.inserted == ["raw route a text"])
+        #expect(model.recoveryText == "Clean Route A text.")
+        #expect(model.failedPolishRawText == nil)
+    }
+
+    @Test @MainActor func undoSurvivesDelayedReadBackAndTrimmedContext() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ui-lab-undo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        final class DelayedInput: TextInput {
+            var documentIdentifier: UUID? = UUID()
+            var documentContextBeforeInput: String? = "prefix "
+            var documentContextAfterInput: String? = nil
+            var selectedText: String? = nil
+            func insertText(_ text: String) { /* simulates async XPC read-back lag */ }
+            func deleteBackward() {}
+        }
+
+        let input = DelayedInput()
+        let channel = DictationChannel(directory: dir, name: "test.voxt.undo.delayed")
+        try channel.publish(DictationState(
+            phase: .ready,
+            result: "",
+            resultID: 0,
+            aliveUntil: Date().addingTimeInterval(60)
+        ))
+        let model = KeyboardModel(channel: channel, input: input, openApp: { _ in })
+        model.appear()
+        defer { model.disappear() }
+
+        try channel.publish(DictationState(
+            phase: .done,
+            result: "hello world",
+            resultID: 1,
+            aliveUntil: Date().addingTimeInterval(60)
+        ))
+        model.refresh()
+
+        #expect(!model.canUndo)
+
+        // Host echoes inserted text asynchronously via fieldChanged()
+        input.documentContextBeforeInput = "prefix hello world"
+        model.fieldChanged()
+        #expect(model.canUndo)
+
+        // Host trims earlier prefix around same caret — Undo must remain available
+        input.documentContextBeforeInput = "hello world"
+        model.fieldChanged()
+        #expect(model.canUndo)
+    }
+
+    @Test @MainActor func mossNonRealtimeConfigReportsNoLiveCaptions() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ui-lab-moss-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let channel = DictationChannel(directory: dir, name: "test.voxt.moss.cap")
+        let mossCfg = ExperimentalKeyboardMicConfig(
+            enabled: true,
+            speechEngine: "remote",
+            speechPreset: "moss",
+            speechEndpoint: "https://example.invalid/v1/audio/transcriptions",
+            speechModel: "moss-transcribe"
+        )
+        try channel.setExperimentalMicConfig(mossCfg)
+        let backend = MockInKeyboardBackend()
+        let model = KeyboardModel(channel: channel, input: MockTextInput(), openApp: { _ in }, inKeyboardBackend: backend)
+        model.appear()
+        defer { model.disappear() }
+
+        #expect(!model.asrStreamsPartials)
+        #expect(!model.supportsRealtimeLiveCaptions)
     }
 }

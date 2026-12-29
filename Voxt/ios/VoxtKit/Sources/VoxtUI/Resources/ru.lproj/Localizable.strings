@@ -1264,23 +1264,19 @@
 "Returns the full text once after you stop speaking." = "Отправляет один раз после остановки и возвращает весь текст сразу.";
 "Personal dictionary" = "Личный словарь";
 
-"Canvas" = "Полотно";
-"Canvas shrinks the record button into a slim 44 pt bar to reveal a scrollable live transcript above it. Ribbon shows a calm 2-line preview below the bar." = "Полотно сворачивает кнопку записи в узкую полосу 44 pt, открывая сверху прокручиваемую живую расшифровку. Лента показывает спокойное 2-строчное превью под полосой.";
 "Design foundation" = "Основа дизайна";
 "Design foundation V2" = "Основа дизайна V2";
 "Enable all Track 2 experiments" = "Включить все эксперименты Track 2";
 "Enables tabular digits, frameless icons, calibrated semantic red, high-contrast dark capsules, collision-safe top bar layout, and pure status recording pills." = "Включает табличные цифры, иконки без рамок, откалиброванный красный, контрастные темные капсулы, верхнюю панель без наложений и чистую статусную метку записи.";
-"Instant" = "Мгновенно";
 "Keyboard recording" = "Запись на клавиатуре";
 "Original" = "Оригинал";
 "Polishing & recovery" = "Обработка и восстановление";
 "Private testing" = "Личное тестирование";
-"Re-polish after failure" = "Повторить обработку при сбое";
 "Reset to defaults" = "Сбросить настройки";
-"Ribbon" = "Лента";
 "Slow polish raw shortcut" = "Кнопка исходного текста при задержке";
-"Soft pace" = "Плавный темп";
 "Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "Переключатели сразу действуют в приложении и на клавиатуре Voxt. Доступно только в личных тестовых сборках.";
-"Transcript pacing" = "Темп появления текста";
 "UI Lab" = "UI Lab";
-"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. If polishing fails, raw text lands safely with a non-overwriting re-polish action." = "Если обработка занимает больше 2,5 секунд, появляется кнопка исходного текста. При сбое исходный текст сохраняется, а повторная обработка не перезаписывает уже вставленное.";
+"Wave orb" = "Волновая сфера";
+"Wave capsule" = "Волновая капсула";
+"Keeps the main voice button centered without jumping while the top bar steps aside for scrollable live text or a calm non-realtime listening notice." = "Удерживает главную кнопку по центру без скачков, освобождая верхнюю полосу для прокручиваемого текста или спокойной подсказки.";
+"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled." = "Если обработка длится дольше 2,5 секунд, появляется кнопка исходного текста. Повторная обработка после сбоя теперь всегда включена.";

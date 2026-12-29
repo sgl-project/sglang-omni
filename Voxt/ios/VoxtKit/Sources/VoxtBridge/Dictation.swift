@@ -28,6 +28,8 @@ public struct DictationCommand: Codable, Equatable, Sendable {
         case discard
         /// Stop in-flight LLM cleanup and deliver the raw ASR transcript immediately.
         case useRaw
+        /// Re-run LLM cleanup on the raw transcript of the last degraded result.
+        case repolish
     }
 
     /// Increases with every command, so that the app handles each once.
@@ -101,11 +103,13 @@ public struct DictationState: Codable, Equatable, Sendable {
     /// True strictly when the host released the microphone due to its idle timeout
     /// (as opposed to never started, manually closed, or suspended by iOS).
     public var closedByIdleTimeout: Bool
+    /// True when the latest done result fell back to raw ASR because LLM polish failed.
+    public var polishFailed: Bool
 
     public init(phase: Phase, feature: DictationFeature = .transcribe, level: Float = 0, result: String = "", resultID: Int = 0,
                 message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil, partial: String? = nil,
                 rawSpeech: String? = nil, inputDevice: String? = nil, mainAppRecording: Bool = false, compileNeededModel: String? = nil,
-                idleTimeoutMinutes: Int = 5, closedByIdleTimeout: Bool = false) {
+                idleTimeoutMinutes: Int = 5, closedByIdleTimeout: Bool = false, polishFailed: Bool = false) {
         self.phase = phase
         self.feature = feature
         self.level = level
@@ -122,10 +126,11 @@ public struct DictationState: Codable, Equatable, Sendable {
         self.compileNeededModel = compileNeededModel
         self.idleTimeoutMinutes = idleTimeoutMinutes
         self.closedByIdleTimeout = closedByIdleTimeout
+        self.polishFailed = polishFailed
     }
 
     private enum CodingKeys: String, CodingKey {
-        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, rawSpeech, inputDevice, mainAppRecording, compileNeededModel, idleTimeoutMinutes, closedByIdleTimeout
+        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, rawSpeech, inputDevice, mainAppRecording, compileNeededModel, idleTimeoutMinutes, closedByIdleTimeout, polishFailed
     }
 
     public init(from decoder: Decoder) throws {
@@ -146,6 +151,7 @@ public struct DictationState: Codable, Equatable, Sendable {
         compileNeededModel = try c.decodeIfPresent(String.self, forKey: .compileNeededModel)
         idleTimeoutMinutes = try c.decodeIfPresent(Int.self, forKey: .idleTimeoutMinutes) ?? 5
         closedByIdleTimeout = try c.decodeIfPresent(Bool.self, forKey: .closedByIdleTimeout) ?? false
+        polishFailed = try c.decodeIfPresent(Bool.self, forKey: .polishFailed) ?? false
     }
 
     /// Whether the app is there to answer a command at now.
@@ -1118,17 +1124,23 @@ public struct InKeyboardProcessingState: Codable, Equatable, Sendable {
     public var documentID: String?
     public var startedAt: Date
     public var rawSpeech: String
+    /// Process ID that initiated this in-keyboard processing run.
+    /// If a different keyboard extension PID reads it after a lock-screen restart,
+    /// the original in-flight task is gone and the stale marker is auto-cleared.
+    public var processID: Int32?
 
     public init(
         feature: DictationFeature,
         documentID: String? = nil,
         startedAt: Date = Date(),
-        rawSpeech: String = ""
+        rawSpeech: String = "",
+        processID: Int32? = ProcessInfo.processInfo.processIdentifier
     ) {
         self.feature = feature
         self.documentID = documentID
         self.startedAt = startedAt
         self.rawSpeech = rawSpeech
+        self.processID = processID
     }
 }
 
@@ -1225,11 +1237,23 @@ public struct LiveActivityCommand: Codable, Equatable, Sendable {
 /// Private UI Lab switch selecting how the 248 pt keyboard renders live recording.
 public enum UILabKeyboardRecordingUX: String, Codable, Equatable, Sendable, CaseIterable {
     case legacy
-    case canvas
-    case ribbon
+    case waveOrb
+    case waveCapsule
+
+    public init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? "legacy"
+        switch raw {
+        case "waveOrb", "canvas", "ribbon", "liveCaptions":
+            self = .waveOrb
+        case "waveCapsule":
+            self = .waveCapsule
+        default:
+            self = .legacy
+        }
+    }
 }
 
-/// Private UI Lab switch selecting how live transcripts and polished text settle.
+/// Private UI Lab switch retained for backwards Codable compatibility.
 public enum UILabTranscriptPacing: String, Codable, Equatable, Sendable, CaseIterable {
     case instant
     case soft
@@ -1248,7 +1272,7 @@ public struct UILabConfig: Codable, Equatable, Sendable {
         keyboardRecordingUX: UILabKeyboardRecordingUX = .legacy,
         transcriptPacing: UILabTranscriptPacing = .instant,
         slowPolishSkipEnabled: Bool = false,
-        polishFailRepolishEnabled: Bool = false,
+        polishFailRepolishEnabled: Bool = true,
         designFoundationV2: Bool = false
     ) {
         self.keyboardRecordingUX = keyboardRecordingUX
@@ -1261,8 +1285,8 @@ public struct UILabConfig: Codable, Equatable, Sendable {
     public static let classic = UILabConfig()
 
     public static let dreamPreset = UILabConfig(
-        keyboardRecordingUX: .canvas,
-        transcriptPacing: .soft,
+        keyboardRecordingUX: .waveOrb,
+        transcriptPacing: .instant,
         slowPolishSkipEnabled: true,
         polishFailRepolishEnabled: true,
         designFoundationV2: true
@@ -1828,12 +1852,21 @@ public final class DictationChannel: @unchecked Sendable {
         try? write(state, to: inKeyboardProcessingURL)
     }
 
-    /// Reads a persisted in-keyboard processing state, deleting it only when expired.
-    public func peekInKeyboardProcessing(maxAge: TimeInterval = 180, now: Date = Date()) -> InKeyboardProcessingState? {
+    /// Reads a persisted in-keyboard processing state, deleting it when expired or
+    /// when written by a prior keyboard extension process that is no longer alive.
+    public func peekInKeyboardProcessing(
+        maxAge: TimeInterval = 180,
+        now: Date = Date(),
+        currentProcessID: Int32 = ProcessInfo.processInfo.processIdentifier
+    ) -> InKeyboardProcessingState? {
         lock.lock()
         defer { lock.unlock() }
         guard let data = try? Data(contentsOf: inKeyboardProcessingURL),
               let state = try? decoder.decode(InKeyboardProcessingState.self, from: data) else {
+            return nil
+        }
+        if let pid = state.processID, pid != currentProcessID {
+            try? FileManager.default.removeItem(at: inKeyboardProcessingURL)
             return nil
         }
         guard now.timeIntervalSince(state.startedAt) <= maxAge else {

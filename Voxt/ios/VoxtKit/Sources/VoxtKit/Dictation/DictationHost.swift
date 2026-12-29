@@ -380,6 +380,15 @@ public final class DictationHost: ObservableObject {
             }
         case .useRaw:
             session.useRawSpeechNow()
+        case .repolish:
+            if !session.isBusy {
+                state.phase = .processing
+                state.polishFailed = false
+                state.result = ""
+                resultPublishedAt = nil
+                state.message = ""
+                session.repolishLastResult()
+            }
         }
         publish()
     }
@@ -394,11 +403,13 @@ public final class DictationHost: ObservableObject {
             state.partial = nil
             state.rawSpeech = nil
             state.inputDevice = nil
+            state.polishFailed = false
         case .starting, .recording, .paused:
             state.phase = .recording
             state.take = nil
             state.rawSpeech = nil
             state.inputDevice = session.activeInputDevice
+            state.polishFailed = false
         case .recognizing:
             state.phase = .processing
             state.take = nil
@@ -406,6 +417,7 @@ public final class DictationHost: ObservableObject {
             state.rawSpeech = nil
             state.inputDevice = nil
             state.result = ""
+            state.polishFailed = false
             resultPublishedAt = nil
             state.feature = session.feature == .translate ? .translate : .transcribe
             state.level = 0
@@ -416,6 +428,7 @@ public final class DictationHost: ObservableObject {
             state.rawSpeech = session.speech.isEmpty ? state.partial : session.speech
             state.inputDevice = nil
             state.result = ""
+            state.polishFailed = false
             resultPublishedAt = nil
             state.feature = session.feature == .translate ? .translate : .transcribe
             state.level = 0
@@ -428,13 +441,16 @@ public final class DictationHost: ObservableObject {
             state.result = session.result
             state.resultID += 1
             resultPublishedAt = state.result.isEmpty ? nil : ContinuousClock().now
-            state.message = session.warningProblem.map(describe) ?? ""
+            let warn = session.warningProblem
+            state.message = warn.map(describe) ?? ""
+            state.polishFailed = (warn != nil && !state.result.isEmpty)
             state.phase = .done
         case .failed(let problem):
             state.take = session.kept
             state.partial = nil
             state.rawSpeech = nil
             state.inputDevice = nil
+            state.polishFailed = false
             state.message = describe(problem)
             state.phase = .failed
         }

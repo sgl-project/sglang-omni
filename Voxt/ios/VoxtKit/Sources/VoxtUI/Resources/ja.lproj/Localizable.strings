@@ -1264,23 +1264,19 @@
 "Returns the full text once after you stop speaking." = "録音後に一括送信し、全文をまとめて返します。";
 "Personal dictionary" = "個人辞書";
 
-"Canvas" = "キャンバス";
-"Canvas shrinks the record button into a slim 44 pt bar to reveal a scrollable live transcript above it. Ribbon shows a calm 2-line preview below the bar." = "キャンバスは録音ボタンを 44 pt の細いバーに縮めて、上にスクロール可能なライブ文字起こしを表示します。リボンはバーの下に2行プレビューを表示します。";
 "Design foundation" = "デザイン基盤";
 "Design foundation V2" = "デザイン基盤 V2";
 "Enable all Track 2 experiments" = "Track 2 の実験機能をすべて有効化";
 "Enables tabular digits, frameless icons, calibrated semantic red, high-contrast dark capsules, collision-safe top bar layout, and pure status recording pills." = "等幅数字、枠なしアイコン、調整済みセマンティックレッド、高コントラストなダークカプセル、重なりを防ぐ上部バー、状態表示のみの録音ピルを有効にします。";
-"Instant" = "即時";
 "Keyboard recording" = "キーボード録音体験";
 "Original" = "オリジナル";
 "Polishing & recovery" = "整形と復旧";
 "Private testing" = "プライベートテスト";
-"Re-polish after failure" = "失敗時に再整形を表示";
 "Reset to defaults" = "初期値に戻す";
-"Ribbon" = "リボン";
 "Slow polish raw shortcut" = "整形遅延時に原文ショートカット";
-"Soft pace" = "やわらかな表示";
 "Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "切り替えはこのアプリと Voxt キーボードに即座に反映されます。プライベートテスト版のみで利用できます。";
-"Transcript pacing" = "文字表示ペース";
 "UI Lab" = "UI Lab";
-"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. If polishing fails, raw text lands safely with a non-overwriting re-polish action." = "整形に2.5秒以上かかると原文をそのまま使うボタンを表示します。整形に失敗した場合は原文を残し、上書きしない再整形を提供します。";
+"Wave orb" = "ウェーブ球";
+"Wave capsule" = "ウェーブカプセル";
+"Keeps the main voice button centered without jumping while the top bar steps aside for scrollable live text or a calm non-realtime listening notice." = "録音中はメインボタンを中央に固定したまま、上部バーを空けてスクロール可能な文字や待機案内を表示します。";
+"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled." = "整形が 2.5 秒を超えると原文をそのまま使うボタンを表示します。失敗後の再整形は常に有効です。";

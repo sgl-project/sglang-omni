@@ -1264,23 +1264,19 @@
 "Returns the full text once after you stop speaking." = "रुकने के बाद एक बार अपलोड कर पूरा पाठ लौटाता है।";
 "Personal dictionary" = "व्यक्तिगत शब्दकोश";
 
-"Canvas" = "कैनवास";
-"Canvas shrinks the record button into a slim 44 pt bar to reveal a scrollable live transcript above it. Ribbon shows a calm 2-line preview below the bar." = "कैनवास रिकॉर्ड बटन को 44 pt पतली पट्टी में समेटकर ऊपर स्क्रॉल करने योग्य लाइव ट्रांसक्रिप्ट दिखाता है। रिबन पट्टी के नीचे शांत 2-पंक्ति पूर्वावलोकन दिखाता है।";
 "Design foundation" = "डिज़ाइन आधार";
 "Design foundation V2" = "डिज़ाइन आधार V2";
 "Enable all Track 2 experiments" = "सभी Track 2 प्रयोग चालू करें";
 "Enables tabular digits, frameless icons, calibrated semantic red, high-contrast dark capsules, collision-safe top bar layout, and pure status recording pills." = "समान चौड़ाई के अंक, बिना फ़्रेम वाले आइकन, संतुलित लाल रंग, उच्च-कंट्रास्ट डार्क कैप्सूल, बिना टकराव वाला शीर्ष बार और शुद्ध स्थिति रिकॉर्डिंग पिल चालू करता है।";
-"Instant" = "तुरंत";
 "Keyboard recording" = "कीबोर्ड रिकॉर्डिंग";
 "Original" = "मूल";
 "Polishing & recovery" = "सुधार और पुनर्प्राप्ति";
 "Private testing" = "निजी परीक्षण";
-"Re-polish after failure" = "विफलता पर फिर से सुधारें";
 "Reset to defaults" = "डिफ़ॉल्ट पर रीसेट करें";
-"Ribbon" = "रिबन";
 "Slow polish raw shortcut" = "धीमे सुधार पर मूल टेक्स्ट शॉर्टकट";
-"Soft pace" = "सहज गति";
 "Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "बदलाव तुरंत इस ऐप और Voxt कीबोर्ड पर लागू होते हैं। केवल निजी परीक्षण बिल्ड में उपलब्ध।";
-"Transcript pacing" = "टेक्स्ट गति";
 "UI Lab" = "UI Lab";
-"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. If polishing fails, raw text lands safely with a non-overwriting re-polish action." = "यदि सुधार में 2.5 सेकंड से अधिक लगें, तो मूल टेक्स्ट लेने का विकल्प दिखता है। विफल होने पर मूल टेक्स्ट सुरक्षित रहता है और बिना ओवरराइट किए फिर से सुधार का विकल्प मिलता है।";
+"Wave orb" = "वेव ऑर्ब";
+"Wave capsule" = "वेव कैप्सूल";
+"Keeps the main voice button centered without jumping while the top bar steps aside for scrollable live text or a calm non-realtime listening notice." = "मुख्य बटन को बीच में स्थिर रखता है और बोलते समय ऊपरी पट्टी की जगह स्क्रॉल करने योग्य लाइव टेक्स्ट या शांत संकेत दिखाता है।";
+"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled." = "सुधार में 2.5 सेकंड से अधिक लगने पर मूल टेक्स्ट का शॉर्टकट दिखता है। विफलता के बाद फिर सुधारना अब हमेशा चालू है।";
