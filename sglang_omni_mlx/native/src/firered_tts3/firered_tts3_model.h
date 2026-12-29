@@ -30,17 +30,9 @@ enum class Variant { kBase, kInstruct, kSpeaker };
 
 enum class TaskType { kTts, kVoiceDesign, kSemanticEdit, kAcousticEdit };
 
-enum class ComputePrecision { kBFloat16, kFloat32 };
-
-struct LoadOptions {
-  ComputePrecision precision = ComputePrecision::kBFloat16;
-};
-
 std::string VariantName(Variant variant);
 std::string TaskTypeName(TaskType task_type);
-std::string PrecisionName(ComputePrecision precision);
 TaskType ParseTaskType(std::string_view value, bool allow_tts_alias = true);
-ComputePrecision ParseComputePrecision(std::string_view value);
 float DefaultGuidanceScale(Variant variant, TaskType task_type, float fallback);
 bool IsSupportedLanguage(std::string_view language);
 
@@ -110,19 +102,15 @@ struct SynthesisResult {
 // Normalizes root checkpoint keys across Instruct (backbone_llm.model.*) and
 // Base (backbone_llm.*) layouts, maps backbone_llm.lm_head.* to
 // backbone_llm.output_projection.*, and prepares side-path weights (unfolded
-// DiT Conv1d and fused attention QKV). When precision is kBFloat16, casts
-// backbone, PatchEncoder, and DiT float32 weights to bfloat16 while keeping
-// dit_head, stop_head, and speaker projections in float32.
-omni_common::WeightMap
-NormalizeRootWeights(omni_common::WeightMap weights,
-                     ComputePrecision precision = ComputePrecision::kFloat32);
+// DiT Conv1d and fused attention QKV). The backbone, PatchEncoder and DiT
+// compute in dtype; dit_head, stop_head and the speaker projections stay in
+// float32.
+omni_common::WeightMap NormalizeRootWeights(omni_common::WeightMap weights,
+                                            mlx::core::Dtype dtype);
 
-// Prepares RedAE weights; when precision is kBFloat16, casts encoder and
-// decoder Qwen3 float32 weights to bfloat16 while keeping istft_head.out and
-// istft.window in float32.
-omni_common::WeightMap
-PrepareRedAEWeights(omni_common::WeightMap weights,
-                    ComputePrecision precision = ComputePrecision::kFloat32);
+// Casts RedAE to dtype except istft_head, which stays in float32.
+omni_common::WeightMap PrepareRedAEWeights(omni_common::WeightMap weights,
+                                           mlx::core::Dtype dtype);
 
 // Formats a FireRedTTS3-Instruct ChatML prompt.
 std::string FormatChatMlPrompt(const std::string &input_text,
@@ -136,8 +124,9 @@ std::string FormatAcousticInstruction(std::string_view attribute, double value);
 
 class FireRedTTS3Model {
 public:
-  explicit FireRedTTS3Model(const std::filesystem::path &model_directory,
-                            LoadOptions load_options = {});
+  // Computes in bfloat16 with 8-bit layers, or in float32 as stored without
+  // omni_common::LoadTimeQuantization.
+  explicit FireRedTTS3Model(const std::filesystem::path &model_directory);
 
   FireRedTTS3Model(
       FireRedTTS3Config config, omni_common::Checkpoint root_checkpoint,
@@ -196,8 +185,7 @@ private:
     omni_common::Checkpoint redae_checkpoint;
     std::optional<omni_common::WeightMap> campp_weights;
   };
-  static LoadedBundle LoadBundle(const std::filesystem::path &model_directory,
-                                 LoadOptions load_options);
+  static LoadedBundle LoadBundle(const std::filesystem::path &model_directory);
   FireRedTTS3Model(LoadedBundle bundle,
                    const std::filesystem::path &model_directory);
 

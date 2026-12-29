@@ -399,22 +399,6 @@ std::string TaskTypeName(TaskType task_type) {
   return "tts";
 }
 
-std::string PrecisionName(ComputePrecision precision) {
-  return precision == ComputePrecision::kBFloat16 ? "bf16" : "fp32";
-}
-
-ComputePrecision ParseComputePrecision(std::string_view value) {
-  const std::string lowered = omni_common::AsciiLowercase(
-      omni_common::StripUnicodeWhitespace(std::string(value)));
-  if (lowered == "bf16" || lowered == "bfloat16") {
-    return ComputePrecision::kBFloat16;
-  } else if (lowered == "fp32" || lowered == "float32") {
-    return ComputePrecision::kFloat32;
-  } else {
-    throw std::invalid_argument("precision must be one of: bf16, fp32");
-  }
-}
-
 TaskType ParseTaskType(std::string_view value, bool allow_tts_alias) {
   std::string normalized;
   for (const char ch :
@@ -517,8 +501,7 @@ FireRedTTS3Config FireRedTTS3Config::FromJson(const nlohmann::json &config) {
 }
 
 omni_common::WeightMap NormalizeRootWeights(omni_common::WeightMap weights,
-                                            ComputePrecision precision) {
-  const bool to_bf16 = precision == ComputePrecision::kBFloat16;
+                                            mx::Dtype dtype) {
   omni_common::WeightMap normalized;
   normalized.reserve(weights.size());
   while (!weights.empty()) {
@@ -533,13 +516,11 @@ omni_common::WeightMap NormalizeRootWeights(omni_common::WeightMap weights,
     } else {
     }
     mx::array tensor = std::move(node.mapped());
-    // Keep lightweight conditioning and stop heads in float32 while casting
-    // heavy backbone, PatchEncoder, and DiT tensors to bfloat16 when enabled.
     const bool keep_fp32 =
         key.starts_with("dit_head.") || key.starts_with("stop_head.") ||
         key.starts_with("spk_proj_llm.") || key.starts_with("spk_proj_dit.");
-    if (to_bf16 && !keep_fp32 && tensor.dtype() == mx::float32) {
-      tensor = mx::astype(tensor, mx::bfloat16);
+    if (!keep_fp32 && tensor.dtype() == mx::float32) {
+      tensor = mx::astype(tensor, dtype);
     } else {
     }
     normalized.insert_or_assign(std::move(key), std::move(tensor));
@@ -548,16 +529,12 @@ omni_common::WeightMap NormalizeRootWeights(omni_common::WeightMap weights,
 }
 
 omni_common::WeightMap PrepareRedAEWeights(omni_common::WeightMap weights,
-                                           ComputePrecision precision) {
-  if (precision != ComputePrecision::kBFloat16) {
-    return weights;
-  } else {
-  }
+                                           mx::Dtype dtype) {
   for (auto &[key, tensor] : weights) {
     // Keep spectral head and Hann window in float32 to preserve phase accuracy.
     const bool keep_fp32 = key.starts_with("decoder.istft_head.");
     if (!keep_fp32 && tensor.dtype() == mx::float32) {
-      tensor = mx::astype(tensor, mx::bfloat16);
+      tensor = mx::astype(tensor, dtype);
     } else {
     }
   }
@@ -611,20 +588,20 @@ std::string FormatAcousticInstruction(std::string_view attribute,
 }
 
 FireRedTTS3Model::LoadedBundle
-FireRedTTS3Model::LoadBundle(const std::filesystem::path &model_directory,
-                             LoadOptions load_options) {
+FireRedTTS3Model::LoadBundle(const std::filesystem::path &model_directory) {
+  const mx::Dtype dtype =
+      omni_common::LoadTimeQuantization() ? mx::bfloat16 : mx::float32;
   const nlohmann::json raw_config =
       omni_common::ReadJson(model_directory / "config.json");
   FireRedTTS3Config cfg = FireRedTTS3Config::FromJson(raw_config);
   auto root_weights = NormalizeRootWeights(
-      omni_common::LoadSafetensors(model_directory), load_options.precision);
+      omni_common::LoadSafetensors(model_directory), dtype);
   omni_common::Checkpoint root_ckpt =
       omni_common::QuantizedCheckpoint(std::move(root_weights), raw_config,
                                        kQuantizationGroupSize, RootLayerBits);
   omni_common::Checkpoint redae_ckpt = omni_common::QuantizedCheckpoint(
       PrepareRedAEWeights(
-          omni_common::LoadSafetensors(model_directory / "redae"),
-          load_options.precision),
+          omni_common::LoadSafetensors(model_directory / "redae"), dtype),
       nlohmann::json::object(), kQuantizationGroupSize, RedAELayerBits);
   std::optional<omni_common::WeightMap> campp_weights;
   if (cfg.side_path.spk_in_dim.has_value()) {
@@ -667,10 +644,8 @@ FireRedTTS3Model::FireRedTTS3Model(LoadedBundle bundle,
   ResolveSpecialTokenIds();
 }
 
-FireRedTTS3Model::FireRedTTS3Model(const std::filesystem::path &model_directory,
-                                   LoadOptions load_options)
-    : FireRedTTS3Model(LoadBundle(model_directory, load_options),
-                       model_directory) {}
+FireRedTTS3Model::FireRedTTS3Model(const std::filesystem::path &model_directory)
+    : FireRedTTS3Model(LoadBundle(model_directory), model_directory) {}
 
 FireRedTTS3Model::FireRedTTS3Model(
     FireRedTTS3Config config, omni_common::Checkpoint root_checkpoint,

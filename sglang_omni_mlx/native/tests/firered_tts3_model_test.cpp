@@ -401,7 +401,7 @@ MakeInMemoryModel(Variant variant, uint32_t seed, bool force_eot = false) {
   auto data = MakeSyntheticWeights(variant, seed, force_eot);
   FireRedTTS3Config cfg = FireRedTTS3Config::FromJson(data.config_json);
   omni_common::Checkpoint root_ckpt(
-      NormalizeRootWeights(std::move(data.raw_root_weights)),
+      NormalizeRootWeights(std::move(data.raw_root_weights), mx::float32),
       nlohmann::json::object());
   omni_common::Checkpoint redae_ckpt(std::move(data.redae_weights),
                                      nlohmann::json::object());
@@ -653,9 +653,7 @@ void TestBaseVariantEndToEndAndDiskLoader() {
                        campp);
 
   omni_common::SetLoadTimeQuantization(false);
-  const FireRedTTS3Model model(
-      dir.path(),
-      firered_tts3::LoadOptions{firered_tts3::ComputePrecision::kFloat32});
+  const FireRedTTS3Model model(dir.path());
   omni_common::SetLoadTimeQuantization(true);
   Require(model.variant() == Variant::kBase, "expected Base variant from disk");
   Require(model.HasSpeakerEncoder(),
@@ -776,10 +774,10 @@ void TestCancellationAndValidation() {
 
 void TestBFloat16MixedPrecisionLoadingAndSynthesis() {
   auto data = MakeSyntheticWeights(Variant::kInstruct, 501, false);
-  const auto norm_root = NormalizeRootWeights(
-      data.raw_root_weights, firered_tts3::ComputePrecision::kBFloat16);
-  const auto prep_redae = firered_tts3::PrepareRedAEWeights(
-      data.redae_weights, firered_tts3::ComputePrecision::kBFloat16);
+  const auto norm_root =
+      NormalizeRootWeights(data.raw_root_weights, mx::bfloat16);
+  const auto prep_redae =
+      firered_tts3::PrepareRedAEWeights(data.redae_weights, mx::bfloat16);
 
   // Verify heavy compute modules cast to bfloat16 while sensitive heads stay
   // float32.

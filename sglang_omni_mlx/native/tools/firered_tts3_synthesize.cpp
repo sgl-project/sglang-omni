@@ -39,8 +39,6 @@ double SecondsSince(std::chrono::steady_clock::time_point start) {
 int main(int argc, char **argv) {
   namespace mx = mlx::core;
   std::string model_path;
-  firered_tts3::LoadOptions load_options;
-  bool precision_overridden = false;
   firered_tts3::GenerationOptions options;
   bool cfg_overridden = false;
   bool timesteps_overridden = false;
@@ -58,10 +56,6 @@ int main(int argc, char **argv) {
     const std::string arg = argv[i];
     if (arg == "--full-precision") {
       omni_common::SetLoadTimeQuantization(false);
-      if (!precision_overridden) {
-        load_options.precision = firered_tts3::ComputePrecision::kFloat32;
-      } else {
-      }
       continue;
     } else if (arg == "--help" || arg == "-h") {
       std::cout
@@ -73,7 +67,7 @@ int main(int argc, char **argv) {
           << "  [--min-patches N] [--max-patches N] [--seed N]\n"
           << "  [--text-temperature FLOAT] [--text-top-p FLOAT] [--text-top-k "
              "N]\n"
-          << "  [--precision bf16|fp32] [--full-precision]\n"
+          << "  [--full-precision]\n"
           << "  [--output out.wav] [--latents-output latents.npy]\n";
       return 0;
     } else if (i + 1 >= argc) {
@@ -123,9 +117,6 @@ int main(int argc, char **argv) {
       } else if (arg == "--text-top-k") {
         options.text_sampling.top_k = std::stoi(value);
         text_top_k_overridden = true;
-      } else if (arg == "--precision") {
-        load_options.precision = firered_tts3::ParseComputePrecision(value);
-        precision_overridden = true;
       } else if (arg == "--output") {
         output_path = value;
       } else if (arg == "--latents-output") {
@@ -156,7 +147,7 @@ int main(int argc, char **argv) {
 
   try {
     const auto load_started = std::chrono::steady_clock::now();
-    const firered_tts3::FireRedTTS3Model model(model_path, load_options);
+    const firered_tts3::FireRedTTS3Model model(model_path);
     const double load_seconds = SecondsSince(load_started);
 
     const auto &cfg = model.config();
@@ -242,7 +233,6 @@ int main(int argc, char **argv) {
 
     const nlohmann::json summary = {
         {"variant", firered_tts3::VariantName(model.variant())},
-        {"precision", firered_tts3::PrecisionName(load_options.precision)},
         {"task_type", firered_tts3::TaskTypeName(options.task_type)},
         {"prompt_token_count", result.prompt_token_count},
         {"text_token_count", result.text_token_count},

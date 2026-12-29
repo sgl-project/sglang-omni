@@ -5,10 +5,11 @@
 //
 //   firered_tts3_server --model-path DIR [--model-name NAME] [--host H]
 //       [--port P] [--max-queued-requests N] [--request-timeout-s S]
-//       [--allowed-local-media-path DIR]
+//       [--allowed-local-media-path DIR] [--full-precision]
 //   firered_tts3_server --supervised --model-kind firered_tts3
 //       --model-directory DIR [--max-queued-requests N]
 //       [--request-timeout-s S] [--allowed-local-media-path DIR]
+//       [--full-precision]
 #include <cmath>
 #include <filesystem>
 #include <limits>
@@ -323,11 +324,10 @@ public:
   FireRedTTS3Service(
       const std::filesystem::path &model_directory, int max_queued_requests,
       double request_timeout_seconds,
-      std::optional<std::filesystem::path> allowed_local_media_path,
-      firered_tts3::LoadOptions load_options)
+      std::optional<std::filesystem::path> allowed_local_media_path)
       : SpeechServedModel(kMaxRequestBodyBytes, max_queued_requests,
                           request_timeout_seconds),
-        model_(model_directory, load_options),
+        model_(model_directory),
         allowed_local_media_path_(std::move(allowed_local_media_path)),
         reference_cache_(kReferenceCacheCapacity) {}
 
@@ -420,19 +420,15 @@ int main(int argc, char **argv) {
   asr_service::ServedKind kind;
   kind.model_kind = "firered_tts3";
   std::optional<std::filesystem::path> allowed_local_media_path;
-  firered_tts3::LoadOptions load_options;
-  kind.flags["--precision"] = [&load_options](const std::string &value) {
-    load_options.precision = firered_tts3::ParseComputePrecision(value);
-  };
   speech_service::AddLocalMediaFlag(kind, allowed_local_media_path);
   speech_service::AddSpeechFlags(
-      kind, [&allowed_local_media_path, &load_options](
+      kind, [&allowed_local_media_path](
                 const std::filesystem::path &model_directory,
                 int max_queued_requests, double request_timeout_seconds) {
         mlx::core::set_cache_limit(asr_service::kDecodeBufferCacheLimitBytes);
         return std::make_unique<FireRedTTS3Service>(
             model_directory, max_queued_requests, request_timeout_seconds,
-            allowed_local_media_path, load_options);
+            allowed_local_media_path);
       });
   return asr_service::Serve(argc, argv, kind);
 }

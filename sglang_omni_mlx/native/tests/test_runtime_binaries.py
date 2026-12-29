@@ -174,7 +174,6 @@ def test_a_load_without_a_checkpoint_reports_failed(
         ("whisper_server", ("--draft-steps", "3"), "--draft-steps needs --draft-model-path"),
         ("haru_server", ("--warmup-frames", "-1"), "--warmup-frames must be >= 0"),
         ("haru_server", ("--input-sample-rate", "8000"), "--input-sample-rate must be 16000 or 24000"),
-        ("firered_tts3_server", ("--precision", "fp16"), "precision must be one of: bf16, fp32"),
         ("firered_tts3_server", ("--max-queued-requests", "-1"), "--max-queued-requests must not be negative"),
         ("firered_tts3_server", ("--request-timeout-s", "0"), "--request-timeout-s must be above 0"),
         ("firered_tts3_server", ("--allowed-local-media-path", "does-not-exist"), "--allowed-local-media-path must be a directory"),
@@ -215,7 +214,6 @@ def test_invalid_server_flags_exit_before_the_load(
         ("ming3_audio_chat", ("--speculative-algorithm", "EAGLE3"), "--speculative-algorithm must be NEXTN"),
         ("whisper_transcribe", ("--draft-steps", "0"), "--draft-steps must be at least 1"),
         ("whisper_transcribe", ("--draft-steps", "3"), "--draft-steps needs --draft-model-path"),
-        ("firered_tts3_synthesize", ("--precision", "fp16"), "precision must be one of: bf16, fp32"),
         ("firered_tts3_synthesize", ("--task-type", "invalid"), "task_type must be one of: Base, VoiceDesign, SemanticEdit, AcousticEdit"),
     ],
 )  # fmt: skip
