@@ -29,6 +29,7 @@ from common_tasks.core import (  # noqa: E402
     open_task,
     select_tasks,
 )
+from common_tasks.families import recall  # noqa: E402
 from common_tasks.report import (  # noqa: E402
     completion_verdict,
     show_completion,
@@ -726,11 +727,18 @@ ANSWERS = [
 
 
 def test_answers_are_judged_by_what_they_say() -> None:
+    seeded_answers = {
+        reference.source: reference.earlier.answer for reference in recall.REFERENCES
+    }
+    cases = ANSWERS + [
+        (task.id, seeded_answers[task.source], False) for task in recall.TASKS
+    ]
+
     async def judge_all() -> list[tuple[str, str, bool]]:
         found = []
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch()
-            for task_id, answer, _ in ANSWERS:
+            for task_id, answer, _ in cases:
                 (task,) = select_tasks("", task_id)
                 async with open_task(browser, task) as env:
                     env.answer = answer
@@ -738,7 +746,7 @@ def test_answers_are_judged_by_what_they_say() -> None:
             await browser.close()
         return found
 
-    assert asyncio.run(judge_all()) == ANSWERS
+    assert asyncio.run(judge_all()) == cases
 
 
 def test_held_keys_select_several_files() -> None:
