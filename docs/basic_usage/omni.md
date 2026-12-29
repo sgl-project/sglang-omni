@@ -16,6 +16,7 @@ Install SGLang-Omni using the [installation guide](../get_started/installation.m
 | [Ming-Omni](../cookbook/ming_omni.md) | Text, image, audio, video | Text, or text and speech | 44.1 kHz speech; thinker and talker stages |
 | [Ming-3.0-audio](../cookbook/ming3_audio.md) | Audio, with optional text | Text, or text and speech | Transcription, audio question answering, and speech synthesis |
 | [MiniCPM-o 4.5](../cookbook/minicpm_o_4_5.md) | Text, image, audio, video | Text, or text and speech | Chat here; live full-duplex calls use `/v1/realtime` |
+| [MiniCPM-o 5.5](../cookbook/minicpm_o_5_5.md) | Text, image, audio, video | Text, or text and speech | 35B-A3B hybrid backbone; chat, speech, and full-duplex Agent (FC) modes |
 
 ## General Usage
 

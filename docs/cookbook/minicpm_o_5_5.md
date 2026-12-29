@@ -2,7 +2,7 @@
 
 [MiniCPM-o 5.5](https://huggingface.co/openbmb/MiniCPM-o-5_5) is a 35B-A3B hybrid omni model from OpenBMB. It accepts text, images, audio, and video, and can respond with text or speech. It supports the same chat, text-to-speech, and full-duplex endpoints as [MiniCPM-o 4.5](minicpm_o_4_5.md), and its Omni Agent checkpoints add the full-duplex Agent (FC) tool-calling protocol.
 
-Installation requirements, chat requests, [Text to speech](minicpm_o_4_5.md#text-to-speech), the continuous-stream [Full duplex](minicpm_o_4_5.md#full-duplex) protocol, Realtime-Venus checkpoints, and speculative decoding are the same as for MiniCPM-o 4.5. See the [MiniCPM-o 4.5 cookbook](minicpm_o_4_5.md) for those sections.
+Installation requirements, chat requests, [Text to speech](minicpm_o_4_5.md#text-to-speech), and the continuous-stream [Full duplex](minicpm_o_4_5.md#full-duplex) protocol are the same as for MiniCPM-o 4.5. See the [MiniCPM-o 4.5 cookbook](minicpm_o_4_5.md) for those sections. The [Realtime-Venus checkpoints](minicpm_o_4_5.md#realtime-venus-checkpoints) and the speculative decoding drafts in that cookbook are for MiniCPM-o 4.5 only and do not apply to MiniCPM-o 5.5.
 
 MiniCPM-o 5.5 uses the example configurations under `examples/configs/minicpm_o5_5_*.yaml`. The hybrid backbone needs about 72 GB for BF16 weights and cannot restore its linear-attention state from the radix cache, so the single-GPU configurations target a large-memory GPU, the TP=2 configurations spread the thinker across 2x H100 80GB servers, and every configuration disables the radix cache. Replace each `model_path` placeholder with the local MiniCPM-o 5.5 checkpoint directory before launching.
 
