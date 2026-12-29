@@ -42,19 +42,23 @@ Play `speech.wav` to check the three-second result. To use the [Python client](.
 
 ### Voice cloning
 
-Provide one reference clip. AuK uses its voice and ignores `instructions`. On Torch, use the following body with the same speech endpoint. See [Voice Cloning](../basic_usage/tts.md#voice-cloning) for the equivalent `references` format and [media access rules](../basic_usage/tts.md#start-a-tts-server) for local paths and URLs.
+Use `speech.wav` from the first request to say a new sentence in the same voice. Both servers accept a base64 WAV data URL in `ref_audio`. Set `ref_text` to the words in the clip. AuK ignores `instructions` when cloning.
 
-```json
+```bash
+curl -fsS http://localhost:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  --output cloned.wav --data-binary @- <<EOF
 {
-  "input": "Welcome home.",
-  "ref_audio": "https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini/resolve/main/en/prompt-wavs/common_voice_en_10119832.wav",
-  "ref_text": "We asked over twenty different people, and they all said it was his.",
+  "input": "Hello again.",
+  "ref_audio": "data:audio/wav;base64,$(base64 < speech.wav | tr -d '\r\n')",
+  "ref_text": "Welcome home.",
   "seed": 1234,
   "response_format": "wav"
 }
+EOF
 ```
 
-On native MLX, replace the URL with a base64 WAV data URL in `ref_audio`, as in [Speech Editing](#speech-editing). The clip must be at least 30 ms long and fit within `--max-seconds`. MLX does not fetch remote audio or accept structured `references`.
+Use only one reference clip. On Torch, see [Voice Cloning](../basic_usage/tts.md#voice-cloning) for the equivalent `references` format and [media access rules](../basic_usage/tts.md#start-a-tts-server) for local paths and URLs. On native MLX, the clip must be at least 30 ms long and fit within `--max-seconds`. MLX does not fetch remote audio or accept structured `references`.
 
 If you omit `gen_seconds`, supply the transcript in `ref_text` (or `references[0].text` on Torch). AuK estimates the duration from the UTF-8 byte lengths of the two texts.
 
