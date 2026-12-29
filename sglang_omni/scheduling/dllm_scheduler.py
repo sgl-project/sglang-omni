@@ -624,6 +624,24 @@ class DllmScheduler:
                 from_staging=from_staging,
                 request_snapshots=request_snapshots,
             )
+            # note (shichangs): A lone prefill refused by an empty fixed KV pool cannot make progress by waiting.
+            allocator = self.token_to_kv_pool_allocator
+            if (
+                not from_staging
+                and len(request_group) == 1
+                and result == AddReqResult.NO_TOKEN
+                and not adder.memory_budget.prices_by_demand
+                and not allocator.has_window_pool
+                and allocator.available_size()
+                == allocator.size_full // allocator.page_size * allocator.page_size
+            ):
+                self.reject_waiting_request_group(
+                    request_group[0].rid,
+                    "Request requires more tokens than the full KV cache can hold. "
+                    "Reduce the prompt length or max_new_tokens.",
+                )
+            else:
+                pass
             return None
         else:
             pass

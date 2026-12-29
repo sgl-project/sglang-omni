@@ -381,6 +381,10 @@ def test_request_that_fails_to_build_gets_an_error_and_the_next_is_queued() -> N
 
 @pytest.fixture
 def chunked_scheduler() -> DllmScheduler:
+    return make_chunked_scheduler(512)
+
+
+def make_chunked_scheduler(pool_tokens: int) -> DllmScheduler:
     scheduler = make_scheduler(fdfo=False, block_size=32)
     scheduler.dllm_config = DllmConfig(
         algorithm="LowConfidence",
@@ -391,7 +395,7 @@ def chunked_scheduler() -> DllmScheduler:
     )
     scheduler.req_to_token_pool = ReqToTokenPool(2, 256, "cpu", False)
     scheduler.token_to_kv_pool_allocator = TokenToKVPoolAllocator(
-        512, torch.float32, "cpu", None, False
+        pool_tokens, torch.float32, "cpu", None, False
     )
     scheduler.tree_cache = UnifiedRadixCache(
         CacheInitParams(
@@ -418,6 +422,30 @@ def chunked_scheduler() -> DllmScheduler:
             )
         )
     return scheduler
+
+
+def test_unschedulable_single_request_does_not_block_the_queue() -> None:
+    """A single request too large for an empty pool used to block all later requests."""
+    # note (shichangs): The adder needs more than the prompt, one mask block, generation reserve and one page.
+    scheduler = make_chunked_scheduler(193)
+    scheduler.model_config = SimpleNamespace(vocab_size=256, is_encoder_decoder=False)
+    oversized, fitting = scheduler.waiting_queue
+    fitting.sampling_params.max_new_tokens -= 1
+    scheduler.outbox = queue.Queue()
+    allocator = scheduler.token_to_kv_pool_allocator
+    with get_context().override_server_args(page_size=1, max_prefill_tokens=64):
+        assert scheduler.schedule_next_batch() is None
+        error = scheduler.outbox.get_nowait()
+        assert (error.request_id, error.type) == (oversized.rid, "error")
+        assert "KV cache" in error.data
+        occupied = allocator.alloc(1)
+        assert scheduler.schedule_next_batch() is None
+        assert scheduler.outbox.empty()
+        allocator.free(occupied)
+        batch = scheduler.schedule_next_batch()
+
+    assert batch is not None and batch.reqs == [fitting]
+    assert fitting.extend_len == scheduler.dllm_config.block_size
 
 
 def test_cfg_chunked_admission_rolls_back_and_retries(
