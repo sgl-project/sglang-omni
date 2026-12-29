@@ -543,6 +543,9 @@ func capOutput(b map[string]any, p Preset, model string, req Request, msgs []Mes
 // thinks says whether req's model thinks before it answers: the request's
 // Thinking where it applies, else the service's.
 func thinks(p Preset, model string, req Request) bool {
+	if p.ID == "anthropic" && ClaudeThinking(model).OffType == "" {
+		return true
+	}
 	t := p.Generation.Thinking
 	if req.Thinking != nil && !(req.Thinking.Cap && thinksOff(p, model)) {
 		t = *req.Thinking

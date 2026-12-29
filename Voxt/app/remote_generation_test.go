@@ -6,6 +6,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -94,6 +95,28 @@ func TestGenerationDialogUntouched(t *testing.T) {
 	frames(tt)
 	if a.provDlg.unsaved() {
 		t.Errorf("an untouched dialog counts as unsaved: Think %q", a.provDlg.gen.think)
+	}
+}
+
+// TestClaudeSavedBudget checks the settings dialog round trip when the
+// selected Claude model no longer takes a manual budget.
+func TestClaudeSavedBudget(t *testing.T) {
+	saved := settings.Generation{Thinking: llm.ThinkBudget, ThinkingBudget: 8192}
+	f := genFormOf(saved)
+	f.fit(providers.Capabilities("anthropic", "claude-haiku-5-5"))
+	g, bad := f.settings()
+	if bad != "" || g.Thinking != llm.ThinkOn || g.ThinkingBudget != 0 {
+		t.Errorf("saved thinking %q, budget %d, bad field %q", g.Thinking, g.ThinkingBudget, bad)
+	}
+
+	a, _, _ := newTestApp(t)
+	a.prefs.Providers.LLM = []settings.Provider{{ID: "anthropic", Generation: saved}}
+	if level := settingLevel(a.llmGeneration("anthropic")); level == nil || level.Mode != llm.ThinkOn {
+		t.Errorf("session default = %+v, want thinking on", level)
+	}
+	a.prefs.Providers.LLM[0].Model = "claude-opus-4-6"
+	if level := settingLevel(a.llmGeneration("anthropic")); level == nil || level.Mode != llm.ThinkBudget || level.Budget != 8192 {
+		t.Errorf("legacy session default = %+v, want original budget", level)
 	}
 }
 

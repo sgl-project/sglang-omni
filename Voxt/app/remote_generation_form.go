@@ -271,7 +271,11 @@ func (f *genForm) fit(caps providers.GenCaps) {
 		return
 	}
 	if modes := titles(caps.ThinkModes, thinkTitle); !slices.Contains(modes, f.think) {
-		f.think = modes[0]
+		if caps.BudgetAsOn && f.think == thinkTitle(llm.ThinkBudget) {
+			f.think = thinkTitle(llm.ThinkOn)
+		} else {
+			f.think = modes[0]
+		}
 	}
 	if valueOf(f.think, caps.ThinkModes, thinkTitle) == llm.ThinkEffort && len(caps.Efforts) > 0 && !slices.Contains(caps.Efforts, f.effort) {
 		f.effort = caps.Efforts[0]

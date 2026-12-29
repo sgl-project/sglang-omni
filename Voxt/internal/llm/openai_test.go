@@ -651,7 +651,7 @@ func TestOpenAIRelaxThinkingFields(t *testing.T) {
 			},
 		},
 		{
-			name: "messages thinking budget", id: "anthropic", api: APIMessages, model: "claude-haiku-5-5",
+			name: "messages thinking budget", id: "anthropic", api: APIMessages, model: "claude-haiku-4-5",
 			thinking: Thinking{Mode: ThinkBudget, Budget: 2048},
 			reject:   "thinking is not supported for this model",
 			ok:       okMessages,

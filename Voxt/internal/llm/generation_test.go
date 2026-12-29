@@ -101,7 +101,13 @@ func TestGenerationThinking(t *testing.T) {
 		{"anthropic", "claude-haiku-5-5", Thinking{}, map[string]string{"thinking": `{"type":"disabled"}`}},
 		{"anthropic", "claude-sonnet-5-5", Thinking{}, map[string]string{"thinking": `{"type":"between_tools"}`}},
 		{"anthropic", "claude-sonnet-5-5", Thinking{Mode: ThinkOff}, map[string]string{"thinking": `{"type":"between_tools"}`}},
-		{"anthropic", "claude-sonnet-5-5", Thinking{Mode: ThinkBudget, Budget: 1024}, map[string]string{"thinking": `{"budget_tokens":1024,"type":"enabled"}`}},
+		{"anthropic", "claude-sonnet-5-5", Thinking{Mode: ThinkBudget, Budget: 1024}, map[string]string{"thinking": `{"type":"adaptive"}`}},
+		{"anthropic", "claude-haiku-5-5", Thinking{Mode: ThinkOn}, map[string]string{"thinking": `{"type":"adaptive"}`}},
+		{"anthropic", "claude-opus-4-7", Thinking{Mode: ThinkBudget, Budget: 1024}, map[string]string{"thinking": `{"type":"adaptive"}`}},
+		{"anthropic", "claude-opus-4-8", Thinking{Mode: ThinkOn}, map[string]string{"thinking": `{"type":"adaptive"}`}},
+		{"anthropic", "claude-opus-5-6", Thinking{}, map[string]string{"thinking": ""}},
+		{"anthropic", "claude-sonnet-5-6", Thinking{Mode: ThinkOff}, map[string]string{"thinking": ""}},
+		{"anthropic", "claude-mythos-5-2", Thinking{Mode: ThinkBudget, Budget: 1024}, map[string]string{"thinking": `{"type":"adaptive"}`}},
 		{"anthropic", "claude-opus-5-5", Thinking{Mode: ThinkOff}, map[string]string{"thinking": ""}},
 		{"anthropic", "claude-fable-5-2", Thinking{}, map[string]string{"thinking": ""}},
 		{"gemini", "gemini-2.5-flash", Thinking{}, map[string]string{"reasoning_effort": `"none"`}},
@@ -183,6 +189,10 @@ func TestRequestThinkingOverrides(t *testing.T) {
 	b = bodyFor(t, "deepseek", "deepseek-chat", Generation{Thinking: Thinking{Mode: ThinkOn}}, Request{Messages: msgs("hi"), Thinking: &Thinking{}})
 	if js(b["thinking"]) != `{"type":"disabled"}` {
 		t.Errorf("default over on: the preset's extra body, got %s", js(b))
+	}
+	b = bodyFor(t, "anthropic", "claude-haiku-5-5", Generation{}, Request{Messages: msgs("hi"), Thinking: &Thinking{Mode: ThinkBudget, Budget: 4096}})
+	if js(b["thinking"]) != `{"type":"adaptive"}` {
+		t.Errorf("adaptive budget override: %s", js(b))
 	}
 	b = bodyFor(t, "anthropic", "m", Generation{MaxOutputTokens: ptr(512)}, Request{Messages: msgs("hi"), Thinking: &Thinking{Mode: ThinkBudget, Budget: 4096}})
 	if js(b["thinking"]) != `{"budget_tokens":4096,"type":"enabled"}` || b["max_tokens"] != 4097.0 {
