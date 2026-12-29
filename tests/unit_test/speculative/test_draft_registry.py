@@ -215,9 +215,14 @@ def test_naming_only_a_pinned_draft_serves_it_with_its_registry_settings() -> No
     path_only = {"speculative_draft_model_path": draft.draft_model_path}
     assert EngineArgs(**path_only).overrides() == draft.engine_overrides()
 
-    setting = next(iter(draft.engine_settings))
-    changed = EngineArgs(**path_only, **{setting: 3}).overrides()
-    assert changed == {**draft.engine_overrides(), setting: 3}
+    # Draft settings depend on each other, so setting one leaves out the pinned ones.
+    changed = EngineArgs(**path_only, speculative_num_steps=2).overrides()
+    assert changed == {
+        **path_only,
+        "speculative_algorithm": draft.algorithm,
+        "speculative_draft_model_revision": draft.draft_model_revision,
+        "speculative_num_steps": 2,
+    }
 
     # An explicit algorithm keeps the block's own settings; only the revision is filled.
     explicit = EngineArgs(**path_only, speculative_algorithm=draft.algorithm)
