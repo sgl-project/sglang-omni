@@ -1325,14 +1325,20 @@ class Routing:
                 speculation = executor.speculation = Speculation(self.speculation)
                 # The session is read now: once the request is adopted, it has the request too.
                 memory = deepcopy(self.memory)
-                planned = self.look_task(text, alone=may_stand_alone)
+                planned = self.look_task(
+                    text, alone=may_stand_alone, from_text=from_text
+                )
 
                 async def speculate(heard: str = text) -> object:
                     if polishing:
                         words = await polishing
                         return await executor.run(
                             self.look_task(
-                                words, alone=may_stand_alone, memory=memory, heard=heard
+                                words,
+                                alone=may_stand_alone,
+                                memory=memory,
+                                heard=heard,
+                                from_text=from_text,
                             )
                         )
                     else:
@@ -1773,7 +1779,9 @@ class Routing:
                     else:
                         pass
                     if not staged and (not run or draft is not None):
-                        task = self.look_task(text, earlier, alone=alone, heard=heard)
+                        task = self.look_task(
+                            text, earlier, alone=alone, heard=heard, from_text=from_text
+                        )
                     else:
                         pass
                     previous_memory = deepcopy(self.memory) if look else None
@@ -1814,7 +1822,13 @@ class Routing:
                     executor.accept_request = activate
                     executor.click_count = route.get("click_count")
                     executor.screen = None
-                    task = self.look_task(text, earlier, superseding=True, heard=heard)
+                    task = self.look_task(
+                        text,
+                        earlier,
+                        superseding=True,
+                        heard=heard,
+                        from_text=from_text,
+                    )
                     # Note (rickymao-apple): the executor can still reject the new words as a remark.
                     self.judging = None
                     change = self.pending_change = TaskChange(
@@ -1988,6 +2002,7 @@ class Routing:
         earlier: list[str] | None = None,
         *,
         alone: bool = False,
+        from_text: bool = False,
         superseding: bool = False,
         memory: SessionMemory | None = None,
         heard: str | None = None,
@@ -2016,15 +2031,6 @@ class Routing:
         entries = memory.lines()
         context = [] if alone else entries
         self.record("context_characters", len("\n".join(context)))
-        names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
-        # The session also holds what the executor typed, and a name it got wrong must not count as heard.
-        said = [entry for entry in entries if entry.startswith("User")]
-        known = [name for name in names if name in "\n".join([*said, text])]
-        examples = VOCABULARY
-        if known:
-            # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
-            others = [name for name in names if name not in known]
-            examples = f"{', '.join(known + others)}; already spelled right: {', '.join(known)}"
         if earlier:
             note = self.change_note(earlier)
         elif (
@@ -2039,6 +2045,17 @@ class Routing:
             )
         else:
             note = self.revision_note(context)
+        if from_text:
+            return f'{self.look_head(context)}{text}"\n({note})'
+        names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
+        # The session also holds what the executor typed, and a name it got wrong must not count as heard.
+        said = [entry for entry in entries if entry.startswith("User")]
+        known = [name for name in names if name in "\n".join([*said, text])]
+        examples = VOCABULARY
+        if known:
+            # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
+            others = [name for name in names if name not in known]
+            examples = f"{', '.join(known + others)}; already spelled right: {', '.join(known)}"
         if heard is not None and heard != text:
             # Note (Jiaxin Deng): "send it, no, don't" was sometimes polished to "Send it.", so the words as heard say what
             # to do, and the polished ones how it is spelled.
