@@ -116,6 +116,14 @@ read(document);if(texts.join('').trim())texts.push(document.title);return texts.
 SUBMIT_VERB = re.compile(r"\W*(?:submit\b|(?:立即|确认|確認)?(?:提交|送出))", re.I)
 
 
+def confirmation_title(label: str) -> str:
+    title = " ".join(label.split())
+    if len(title) > 60:
+        return (title[:60].rsplit(" ", 1)[0] if " " in title[:60] else title[:59]) + "…"
+    else:
+        return title
+
+
 class PageChecks:
     """The part of the executor that looks before it acts."""
 
@@ -414,12 +422,7 @@ class PageChecks:
             # A page in the middle of a navigation cannot be read; asking is the safe answer.
             return True
         if label.strip():
-            title = " ".join(label.split())
-            if len(title) > 60:
-                title = (
-                    title[:60].rsplit(" ", 1)[0] if " " in title[:60] else title[:59]
-                ) + "…"
-            action["target"] = title
+            action["target"] = confirmation_title(label)
         if disabled:
             # Note (Jiaxin Deng): pressing a disabled Send does nothing, so it must not count as sent; a pixel check
             # cannot tell, as a real send that only adds one line of text looked unchanged and was sent again.
@@ -873,11 +876,17 @@ class PageChecks:
                     f"e=>{{{PRESS_TARGET_JS}"
                     f"const read=()=>{{const {{target:b,form}}=pressTarget(e,{json.dumps(presses_enter(action))});"
                     "return [form,b,t(b),b?.matches(':disabled')]};"
-                    "const first=read();return ()=>{const now=read();"
-                    "return e.matches(':focus')&&first.every((v,i)=>v===now[i])}}"
+                    "const first=read();const same=()=>{const now=read();"
+                    "return e.matches(':focus')&&first.every((v,i)=>v===now[i])};"
+                    "same.label=first[2];return same}"
                 )
             )
             self.handles.append(pressed)
+            captured_label = await self.answered(pressed.evaluate("same=>same.label"))
+            if confirmation_title(captured_label) != action.get("target", ""):
+                raise PlaywrightError("The confirmation target changed")
+            else:
+                pass
         else:
             pressed = None
         if sensitive:
