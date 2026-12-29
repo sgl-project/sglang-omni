@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 27, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 29, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit 6dc6b066c0f6. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit 3416e43218d6. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -420,6 +420,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/asr_bench.html">ASR benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/tts_bench.html">TTS benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/omni_offline_bench.html">MiniCPM-o offline benchmark runbook</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../developer_reference/full_duplex_bench_v3.html">Full-Duplex-Bench v3 (Omni Agent FC)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/qwen3_asr_concurrency_profile.html">Qwen3-ASR High-Concurrency Benchmark and Bottleneck Profile</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/qwen3_asr_dflash_benchmarks.html">Qwen3-ASR DFlash Benchmarks</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/omni_reference_results.html">Omni Understanding Reference Results, May 2026</a></li>
@@ -668,6 +669,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#interleaved-understanding-and-generation">Interleaved understanding and generation</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#direct-generation">Direct generation</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-xpu">Intel XPU</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#reusing-the-serving-pipeline">Reusing the serving pipeline</a></li>
 </ul>
             </nav>
@@ -770,6 +772,72 @@ curl<span class="w"> </span>-N<span class="w"> </span>http://127.0.0.1:8000/gene
 </div>
 <p>The generation stage holds about 26 GiB of pinned host memory for the streamed DiT, so leave that much host memory per generation stage. Seeded image generation repeats byte for byte across requests on one server. Audiovisual generation is untested on Intel GPUs, as are the action routes of the Policy-DROID checkpoint; <code class="docutils literal notranslate"><span class="pre">action_mode</span></code> <code class="docutils literal notranslate"><span class="pre">forward_dynamics</span></code> interleaving works with a <code class="docutils literal notranslate"><span class="pre">domain_name</span></code> the checkpoint knows.</p>
 </section>
+<section id="intel-cpu">
+<h2>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h2>
+<p>Follow the <a class="reference internal" href="../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation guide</span></a>. The Docker image is ready as built. A manual install also needs the <a class="reference internal" href="../other_platforms/installation_cpu.html#preload"><span class="std std-ref">tcmalloc and Intel OpenMP preload</span></a> and SGLang’s diffusion dependencies, installed from the <code class="docutils literal notranslate"><span class="pre">python</span></code> directory of the SGLang checkout:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span><span class="s2">".[diffusion]"</span><span class="w"> </span>--no-build-isolation<span class="w"> </span>--extra-index-url<span class="w"> </span>https://download.pytorch.org/whl/cpu
+</pre></div>
+</div>
+<p>The configurations above work unchanged. The interleaved configuration runs two engines. Give each stage half the cores of one socket, here on a Xeon 6980P (<code class="docutils literal notranslate"><span class="pre">lscpu</span> <span class="pre">-e</span></code> shows your core numbers):</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>cosmos3.yaml<span class="w"> </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span>--model-name<span class="w"> </span>cosmos3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--reasoner.env.SGLANG_CPU_OMP_THREADS_BIND<span class="w"> </span><span class="m">0</span>-63<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--generation.env.SGLANG_CPU_OMP_THREADS_BIND<span class="w"> </span><span class="m">64</span>-127
+</pre></div>
+</div>
+<p>Without the core lists both stages start on <a class="reference internal" href="../other_platforms/installation_cpu.html#numa"><span class="std std-ref">one NUMA node</span></a> and share all its cores, which is slower: 42 to 44 s instead of 28.5 to 30.1 s for an image and 101 to 112 s instead of 74.6 to 77.8 s for a video. The single-stage configurations need no core list. Keep other jobs off the cores you use.</p>
+<p>The Reasoner and the generation stage are the same native SGLang runtimes as on a GPU, in bf16 with AMX attention and AMX linears. Two things differ on CPU:</p>
+<ul class="simple">
+<li><p>The Reasoner’s KV pool is capped at 262,144 tokens, one request at the full context, which takes 36 GiB. Set <code class="docutils literal notranslate"><span class="pre">--reasoner.engine.max_total_tokens</span></code> for another size. <code class="docutils literal notranslate"><span class="pre">null</span></code> returns to native’s own sizing, which takes a share of all free host memory.</p></li>
+<li><p>The generation worker loads a second plugin, <code class="docutils literal notranslate"><span class="pre">omni_cosmos3_cpu</span></code>, that keeps the timestep and latent projections out of AMX packing, because SGLang 1.0.0 casts them after packing. If <code class="docutils literal notranslate"><span class="pre">SGLANG_PLUGINS</span></code> is set, it must list <code class="docutils literal notranslate"><span class="pre">omni_cosmos3_cpu</span></code> as well, or the stage refuses to start.</p></li>
+</ul>
+<p>Measured on a Xeon 6980P (128 cores per socket, 1 TB) with PyTorch 2.14.0+cpu and SGLang 1.0.0, at the default 35 denoising steps on an otherwise idle socket. Interleaved rows use the launch above; direct and text rows use the whole socket:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Workflow</p></th>
+<th class="head"><p>Request</p></th>
+<th class="head"><p>Time</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Interleaved</p></td>
+<td><p>image generation and its understanding turn, 640x640</p></td>
+<td><p>28.5 to 30.1 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>Interleaved</p></td>
+<td><p>video generation and its understanding turn, 480x480, 17 frames</p></td>
+<td><p>74.6 to 77.8 s</p></td>
+</tr>
+<tr class="row-even"><td><p>Interleaved</p></td>
+<td><p>two generations and three understanding turns, 640x640</p></td>
+<td><p>75.0 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>Interleaved</p></td>
+<td><p>two requests at once, 640x640 each</p></td>
+<td><p>68.1 s for both</p></td>
+</tr>
+<tr class="row-even"><td><p>Direct</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/images/generations</span></code>, 640x640</p></td>
+<td><p>28 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>Direct</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/videos</span></code>, 480x480, 17 frames</p></td>
+<td><p>52 to 53 s</p></td>
+</tr>
+<tr class="row-even"><td><p>Direct</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/actions/generations</span></code>, inverse dynamics, 16 steps of 9 channels</p></td>
+<td><p>43 to 45 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>Text</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code>, 128 tokens</p></td>
+<td><p>first token 0.4 to 0.5 s, 4.8 to 6.1 tokens/s</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>At peak the Reasoner stage held 56 GiB of host memory and the generation stage 64 GiB. Seeded image generation repeats byte for byte across requests.</p>
+<p>The orchestrator plans each request against the longest generation it has measured, so slow generations fill its 3600 s deadline sooner than on a GPU and a further request gets 503. Raise <code class="docutils literal notranslate"><span class="pre">stages.orchestrator.factory.timeout_s</span></code> in the config file to queue more.</p>
+<p>Audiovisual generation, <code class="docutils literal notranslate"><span class="pre">forward_dynamics</span></code>, the Policy-DROID checkpoint, <code class="docutils literal notranslate"><span class="pre">tp_size</span></code> above 1 and CPUs without AMX are untested here.</p>
+</section>
 <section id="reusing-the-serving-pipeline">
 <h2>Reusing the serving pipeline<a class="headerlink" href="#reusing-the-serving-pipeline" title="Link to this heading">#</a></h2>
 <p>The interleaving controller is model agnostic. Another unified model implements <code class="docutils literal notranslate"><span class="pre">UMMAdapter</span></code> from <code class="docutils literal notranslate"><span class="pre">sglang_omni.pipeline.umm</span></code> with <code class="docutils literal notranslate"><span class="pre">start</span></code>, <code class="docutils literal notranslate"><span class="pre">advance</span></code>, <code class="docutils literal notranslate"><span class="pre">usage</span></code> and <code class="docutils literal notranslate"><span class="pre">close</span></code>, and subclasses <code class="docutils literal notranslate"><span class="pre">UMMPipelineConfig</span></code>, as <code class="docutils literal notranslate"><span class="pre">Cosmos3UMMAdapter</span></code> and <code class="docutils literal notranslate"><span class="pre">Cosmos3UMMPipelineConfig</span></code> do. Keep prompts, decision formats, media conversion and modality rules in the adapter. The developer reference describes the controller contract.</p>
@@ -828,6 +896,7 @@ curl<span class="w"> </span>-N<span class="w"> </span>http://127.0.0.1:8000/gene
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#interleaved-understanding-and-generation">Interleaved understanding and generation</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#direct-generation">Direct generation</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-xpu">Intel XPU</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#reusing-the-serving-pipeline">Reusing the serving pipeline</a></li>
 </ul>
   </nav></div>
@@ -862,7 +931,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 27, 2026.
+  Last updated on Dec 29, 2026.
   <br/>
 </p>
   </div>

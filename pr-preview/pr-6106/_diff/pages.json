@@ -13,12 +13,6 @@
       "removed": 1
     },
     {
-      "page": "cookbook/minimax_music3.html",
-      "title": "MiniMax Music 3",
-      "added": 36,
-      "removed": 0
-    },
-    {
       "page": "cookbook/moss_transcribe_diarize.html",
       "title": "MOSS-Transcribe-Diarize",
       "added": 1,
@@ -47,12 +41,6 @@
       "title": "Bumping the SGLang Pin",
       "added": 1,
       "removed": 1
-    },
-    {
-      "page": "developer_reference/ci_labels.html",
-      "title": "CI Workflows and Labels",
-      "added": 1,
-      "removed": 0
     },
     {
       "page": "developer_reference/full_duplex_guide.html",
@@ -99,7 +87,7 @@
     {
       "page": "other_platforms/installation_cpu.html",
       "title": "Installation \u2014 Intel CPU",
-      "added": 5,
+      "added": 2,
       "removed": 2
     },
     {

@@ -52,7 +52,7 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 .mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mk[data-partner] { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit 6dc6b066c0f6. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/minicpm_o.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/minicpm_o.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>0 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>1 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-minicpm-o">
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit 3416e43218d6. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/minicpm_o.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/minicpm_o.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>0 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>1 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-minicpm-o">
 <h1 data-eq="1">MiniCPM-o</h1>
 <p data-eq="2"><a class="reference external" href="https://huggingface.co/openbmb/MiniCPM-o-4_5">MiniCPM-o 4.5</a> accepts text, images, audio, and video, and can respond with text or speech. It also supports live full-duplex conversations:</p>
 <div class="pst-scrollable-table-container"><table class="table">
@@ -75,41 +75,45 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 <td><p><code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> (WebSocket)</p></td>
 <td><p>A live voice or video call where the model listens and speaks at the same time</p></td>
 </tr>
+<tr class="row-odd" data-eq="7"><td><p>Full-duplex Agent (FC)</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> (WebSocket)</p></td>
+<td><p>A live call where the model calls your tools while it listens and speaks</p></td>
+</tr>
 </tbody>
 </table>
 </div>
 <section id="b-quick-start">
-<h2 data-eq="7">Quick start</h2>
+<h2 data-eq="8">Quick start</h2>
 <section id="b-installation-requirements">
-<h3 data-eq="8">Installation requirements</h3>
-<p data-eq="9">Follow <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a> and install the <code class="docutils literal notranslate"><span class="pre">minicpm-o</span></code> extra before starting the default speech-enabled server (for a source install, run <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">--prerelease=allow</span> <span class="pre">-e</span> <span class="pre">'.[minicpm-o]'</span></code>), with the host’s FFmpeg libraries available. Then run the commands on this page from the repository root. For Intel GPUs, follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#minicpm-o-4-5-omni-chat-and-speech-single-xpu"><span class="std std-ref">MiniCPM-o XPU recipe</span></a>. For Ascend, see <a class="reference internal" href="#b-ascend-npu"><span class="std std-ref">Ascend NPU</span></a>.</p>
+<h3 data-eq="9">Installation requirements</h3>
+<p data-eq="10">Follow <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a> and install the <code class="docutils literal notranslate"><span class="pre">minicpm-o</span></code> extra before starting the default speech-enabled server (for a source install, run <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">--prerelease=allow</span> <span class="pre">-e</span> <span class="pre">'.[minicpm-o]'</span></code>), with the host’s FFmpeg libraries available. Then run the commands on this page from the repository root. For Intel GPUs, follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#minicpm-o-4-5-omni-chat-and-speech-single-xpu"><span class="std std-ref">MiniCPM-o XPU recipe</span></a>. For Ascend, see <a class="reference internal" href="#b-ascend-npu"><span class="std std-ref">Ascend NPU</span></a>.</p>
 </section>
 <section id="b-start-the-server-and-check-readiness">
-<h3 data-eq="10">Start the server and check readiness</h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="11"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+<h3 data-eq="11">Start the server and check readiness</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="12"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p data-eq="12">This serves chat with speech output. Add <code class="docutils literal notranslate"><span class="pre">--text-only</span></code> to serve text output only.</p>
-<p data-eq="13">Code2Wav runs in its own process, and CUDA MPS (<code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">auto</span></code>) lets the stage processes on one GPU run their kernels at the same time. For one request at a time, <code class="docutils literal notranslate"><span class="pre">--mps</span> <span class="pre">off</span></code> is faster.</p>
-<p data-eq="14">In another terminal, check readiness:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="15"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/health
+<p data-eq="13">This serves chat with speech output. Add <code class="docutils literal notranslate"><span class="pre">--text-only</span></code> to serve text output only.</p>
+<p data-eq="14">Code2Wav runs in its own process, and CUDA MPS (<code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">auto</span></code>) lets the stage processes on one GPU run their kernels at the same time. For one request at a time, <code class="docutils literal notranslate"><span class="pre">--mps</span> <span class="pre">off</span></code> is faster.</p>
+<p data-eq="15">In another terminal, check readiness:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="16"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/health
 </pre></div>
 </div>
-<p data-eq="16">The server is ready when this returns HTTP 200 with <code class="docutils literal notranslate"><span class="pre">&quot;status&quot;:</span> <span class="pre">&quot;healthy&quot;</span></code>. During startup, the endpoint may return HTTP 503 or refuse the connection.</p>
+<p data-eq="17">The server is ready when this returns HTTP 200 with <code class="docutils literal notranslate"><span class="pre">&quot;status&quot;:</span> <span class="pre">&quot;healthy&quot;</span></code>. During startup, the endpoint may return HTTP 503 or refuse the connection.</p>
 </section>
 <section id="b-ascend-npu">
-<h3 data-eq="17">Ascend NPU</h3>
-<p data-eq="18">Follow the <a class="reference internal" href="../../../other_platforms/installation_npu.html"><span class="std std-doc">NPU installation guide</span></a> and start the speech server from the repository root.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="19"><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="18">Ascend NPU</h3>
+<p data-eq="19">Follow the <a class="reference internal" href="../../../other_platforms/installation_npu.html"><span class="std std-doc">NPU installation guide</span></a> and start the speech server from the repository root.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="20"><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>examples/configs/minicpm_o_npu.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p data-eq="20">The <a class="reference internal" href="../../../other_platforms/installation_npu.html#minicpm-o"><span class="std std-ref">MiniCPM-o installation notes</span></a> list the tested software versions and explain how the encoders use NPU streams.</p>
-<p data-eq="21">For single-rank, non-speculative full-duplex Talker decode on Ascend, add <code class="docutils literal notranslate"><span class="pre">--talker.env.SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS</span> <span class="pre">0</span></code> to the session command below. Leave this variable unset in the parent shell and keep decode graphs enabled. The Talker reads sequence lengths from the device during graph replay. This requires <code class="docutils literal notranslate"><span class="pre">paged_mtp_attention_decode</span></code> from sgl-kernel-npu (tested with 2026.11.0.post4). The first capture can take longer to compile, and floating-point differences from FIA can change sampled audio. Remove the Talker override and restart to restore the default. You can enable the Speech Flow graph independently.</p>
-<p data-eq="22">For native full-duplex Speech Flow graph replay on Ascend, enable the opt-in NPU setting. It requires FP32 Speech and graph-compatible Host queues in the Speech worker. Queue level 2 is only for eager Speech. Graph capture uses the configured <code class="docutils literal notranslate"><span class="pre">speech.n_timesteps</span></code>. The example uses the default of five steps to match the performance measurements.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="23"><span></span>env<span class="w"> </span>-u<span class="w"> </span>TASK_QUEUE_ENABLE<span class="w"> </span>-u<span class="w"> </span>PER_STREAM_QUEUE<span class="w"> </span>-u<span class="w"> </span>ASCEND_LAUNCH_BLOCKING<span class="w"> </span><span class="se">\</span>
+<p data-eq="21">The <a class="reference internal" href="../../../other_platforms/installation_npu.html#minicpm-o"><span class="std std-ref">MiniCPM-o installation notes</span></a> list the tested software versions and explain how the encoders use NPU streams.</p>
+<p data-eq="22">For single-rank, non-speculative full-duplex Talker decode on Ascend, add <code class="docutils literal notranslate"><span class="pre">--talker.env.SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS</span> <span class="pre">0</span></code> to the session command below. Leave this variable unset in the parent shell and keep decode graphs enabled. The Talker reads sequence lengths from the device during graph replay. This requires <code class="docutils literal notranslate"><span class="pre">paged_mtp_attention_decode</span></code> from sgl-kernel-npu (tested with 2026.11.0.post4). The first capture can take longer to compile, and floating-point differences from FIA can change sampled audio. Remove the Talker override and restart to restore the default. You can enable the Speech Flow graph independently.</p>
+<p data-eq="23">For native full-duplex Speech Flow graph replay on Ascend, enable the opt-in NPU setting. It requires FP32 Speech and graph-compatible Host queues in the Speech worker. Queue level 2 is only for eager Speech. Graph capture uses the configured <code class="docutils literal notranslate"><span class="pre">speech.n_timesteps</span></code>. The example uses the default of five steps to match the performance measurements.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="24"><span></span>env<span class="w"> </span>-u<span class="w"> </span>TASK_QUEUE_ENABLE<span class="w"> </span>-u<span class="w"> </span>PER_STREAM_QUEUE<span class="w"> </span>-u<span class="w"> </span>ASCEND_LAUNCH_BLOCKING<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--speech.dtype<span class="w"> </span>float32<span class="w"> </span>--speech.n_timesteps<span class="w"> </span><span class="m">5</span><span class="w"> </span><span class="se">\</span>
@@ -118,13 +122,13 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 <span class="w">    </span>--speech.env.ASCEND_LAUNCH_BLOCKING<span class="w"> </span><span class="m">0</span>
 </pre></div>
 </div>
-<p data-eq="24">By default this records graphs for one stream. To replay batched Flow on Ascend, add <code class="docutils literal notranslate"><span class="pre">--speech.chunk_npu_graph_max_streams</span> <span class="pre">4</span></code> and set <code class="docutils literal notranslate"><span class="pre">--max_sessions</span> <span class="pre">4</span></code>. The limit accepts 1 through 4 and is capped by the session count. At four streams the worker captures widths 1, 2 and 4, padding a three-stream batch to four rows. Batches over the limit and histories longer than the default prompt plus the bounded streaming tail run eagerly.</p>
-<p data-eq="25">The shared attention window grows in proportion to the widest captured batch. Padding can change floating-point results and the generated waveform compared with eager execution. To restore single-stream capture, remove the width override and restart.</p>
-<p data-eq="26">The Speech worker disables NPU internal formats before loading the vocoder for this graph path. To return to eager Speech, set <code class="docutils literal notranslate"><span class="pre">--speech.enable_chunk_npu_graph</span> <span class="pre">false</span></code> and restart. Existing shell environment variables take precedence over stage environment settings, which is why the launch clears them.</p>
+<p data-eq="25">By default this records graphs for one stream. To replay batched Flow on Ascend, add <code class="docutils literal notranslate"><span class="pre">--speech.chunk_npu_graph_max_streams</span> <span class="pre">4</span></code> and set <code class="docutils literal notranslate"><span class="pre">--max_sessions</span> <span class="pre">4</span></code>. The limit accepts 1 through 4 and is capped by the session count. At four streams the worker captures widths 1, 2 and 4, padding a three-stream batch to four rows. Batches over the limit and histories longer than the default prompt plus the bounded streaming tail run eagerly.</p>
+<p data-eq="26">The shared attention window grows in proportion to the widest captured batch. Padding can change floating-point results and the generated waveform compared with eager execution. To restore single-stream capture, remove the width override and restart.</p>
+<p data-eq="27">The Speech worker disables NPU internal formats before loading the vocoder for this graph path. To return to eager Speech, set <code class="docutils literal notranslate"><span class="pre">--speech.enable_chunk_npu_graph</span> <span class="pre">false</span></code> and restart. Existing shell environment variables take precedence over stage environment settings, which is why the launch clears them.</p>
 </section>
 <section id="b-send-a-chat-request">
-<h3 data-eq="27">Send a chat request</h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="28"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/v1/chat/completions<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="28">Send a chat request</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="29"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/v1/chat/completions<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "messages": [{"role": "user", "content": "Please say hello."}],</span>
@@ -132,95 +136,354 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 <span class="s1">  }'</span>
 </pre></div>
 </div>
-<p data-eq="29">The answer is in <code class="docutils literal notranslate"><span class="pre">choices[0].message.content</span></code>.</p>
-<p data-eq="30">For a spoken reply, set <code class="docutils literal notranslate"><span class="pre">modalities</span></code> and <code class="docutils literal notranslate"><span class="pre">audio</span></code> in the same request:</p>
-<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="31"><span></span><span class="p">{</span>
+<p data-eq="30">The answer is in <code class="docutils literal notranslate"><span class="pre">choices[0].message.content</span></code>.</p>
+<p data-eq="31">For a spoken reply, set <code class="docutils literal notranslate"><span class="pre">modalities</span></code> and <code class="docutils literal notranslate"><span class="pre">audio</span></code> in the same request:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="32"><span></span><span class="p">{</span>
 <span class="w">  </span><span class="nt">"messages"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"role"</span><span class="p">:</span><span class="w"> </span><span class="s2">"user"</span><span class="p">,</span><span class="w"> </span><span class="nt">"content"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Please say hello."</span><span class="p">}],</span>
 <span class="w">  </span><span class="nt">"modalities"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"text"</span><span class="p">,</span><span class="w"> </span><span class="s2">"audio"</span><span class="p">],</span>
 <span class="w">  </span><span class="nt">"audio"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"wav"</span><span class="p">}</span>
 <span class="p">}</span>
 </pre></div>
 </div>
-<p data-eq="32">The reply contains base64-encoded WAV audio in <code class="docutils literal notranslate"><span class="pre">message.audio.data</span></code> and a transcript in <code class="docutils literal notranslate"><span class="pre">message.audio.transcript</span></code>. To clone a voice, add <code class="docutils literal notranslate"><span class="pre">audio.ref_audio</span></code> as a base64 audio data URI, using a clip such as <code class="docutils literal notranslate"><span class="pre">docs/_static/audio/male-voice.wav</span></code>.</p>
-<p data-eq="33">For video input, use inline <code class="docutils literal notranslate"><span class="pre">video_url</span></code> content parts or the top-level <code class="docutils literal notranslate"><span class="pre">videos</span></code> field. To include the video’s audio, set <code class="docutils literal notranslate"><span class="pre">use_audio</span></code> (inline) or <code class="docutils literal notranslate"><span class="pre">use_audio_in_video</span></code> (top-level). See <a class="reference internal" href="../../../basic_usage/omni.html#video-and-audio-input"><span class="std std-ref">Video and Audio Input</span></a> for an example and <code class="docutils literal notranslate"><span class="pre">video_max_frames</span></code> for frame limits.</p>
+<p data-eq="33">The reply contains base64-encoded WAV audio in <code class="docutils literal notranslate"><span class="pre">message.audio.data</span></code> and a transcript in <code class="docutils literal notranslate"><span class="pre">message.audio.transcript</span></code>. To clone a voice, add <code class="docutils literal notranslate"><span class="pre">audio.ref_audio</span></code> as a base64 audio data URI, using a clip such as <code class="docutils literal notranslate"><span class="pre">docs/_static/audio/male-voice.wav</span></code>.</p>
+<p data-eq="34">For video input, use inline <code class="docutils literal notranslate"><span class="pre">video_url</span></code> content parts or the top-level <code class="docutils literal notranslate"><span class="pre">videos</span></code> field. To include the video’s audio, set <code class="docutils literal notranslate"><span class="pre">use_audio</span></code> (inline) or <code class="docutils literal notranslate"><span class="pre">use_audio_in_video</span></code> (top-level). See <a class="reference internal" href="../../../basic_usage/omni.html#video-and-audio-input"><span class="std std-ref">Video and Audio Input</span></a> for an example and <code class="docutils literal notranslate"><span class="pre">video_max_frames</span></code> for frame limits.</p>
 </section>
 </section>
 <section id="b-text-to-speech">
-<h2 data-eq="34">Text to speech</h2>
-<p data-eq="35">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> to generate speech from text. In the shared <a class="reference internal" href="../../../basic_usage/tts.html#use-curl"><span class="std std-ref">cURL example</span></a>, omit the Qwen3-TTS-specific <code class="docutils literal notranslate"><span class="pre">model</span></code> and <code class="docutils literal notranslate"><span class="pre">voice</span></code> fields; MiniCPM-o uses the served model and default voice. Set <code class="docutils literal notranslate"><span class="pre">language</span></code> to <code class="docutils literal notranslate"><span class="pre">Chinese</span></code> for Chinese text, or provide a base64 audio data URI as <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> for voice cloning. Output is non-streaming, and sampling fields such as <code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, and <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> apply to the Talker.</p>
+<h2 data-eq="35">Text to speech</h2>
+<p data-eq="36">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> to generate speech from text. In the shared <a class="reference internal" href="../../../basic_usage/tts.html#use-curl"><span class="std std-ref">cURL example</span></a>, omit the Qwen3-TTS-specific <code class="docutils literal notranslate"><span class="pre">model</span></code> and <code class="docutils literal notranslate"><span class="pre">voice</span></code> fields; MiniCPM-o uses the served model and default voice. Set <code class="docutils literal notranslate"><span class="pre">language</span></code> to <code class="docutils literal notranslate"><span class="pre">Chinese</span></code> for Chinese text, or provide a base64 audio data URI as <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> for voice cloning. Output is non-streaming, and sampling fields such as <code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, and <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> apply to the Talker.</p>
 </section>
 <section id="b-full-duplex">
-<h2 data-eq="36">Full duplex</h2>
-<p data-eq="37">MiniCPM-o 4.5 serves live voice and video calls on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> with its <code class="docutils literal notranslate"><span class="pre">session</span></code> variant:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="38"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+<h2 data-eq="37">Full duplex</h2>
+<p data-eq="38">MiniCPM-o 4.5 serves live voice and video calls on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> with its <code class="docutils literal notranslate"><span class="pre">session</span></code> variant:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="39"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p data-eq="39">The server is ready when <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">--fail</span> <span class="pre">http://localhost:8000/v1/realtime/capabilities</span></code> returns JSON containing <code class="docutils literal notranslate"><span class="pre">&quot;native_full_duplex&quot;:true</span></code>. Then start the browser demo:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="40"><span></span>python<span class="w"> </span>playground/realtime/app.py<span class="w"> </span>--api-base<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
+<p data-eq="40">The server is ready when <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">--fail</span> <span class="pre">http://localhost:8000/v1/realtime/capabilities</span></code> returns JSON containing <code class="docutils literal notranslate"><span class="pre">&quot;native_full_duplex&quot;:true</span></code>. Then start the browser demo:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="41"><span></span>python<span class="w"> </span>playground/realtime/app.py<span class="w"> </span>--api-base<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
 </pre></div>
 </div>
-<p data-eq="41">Once the terminal prints <code class="docutils literal notranslate"><span class="pre">Running</span> <span class="pre">on</span></code>, open <a class="reference external" href="http://localhost:8080">http://localhost:8080</a> and click <strong>Start talking</strong>; the camera can be turned on during the call. Open the page through <code class="docutils literal notranslate"><span class="pre">localhost</span></code>, or the browser will not grant microphone access. Settings, the protocol, and benchmarking are in the <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#native-full-duplex-minicpm-o"><span class="std std-ref">Full-Duplex Guide</span></a>.</p>
+<p data-eq="42">Once the terminal prints <code class="docutils literal notranslate"><span class="pre">Running</span> <span class="pre">on</span></code>, open <a class="reference external" href="http://localhost:8080">http://localhost:8080</a> and click <strong>Start talking</strong>; the camera can be turned on during the call. Open the page through <code class="docutils literal notranslate"><span class="pre">localhost</span></code>, or the browser will not grant microphone access. Settings, the protocol, and benchmarking are in the <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#native-full-duplex-minicpm-o"><span class="std std-ref">Full-Duplex Guide</span></a>.</p>
 <section id="b-partial-audio-delivery">
-<h3 data-eq="42">Partial audio delivery</h3>
-<p data-eq="43">Set <code class="docutils literal notranslate"><span class="pre">--speech.stream_decode_chunks</span> <span class="pre">true</span> <span class="pre">--speech.deliver_partial_audio</span> <span class="pre">true</span></code> with the session variant to let realtime clients receive synthesized audio before the input unit finishes. Both options default to false. Early audio may already have reached the client if the rest of the unit fails. With chunk decoding enabled but partial delivery disabled, audio and reply state are buffered until the unit completes; cancelling an unfinished unit does not keep its buffered fragments in conversation history.</p>
+<h3 data-eq="43">Partial audio delivery</h3>
+<p data-eq="44">Set <code class="docutils literal notranslate"><span class="pre">--speech.stream_decode_chunks</span> <span class="pre">true</span> <span class="pre">--speech.deliver_partial_audio</span> <span class="pre">true</span></code> with the session variant to let realtime clients receive synthesized audio before the input unit finishes. Both options default to false. Early audio may already have reached the client if the rest of the unit fails. With chunk decoding enabled but partial delivery disabled, audio and reply state are buffered until the unit completes; cancelling an unfinished unit does not keep its buffered fragments in conversation history.</p>
 </section>
 <section id="b-realtime-venus-checkpoints">
-<h3 data-eq="44">Realtime-Venus checkpoints</h3>
-<p data-eq="45"><a class="reference external" href="https://huggingface.co/inclusionAI/Realtime-Venus">Realtime-Venus</a> provides two MiniCPM-o 4.5 fine-tuned checkpoints: Realtime-Venus-Omni for audio-video calls and Realtime-Venus-Audio for audio-only conversations. Both keep the MiniCPM-o weight layout and serve with the commands on this page.</p>
-<p data-eq="46">Download them with the repository’s script, which keeps the shared <code class="docutils literal notranslate"><span class="pre">config.yaml</span></code> beside the model directories. <code class="docutils literal notranslate"><span class="pre">--model</span> <span class="pre">audio</span></code> downloads Realtime-Venus-Audio instead.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="47"><span></span>hf<span class="w"> </span>download<span class="w"> </span>inclusionAI/Realtime-Venus<span class="w"> </span>download_models.py<span class="w"> </span>--local-dir<span class="w"> </span>.
+<h3 data-eq="45">Realtime-Venus checkpoints</h3>
+<p data-eq="46"><a class="reference external" href="https://huggingface.co/inclusionAI/Realtime-Venus">Realtime-Venus</a> provides two MiniCPM-o 4.5 fine-tuned checkpoints: Realtime-Venus-Omni for audio-video calls and Realtime-Venus-Audio for audio-only conversations. Both keep the MiniCPM-o weight layout and serve with the commands on this page.</p>
+<p data-eq="47">Download them with the repository’s script, which keeps the shared <code class="docutils literal notranslate"><span class="pre">config.yaml</span></code> beside the model directories. <code class="docutils literal notranslate"><span class="pre">--model</span> <span class="pre">audio</span></code> downloads Realtime-Venus-Audio instead.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="48"><span></span>hf<span class="w"> </span>download<span class="w"> </span>inclusionAI/Realtime-Venus<span class="w"> </span>download_models.py<span class="w"> </span>--local-dir<span class="w"> </span>.
 python<span class="w"> </span>download_models.py<span class="w"> </span>--model<span class="w"> </span>omni<span class="w"> </span>--local-dir<span class="w"> </span>Realtime-Venus
 </pre></div>
 </div>
-<p data-eq="48">Pass the model directory, not the repository id:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="49"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>Realtime-Venus/Realtime-Venus-Omni<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+<p data-eq="49">Pass the model directory, not the repository id:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="50"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>Realtime-Venus/Realtime-Venus-Omni<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
 </section>
 <section id="b-realtime-venus-delegated-tasks">
-<h3 data-eq="50">Realtime-Venus delegated tasks</h3>
-<p data-eq="51">Realtime-Venus hands off what it cannot answer by itself, such as today’s weather, as a task: it says a short holding line, keeps listening, and speaks the result once it arrives. Each task leaves the model as a <code class="docutils literal notranslate"><span class="pre">delegate</span></code> function call.</p>
-<p data-eq="52">The client runs the task. The session sends <code class="docutils literal notranslate"><span class="pre">response.function_call_arguments.done</span></code> with the name <code class="docutils literal notranslate"><span class="pre">delegate</span></code> and the arguments <code class="docutils literal notranslate"><span class="pre">{&quot;task&quot;:</span> <span class="pre">&quot;...&quot;}</span></code>, and the client answers with the result:</p>
-<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="53"><span></span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"conversation.item.create"</span><span class="p">,</span><span class="w"> </span><span class="nt">"item"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"function_call_output"</span><span class="p">,</span><span class="w"> </span><span class="nt">"call_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;call_id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"output"</span><span class="p">:</span><span class="w"> </span><span class="s2">"It is sunny and 15 degrees in Shanghai."</span><span class="p">}}</span>
+<h3 data-eq="51">Realtime-Venus delegated tasks</h3>
+<p data-eq="52">Realtime-Venus hands off what it cannot answer by itself, such as today’s weather, as a task: it says a short holding line, keeps listening, and speaks the result once it arrives. Each task leaves the model as a <code class="docutils literal notranslate"><span class="pre">delegate</span></code> function call.</p>
+<p data-eq="53">The client runs the task. The session sends <code class="docutils literal notranslate"><span class="pre">response.function_call_arguments.done</span></code> with the name <code class="docutils literal notranslate"><span class="pre">delegate</span></code> and the arguments <code class="docutils literal notranslate"><span class="pre">{&quot;task&quot;:</span> <span class="pre">&quot;...&quot;}</span></code>, and the client answers with the result:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="54"><span></span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"conversation.item.create"</span><span class="p">,</span><span class="w"> </span><span class="nt">"item"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"function_call_output"</span><span class="p">,</span><span class="w"> </span><span class="nt">"call_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;call_id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"output"</span><span class="p">:</span><span class="w"> </span><span class="s2">"It is sunny and 15 degrees in Shanghai."</span><span class="p">}}</span>
 </pre></div>
 </div>
-<p data-eq="54">The output must not be blank and holds at most 3000 characters. The model reads it once it is idle, so a reply it is speaking goes on, then speaks it.</p>
-<p data-eq="55">A client may declare the function in <code class="docutils literal notranslate"><span class="pre">session.tools</span></code> along with its other settings, as OpenAI Realtime clients do: <code class="docutils literal notranslate"><span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;function&quot;,</span> <span class="pre">&quot;name&quot;:</span> <span class="pre">&quot;delegate&quot;,</span> <span class="pre">&quot;parameters&quot;:</span> <span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;object&quot;,</span> <span class="pre">&quot;properties&quot;:</span> <span class="pre">{&quot;task&quot;:</span> <span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;string&quot;}},</span> <span class="pre">&quot;required&quot;:</span> <span class="pre">[&quot;task&quot;]}}</span></code>. The session calls <code class="docutils literal notranslate"><span class="pre">delegate</span></code> whether the client declares it or not, and refuses any other function and any <code class="docutils literal notranslate"><span class="pre">tool_choice</span></code> but <code class="docutils literal notranslate"><span class="pre">auto</span></code>, since the model alone decides when it hands off a task.</p>
+<p data-eq="55">The output must not be blank and holds at most 3000 characters. The model reads it once it is idle, so a reply it is speaking goes on, then speaks it.</p>
+<p data-eq="56">A client may declare the function in <code class="docutils literal notranslate"><span class="pre">session.tools</span></code> along with its other settings, as OpenAI Realtime clients do: <code class="docutils literal notranslate"><span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;function&quot;,</span> <span class="pre">&quot;name&quot;:</span> <span class="pre">&quot;delegate&quot;,</span> <span class="pre">&quot;parameters&quot;:</span> <span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;object&quot;,</span> <span class="pre">&quot;properties&quot;:</span> <span class="pre">{&quot;task&quot;:</span> <span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;string&quot;}},</span> <span class="pre">&quot;required&quot;:</span> <span class="pre">[&quot;task&quot;]}}</span></code>. The session calls <code class="docutils literal notranslate"><span class="pre">delegate</span></code> whether the client declares it or not, and refuses any other function and any <code class="docutils literal notranslate"><span class="pre">tool_choice</span></code> but <code class="docutils literal notranslate"><span class="pre">auto</span></code>, since the model alone decides when it hands off a task.</p>
+</section>
+</section>
+<section id="b-full-duplex-agent-fc">
+<h2 data-eq="57">Full-duplex Agent (FC)</h2>
+<p data-eq="58">The full-duplex protocol above is the continuous-stream protocol: the model listens and speaks in one-second units, and on Realtime-Venus checkpoints it can hand a task to the client with the built-in <code class="docutils literal notranslate"><span class="pre">delegate</span></code> call. <a class="reference external" href="https://huggingface.co/openbmb/MiniCPM-o-5_5">MiniCPM-o 5.5</a> Omni Agent checkpoints add a tool-calling loop to the same endpoint with the FC slot protocol. In each one-second unit the thinker writes a spoken slot and a non-spoken slot; a tool call written in the non-spoken slot is executed by the client, and its output is fed into a later unit.</p>
+<p data-eq="59">Use the ordinary full-duplex protocol for conversation, narration and Realtime-Venus delegated tasks. Use the FC agent protocol when the model must choose and call client tools, read their outputs, and keep speaking in the same stream. The two protocols are not interchangeable. FC needs a checkpoint whose tokenizer carries the FC slot tokens (<code class="docutils literal notranslate"><span class="pre">&lt;ai_non_spoken_slot&gt;</span></code>, <code class="docutils literal notranslate"><span class="pre">&lt;input_event_slot&gt;</span></code>, <code class="docutils literal notranslate"><span class="pre">&lt;tool_call&gt;</span></code> and the related tokens) and a deployment whose sampling sets <code class="docutils literal notranslate"><span class="pre">duplex_protocol:</span> <span class="pre">fc</span></code>. The deployment setting decides whether the server accepts client tool schemas in <code class="docutils literal notranslate"><span class="pre">session.tools</span></code>; a deployment without it refuses tools other than <code class="docutils literal notranslate"><span class="pre">delegate</span></code> and serves the chat protocol unless a session overrides its sampling.</p>
+<section id="b-server-configuration">
+<h3 data-eq="60">Server configuration</h3>
+<p data-eq="61">Start an FC server with the example configuration:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="62"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/configs/minicpm_o5_5_duplex_fc.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="63">The configuration uses <code class="docutils literal notranslate"><span class="pre">MiniCPMODuplexPipelineConfig</span></code>:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="64"><span></span><span class="nt">config_cls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">MiniCPMODuplexPipelineConfig</span>
+<span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/path/to/MiniCPM-o-5_5</span>
+<span class="nt">max_sessions</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2</span>
+<span class="nt">reference_audio</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/path/to/MiniCPM-o-5_5/assets/HT_ref_audio.wav</span>
+<span class="nt">window</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">sliding_window_mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">basic</span>
+<span class="w">  </span><span class="nt">basic_window_high_tokens</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8000</span>
+<span class="w">  </span><span class="nt">basic_window_low_tokens</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">6000</span>
+<span class="w">  </span><span class="nt">cut_strategy</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">kv_only</span>
+<span class="nt">sampling</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">duplex_protocol</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">fc</span>
+<span class="w">  </span><span class="nt">greedy</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">  </span><span class="nt">max_new_tokens_per_unit</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">24</span>
+<span class="w">  </span><span class="nt">non_spoken_budget_while_listening</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">45</span>
+<span class="w">  </span><span class="nt">non_spoken_budget_while_speaking</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">25</span>
+<span class="w">  </span><span class="nt">tts_pad_protocol</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">revised</span>
+<span class="w">  </span><span class="nt">force_listen_count</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0</span>
+<span class="w">  </span><span class="nt">strict_unit</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">  </span><span class="nt">log_prob</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">  </span><span class="nt">listen_speak_decision_mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">binary</span>
+<span class="w">  </span><span class="nt">speak_threshold</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.3</span>
+<span class="nt">speech</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">n_timesteps</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span>
+<span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">perception</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">gpu</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="w">    </span><span class="nt">gpu_memory_fraction</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.12</span>
+<span class="w">  </span><span class="nt">thinker</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">gpu</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0</span>
+<span class="w">    </span><span class="nt">gpu_memory_fraction</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.85</span>
+<span class="w">    </span><span class="nt">engine</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">disable_radix_cache</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">  </span><span class="nt">talker</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">gpu</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="w">    </span><span class="nt">gpu_memory_fraction</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.15</span>
+<span class="w">    </span><span class="nt">engine</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">disable_radix_cache</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">  </span><span class="nt">speech</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">gpu</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="w">    </span><span class="nt">gpu_memory_fraction</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.15</span>
+</pre></div>
+</div>
+<p data-eq="65">The FC settings in <code class="docutils literal notranslate"><span class="pre">sampling</span></code> are:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="66"><th class="head"><p>Setting</p></th>
+<th class="head"><p>Value</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="67"><td><p><code class="docutils literal notranslate"><span class="pre">duplex_protocol</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">fc</span></code></p></td>
+<td><p>Selects the FC prompt layout, slot sampler and tool-call parser. It also makes the deployment accept client tool schemas in <code class="docutils literal notranslate"><span class="pre">session.tools</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="68"><td><p><code class="docutils literal notranslate"><span class="pre">greedy</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Draw each FC token greedily instead of sampling</p></td>
+</tr>
+<tr class="row-even" data-eq="69"><td><p><code class="docutils literal notranslate"><span class="pre">max_new_tokens_per_unit</span></code></p></td>
+<td><p>24</p></td>
+<td><p>Spoken-slot content budget per unit; the thinker can still write up to the active non-spoken budget in the same unit</p></td>
+</tr>
+<tr class="row-odd" data-eq="70"><td><p><code class="docutils literal notranslate"><span class="pre">non_spoken_budget_while_listening</span></code></p></td>
+<td><p>45</p></td>
+<td><p>Token budget of the non-spoken slot (<code class="docutils literal notranslate"><span class="pre">think</span></code> and <code class="docutils literal notranslate"><span class="pre">tool_call</span></code> tokens) in a unit where the model listens</p></td>
+</tr>
+<tr class="row-even" data-eq="71"><td><p><code class="docutils literal notranslate"><span class="pre">non_spoken_budget_while_speaking</span></code></p></td>
+<td><p>25</p></td>
+<td><p>Token budget of the non-spoken slot in a unit where the model speaks</p></td>
+</tr>
+<tr class="row-odd" data-eq="72"><td><p><code class="docutils literal notranslate"><span class="pre">tts_pad_protocol</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">revised</span></code></p></td>
+<td><p>Keeps the spoken slot open when the thinker emits `&lt;</p></td>
+</tr>
+<tr class="row-even" data-eq="73"><td><p><code class="docutils literal notranslate"><span class="pre">force_listen_count</span></code></p></td>
+<td><p>0</p></td>
+<td><p>With a positive value, the first N FC spoken-slot decisions force a listen while no turn is open; the calibrated preset uses none</p></td>
+</tr>
+<tr class="row-odd" data-eq="74"><td><p><code class="docutils literal notranslate"><span class="pre">strict_unit</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Keeps the chat protocol’s strict unit decision setting in the calibrated preset; FC enforces its own slot boundaries in the sampler</p></td>
+</tr>
+<tr class="row-even" data-eq="75"><td><p><code class="docutils literal notranslate"><span class="pre">log_prob</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Reports the decision probability on the chat sampler’s legacy path; FC computes <code class="docutils literal notranslate"><span class="pre">speak_probability</span></code> at the spoken-slot decision and sends it in <code class="docutils literal notranslate"><span class="pre">sglang.unit.decision</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="76"><td><p><code class="docutils literal notranslate"><span class="pre">listen_speak_decision_mode</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">binary</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">binary</span></code> decides the FC spoken slot by comparing P(speak) over {`&lt;</p></td>
+</tr>
+<tr class="row-even" data-eq="77"><td><p><code class="docutils literal notranslate"><span class="pre">speak_threshold</span></code></p></td>
+<td><p>0.3</p></td>
+<td><p>P(speak) above this value picks `&lt;</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="78"><code class="docutils literal notranslate"><span class="pre">speech</span></code> is the top-level <code class="docutils literal notranslate"><span class="pre">MiniCPMODuplexSpeech</span></code> configuration, not a stage entry. <code class="docutils literal notranslate"><span class="pre">speech.n_timesteps</span></code> is the number of flow-matching steps per speech chunk and must match the checkpoint; the example uses 5. Stage placement stays in <code class="docutils literal notranslate"><span class="pre">stages</span></code>: the thinker runs on GPU 0, and perception, talker and speech share GPU 1. The window and hybrid-backbone radix-cache settings mean the same thing as in the ordinary full-duplex deployment; see the <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#native-full-duplex-minicpm-o"><span class="std std-ref">Full-Duplex Guide</span></a>. <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> limits concurrent sessions; keep it at 1 when a client drives FC lock-step.</p>
+<p data-eq="79">On a 2x H100 80GB server, <code class="docutils literal notranslate"><span class="pre">examples/configs/minicpm_o5_5_duplex_fc_tp2.yaml</span></code> runs the thinker as one TP=2, EP=2 engine across GPU 0 and GPU 1. Perception and speech share GPU 0 with thinker rank 0, and the talker runs alone on GPU 1 beside thinker rank 1; <code class="docutils literal notranslate"><span class="pre">mps</span></code> stays off because the colocated stages time-slice the GPUs without an MPS daemon.</p>
+</section>
+<section id="b-fc-session-and-tool-flow">
+<h3 data-eq="80">FC session and tool flow</h3>
+<p data-eq="81">An FC session receives its prompt around the reference audio in <code class="docutils literal notranslate"><span class="pre">session.update</span></code>:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="82"><th class="head"><p>Session field</p></th>
+<th class="head"><p>Role in FC</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="83"><td><p><code class="docutils literal notranslate"><span class="pre">instructions</span></code></p></td>
+<td><p>Prefix text placed after `&lt;</p></td>
+</tr>
+<tr class="row-odd" data-eq="84"><td><p><code class="docutils literal notranslate"><span class="pre">sglang.reference_audio</span></code></p></td>
+<td><p>Input reference audio (base64 PCM16 WAV). If omitted, the deployment <code class="docutils literal notranslate"><span class="pre">reference_audio</span></code> applies</p></td>
+</tr>
+<tr class="row-even" data-eq="85"><td><p><code class="docutils literal notranslate"><span class="pre">sglang.post_audio_instructions</span></code></p></td>
+<td><p>Task prompt and tool definitions placed after the reference audio, before `&lt;</p></td>
+</tr>
+<tr class="row-odd" data-eq="86"><td><p><code class="docutils literal notranslate"><span class="pre">sglang.tts_reference_audio</span></code></p></td>
+<td><p>Output voice reference; falls back to <code class="docutils literal notranslate"><span class="pre">reference_audio</span></code></p></td>
+</tr>
+<tr class="row-even" data-eq="87"><td><p><code class="docutils literal notranslate"><span class="pre">session.tools</span></code></p></td>
+<td><p>JSON schemas for the client tools. The server uses them to type tool arguments; it accepts these names only on an FC deployment</p></td>
+</tr>
+<tr class="row-odd" data-eq="88"><td><p><code class="docutils literal notranslate"><span class="pre">sglang.sampling</span></code></p></td>
+<td><p>The FC settings above. Sampling and tools are fixed when the session opens</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="89">Put the tool definitions the model should read in the prompt text (<code class="docutils literal notranslate"><span class="pre">instructions</span></code> or <code class="docutils literal notranslate"><span class="pre">sglang.post_audio_instructions</span></code>) and declare the same functions in <code class="docutils literal notranslate"><span class="pre">session.tools</span></code> with their JSON schemas. The server does not render <code class="docutils literal notranslate"><span class="pre">session.tools</span></code> into the prompt. Use the checkpoint’s reference audio: the FC prompt layout expects the prefix text, the reference audio and then the post-audio task prompt.</p>
+<p data-eq="90">The FC protocol differs from the continuous stream in each one-second unit:</p>
+<ol class="arabic simple">
+<li><p data-eq="91">The thinker writes the spoken slot <code class="docutils literal notranslate"><span class="pre">&lt;ai_spoken_slot&gt;</span> <span class="pre">...</span> <span class="pre">&lt;/ai_spoken_slot&gt;</span></code>, then the non-spoken slot <code class="docutils literal notranslate"><span class="pre">&lt;ai_non_spoken_slot&gt;</span> <span class="pre">...</span> <span class="pre">&lt;/ai_non_spoken_slot&gt;</span></code>. The spoken slot starts with <code class="docutils literal notranslate"><span class="pre">&lt;|listen|&gt;</span></code> or <code class="docutils literal notranslate"><span class="pre">&lt;|speak|&gt;</span></code>; spoken content after it goes to the talker and speech stages and its text is the response transcript.</p></li>
+<li><p data-eq="92">The non-spoken slot carries reasoning and <code class="docutils literal notranslate"><span class="pre">&lt;tool_call&gt;</span></code> blocks. Its budget is 45 tokens while the model listens and 25 tokens while it speaks. Reaching the budget emits <code class="docutils literal notranslate"><span class="pre">&lt;|non_spoken_budget_reached|&gt;</span></code> and closes the slot; <code class="docutils literal notranslate"><span class="pre">&lt;|no_action|&gt;</span></code>, <code class="docutils literal notranslate"><span class="pre">&lt;|non_spoken_eos|&gt;</span></code>, <code class="docutils literal notranslate"><span class="pre">&lt;|non_spoken_hold|&gt;</span></code> and <code class="docutils literal notranslate"><span class="pre">&lt;|non_spoken_abort|&gt;</span></code> close it early.</p></li>
+<li><p data-eq="93">A <code class="docutils literal notranslate"><span class="pre">&lt;tool_call&gt;</span></code> block can span units. The adapter keeps the partial block across unit boundaries and emits the call when <code class="docutils literal notranslate"><span class="pre">&lt;/tool_call&gt;</span></code> arrives. Inside the block, the MiniCPM4 XML format names the tool with <code class="docutils literal notranslate"><span class="pre">&lt;function</span> <span class="pre">name=&quot;NAME&quot;&gt;</span></code> and each argument with <code class="docutils literal notranslate"><span class="pre">&lt;param</span> <span class="pre">name=&quot;KEY&quot;&gt;VALUE&lt;/param&gt;</span></code>; values may be plain text with XML escapes, CDATA or newlines. The adapter also accepts the legacy Qwen-style <code class="docutils literal notranslate"><span class="pre">&lt;function=NAME&gt;&lt;parameter=KEY&gt;VALUE&lt;/parameter&gt;&lt;/function&gt;</span></code> format. Arguments are converted using the matching <code class="docutils literal notranslate"><span class="pre">session.tools</span></code> schema.</p></li>
+<li><p data-eq="94">The server sends each completed call as <code class="docutils literal notranslate"><span class="pre">response.function_call_arguments.done</span></code> with <code class="docutils literal notranslate"><span class="pre">call_id</span></code>, <code class="docutils literal notranslate"><span class="pre">name</span></code> and JSON <code class="docutils literal notranslate"><span class="pre">arguments</span></code>. The client runs the tool and returns the result with <code class="docutils literal notranslate"><span class="pre">conversation.item.create</span></code>, an item of type <code class="docutils literal notranslate"><span class="pre">function_call_output</span></code> with that <code class="docutils literal notranslate"><span class="pre">call_id</span></code> and a non-blank <code class="docutils literal notranslate"><span class="pre">output</span></code> of at most 3000 characters. The <code class="docutils literal notranslate"><span class="pre">call_id</span></code> must name a call still awaiting output.</p></li>
+<li><p data-eq="95">The server queues the result and inserts it in the next unit’s input after that unit’s audio and before its spoken slot, inside <code class="docutils literal notranslate"><span class="pre">&lt;input_event_slot&gt;</span></code> with <code class="docutils literal notranslate"><span class="pre">&lt;tool_response_event&gt;</span></code>, <code class="docutils literal notranslate"><span class="pre">&lt;tool_call_id&gt;</span></code> and <code class="docutils literal notranslate"><span class="pre">&lt;tool_response&gt;</span></code>.</p></li>
+</ol>
+<p data-eq="96">FC is lock-step. Send one unit’s audio, wait for the events and <code class="docutils literal notranslate"><span class="pre">sglang.unit.done</span></code> for that unit, answer any tool calls, and then send the next unit. A client drives one session at a time, so a run is a single-conversation serial measurement; <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> does not make concurrent sessions lock-step or turn the run into a throughput test. The benchmark for this mode is described in <a class="reference internal" href="../../../developer_reference/full_duplex_bench_v3.html"><span class="std std-doc">Full-Duplex-Bench v3</span></a>.</p>
+</section>
+<section id="b-minimal-websocket-client">
+<h3 data-eq="97">Minimal WebSocket client</h3>
+<p data-eq="98">The client uses the same <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> endpoint and events as the continuous-stream protocol. The helpers <code class="docutils literal notranslate"><span class="pre">run_tool</span></code>, <code class="docutils literal notranslate"><span class="pre">play_pcm</span></code>, and <code class="docutils literal notranslate"><span class="pre">main</span></code>’s audio loading are omitted; the rest is the event flow.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="99"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">base64</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">websockets</span>
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">run_unit</span><span class="p">(</span><span class="n">ws</span><span class="p">,</span> <span class="n">unit_pcm16_16k</span><span class="p">):</span>
+    <span class="n">seq</span> <span class="o">=</span> <span class="mi">0</span>
+    <span class="k">for</span> <span class="n">offset</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">unit_pcm16_16k</span><span class="p">),</span> <span class="mi">1280</span><span class="p">):</span>
+        <span class="n">frame</span> <span class="o">=</span> <span class="n">unit_pcm16_16k</span><span class="p">[</span><span class="n">offset</span> <span class="p">:</span> <span class="n">offset</span> <span class="o">+</span> <span class="mi">1280</span><span class="p">]</span>
+        <span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
+            <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"input_audio_buffer.append"</span><span class="p">,</span>
+            <span class="s2">"event_id"</span><span class="p">:</span> <span class="sa">f</span><span class="s2">"audio-</span><span class="si">{</span><span class="n">seq</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
+            <span class="s2">"audio"</span><span class="p">:</span> <span class="n">base64</span><span class="o">.</span><span class="n">b64encode</span><span class="p">(</span><span class="n">frame</span><span class="p">)</span><span class="o">.</span><span class="n">decode</span><span class="p">(),</span>
+            <span class="s2">"sglang"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"seq"</span><span class="p">:</span> <span class="n">seq</span><span class="p">,</span> <span class="s2">"t_start_ms"</span><span class="p">:</span> <span class="n">offset</span> <span class="o">/</span> <span class="mi">32</span><span class="p">},</span>
+        <span class="p">}))</span>
+        <span class="n">seq</span> <span class="o">+=</span> <span class="mi">1</span>
+    <span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
+        <span class="n">event</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">recv</span><span class="p">())</span>
+        <span class="n">kind</span> <span class="o">=</span> <span class="n">event</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">"response.function_call_arguments.done"</span><span class="p">:</span>
+            <span class="c1"># Run the tool locally and return its output before the next unit.</span>
+            <span class="n">output</span> <span class="o">=</span> <span class="n">run_tool</span><span class="p">(</span><span class="n">event</span><span class="p">[</span><span class="s2">"name"</span><span class="p">],</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">event</span><span class="p">[</span><span class="s2">"arguments"</span><span class="p">]))</span>
+            <span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
+                <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"conversation.item.create"</span><span class="p">,</span>
+                <span class="s2">"event_id"</span><span class="p">:</span> <span class="sa">f</span><span class="s2">"tool-</span><span class="si">{</span><span class="n">event</span><span class="p">[</span><span class="s1">'call_id'</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
+                <span class="s2">"item"</span><span class="p">:</span> <span class="p">{</span>
+                    <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"function_call_output"</span><span class="p">,</span>
+                    <span class="s2">"call_id"</span><span class="p">:</span> <span class="n">event</span><span class="p">[</span><span class="s2">"call_id"</span><span class="p">],</span>
+                    <span class="s2">"output"</span><span class="p">:</span> <span class="n">output</span><span class="p">,</span>
+                <span class="p">},</span>
+            <span class="p">}))</span>
+        <span class="k">elif</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">"response.output_audio.delta"</span><span class="p">:</span>
+            <span class="n">play_pcm</span><span class="p">(</span><span class="n">base64</span><span class="o">.</span><span class="n">b64decode</span><span class="p">(</span><span class="n">event</span><span class="p">[</span><span class="s2">"delta"</span><span class="p">]))</span>  <span class="c1"># 24 kHz mono PCM16</span>
+        <span class="k">elif</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">"response.output_text.delta"</span><span class="p">:</span>
+            <span class="nb">print</span><span class="p">(</span><span class="n">event</span><span class="p">[</span><span class="s2">"delta"</span><span class="p">],</span> <span class="n">end</span><span class="o">=</span><span class="s2">""</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">"sglang.unit.decision"</span><span class="p">:</span>
+            <span class="k">pass</span>  <span class="c1"># speak_probability, is_listen, end_of_turn; is_listen is absent for an empty turn end</span>
+        <span class="k">elif</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">"sglang.unit.done"</span><span class="p">:</span>
+            <span class="k">return</span>
+        <span class="k">elif</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">"error"</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="n">event</span><span class="p">[</span><span class="s2">"error"</span><span class="p">])</span>
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">(</span><span class="n">unit_pcm16_16k</span><span class="p">,</span> <span class="n">reference_wav</span><span class="p">,</span> <span class="n">voice_wav</span><span class="p">):</span>
+    <span class="k">async</span> <span class="k">with</span> <span class="n">websockets</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="s2">"ws://localhost:8000/v1/realtime"</span><span class="p">)</span> <span class="k">as</span> <span class="n">ws</span><span class="p">:</span>
+        <span class="k">assert</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">recv</span><span class="p">())[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"session.created"</span>
+        <span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
+            <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"session.update"</span><span class="p">,</span>
+            <span class="s2">"event_id"</span><span class="p">:</span> <span class="s2">"cfg-1"</span><span class="p">,</span>
+            <span class="s2">"session"</span><span class="p">:</span> <span class="p">{</span>
+                <span class="s2">"instructions"</span><span class="p">:</span> <span class="s2">"You are a helpful voice agent."</span><span class="p">,</span>
+                <span class="s2">"output_modalities"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"audio"</span><span class="p">,</span> <span class="s2">"text"</span><span class="p">],</span>
+                <span class="s2">"tools"</span><span class="p">:</span> <span class="p">[{</span>
+                    <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"function"</span><span class="p">,</span>
+                    <span class="s2">"name"</span><span class="p">:</span> <span class="s2">"get_weather"</span><span class="p">,</span>
+                    <span class="s2">"description"</span><span class="p">:</span> <span class="s2">"Look up the weather for a city."</span><span class="p">,</span>
+                    <span class="s2">"parameters"</span><span class="p">:</span> <span class="p">{</span>
+                        <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"object"</span><span class="p">,</span>
+                        <span class="s2">"properties"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"city"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"string"</span><span class="p">}},</span>
+                        <span class="s2">"required"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"city"</span><span class="p">],</span>
+                    <span class="p">},</span>
+                <span class="p">}],</span>
+                <span class="s2">"sglang"</span><span class="p">:</span> <span class="p">{</span>
+                    <span class="s2">"post_audio_instructions"</span><span class="p">:</span> <span class="s2">"&lt;task prompt and tool definitions&gt;"</span><span class="p">,</span>
+                    <span class="s2">"reference_audio"</span><span class="p">:</span> <span class="p">{</span>
+                        <span class="s2">"media_type"</span><span class="p">:</span> <span class="s2">"audio/wav"</span><span class="p">,</span>
+                        <span class="s2">"data"</span><span class="p">:</span> <span class="n">base64</span><span class="o">.</span><span class="n">b64encode</span><span class="p">(</span><span class="n">reference_wav</span><span class="p">)</span><span class="o">.</span><span class="n">decode</span><span class="p">(),</span>
+                    <span class="p">},</span>
+                    <span class="s2">"tts_reference_audio"</span><span class="p">:</span> <span class="p">{</span>
+                        <span class="s2">"media_type"</span><span class="p">:</span> <span class="s2">"audio/wav"</span><span class="p">,</span>
+                        <span class="s2">"data"</span><span class="p">:</span> <span class="n">base64</span><span class="o">.</span><span class="n">b64encode</span><span class="p">(</span><span class="n">voice_wav</span><span class="p">)</span><span class="o">.</span><span class="n">decode</span><span class="p">(),</span>
+                    <span class="p">},</span>
+                    <span class="s2">"sampling"</span><span class="p">:</span> <span class="p">{</span>
+                        <span class="s2">"duplex_protocol"</span><span class="p">:</span> <span class="s2">"fc"</span><span class="p">,</span>
+                        <span class="s2">"greedy"</span><span class="p">:</span> <span class="kc">True</span><span class="p">,</span>
+                        <span class="s2">"max_new_tokens_per_unit"</span><span class="p">:</span> <span class="mi">24</span><span class="p">,</span>
+                        <span class="s2">"non_spoken_budget_while_listening"</span><span class="p">:</span> <span class="mi">45</span><span class="p">,</span>
+                        <span class="s2">"non_spoken_budget_while_speaking"</span><span class="p">:</span> <span class="mi">25</span><span class="p">,</span>
+                        <span class="s2">"tts_pad_protocol"</span><span class="p">:</span> <span class="s2">"revised"</span><span class="p">,</span>
+                        <span class="s2">"force_listen_count"</span><span class="p">:</span> <span class="mi">0</span><span class="p">,</span>
+                        <span class="s2">"strict_unit"</span><span class="p">:</span> <span class="kc">True</span><span class="p">,</span>
+                        <span class="s2">"log_prob"</span><span class="p">:</span> <span class="kc">True</span><span class="p">,</span>
+                        <span class="s2">"listen_speak_decision_mode"</span><span class="p">:</span> <span class="s2">"binary"</span><span class="p">,</span>
+                        <span class="s2">"speak_threshold"</span><span class="p">:</span> <span class="mf">0.3</span><span class="p">,</span>
+                    <span class="p">},</span>
+                <span class="p">},</span>
+            <span class="p">},</span>
+        <span class="p">}))</span>
+        <span class="k">assert</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">recv</span><span class="p">())[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"session.updated"</span>
+        <span class="k">await</span> <span class="n">run_unit</span><span class="p">(</span><span class="n">ws</span><span class="p">,</span> <span class="n">unit_pcm16_16k</span><span class="p">)</span>
+        <span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
+            <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"sglang.input_audio.end"</span><span class="p">,</span> <span class="s2">"event_id"</span><span class="p">:</span> <span class="s2">"end-1"</span><span class="p">,</span>
+        <span class="p">}))</span>
+        <span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
+            <span class="n">event</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">recv</span><span class="p">())</span>
+            <span class="k">if</span> <span class="n">event</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"sglang.input_audio.drained"</span><span class="p">:</span>
+                <span class="k">break</span>
+        <span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"session.close"</span><span class="p">,</span> <span class="s2">"event_id"</span><span class="p">:</span> <span class="s2">"close-1"</span><span class="p">}))</span>
+</pre></div>
+</div>
 </section>
 </section>
 <section id="b-speculative-decoding">
-<h2 data-eq="56">Speculative decoding</h2>
-<p data-eq="57">On one CUDA GPU, the Thinker serves with its multimodal <a class="reference external" href="https://huggingface.co/Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm">DSpark draft</a> by default, at the revision <code class="docutils literal notranslate"><span class="pre">sglang_omni/speculative/draft_registry.py</span></code> pins, in the text and speech variants launched from <code class="docutils literal notranslate"><span class="pre">openbmb/MiniCPM-o-4_5</span></code>. The full-duplex session variant serves no draft. To serve without it:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="58"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<h2 data-eq="100">Speculative decoding</h2>
+<p data-eq="101">On one CUDA GPU, the Thinker serves with its multimodal <a class="reference external" href="https://huggingface.co/Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm">DSpark draft</a> by default, at the revision <code class="docutils literal notranslate"><span class="pre">sglang_omni/speculative/draft_registry.py</span></code> pins, in the text and speech variants launched from <code class="docutils literal notranslate"><span class="pre">openbmb/MiniCPM-o-4_5</span></code>. The full-duplex session variant serves no draft. To serve without it:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="102"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--thinker.engine.disable_speculative_decoding<span class="w"> </span><span class="nb">true</span>
 </pre></div>
 </div>
-<p data-eq="59">On one H100, the draft raised speech throughput 1.26–1.46x at 1 to 32 concurrent requests on Seed-TTS English voice cloning, and text throughput 1.13–1.21x at 1 to 4 concurrent requests on MMSU.</p>
-<p data-eq="60">Add <code class="docutils literal notranslate"><span class="pre">&quot;return_spec_tokens_details&quot;:</span> <span class="pre">true</span></code> to a chat request to get the acceptance statistics in <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code>.</p>
+<p data-eq="103">On one H100, the draft raised speech throughput 1.26–1.46x at 1 to 32 concurrent requests on Seed-TTS English voice cloning, and text throughput 1.13–1.21x at 1 to 4 concurrent requests on MMSU.</p>
+<p data-eq="104">Add <code class="docutils literal notranslate"><span class="pre">&quot;return_spec_tokens_details&quot;:</span> <span class="pre">true</span></code> to a chat request to get the acceptance statistics in <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code>.</p>
 </section>
 <section id="b-talker-speculative-decoding">
-<h2 data-eq="61">Talker speculative decoding</h2>
-<p data-eq="62">Use a DSpark draft to propose several codec tokens per Talker step:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="63"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--variant<span class="w"> </span>speech<span class="w"> </span><span class="se">\</span>
+<h2 data-eq="105">Talker speculative decoding</h2>
+<p data-eq="106">Use a DSpark draft to propose several codec tokens per Talker step:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="107"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--variant<span class="w"> </span>speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--talker.engine.speculative_algorithm<span class="w"> </span>DSPARK<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--talker.engine.speculative_draft_model_path<span class="w"> </span>Qun1023/MiniCPM-o-4_5-talker-DSpark
 </pre></div>
 </div>
-<p data-eq="64">Talker DSpark requires the PyTorch sampling backend and static verification. The verifier preserves the Talker’s codec mask, sliding repetition penalty, minimum output length, temperature, top-k and top-p. Drafts use a filtered proposal distribution, and rejection sampling corrects them against the target distribution. The block size comes from the draft checkpoint. Async decode is enabled by default. Set <code class="docutils literal notranslate"><span class="pre">--talker.factory.enable_async_decode</span> <span class="pre">false</span></code> to run the Talker synchronously. Native full-duplex sessions use the ordinary Talker.</p>
-<p data-eq="65">On non-streaming speech requests, <code class="docutils literal notranslate"><span class="pre">seed</span></code> controls the Talker’s codec proposal, acceptance and residual or bonus draws. Each speculative round keys these draws by the number of committed codec tokens. Single-request checkpoint tests reproduced the codec sequence with the same seed. The codec sequence can differ when the request decodes in a mixed batch. Code2Wav uses a separate noise stream, so the final WAV can differ even when the codec tokens match.</p>
+<p data-eq="108">Talker DSpark requires the PyTorch sampling backend and static verification. The verifier preserves the Talker’s codec mask, sliding repetition penalty, minimum output length, temperature, top-k and top-p. Drafts use a filtered proposal distribution, and rejection sampling corrects them against the target distribution. The block size comes from the draft checkpoint. Async decode is enabled by default. Set <code class="docutils literal notranslate"><span class="pre">--talker.factory.enable_async_decode</span> <span class="pre">false</span></code> to run the Talker synchronously. Native full-duplex sessions use the ordinary Talker.</p>
+<p data-eq="109">On non-streaming speech requests, <code class="docutils literal notranslate"><span class="pre">seed</span></code> controls the Talker’s codec proposal, acceptance and residual or bonus draws. Each speculative round keys these draws by the number of committed codec tokens. Single-request checkpoint tests reproduced the codec sequence with the same seed. The codec sequence can differ when the request decodes in a mixed batch. Code2Wav uses a separate noise stream, so the final WAV can differ even when the codec tokens match.</p>
 </section>
 <section id="b-known-limitations">
-<h2 data-eq="66">Known limitations</h2>
+<h2 data-eq="110">Known limitations</h2>
 <ul class="simple">
-<li><p data-eq="67"><code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> output is non-streaming.</p></li>
-<li><p class="mk mk-chg" data-mk="b-25356">With a draft, requests with <code class="docutils literal notranslate"><span class="pre">frequency_penalty</span></code> are rejected, and so are logprobs except under DFlash. On CUDA, DSpark and DFlash apply <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> exactly to every verified position, over the output so far and the drafted tokens before it, and over the retained output when a prefill follows a retraction; EAGLE3 and a draft off CUDA reject a non-zero value. With speculative decoding enabled, sampled requests can use <code class="docutils literal notranslate"><span class="pre">seed</span></code> and <code class="docutils literal notranslate"><span class="pre">min_p</span></code> only with DSpark at TP=1 with static verification; other drafts reject a sampled <code class="docutils literal notranslate"><span class="pre">min_p</span></code>. On CUDA, DSpark and DFlash support <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>. Single-token requests (<code class="docutils literal notranslate"><span class="pre">max_tokens=1</span></code>) are exempt.</p></li>
-<li><p data-eq="68">DSpark uses static verification by default; <code class="docutils literal notranslate"><span class="pre">SGLANG_RAGGED_VERIFY_MODE=compact</span></code> (with <code class="docutils literal notranslate"><span class="pre">--thinker.engine.speculative_dspark_sps_table_path</span></code>) also rejects <code class="docutils literal notranslate"><span class="pre">length_penalty</span></code>, <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> and <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>.</p></li>
-<li><p data-eq="69">The limits shared by all omni models are in <a class="reference internal" href="../../../basic_usage/omni.html#known-limitations"><span class="std std-ref">Known Limitations</span></a>.</p></li>
+<li><p data-eq="111"><code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> output is non-streaming.</p></li>
+<li><p class="mk mk-chg" data-mk="b-64549">With a draft, requests with <code class="docutils literal notranslate"><span class="pre">frequency_penalty</span></code> are rejected, and so are logprobs except under DFlash. On CUDA, DSpark and DFlash apply <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> exactly to every verified position, over the output so far and the drafted tokens before it, and over the retained output when a prefill follows a retraction; EAGLE3 and a draft off CUDA reject a non-zero value. With speculative decoding enabled, sampled requests can use <code class="docutils literal notranslate"><span class="pre">seed</span></code> and <code class="docutils literal notranslate"><span class="pre">min_p</span></code> only with DSpark at TP=1 with static verification; other drafts reject a sampled <code class="docutils literal notranslate"><span class="pre">min_p</span></code>. On CUDA, DSpark and DFlash support <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>. Single-token requests (<code class="docutils literal notranslate"><span class="pre">max_tokens=1</span></code>) are exempt.</p></li>
+<li><p data-eq="112">DSpark uses static verification by default; <code class="docutils literal notranslate"><span class="pre">SGLANG_RAGGED_VERIFY_MODE=compact</span></code> (with <code class="docutils literal notranslate"><span class="pre">--thinker.engine.speculative_dspark_sps_table_path</span></code>) also rejects <code class="docutils literal notranslate"><span class="pre">length_penalty</span></code>, <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> and <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>.</p></li>
+<li><p data-eq="113">The limits shared by all omni models are in <a class="reference internal" href="../../../basic_usage/omni.html#known-limitations"><span class="std std-ref">Known Limitations</span></a>.</p></li>
 </ul>
 </section>
 <section id="b-next-steps">
-<h2 data-eq="70">Next steps</h2>
-<p data-eq="71">For more request examples, see <a class="reference internal" href="../../../basic_usage/omni.html"><span class="std std-doc">Omni Model Usage</span></a>. Its examples use <code class="docutils literal notranslate"><span class="pre">qwen3-omni</span></code> on port 8008; use port 8000 for MiniCPM-o. You can omit <code class="docutils literal notranslate"><span class="pre">model</span></code> in raw HTTP requests, while the OpenAI Python SDK requires the served model ID from <code class="docutils literal notranslate"><span class="pre">/v1/models</span></code>.</p>
+<h2 data-eq="114">Next steps</h2>
+<p data-eq="115">For more request examples, see <a class="reference internal" href="../../../basic_usage/omni.html"><span class="std std-doc">Omni Model Usage</span></a>. Its examples use <code class="docutils literal notranslate"><span class="pre">qwen3-omni</span></code> on port 8008; use port 8000 for MiniCPM-o. You can omit <code class="docutils literal notranslate"><span class="pre">model</span></code> in raw HTTP requests, while the OpenAI Python SDK requires the served model ID from <code class="docutils literal notranslate"><span class="pre">/v1/models</span></code>.</p>
 </section>
 </section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-minicpm-o">
 <h1 data-eq="1">MiniCPM-o</h1>
@@ -245,41 +508,45 @@ python<span class="w"> </span>download_models.py<span class="w"> </span>--model<
 <td><p><code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> (WebSocket)</p></td>
 <td><p>A live voice or video call where the model listens and speaks at the same time</p></td>
 </tr>
+<tr class="row-odd" data-eq="7"><td><p>Full-duplex Agent (FC)</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> (WebSocket)</p></td>
+<td><p>A live call where the model calls your tools while it listens and speaks</p></td>
+</tr>
 </tbody>
 </table>
 </div>
 <section id="h-quick-start">
-<h2 data-eq="7">Quick start</h2>
+<h2 data-eq="8">Quick start</h2>
 <section id="h-installation-requirements">
-<h3 data-eq="8">Installation requirements</h3>
-<p data-eq="9">Follow <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a> and install the <code class="docutils literal notranslate"><span class="pre">minicpm-o</span></code> extra before starting the default speech-enabled server (for a source install, run <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">--prerelease=allow</span> <span class="pre">-e</span> <span class="pre">'.[minicpm-o]'</span></code>), with the host’s FFmpeg libraries available. Then run the commands on this page from the repository root. For Intel GPUs, follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#minicpm-o-4-5-omni-chat-and-speech-single-xpu"><span class="std std-ref">MiniCPM-o XPU recipe</span></a>. For Ascend, see <a class="reference internal" href="#h-ascend-npu"><span class="std std-ref">Ascend NPU</span></a>.</p>
+<h3 data-eq="9">Installation requirements</h3>
+<p data-eq="10">Follow <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a> and install the <code class="docutils literal notranslate"><span class="pre">minicpm-o</span></code> extra before starting the default speech-enabled server (for a source install, run <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">--prerelease=allow</span> <span class="pre">-e</span> <span class="pre">'.[minicpm-o]'</span></code>), with the host’s FFmpeg libraries available. Then run the commands on this page from the repository root. For Intel GPUs, follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#minicpm-o-4-5-omni-chat-and-speech-single-xpu"><span class="std std-ref">MiniCPM-o XPU recipe</span></a>. For Ascend, see <a class="reference internal" href="#h-ascend-npu"><span class="std std-ref">Ascend NPU</span></a>.</p>
 </section>
 <section id="h-start-the-server-and-check-readiness">
-<h3 data-eq="10">Start the server and check readiness</h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="11"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+<h3 data-eq="11">Start the server and check readiness</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="12"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p data-eq="12">This serves chat with speech output. Add <code class="docutils literal notranslate"><span class="pre">--text-only</span></code> to serve text output only.</p>
-<p data-eq="13">Code2Wav runs in its own process, and CUDA MPS (<code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">auto</span></code>) lets the stage processes on one GPU run their kernels at the same time. For one request at a time, <code class="docutils literal notranslate"><span class="pre">--mps</span> <span class="pre">off</span></code> is faster.</p>
-<p data-eq="14">In another terminal, check readiness:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="15"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/health
+<p data-eq="13">This serves chat with speech output. Add <code class="docutils literal notranslate"><span class="pre">--text-only</span></code> to serve text output only.</p>
+<p data-eq="14">Code2Wav runs in its own process, and CUDA MPS (<code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">auto</span></code>) lets the stage processes on one GPU run their kernels at the same time. For one request at a time, <code class="docutils literal notranslate"><span class="pre">--mps</span> <span class="pre">off</span></code> is faster.</p>
+<p data-eq="15">In another terminal, check readiness:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="16"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/health
 </pre></div>
 </div>
-<p data-eq="16">The server is ready when this returns HTTP 200 with <code class="docutils literal notranslate"><span class="pre">&quot;status&quot;:</span> <span class="pre">&quot;healthy&quot;</span></code>. During startup, the endpoint may return HTTP 503 or refuse the connection.</p>
+<p data-eq="17">The server is ready when this returns HTTP 200 with <code class="docutils literal notranslate"><span class="pre">&quot;status&quot;:</span> <span class="pre">&quot;healthy&quot;</span></code>. During startup, the endpoint may return HTTP 503 or refuse the connection.</p>
 </section>
 <section id="h-ascend-npu">
-<h3 data-eq="17">Ascend NPU</h3>
-<p data-eq="18">Follow the <a class="reference internal" href="../../../other_platforms/installation_npu.html"><span class="std std-doc">NPU installation guide</span></a> and start the speech server from the repository root.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="19"><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="18">Ascend NPU</h3>
+<p data-eq="19">Follow the <a class="reference internal" href="../../../other_platforms/installation_npu.html"><span class="std std-doc">NPU installation guide</span></a> and start the speech server from the repository root.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="20"><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>examples/configs/minicpm_o_npu.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p data-eq="20">The <a class="reference internal" href="../../../other_platforms/installation_npu.html#minicpm-o"><span class="std std-ref">MiniCPM-o installation notes</span></a> list the tested software versions and explain how the encoders use NPU streams.</p>
-<p data-eq="21">For single-rank, non-speculative full-duplex Talker decode on Ascend, add <code class="docutils literal notranslate"><span class="pre">--talker.env.SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS</span> <span class="pre">0</span></code> to the session command below. Leave this variable unset in the parent shell and keep decode graphs enabled. The Talker reads sequence lengths from the device during graph replay. This requires <code class="docutils literal notranslate"><span class="pre">paged_mtp_attention_decode</span></code> from sgl-kernel-npu (tested with 2026.11.0.post4). The first capture can take longer to compile, and floating-point differences from FIA can change sampled audio. Remove the Talker override and restart to restore the default. You can enable the Speech Flow graph independently.</p>
-<p data-eq="22">For native full-duplex Speech Flow graph replay on Ascend, enable the opt-in NPU setting. It requires FP32 Speech and graph-compatible Host queues in the Speech worker. Queue level 2 is only for eager Speech. Graph capture uses the configured <code class="docutils literal notranslate"><span class="pre">speech.n_timesteps</span></code>. The example uses the default of five steps to match the performance measurements.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="23"><span></span>env<span class="w"> </span>-u<span class="w"> </span>TASK_QUEUE_ENABLE<span class="w"> </span>-u<span class="w"> </span>PER_STREAM_QUEUE<span class="w"> </span>-u<span class="w"> </span>ASCEND_LAUNCH_BLOCKING<span class="w"> </span><span class="se">\</span>
+<p data-eq="21">The <a class="reference internal" href="../../../other_platforms/installation_npu.html#minicpm-o"><span class="std std-ref">MiniCPM-o installation notes</span></a> list the tested software versions and explain how the encoders use NPU streams.</p>
+<p data-eq="22">For single-rank, non-speculative full-duplex Talker decode on Ascend, add <code class="docutils literal notranslate"><span class="pre">--talker.env.SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS</span> <span class="pre">0</span></code> to the session command below. Leave this variable unset in the parent shell and keep decode graphs enabled. The Talker reads sequence lengths from the device during graph replay. This requires <code class="docutils literal notranslate"><span class="pre">paged_mtp_attention_decode</span></code> from sgl-kernel-npu (tested with 2026.11.0.post4). The first capture can take longer to compile, and floating-point differences from FIA can change sampled audio. Remove the Talker override and restart to restore the default. You can enable the Speech Flow graph independently.</p>
+<p data-eq="23">For native full-duplex Speech Flow graph replay on Ascend, enable the opt-in NPU setting. It requires FP32 Speech and graph-compatible Host queues in the Speech worker. Queue level 2 is only for eager Speech. Graph capture uses the configured <code class="docutils literal notranslate"><span class="pre">speech.n_timesteps</span></code>. The example uses the default of five steps to match the performance measurements.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="24"><span></span>env<span class="w"> </span>-u<span class="w"> </span>TASK_QUEUE_ENABLE<span class="w"> </span>-u<span class="w"> </span>PER_STREAM_QUEUE<span class="w"> </span>-u<span class="w"> </span>ASCEND_LAUNCH_BLOCKING<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--speech.dtype<span class="w"> </span>float32<span class="w"> </span>--speech.n_timesteps<span class="w"> </span><span class="m">5</span><span class="w"> </span><span class="se">\</span>
@@ -288,13 +555,13 @@ python<span class="w"> </span>download_models.py<span class="w"> </span>--model<
 <span class="w">    </span>--speech.env.ASCEND_LAUNCH_BLOCKING<span class="w"> </span><span class="m">0</span>
 </pre></div>
 </div>
-<p data-eq="24">By default this records graphs for one stream. To replay batched Flow on Ascend, add <code class="docutils literal notranslate"><span class="pre">--speech.chunk_npu_graph_max_streams</span> <span class="pre">4</span></code> and set <code class="docutils literal notranslate"><span class="pre">--max_sessions</span> <span class="pre">4</span></code>. The limit accepts 1 through 4 and is capped by the session count. At four streams the worker captures widths 1, 2 and 4, padding a three-stream batch to four rows. Batches over the limit and histories longer than the default prompt plus the bounded streaming tail run eagerly.</p>
-<p data-eq="25">The shared attention window grows in proportion to the widest captured batch. Padding can change floating-point results and the generated waveform compared with eager execution. To restore single-stream capture, remove the width override and restart.</p>
-<p data-eq="26">The Speech worker disables NPU internal formats before loading the vocoder for this graph path. To return to eager Speech, set <code class="docutils literal notranslate"><span class="pre">--speech.enable_chunk_npu_graph</span> <span class="pre">false</span></code> and restart. Existing shell environment variables take precedence over stage environment settings, which is why the launch clears them.</p>
+<p data-eq="25">By default this records graphs for one stream. To replay batched Flow on Ascend, add <code class="docutils literal notranslate"><span class="pre">--speech.chunk_npu_graph_max_streams</span> <span class="pre">4</span></code> and set <code class="docutils literal notranslate"><span class="pre">--max_sessions</span> <span class="pre">4</span></code>. The limit accepts 1 through 4 and is capped by the session count. At four streams the worker captures widths 1, 2 and 4, padding a three-stream batch to four rows. Batches over the limit and histories longer than the default prompt plus the bounded streaming tail run eagerly.</p>
+<p data-eq="26">The shared attention window grows in proportion to the widest captured batch. Padding can change floating-point results and the generated waveform compared with eager execution. To restore single-stream capture, remove the width override and restart.</p>
+<p data-eq="27">The Speech worker disables NPU internal formats before loading the vocoder for this graph path. To return to eager Speech, set <code class="docutils literal notranslate"><span class="pre">--speech.enable_chunk_npu_graph</span> <span class="pre">false</span></code> and restart. Existing shell environment variables take precedence over stage environment settings, which is why the launch clears them.</p>
 </section>
 <section id="h-send-a-chat-request">
-<h3 data-eq="27">Send a chat request</h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="28"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/v1/chat/completions<span class="w"> </span><span class="se">\</span>
+<h3 data-eq="28">Send a chat request</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="29"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/v1/chat/completions<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "messages": [{"role": "user", "content": "Please say hello."}],</span>
@@ -302,97 +569,356 @@ python<span class="w"> </span>download_models.py<span class="w"> </span>--model<
 <span class="s1">  }'</span>
 </pre></div>
 </div>
-<p data-eq="29">The answer is in <code class="docutils literal notranslate"><span class="pre">choices[0].message.content</span></code>.</p>
-<p data-eq="30">For a spoken reply, set <code class="docutils literal notranslate"><span class="pre">modalities</span></code> and <code class="docutils literal notranslate"><span class="pre">audio</span></code> in the same request:</p>
-<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="31"><span></span><span class="p">{</span>
+<p data-eq="30">The answer is in <code class="docutils literal notranslate"><span class="pre">choices[0].message.content</span></code>.</p>
+<p data-eq="31">For a spoken reply, set <code class="docutils literal notranslate"><span class="pre">modalities</span></code> and <code class="docutils literal notranslate"><span class="pre">audio</span></code> in the same request:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="32"><span></span><span class="p">{</span>
 <span class="w">  </span><span class="nt">"messages"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"role"</span><span class="p">:</span><span class="w"> </span><span class="s2">"user"</span><span class="p">,</span><span class="w"> </span><span class="nt">"content"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Please say hello."</span><span class="p">}],</span>
 <span class="w">  </span><span class="nt">"modalities"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"text"</span><span class="p">,</span><span class="w"> </span><span class="s2">"audio"</span><span class="p">],</span>
 <span class="w">  </span><span class="nt">"audio"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"wav"</span><span class="p">}</span>
 <span class="p">}</span>
 </pre></div>
 </div>
-<p data-eq="32">The reply contains base64-encoded WAV audio in <code class="docutils literal notranslate"><span class="pre">message.audio.data</span></code> and a transcript in <code class="docutils literal notranslate"><span class="pre">message.audio.transcript</span></code>. To clone a voice, add <code class="docutils literal notranslate"><span class="pre">audio.ref_audio</span></code> as a base64 audio data URI, using a clip such as <code class="docutils literal notranslate"><span class="pre">docs/_static/audio/male-voice.wav</span></code>.</p>
-<p data-eq="33">For video input, use inline <code class="docutils literal notranslate"><span class="pre">video_url</span></code> content parts or the top-level <code class="docutils literal notranslate"><span class="pre">videos</span></code> field. To include the video’s audio, set <code class="docutils literal notranslate"><span class="pre">use_audio</span></code> (inline) or <code class="docutils literal notranslate"><span class="pre">use_audio_in_video</span></code> (top-level). See <a class="reference internal" href="../../../basic_usage/omni.html#video-and-audio-input"><span class="std std-ref">Video and Audio Input</span></a> for an example and <code class="docutils literal notranslate"><span class="pre">video_max_frames</span></code> for frame limits.</p>
+<p data-eq="33">The reply contains base64-encoded WAV audio in <code class="docutils literal notranslate"><span class="pre">message.audio.data</span></code> and a transcript in <code class="docutils literal notranslate"><span class="pre">message.audio.transcript</span></code>. To clone a voice, add <code class="docutils literal notranslate"><span class="pre">audio.ref_audio</span></code> as a base64 audio data URI, using a clip such as <code class="docutils literal notranslate"><span class="pre">docs/_static/audio/male-voice.wav</span></code>.</p>
+<p data-eq="34">For video input, use inline <code class="docutils literal notranslate"><span class="pre">video_url</span></code> content parts or the top-level <code class="docutils literal notranslate"><span class="pre">videos</span></code> field. To include the video’s audio, set <code class="docutils literal notranslate"><span class="pre">use_audio</span></code> (inline) or <code class="docutils literal notranslate"><span class="pre">use_audio_in_video</span></code> (top-level). See <a class="reference internal" href="../../../basic_usage/omni.html#video-and-audio-input"><span class="std std-ref">Video and Audio Input</span></a> for an example and <code class="docutils literal notranslate"><span class="pre">video_max_frames</span></code> for frame limits.</p>
 </section>
 </section>
 <section id="h-text-to-speech">
-<h2 data-eq="34">Text to speech</h2>
-<p data-eq="35">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> to generate speech from text. In the shared <a class="reference internal" href="../../../basic_usage/tts.html#use-curl"><span class="std std-ref">cURL example</span></a>, omit the Qwen3-TTS-specific <code class="docutils literal notranslate"><span class="pre">model</span></code> and <code class="docutils literal notranslate"><span class="pre">voice</span></code> fields; MiniCPM-o uses the served model and default voice. Set <code class="docutils literal notranslate"><span class="pre">language</span></code> to <code class="docutils literal notranslate"><span class="pre">Chinese</span></code> for Chinese text, or provide a base64 audio data URI as <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> for voice cloning. Output is non-streaming, and sampling fields such as <code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, and <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> apply to the Talker.</p>
+<h2 data-eq="35">Text to speech</h2>
+<p data-eq="36">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> to generate speech from text. In the shared <a class="reference internal" href="../../../basic_usage/tts.html#use-curl"><span class="std std-ref">cURL example</span></a>, omit the Qwen3-TTS-specific <code class="docutils literal notranslate"><span class="pre">model</span></code> and <code class="docutils literal notranslate"><span class="pre">voice</span></code> fields; MiniCPM-o uses the served model and default voice. Set <code class="docutils literal notranslate"><span class="pre">language</span></code> to <code class="docutils literal notranslate"><span class="pre">Chinese</span></code> for Chinese text, or provide a base64 audio data URI as <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> for voice cloning. Output is non-streaming, and sampling fields such as <code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, and <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> apply to the Talker.</p>
 </section>
 <section id="h-full-duplex">
-<h2 data-eq="36">Full duplex</h2>
-<p data-eq="37">MiniCPM-o 4.5 serves live voice and video calls on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> with its <code class="docutils literal notranslate"><span class="pre">session</span></code> variant:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="38"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+<h2 data-eq="37">Full duplex</h2>
+<p data-eq="38">MiniCPM-o 4.5 serves live voice and video calls on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> with its <code class="docutils literal notranslate"><span class="pre">session</span></code> variant:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="39"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p data-eq="39">The server is ready when <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">--fail</span> <span class="pre">http://localhost:8000/v1/realtime/capabilities</span></code> returns JSON containing <code class="docutils literal notranslate"><span class="pre">&quot;native_full_duplex&quot;:true</span></code>. Then start the browser demo:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="40"><span></span>python<span class="w"> </span>playground/realtime/app.py<span class="w"> </span>--api-base<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
+<p data-eq="40">The server is ready when <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">--fail</span> <span class="pre">http://localhost:8000/v1/realtime/capabilities</span></code> returns JSON containing <code class="docutils literal notranslate"><span class="pre">&quot;native_full_duplex&quot;:true</span></code>. Then start the browser demo:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="41"><span></span>python<span class="w"> </span>playground/realtime/app.py<span class="w"> </span>--api-base<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
 </pre></div>
 </div>
-<p data-eq="41">Once the terminal prints <code class="docutils literal notranslate"><span class="pre">Running</span> <span class="pre">on</span></code>, open <a class="reference external" href="http://localhost:8080">http://localhost:8080</a> and click <strong>Start talking</strong>; the camera can be turned on during the call. Open the page through <code class="docutils literal notranslate"><span class="pre">localhost</span></code>, or the browser will not grant microphone access. Settings, the protocol, and benchmarking are in the <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#native-full-duplex-minicpm-o"><span class="std std-ref">Full-Duplex Guide</span></a>.</p>
+<p data-eq="42">Once the terminal prints <code class="docutils literal notranslate"><span class="pre">Running</span> <span class="pre">on</span></code>, open <a class="reference external" href="http://localhost:8080">http://localhost:8080</a> and click <strong>Start talking</strong>; the camera can be turned on during the call. Open the page through <code class="docutils literal notranslate"><span class="pre">localhost</span></code>, or the browser will not grant microphone access. Settings, the protocol, and benchmarking are in the <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#native-full-duplex-minicpm-o"><span class="std std-ref">Full-Duplex Guide</span></a>.</p>
 <section id="h-partial-audio-delivery">
-<h3 data-eq="42">Partial audio delivery</h3>
-<p data-eq="43">Set <code class="docutils literal notranslate"><span class="pre">--speech.stream_decode_chunks</span> <span class="pre">true</span> <span class="pre">--speech.deliver_partial_audio</span> <span class="pre">true</span></code> with the session variant to let realtime clients receive synthesized audio before the input unit finishes. Both options default to false. Early audio may already have reached the client if the rest of the unit fails. With chunk decoding enabled but partial delivery disabled, audio and reply state are buffered until the unit completes; cancelling an unfinished unit does not keep its buffered fragments in conversation history.</p>
+<h3 data-eq="43">Partial audio delivery</h3>
+<p data-eq="44">Set <code class="docutils literal notranslate"><span class="pre">--speech.stream_decode_chunks</span> <span class="pre">true</span> <span class="pre">--speech.deliver_partial_audio</span> <span class="pre">true</span></code> with the session variant to let realtime clients receive synthesized audio before the input unit finishes. Both options default to false. Early audio may already have reached the client if the rest of the unit fails. With chunk decoding enabled but partial delivery disabled, audio and reply state are buffered until the unit completes; cancelling an unfinished unit does not keep its buffered fragments in conversation history.</p>
 </section>
 <section id="h-realtime-venus-checkpoints">
-<h3 data-eq="44">Realtime-Venus checkpoints</h3>
-<p data-eq="45"><a class="reference external" href="https://huggingface.co/inclusionAI/Realtime-Venus">Realtime-Venus</a> provides two MiniCPM-o 4.5 fine-tuned checkpoints: Realtime-Venus-Omni for audio-video calls and Realtime-Venus-Audio for audio-only conversations. Both keep the MiniCPM-o weight layout and serve with the commands on this page.</p>
-<p data-eq="46">Download them with the repository’s script, which keeps the shared <code class="docutils literal notranslate"><span class="pre">config.yaml</span></code> beside the model directories. <code class="docutils literal notranslate"><span class="pre">--model</span> <span class="pre">audio</span></code> downloads Realtime-Venus-Audio instead.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="47"><span></span>hf<span class="w"> </span>download<span class="w"> </span>inclusionAI/Realtime-Venus<span class="w"> </span>download_models.py<span class="w"> </span>--local-dir<span class="w"> </span>.
+<h3 data-eq="45">Realtime-Venus checkpoints</h3>
+<p data-eq="46"><a class="reference external" href="https://huggingface.co/inclusionAI/Realtime-Venus">Realtime-Venus</a> provides two MiniCPM-o 4.5 fine-tuned checkpoints: Realtime-Venus-Omni for audio-video calls and Realtime-Venus-Audio for audio-only conversations. Both keep the MiniCPM-o weight layout and serve with the commands on this page.</p>
+<p data-eq="47">Download them with the repository’s script, which keeps the shared <code class="docutils literal notranslate"><span class="pre">config.yaml</span></code> beside the model directories. <code class="docutils literal notranslate"><span class="pre">--model</span> <span class="pre">audio</span></code> downloads Realtime-Venus-Audio instead.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="48"><span></span>hf<span class="w"> </span>download<span class="w"> </span>inclusionAI/Realtime-Venus<span class="w"> </span>download_models.py<span class="w"> </span>--local-dir<span class="w"> </span>.
 python<span class="w"> </span>download_models.py<span class="w"> </span>--model<span class="w"> </span>omni<span class="w"> </span>--local-dir<span class="w"> </span>Realtime-Venus
 </pre></div>
 </div>
-<p data-eq="48">Pass the model directory, not the repository id:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="49"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>Realtime-Venus/Realtime-Venus-Omni<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+<p data-eq="49">Pass the model directory, not the repository id:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="50"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>Realtime-Venus/Realtime-Venus-Omni<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
 </section>
 <section id="h-realtime-venus-delegated-tasks">
-<h3 data-eq="50">Realtime-Venus delegated tasks</h3>
-<p data-eq="51">Realtime-Venus hands off what it cannot answer by itself, such as today’s weather, as a task: it says a short holding line, keeps listening, and speaks the result once it arrives. Each task leaves the model as a <code class="docutils literal notranslate"><span class="pre">delegate</span></code> function call.</p>
-<p data-eq="52">The client runs the task. The session sends <code class="docutils literal notranslate"><span class="pre">response.function_call_arguments.done</span></code> with the name <code class="docutils literal notranslate"><span class="pre">delegate</span></code> and the arguments <code class="docutils literal notranslate"><span class="pre">{&quot;task&quot;:</span> <span class="pre">&quot;...&quot;}</span></code>, and the client answers with the result:</p>
-<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="53"><span></span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"conversation.item.create"</span><span class="p">,</span><span class="w"> </span><span class="nt">"item"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"function_call_output"</span><span class="p">,</span><span class="w"> </span><span class="nt">"call_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;call_id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"output"</span><span class="p">:</span><span class="w"> </span><span class="s2">"It is sunny and 15 degrees in Shanghai."</span><span class="p">}}</span>
+<h3 data-eq="51">Realtime-Venus delegated tasks</h3>
+<p data-eq="52">Realtime-Venus hands off what it cannot answer by itself, such as today’s weather, as a task: it says a short holding line, keeps listening, and speaks the result once it arrives. Each task leaves the model as a <code class="docutils literal notranslate"><span class="pre">delegate</span></code> function call.</p>
+<p data-eq="53">The client runs the task. The session sends <code class="docutils literal notranslate"><span class="pre">response.function_call_arguments.done</span></code> with the name <code class="docutils literal notranslate"><span class="pre">delegate</span></code> and the arguments <code class="docutils literal notranslate"><span class="pre">{&quot;task&quot;:</span> <span class="pre">&quot;...&quot;}</span></code>, and the client answers with the result:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="54"><span></span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"conversation.item.create"</span><span class="p">,</span><span class="w"> </span><span class="nt">"item"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"function_call_output"</span><span class="p">,</span><span class="w"> </span><span class="nt">"call_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;call_id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"output"</span><span class="p">:</span><span class="w"> </span><span class="s2">"It is sunny and 15 degrees in Shanghai."</span><span class="p">}}</span>
 </pre></div>
 </div>
-<p data-eq="54">The output must not be blank and holds at most 3000 characters. The model reads it once it is idle, so a reply it is speaking goes on, then speaks it.</p>
-<p data-eq="55">A client may declare the function in <code class="docutils literal notranslate"><span class="pre">session.tools</span></code> along with its other settings, as OpenAI Realtime clients do: <code class="docutils literal notranslate"><span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;function&quot;,</span> <span class="pre">&quot;name&quot;:</span> <span class="pre">&quot;delegate&quot;,</span> <span class="pre">&quot;parameters&quot;:</span> <span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;object&quot;,</span> <span class="pre">&quot;properties&quot;:</span> <span class="pre">{&quot;task&quot;:</span> <span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;string&quot;}},</span> <span class="pre">&quot;required&quot;:</span> <span class="pre">[&quot;task&quot;]}}</span></code>. The session calls <code class="docutils literal notranslate"><span class="pre">delegate</span></code> whether the client declares it or not, and refuses any other function and any <code class="docutils literal notranslate"><span class="pre">tool_choice</span></code> but <code class="docutils literal notranslate"><span class="pre">auto</span></code>, since the model alone decides when it hands off a task.</p>
+<p data-eq="55">The output must not be blank and holds at most 3000 characters. The model reads it once it is idle, so a reply it is speaking goes on, then speaks it.</p>
+<p data-eq="56">A client may declare the function in <code class="docutils literal notranslate"><span class="pre">session.tools</span></code> along with its other settings, as OpenAI Realtime clients do: <code class="docutils literal notranslate"><span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;function&quot;,</span> <span class="pre">&quot;name&quot;:</span> <span class="pre">&quot;delegate&quot;,</span> <span class="pre">&quot;parameters&quot;:</span> <span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;object&quot;,</span> <span class="pre">&quot;properties&quot;:</span> <span class="pre">{&quot;task&quot;:</span> <span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;string&quot;}},</span> <span class="pre">&quot;required&quot;:</span> <span class="pre">[&quot;task&quot;]}}</span></code>. The session calls <code class="docutils literal notranslate"><span class="pre">delegate</span></code> whether the client declares it or not, and refuses any other function and any <code class="docutils literal notranslate"><span class="pre">tool_choice</span></code> but <code class="docutils literal notranslate"><span class="pre">auto</span></code>, since the model alone decides when it hands off a task.</p>
+</section>
+</section>
+<section id="h-full-duplex-agent-fc">
+<h2 data-eq="57">Full-duplex Agent (FC)</h2>
+<p data-eq="58">The full-duplex protocol above is the continuous-stream protocol: the model listens and speaks in one-second units, and on Realtime-Venus checkpoints it can hand a task to the client with the built-in <code class="docutils literal notranslate"><span class="pre">delegate</span></code> call. <a class="reference external" href="https://huggingface.co/openbmb/MiniCPM-o-5_5">MiniCPM-o 5.5</a> Omni Agent checkpoints add a tool-calling loop to the same endpoint with the FC slot protocol. In each one-second unit the thinker writes a spoken slot and a non-spoken slot; a tool call written in the non-spoken slot is executed by the client, and its output is fed into a later unit.</p>
+<p data-eq="59">Use the ordinary full-duplex protocol for conversation, narration and Realtime-Venus delegated tasks. Use the FC agent protocol when the model must choose and call client tools, read their outputs, and keep speaking in the same stream. The two protocols are not interchangeable. FC needs a checkpoint whose tokenizer carries the FC slot tokens (<code class="docutils literal notranslate"><span class="pre">&lt;ai_non_spoken_slot&gt;</span></code>, <code class="docutils literal notranslate"><span class="pre">&lt;input_event_slot&gt;</span></code>, <code class="docutils literal notranslate"><span class="pre">&lt;tool_call&gt;</span></code> and the related tokens) and a deployment whose sampling sets <code class="docutils literal notranslate"><span class="pre">duplex_protocol:</span> <span class="pre">fc</span></code>. The deployment setting decides whether the server accepts client tool schemas in <code class="docutils literal notranslate"><span class="pre">session.tools</span></code>; a deployment without it refuses tools other than <code class="docutils literal notranslate"><span class="pre">delegate</span></code> and serves the chat protocol unless a session overrides its sampling.</p>
+<section id="h-server-configuration">
+<h3 data-eq="60">Server configuration</h3>
+<p data-eq="61">Start an FC server with the example configuration:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="62"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/configs/minicpm_o5_5_duplex_fc.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="63">The configuration uses <code class="docutils literal notranslate"><span class="pre">MiniCPMODuplexPipelineConfig</span></code>:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="64"><span></span><span class="nt">config_cls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">MiniCPMODuplexPipelineConfig</span>
+<span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/path/to/MiniCPM-o-5_5</span>
+<span class="nt">max_sessions</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2</span>
+<span class="nt">reference_audio</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/path/to/MiniCPM-o-5_5/assets/HT_ref_audio.wav</span>
+<span class="nt">window</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">sliding_window_mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">basic</span>
+<span class="w">  </span><span class="nt">basic_window_high_tokens</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8000</span>
+<span class="w">  </span><span class="nt">basic_window_low_tokens</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">6000</span>
+<span class="w">  </span><span class="nt">cut_strategy</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">kv_only</span>
+<span class="nt">sampling</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">duplex_protocol</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">fc</span>
+<span class="w">  </span><span class="nt">greedy</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">  </span><span class="nt">max_new_tokens_per_unit</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">24</span>
+<span class="w">  </span><span class="nt">non_spoken_budget_while_listening</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">45</span>
+<span class="w">  </span><span class="nt">non_spoken_budget_while_speaking</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">25</span>
+<span class="w">  </span><span class="nt">tts_pad_protocol</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">revised</span>
+<span class="w">  </span><span class="nt">force_listen_count</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0</span>
+<span class="w">  </span><span class="nt">strict_unit</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">  </span><span class="nt">log_prob</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">  </span><span class="nt">listen_speak_decision_mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">binary</span>
+<span class="w">  </span><span class="nt">speak_threshold</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.3</span>
+<span class="nt">speech</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">n_timesteps</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span>
+<span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">perception</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">gpu</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="w">    </span><span class="nt">gpu_memory_fraction</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.12</span>
+<span class="w">  </span><span class="nt">thinker</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">gpu</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0</span>
+<span class="w">    </span><span class="nt">gpu_memory_fraction</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.85</span>
+<span class="w">    </span><span class="nt">engine</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">disable_radix_cache</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">  </span><span class="nt">talker</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">gpu</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="w">    </span><span class="nt">gpu_memory_fraction</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.15</span>
+<span class="w">    </span><span class="nt">engine</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">disable_radix_cache</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">  </span><span class="nt">speech</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">gpu</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="w">    </span><span class="nt">gpu_memory_fraction</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.15</span>
+</pre></div>
+</div>
+<p data-eq="65">The FC settings in <code class="docutils literal notranslate"><span class="pre">sampling</span></code> are:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="66"><th class="head"><p>Setting</p></th>
+<th class="head"><p>Value</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="67"><td><p><code class="docutils literal notranslate"><span class="pre">duplex_protocol</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">fc</span></code></p></td>
+<td><p>Selects the FC prompt layout, slot sampler and tool-call parser. It also makes the deployment accept client tool schemas in <code class="docutils literal notranslate"><span class="pre">session.tools</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="68"><td><p><code class="docutils literal notranslate"><span class="pre">greedy</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Draw each FC token greedily instead of sampling</p></td>
+</tr>
+<tr class="row-even" data-eq="69"><td><p><code class="docutils literal notranslate"><span class="pre">max_new_tokens_per_unit</span></code></p></td>
+<td><p>24</p></td>
+<td><p>Spoken-slot content budget per unit; the thinker can still write up to the active non-spoken budget in the same unit</p></td>
+</tr>
+<tr class="row-odd" data-eq="70"><td><p><code class="docutils literal notranslate"><span class="pre">non_spoken_budget_while_listening</span></code></p></td>
+<td><p>45</p></td>
+<td><p>Token budget of the non-spoken slot (<code class="docutils literal notranslate"><span class="pre">think</span></code> and <code class="docutils literal notranslate"><span class="pre">tool_call</span></code> tokens) in a unit where the model listens</p></td>
+</tr>
+<tr class="row-even" data-eq="71"><td><p><code class="docutils literal notranslate"><span class="pre">non_spoken_budget_while_speaking</span></code></p></td>
+<td><p>25</p></td>
+<td><p>Token budget of the non-spoken slot in a unit where the model speaks</p></td>
+</tr>
+<tr class="row-odd" data-eq="72"><td><p><code class="docutils literal notranslate"><span class="pre">tts_pad_protocol</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">revised</span></code></p></td>
+<td><p>Keeps the spoken slot open when the thinker emits `&lt;</p></td>
+</tr>
+<tr class="row-even" data-eq="73"><td><p><code class="docutils literal notranslate"><span class="pre">force_listen_count</span></code></p></td>
+<td><p>0</p></td>
+<td><p>With a positive value, the first N FC spoken-slot decisions force a listen while no turn is open; the calibrated preset uses none</p></td>
+</tr>
+<tr class="row-odd" data-eq="74"><td><p><code class="docutils literal notranslate"><span class="pre">strict_unit</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Keeps the chat protocol’s strict unit decision setting in the calibrated preset; FC enforces its own slot boundaries in the sampler</p></td>
+</tr>
+<tr class="row-even" data-eq="75"><td><p><code class="docutils literal notranslate"><span class="pre">log_prob</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Reports the decision probability on the chat sampler’s legacy path; FC computes <code class="docutils literal notranslate"><span class="pre">speak_probability</span></code> at the spoken-slot decision and sends it in <code class="docutils literal notranslate"><span class="pre">sglang.unit.decision</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="76"><td><p><code class="docutils literal notranslate"><span class="pre">listen_speak_decision_mode</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">binary</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">binary</span></code> decides the FC spoken slot by comparing P(speak) over {`&lt;</p></td>
+</tr>
+<tr class="row-even" data-eq="77"><td><p><code class="docutils literal notranslate"><span class="pre">speak_threshold</span></code></p></td>
+<td><p>0.3</p></td>
+<td><p>P(speak) above this value picks `&lt;</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="78"><code class="docutils literal notranslate"><span class="pre">speech</span></code> is the top-level <code class="docutils literal notranslate"><span class="pre">MiniCPMODuplexSpeech</span></code> configuration, not a stage entry. <code class="docutils literal notranslate"><span class="pre">speech.n_timesteps</span></code> is the number of flow-matching steps per speech chunk and must match the checkpoint; the example uses 5. Stage placement stays in <code class="docutils literal notranslate"><span class="pre">stages</span></code>: the thinker runs on GPU 0, and perception, talker and speech share GPU 1. The window and hybrid-backbone radix-cache settings mean the same thing as in the ordinary full-duplex deployment; see the <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#native-full-duplex-minicpm-o"><span class="std std-ref">Full-Duplex Guide</span></a>. <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> limits concurrent sessions; keep it at 1 when a client drives FC lock-step.</p>
+<p data-eq="79">On a 2x H100 80GB server, <code class="docutils literal notranslate"><span class="pre">examples/configs/minicpm_o5_5_duplex_fc_tp2.yaml</span></code> runs the thinker as one TP=2, EP=2 engine across GPU 0 and GPU 1. Perception and speech share GPU 0 with thinker rank 0, and the talker runs alone on GPU 1 beside thinker rank 1; <code class="docutils literal notranslate"><span class="pre">mps</span></code> stays off because the colocated stages time-slice the GPUs without an MPS daemon.</p>
+</section>
+<section id="h-fc-session-and-tool-flow">
+<h3 data-eq="80">FC session and tool flow</h3>
+<p data-eq="81">An FC session receives its prompt around the reference audio in <code class="docutils literal notranslate"><span class="pre">session.update</span></code>:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="82"><th class="head"><p>Session field</p></th>
+<th class="head"><p>Role in FC</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="83"><td><p><code class="docutils literal notranslate"><span class="pre">instructions</span></code></p></td>
+<td><p>Prefix text placed after `&lt;</p></td>
+</tr>
+<tr class="row-odd" data-eq="84"><td><p><code class="docutils literal notranslate"><span class="pre">sglang.reference_audio</span></code></p></td>
+<td><p>Input reference audio (base64 PCM16 WAV). If omitted, the deployment <code class="docutils literal notranslate"><span class="pre">reference_audio</span></code> applies</p></td>
+</tr>
+<tr class="row-even" data-eq="85"><td><p><code class="docutils literal notranslate"><span class="pre">sglang.post_audio_instructions</span></code></p></td>
+<td><p>Task prompt and tool definitions placed after the reference audio, before `&lt;</p></td>
+</tr>
+<tr class="row-odd" data-eq="86"><td><p><code class="docutils literal notranslate"><span class="pre">sglang.tts_reference_audio</span></code></p></td>
+<td><p>Output voice reference; falls back to <code class="docutils literal notranslate"><span class="pre">reference_audio</span></code></p></td>
+</tr>
+<tr class="row-even" data-eq="87"><td><p><code class="docutils literal notranslate"><span class="pre">session.tools</span></code></p></td>
+<td><p>JSON schemas for the client tools. The server uses them to type tool arguments; it accepts these names only on an FC deployment</p></td>
+</tr>
+<tr class="row-odd" data-eq="88"><td><p><code class="docutils literal notranslate"><span class="pre">sglang.sampling</span></code></p></td>
+<td><p>The FC settings above. Sampling and tools are fixed when the session opens</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="89">Put the tool definitions the model should read in the prompt text (<code class="docutils literal notranslate"><span class="pre">instructions</span></code> or <code class="docutils literal notranslate"><span class="pre">sglang.post_audio_instructions</span></code>) and declare the same functions in <code class="docutils literal notranslate"><span class="pre">session.tools</span></code> with their JSON schemas. The server does not render <code class="docutils literal notranslate"><span class="pre">session.tools</span></code> into the prompt. Use the checkpoint’s reference audio: the FC prompt layout expects the prefix text, the reference audio and then the post-audio task prompt.</p>
+<p data-eq="90">The FC protocol differs from the continuous stream in each one-second unit:</p>
+<ol class="arabic simple">
+<li><p data-eq="91">The thinker writes the spoken slot <code class="docutils literal notranslate"><span class="pre">&lt;ai_spoken_slot&gt;</span> <span class="pre">...</span> <span class="pre">&lt;/ai_spoken_slot&gt;</span></code>, then the non-spoken slot <code class="docutils literal notranslate"><span class="pre">&lt;ai_non_spoken_slot&gt;</span> <span class="pre">...</span> <span class="pre">&lt;/ai_non_spoken_slot&gt;</span></code>. The spoken slot starts with <code class="docutils literal notranslate"><span class="pre">&lt;|listen|&gt;</span></code> or <code class="docutils literal notranslate"><span class="pre">&lt;|speak|&gt;</span></code>; spoken content after it goes to the talker and speech stages and its text is the response transcript.</p></li>
+<li><p data-eq="92">The non-spoken slot carries reasoning and <code class="docutils literal notranslate"><span class="pre">&lt;tool_call&gt;</span></code> blocks. Its budget is 45 tokens while the model listens and 25 tokens while it speaks. Reaching the budget emits <code class="docutils literal notranslate"><span class="pre">&lt;|non_spoken_budget_reached|&gt;</span></code> and closes the slot; <code class="docutils literal notranslate"><span class="pre">&lt;|no_action|&gt;</span></code>, <code class="docutils literal notranslate"><span class="pre">&lt;|non_spoken_eos|&gt;</span></code>, <code class="docutils literal notranslate"><span class="pre">&lt;|non_spoken_hold|&gt;</span></code> and <code class="docutils literal notranslate"><span class="pre">&lt;|non_spoken_abort|&gt;</span></code> close it early.</p></li>
+<li><p data-eq="93">A <code class="docutils literal notranslate"><span class="pre">&lt;tool_call&gt;</span></code> block can span units. The adapter keeps the partial block across unit boundaries and emits the call when <code class="docutils literal notranslate"><span class="pre">&lt;/tool_call&gt;</span></code> arrives. Inside the block, the MiniCPM4 XML format names the tool with <code class="docutils literal notranslate"><span class="pre">&lt;function</span> <span class="pre">name=&quot;NAME&quot;&gt;</span></code> and each argument with <code class="docutils literal notranslate"><span class="pre">&lt;param</span> <span class="pre">name=&quot;KEY&quot;&gt;VALUE&lt;/param&gt;</span></code>; values may be plain text with XML escapes, CDATA or newlines. The adapter also accepts the legacy Qwen-style <code class="docutils literal notranslate"><span class="pre">&lt;function=NAME&gt;&lt;parameter=KEY&gt;VALUE&lt;/parameter&gt;&lt;/function&gt;</span></code> format. Arguments are converted using the matching <code class="docutils literal notranslate"><span class="pre">session.tools</span></code> schema.</p></li>
+<li><p data-eq="94">The server sends each completed call as <code class="docutils literal notranslate"><span class="pre">response.function_call_arguments.done</span></code> with <code class="docutils literal notranslate"><span class="pre">call_id</span></code>, <code class="docutils literal notranslate"><span class="pre">name</span></code> and JSON <code class="docutils literal notranslate"><span class="pre">arguments</span></code>. The client runs the tool and returns the result with <code class="docutils literal notranslate"><span class="pre">conversation.item.create</span></code>, an item of type <code class="docutils literal notranslate"><span class="pre">function_call_output</span></code> with that <code class="docutils literal notranslate"><span class="pre">call_id</span></code> and a non-blank <code class="docutils literal notranslate"><span class="pre">output</span></code> of at most 3000 characters. The <code class="docutils literal notranslate"><span class="pre">call_id</span></code> must name a call still awaiting output.</p></li>
+<li><p data-eq="95">The server queues the result and inserts it in the next unit’s input after that unit’s audio and before its spoken slot, inside <code class="docutils literal notranslate"><span class="pre">&lt;input_event_slot&gt;</span></code> with <code class="docutils literal notranslate"><span class="pre">&lt;tool_response_event&gt;</span></code>, <code class="docutils literal notranslate"><span class="pre">&lt;tool_call_id&gt;</span></code> and <code class="docutils literal notranslate"><span class="pre">&lt;tool_response&gt;</span></code>.</p></li>
+</ol>
+<p data-eq="96">FC is lock-step. Send one unit’s audio, wait for the events and <code class="docutils literal notranslate"><span class="pre">sglang.unit.done</span></code> for that unit, answer any tool calls, and then send the next unit. A client drives one session at a time, so a run is a single-conversation serial measurement; <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> does not make concurrent sessions lock-step or turn the run into a throughput test. The benchmark for this mode is described in <a class="reference internal" href="../../../developer_reference/full_duplex_bench_v3.html"><span class="std std-doc">Full-Duplex-Bench v3</span></a>.</p>
+</section>
+<section id="h-minimal-websocket-client">
+<h3 data-eq="97">Minimal WebSocket client</h3>
+<p data-eq="98">The client uses the same <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> endpoint and events as the continuous-stream protocol. The helpers <code class="docutils literal notranslate"><span class="pre">run_tool</span></code>, <code class="docutils literal notranslate"><span class="pre">play_pcm</span></code>, and <code class="docutils literal notranslate"><span class="pre">main</span></code>’s audio loading are omitted; the rest is the event flow.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="99"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">base64</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">websockets</span>
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">run_unit</span><span class="p">(</span><span class="n">ws</span><span class="p">,</span> <span class="n">unit_pcm16_16k</span><span class="p">):</span>
+    <span class="n">seq</span> <span class="o">=</span> <span class="mi">0</span>
+    <span class="k">for</span> <span class="n">offset</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">unit_pcm16_16k</span><span class="p">),</span> <span class="mi">1280</span><span class="p">):</span>
+        <span class="n">frame</span> <span class="o">=</span> <span class="n">unit_pcm16_16k</span><span class="p">[</span><span class="n">offset</span> <span class="p">:</span> <span class="n">offset</span> <span class="o">+</span> <span class="mi">1280</span><span class="p">]</span>
+        <span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
+            <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"input_audio_buffer.append"</span><span class="p">,</span>
+            <span class="s2">"event_id"</span><span class="p">:</span> <span class="sa">f</span><span class="s2">"audio-</span><span class="si">{</span><span class="n">seq</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
+            <span class="s2">"audio"</span><span class="p">:</span> <span class="n">base64</span><span class="o">.</span><span class="n">b64encode</span><span class="p">(</span><span class="n">frame</span><span class="p">)</span><span class="o">.</span><span class="n">decode</span><span class="p">(),</span>
+            <span class="s2">"sglang"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"seq"</span><span class="p">:</span> <span class="n">seq</span><span class="p">,</span> <span class="s2">"t_start_ms"</span><span class="p">:</span> <span class="n">offset</span> <span class="o">/</span> <span class="mi">32</span><span class="p">},</span>
+        <span class="p">}))</span>
+        <span class="n">seq</span> <span class="o">+=</span> <span class="mi">1</span>
+    <span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
+        <span class="n">event</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">recv</span><span class="p">())</span>
+        <span class="n">kind</span> <span class="o">=</span> <span class="n">event</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">"response.function_call_arguments.done"</span><span class="p">:</span>
+            <span class="c1"># Run the tool locally and return its output before the next unit.</span>
+            <span class="n">output</span> <span class="o">=</span> <span class="n">run_tool</span><span class="p">(</span><span class="n">event</span><span class="p">[</span><span class="s2">"name"</span><span class="p">],</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">event</span><span class="p">[</span><span class="s2">"arguments"</span><span class="p">]))</span>
+            <span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
+                <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"conversation.item.create"</span><span class="p">,</span>
+                <span class="s2">"event_id"</span><span class="p">:</span> <span class="sa">f</span><span class="s2">"tool-</span><span class="si">{</span><span class="n">event</span><span class="p">[</span><span class="s1">'call_id'</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
+                <span class="s2">"item"</span><span class="p">:</span> <span class="p">{</span>
+                    <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"function_call_output"</span><span class="p">,</span>
+                    <span class="s2">"call_id"</span><span class="p">:</span> <span class="n">event</span><span class="p">[</span><span class="s2">"call_id"</span><span class="p">],</span>
+                    <span class="s2">"output"</span><span class="p">:</span> <span class="n">output</span><span class="p">,</span>
+                <span class="p">},</span>
+            <span class="p">}))</span>
+        <span class="k">elif</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">"response.output_audio.delta"</span><span class="p">:</span>
+            <span class="n">play_pcm</span><span class="p">(</span><span class="n">base64</span><span class="o">.</span><span class="n">b64decode</span><span class="p">(</span><span class="n">event</span><span class="p">[</span><span class="s2">"delta"</span><span class="p">]))</span>  <span class="c1"># 24 kHz mono PCM16</span>
+        <span class="k">elif</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">"response.output_text.delta"</span><span class="p">:</span>
+            <span class="nb">print</span><span class="p">(</span><span class="n">event</span><span class="p">[</span><span class="s2">"delta"</span><span class="p">],</span> <span class="n">end</span><span class="o">=</span><span class="s2">""</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">"sglang.unit.decision"</span><span class="p">:</span>
+            <span class="k">pass</span>  <span class="c1"># speak_probability, is_listen, end_of_turn; is_listen is absent for an empty turn end</span>
+        <span class="k">elif</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">"sglang.unit.done"</span><span class="p">:</span>
+            <span class="k">return</span>
+        <span class="k">elif</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">"error"</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="n">event</span><span class="p">[</span><span class="s2">"error"</span><span class="p">])</span>
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">(</span><span class="n">unit_pcm16_16k</span><span class="p">,</span> <span class="n">reference_wav</span><span class="p">,</span> <span class="n">voice_wav</span><span class="p">):</span>
+    <span class="k">async</span> <span class="k">with</span> <span class="n">websockets</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="s2">"ws://localhost:8000/v1/realtime"</span><span class="p">)</span> <span class="k">as</span> <span class="n">ws</span><span class="p">:</span>
+        <span class="k">assert</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">recv</span><span class="p">())[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"session.created"</span>
+        <span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
+            <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"session.update"</span><span class="p">,</span>
+            <span class="s2">"event_id"</span><span class="p">:</span> <span class="s2">"cfg-1"</span><span class="p">,</span>
+            <span class="s2">"session"</span><span class="p">:</span> <span class="p">{</span>
+                <span class="s2">"instructions"</span><span class="p">:</span> <span class="s2">"You are a helpful voice agent."</span><span class="p">,</span>
+                <span class="s2">"output_modalities"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"audio"</span><span class="p">,</span> <span class="s2">"text"</span><span class="p">],</span>
+                <span class="s2">"tools"</span><span class="p">:</span> <span class="p">[{</span>
+                    <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"function"</span><span class="p">,</span>
+                    <span class="s2">"name"</span><span class="p">:</span> <span class="s2">"get_weather"</span><span class="p">,</span>
+                    <span class="s2">"description"</span><span class="p">:</span> <span class="s2">"Look up the weather for a city."</span><span class="p">,</span>
+                    <span class="s2">"parameters"</span><span class="p">:</span> <span class="p">{</span>
+                        <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"object"</span><span class="p">,</span>
+                        <span class="s2">"properties"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"city"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"string"</span><span class="p">}},</span>
+                        <span class="s2">"required"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"city"</span><span class="p">],</span>
+                    <span class="p">},</span>
+                <span class="p">}],</span>
+                <span class="s2">"sglang"</span><span class="p">:</span> <span class="p">{</span>
+                    <span class="s2">"post_audio_instructions"</span><span class="p">:</span> <span class="s2">"&lt;task prompt and tool definitions&gt;"</span><span class="p">,</span>
+                    <span class="s2">"reference_audio"</span><span class="p">:</span> <span class="p">{</span>
+                        <span class="s2">"media_type"</span><span class="p">:</span> <span class="s2">"audio/wav"</span><span class="p">,</span>
+                        <span class="s2">"data"</span><span class="p">:</span> <span class="n">base64</span><span class="o">.</span><span class="n">b64encode</span><span class="p">(</span><span class="n">reference_wav</span><span class="p">)</span><span class="o">.</span><span class="n">decode</span><span class="p">(),</span>
+                    <span class="p">},</span>
+                    <span class="s2">"tts_reference_audio"</span><span class="p">:</span> <span class="p">{</span>
+                        <span class="s2">"media_type"</span><span class="p">:</span> <span class="s2">"audio/wav"</span><span class="p">,</span>
+                        <span class="s2">"data"</span><span class="p">:</span> <span class="n">base64</span><span class="o">.</span><span class="n">b64encode</span><span class="p">(</span><span class="n">voice_wav</span><span class="p">)</span><span class="o">.</span><span class="n">decode</span><span class="p">(),</span>
+                    <span class="p">},</span>
+                    <span class="s2">"sampling"</span><span class="p">:</span> <span class="p">{</span>
+                        <span class="s2">"duplex_protocol"</span><span class="p">:</span> <span class="s2">"fc"</span><span class="p">,</span>
+                        <span class="s2">"greedy"</span><span class="p">:</span> <span class="kc">True</span><span class="p">,</span>
+                        <span class="s2">"max_new_tokens_per_unit"</span><span class="p">:</span> <span class="mi">24</span><span class="p">,</span>
+                        <span class="s2">"non_spoken_budget_while_listening"</span><span class="p">:</span> <span class="mi">45</span><span class="p">,</span>
+                        <span class="s2">"non_spoken_budget_while_speaking"</span><span class="p">:</span> <span class="mi">25</span><span class="p">,</span>
+                        <span class="s2">"tts_pad_protocol"</span><span class="p">:</span> <span class="s2">"revised"</span><span class="p">,</span>
+                        <span class="s2">"force_listen_count"</span><span class="p">:</span> <span class="mi">0</span><span class="p">,</span>
+                        <span class="s2">"strict_unit"</span><span class="p">:</span> <span class="kc">True</span><span class="p">,</span>
+                        <span class="s2">"log_prob"</span><span class="p">:</span> <span class="kc">True</span><span class="p">,</span>
+                        <span class="s2">"listen_speak_decision_mode"</span><span class="p">:</span> <span class="s2">"binary"</span><span class="p">,</span>
+                        <span class="s2">"speak_threshold"</span><span class="p">:</span> <span class="mf">0.3</span><span class="p">,</span>
+                    <span class="p">},</span>
+                <span class="p">},</span>
+            <span class="p">},</span>
+        <span class="p">}))</span>
+        <span class="k">assert</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">recv</span><span class="p">())[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"session.updated"</span>
+        <span class="k">await</span> <span class="n">run_unit</span><span class="p">(</span><span class="n">ws</span><span class="p">,</span> <span class="n">unit_pcm16_16k</span><span class="p">)</span>
+        <span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
+            <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"sglang.input_audio.end"</span><span class="p">,</span> <span class="s2">"event_id"</span><span class="p">:</span> <span class="s2">"end-1"</span><span class="p">,</span>
+        <span class="p">}))</span>
+        <span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
+            <span class="n">event</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">recv</span><span class="p">())</span>
+            <span class="k">if</span> <span class="n">event</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"sglang.input_audio.drained"</span><span class="p">:</span>
+                <span class="k">break</span>
+        <span class="k">await</span> <span class="n">ws</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"session.close"</span><span class="p">,</span> <span class="s2">"event_id"</span><span class="p">:</span> <span class="s2">"close-1"</span><span class="p">}))</span>
+</pre></div>
+</div>
 </section>
 </section>
 <section id="h-speculative-decoding">
-<h2 data-eq="56">Speculative decoding</h2>
-<p data-eq="57">On one CUDA GPU, the Thinker serves with its multimodal <a class="reference external" href="https://huggingface.co/Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm">DSpark draft</a> by default, at the revision <code class="docutils literal notranslate"><span class="pre">sglang_omni/speculative/draft_registry.py</span></code> pins, in the text and speech variants launched from <code class="docutils literal notranslate"><span class="pre">openbmb/MiniCPM-o-4_5</span></code>. The full-duplex session variant serves no draft. To serve without it:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="58"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<h2 data-eq="100">Speculative decoding</h2>
+<p data-eq="101">On one CUDA GPU, the Thinker serves with its multimodal <a class="reference external" href="https://huggingface.co/Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm">DSpark draft</a> by default, at the revision <code class="docutils literal notranslate"><span class="pre">sglang_omni/speculative/draft_registry.py</span></code> pins, in the text and speech variants launched from <code class="docutils literal notranslate"><span class="pre">openbmb/MiniCPM-o-4_5</span></code>. The full-duplex session variant serves no draft. To serve without it:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="102"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--thinker.engine.disable_speculative_decoding<span class="w"> </span><span class="nb">true</span>
 </pre></div>
 </div>
-<p data-eq="59">On one H100, the draft raised speech throughput 1.26–1.46x at 1 to 32 concurrent requests on Seed-TTS English voice cloning, and text throughput 1.13–1.21x at 1 to 4 concurrent requests on MMSU.</p>
-<p data-eq="60">Add <code class="docutils literal notranslate"><span class="pre">&quot;return_spec_tokens_details&quot;:</span> <span class="pre">true</span></code> to a chat request to get the acceptance statistics in <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code>.</p>
+<p data-eq="103">On one H100, the draft raised speech throughput 1.26–1.46x at 1 to 32 concurrent requests on Seed-TTS English voice cloning, and text throughput 1.13–1.21x at 1 to 4 concurrent requests on MMSU.</p>
+<p data-eq="104">Add <code class="docutils literal notranslate"><span class="pre">&quot;return_spec_tokens_details&quot;:</span> <span class="pre">true</span></code> to a chat request to get the acceptance statistics in <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code>.</p>
 </section>
 <section id="h-talker-speculative-decoding">
-<h2 data-eq="61">Talker speculative decoding</h2>
-<p data-eq="62">Use a DSpark draft to propose several codec tokens per Talker step:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="63"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--variant<span class="w"> </span>speech<span class="w"> </span><span class="se">\</span>
+<h2 data-eq="105">Talker speculative decoding</h2>
+<p data-eq="106">Use a DSpark draft to propose several codec tokens per Talker step:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="107"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--variant<span class="w"> </span>speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--talker.engine.speculative_algorithm<span class="w"> </span>DSPARK<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--talker.engine.speculative_draft_model_path<span class="w"> </span>Qun1023/MiniCPM-o-4_5-talker-DSpark
 </pre></div>
 </div>
-<p data-eq="64">Talker DSpark requires the PyTorch sampling backend and static verification. The verifier preserves the Talker’s codec mask, sliding repetition penalty, minimum output length, temperature, top-k and top-p. Drafts use a filtered proposal distribution, and rejection sampling corrects them against the target distribution. The block size comes from the draft checkpoint. Async decode is enabled by default. Set <code class="docutils literal notranslate"><span class="pre">--talker.factory.enable_async_decode</span> <span class="pre">false</span></code> to run the Talker synchronously. Native full-duplex sessions use the ordinary Talker.</p>
-<p data-eq="65">On non-streaming speech requests, <code class="docutils literal notranslate"><span class="pre">seed</span></code> controls the Talker’s codec proposal, acceptance and residual or bonus draws. Each speculative round keys these draws by the number of committed codec tokens. Single-request checkpoint tests reproduced the codec sequence with the same seed. The codec sequence can differ when the request decodes in a mixed batch. Code2Wav uses a separate noise stream, so the final WAV can differ even when the codec tokens match.</p>
+<p data-eq="108">Talker DSpark requires the PyTorch sampling backend and static verification. The verifier preserves the Talker’s codec mask, sliding repetition penalty, minimum output length, temperature, top-k and top-p. Drafts use a filtered proposal distribution, and rejection sampling corrects them against the target distribution. The block size comes from the draft checkpoint. Async decode is enabled by default. Set <code class="docutils literal notranslate"><span class="pre">--talker.factory.enable_async_decode</span> <span class="pre">false</span></code> to run the Talker synchronously. Native full-duplex sessions use the ordinary Talker.</p>
+<p data-eq="109">On non-streaming speech requests, <code class="docutils literal notranslate"><span class="pre">seed</span></code> controls the Talker’s codec proposal, acceptance and residual or bonus draws. Each speculative round keys these draws by the number of committed codec tokens. Single-request checkpoint tests reproduced the codec sequence with the same seed. The codec sequence can differ when the request decodes in a mixed batch. Code2Wav uses a separate noise stream, so the final WAV can differ even when the codec tokens match.</p>
 </section>
 <section id="h-known-limitations">
-<h2 data-eq="66">Known limitations</h2>
+<h2 data-eq="110">Known limitations</h2>
 <ul class="simple">
-<li><p data-eq="67"><code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> output is non-streaming.</p></li>
-<li><p class="mk mk-chg" data-mk="h-25356">With a draft, requests with <code class="docutils literal notranslate"><span class="pre">frequency_penalty</span></code> are rejected, and so are logprobs except under DFlash. On CUDA, DSpark and DFlash apply <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> exactly to every verified position, over the output so far and the drafted tokens before it, and over the retained output when a prefill follows a retraction; EAGLE3 and a draft off CUDA reject a non-zero value. With speculative decoding enabled, sampled requests can use <code class="docutils literal notranslate"><span class="pre">seed</span></code> only with DSpark at TP=1 with static verification; every draft applies <code class="docutils literal notranslate"><span class="pre">min_p</span></code>. On CUDA, DSpark and DFlash support <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>. Single-token requests (<code class="docutils literal notranslate"><span class="pre">max_tokens=1</span></code>) are exempt.</p></li>
-<li><p data-eq="68">DSpark uses static verification by default; <code class="docutils literal notranslate"><span class="pre">SGLANG_RAGGED_VERIFY_MODE=compact</span></code> (with <code class="docutils literal notranslate"><span class="pre">--thinker.engine.speculative_dspark_sps_table_path</span></code>) also rejects <code class="docutils literal notranslate"><span class="pre">length_penalty</span></code>, <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> and <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>.</p></li>
-<li><p data-eq="69">The limits shared by all omni models are in <a class="reference internal" href="../../../basic_usage/omni.html#known-limitations"><span class="std std-ref">Known Limitations</span></a>.</p></li>
+<li><p data-eq="111"><code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> output is non-streaming.</p></li>
+<li><p class="mk mk-chg" data-mk="h-64549">With a draft, requests with <code class="docutils literal notranslate"><span class="pre">frequency_penalty</span></code> are rejected, and so are logprobs except under DFlash. On CUDA, DSpark and DFlash apply <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> exactly to every verified position, over the output so far and the drafted tokens before it, and over the retained output when a prefill follows a retraction; EAGLE3 and a draft off CUDA reject a non-zero value. With speculative decoding enabled, sampled requests can use <code class="docutils literal notranslate"><span class="pre">seed</span></code> only with DSpark at TP=1 with static verification; every draft applies <code class="docutils literal notranslate"><span class="pre">min_p</span></code>. On CUDA, DSpark and DFlash support <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>. Single-token requests (<code class="docutils literal notranslate"><span class="pre">max_tokens=1</span></code>) are exempt.</p></li>
+<li><p data-eq="112">DSpark uses static verification by default; <code class="docutils literal notranslate"><span class="pre">SGLANG_RAGGED_VERIFY_MODE=compact</span></code> (with <code class="docutils literal notranslate"><span class="pre">--thinker.engine.speculative_dspark_sps_table_path</span></code>) also rejects <code class="docutils literal notranslate"><span class="pre">length_penalty</span></code>, <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> and <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>.</p></li>
+<li><p data-eq="113">The limits shared by all omni models are in <a class="reference internal" href="../../../basic_usage/omni.html#known-limitations"><span class="std std-ref">Known Limitations</span></a>.</p></li>
 </ul>
 </section>
 <section id="h-next-steps">
-<h2 data-eq="70">Next steps</h2>
-<p data-eq="71">For more request examples, see <a class="reference internal" href="../../../basic_usage/omni.html"><span class="std std-doc">Omni Model Usage</span></a>. Its examples use <code class="docutils literal notranslate"><span class="pre">qwen3-omni</span></code> on port 8008; use port 8000 for MiniCPM-o. You can omit <code class="docutils literal notranslate"><span class="pre">model</span></code> in raw HTTP requests, while the OpenAI Python SDK requires the served model ID from <code class="docutils literal notranslate"><span class="pre">/v1/models</span></code>.</p>
+<h2 data-eq="114">Next steps</h2>
+<p data-eq="115">For more request examples, see <a class="reference internal" href="../../../basic_usage/omni.html"><span class="std std-doc">Omni Model Usage</span></a>. Its examples use <code class="docutils literal notranslate"><span class="pre">qwen3-omni</span></code> on port 8008; use port 8000 for MiniCPM-o. You can omit <code class="docutils literal notranslate"><span class="pre">model</span></code> in raw HTTP requests, while the OpenAI Python SDK requires the served model ID from <code class="docutils literal notranslate"><span class="pre">/v1/models</span></code>.</p>
 </section>
-</section></div></div></section></div><script type="application/json" id="partners">[["h-25356", "b-25356"]]</script><script>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-64549", "b-64549"]]</script><script>
 (function () {
   var left = document.getElementById('left'), right = document.getElementById('right');
   var partners = {}, byKey = {};

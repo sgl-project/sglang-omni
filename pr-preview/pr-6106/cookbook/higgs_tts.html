@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 27, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 29, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit 6dc6b066c0f6. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit 3416e43218d6. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -420,6 +420,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/asr_bench.html">ASR benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/tts_bench.html">TTS benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/omni_offline_bench.html">MiniCPM-o offline benchmark runbook</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../developer_reference/full_duplex_bench_v3.html">Full-Duplex-Bench v3 (Omni Agent FC)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/qwen3_asr_concurrency_profile.html">Qwen3-ASR High-Concurrency Benchmark and Bottleneck Profile</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/qwen3_asr_dflash_benchmarks.html">Qwen3-ASR DFlash Benchmarks</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/omni_reference_results.html">Omni Understanding Reference Results, May 2026</a></li>
@@ -669,7 +670,10 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#emergent-tts">Emergent TTS</a></li>
 </ul>
 </li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fp8-decoder-on-sm120">FP8 Decoder on SM120</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a><ul class="pst-show_toc_level nav section-nav flex-column">
@@ -809,6 +813,18 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </div>
 <p>The voice-cloning examples below use local reference clips from
 <code class="docutils literal notranslate"><span class="pre">docs/_static/audio</span></code>.</p>
+<section id="fp8-decoder-on-sm120">
+<h3>FP8 Decoder on SM120<a class="headerlink" href="#fp8-decoder-on-sm120" title="Link to this heading">#</a></h3>
+<p>On SM120 GPUs such as the RTX 5080 and RTX 5090 the server converts the decoder weights to FP8 when it loads the model. This takes 4.2 GB instead of 7.6 GB for the weights and leaves more memory for the KV cache. Other GPUs keep BF16, and so do <code class="docutils literal notranslate"><span class="pre">cpu_offload_gb</span></code> and same-GPU weight sharing. An explicit <code class="docutils literal notranslate"><span class="pre">quantization</span></code> skips this automatic conversion, and the selected quantizer determines the weight format.</p>
+<p>Online weight updates need the BF16 weights, so the server refuses them while the FP8 decoder is on. To keep BF16 on a 16 GB RTX 5080:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>bosonai/higgs-audio-v3-tts-4b<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.factory.enable_fp8_decoder<span class="w"> </span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.72<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">--mem-fraction-static</span> <span class="pre">0.72</span></code> gives the engine a smaller share of memory. A 16 GB card needs it with FP8 too.</p>
 <p>CUDA reference encoding temporarily disables cuDNN convolutions and cuDNN
 attention. These settings affect the whole process, so <code class="docutils literal notranslate"><span class="pre">audio_encoder</span></code> must
 run in a separate process from CUDA stages such as <code class="docutils literal notranslate"><span class="pre">tts_engine</span></code> and <code class="docutils literal notranslate"><span class="pre">vocoder</span></code>,
@@ -817,6 +833,7 @@ CPU preprocessing and the audio encoder share <code class="docutils literal notr
 engine and vocoder share <code class="docutils literal notranslate"><span class="pre">pipeline</span></code> on the same GPU. Custom layouts that
 combine the CUDA encoder with another CUDA stage are rejected at configuration
 validation; CPU encoding does not have this restriction.</p>
+</section>
 </section>
 <section id="ascend-npu">
 <h2>Ascend NPU<a class="headerlink" href="#ascend-npu" title="Link to this heading">#</a></h2>
@@ -1620,7 +1637,10 @@ onomatopoeia gives the model the acoustic cue to realize the effect.</p></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#emergent-tts">Emergent TTS</a></li>
 </ul>
 </li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fp8-decoder-on-sm120">FP8 Decoder on SM120</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a><ul class="pst-show_toc_level nav section-nav flex-column">
@@ -1665,7 +1685,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 27, 2026.
+  Last updated on Dec 29, 2026.
   <br/>
 </p>
   </div>

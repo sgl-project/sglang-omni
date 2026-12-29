@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 27, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 29, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit 6dc6b066c0f6. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit 3416e43218d6. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -420,6 +420,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/asr_bench.html">ASR benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/tts_bench.html">TTS benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/omni_offline_bench.html">MiniCPM-o offline benchmark runbook</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../developer_reference/full_duplex_bench_v3.html">Full-Duplex-Bench v3 (Omni Agent FC)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/qwen3_asr_concurrency_profile.html">Qwen3-ASR High-Concurrency Benchmark and Bottleneck Profile</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/qwen3_asr_dflash_benchmarks.html">Qwen3-ASR DFlash Benchmarks</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/omni_reference_results.html">Omni Understanding Reference Results, May 2026</a></li>
@@ -665,6 +666,7 @@
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#apple-silicon">Apple Silicon</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speech-generation">Speech Generation</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speech-editing">Speech Editing</a></li>
@@ -734,7 +736,67 @@
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>tencent/AuK-Flash<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p>For Intel GPUs, follow the <a class="reference internal" href="../other_platforms/installation_xpu.html#auk-speech-generation-and-editing-single-xpu"><span class="std std-ref">AuK XPU recipe</span></a>.</p>
+<p>For Intel GPUs, follow the <a class="reference internal" href="../other_platforms/installation_xpu.html#auk-speech-generation-and-editing-single-xpu"><span class="std std-ref">AuK XPU recipe</span></a>. For Intel Xeon CPUs, see <a class="reference internal" href="#intel-cpu"><span class="std std-ref">Intel CPU</span></a>.</p>
+</section>
+<section id="intel-cpu">
+<h2>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h2>
+<p>Install the CPU environment from <a class="reference internal" href="../other_platforms/installation_cpu.html"><span class="std std-doc">Installation — Intel CPU</span></a>, including the <a class="reference internal" href="../other_platforms/installation_cpu.html#preload"><span class="std std-ref">tcmalloc and Intel OpenMP preload</span></a> for a manual install. The first start downloads the AuK checkpoint and Qwen2.5-Omni-3B from Hugging Face; to fetch them beforehand:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>hf<span class="w"> </span>download<span class="w"> </span>tencent/AuK
+hf<span class="w"> </span>download<span class="w"> </span>Qwen/Qwen2.5-Omni-3B
+</pre></div>
+</div>
+<p>Start one server per checkpoint:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>tencent/AuK<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>tencent/AuK-Flash<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>The requests in <a class="reference internal" href="#speech-generation"><span class="std std-ref">Speech Generation</span></a> and <a class="reference internal" href="#speech-editing"><span class="std std-ref">Speech Editing</span></a> work unchanged.</p>
+<p>The Qwen conditioner and the DiT compute in BF16 and the VAE in FP32, as on GPUs. For FP32 throughout, add <code class="docutils literal notranslate"><span class="pre">--conditioning.factory.dtype</span> <span class="pre">float32</span> <span class="pre">--auk_engine.factory.dtype</span> <span class="pre">float32</span> <span class="pre">--auk_engine.factory.weight_dtype</span> <span class="pre">float32</span></code>. BF16 is fast on CPUs with AMX or AVX512-BF16 and falls back to slower kernels without them.</p>
+<p>The DiT blocks are compiled at startup, which needs a C++ compiler; the CPU Docker image has one. Without it, add <code class="docutils literal notranslate"><span class="pre">--auk_engine.factory.enable_dit_torch_compile</span> <span class="pre">false</span></code>. CUDA graphs and the fused Q/K kernel do not apply on CPU, and <code class="docutils literal notranslate"><span class="pre">--stage-offload-components</span></code> is refused.</p>
+<p>The server process uses 64 OpenMP threads, or the usable CPU count when that is smaller. Export <code class="docutils literal notranslate"><span class="pre">OMP_NUM_THREADS</span></code> to change it. The process is bound to <a class="reference internal" href="../other_platforms/installation_cpu.html#numa"><span class="std std-ref">one NUMA node</span></a>; keep other jobs off that node.</p>
+<p>Measured on one socket of a Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0, one request at a time:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Request</p></th>
+<th class="head text-right"><p>Audio</p></th>
+<th class="head text-right"><p>AuK</p></th>
+<th class="head text-right"><p>AuK-Flash</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Voice description</p></td>
+<td class="text-right"><p>3 s</p></td>
+<td class="text-right"><p>4.0 s</p></td>
+<td class="text-right"><p>1.1 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>Voice description</p></td>
+<td class="text-right"><p>10 s</p></td>
+<td class="text-right"><p>7.2 s</p></td>
+<td class="text-right"><p>1.7 s</p></td>
+</tr>
+<tr class="row-even"><td><p>Voice cloning, 3.9 s reference</p></td>
+<td class="text-right"><p>3 s</p></td>
+<td class="text-right"><p>7.4 s</p></td>
+<td class="text-right"><p>1.3 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>Voice cloning, 3.9 s reference</p></td>
+<td class="text-right"><p>10 s</p></td>
+<td class="text-right"><p>9.8 s</p></td>
+<td class="text-right"><p>2.1 s</p></td>
+</tr>
+<tr class="row-even"><td><p>Four 3 s voice descriptions at once</p></td>
+<td class="text-right"><p>12 s</p></td>
+<td class="text-right"><p>11.4 s</p></td>
+<td class="text-right"><p>2.1 s</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>AuK-Flash is faster than real time in every row. AuK is slower than real time for 3 s clips. The server is ready in about 40 s with cached weights and peaks at 28 GiB resident memory. The first request at a new audio length takes up to 1 s longer.</p>
+<p>With FP32 throughout, both checkpoints reproduce the <a class="reference internal" href="#upstream-parity"><span class="std std-ref">upstream</span></a> conditioning exactly and its latents to within 1e-4 on the parity requests. In the default BF16, 30 SeedTTS English cloning samples gave 1.2% WER for each checkpoint, scored with Whisper-large-v3. No listening test was run on CPU.</p>
+<p>As on other devices, <code class="docutils literal notranslate"><span class="pre">stream:</span> <span class="pre">true</span></code> returns the audio in one piece after decoding.</p>
 </section>
 <section id="apple-silicon">
 <h2>Apple Silicon<a class="headerlink" href="#apple-silicon" title="Link to this heading">#</a></h2>
@@ -926,6 +988,7 @@ python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> <
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#apple-silicon">Apple Silicon</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speech-generation">Speech Generation</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speech-editing">Speech Editing</a></li>
@@ -968,7 +1031,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 27, 2026.
+  Last updated on Dec 29, 2026.
   <br/>
 </p>
   </div>
