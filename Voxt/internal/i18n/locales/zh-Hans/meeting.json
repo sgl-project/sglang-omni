@@ -208,5 +208,6 @@
   "Show captions": "显示字幕",
   "Don’t offer captions again": "不再询问是否显示字幕",
   "Voxt won’t offer captions. Start them from the meeting card": "Voxt 不再询问是否显示字幕。可在会议卡片中开启",
-  "You’re presenting in %s": "你正在用 %s 演示"
+  "You’re presenting in %s": "你正在用 %s 演示",
+  "Checking speaker labels on this PC…": "正在本机检查说话人编号…"
 }

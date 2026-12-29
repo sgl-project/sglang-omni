@@ -2185,9 +2185,11 @@ def test_each_model_request_carries_the_id_of_its_record(
             assert [calls[call_id]["kind"] for call_id in sent_ids] == [
                 "asr",
                 "route",
+                "route",
             ] * 2
             turns = [calls[call_id]["turn"] for call_id in sent_ids]
-            assert turns[0] == turns[1] != turns[2] == turns[3]
+            assert len(set(turns[:3])) == len(set(turns[3:])) == 1
+            assert turns[0] != turns[3]
             assert all(
                 0 < call["sent_ns"] <= call["ended_ns"] for call in calls.values()
             )
@@ -2208,12 +2210,12 @@ def test_a_typed_request_names_its_model_calls_after_its_id(
         ):
             gateway.start_text("look at this", 0, request_id="voxt-7")
             await asyncio.wait_for(gateway.pending, timeout=2)
-            [call] = listener.calls().values()
-            assert (call["turn"], call["kind"], [call["id"]]) == (
-                "voxt-7",
-                "route",
-                sent_ids,
-            )
+            # The router ignores the words, and a second call asks whether they are for SGLive itself.
+            calls = list(listener.calls().values())
+            assert [(call["turn"], call["kind"]) for call in calls] == [
+                ("voxt-7", "route")
+            ] * 2
+            assert [call["id"] for call in calls] == sent_ids
 
     asyncio.run(run())
 

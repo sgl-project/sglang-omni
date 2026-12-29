@@ -19,6 +19,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 // homeTester is the test app on Home, in a window tall enough to show all
@@ -101,11 +102,12 @@ func TestHomeReadiness(t *testing.T) {
 		t.Errorf("ready, still the list: %q", tt.Texts())
 	}
 
-	// A shortcut macOS takes says so, and opens Transcribe.
+	// A shortcut the system takes says so, and opens Transcribe.
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.Transcribe.Hotkeys = []settings.Hotkey{{Keys: "Command+Space", Trigger: settings.TriggerTap}}
 	})
-	if !has(tt, "1 step to go") || !has(tt, "Transcribe's shortcut ⌘Space: macOS uses these keys for Spotlight.") {
+	clash := "Transcribe's shortcut " + uitext.HotkeyText("Command+Space") + ": " + i18n.Platform("macOS uses these keys for Spotlight.", "Windows uses these keys for switching the input language.")
+	if !has(tt, "1 step to go") || !has(tt, clash) {
 		t.Errorf("no clash: %q", tt.Texts())
 	}
 	// What is ready shows again, quieter, under what is missing.

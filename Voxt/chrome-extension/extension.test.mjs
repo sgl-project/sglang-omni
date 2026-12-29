@@ -1,251 +1,270 @@
+// The extension with a Chrome that the test plays. chrome-extension.test.mjs beside the plugin runs it in the real one.
 import { strict as assert } from 'node:assert';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readlinkSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { page } from './page.mjs';
-import { allowedPage, destination, makeTasks } from './task.mjs';
+import { makeTasks } from './task.mjs';
 
-const url = 'https://mail.google.com/';
-const session = crypto.randomUUID();
-const req = (action, fields) => ({ id: crypto.randomUUID(), session, action, ...(action === 'close' ? {} : { url }), ...fields });
+const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8');
+const a = 'https://a.example', b = 'https://b.example';
 
 function fixture() {
-    const log = [], tab = { id: 3, status: 'complete', url: url + 'mail/u/0/#inbox' };
+    let next = 10;
+    const tabs = new Map([[1, { id: 1, windowId: 1, url: a + '/mine', active: true, status: 'complete' }]]), log = [], voxtPage = {}, hook = {};
+    const add = (windowId, url, active) => {
+        const tab = { id: next++, windowId, url, active, status: 'complete' };
+        tabs.set(tab.id, tab);
+        return tab;
+    };
     const api = {
-        action: { setBadgeText: async ({ text }) => log.push(text) },
-        i18n: { getMessage: name => name },
-        tabs: {
-            create: async details => { log.push(details); return tab; },
-            group: async ({ tabIds }) => { assert.deepEqual(tabIds, [3]); return tab.groupId = 7; },
-            get: async id => { assert.equal(id, 3); return tab; },
-            ungroup: async id => log.push(['release', id]),
-            remove: async id => log.push(['close', id]),
+        action: { setBadgeText: async ({ text }) => log.push('badge ' + text) },
+        i18n: { getMessage: (name) => name },
+        windows: {
+            getLastFocused: async () => hook.none ? Promise.reject(Error('No window')) : { id: 1 },
+            get: async () => ({ focused: !!hook.watched }),
+            update: async (id, { focused }) => { assert.equal(focused, true); log.push('focus ' + id); },
+            create: async ({ url, focused }) => { assert.equal(focused, false); const id = next++; return { id, tabs: [add(id, url, true)] }; },
         },
-        tabGroups: { update: async (group, info) => { assert.equal(group, 7); log.push(info); } },
-        permissions: { contains: async ({ origins }) => { assert.deepEqual(origins, [url + '*']); return true; } },
-        scripting: {
-            async executeScript({ target, args: [action, expected] }) {
-                assert.equal(target.tabId, 3);
-                assert.equal(expected, tab.url);
-                if (action !== 'arm') assert.deepEqual(target.documentIds, ['doc']);
-                log.push(action);
-                return [{ frameId: 0, documentId: 'doc', result: action === 'read' ? { text: 'Inbox' } : true }];
-            },
+        tabs: {
+            create: async ({ windowId, url, active }) => { assert.equal(active, false, 'behind the tab in front'); await hook.create?.(); return add(windowId, url, active); },
+            update: async (id, change) => { log.push('update ' + id); return Object.assign(tabs.get(id), change, hook.slow && change.url ? { pendingUrl: change.url, url: tabs.get(id).url } : {}); },
+            get: async (id) => tabs.get(id) ?? Promise.reject(Error('No tab')),
+            remove: async (id) => { log.push('remove ' + id); tabs.delete(id); },
         },
     };
-    const tasks = makeTasks(api);
-    const control = action => tasks.control(action, tasks.state().approval);
-    async function approve() {
-        const p = tasks.request(req('open'));
-        assert.equal(tasks.state().phase, 'pending');
-        await control('approve');
-        return p;
-    }
-    return { tasks, api, control, approve, tab, log };
+    // The function runs where the tab is now.
+    const run = (tab, func, args) => runInNewContext('(' + func + ')(...args)', { args, location: new URL(tab.url), document: { hidden: !tab.active }, voxtPage, voxtMark: (paused) => { tab.mark = paused; } });
+    api.scripting = { executeScript: async ({ target, files, func, args = [] }) => {
+        if (files) { if (files.length > 1) await hook.inject?.(); return [{}]; }
+        return [{ result: run(tabs.get(target.tabId), func, args) }];
+    } };
+    const tasks = makeTasks(api, { step: 1, load: 50 });
+    const ask = async (origin, action, more, session = 's') => {
+        const { ok, result, error } = await tasks.request({ id: 'x', session, origin, action, ...more });
+        return ok ? result : error;
+    };
+    const open = (origin, session) => ask(origin, 'open', { url: origin + '/' }, session);
+    const ours = () => [...tabs.values()].filter((tab) => tab.id >= 10);
+    return { tasks, ask, open, tabs, ours, log, voxtPage, hook };
 }
 
-test('manifest never requests host access at install or grants page messaging', () => {
-    const json = name => JSON.parse(readFileSync(new URL(name, import.meta.url)));
-    const manifest = json('manifest.json');
-    assert.deepEqual(manifest.permissions, ['nativeMessaging', 'scripting', 'tabGroups']);
-    assert.deepEqual(manifest.optional_host_permissions, ['https://*/*']);
-    for (const key of ['content_scripts', 'host_permissions', 'externally_connectable']) assert.equal(manifest[key], undefined);
-    assert.deepEqual(Object.keys(json('_locales/zh_CN/messages.json')), Object.keys(json('_locales/en/messages.json')));
+test('the extension asks for no more than it uses, and has the page code of the plugin', () => {
+    const manifest = JSON.parse(read('manifest.json'));
+    assert.deepEqual(manifest.permissions, ['nativeMessaging', 'scripting', 'storage']);
+    assert.deepEqual(manifest.host_permissions, ['https://*/*']);
+    for (const key of ['content_scripts', 'externally_connectable', 'optional_permissions']) assert.equal(manifest[key], undefined);
+    assert.equal(readlinkSync(new URL('browser-world.js', import.meta.url)), '../internal/harness/plugin/browser-world.js');
+    const [en, zh] = ['en', 'zh_CN'].map((name) => JSON.parse(read(`_locales/${name}/messages.json`)));
+    assert.deepEqual(Object.keys(zh), Object.keys(en));
+    const used = [...(read('popup.html') + read('popup.mjs') + read('takeover.js') + read('task.mjs') + read('manifest.json')).matchAll(/'(\w+)'|"(\w+)"|__MSG_(\w+)__/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+    assert.deepEqual(Object.keys(en).filter((key) => !used.includes(key)), []);
 });
 
-test('reject ambiguous URLs, login, unrelated redirects and unexpected requests', async () => {
-    const { tasks } = fixture();
-    for (const raw of ['http://a.test/', 'https://a.test:4321/', 'https://a.test@b.test/', 'https://a.test/login',
-        'https://accounts.google.com/', 'https://127.0.0.1/', url + '?q=x', url + '#secret', url + 'sign%69n'])
-        assert.equal(destination(raw), undefined);
-    assert.ok(allowedPage(new URL(url), url + 'mail/u/0/#inbox'));
-    for (const other of ['https://other.test/', url + 'mail/u/0/sent', url + 'mail/u/0/#compose'])
-        assert.ok(!allowedPage(new URL(url), other));
-    for (const msg of [req('click'), req('open', { extra: 1 }), req('read'), req('close', { url })])
-        assert.equal((await tasks.request(msg)).ok, false);
-    assert.equal(await tasks.request(req('open', { session: '' })), undefined);
-});
-
-test('a fresh grant and fresh task decision are both mandatory; cancellation wakes pending open', async () => {
-    const { tasks, log, api, approve, control } = fixture();
-    const first = tasks.request(req('open'));
-    let grant;
-    api.permissions.request = ({ origins }) => {
-        assert.deepEqual(origins, [url + '*']);
-        return new Promise(resolve => { grant = resolve; });
-    };
-    const pending = control('grant');
-    await tasks.request(req('close'));
-    assert.equal((await first).ok, false);
-    const second = tasks.request(req('open'));
-    grant(true);
-    await pending;
-    assert.equal(tasks.state().phase, 'pending');
-    api.permissions.request = async () => false;
-    await control('grant');
-    assert.equal((await second).ok, false);
-    api.permissions.request = async () => { throw Error('unavailable'); };
-    const third = tasks.request(req('open'));
-    await control('grant');
-    assert.equal((await third).ok, false);
-    api.permissions.contains = async () => false;
-    assert.equal((await approve()).ok, false);
-    assert.ok(!log.some(item => item.url));
-});
-
-test('stopping while Chrome groups or labels the tab releases it and clears the badge', async () => {
-    for (const scenario of ['group', 'update', 'moved']) {
-        const { tasks, api, control, approve, log, tab } = fixture();
-        const stage = scenario === 'update' ? 'update' : 'group';
-        const target = stage === 'group' ? api.tabs : api.tabGroups;
-        const original = target[stage];
-        target[stage] = async (...args) => {
-            const result = await original(...args);
-            tab.pendingUrl = url;
-            if (scenario === 'moved') tab.groupId = 8;
-            await control('stop');
-            return result;
-        };
-        assert.equal((await approve()).ok, false);
-        assert.deepEqual(tasks.state(), {});
-        assert.deepEqual(log.filter(Array.isArray), scenario === 'moved' ? [] : [['release', 3]]);
-        assert.deepEqual(log.filter(item => typeof item === 'string'), ['?', '']);
-    }
-});
-
-test('one approved tab, one session, one document; pause and takeover prevent reads and automatic close', async () => {
-    const { tasks, control, approve, log } = fixture();
-    assert.equal((await approve()).ok, true);
-    assert.equal((await tasks.request(req('open'))).ok, false);
-    assert.equal((await tasks.request(req('read', { session: crypto.randomUUID() }))).ok, false);
-    assert.equal((await tasks.request(req('read', { url: url + 'mail' }))).ok, false);
-    await tasks.request(req('close', { session: crypto.randomUUID() }));
-    assert.equal(JSON.parse((await tasks.request(req('read'))).result).text, 'Inbox');
-    await tasks.takeover({ tab: { id: 1 }, frameId: 0, documentId: 'doc' });
-    assert.equal(tasks.state().phase, 'ready');
-    await tasks.takeover({ tab: { id: 3 }, frameId: 0, documentId: 'doc' });
-    assert.equal((await tasks.request(req('read'))).ok, false);
-    await control('resume');
-    assert.equal((await tasks.request(req('read'))).ok, true);
-    await control('pause');
+test('a task has a tab for each site, behind the one the user sees', async () => {
+    const { ask, open, ours, tabs, tasks, log } = fixture();
+    await open(a);
+    await open(b);
+    await open(a, 'another');
+    const [one, two, three] = ours();
+    assert.deepEqual([one, two, three].map((tab) => [tab.windowId, tab.active]), Array(3).fill([1, false]));
+    assert.equal(tabs.get(1).active, true);
+    assert.ok(!log.some((line) => /^focus/.test(line)));
+    assert.deepEqual(tasks.state(), { sites: [a, b, a], paused: false });
+    assert.equal((await ask(a, 'where')).href, a + '/');
+    assert.equal(await ask('https://c.example', 'where'), 'closed');
+    assert.equal(await ask(a, 'call', { name: 'constructor' }), 'unknown function');
+    await ask(a, 'close');
+    assert.deepEqual(ours(), [two, three]);
     await tasks.disconnect();
-    assert.deepEqual(log.at(-1), ['release', 3]);
-    assert.deepEqual(log.filter(x => x.url), [{ url, active: false }]);
+    assert.deepEqual([...tabs.keys()], [1]);
 });
 
-test('revoke, pause or navigate during a read discards the response; close only the owned task tab', async () => {
-    for (const change of ['revoke', 'pause', 'navigate', 'close', 'selected', 'selected-late']) {
-        const { tasks, control, approve, api, log } = fixture();
-        await approve();
-        const execute = api.scripting.executeScript;
-        api.scripting.executeScript = async args => {
-            if (args.args[0] === 'read') {
-                if (change === 'revoke') await tasks.revoke([url + '*']);
-                if (change === 'pause') { await control('pause'); await control('resume'); }
-                if (change === 'navigate') await tasks.changed(3, { status: 'loading' });
-                if (['selected', 'selected-late', 'close'].includes(change)) {
-                    if (change === 'selected') (await api.tabs.get(3)).active = true;
-                    await tasks.request(req('close'));
-                }
-            }
-            if (args.args[0] === 'check' && change === 'selected-late') (await api.tabs.get(3)).active = true;
-            return execute(args);
+test('a page that went to another site is neither read nor told', async () => {
+    const { ask, open, ours, voxtPage } = fixture();
+    voxtPage.read = () => assert.fail('read');
+    await open(a);
+    ours()[0].url = b + '/secret?code=1';
+    assert.equal((await ask(a, 'where')).href, b + '/');
+    assert.deepEqual({ ...await ask(a, 'call', { name: 'read' }) }, { error: 'Another site' });
+});
+
+test('taking over stops a click that is on its way', async () => {
+    for (const how of ['takeover', 'stop', 'popup', 'close']) {
+        const { tasks, ask, open, ours, voxtPage, hook, log } = fixture();
+        voxtPage.act = () => assert.fail('clicked after ' + how);
+        await open(a);
+        const [tab] = ours();
+        tab.active = true;
+        const { version } = await ask(a, 'where');
+        hook.inject = () => {
+            if (how === 'popup') return tasks.stop();
+            if (how === 'close') return ask(a, 'close');
+            return tasks.used({ action: how }, { tab, origin: a });
         };
-        assert.equal((await tasks.request(req('read'))).ok, false);
-        assert.deepEqual(log.filter(entry => entry[0] === 'close'), change === 'close' ? [['close', 3]] : []);
+        assert.equal(await ask(a, 'call', { name: 'act' }), how === 'takeover' ? 'paused' : 'closed');
+        hook.inject = undefined;
+        if (how !== 'close') assert.equal(await open(a), how === 'takeover' ? 'paused' : 'closed', 'for as long as the task goes on');
+        if (how !== 'takeover') continue;
+        assert.equal(log.at(-1), 'badge II');
+        assert.ok((await ask(a, 'where')).version > version, 'what was read no longer holds');
     }
 });
 
-test('injected reader ignores sensitive elements, rejects login and common secrets, and bounds text', () => {
-    function extract(body, login = false) {
-        const el = { closest: () => false, getClientRects: () => [1] };
-        const nodes = [{ parentElement: { closest: () => true }, get textContent() { throw Error('form read'); } },
-            { parentElement: el, textContent: body }];
-        const location = new URL(url);
-        const window = { addEventListener() {} };
-        const document = { readyState: 'complete', body: {}, querySelector: () => login, createTreeWalker: () => ({ nextNode: () => nodes.shift() }) };
-        const result = runInNewContext('const f=' + page.toString() + '; f("arm",url); f("read",url);',
-            { location, url, window, top: window, self: location, document, NodeFilter: {}, getComputedStyle: () => ({visibility:'visible'}) });
-        return result;
+test('the user can watch, takes over by using a page, and gives it back', async () => {
+    const { tasks, ask, open, ours, voxtPage, log } = fixture();
+    voxtPage.act = () => ({ ok: 'Clicked.' });
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
+    await open(a);
+    await open(b);
+    const [one, two] = ours(), act = (origin = b) => ask(origin, 'call', { name: 'act' }).then((r) => r.ok ?? r);
+    two.active = true;
+    assert.equal(await act(), 'Clicked.', 'while they look');
+    assert.equal(await act(a), 'Clicked.');
+    await settled();
+    assert.deepEqual([one.mark, two.mark], [false, false]);
+    for (const back of ['resume', 'window', 'tab', 'late']) {
+        two.active = back !== 'late';
+        const { version } = await ask(b, 'where');
+        await tasks.used({ action: 'takeover' }, { tab: two, origin: b });
+        if (back === 'late') { // they had left before the page told it
+            assert.ok((await ask(b, 'where')).version > version);
+            assert.equal(await act(), 'Clicked.');
+            continue;
+        }
+        await tasks.left(1);
+        await tasks.left(1, two.id);
+        await tasks.left(2, 99); // a tab of another window
+        two.windowId = 2; // they give the page a window of its own
+        await tasks.left(1, 1);
+        await tasks.left(2);
+        await settled();
+        assert.deepEqual([one.mark, two.mark, log.at(-1)], [true, true, 'badge II'], 'all pages of the task are theirs');
+        assert.deepEqual([await act(), await act(a)], ['paused', 'paused']);
+        two.windowId = 1;
+        two.active = back !== 'tab';
+        if (back === 'window') await tasks.left(-1);
+        else if (back === 'tab') await tasks.left(1, 1);
+        else await tasks.used({ action: 'resume' }, { tab: two, origin: b });
+        await settled();
+        assert.deepEqual([one.mark, two.mark, log.at(-1)], [false, false, 'badge ON']);
+        assert.equal(await act(), 'Clicked.');
     }
-    assert.equal(extract('Inbox', true), null);
-    for (const text of ['Verification code 123456', 'API key', '验证码']) assert.equal(extract(text), null);
-    assert.equal(extract('Inbox').text, 'Inbox');
-    assert.equal(extract('z'.repeat(5000)).text.length, 4096);
-    assert.equal(extract('z'.repeat(5000)).truncated, true);
+    await tasks.used({ action: 'stop' }, { tab: { id: 1 }, origin: a });
+    await tasks.used({ action: 'stop' }, { tab: two, origin: a });
+    assert.equal(await act(), 'Clicked.', 'no other tab or site has a say');
+    // A page that comes up says it too, and one of another site is not touched.
+    one.mark = two.mark = undefined;
+    two.url = 'https://c.example/';
+    for (const tab of [one, two]) tasks.changed(tab.id, { status: 'complete' });
+    await settled();
+    assert.deepEqual([one.mark, two.mark], [false, undefined]);
+    // What they went to stays theirs.
+    two.active = false;
+    one.active = true;
+    await ask(b, 'close');
+    await ask(a, 'close');
+    assert.deepEqual([ours(), one.mark, one.autoDiscardable, two.autoDiscardable], [[one], undefined, true, false]);
 });
 
-test('only the extension popup can connect or approve; a tab cannot impersonate it', async t => {
+test('a page comes to the front only for a sign-in, which is not taking over', async () => {
+    const { tasks, ask, open, ours, log } = fixture();
+    await open(a);
+    const [page] = ours(), use = () => tasks.used({ action: 'takeover' }, { tab: page, origin: a });
+    assert.equal(page.active, false);
+    await ask(a, 'show');
+    assert.deepEqual([page.active, log.filter((line) => line.startsWith('focus'))], [true, ['focus 1']]);
+    await use();
+    assert.equal(await open(a), null);
+    await use();
+    assert.equal(await open(a), 'paused');
+    await tasks.used({ action: 'resume' }, { tab: page, origin: a });
+    // Also if they take over while the next page is on its way.
+    log.length = 0;
+    const next = open(a);
+    await use();
+    assert.equal(await next, 'paused');
+    assert.ok(!log.some((line) => line.startsWith('update')));
+});
+
+test('a Chrome without a window gets one, which goes unless the user is there', async () => {
+    for (const watched of [false, true]) {
+        const { ask, open, ours, hook } = fixture();
+        Object.assign(hook, { none: true, watched });
+        await open(a);
+        assert.notEqual(ours()[0].windowId, 1);
+        await ask(a, 'close');
+        assert.equal(ours().length, watched ? 1 : 0);
+    }
+});
+
+test('a page that does not come leaves the one before it unread', async () => {
+    const { ask, open, ours, hook, voxtPage } = fixture();
+    voxtPage.read = () => assert.fail('read');
+    await open(a);
+    hook.slow = true;
+    assert.equal(await open(a), 'slow');
+    assert.deepEqual({ ...await ask(a, 'call', { name: 'read' }) }, { error: 'Page changed' });
+    // One that is there and only goes on loading can be read.
+    Object.assign(ours()[0], { pendingUrl: undefined, status: 'loading' });
+    hook.slow = false;
+    assert.equal(await open(a), null);
+});
+
+test('one page cannot end the work of all tasks with a long reply', async () => {
+    const { ask, open, voxtPage } = fixture();
+    voxtPage.preview = () => ({ ok: 'x'.repeat(5 << 20) });
+    await open(a);
+    assert.equal(await ask(a, 'call', { name: 'preview' }), 'too large');
+});
+
+test('what the user does with the tabs counts', async () => {
+    const { tasks, ask, open, ours, tabs } = fixture();
+    // They close one: the task is over here.
+    await open(a);
+    await open(b);
+    const [one, two] = ours();
+    tabs.delete(one.id);
+    await tasks.removed(one.id);
+    assert.equal(tabs.has(two.id), false);
+    assert.equal(await open(b), 'closed');
+    // They move one to another window: the task goes on there.
+    await open(a, 't');
+    const [moved] = ours();
+    moved.windowId = 2;
+    assert.equal((await ask(a, 'where', {}, 't')).href, a + '/');
+    await tasks.disconnect();
+    assert.deepEqual(ours(), []);
+});
+
+test('a page that comes up after its task ended is closed', async () => {
+    const { ask, open, ours, hook } = fixture();
+    hook.create = () => ask(a, 'close');
+    assert.equal(await open(a), 'closed');
+    assert.deepEqual(ours(), []);
+});
+
+test('only the popup connects, and no page can speak for it', async (t) => {
     const event = () => ({ addListener(fn) { this.fire = fn; } });
-    const port = { onDisconnect: event(), onMessage: event(), postMessage: message => replies.push(message) };
-    const { api } = fixture();
-    const replies = [], hosts = [];
-    api.runtime = {
-        id: 'test-extension', getURL: path => 'chrome-extension://test-extension/' + path,
-        connectNative: name => { hosts.push(name); return port; }, onMessage: event(),
+    const sent = [], port = { onDisconnect: event(), onMessage: event(), postMessage: (message) => sent.push(message), disconnect() {} };
+    const store = {};
+    const chrome = globalThis.chrome = {
+        runtime: { id: 'x', getURL: (path) => 'chrome-extension://x/' + path, connectNative: () => port, onMessage: event() },
+        storage: { local: { get: async () => ({ ...store }), set: async (more) => Object.assign(store, more) } },
+        action: { setBadgeText: async () => {} }, tabs: { onRemoved: event(), onUpdated: event(), onActivated: event() }, windows: { onFocusChanged: event() },
     };
-    Object.assign(api.tabs, { onActivated: event(), onRemoved: event(), onUpdated: event(), onReplaced: event() });
-    api.permissions.onRemoved = event();
-    globalThis.chrome = api;
     t.after(() => { delete globalThis.chrome; });
     await import('./worker.mjs');
-    const popup = { id: api.runtime.id, url: api.runtime.getURL('popup.html') };
-    const imitate = { ...popup, tab: { id: 3 } };
-    const send = (action, approval) => new Promise(resolve => api.runtime.onMessage.fire({ action, approval }, popup, resolve));
-    assert.equal(api.runtime.onMessage.fire({ action: 'connect' }, imitate), undefined);
-    assert.deepEqual(hosts, []);
+    const popup = { id: 'x', url: 'chrome-extension://x/popup.html' };
+    const send = (action) => new Promise((resolve) => chrome.runtime.onMessage.fire({ action }, popup, resolve));
+    for (const sender of [{ ...popup, tab: { id: 3 } }, { ...popup, id: 'y' }]) assert.equal(chrome.runtime.onMessage.fire({ action: 'connect' }, sender), undefined);
+    assert.equal((await send('status')).connected, false);
     assert.equal((await send('connect')).connected, true);
-    assert.deepEqual(hosts, ['dev.voxt.chrome_bridge']);
-    const open = port.onMessage.fire(req('open'));
-    const { approval } = await send('status');
-    assert.equal(api.runtime.onMessage.fire({ action: 'approve', approval }, imitate), undefined);
-    assert.equal((await send('status')).phase, 'pending');
-    api.permissions.request = async () => true;
-    await send('grant', approval);
-    await open;
-    assert.equal(replies[0].ok, true);
-    await api.tabs.onActivated.fire({ tabId: 1 });
-    assert.equal((await send('status')).phase, 'ready');
-    await api.tabs.onActivated.fire({ tabId: 3 });
-    assert.equal((await send('status')).phase, 'paused');
+    assert.deepEqual(sent, [{ ok: true, version: 2, account: store.account }]);
+    await port.onMessage.fire({ id: '1', session: 's', origin: a, action: 'where' });
+    assert.deepEqual(sent[1], { id: '1', ok: false, error: 'closed' });
+    const { account } = store;
     port.onDisconnect.fire();
     assert.equal((await send('status')).connected, false);
-});
-
-test('popup asks Chrome once for a new site and still requires consent for each task', async () => {
-    const origin = 'https://mail.example.test';
-    const elements = {};
-    const element = id => elements[id] ??= { classList: { toggle() {} }, replaceChildren() {}, append() {} };
-    const document = { getElementById: element, querySelectorAll: () => [], documentElement: {}, createElement: () => element('site') };
-    let refresh, answer, approval = 'first', origins = [];
-    const messages = [];
-    const chrome = {
-        runtime: {
-            id: 'voxt-extension',
-            async sendMessage(m) {
-                if (m.action !== 'status') messages.push([m.action, m.approval]);
-                if (m.action === 'grant') await new Promise(resolve => { answer = resolve; });
-                return { phase: 'pending', connected: true, approval, origin, url: origin + '/' };
-            },
-        },
-        i18n: { getMessage: key => key, getUILanguage: () => 'en' },
-        permissions: { getAll: async () => ({ origins }) },
-    };
-    runInNewContext(readFileSync(new URL('./popup.mjs', import.meta.url), 'utf8'), {
-        chrome, document, setInterval(fn) { refresh = fn; },
-    });
-    await refresh();
-    assert.equal(element('sitePrompt').hidden, false);
-    const first = element('approve').onclick();
-    await element('approve').onclick();
-    assert.deepEqual(messages, [['grant', 'first']]);
-    assert.equal(element('approve').disabled, true);
-    approval = 'second';
-    origins = [origin + '/*'];
-    await refresh();
-    answer();
-    await first;
-    assert.equal(element('sitePrompt').hidden, true);
-    await element('approve').onclick();
-    assert.deepEqual(messages, [['grant', 'first'], ['approve', 'second']]);
+    await send('connect');
+    assert.equal(sent.at(-1).account, account, 'this Chrome keeps its name');
 });
