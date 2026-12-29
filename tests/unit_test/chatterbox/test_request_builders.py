@@ -81,7 +81,7 @@ def test_overrides_lower_from_the_protocol_fields() -> None:
         ({"top_p": 0.0}, "top_p"),
         ({"repetition_penalty": -1.0}, "repetition_penalty"),
         ({"max_new_tokens": 0}, "max_new_tokens"),
-        ({"max_new_tokens": 1001}, "max_new_tokens"),
+        ({"max_new_tokens": 2049}, "max_new_tokens"),
         ({"stage_params": {"vocoder": {"watermark": "yes"}}}, "watermark"),
     ],
 )
@@ -234,3 +234,8 @@ def test_http_ref_audio_mirrored_into_references_and_tts_params_is_accepted() ->
     )
     parsed = parse_request(request)
     assert parsed.audio_source == uri
+
+
+def test_benchmark_default_max_new_tokens_is_accepted() -> None:
+    parsed = speech_request(params={"max_new_tokens": 2048})
+    assert parse_request(parsed).max_new_tokens == 2048

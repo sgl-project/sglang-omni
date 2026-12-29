@@ -22,6 +22,8 @@ from sglang_omni.utils.audio_payload import audio_data_uri_from_reference
 
 REQUEST_ERROR_PREFIX = "Chatterbox request:"
 REFERENCE_AUDIO_FIELDS = ("audio_path", "ref_audio", "audio")
+# note: the official SeedTTS benchmark sends max_new_tokens=2048 by default.
+MAX_REQUEST_NEW_TOKENS = 2048
 # note: the multilingual model ships one voice per code in upstream SUPPORTED_LANGUAGES
 SUPPORTED_LANGUAGES: dict[str, str] = {
     "ar": "Arabic",
@@ -241,10 +243,10 @@ def parse_request(request: OmniRequest) -> ChatterboxSpeechRequest:
         raise ValueError(f"{REQUEST_ERROR_PREFIX} top_p must be in (0, 1]")
     elif repetition_penalty <= 0.0:
         raise ValueError(f"{REQUEST_ERROR_PREFIX} repetition_penalty must be > 0")
-    elif not 1 <= max_new_tokens <= MAX_NEW_SPEECH_TOKENS:
+    elif not 1 <= max_new_tokens <= MAX_REQUEST_NEW_TOKENS:
         raise ValueError(
             f"{REQUEST_ERROR_PREFIX} max_new_tokens must be in "
-            f"[1, {MAX_NEW_SPEECH_TOKENS}]"
+            f"[1, {MAX_REQUEST_NEW_TOKENS}]"
         )
     else:
         pass
