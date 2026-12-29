@@ -1051,8 +1051,17 @@ class BrowserActions:
         return kept
 
     async def mark(self, point: tuple[float, float] | None) -> None:
+        # A popup can become active between the click and the next action.
+        if point is None:
+            page = self.tabs.marked_page
+            self.tabs.marked_page = None
+            if page is None or page.is_closed():
+                return
+        else:
+            page = self.page
+            self.tabs.marked_page = page
         try:
-            await self.page.evaluate(MARK_JS, list(point) if point else [None, None])
+            await page.evaluate(MARK_JS, list(point) if point else [None, None])
         except PlaywrightError:
             # The click may have started a navigation; the new page has no mark to clear or place.
             pass

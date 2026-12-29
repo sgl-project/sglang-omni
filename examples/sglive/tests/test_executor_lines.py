@@ -4130,11 +4130,14 @@ def test_an_indented_text_without_effect_still_counts_as_stuck(
     run_script(monkeypatch, replies, check, f"<body>{content}</body>")
 
 
-@pytest.mark.parametrize("after, marked", [("done", True), ("enter\n", False)])
+@pytest.mark.parametrize(
+    "enabled, after, marked",
+    [(True, "done", True), (True, "enter\n", False), (False, "done", False)],
+)
 def test_click_mark_stays_until_the_next_action(
-    monkeypatch: pytest.MonkeyPatch, after: str, marked: bool
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, after: str, marked: bool
 ) -> None:
-    monkeypatch.setattr(executor_browser, "CLICK_MARK", True)
+    monkeypatch.setattr(executor_browser, "CLICK_MARK", enabled)
 
     async def check(page, runner, answer, texts) -> None:
         assert await page.title() == "pricing"
@@ -4143,6 +4146,58 @@ def test_click_mark_stays_until_the_next_action(
         )
 
     run_script(monkeypatch, ["click 80 30 Pricing link\n", after, "done"], check)
+
+
+@pytest.mark.parametrize("popup", ["open", "closed", "navigated"])
+def test_click_mark_after_opening_a_tab(
+    monkeypatch: pytest.MonkeyPatch, popup: str
+) -> None:
+    """Clicking in a new tab left the previous ring visible on returning to its opener."""
+    monkeypatch.setattr(executor_browser, "CLICK_MARK", True)
+
+    async def run() -> None:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except PlaywrightError as error:
+                pytest.skip(f"Chromium unavailable: {error}")
+            async with browser:
+                page = await browser.new_page(viewport=options.VIEWPORT)
+                await page.set_content(
+                    '<a href="about:blank" target="_blank" style="display:block;height:100px">Reference</a>'
+                )
+                tabs = Tabs([page])
+                first = Executor("", "local", tabs, None, None)
+                async with page.expect_popup() as opened:
+                    await first.execute(
+                        executor_actions.parse_action("click 80 30 Reference")
+                    )
+                child = await opened.value
+                await child.set_content("<h1>Details</h1>")
+                await tabs.add(child)
+                tabs.follow()
+                assert await page.locator("#__sglive_mark").count() == 1
+
+                runner = Executor("", "local", tabs, None, None)
+                await runner.execute(
+                    executor_actions.parse_action("click 40 40 Details")
+                )
+                assert await child.locator("#__sglive_mark").count() == 1
+                assert await page.locator("#__sglive_mark").count() == 0
+                if popup == "closed":
+                    await child.close()
+                    tabs.follow()
+                    await runner.execute(executor_actions.parse_action("key Escape"))
+                elif popup == "navigated":
+                    await child.goto("data:text/html,<h1>Chapter two</h1>")
+                    await runner.execute(executor_actions.parse_action("tab 1"))
+                else:
+                    await runner.execute(executor_actions.parse_action("tab 1"))
+                    assert await child.locator("#__sglive_mark").count() == 0
+                assert runner.page is page
+                assert await page.locator("#__sglive_mark").count() == 0
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("rounds,changed", [(2, False), (3, False), (3, True)])
