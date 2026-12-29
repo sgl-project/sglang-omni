@@ -71,8 +71,8 @@ type HotkeyConfigureParams struct {
 	DoubleTapMS float64 `json:"doubleTapMs,omitempty"`
 	LongPressMS float64 `json:"longPressMs,omitempty"`
 	TapMaxMS    float64 `json:"tapMaxMs,omitempty"`
-	// SwallowFn swallows fn's own events (and the 🌐 key's that follow)
-	// while an fn chord is bound, so the 🌐 action does not run.
+	// SwallowFn suppresses the Globe action for fn shortcuts. A short tap
+	// passes through when fn alone is bound only to a long press.
 	SwallowFn bool `json:"swallowFn,omitempty"`
 	// Active: a session records or the answer card shows. A tap fires at
 	// once (no wait for a double tap), and Cancel is reported and

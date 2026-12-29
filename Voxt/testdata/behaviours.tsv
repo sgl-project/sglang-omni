@@ -73,6 +73,7 @@ Shortcuts	L	TestTranscribeMouseButton	none
 Shortcuts: every feature has a row in Settings and on its own page	L	TestEveryShortcutFeatureHasBothSettingsEntries	Real macOS rendering is checked by the signed TYPEC run
 Shortcuts: a feature-page edit updates Settings and keeps conflict checks	L	TestFeatureShortcutEditUpdatesCentralShortcuts	none
 Shortcuts	M	scripts/mac-hotkey-coexist.sh	none
+Shortcuts: tap Globe to switch input sources and hold fn to record	M	testFnHoldLeavesShortGlobeTapToMacOS	Physical Globe event delivery and input switching need a Mac keyboard (manual-test.md 2.13a)
 Switching the feature while recording: another feature's shortcut, or Tab	L	TestSessionOtherHotkeySwitchesMode	Real Tab and shortcut events while a long press is held are seen on a Mac only
 Switching the feature while recording: the session's own work	L	TestSwitchWhileRecording	none
 Switching to Ask opens the Rewrite card's input box with the selection	L	TestSwitchToAskOpensTheBox	Reading a real app's selection and the box over it are seen on a Mac only

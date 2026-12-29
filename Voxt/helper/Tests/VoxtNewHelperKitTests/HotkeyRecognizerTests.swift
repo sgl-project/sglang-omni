@@ -373,6 +373,82 @@ final class HotkeyRecognizerTests: XCTestCase {
         XCTAssertTrue(r.handle(.flagsChanged(keyCode: 63, flags: shift, t: 20)).swallow)
     }
 
+    /// A second shortcut set to hold fn used to take even a quick Globe tap from macOS.
+    func testFnHoldLeavesShortGlobeTapToMacOS() {
+        let option = Binding(id: "transcribe/0", modifiers: [.option: .right], behavior: .tap)
+        let hold = Binding(id: "transcribe/1", modifiers: [.fn: .any], behavior: .longPress)
+        var r = HotkeyRecognizer(config: HotkeyConfig(bindings: [option, hold], longPressMs: 350, swallowFn: true))
+        for input: KeyInput in [.flagsChanged(keyCode: 63, flags: fn, t: 0), .flagsChanged(keyCode: 63, flags: 0, t: 349),
+                               .keyDown(keyCode: 179, flags: 0, isRepeat: false, t: 351), .keyUp(keyCode: 179, flags: 0, t: 352)] {
+            let result = r.handle(input)
+            XCTAssertFalse(result.swallow)
+            XCTAssertTrue(result.events.isEmpty)
+        }
+        XCTAssertNil(r.nextDeadline)
+
+        XCTAssertFalse(r.handle(.flagsChanged(keyCode: 63, flags: fn, t: 500)).swallow)
+        XCTAssertEqual(r.tick(now: 850).map(\.phase), [.down])
+        let finish = Binding(id: "finish", modifiers: [:], key: 36, behavior: .tap)
+        let cancel = Binding(id: "cancel", modifiers: [.fn: .any], behavior: .tap)
+        r.configure(HotkeyConfig(bindings: [finish, option, hold], swallowFn: true, active: true, cancel: cancel))
+        let release = r.handle(.flagsChanged(keyCode: 63, flags: 0, t: 2000))
+        XCTAssertFalse(release.swallow)
+        XCTAssertEqual(release.events.map(\.phase), [.up])
+        XCTAssertEqual(release.events.first?.binding, hold.id)
+        XCTAssertTrue(r.handle(.keyDown(keyCode: 179, flags: 0, isRepeat: false, t: 2001)).swallow)
+        XCTAssertTrue(r.handle(.keyUp(keyCode: 179, flags: 0, t: 2002)).swallow)
+    }
+
+    func testFnHoldDoesNotSwitchInputSourceAfterUsingFnWithAnArrow() {
+        let hold = Binding(id: "transcribe/1", modifiers: [.fn: .any], behavior: .longPress)
+        var r = HotkeyRecognizer(config: HotkeyConfig(bindings: [hold], swallowFn: true))
+        _ = r.handle(.flagsChanged(keyCode: 63, flags: fn, t: 0))
+        XCTAssertFalse(r.handle(.keyDown(keyCode: 124, flags: fn, isRepeat: false, t: 10)).swallow)
+        XCTAssertFalse(r.handle(.keyUp(keyCode: 124, flags: fn, t: 20)).swallow)
+        XCTAssertTrue(r.handle(.flagsChanged(keyCode: 63, flags: 0, t: 80)).events.isEmpty)
+        XCTAssertTrue(r.handle(.keyDown(keyCode: 179, flags: 0, isRepeat: false, t: 81)).swallow)
+        XCTAssertTrue(r.handle(.keyUp(keyCode: 179, flags: 0, t: 82)).swallow)
+    }
+
+    func testGlobePairStaysTogetherAcrossShortcutChanges() {
+        let hold = Binding(id: "hold", modifiers: [.fn: .any], behavior: .longPress)
+        var r = HotkeyRecognizer(config: HotkeyConfig(bindings: [hold], swallowFn: true))
+        _ = r.handle(.flagsChanged(keyCode: 63, flags: fn, t: 0))
+        _ = r.handle(.flagsChanged(keyCode: 63, flags: 0, t: 80))
+        XCTAssertFalse(r.handle(.keyDown(keyCode: 179, flags: 0, isRepeat: false, t: 81)).swallow)
+        var tap = defaults()
+        tap.swallowFn = true
+        r.configure(tap)
+        XCTAssertFalse(r.handle(.keyUp(keyCode: 179, flags: 0, t: 82)).swallow)
+        XCTAssertTrue(r.handle(.keyDown(keyCode: 179, flags: 0, isRepeat: false, t: 100)).swallow)
+        r.configure(HotkeyConfig(bindings: []))
+        XCTAssertTrue(r.handle(.keyUp(keyCode: 179, flags: 0, t: 101)).swallow)
+    }
+
+    func testFnHoldKeepsExplicitTapsAndChordsOutOfGlobe() {
+        let hold = Binding(id: "hold", modifiers: [.fn: .any], behavior: .longPress)
+        let tap = Binding(id: "tap", modifiers: [.fn: .any], behavior: .tap)
+        let double = Binding(id: "double", modifiers: [.fn: .any], behavior: .doubleTap)
+        let translate = Binding(id: "translate", modifiers: [.fn: .any, .shift: .any], behavior: .tap)
+        for config in [HotkeyConfig(bindings: [hold, tap], swallowFn: true),
+                       HotkeyConfig(bindings: [double, hold], swallowFn: true),
+                       HotkeyConfig(bindings: [hold], swallowFn: true, active: true, cancel: tap)] {
+            var r = HotkeyRecognizer(config: config)
+            XCTAssertTrue(r.handle(.flagsChanged(keyCode: 63, flags: fn, t: 0)).swallow)
+            XCTAssertTrue(r.handle(.flagsChanged(keyCode: 63, flags: 0, t: 80)).swallow)
+            XCTAssertTrue(r.handle(.keyDown(keyCode: 179, flags: 0, isRepeat: false, t: 81)).swallow)
+            XCTAssertTrue(r.handle(.keyUp(keyCode: 179, flags: 0, t: 82)).swallow)
+        }
+
+        var r = HotkeyRecognizer(config: HotkeyConfig(bindings: [hold, translate], swallowFn: true))
+        _ = r.handle(.flagsChanged(keyCode: 63, flags: fn, t: 0))
+        _ = r.handle(.flagsChanged(keyCode: 56, flags: fn | shift, t: 20))
+        _ = r.handle(.flagsChanged(keyCode: 56, flags: fn, t: 50))
+        XCTAssertEqual(r.handle(.flagsChanged(keyCode: 63, flags: 0, t: 80)).events.map(\.binding), ["translate"])
+        XCTAssertTrue(r.handle(.keyDown(keyCode: 179, flags: 0, isRepeat: false, t: 81)).swallow)
+        XCTAssertTrue(r.handle(.keyUp(keyCode: 179, flags: 0, t: 82)).swallow)
+    }
+
     /// A mouse button binding (2 the middle button, 3 and up the side
     /// ones) is judged like a key: on its press, with exactly its modifier
     /// keys, its press and release swallowed. The ⌥ held for ⌥+button fires

@@ -199,8 +199,8 @@ public struct HotkeyConfig: Codable, Equatable, Sendable {
     public var longPressMs: Double
     /// A modifier-only press held longer than this is no tap.
     public var tapMaxMs: Double
-    /// Swallow fn's own flagsChanged events while an fn chord is bound, so
-    /// the 🌐 key's system action (emoji, input source) does not run.
+    /// Suppress the Globe action for fn shortcuts, leaving an unbound
+    /// short tap to macOS when fn alone is a hold.
     public var swallowFn: Bool
     /// While a session records or the answer card shows, a tap fires at
     /// once (no wait for a double tap) and the cancel shortcut is reported
@@ -309,6 +309,10 @@ public struct HotkeyRecognizer: Sendable {
     private var spoiled = false
     private var longPressFired: Binding?
     private var longPressDeadline: (binding: Binding, at: Double)?
+    // Match each release to its press even if starting a recording changes the bindings.
+    private var swallowFnUp: Bool?
+    private var swallowGlobeUp: Bool?
+    private var passGlobeTap = false
     // Double tap.
     private var doubleArm: (chord: Set<ModKey>, until: Double)?
     private var pendingTap: (binding: Binding, at: Double, heldMs: Double)?
@@ -350,6 +354,7 @@ public struct HotkeyRecognizer: Sendable {
         spoiled = false
         longPressFired = nil
         longPressDeadline = nil
+        passGlobeTap = false
         doubleArm = nil
         pendingTap = nil
         keyDoubleArm = nil
@@ -371,18 +376,24 @@ public struct HotkeyRecognizer: Sendable {
         case .flagsChanged(let keyCode, let flags, let t):
             if keyCode == KeyCode.capsLock { break }
             swallow = handleFlags(keyCode: keyCode, flags: flags, t: t, &out)
-        case .keyDown(let keyCode, _, _, _) where keyCode == KeyCode.globe,
-             .keyUp(let keyCode, _, _) where keyCode == KeyCode.globe:
-            // The 🌐 key's own key events, sent as fn is released; macOS runs
-            // the 🌐 action (emoji, input source) on them. Swallowed with
-            // swallowFn; they never spoil a chord.
-            swallow = config.swallowFn && chordBindings.contains { $0.modifiers[.fn] != nil }
+        case .keyDown(let keyCode, _, let isRepeat, _) where keyCode == KeyCode.globe:
+            // macOS sends a separate Globe pair after fn is released.
+            if !isRepeat || swallowGlobeUp == nil {
+                swallowGlobeUp = capturesFn && !passGlobeTap
+                passGlobeTap = false
+            }
+            swallow = swallowGlobeUp == true
+        case .keyUp(let keyCode, _, _) where keyCode == KeyCode.globe:
+            swallow = swallowGlobeUp ?? capturesFn
+            swallowGlobeUp = nil
         case .keyDown(let keyCode, let flags, let isRepeat, let t):
+            passGlobeTap = false
             if !pressed.isEmpty { spoiled = true; longPressDeadline = nil }
             swallow = handleKeyDown(.key(keyCode), flags: flags, isRepeat: isRepeat, t: t, hasMarkedText: hasMarkedText, &out)
         case .keyUp(let keyCode, _, let t):
             swallow = handleKeyUp(.key(keyCode), t: t, &out)
         case .mouseDown(let button, let flags, let t):
+            passGlobeTap = false
             if !pressed.isEmpty { spoiled = true; longPressDeadline = nil }
             swallow = handleKeyDown(.button(button), flags: flags, isRepeat: false, t: t, hasMarkedText: hasMarkedText, &out)
         case .mouseUp(let button, let t):
@@ -413,14 +424,24 @@ public struct HotkeyRecognizer: Sendable {
         config.bindings.filter { $0.press == nil }.sorted { $0.specificity > $1.specificity }
     }
 
+    private var capturesFn: Bool {
+        config.swallowFn && config.bindings.contains { $0.press == nil && $0.modifiers[.fn] != nil }
+    }
+
+    private var fnHoldOnly: Bool {
+        if config.active, let cancel = config.cancel, cancel.press == nil, cancel.matches(chord: [.fn]) { return false }
+        let bareFn = config.bindings.filter { $0.press == nil && $0.matches(chord: [.fn]) }
+        return !bareFn.isEmpty && bareFn.allSatisfy { $0.behavior == .longPress }
+    }
+
     private mutating func handleFlags(keyCode: UInt16, flags: UInt64, t: Double, _ out: inout [HotkeyEvent]) -> Bool {
-        var now = RawFlags.pressed(flags)
-        // fn's own event decides fn (some keyboards jitter the flag on others).
+        let now = RawFlags.pressed(flags)
+        var swallowFn = false
         if keyCode == KeyCode.function {
-            if flags & RawFlags.secondaryFn != 0 { now.insert(.fn) } else { now.remove(.fn) }
+            if now.contains(.fn) { swallowFnUp = capturesFn && !fnHoldOnly }
+            swallowFn = swallowFnUp ?? capturesFn
+            if !now.contains(.fn) { swallowFnUp = nil }
         }
-        let swallowFn = keyCode == KeyCode.function && config.swallowFn &&
-            chordBindings.contains { $0.modifiers[.fn] != nil }
         var was = pressed
         // A modifier's flagsChanged always toggles that key. If its state
         // did not change, we missed an event (seen: the system eats fn's
@@ -448,6 +469,9 @@ public struct HotkeyRecognizer: Sendable {
             chordMax.formUnion(now)
         }
 
+        // tick has already claimed a hold. Only a clean, early release still has a deadline.
+        passGlobeTap = keyCode == KeyCode.function && now.isEmpty && chordMax == [.fn] &&
+            longPressDeadline != nil && !swallowFn && fnHoldOnly
         if now.isEmpty, !was.isEmpty {
             release(t: t, &out)
         } else if !now.isEmpty {
