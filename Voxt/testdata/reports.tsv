@@ -150,6 +150,7 @@ report	fix	symptom	level	check
 #5473	#5478	Diff misses a link pointed at another target of the same length within one clock tick	L	TestDiff
 #5339	#5340	A meeting summary cut short at the model's output limit shows as raw JSON titled "Transcript Summary"	L	TestParseSummaryCutShort
 #5274	#5653	Adding Return when recording starts drops the held shortcut's release	M	testLongPressReleaseAfterBindingsChange
+#6923	#6924	Binding Fn to a long press prevents a short Globe tap from switching macOS input sources	M	testFnHoldLeavesShortGlobeTapToMacOS
 #6048	#6497	Quit returns while a retired or idle-stopping speech server still runs	L	TestCloseStopsEveryServer
 #6015	#6016	Voxt presses the U.S. places of Command-V and Command-C, which are other shortcuts with a Dvorak or Turkish F keyboard layout	M	testShortcutsFollowTheKeyboardLayout
 #4893	#5979	The overlay shows the microphone as started while a Bluetooth headset delivers only digital silence at the start	L	TestWaitingThroughDigitalSilence

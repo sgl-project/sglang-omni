@@ -519,8 +519,8 @@ func binding(id string, c Chord, behavior string) proto.HotkeyBinding {
 	return b
 }
 
-// UsesFn reports whether a binding of the plan holds fn (the helper then
-// swallows fn's own events, so the 🌐 key's action does not run).
+// UsesFn reports whether a binding uses fn. The Mac helper decides
+// whether a short tap still belongs to the system.
 func (p Plan) UsesFn() bool {
 	for _, b := range p.Bindings {
 		if _, ok := b.Modifiers[proto.ModFn]; ok {
