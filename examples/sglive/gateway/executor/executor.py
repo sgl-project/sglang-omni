@@ -1448,9 +1448,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         observed_at=observed_at,
                     )
                 refresh = False
+                more_words_at_reply = False
                 async with aclosing(self.until_lost(response)) as stream:
                     async for action, call in stream:
                         if speech is not None:
+                            more_words_at_reply = bool(
+                                self.speech_context and speech.pending
+                            )
                             first_screen_action = len(calls) == communication_results
                             if not first_screen_action and (
                                 speech.pending or not self.may_act.understood.is_set()
@@ -2894,7 +2898,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                         ):
                             break
-                if speech is not None and (refresh or self.may_act.is_careful):
+                # Note (Zihao Wang): group repeated updates, but waiting twice for the first one can miss a short pause.
+                if (
+                    speech is not None
+                    and more_words_at_reply
+                    and (refresh or self.may_act.is_careful)
+                ):
                     await speech.collect(self.may_act.understood)
                 else:
                     pass
