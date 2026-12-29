@@ -1965,6 +1965,11 @@ class FakeWindowsClipboard:
         self.is_dirty = False
         self.user32 = Mock()
         self.kernel32 = Mock()
+        self.user32.CreateWindowExW.side_effect = itertools.count(800)
+        self.user32.GetWindowThreadProcessId.return_value = 42
+        self.kernel32.GetCurrentThreadId.return_value = 42
+        self.user32.IsWindowVisible.return_value = 0
+        self.user32.DestroyWindow.return_value = 1
         for format_id, payload in initial.items():
             self.formats[format_id] = self.allocate(payload)
 
@@ -1988,6 +1993,8 @@ class FakeWindowsClipboard:
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def open_clipboard(window_handle: int | None) -> int:
+            checked = self.user32.GetWindowThreadProcessId.call_args.args[0]
+            assert window_handle and window_handle == checked
             assert not self.is_open
             self.is_open = True
             return 1
@@ -2071,6 +2078,93 @@ class FakeWindowsClipboard:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+@pytest.mark.parametrize("lost_focus", [False, True])
+def test_windows_type_uses_only_its_own_invisible_windows(
+    monkeypatch: pytest.MonkeyPatch, lost_focus: bool
+) -> None:
+    initial = {13: b"a\x00\x00\x00", 0xC121: b"secondary"}
+    clipboard = FakeWindowsClipboard(initial)
+    clipboard.install(monkeypatch)
+    user = clipboard.user32
+    kb = windows_desktop.DesktopKeyboard()
+    focus = (90, (42, 1))
+    check = AsyncMock(side_effect=[focus, (90, ()) if lost_focus else focus])
+    press = AsyncMock()
+    monkeypatch.setattr(kb, "check_focus", check)
+    monkeypatch.setattr(kb, "press", press)
+    if lost_focus:
+        with pytest.raises(PlaywrightError, match="Text focus changed before paste"):
+            asyncio.run(kb.type("temporary"))
+        press.assert_not_awaited()
+    else:
+        asyncio.run(kb.type("temporary"))
+        press.assert_awaited_once_with("control+v")
+    assert clipboard.contents() == initial
+    assert not clipboard.is_open
+    assert user.CreateWindowExW.call_args_list == [
+        call(0, "STATIC", None, 0, 0, 0, 0, 0, -3, None, None, None)
+    ] * 3
+    assert user.OpenClipboard.call_args_list == [call(800), call(801), call(802)]
+    assert user.DestroyWindow.call_args_list == user.OpenClipboard.call_args_list
+    assert user.IsWindowVisible.call_args_list == user.OpenClipboard.call_args_list
+    user.GetForegroundWindow.assert_not_called()
+    lifecycle = [
+        name
+        for name, _, _ in user.mock_calls
+        if name in {"CreateWindowExW", "OpenClipboard", "CloseClipboard", "DestroyWindow"}
+    ]
+    assert lifecycle == [
+        "CreateWindowExW",
+        "OpenClipboard",
+        "CloseClipboard",
+        "DestroyWindow",
+    ] * 3
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+@pytest.mark.parametrize(
+    "failure", ["create", "invalid", "foreign", "visible", "busy", "close"]
+)
+def test_windows_swap_clipboard_requires_a_private_owner(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    original = {13: b"a\x00\x00\x00"}
+    clipboard = FakeWindowsClipboard(original)
+    clipboard.install(monkeypatch)
+    user = clipboard.user32
+    monkeypatch.setattr(windows_desktop.time, "sleep", lambda delay: None)
+    if failure == "create":
+        user.CreateWindowExW.side_effect = [0]
+    elif failure == "invalid":
+        user.GetWindowThreadProcessId.return_value = 0
+    elif failure == "foreign":
+        user.GetWindowThreadProcessId.return_value = 51
+    elif failure == "visible":
+        user.IsWindowVisible.return_value = 1
+    elif failure == "busy":
+        user.OpenClipboard.side_effect = lambda owner: 0
+    else:
+        user.CloseClipboard.side_effect = lambda: 0
+    with pytest.raises(PlaywrightError):
+        # A stale sequence makes the close failure observable without writing.
+        windows_desktop.swap_clipboard(None, expected_sequence=9)
+    assert clipboard.contents() == original
+    user.EmptyClipboard.assert_not_called()
+    user.GetForegroundWindow.assert_not_called()
+    if failure in {"create", "invalid", "foreign"}:
+        user.OpenClipboard.assert_not_called()
+        user.DestroyWindow.assert_not_called()
+    else:
+        user.DestroyWindow.assert_called_once_with(800)
+    if failure == "busy":
+        assert user.OpenClipboard.call_args_list == [call(800)] * 20
+    if failure == "close":
+        user.CloseClipboard.assert_called_once_with()
+    else:
+        user.CloseClipboard.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
 @pytest.mark.parametrize(
     "failure, expect_free",
     [
@@ -2084,6 +2178,9 @@ def test_windows_swap_clipboard_raises_and_frees_on_win32_failure(
     monkeypatch: pytest.MonkeyPatch, failure: str, expect_free: bool
 ) -> None:
     user32 = Mock()
+    user32.CreateWindowExW.return_value = 800
+    user32.GetWindowThreadProcessId.return_value = 42
+    user32.IsWindowVisible.return_value = 0
     user32.OpenClipboard.return_value = 1
     user32.EnumClipboardFormats.return_value = 0
     user32.CountClipboardFormats.return_value = 0
@@ -2093,6 +2190,7 @@ def test_windows_swap_clipboard_raises_and_frees_on_win32_failure(
     user32.SetClipboardData.return_value = 0 if failure == "set-data" else 42
 
     kernel32 = Mock()
+    kernel32.GetCurrentThreadId.return_value = 42
     kernel32.GetLastError.return_value = 0
     kernel32.GlobalAlloc.return_value = 0 if failure == "alloc" else 101
     kernel32.GlobalLock.return_value = 0 if failure == "lock-write" else 202
@@ -2104,7 +2202,9 @@ def test_windows_swap_clipboard_raises_and_frees_on_win32_failure(
     with pytest.raises(PlaywrightError):
         windows_desktop.swap_clipboard("hello")
 
+    user32.OpenClipboard.assert_called_once_with(800)
     user32.CloseClipboard.assert_called_once_with()
+    user32.DestroyWindow.assert_called_once_with(800)
     if expect_free:
         kernel32.GlobalFree.assert_called_once_with(101)
     else:
@@ -2349,6 +2449,9 @@ def test_windows_swap_clipboard_frees_marker_handle_on_failure(
 ) -> None:
     """A failed write of an exclusion marker frees only the marker handle."""
     user32 = Mock()
+    user32.CreateWindowExW.return_value = 800
+    user32.GetWindowThreadProcessId.return_value = 42
+    user32.IsWindowVisible.return_value = 0
     user32.OpenClipboard.return_value = 1
     user32.EnumClipboardFormats.return_value = 0
     user32.CountClipboardFormats.return_value = 0
@@ -2361,6 +2464,7 @@ def test_windows_swap_clipboard_frees_marker_handle_on_failure(
     )
 
     kernel32 = Mock()
+    kernel32.GetCurrentThreadId.return_value = 42
     kernel32.GetLastError.return_value = 0
     kernel32.GlobalAlloc.side_effect = [101, 102]
     kernel32.GlobalLock.side_effect = (
@@ -2375,7 +2479,9 @@ def test_windows_swap_clipboard_frees_marker_handle_on_failure(
         windows_desktop.swap_clipboard("hello", exclude_from_history=True)
 
     kernel32.GlobalFree.assert_called_once_with(102)
+    user32.OpenClipboard.assert_called_once_with(800)
     user32.CloseClipboard.assert_called_once_with()
+    user32.DestroyWindow.assert_called_once_with(800)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
@@ -3245,12 +3351,13 @@ def test_windows_type_checks_focused_control(
     [
         pytest.param([100, 200], [(42, 1), (42, 1)], id="foreground-window-changed"),
         pytest.param([100, 100], [(42, 1), (42, 2)], id="focused-control-changed"),
+        pytest.param([100, 100], [(42, 1), ()], id="focused-control-lost"),
     ],
 )
 def test_windows_type_aborts_when_focus_changes_before_paste(
     monkeypatch: pytest.MonkeyPatch,
     windows_seq: list[int],
-    runtime_ids: list[tuple[int, int]],
+    runtime_ids: list[tuple[int, ...]],
 ) -> None:
     """If focus moves while preparing the clipboard, paste is skipped and the clipboard is restored."""
     targets = [

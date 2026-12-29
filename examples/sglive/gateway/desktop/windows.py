@@ -7,8 +7,8 @@ import ctypes
 import io
 import os
 import time
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
@@ -127,6 +127,25 @@ kernel32.QueryFullProcessImageNameW.argtypes = [
 ]
 kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
 kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+kernel32.GetCurrentThreadId.argtypes = []
+user32.CreateWindowExW.restype = wintypes.HWND
+user32.CreateWindowExW.argtypes = [
+    wintypes.DWORD,
+    wintypes.LPCWSTR,
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    wintypes.HWND,
+    wintypes.HMENU,
+    wintypes.HINSTANCE,
+    wintypes.LPVOID,
+]
+user32.DestroyWindow.restype = wintypes.BOOL
+user32.DestroyWindow.argtypes = [wintypes.HWND]
 user32.OpenClipboard.restype = wintypes.BOOL
 user32.OpenClipboard.argtypes = [wintypes.HWND]
 user32.CloseClipboard.restype = wintypes.BOOL
@@ -473,6 +492,7 @@ def on_screen_windows() -> list[dict]:
     return windows
 
 
+HWND_MESSAGE = -3
 CLIPBOARD_LIMIT = 32 << 20
 PASTE_TOKEN_FORMAT = "SGLive.PrivatePasteToken.v1"
 DWORD_ZERO = b"\x00\x00\x00\x00"
@@ -763,17 +783,36 @@ def write_clipboard_bytes(format_id: int, payload: bytes) -> None:
         raise
 
 
-def open_clipboard() -> None:
-    for _ in range(20):
-        if user32.OpenClipboard(None):
-            return
-        time.sleep(0.01)
-    raise PlaywrightError("the clipboard is busy")
-
-
-def close_clipboard() -> None:
-    if not user32.CloseClipboard():
-        raise PlaywrightError("Could not release the Windows clipboard")
+@contextmanager
+def open_clipboard() -> Iterator[None]:
+    """Keep a private message-only owner alive for one synchronous transaction."""
+    # EmptyClipboard assigns ownership to the HWND used for OpenClipboard.
+    # A null owner can make SetClipboardData fail after the original is gone.
+    owner = user32.CreateWindowExW(
+        0, "STATIC", None, 0, 0, 0, 0, 0, HWND_MESSAGE, None, None, None
+    )
+    if not owner:
+        raise PlaywrightError("Could not create a Windows clipboard owner")
+    thread = user32.GetWindowThreadProcessId(owner, None)
+    if not thread or thread != kernel32.GetCurrentThreadId():
+        raise PlaywrightError("Invalid Windows clipboard owner")
+    try:
+        if user32.IsWindowVisible(owner):
+            raise PlaywrightError("Expected an invisible Windows clipboard owner")
+        for _ in range(20):
+            if user32.OpenClipboard(owner):
+                break
+            time.sleep(0.01)
+        else:
+            raise PlaywrightError("the clipboard is busy")
+        try:
+            yield
+        finally:
+            if not user32.CloseClipboard():
+                raise PlaywrightError("Could not release the Windows clipboard")
+    finally:
+        if not user32.DestroyWindow(owner):
+            raise PlaywrightError("Could not release the Windows clipboard owner")
 
 
 def clipboard_sequence() -> int:
@@ -814,8 +853,7 @@ def swap_clipboard(
             entries.append((token_id, token))
         entries.append((UNICODE_TEXT, contents.encode("utf-16-le") + b"\x00\x00"))
 
-    open_clipboard()
-    try:
+    with open_clipboard():
         sequence = clipboard_sequence()
         previous: ClipboardSnapshot | None = None
         if expected_sequence is not None:
@@ -866,14 +904,11 @@ def swap_clipboard(
             if isinstance(error, PlaywrightError):
                 raise
             raise PlaywrightError("could not write to the clipboard") from error
-    finally:
-        close_clipboard()
 
     if token is not None and previous is not None:
         # CloseClipboard can advance the sequence as Windows adds legacy text
         # formats. Reopen and prove ownership before adopting that new number.
-        open_clipboard()
-        try:
+        with open_clipboard():
             owned = clipboard_sequence()
             try:
                 marker = read_clipboard_bytes(token_id, 256)
@@ -886,8 +921,6 @@ def swap_clipboard(
             ):
                 raise PlaywrightError("Clipboard changed before paste")
             return ClipboardSnapshot(formats=previous.formats, sequence=owned)
-        finally:
-            close_clipboard()
     return previous
 
 
@@ -1169,9 +1202,7 @@ class DesktopKeyboard:
             self.check_guard()
             after_window, after_runtime_id = await self.check_focus()
             if (before_window and after_window != before_window) or (
-                before_runtime_id
-                and after_runtime_id
-                and after_runtime_id != before_runtime_id
+                before_runtime_id and after_runtime_id != before_runtime_id
             ):
                 raise PlaywrightError("Text focus changed before paste")
             elif user32.GetClipboardSequenceNumber() != owned_sequence:
