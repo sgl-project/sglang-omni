@@ -2,7 +2,7 @@ import logging
 import math
 import re
 from collections.abc import Mapping
-from typing import Iterable, Optional, Tuple
+from typing import Iterable
 
 import torch
 from sglang.kernels.fused_op import get_fused_op_backend
@@ -65,7 +65,7 @@ def compute_yarn_parameters(
     Computes the inverse frequencies with NTK scaling. Please refer to the
     [original paper](https://huggingface.co/papers/2309.00071)
     Args:
-        config ([`~transformers.PretrainedConfig`]):
+        config ([~transformers.PretrainedConfig]):
             The model configuration.
     Returns:
         factor: float, the scaling factor for the RoPE embeddings
@@ -161,16 +161,15 @@ class Qwen3OmniMoeThinkerTextAttention(nn.Module):
         num_kv_heads: int,
         layer_id: int = 0,
         rope_theta: float = 10000,
-        rope_scaling: Optional[Mapping[str, object]] = None,
+        rope_scaling: Mapping[str, object] | None = None,
         max_position_embeddings: int = 8192,
-        head_dim: Optional[int] = None,
+        head_dim: int | None = None,
         rms_norm_eps: float = 1e-06,
         attention_bias: bool = False,
-        config: Optional[PretrainedConfig] = None,
-        quant_config: Optional[QuantizationConfig] = None,
+        config: PretrainedConfig | None = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
-        dual_chunk_attention_config: Optional[Mapping[str, object]] = None,
-        alt_stream: Optional[torch.Stream] = None,
+        alt_stream: torch.Stream | None = None,
     ) -> None:
         super().__init__()
         self.hidden_size = hidden_size
@@ -227,7 +226,6 @@ class Qwen3OmniMoeThinkerTextAttention(nn.Module):
             max_position=max_position_embeddings,
             base=rope_theta,
             rope_scaling=rope_scaling,
-            dual_chunk_attention_config=dual_chunk_attention_config,
         )
         self.compatible_with_fused_kv_buffer = (
             False if isinstance(self.rotary_emb, MRotaryEmbedding) else True
@@ -411,7 +409,7 @@ class Qwen3OmniMoeThinkerTextSparseMoeBlock(nn.Module):
         self,
         layer_id: int,
         config: Qwen3OmniMoeTextConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ):
         super().__init__()
@@ -458,7 +456,7 @@ class Qwen3OmniMoeThinkerTextSparseMoeBlock(nn.Module):
     def forward(
         self,
         hidden_states: torch.Tensor,
-        forward_batch: Optional[ForwardBatch] = None,
+        forward_batch: ForwardBatch | None = None,
     ) -> torch.Tensor:
 
         return self.forward_normal(hidden_states)
@@ -481,9 +479,9 @@ class Qwen3OmniMoeThinkerTextDecoderLayer(nn.Module):
         self,
         config: Qwen3OmniMoeTextConfig,
         layer_id: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
-        alt_stream: Optional[torch.Stream] = None,
+        alt_stream: torch.Stream | None = None,
     ) -> None:
         super().__init__()
         self.config = config
@@ -494,7 +492,6 @@ class Qwen3OmniMoeThinkerTextDecoderLayer(nn.Module):
         head_dim = config.head_dim
         rms_norm_eps = config.rms_norm_eps
         attention_bias = config.attention_bias
-        dual_chunk_attention_config = config.dual_chunk_attention_config
         self.self_attn = Qwen3OmniMoeThinkerTextAttention(
             hidden_size=self.hidden_size,
             num_heads=config.num_attention_heads,
@@ -509,7 +506,6 @@ class Qwen3OmniMoeThinkerTextDecoderLayer(nn.Module):
             config=config,
             quant_config=quant_config,
             prefix=add_prefix("self_attn", prefix),
-            dual_chunk_attention_config=dual_chunk_attention_config,
             alt_stream=alt_stream,
         )
 
@@ -561,7 +557,7 @@ class Qwen3OmniMoeThinkerTextDecoderLayer(nn.Module):
         positions: torch.Tensor,
         hidden_states: torch.Tensor,
         forward_batch: ForwardBatch,
-        captured_last_layer_outputs: Optional[AuxHiddenStateList] = None,
+        captured_last_layer_outputs: AuxHiddenStateList | None = None,
         **kwargs,
     ) -> torch.Tensor:
         hidden_states = self.attn_boundary.prepare(
@@ -595,7 +591,7 @@ class Qwen3OmniMoeThinkerTextModel(nn.Module):
     def __init__(
         self,
         config: Qwen3OmniMoeTextConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ):
         super().__init__()
@@ -642,8 +638,8 @@ class Qwen3OmniMoeThinkerTextModel(nn.Module):
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
         input_embeds: torch.Tensor = None,
-        visual_pos_masks: Optional[torch.Tensor] = None,
-        deepstack_visual_embeds: Optional[list[torch.Tensor]] = None,
+        visual_pos_masks: torch.Tensor | None = None,
+        deepstack_visual_embeds: list[torch.Tensor] | None = None,
     ):
         if input_embeds is None:
             hidden_states = self.embed_tokens(input_ids)
@@ -702,7 +698,7 @@ class Qwen3OmniMoeThinkerTextModel(nn.Module):
         hidden_states[visual_pos_masks, :] = local_this
         return hidden_states
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]):
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]):
         """ "
         For Qwen3 omni thinker, the prefix of each part of weights are:
 

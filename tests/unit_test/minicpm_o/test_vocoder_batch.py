@@ -101,11 +101,12 @@ class FakeCode2Wav:
 def open_runtime(
     session_ids: list[str],
     max_state_bytes_per_session: int = DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
+    max_open_sessions: int = DEFAULT_MAX_SESSIONS,
 ) -> MiniCPMOVocoderRuntime:
     runtime = MiniCPMOVocoderRuntime(
         FakeCode2Wav(),
         max_state_bytes_per_session=max_state_bytes_per_session,
-        max_open_sessions=DEFAULT_MAX_SESSIONS,
+        max_open_sessions=max_open_sessions,
     )
     for session_id in session_ids:
         runtime.open_session(session_id, reference_audio=b"voice")
@@ -174,9 +175,18 @@ def test_forward_width_follows_the_unheld_state_budget() -> None:
         request(session_id, list(range(CODEC_CHUNK_SIZE)), is_turn_start=True)
         for session_id in session_ids
     ]
-    runtime = open_runtime(session_ids)
+    runtime = open_runtime(session_ids, max_open_sessions=64)
     list(runtime.synthesize_batch(requests))
-    assert runtime.token2wav.forward_sizes == [len(session_ids)]
+    assert runtime.token2wav.forward_sizes == [CHUNK_GRAPH_MAX_STREAMS] * 6
+
+    session_ids = [str(index) for index in range(4)]
+    requests = [
+        request(session_id, list(range(CODEC_CHUNK_SIZE)), is_turn_start=True)
+        for session_id in session_ids
+    ]
+    runtime = open_runtime(session_ids, max_open_sessions=2)
+    list(runtime.synthesize_batch(requests))
+    assert runtime.token2wav.forward_sizes == [2, 2]
 
     runtime = open_runtime(session_ids, max_state_bytes_per_session=1)
     list(runtime.synthesize_batch(requests))
@@ -212,22 +222,33 @@ def test_units_finish_before_later_rounds_in_request_order() -> None:
     ]
 
 
-@pytest.mark.parametrize("capture_chunk_graphs", [True, False])
 @pytest.mark.parametrize(
-    ("max_open_sessions", "stream_counts", "forward_widths"),
+    ("max_open_sessions", "chunk_graph_max_streams", "stream_counts", "batch_sizes"),
     [
-        (1, (1,), (2,)),
-        (2, (1, 2), (2,)),
-        (6, (1, 2, 4, 6), (2,)),
-        (CHUNK_GRAPH_MAX_STREAMS, (1, 2, 4, 8), (2,)),
-        (CHUNK_GRAPH_MAX_STREAMS + 1, (1, 2, 4, 8), (2, CHUNK_GRAPH_MAX_STREAMS + 1)),
+        (1, CHUNK_GRAPH_MAX_STREAMS, (1,), (2,)),
+        (2, CHUNK_GRAPH_MAX_STREAMS, (1, 2), (2,)),
+        (6, CHUNK_GRAPH_MAX_STREAMS, (1, 2, 4, 6), (2,)),
+        (CHUNK_GRAPH_MAX_STREAMS, CHUNK_GRAPH_MAX_STREAMS, (1, 2, 4, 8), (2,)),
+        (
+            CHUNK_GRAPH_MAX_STREAMS + 1,
+            CHUNK_GRAPH_MAX_STREAMS,
+            (1, 2, 4, 8),
+            (2, CHUNK_GRAPH_MAX_STREAMS + 1),
+        ),
+        (CHUNK_GRAPH_MAX_STREAMS, 1, (1,), (2,)),
+        (CHUNK_GRAPH_MAX_STREAMS + 1, 1, (1,), (2, CHUNK_GRAPH_MAX_STREAMS + 1)),
+        (1, 0, (), (2,)),
+        (2, 0, (), (2,)),
+        (6, 0, (), (2,)),
+        (CHUNK_GRAPH_MAX_STREAMS, 0, (), (2,)),
+        (CHUNK_GRAPH_MAX_STREAMS + 1, 0, (), (2, CHUNK_GRAPH_MAX_STREAMS + 1)),
     ],
 )
 def test_warm_up_decodes_equal_and_ragged_forwards_of_every_reachable_width(
     max_open_sessions: int,
     stream_counts: tuple[int, ...],
-    forward_widths: tuple[int, ...],
-    capture_chunk_graphs: bool,
+    batch_sizes: tuple[int, ...],
+    chunk_graph_max_streams: int,
 ) -> None:
     runtime = MiniCPMOVocoderRuntime(
         FakeCode2Wav(),
@@ -253,21 +274,40 @@ def test_warm_up_decodes_equal_and_ragged_forwards_of_every_reachable_width(
         return decode(chunks)
 
     runtime.token2wav.stream_batch = recording_stream_batch
-    runtime.warm_up(b"voice", capture_chunk_graphs=capture_chunk_graphs)
+    runtime.warm_up(b"voice", chunk_graph_max_streams=chunk_graph_max_streams)
     window = CODEC_CHUNK_SIZE + PRE_LOOKAHEAD
-    if capture_chunk_graphs:
+    if stream_counts:
         assert runtime.token2wav.captured_graphs == [
             (stream_counts, (CODEC_CHUNK_SIZE * UP_RATE, (window - 1) * UP_RATE))
         ]
     else:
         assert runtime.token2wav.captured_graphs == []
     expected_forwards = []
-    for width in forward_widths:
-        expected_forwards += [
-            [(window, False, OPENED_HISTORY_FRAMES)] * width,
-            [(window, False, OPENED_HISTORY_FRAMES + 1)] * (width - 1)
-            + [(PRE_LOOKAHEAD, True, OPENED_HISTORY_FRAMES + 1)],
+    max_forward_streams = min(CHUNK_GRAPH_MAX_STREAMS, max_open_sessions)
+    for batch_size in batch_sizes:
+        forward_index_ranges = [
+            range(start, min(start + max_forward_streams, batch_size))
+            for start in range(0, batch_size, max_forward_streams)
         ]
+        expected_forwards.extend(
+            [
+                [(window, False, OPENED_HISTORY_FRAMES) for _ in index_range]
+                for index_range in forward_index_ranges
+            ]
+        )
+        expected_forwards.extend(
+            [
+                [
+                    (
+                        PRE_LOOKAHEAD if index == batch_size - 1 else window,
+                        index == batch_size - 1,
+                        OPENED_HISTORY_FRAMES + 1,
+                    )
+                    for index in index_range
+                ]
+                for index_range in forward_index_ranges
+            ]
+        )
     assert forwards == expected_forwards
     assert not runtime.sessions and not runtime.speakers
     assert runtime.token2wav.vocoder_warm_ups == []
@@ -301,6 +341,7 @@ def speech_append(
         payload=SimpleNamespace(
             data=dict(
                 text="hi",
+                delegates=[],
                 codec_tokens=codec_tokens,
                 talker_conditions=[] if is_listen else [object()],
                 is_listen=is_listen,
@@ -345,9 +386,17 @@ def test_speech_hooks_gather_peers_only_for_units_the_vocoder_runs(
     assert hooks.gathers_peers(append.payload, chunk) is gathers
 
 
-def test_speech_hooks_emit_one_voice_chunk_per_unit() -> None:
+@pytest.mark.parametrize("stream_decode_chunks", [False, True])
+def test_speech_hooks_emit_voice_chunks_for_the_correct_session(
+    stream_decode_chunks: bool,
+) -> None:
     runtime = open_runtime([])
-    hooks = speech_hooks(runtime)
+    hooks = SpeechHooks(
+        runtime,
+        b"voice",
+        gather_window_ms=DEFAULT_SPEECH_SETTINGS.gather_window_ms,
+        stream_decode_chunks=stream_decode_chunks,
+    )
     listening, speaking = SessionIdentity("listening"), SessionIdentity("speaking")
     for session_identity in (listening, speaking):
         hooks.open(session_identity, SimpleNamespace(params={}))
@@ -358,7 +407,7 @@ def test_speech_hooks_emit_one_voice_chunk_per_unit() -> None:
         speech_append(
             speaking,
             speaking_chunks,
-            codec_tokens=list(range(CODEC_CHUNK_SIZE)),
+            codec_tokens=list(range(2 * CODEC_CHUNK_SIZE)),
             is_listen=False,
         ),
     ]
@@ -367,13 +416,41 @@ def test_speech_hooks_emit_one_voice_chunk_per_unit() -> None:
 
     assert payloads == [append.payload for append in appends]
     assert [chunk.payload["pcm"] for chunk in listening_chunks] == [b""]
-    (voice,) = speaking_chunks
-    decoded = [SILENCE_TOKEN_ID] * SILENCE_PREFIX_LENGTH + SPEAKING_TOKENS
-    decoded_pcm = np.array(decoded + [OPENED_HISTORY_FRAMES, 0], dtype="<i2")
-    assert voice.payload["pcm"] == decoded_pcm.tobytes()
-    assert voice.duration_ms == decoded_pcm.size * 1000 / OUTPUT_SAMPLE_RATE
-    assert voice.payload["is_speech_cut"] is False
-    assert runtime.token2wav.forward_sizes == [1]
+    assert not listening_chunks[0].payload["is_partial_unit"]
+    first_round_pcm = np.array(
+        [SILENCE_TOKEN_ID] * SILENCE_PREFIX_LENGTH
+        + SPEAKING_TOKENS
+        + [OPENED_HISTORY_FRAMES, 0],
+        dtype="<i2",
+    )
+    final_round_pcm = np.array(
+        list(range(CODEC_CHUNK_SIZE - PRE_LOOKAHEAD, 2 * CODEC_CHUNK_SIZE))
+        + [OPENED_HISTORY_FRAMES + 1, 0],
+        dtype="<i2",
+    )
+    decoded_pcm = np.concatenate((first_round_pcm, final_round_pcm))
+    if stream_decode_chunks:
+        assert [chunk.payload["is_partial_unit"] for chunk in speaking_chunks] == [
+            True,
+            False,
+        ]
+        assert [chunk.payload["pcm"] for chunk in speaking_chunks] == [
+            first_round_pcm.tobytes(),
+            final_round_pcm.tobytes(),
+        ]
+    else:
+        assert len(speaking_chunks) == 1
+        assert not speaking_chunks[0].payload["is_partial_unit"]
+    assert (
+        b"".join(chunk.payload["pcm"] for chunk in speaking_chunks)
+        == decoded_pcm.tobytes()
+    )
+    assert sum(chunk.duration_ms for chunk in speaking_chunks) == pytest.approx(
+        decoded_pcm.size * 1000 / OUTPUT_SAMPLE_RATE
+    )
+    assert "".join(chunk.payload["text"] for chunk in speaking_chunks) == "hi"
+    assert all(not chunk.payload["is_speech_cut"] for chunk in speaking_chunks)
+    assert runtime.token2wav.forward_sizes == [1, 1]
 
 
 def run_speech_stage(
@@ -396,6 +473,7 @@ def run_speech_stage(
             append = message(f"{session_id}{seq}", "append", session_id, seq)
             append.data.data = dict(
                 text=session_id,
+                delegates=[],
                 codec_tokens=list(range(100 * offset, 100 * offset + talker_tokens)),
                 talker_conditions=[object()],
                 is_listen=False,
@@ -491,24 +569,31 @@ def test_speech_hooks_stamp_voice_chunks_with_the_reply_turn(
 def test_speech_after_the_model_ends_its_turn_stays_in_that_turn_until_a_new_reply_closes_it() -> (
     None
 ):
-    """The talker's speech in units after the model ended its turn was never vocoded, and a new reply that cut it left the old reply open with the old turn's audio state."""
+    """The talker's speech in units after the model ended its turn was never vocoded, and a new reply that cut it left the old reply open with the old turn's audio state, or put the tasks of the new reply's first unit on the old turn's end instead of that unit's own chunk."""
     hooks = speech_hooks(open_runtime([]))
     session_identity = SessionIdentity("s")
     hooks.open(session_identity, SimpleNamespace(params={}))
     chunks: list[TimedChunk] = []
     new_reply_tokens = list(range(100, 100 + CODEC_CHUNK_SIZE))
     units = [
-        (SPEAKING_TOKENS, False, True, False),
-        (SPEAKING_TOKENS, False, False, False),
-        (SPEAKING_TOKENS, True, False, False),
-        (new_reply_tokens, False, True, True),
+        (SPEAKING_TOKENS, False, True, False, []),
+        (SPEAKING_TOKENS, False, False, False, []),
+        (SPEAKING_TOKENS, True, False, False, []),
+        (new_reply_tokens, False, True, True, ["weather in Nanjing"]),
     ]
-    for codec_tokens, is_listen, speech_turn_start, ends_previous_turn in units:
+    for (
+        codec_tokens,
+        is_listen,
+        speech_turn_start,
+        ends_previous_turn,
+        delegates,
+    ) in units:
         append = speech_append(
             session_identity, chunks, codec_tokens=codec_tokens, is_listen=is_listen
         )
         append.payload.data["speech_turn_start"] = speech_turn_start
         append.payload.data["ends_previous_turn"] = ends_previous_turn
+        append.payload.data["delegates"] = delegates
         hooks.append_batch([append])
     fresh_hooks = speech_hooks(open_runtime([]))
     fresh_hooks.open(session_identity, SimpleNamespace(params={}))
@@ -536,3 +621,5 @@ def test_speech_after_the_model_ends_its_turn_stays_in_that_turn_until_a_new_rep
     ]
     assert chunks[3].payload["is_speech_cut"] is True
     assert chunks[4].payload["pcm"] == fresh_chunks[0].payload["pcm"]
+    assert [chunk.payload["delegates"] for chunk in chunks[:4]] == [[]] * 4
+    assert chunks[4].payload["delegates"] == ["weather in Nanjing"]

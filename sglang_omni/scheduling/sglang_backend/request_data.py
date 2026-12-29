@@ -91,7 +91,11 @@ class SGLangARRequestData(ARRequestData):
     # note (Junnan Li): The bridge binds unit-relative spans to retained session history.
     unit_embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
     session_embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
+    # note (MayDomine): Canvas positions of the unit's own prompt tokens, relative to its start; the bridge offsets them onto the session positions.
+    unit_mrope_positions: torch.Tensor | None = None
     session_history_length: int = 0
+    # Note (Junnan Li): Set by SessionPrefillAdder on each admission attempt of a session unit.
+    kv_admission_refused: bool = False
     synced: bool = False
     generation_steps: int = 0
     # Output tokens already handed to the runner and stream builder under
@@ -105,6 +109,7 @@ class SGLangARRequestData(ARRequestData):
     top_k: int = -1
     repetition_penalty: float = 1.0
     input_embeds_are_projected: bool = False
+    code_predictor_do_sample: bool = True
     stage_payload: StagePayload | None = None
     talker_model_inputs: dict[str, object] = field(default_factory=dict)
     pending_feedback_queue: collections.deque[torch.Tensor] = field(
@@ -123,6 +128,9 @@ class SGLangARRequestData(ARRequestData):
     tts_pad_embed: torch.Tensor | None = None
     tts_eos_embed: torch.Tensor | None = None
     thinker_chunks_done: bool = True
+    # Rows that enter the waiting queue right behind this request, such as a guidance twin. A companion row only serves the request it follows: it streams nothing and sends no result.
+    companion_rows: tuple["SGLangARRequestData", ...] = ()
+    is_companion_row: bool = False
 
 
 class ThinkerRequest(Req):

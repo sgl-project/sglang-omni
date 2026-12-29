@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from textwrap import dedent
 
 import pytest
 import torch
@@ -296,6 +297,47 @@ print("cpu round trip ok")
     )
     assert result.returncode == 0, result.stderr[-2000:]
     assert "cpu round trip ok" in result.stdout
+
+
+@pytest.mark.parametrize("entry_point", ["serialize", "deserialize"])
+def test_ipc_serializer_preserves_cpu_tensor_reductions(entry_point: str) -> None:
+    """Explicit IPC calls must not break subsequent CPU tensor queue transfers."""
+    script = dedent(
+        """
+        import pickle
+        import sys
+        from multiprocessing.reduction import ForkingPickler
+
+        import torch
+
+        from sglang_omni.utils.ipc_weights import SglangIpcSerializer
+
+        if sys.argv[1] == "serialize":
+            SglangIpcSerializer.serialize({})
+        else:
+            SglangIpcSerializer.deserialize(pickle.dumps({}))
+
+        tensor = torch.arange(6).view(2, 3)
+        restored = pickle.loads(ForkingPickler.dumps(tensor))
+        assert torch.equal(restored, tensor)
+        assert restored.shape == tensor.shape
+        assert restored.device.type == "cpu"
+        """
+    )
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if name
+        not in (ipc_weights.ENV_WEIGHT_SHARE, ipc_weights.ENV_WEIGHT_SHARE_COMPAT)
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", script, entry_point],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env=environment,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_validate_weight_share_architecture_allows_and_rejects():

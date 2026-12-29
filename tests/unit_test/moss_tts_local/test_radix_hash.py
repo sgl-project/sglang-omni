@@ -25,7 +25,7 @@ requires_cuda = pytest.mark.skipif(
 
 
 def continuing_rows(codes: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """[B, 13] rows: slot id in channel 0, ``codes`` in channels 1..12."""
+    """[B, 13] rows: slot id in channel 0, codes in channels 1..12."""
     b = codes.shape[0]
     rows = torch.empty((b, N_CHANNELS), dtype=torch.long)
     rows[:, 0] = SLOT_ID

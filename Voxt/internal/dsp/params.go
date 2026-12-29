@@ -14,9 +14,13 @@ const minDB = -120.0
 // Levels are dBFS, gains dB.
 type Params struct {
 	// HighPassOff and LevelOff turn one stage off (troubleshooting; the
-	// settings have one switch for both).
-	HighPassOff, LevelOff bool
-	HighPassHz            float64 // the high-pass corner: 80
+	// settings have one switch for both). DenoiseOff disables the automatic
+	// SNR-gated neural denoiser (default false = automatic).
+	HighPassOff, LevelOff, DenoiseOff bool
+	HighPassHz                        float64 // the high-pass corner: 80
+	// DenoiseMaxWet caps the Observation Addition neural wet mix in noisy
+	// environments (0 = gtcrn default 0.50).
+	DenoiseMaxWet float64
 	// TargetDB is the speech level (the RMS of its frames) a quiet voice
 	// is raised to, by at most MaxGainDB: -23 and 12. Speech louder than
 	// LoudDB is lowered to it, by at most MaxCutDB: -12 and 6. Speech in
@@ -120,9 +124,11 @@ func (p Params) GainFor(speechDB, floorDB, peakDB float64) float64 {
 
 // Report says what the processing did.
 type Report struct {
-	HighPass bool    // the high-pass filter ran
-	Level    bool    // the level stage ran
-	GainDB   float64 // the gain on the speech (a stream: at its end)
+	HighPass      bool    // the high-pass filter ran
+	Denoise       bool    // the adaptive neural denoiser was active (wet > 0)
+	DenoiseWetMix float64 // Observation Addition wet mix applied (0 = bypassed)
+	Level         bool    // the level stage ran
+	GainDB        float64 // the gain on the speech (a stream: at its end)
 	// MinGainDB and MaxGainDB are the extremes a stream's gain took after
 	// it heard speech (a file: GainDB).
 	MinGainDB, MaxGainDB float64

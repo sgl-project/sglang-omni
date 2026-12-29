@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 import torch
+from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.sampler import Sampler
 from sglang.srt.runtime_context import get_context, get_parallel
@@ -81,6 +82,71 @@ def test_talker_overlap_mode_reaches_worker_construction(
     )
 
 
+@pytest.mark.parametrize(
+    (
+        "session_mode",
+        "tp_size",
+        "speculative_algorithm",
+        "disable_decode_graph",
+        "needs_host_lengths",
+        "rejects",
+    ),
+    [
+        pytest.param(False, 1, None, False, False, True, id="batch"),
+        pytest.param(True, 2, None, False, False, True, id="tensor-parallel"),
+        pytest.param(True, 1, "DSPARK", False, False, True, id="speculative"),
+        pytest.param(True, 1, None, False, False, False, id="native-single-rank"),
+        pytest.param(False, 1, None, True, False, False, id="eager"),
+        pytest.param(False, 1, None, False, True, False, id="host-lengths"),
+    ],
+)
+def test_npu_talker_rejects_unsupported_device_length_graphs_before_loading(
+    monkeypatch: pytest.MonkeyPatch,
+    session_mode: bool,
+    tp_size: int,
+    speculative_algorithm: str | None,
+    disable_decode_graph: bool,
+    needs_host_lengths: bool,
+    rejects: bool,
+) -> None:
+    server_args = SimpleNamespace(
+        disable_cuda_graph=disable_decode_graph,
+        tp_size=tp_size,
+        speculative_algorithm=speculative_algorithm,
+        cuda_graph_config=SimpleNamespace(
+            prefill=SimpleNamespace(backend=CudaGraphBackend.DISABLED)
+        ),
+    )
+    monkeypatch.setattr(bootstrap_module.current_platform, "is_npu", lambda: True)
+    monkeypatch.setattr(
+        "sglang_omni.vendor.sglang.server_args.override_server_args",
+        Mock(spec=override_server_args),
+    )
+    create_infrastructure = Mock(
+        spec=create_sglang_infrastructure,
+        side_effect=RuntimeError("worker construction reached"),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
+        create_infrastructure,
+    )
+
+    error_type = ValueError if rejects else RuntimeError
+    error_message = (
+        "SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS=0"
+        if rejects
+        else "worker construction reached"
+    )
+    with (
+        envs.SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS.override(needs_host_lengths),
+        pytest.raises(error_type, match=error_message),
+    ):
+        bootstrap_module.create_talker_scheduler(
+            server_args, session_mode=session_mode, enable_async_decode=False
+        )
+    assert create_infrastructure.called is not rejects
+
+
 def make_talker_request(
     index: int, penalty: float, sampling_params: SamplingParams
 ) -> SimpleNamespace:
@@ -95,8 +161,8 @@ def make_talker_request(
 
 
 @pytest.mark.parametrize("greedy", [False, True])
-def test_talker_speculation_refuses_only_sampled_request_seeds(greedy: bool) -> None:
-    """The rejection sampler has no request-seeded random stream."""
+def test_talker_speculation_admits_request_seeds(greedy: bool) -> None:
+    """Sampled codec requests with a seed can enter speculative verification."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = SpeculativeAlgorithm.DSPARK
@@ -108,11 +174,7 @@ def test_talker_speculation_refuses_only_sampled_request_seeds(greedy: bool) -> 
         return_hidden_states=False,
     )
     request_data = SimpleNamespace(return_logprob=False)
-    error = scheduler.speculative_request_error(request, request_data)
-    if greedy:
-        assert error is None
-    else:
-        assert "seed" in error
+    assert scheduler.speculative_request_error(request, request_data) is None
 
 
 def suppress_one_token(
@@ -339,14 +401,28 @@ def test_npu_sampling_skips_capture_with_decode_graphs_enabled(
     capture.assert_not_called()
 
 
-def test_reset_keeps_the_seeds_of_deterministic_inference() -> None:
+@pytest.mark.parametrize("is_builder_filled", [False, True])
+def test_reset_keeps_only_the_seeds_of_deterministic_inference(
+    is_builder_filled: bool,
+) -> None:
+    """A user seed in the batch makes the talker sample from raw and per-process seeds."""
     state = TalkerSlotState.allocate(
         SLOT_COUNT, VOCAB_SIZE, CODEC_EOS_ID, torch.device("cpu")
     )
-    requests = [make_talker_request(row, 1.0, SamplingParams()) for row in range(2)]
+    requests = [
+        make_talker_request(
+            row,
+            1.0,
+            SamplingParams(
+                sampling_seed=SEED if is_builder_filled and row == 0 else None
+            ),
+        )
+        for row in range(2)
+    ]
     rows = torch.tensor([3, 8])
     sampling_info = SimpleNamespace(
         sampling_seed=torch.tensor([42, 42]),
+        rows_with_seed=[True, False] if is_builder_filled else None,
         temperatures=torch.ones(len(requests), 1),
         top_ps=torch.ones(len(requests)),
         top_ks=torch.full((len(requests),), VOCAB_SIZE),
@@ -360,7 +436,13 @@ def test_reset_keeps_the_seeds_of_deterministic_inference() -> None:
         torch.zeros(len(requests), VOCAB_SIZE, dtype=torch.bool),
     )
 
-    assert state.seeds[rows].tolist() == [42, 42]
+    if is_builder_filled:
+        assert state.seeds[rows].tolist() == [
+            SEED,
+            rank_shared_unseeded_sampling_seed(requests[1], 1),
+        ]
+    else:
+        assert state.seeds[rows].tolist() == [42, 42]
 
 
 def test_a_reused_slot_penalizes_only_its_own_request_window() -> None:

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.managers.schedule_batch import MultimodalInputs
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 
 from sglang_omni.models.qwen3_asr import mrope_fast_path
@@ -29,10 +30,10 @@ def upstream(monkeypatch):
 def mm_input(prompt_len: int, *, delta: int = 0, degenerate: bool = True):
     """Mirror what request_builders constructs for a Qwen3-ASR request."""
     positions = torch.arange(prompt_len, dtype=torch.long)
-    mm = SimpleNamespace(
+    mm = MultimodalInputs(
+        mm_items=[],
         mrope_positions=positions.unsqueeze(0).expand(3, -1).clone(),
         mrope_position_delta=torch.tensor([[delta]], dtype=torch.long),
-        mrope_position_delta_repeated_cache=None,
     )
     if degenerate:
         setattr(mm, mrope_fast_path.DEGENERATE_MROPE_FLAG, True)

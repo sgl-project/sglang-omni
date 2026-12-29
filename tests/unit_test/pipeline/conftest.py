@@ -9,7 +9,11 @@ from contextlib import asynccontextmanager
 import pytest
 import pytest_asyncio
 
-from tests.unit_test.fixtures.cascade_backends import backends  # noqa: F401
+from tests.unit_test.fixtures.cascade_backends import (  # noqa: F401
+    backends,
+    failing_realtime_transcription_server,
+    tentative_tts_events,
+)
 from tests.unit_test.fixtures.session_pipeline import (
     PipelineResources,
     event_log,

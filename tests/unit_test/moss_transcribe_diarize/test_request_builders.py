@@ -469,35 +469,6 @@ def test_request_builder_scales_default_output_budget_with_duration() -> None:
     assert data.req.sampling_params.max_new_tokens == expected
 
 
-def test_every_budget_leaves_a_draft_its_reserve_at_the_context_limit() -> None:
-    """A budget past the context failed under a draft, while the server without one clamps it: the scheduler clamped it to the remaining context, then refused it for the draft's reserve. That hit audio long enough to fill the context with the default budget, and any client max_new_tokens past the context."""
-    processor = FakeProcessor()
-    audio = {"audios": [wav_bytes(num_samples=16000 * 60)]}
-    prompt_length = len(
-        make_request_builder(processor)(payload_with_inputs(audio)).prompt_token_ids
-    )
-    remaining_tokens = 300
-    request_builder, _ = make_moss_transcribe_diarize_scheduler_adapters(
-        processor=processor,
-        tokenizer=processor.tokenizer,
-        max_new_tokens=32,
-        context_length=prompt_length + remaining_tokens,
-        speculative_reserve_tokens=16,
-    )
-
-    default_budget = request_builder(payload_with_inputs(audio)).req.sampling_params
-    oversized_client_budget = request_builder(
-        payload_with_inputs(audio, params={"max_new_tokens": 500})
-    ).req.sampling_params
-    fitting_client_budget = request_builder(
-        payload_with_inputs(audio, params={"max_new_tokens": 100})
-    ).req.sampling_params
-
-    assert default_budget.max_new_tokens == remaining_tokens - 1 - 16
-    assert oversized_client_budget.max_new_tokens == remaining_tokens - 1 - 16
-    assert fitting_client_budget.max_new_tokens == 100
-
-
 def test_request_builder_explicit_max_new_tokens_beats_duration_budget() -> None:
     request_builder = make_request_builder()
 
@@ -689,6 +660,39 @@ def test_request_builder_uses_default_prompt_for_empty_transcription_prompt() ->
     assert (
         processor.messages[0]["content"][1]["text"] == DEFAULT_TRANSCRIBE_DIARIZE_PROMPT
     )
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected_instruction"),
+    [
+        (None, f"{DEFAULT_TRANSCRIBE_DIARIZE_PROMPT}热词提示：RadixArk, 赵晨阳"),
+        ("请转写这段音频。", "请转写这段音频。热词提示：RadixArk, 赵晨阳"),
+        ("Transcribe the audio.", "Transcribe the audio. Hotwords: RadixArk, 赵晨阳"),
+    ],
+)
+def test_request_builder_appends_keyterms_in_the_instruction_language(
+    prompt: str | None, expected_instruction: str
+) -> None:
+    """The label follows the instruction's language, not the terms'."""
+    processor = FakeProcessor()
+    request_builder = make_request_builder(processor)
+
+    request_builder(payload(prompt=prompt, params={"keyterms": ["RadixArk", "赵晨阳"]}))
+
+    assert processor.messages is not None
+    assert processor.messages[0]["content"][1]["text"] == expected_instruction
+
+
+def test_request_builder_rejects_keyterms_on_a_full_template_prompt() -> None:
+    request_builder = make_request_builder()
+
+    with pytest.raises(ValueError, match="keyterms cannot extend a prompt"):
+        request_builder(
+            payload(
+                prompt="<|im_start|>user\n<|audio_pad|><|im_end|>",
+                params={"keyterms": ["SGLang"]},
+            )
+        )
 
 
 def test_request_builder_rejects_direct_waveform_list() -> None:

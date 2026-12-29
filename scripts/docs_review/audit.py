@@ -14,9 +14,12 @@ from scripts.docs_review.models import (
     CheckStatus,
     CheckView,
     Finding,
-    ReviewBundle,
+    ReviewChanges,
 )
-from scripts.docs_review.policy import CONTRIBUTOR_CHECKLIST, PERFORMANCE_EVIDENCE
+
+POLICY_VERSION = "2026-12-14.1"
+CONTRIBUTOR_CHECKLIST = "CONTRIBUTOR_CHECKLIST"
+PERFORMANCE_EVIDENCE = "PERFORMANCE_EVIDENCE"
 
 CHECKLIST_HEADING = "## Contributor checklist"
 PERFORMANCE_CLAIM = re.compile(
@@ -50,10 +53,10 @@ PERFORMANCE_DETAIL_FIELDS = (
 )
 
 
-def audit_bundle(bundle: ReviewBundle) -> list[Finding]:
+def audit_changes(changes: ReviewChanges, pull_request_text: str) -> list[Finding]:
     findings: list[Finding] = []
-    if bundle.reviewed_paths:
-        findings.extend(audit_checklist(bundle))
+    if changes.reviewed_paths:
+        findings.extend(audit_checklist(changes, pull_request_text))
     else:
         pass
     return findings
@@ -92,13 +95,13 @@ def parse_checklist(pull_request_text: str) -> dict[str, str] | None:
     return fields
 
 
-def audit_checklist(bundle: ReviewBundle) -> list[Finding]:
-    fields = parse_checklist(bundle.pull_request_text)
+def audit_checklist(changes: ReviewChanges, pull_request_text: str) -> list[Finding]:
+    fields = parse_checklist(pull_request_text)
     findings: list[Finding] = []
     if fields is None:
         findings.append(
             checklist_finding(
-                bundle,
+                changes,
                 "Contributor checklist is missing.",
                 "A maintainer cannot see what the author reviewed or ran.",
                 "Paste the contributor checklist from CONTRIBUTING.md. This is a follow-up, not a rejection.",
@@ -115,7 +118,7 @@ def audit_checklist(bundle: ReviewBundle) -> list[Finding]:
     if missing:
         findings.append(
             checklist_finding(
-                bundle,
+                changes,
                 f"Contributor checklist is missing {', '.join(missing)}.",
                 "A maintainer cannot tell what was reviewed or measured.",
                 "Fill in the missing checklist fields. This is a follow-up, not a rejection.",
@@ -127,7 +130,7 @@ def audit_checklist(bundle: ReviewBundle) -> list[Finding]:
     if reviewed and reviewed.lower() != "yes":
         findings.append(
             checklist_finding(
-                bundle,
+                changes,
                 "The author has not confirmed that they reviewed the final diff.",
                 "The confirmation is self-reported, and this one is not yes.",
                 "Read the final diff and set Reviewed the final diff to yes. This is not a rejection.",
@@ -135,8 +138,8 @@ def audit_checklist(bundle: ReviewBundle) -> list[Finding]:
         )
     else:
         pass
-    if performance_details_required(fields, bundle.added_documentation_text):
-        findings.extend(audit_performance(bundle, fields))
+    if performance_details_required(fields, changes.added_documentation_text):
+        findings.extend(audit_performance(changes, fields))
     else:
         pass
     return findings
@@ -162,7 +165,7 @@ def performance_details_required(fields: dict[str, str], added_text: str) -> boo
         return True
 
 
-def audit_performance(bundle: ReviewBundle, fields: dict[str, str]) -> list[Finding]:
+def audit_performance(changes: ReviewChanges, fields: dict[str, str]) -> list[Finding]:
     findings: list[Finding] = []
     missing = [
         field_name
@@ -172,7 +175,7 @@ def audit_performance(bundle: ReviewBundle, fields: dict[str, str]) -> list[Find
     if missing:
         findings.append(
             performance_finding(
-                bundle,
+                changes,
                 f"Performance claim is missing comparable evidence: {', '.join(missing)}.",
                 "A reader cannot tell whether the numbers are comparable.",
                 "Add the missing before/after measurements. This is a follow-up, not a rejection.",
@@ -184,7 +187,7 @@ def audit_performance(bundle: ReviewBundle, fields: dict[str, str]) -> list[Find
     if comparable.lower() == "no":
         findings.append(
             performance_finding(
-                bundle,
+                changes,
                 "Performance conditions are not comparable.",
                 "Before and after numbers from different conditions are not a speedup.",
                 "Rerun both sides on the same hardware, model, dataset, and load.",
@@ -192,7 +195,7 @@ def audit_performance(bundle: ReviewBundle, fields: dict[str, str]) -> list[Find
         )
     else:
         pass
-    if SPEECH_WORKLOAD.search(bundle.added_documentation_text):
+    if SPEECH_WORKLOAD.search(changes.added_documentation_text):
         dataset = fields.get("Dataset", "")
         baseline_choice = fields.get("Baseline choice", "")
         if "seedtts" in dataset.lower() or baseline_choice:
@@ -200,7 +203,7 @@ def audit_performance(bundle: ReviewBundle, fields: dict[str, str]) -> list[Find
         else:
             findings.append(
                 performance_finding(
-                    bundle,
+                    changes,
                     "Speech performance evidence does not use the SeedTTS baseline and does not explain the choice.",
                     "Speech numbers are not comparable to the repository baseline.",
                     "Use SeedTTS or fill in Baseline choice.",
@@ -249,25 +252,27 @@ def interpret_check(check: CheckRecord, head_commit_sha: str) -> CheckView:
 
 
 def checklist_finding(
-    bundle: ReviewBundle, claim: str, impact: str, suggested_fix: str
+    changes: ReviewChanges, claim: str, impact: str, suggested_fix: str
 ) -> Finding:
-    return anchored_finding(bundle, CONTRIBUTOR_CHECKLIST, claim, impact, suggested_fix)
+    return anchored_finding(
+        changes, CONTRIBUTOR_CHECKLIST, claim, impact, suggested_fix
+    )
 
 
 def performance_finding(
-    bundle: ReviewBundle, claim: str, impact: str, suggested_fix: str
+    changes: ReviewChanges, claim: str, impact: str, suggested_fix: str
 ) -> Finding:
-    return anchored_finding(bundle, PERFORMANCE_EVIDENCE, claim, impact, suggested_fix)
+    return anchored_finding(changes, PERFORMANCE_EVIDENCE, claim, impact, suggested_fix)
 
 
 def anchored_finding(
-    bundle: ReviewBundle,
+    changes: ReviewChanges,
     rule_id: str,
     claim: str,
     impact: str,
     suggested_fix: str,
 ) -> Finding:
-    file_path, quote = citation_anchor(bundle)
+    file_path, quote = changes.anchor_file_path, changes.anchor_quote
     return Finding(
         rule_id=rule_id,
         file_path=file_path,
@@ -284,20 +289,3 @@ def anchored_finding(
         change_relation="introduced",
         certainty="supported",
     )
-
-
-def citation_anchor(bundle: ReviewBundle) -> tuple[str, str]:
-    for collected in bundle.files:
-        if (
-            collected.file_path in bundle.reviewed_paths
-            and collected.content.splitlines()
-        ):
-            return collected.file_path, collected.content.splitlines()[0]
-        else:
-            pass
-    for collected in bundle.files:
-        if collected.file_path == "scope.txt" and collected.content.splitlines():
-            return collected.file_path, collected.content.splitlines()[0]
-        else:
-            pass
-    return "scope.txt", "No documentation files in scope."

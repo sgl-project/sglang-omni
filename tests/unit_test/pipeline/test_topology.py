@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for process topology planning.
 
-Which OS process a stage runs in is plain configuration: the ``process``
-field, set in the model's config class, a config file's ``stages:`` mapping,
-or a dotted flag (``--vocoder.process vocoder``). These tests pin the
+Which OS process a stage runs in is plain configuration: the process
+field, set in the model's config class, a config file's stages: mapping,
+or a dotted flag (--vocoder.process vocoder). These tests pin the
 planning rules: process declarations, TP rank process naming, and the
 per-GPU memory budgets that sharing a GPU requires.
 """

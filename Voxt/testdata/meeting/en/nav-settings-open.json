@@ -2,124 +2,141 @@
   "name": "nav-settings-open",
   "kind": "shell-nav",
   "shell_nav": {
+    "footer": [
+      {
+        "path": "/settings",
+        "title": "Settings",
+        "keys": "⌘,",
+        "selected": false
+      }
+    ],
     "groups": [
       {
         "id": "",
         "pages": [
           {
-            "path": "/home",
-            "title": "Home",
-            "keys": "⌘1",
-            "selected": false
-          },
-          {
-            "path": "/history",
-            "title": "History",
-            "keys": "⌘2",
+            "path": "/dictionary",
+            "title": "Back",
             "selected": false
           }
         ]
       },
       {
-        "id": "Features",
+        "id": "settings-general",
+        "pages": [
+          {
+            "path": "/settings/general",
+            "title": "General",
+            "selected": true
+          },
+          {
+            "path": "/settings/shortcuts",
+            "title": "Shortcuts",
+            "selected": false
+          },
+          {
+            "path": "/settings/languages",
+            "title": "Languages",
+            "selected": false
+          },
+          {
+            "path": "/settings/appearance",
+            "title": "Appearance",
+            "selected": false
+          }
+        ]
+      },
+      {
+        "id": "settings-transcribe",
         "title": "Features",
         "pages": [
           {
-            "path": "/transcribe",
+            "path": "/settings/transcribe",
             "title": "Transcribe",
-            "keys": "⌘3",
             "selected": false
           },
           {
-            "path": "/translate",
+            "path": "/settings/translate",
             "title": "Translate",
-            "keys": "⌘4",
             "selected": false
           },
           {
-            "path": "/rewrite",
+            "path": "/settings/rewrite",
             "title": "Rewrite",
-            "keys": "⌘5",
             "selected": false
           },
           {
-            "path": "/notes",
-            "title": "Notes",
-            "selected": false
-          },
-          {
-            "path": "/meetings",
+            "path": "/settings/meetings",
             "title": "Meetings",
             "selected": false
+          }
+        ]
+      },
+      {
+        "id": "settings-how-it-works",
+        "title": "ASR and LLM",
+        "pages": [
+          {
+            "path": "/settings/how-it-works",
+            "title": "How it works",
+            "selected": false
           },
           {
-            "path": "/app-enhancement",
-            "title": "App enhancement",
-            "keys": "⌘6",
+            "path": "/settings/audio",
+            "title": "Microphone and sound",
+            "selected": false
+          },
+          {
+            "path": "/settings/models",
+            "title": "Models",
+            "selected": false
+          },
+          {
+            "path": "/settings/app-enhancement",
+            "title": "App rules",
+            "selected": false
+          },
+          {
+            "path": "/settings/experiments",
+            "title": "Experiments",
             "selected": false
           }
         ]
       },
       {
-        "id": "Resources",
-        "title": "Resources",
+        "id": "settings-privacy",
+        "title": "Your data",
         "pages": [
           {
-            "path": "/dictionary",
-            "title": "Dictionary",
+            "path": "/settings/privacy",
+            "title": "Privacy",
             "selected": false
           },
           {
-            "path": "/snippets",
-            "title": "Snippets",
+            "path": "/settings/storage",
+            "title": "History and storage",
             "selected": false
           }
         ]
       },
       {
-        "id": "System",
-        "title": "System",
+        "id": "settings-permissions",
+        "title": "This Mac",
         "pages": [
           {
-            "path": "/logs",
-            "title": "Logs",
+            "path": "/settings/permissions",
+            "title": "Permissions",
             "selected": false
           },
           {
-            "path": "/settings",
-            "title": "Settings",
+            "path": "/settings/about",
+            "title": "About",
             "selected": false
           }
         ]
       }
     ],
     "current": "/dictionary",
-    "shortcut_pages": [
-      {
-        "path": "/home",
-        "num": 1
-      },
-      {
-        "path": "/history",
-        "num": 2
-      },
-      {
-        "path": "/transcribe",
-        "num": 3
-      },
-      {
-        "path": "/translate",
-        "num": 4
-      },
-      {
-        "path": "/rewrite",
-        "num": 5
-      },
-      {
-        "path": "/app-enhancement",
-        "num": 6
-      }
-    ],
     "settings": {
       "path": "/settings",
       "title": "Settings",

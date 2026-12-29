@@ -176,6 +176,40 @@ def test_custom_voice_batch_validates_each_item_before_io(
     load.assert_not_called()
 
 
+def test_batch_speech_voxcpm_controls() -> None:
+    """Batch speech dropped shared VoxCPM controls and treated True as one solver step."""
+    client_impl = RecordingBatchSpeechClient()
+    defaults = dict(
+        cfg_value=1.3, inference_timesteps=4, min_len=2, streaming_prefix_len=3
+    )
+    overrides = dict(
+        cfg_value=0, inference_timesteps=10, min_len=0, streaming_prefix_len=1
+    )
+    with TestClient(create_app(client_impl, model_name="voxcpm2")) as client:
+        response = client.post(
+            "/v1/audio/speech/batch",
+            json={
+                **defaults,
+                "items": [
+                    {"input": "first"},
+                    {"input": "second", **overrides},
+                    {"input": "invalid", "inference_timesteps": True},
+                ],
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert (
+        response.json()["results"][2]["error"]["param"] == "items.2.inference_timesteps"
+    )
+    controls = {
+        request.prompt: request.metadata["tts_params"]
+        for request in client_impl.requests
+    }
+    assert controls.keys() == {"first", "second"}
+    assert defaults.items() <= controls["first"].items()
+    assert overrides.items() <= controls["second"].items()
+
+
 def test_batch_speech_preserves_order_and_item_errors() -> None:
     client_impl = RecordingBatchSpeechClient()
     client = TestClient(

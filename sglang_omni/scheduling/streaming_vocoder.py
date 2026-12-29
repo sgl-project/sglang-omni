@@ -1,31 +1,31 @@
 # SPDX-License-Identifier: Apache-2.0
 """Streaming vocoder scheduler base.
 
-``StreamingVocoderBase`` owns the request-local streaming-vocoder lifecycle
+StreamingVocoderBase owns the request-local streaming-vocoder lifecycle
 shared by model schedulers:
 
 - per-request state registry: created on first chunk/payload via
-  ``create_stream_state``, popped by ``clear_stream_state``
-- ``is_streaming_payload`` = ``bool(params["stream"])`` with params validation
+  create_stream_state, popped by clear_stream_state
+- is_streaming_payload = bool(params["stream"]) with params validation
 - the chunk validation scaffold (metadata dict / modality / stream flag /
-  tensor type) with per-request contract latching via ``latch_stream_contract``
+  tensor type) with per-request contract latching via latch_stream_contract
 - threshold-accumulate -> decode-delta -> emit ordering, wrapping waveforms in
-  ``OutgoingMessage(type="stream", metadata={"modality": "audio"})``
-- request-level ``initial_codec_chunk_frames`` resolution
-- ``on_stream_done`` sequencing: flush remainder -> final stream chunk ->
+  OutgoingMessage(type="stream", metadata={"modality": "audio"})
+- request-level initial_codec_chunk_frames resolution
+- on_stream_done sequencing: flush remainder -> final stream chunk ->
   terminal result -> state cleared
-- whole-utterance ``fallback_full_decode`` when nothing was emitted
-- abort and scheduler stop -> ``release_stream_resources`` -> state pop; late
+- whole-utterance fallback_full_decode when nothing was emitted
+- abort and scheduler stop -> release_stream_resources -> state pop; late
   chunks for aborted/cleared request ids are dropped and never recreate state
-- opt-in cross-request coalescing (``can_batch_stream_chunks``) through
-  ``select_step_participants`` / ``build_step_plan`` / ``run_step`` /
-  ``on_step_failure``; a failed step errors and aborts all its participants,
-  and chunk delivery is batch-only (direct ``on_stream_chunk`` is rejected)
+- opt-in cross-request coalescing (can_batch_stream_chunks) through
+  select_step_participants / build_step_plan / run_step /
+  on_step_failure; a failed step errors and aborts all its participants,
+  and chunk delivery is batch-only (direct on_stream_chunk is rejected)
 
 Models own cursor math, buffers, codec invocation/sessions, CUDA-graph
 handling, and result shapes through the hooks. The base adds no locking of its
 own beyond the inherited scheduler locks: subclasses that share codec state
-across threads keep their own ``state_lock`` discipline.
+across threads keep their own state_lock discipline.
 """
 
 from __future__ import annotations
@@ -126,19 +126,19 @@ class StreamingVocoderBase(
     """Template-method base for streaming vocoder schedulers.
 
     The base owns the lifecycle skeleton; subclasses implement the abstract
-    hooks (``create_stream_state``, ``validate_chunk``, ``ingest``,
-    ``decode_delta``, ``final_result_data``) and optionally the contract
+    hooks (create_stream_state, validate_chunk, ingest,
+    decode_delta, final_result_data) and optionally the contract
     latch, fallback, resource-release, serving-lifecycle, and coalescing
-    hooks. Non-streaming requests use ``compute_fn`` / ``batch_compute_fn``
-    exactly like :class:`StreamingSimpleScheduler`.
+    hooks. Non-streaming requests use compute_fn / batch_compute_fn
+    exactly like StreamingSimpleScheduler.
 
-    ``stream_source_hint`` names the model in client-visible payloads and in
+    stream_source_hint names the model in client-visible payloads and in
     the base-owned scaffold error/log text; it defaults to the subclass name.
-    ``stream_input_modality`` defaults to discrete ``audio_codes`` and can be
-    set to ``audio_latents`` by continuous-latent vocoders.
-    ``reply_unit_format`` names the Session unit format whose one unit is a
-    whole reply; the vocoder then publishes ``turn.started`` before that
-    unit's first chunk and ``turn.done`` after its last. Other units carry
+    stream_input_modality defaults to discrete audio_codes and can be
+    set to audio_latents by continuous-latent vocoders.
+    reply_unit_format names the Session unit format whose one unit is a
+    whole reply; the vocoder then publishes turn.started before that
+    unit's first chunk and turn.done after its last. Other units carry
     text deltas of a reply and publish neither.
     """
 
@@ -215,10 +215,10 @@ class StreamingVocoderBase(
             pass
 
     def shutdown_stream_states(self) -> None:
-        """Release every live state through ``clear_stream_state`` (the same
-        path as completion/abort, so ``release_stream_resources`` runs), then
+        """Release every live state through clear_stream_state (the same
+        path as completion/abort, so release_stream_resources runs), then
         let the subclass tear down session-level resources. A failing release
-        is logged so the remaining states and ``on_serving_stop`` still run."""
+        is logged so the remaining states and on_serving_stop still run."""
         with self.state_lock:
             for request_id in list(self.stream_states):
                 try:
@@ -328,8 +328,8 @@ class StreamingVocoderBase(
         self, request_id: str, item: StreamItem
     ) -> list[OutgoingMessage]:
         if self.can_batch_stream_chunks:
-            # note (Gaokai): the coalesced pump must run under ``state_lock``
-            # with abort cleanup deferred; only ``on_stream_chunk_batch``
+            # note (Gaokai): the coalesced pump must run under state_lock
+            # with abort cleanup deferred; only on_stream_chunk_batch
             # provides that, so reject the unlocked entry point outright.
             raise RuntimeError(
                 f"{type(self).__name__} coalesces stream chunks; deliver them "
@@ -345,7 +345,7 @@ class StreamingVocoderBase(
         return self.decode_and_emit(request_id, state)
 
     def on_stream_chunk_batch(self, items: list[tuple[str, StreamItem]]) -> None:
-        """Ingest every chunk then run one coalesced pump under ``state_lock``;
+        """Ingest every chunk then run one coalesced pump under state_lock;
         external abort callbacks for failed requests run after the lock is
         released, matching the serving loop."""
         failed: list[str] = []
@@ -370,8 +370,8 @@ class StreamingVocoderBase(
 
     def handle_stream_chunk(self, request_id: str, item: object) -> None:
         """Coalescing schedulers route single-chunk deliveries through the
-        batch backbone, so the deferred abort cleanup stays off ``state_lock``
-        (the inherited path would run ``on_stream_chunk`` with the lock held)."""
+        batch backbone, so the deferred abort cleanup stays off state_lock
+        (the inherited path would run on_stream_chunk with the lock held)."""
         if not self.can_batch_stream_chunks:
             super().handle_stream_chunk(request_id, item)
             return
@@ -853,9 +853,9 @@ class StreamingVocoderBase(
         *,
         origin: str,
     ) -> None:
-        """Latch the per-request codec contract. ``source`` is the
-        :class:`StagePayload` when ``origin == "payload"`` and the chunk
-        metadata mapping when ``origin == "stream metadata"``. Implementations
+        """Latch the per-request codec contract. source is the
+        StagePayload when origin == "payload" and the chunk
+        metadata mapping when origin == "stream metadata". Implementations
         must enforce immutability of already-latched values."""
         del request_id, state, source, origin
 
@@ -871,8 +871,8 @@ class StreamingVocoderBase(
 
     def should_decode(self, state: StreamStateT, *, is_final: bool) -> bool:
         """Threshold gate for the per-chunk decode. Consulted only with
-        ``is_final=False``: the stream-done flush always calls ``decode_delta``
-        directly. Defaults to letting ``decode_delta`` decide (it may return
+        is_final=False: the stream-done flush always calls decode_delta
+        directly. Defaults to letting decode_delta decide (it may return
         None)."""
         del state, is_final
         return True
@@ -882,7 +882,7 @@ class StreamingVocoderBase(
         self, request_id: str, state: StreamStateT, *, is_final: bool
     ) -> torch.Tensor | None:
         """All cursor/overlap/crossfade/holdback math plus the codec call;
-        ``is_final`` flushes the remainder at stream-done. None emits nothing."""
+        is_final flushes the remainder at stream-done. None emits nothing."""
 
     def stream_payload(
         self, request_id: str, waveform: torch.Tensor
@@ -899,7 +899,7 @@ class StreamingVocoderBase(
     def final_result_data(
         self, request_id: str, payload: StagePayload, state: StreamStateT
     ) -> Mapping[str, object]:
-        """Terminal ``result`` payload data (metadata-only or full audio)."""
+        """Terminal result payload data (metadata-only or full audio)."""
 
     def fallback_full_decode(
         self, request_id: str, payload: StagePayload, state: StreamStateT
@@ -911,14 +911,14 @@ class StreamingVocoderBase(
 
     def release_stream_resources(self, request_id: str, state: StreamStateT) -> None:
         """Release per-request resources (e.g. codec session slots); invoked
-        from ``clear_stream_state`` on completion, abort, and scheduler stop."""
+        from clear_stream_state on completion, abort, and scheduler stop."""
         del request_id, state
 
     def on_serving_start(self) -> None:
         """Runs once before the serving loop."""
 
     def on_serving_stop(self) -> None:
-        """Session teardown; runs after the serving loop exits (or on ``stop``
+        """Session teardown; runs after the serving loop exits (or on stop
         of a never-started scheduler) with the state registry already cleared."""
 
     def warmup_now(self) -> None:
@@ -955,10 +955,10 @@ class StreamingVocoderBase(
     def on_step_failure(
         self, participants: list[tuple[str, StreamStateT]], exc: BaseException
     ) -> list[str]:
-        """Runs under ``state_lock``: emits the error and clears state for
+        """Runs under state_lock: emits the error and clears state for
         every participant, then returns the request ids whose external abort
         callback the caller must run once the lock is released (never invoke
-        ``abort``/``cleanup_aborted_request`` here — the callback must stay
+        abort/cleanup_aborted_request here — the callback must stay
         off the GPU-serializing lock)."""
         logger.exception(
             "%s streaming decode step failed; aborting %d participating request(s)",

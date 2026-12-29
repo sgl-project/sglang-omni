@@ -29,11 +29,11 @@ AUDIO_PLACEHOLDER_TOKEN = "<|object_ref_start|>"
 class FunAsrNanoFeatureExtractor(SequenceFeatureExtractor):
     """80-mel log-mel fbank + LFR stacking, matching Fun-ASR's WavFrontend.
 
-    Output ``input_features`` shape is ``[batch, num_frames_lfr * n_mels, T_lfr]`` =
-    ``[batch, 560, T_lfr]`` where ``T_lfr = ceil(T_mel / stride_lfr)``. The encoder's
-    ``input_size`` is 560 (= 7 * 80). ``attention_mask`` tracks valid LFR
+    Output input_features shape is [batch, num_frames_lfr * n_mels, T_lfr] =
+    [batch, 560, T_lfr] where T_lfr = ceil(T_mel / stride_lfr). The encoder's
+    input_size is 560 (= 7 * 80). attention_mask tracks valid LFR
     frames; its per-row sum is the post-LFR frame count fed to
-    :func:`fun_asr_low_frame_rate_length`.
+    fun_asr_low_frame_rate_length.
     """
 
     model_input_names = ["input_features"]
@@ -109,10 +109,10 @@ class FunAsrNanoFeatureExtractor(SequenceFeatureExtractor):
     def extract_fbank(self, waveform: np.ndarray) -> tuple[torch.Tensor, int]:
         """Compute 80-mel log-mel fbank via Kaldi compliance (matches funasr WavFrontend).
 
-        Mirrors ``funasr.frontends.wav_frontend.WavFrontend.forward``:
-        ``waveform * (1 << 15)`` (int16 scale) → ``torchaudio.compliance.kaldi.fbank``
+        Mirrors funasr.frontends.wav_frontend.WavFrontend.forward:
+        waveform * (1 << 15) (int16 scale) → torchaudio.compliance.kaldi.fbank
         (hamming window, energy_floor=0, dither=0, snip_edges=True).
-        Returns ``(fbank, T_mel)`` where ``fbank`` is ``[T_mel, n_mels]``.
+        Returns (fbank, T_mel) where fbank is [T_mel, n_mels].
         """
         wav = np.asarray(waveform, dtype=np.float32)
         if wav.ndim != 1:
@@ -136,12 +136,12 @@ class FunAsrNanoFeatureExtractor(SequenceFeatureExtractor):
         return mat, mat.shape[0]
 
     def lfr(self, fbank: torch.Tensor) -> tuple[torch.Tensor, int]:
-        """Low frame rate stacking (matches funasr ``apply_lfr``).
+        """Low frame rate stacking (matches funasr apply_lfr).
 
-        Stacks ``num_frames_lfr`` frames every ``stride_lfr`` stride: left-pad by repeating
-        the first frame ``(num_frames_lfr-1)//2`` times, right-pad the last frame to
-        fill the final window, then gather via ``as_strided``.
-        Returns ``(lfr_out, T_lfr)`` where ``lfr_out`` is ``[T_lfr, num_frames_lfr*n_mels]``.
+        Stacks num_frames_lfr frames every stride_lfr stride: left-pad by repeating
+        the first frame (num_frames_lfr-1)//2 times, right-pad the last frame to
+        fill the final window, then gather via as_strided.
+        Returns (lfr_out, T_lfr) where lfr_out is [T_lfr, num_frames_lfr*n_mels].
         """
         t_mel = fbank.shape[0]
         t_lfr = int(np.ceil(t_mel / self.stride_lfr))
@@ -263,10 +263,10 @@ class FunAsrNanoInputs(TypedDict, total=False):
 class FunAsrNanoProcessor:
     """Composite processor: FunAsrNanoFeatureExtractor + Qwen2Tokenizer.
 
-    Mirrors ``Qwen3ASRProcessor``. AutoProcessor.from_pretrained for the HF
-    Fun-ASR checkpoint expects remote code (``processing_fun_asr_nano.py``)
+    Mirrors Qwen3ASRProcessor. AutoProcessor.from_pretrained for the HF
+    Fun-ASR checkpoint expects remote code (processing_fun_asr_nano.py)
     that is not bundled, so sglang-omni provides this processor directly and
-    registers it via ``register_customized_processor``.
+    registers it via register_customized_processor.
     """
 
     attributes = ["feature_extractor", "tokenizer"]

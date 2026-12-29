@@ -2,16 +2,16 @@
 """SeedTTS speaker-similarity asset bootstrapper.
 
 Single source of truth for the two HuggingFace files that
-:class:`benchmarks.metrics.speaker_similarity.WavLMSpeakerSimilarity` needs:
+benchmarks.metrics.speaker_similarity.WavLMSpeakerSimilarity needs:
 
-- ``wavlm_large_finetune.pth`` — fine-tuned WavLM SV head
-  (``popsoda2002/seedtts-wavlm-sim``)
-- ``wavlm_large.pt`` — WavLM base weights
-  (``s3prl/converted_ckpts``)
+- wavlm_large_finetune.pth — fine-tuned WavLM SV head
+  (popsoda2002/seedtts-wavlm-sim)
+- wavlm_large.pt — WavLM base weights
+  (s3prl/converted_ckpts)
 
 The s3prl Python package itself is consumed as a regular PyPI dependency
-(``s3prl>=0.4.18`` in ``pyproject.toml``).  Earlier versions of this PR
-also git-cloned the s3prl repository to read ``s3prl.upstream.wavlm.hubconf``
+(s3prl>=0.4.18 in pyproject.toml).  Earlier versions of this PR
+also git-cloned the s3prl repository to read s3prl.upstream.wavlm.hubconf
 off-tree; the pip-installed package ships the identical module, so the
 clone has been removed (per @zhaochenyang20's PR #469 review).
 
@@ -98,10 +98,10 @@ def _resolve_cache_dir(cache_dir: Path | None) -> Path:
 def _migrate_legacy_layout(cache_dir: Path) -> None:
     """One-time migration of pre-flat layouts into the current flat cache.
 
-    PR #469's earlier CI shell block put ``wavlm_large.pt`` under
-    ``cache_dir/s3prl/`` so it could sit next to a git-cloned ``s3prl``
+    PR #469's earlier CI shell block put wavlm_large.pt under
+    cache_dir/s3prl/ so it could sit next to a git-cloned s3prl
     source tree. The bootstrapper now expects a flat layout — both HF
-    files sit directly in ``cache_dir``. On first run after this change
+    files sit directly in cache_dir. On first run after this change
     against an existing CI cache, move the legacy file into place so the
     ~1.2 GB asset is *not* re-downloaded over a flaky proxy. No-op when
     no legacy layout is present.
@@ -128,17 +128,17 @@ def ensure_speaker_similarity_assets(
 
     Resolution rules:
 
-    - ``cache_dir`` is resolved in priority order:
-      explicit arg → ``SEEDTTS_SIM_CACHE_DIR`` env → ``~/.cache/sglang-omni/speaker_sim``.
-    - If ``finetune_checkpoint_override`` is provided (typically the user
-      passing ``--similarity-checkpoint``), it is used as-is for the fine-tune
+    - cache_dir is resolved in priority order:
+      explicit arg → SEEDTTS_SIM_CACHE_DIR env → ~/.cache/sglang-omni/speaker_sim.
+    - If finetune_checkpoint_override is provided (typically the user
+      passing --similarity-checkpoint), it is used as-is for the fine-tune
       head and is **not** re-downloaded.  The WavLM base file is still
-      ensured under ``cache_dir``.
+      ensured under cache_dir.
     - Checkpoint copies are verified against their pinned SHA-256 before use.
       The marker allows later calls to reuse the verified local copies.
 
     Idempotent: a second call after a successful first call is a no-op
-    aside from a "cache HIT" log line and a few file ``stat`` calls.
+    aside from a "cache HIT" log line and a few file stat calls.
     """
     cache_dir = _resolve_cache_dir(cache_dir)
     _migrate_legacy_layout(cache_dir)

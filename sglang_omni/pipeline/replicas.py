@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Process-level replicas.
 
-A logical Process with ``num_replicas = N`` is copied whole: every member stage
+A logical Process with num_replicas = N is copied whole: every member stage
 gets N instances, and instances with the same index form one complete Process
 replica. Expansion runs after the logical Process plan is compiled, so it never
 changes Process membership.
 
 Model code, route hooks, and placement policies keep referring to the logical
-stage name; the runtime resolves ``(logical name, request binding) -> instance``
+stage name; the runtime resolves (logical name, request binding) -> instance
 at every send site. Bindings are chosen once per replicated Process at
 admission, projected onto that Process's member stages, and propagated on the
 message envelope.
@@ -27,7 +27,7 @@ from sglang_omni.config.schema import (
     parse_replica_instance_name,
     replica_instance_name,
 )
-from sglang_omni.config.topology import LogicalProcessPlan
+from sglang_omni.config.topology import LogicalProcess, LogicalProcessPlan
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,7 @@ __all__ = [
     "warn_replica_device_overrides",
     "BindingPolicy",
     "RoundRobinBindingPolicy",
+    "FillFirstBindingPolicy",
     "assign_replica_bindings",
 ]
 
@@ -157,9 +158,9 @@ def expand_replica_stages(
     """Expand replicated logical Processes into per-replica instance stages.
 
     Every member stage of a Process with N replicas is copied N times, and
-    copies sharing an index form one complete Process replica ``P@rN``. Instance
-    stages keep logical names in their wiring (``next``, ``stream_to``,
-    ``wait_for``, ``project_payload``); resolution to a concrete instance
+    copies sharing an index form one complete Process replica P@rN. Instance
+    stages keep logical names in their wiring (next, stream_to,
+    wait_for, project_payload); resolution to a concrete instance
     happens at send time from the request's bindings.
     """
     replicas: dict[str, tuple[str, ...]] = {}
@@ -254,7 +255,7 @@ def replica_stage_gpu(
 ) -> int | list[int] | None:
     """Return the device placement one replica of *stage_cfg* runs on.
 
-    ``replica_devices`` only covers GPU stages; a CPU stage in a mixed process
+    replica_devices only covers GPU stages; a CPU stage in a mixed process
     stays on the host.
     """
     if devices is None or stage_cfg.gpu is None:
@@ -276,7 +277,7 @@ def validate_device_assignment(
     """Fail fast on GPU ids outside this host's visible devices.
 
     Ids are indices into the launcher's visible devices, so the caller must
-    pass ``device_count`` from the launcher process. ``None`` skips the check
+    pass device_count from the launcher process. None skips the check
     when CUDA is unavailable or the device count is unknown.
     """
     if device_count is None:
@@ -320,6 +321,43 @@ class RoundRobinBindingPolicy:
             index = self.counters.get(process_name, 0)
             self.counters[process_name] = index + 1
         return index % num_replicas
+
+
+class ReplicaRequestCounter(Protocol):
+    """Counts the unfinished requests on each replica of a process."""
+
+    def __call__(self, process: LogicalProcess) -> list[int]: ...
+
+
+class FillFirstBindingPolicy:
+    """Fills each replica to its process's fill_requests before the next one, then picks the least loaded."""
+
+    def __init__(
+        self,
+        plan: LogicalProcessPlan,
+        count_requests_by_replica: ReplicaRequestCounter,
+    ) -> None:
+        self.plan = plan
+        self.count_requests_by_replica = count_requests_by_replica
+        self.round_robin = RoundRobinBindingPolicy()
+
+    def bind(self, process_name: str, num_replicas: int, request_id: str) -> int:
+        process = self.plan.get(process_name)
+        bound_requests = self.round_robin.counters.get(process_name, 0)
+        round_robin_index = self.round_robin.bind(
+            process_name, num_replicas, request_id
+        )
+        # note (XXXXRT666): the server warms up with one request per replica, sent one at a time.
+        if process.fill_requests is None or bound_requests < num_replicas:
+            return round_robin_index
+        else:
+            request_counts = self.count_requests_by_replica(process)
+            for replica_index, request_count in enumerate(request_counts):
+                if request_count < process.fill_requests:
+                    return replica_index
+                else:
+                    pass
+            return request_counts.index(min(request_counts))
 
 
 def assign_replica_bindings(

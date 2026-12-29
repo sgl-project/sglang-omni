@@ -181,7 +181,7 @@ class CommRouter:
         healthy in every other counter, so record the change itself.
 
         Takes a plain string because the same-GPU direct path names a transport
-        (``torch_cuda_ipc``) that TransportKind does not carry.
+        (torch_cuda_ipc) that TransportKind does not carry.
         """
         if not _comm_trace_enabled():
             return

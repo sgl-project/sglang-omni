@@ -24,6 +24,7 @@ final class CopySelectionTests: XCTestCase {
         /// What the app puts on the clipboard for the posted ⌘C; nil: it
         /// copied nothing.
         var copyText: String?
+        var postedKey: UInt16?
         var postedWithFlags: CGEventFlags?
         var nowAtPost: Double?
         var readCalls = 0
@@ -39,7 +40,9 @@ final class CopySelectionTests: XCTestCase {
                 snapshot: { (self.items, self.changes) },
                 changeCount: { self.changes },
                 heldFlags: { self.flags },
-                postCopy: {
+                copyKey: { 34 }, // C with Dvorak
+                postCopy: { key in
+                    self.postedKey = key
                     self.postedWithFlags = self.flags
                     self.nowAtPost = self.now
                     // As the apps in the reports: a ⌘C posted with a
@@ -67,6 +70,78 @@ final class CopySelectionTests: XCTestCase {
                 }
             )
         }
+    }
+
+    /// Use the real pasteboard operations with a scripted ⌘C and clock.
+    private func copyWorld(_ clipboard: PasteClipboard, postCopy: @escaping @MainActor @Sendable () -> Void) -> CopyWorld {
+        let clock = Fake()
+        var world = CopyWorld.live { clipboard }
+        world.heldFlags = { [] }
+        world.now = { clock.now }
+        world.sleep = { ns in clock.now += Double(ns) / 1_000_000 }
+        world.postCopy = { _ in onMainSync(postCopy) }
+        return world
+    }
+
+    /// Rewrite needs ⌘C before the previous dictation's delayed restore runs.
+    @MainActor func testSelectionCopyDuringPendingPaste() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let clipboard = PasteClipboard(board)
+        let world = copyWorld(clipboard) {
+            clipboard.board.clearContents()
+            clipboard.board.setString("selection", forType: .string)
+        }
+
+        board.setString("original", forType: .string)
+        let count = clipboard.write("dictation", restore: true)
+        let gate = AsyncStream<Void>.makeStream()
+        let pending = clipboard.schedule(count, in: PendingRestores()) {
+            for await _ in gate.stream {}
+        }
+        var editorRead: String?
+        clipboard.willWait = {
+            editorRead = board.string(forType: .string)
+            gate.continuation.finish()
+        }
+        let result = await TextIO.copySelection(timeoutMs: 300, modifierWaitMs: 0, world: world)
+        XCTAssertEqual(editorRead, "dictation", "the late reader must see the transcript before ⌘C")
+        gate.continuation.finish()
+        await pending.value
+        XCTAssertEqual(result.text, "selection")
+        XCTAssertFalse(clipboard.restore(count))
+        XCTAssertEqual(board.string(forType: .string), "original")
+
+        let next = clipboard.write("second", restore: true)
+        board.clearContents()
+        board.setString("new copy", forType: .string)
+        let again = await TextIO.copySelection(timeoutMs: 300, modifierWaitMs: 0, world: world)
+        XCTAssertEqual(again.text, "selection")
+        XCTAssertFalse(clipboard.restore(next))
+        XCTAssertEqual(board.string(forType: .string), "new copy")
+    }
+
+    /// If ⌘C does nothing, the paste timer must not supply the user's clipboard as the selection.
+    @MainActor func testPasteRestoreIsNotASelection() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("original", forType: .string)
+        let clipboard = PasteClipboard(board)
+        let count = clipboard.write("dictation", restore: true)
+        var editorRead: String?
+        clipboard.willWait = {
+            editorRead = board.string(forType: .string)
+            XCTAssertTrue(clipboard.restore(count))
+        }
+        defer { clipboard.willWait = nil }
+        let world = copyWorld(clipboard) {
+            XCTAssertEqual(editorRead, "dictation")
+            XCTAssertEqual(board.string(forType: .string), "original")
+        }
+
+        let result = await TextIO.copySelection(timeoutMs: 300, modifierWaitMs: 0, world: world)
+        XCTAssertNil(result.text)
+        XCTAssertEqual(board.string(forType: .string), "original")
     }
 
     /// Another process writes to the clipboard during the modifier wait
@@ -111,6 +186,7 @@ final class CopySelectionTests: XCTestCase {
         }
         let r = await TextIO.copySelection(timeoutMs: 50, modifierWaitMs: 800, world: f.world())
         XCTAssertEqual(f.postedWithFlags, [], "posted while Control was still held")
+        XCTAssertEqual(f.postedKey, 34, "the key that the layout in use has for C")
         XCTAssertEqual(r.note, "copy: changed", "no held= once the keys lifted")
         XCTAssertEqual(r.text, "selected text")
     }
@@ -128,6 +204,18 @@ final class CopySelectionTests: XCTestCase {
         XCTAssertEqual(r.note, "copy: skipped held=control")
         XCTAssertEqual(f.now, 100, "the wait is modifierWaitMs, no more")
         XCTAssertEqual(f.readCalls, 0, "the clipboard is never touched")
+    }
+
+    /// A modifier that goes down while the key of C is looked up blocks
+    /// the ⌘C as one still held does (#3835).
+    func testCopySkippedWhenModifierGoesDownDuringLookUp() async {
+        let f = Fake()
+        f.flags = []
+        var world = f.world()
+        world.copyKey = { f.flags = .maskControl; return 8 }
+        let r = await TextIO.copySelection(timeoutMs: 50, modifierWaitMs: 0, world: world)
+        XCTAssertNil(f.postedWithFlags, "no contaminated keystroke")
+        XCTAssertEqual(r.note, "copy: skipped held=control")
     }
 
     /// VX-141: the app writes the copied selection in two steps, the text

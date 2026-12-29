@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
-from sglang_omni.config.schema import FactoryArgs, StageConfig
-from sglang_omni.models.musetalk.formats import jpeg_frame_port
+from sglang_omni.config.schema import FactoryArgs
+from sglang_omni.models.musetalk.avatar import check_avatar_size
+from sglang_omni.models.speech_video_common.formats import jpeg_frame_port
+from sglang_omni.models.speech_video_common.node import ChunkRendererStageConfig
 from sglang_omni.proto.streams import (
     PCM16,
     SESSION_INPUT_SAMPLE_RATE_HZ,
@@ -20,6 +24,7 @@ LOOKAHEAD_FRAMES = 2
 LOOKAHEAD_MS = LOOKAHEAD_FRAMES * 1000 / FPS
 DEFAULT_VIDEO_SIZE = 512
 DEFAULT_CHUNK_MS = 200.0
+IdleMode = Literal["hold", "loop"]
 
 
 def render_lead_or_chunk_ms(chunk_ms: float, render_lead_ms: float | None) -> float:
@@ -29,6 +34,7 @@ def render_lead_or_chunk_ms(chunk_ms: float, render_lead_ms: float | None) -> fl
 
 class SpeechVideoFactoryArgs(FactoryArgs):
     avatar_dir: str | None = None
+    idle_mode: IdleMode = "hold"
     speech_sample_rate_hz: int | None = Field(default=None, gt=0)
     input_sample_rate_hz: int | None = Field(default=None, gt=0)
     width: int | None = Field(default=None, ge=16)
@@ -39,8 +45,21 @@ class SpeechVideoFactoryArgs(FactoryArgs):
     max_open_sessions: int | None = Field(default=None, ge=1)
 
 
-class SpeechVideoStageConfig(StageConfig):
+class SpeechVideoStageConfig(ChunkRendererStageConfig):
     factory: SpeechVideoFactoryArgs = Field(default_factory=SpeechVideoFactoryArgs)
+
+    def check_launch_inputs(self) -> None:
+        factory = self.factory
+        if factory.avatar_dir is None:
+            raise ValueError(
+                f"stage {self.name} needs factory.avatar_dir, a directory prepared with python -m sglang_omni.models.musetalk.prepare"
+            )
+        else:
+            check_avatar_size(
+                factory.avatar_dir,
+                factory.width or DEFAULT_VIDEO_SIZE,
+                factory.height or DEFAULT_VIDEO_SIZE,
+            )
 
     def session_ports(self) -> SessionPorts:
         factory = self.factory
@@ -76,6 +95,7 @@ def speech_video_stage() -> SpeechVideoStageConfig:
 
 __all__ = [
     "SPEECH_VIDEO_STAGE",
+    "IdleMode",
     "SpeechVideoFactoryArgs",
     "SpeechVideoStageConfig",
     "speech_video_stage",

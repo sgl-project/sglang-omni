@@ -69,7 +69,7 @@ class DllmScheduler:
     """Stage-facing scheduler for Diffusion LLM stages.
 
     Public contract (used by Stage):
-        ``inbox``, ``outbox``, ``start()``, ``stop()``, ``abort(request_id)``
+        inbox, outbox, start(), stop(), abort(request_id)
     """
 
     def __init__(
@@ -782,7 +782,7 @@ class DllmScheduler:
                 and req.seqlen + block_size > self.model_config.context_len
             ):
                 # note (ratish): the next block would run past the context.
-                req.finished_reason = FINISH_LENGTH(length=len(req.output_ids))
+                req.finish_outside_step(FINISH_LENGTH(length=len(req.output_ids)))
             else:
                 pass
 

@@ -194,9 +194,9 @@ def pcm_seconds(seconds: float) -> bytes:
 class FakeTranscriptionServer:
     """Minimal stand-in for RealtimeTranscriptionSession.
 
-    Manual mode: one partial per ``decode_interval`` of audio, final on commit.
+    Manual mode: one partial per decode_interval of audio, final on commit.
     VAD mode: emits speech_started on the first packet, then behaves the same
-    and finalizes on ``transcription.done``.
+    and finalizes on transcription.done.
     """
 
     def __init__(self) -> None:
@@ -783,7 +783,7 @@ def test_empty_transcription_can_complete_without_segments() -> None:
 
 
 def make_outputs(texts: dict[str, str | None]) -> list:
-    """SampleOutputs with ref == hyp; ``None`` marks a failed sample."""
+    """SampleOutputs with ref == hyp; None marks a failed sample."""
     from benchmarks.metrics.wer import SampleOutput
     from benchmarks.tasks.asr import apply_wer
 

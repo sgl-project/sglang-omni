@@ -39,6 +39,39 @@ sgl-omni serve \
 
 Each GPU then holds 18.5 GB of engine weights, and 9.7 GB with `--tts_engine.tp_size 4 --tts_engine.gpu "[0, 1, 2, 3]"`. The vocoder's default share of 0.10 is sized for an H200: on a 32 GB GPU it cannot hold one non-streaming decode of `max_new_tokens` frames, so the command raises it to 0.2. The fused codebook tower layers stay off under tensor parallelism. [Benchmarks](benchmarks.md#tensor-parallel-layouts) compares these layouts with one H200.
 
+### Single 32 GB GPU: RTX 5090
+
+A single RTX 5090 (SM120, 32 GB) fits the int4 checkpoint with the default
+overlap streaming decode. The shipped config sizes the three stages to leave
+the preprocessing reserve and the vocoder their memory, while keeping the
+engine's default 8-request cap:
+
+```bash
+sgl-omni serve \
+  --model-path fishaudio/drama-3-int4 \
+  --config examples/configs/drama3_tts_rtx5090.yaml \
+  --port 8000
+```
+
+The config gives the engine 0.70 of the GPU and the vocoder 0.16, caps requests
+at 8, and reserves 3 GiB for preprocessing. Because 3 GiB covers references up
+to roughly 30 seconds, it also sets
+`preprocessing.factory.max_reference_audio_seconds: 30` so a longer reference
+is rejected with HTTP 400 before it can run out of memory in the encoder.
+It keeps only the streaming window CUDA graphs.
+
+The engine's weights take about 20.6 GiB and leave a 25,872-token KV cache and
+8 mamba slots. With stateful decode off, the vocoder shares the engine's
+process; the whole pipeline peaks at about 29.4 GiB of the card's 31.84 GiB,
+and `max_new_tokens` 1536 fits. 2048 does not: the vocoder share leaves room for
+about 1,581 padded frames per decode.
+
+`stateful_decode` is intentionally not enabled here. On the full 1,088-prompt
+Seed-TTS set it is parity or slightly slower at c1/c8, costs about 1.7 GiB more,
+and needs a separate vocoder process. Its only clear win is the c16 first-audio
+p99 (0.29 s versus 4.83 s), which is not the shipped c8 profile; a separate c16
+profile would use 16 requests, vocoder 0.15, and `max_new_tokens` 1000.
+
 ### High Concurrency
 
 The defaults run at most 16 requests at a time on the engine and give it 0.70 of the GPU's memory. For more streams at once, raise the request cap; the measurements in [Benchmarks](benchmarks.md#streaming-performance) also raise the engine's share:
@@ -76,9 +109,10 @@ The limit does not count the memory the vocoder's process holds outside PyTorch'
 | Reference sampling, off | Samples each frame with Fish Audio's reference sampling for Drama 3, in PyTorch, instead of the samplers above. The main token's first draw keeps only candidates whose probability reaches the request's `epsilon_cutoff` (1e-3 when unset, 0 turns it off) and top-p drops the token that crosses it; a first draw that repeats one of the last 16 main tokens, end of speech included, becomes the most probable candidate. The codebook heads take the request's `temperature`, `top_k` and `top_p` with no epsilon cutoff and never return a code the codec's 1024-entry residual codebooks lack. Its recommended request parameters are `temperature` 1.0, `top_p` 1.0, no `top_k` and `epsilon_cutoff` 1e-3. With it off, a request that sets a non-zero `epsilon_cutoff` is refused. | `--tts_engine.factory.reference_sampling true`; `--tts_engine.factory.reference_sampling_fallback ras` replaces a repeated first draw with a second draw at temperature 1.0, top-p 0.95 and top-k 30 instead |
 | Fused codebook tower layers, up to 32 rows | Runs the codebook tower layers of decode and first-frame steps of up to 32 rows as fused Triton kernels (row tiles of 16 and 32), eagerly or inside the CUDA graphs; larger steps and the tower's prefill keep the module path. The kernels add in a different order, so the tower's outputs can differ in the last bits and the sampled frames can differ. | `--tts_engine.factory.tower_fused_layers false` |
 | Vocoder CUDA graphs, up to 512 frames | Replays streaming window decodes, and the decode of non-streaming requests of up to 512 frames padded to a multiple of 8, as CUDA graphs; a non-streaming request replays at batch 1, and non-streaming batches and longer requests decode eagerly. Beside incremental streams the vocoder halves the 512-frame cap until one request of `max_new_tokens` frames still fits its process's GPU memory share, and logs each halving: with the default shares on an 80 GB GPU the cap is 256 frames. Under overlap or stateful decoding the cap does not halve, and a share too small for it stops startup with the flags to change. Costs startup time and vocoder GPU memory. | `--vocoder.factory.window_cuda_graphs false`; the non-streaming cap with `--vocoder.factory.non_streaming_cuda_graph_max_frames` (0 keeps only the window graphs) |
-| Incremental streaming decode | Each streaming window decodes only its new frames, with the stream's decoder state kept in one of 256 slots, and windows of one length from up to 16 streams share a decode. Needs fp16 decoding on a CUDA device with FA3 (compute capability 8.x or 9.x, CUDA 12.3 or newer) and `stream_crossfade_samples` 0; elsewhere, or when the state does not fit its process's GPU memory share, the vocoder uses overlap decoding, where each window decodes again the `stream_overlap_tokens` frames before it. | `--vocoder.factory.stream_decode overlap`; the slots with `--vocoder.factory.stream_slot_count` and the streams per decode with `--vocoder.factory.max_stream_batch_size` |
+| Incremental streaming decode | Each streaming window decodes only its new frames, with the stream's decoder state kept in one of 256 slots, and windows of one length from up to 16 streams share a decode. Needs fp16 decoding on a CUDA device that runs FA3 (compute capability 8.x or 9.x, CUDA 12.3 or newer, and the `sgl-fa3` kernel wheel, which is published for Linux x86_64) and `stream_crossfade_samples` 0; elsewhere, or when the state does not fit its process's GPU memory share, the vocoder uses overlap decoding, where each window decodes again the `stream_overlap_tokens` frames before it. | `--vocoder.factory.stream_decode overlap`; the slots with `--vocoder.factory.stream_slot_count` and the streams per decode with `--vocoder.factory.max_stream_batch_size` |
 | Batched streaming windows, up to 4 | Under overlap decoding, same-length streaming windows already queued from different requests decode in one CUDA graph replay, shortest windows first; no window waits for others to arrive. At startup the vocoder times each batch size and keeps only those that save at least 5% of the GPU time of one-at-a-time replays, and logs the ratios. A batched decode can differ from a batch-1 decode in the last fp16 bits. Beside `stateful_decode`, windows do not batch. | `--vocoder.factory.stream_window_batch_size 1` replays each window alone, still shortest first |
 | Vocoder fp16 decoding | Decodes frames into audio in fp16. | `--vocoder.factory.decode_dtype float32` |
+| B200 quantizer upsampling | The fp16 channels-last decoder uses one dense projection for ungrouped, undilated, unpadded quantizer transposed convolutions whose kernel equals their stride. The codec modules remain available to the other decoding paths. | Selected automatically on compute capability 10.0; other devices, precisions and convolution shapes keep their existing path |
 | Vocoder in the engine's process | The vocoder runs in the engine's process and decodes on its own CUDA stream, at a higher priority than the engine's stream, so its windows do not queue behind decode steps, and the engine hands it codes without a process hop. A tensor-parallel engine or vocoder holds its process alone, and `stateful_decode` needs a dedicated vocoder process, so with any of these the vocoder runs in its own. | `--vocoder.process vocoder` runs it in its own process |
 | Reference encode CUDA graphs, up to 20 s | Encodes each reference by replaying a CUDA graph captured for its length rounded up to a multiple of 22 codec frames (1.02 s); the longest of the 20 graphs holds 440 frames (20.43 s), and longer references encode eagerly. The encoder is causal, so the zeros after a reference feed none of its codes, but the padded encode rounds differently from an unpadded one: on H100 about 4.5% of a reference's code elements differ in bf16 and under 0.3% in fp32. Costs startup time and preprocessing GPU memory. | `--preprocessing.factory.reference_encode_graph_max_seconds 0` encodes every reference eagerly; another value moves the cap |
 
@@ -98,13 +132,14 @@ stages:
 
 ### Kernel fallbacks
 
-Triton sampling and the fused codebook tower layers have been validated on Hopper GPUs only, so they run only on compute capability 9.0; on any other GPU no setting turns them on. Both also fall back without Triton or a CUDA device. Triton sampling falls back to the PyTorch sampler when its kernels do not cover the codebook size or the main-token candidate count, and the fused layers fall back to the module path with deterministic inference, under tensor parallelism, or when their kernels do not cover the tower weights or the KV cache. The startup log names the path each one takes and, for a fallback, the reason, for example:
+Triton sampling and the fused codebook tower layers have been validated on Hopper (compute capability 9.0) and RTX Blackwell (compute capability 12.0) GPUs only; on any other GPU no setting turns them on. Both also fall back without Triton or a CUDA device. Triton sampling falls back to the PyTorch sampler when its kernels do not cover the codebook size or the main-token candidate count, and the fused layers fall back to the module path with deterministic inference, under tensor parallelism, or when their kernels do not cover the tower weights or the KV cache. The startup log names the path each one takes and, for a fallback, the reason, for example:
 
 ```text
-Drama 3 codebook sampling: PyTorch, untested GPU sm_120
-Drama 3 tower fused layers: off, untested GPU sm_120
+Drama 3 codebook sampling: PyTorch, untested GPU sm_86
+Drama 3 tower fused layers: off, untested GPU sm_86
 ```
 
 ## Incremental streaming codec
 
 The incremental codec is opt-in: set `--vocoder.factory.stateful_decode true` to reuse per-request convolution and attention history. While it is on, it replaces the vocoder's default batched incremental stream decoding (`--vocoder.factory.stream_decode incremental`). GEMM upsampling, folded codebooks, Snake/history fusion and compiled attention follow this setting unless individually overridden. Slot capacity follows `tts_engine.engine.max_running_requests` when set, otherwise `tts_engine.factory.max_running_requests`; it does not add an HTTP admission limit. Streams that cannot acquire a slot use window decoding for their entire lifetime. Fixed routing, single replicas, a dedicated TP1 vocoder process and zero crossfade are required. Enabling the feature adds state memory and compilation/capture startup cost. It targets sustained concurrent workloads, especially shared-GPU deployments; benefits with a dedicated vocoder GPU are workload-dependent.
+On SM120 the default `stream_decode incremental` path needs FA3, which is gated to compute capability 8.x and 9.x, so an RTX 5090 uses overlap decoding; the shipped RTX 5090 profile uses that path. See [Single 32 GB GPU: RTX 5090](#single-32-gb-gpu-rtx-5090) for the validated int4 config.
