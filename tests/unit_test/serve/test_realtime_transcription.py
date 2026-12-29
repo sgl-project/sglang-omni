@@ -101,6 +101,7 @@ class BlockingClient(FakeClient):
         super().__init__([])
         self.started = asyncio.Event()
         self.release = asyncio.Event()
+        self.cancelled: list[str] = []
 
     async def completion(
         self, _request: GenerateRequest, *, request_id: str
@@ -108,7 +109,11 @@ class BlockingClient(FakeClient):
         self.calls.append(request_id)
         if len(self.calls) == 1:
             self.started.set()
-            await self.release.wait()
+            try:
+                await self.release.wait()
+            except asyncio.CancelledError:
+                self.cancelled.append(request_id)
+                raise
         return CompletionResult(
             request_id=request_id,
             text=f"text-{len(self.calls)}",
@@ -254,6 +259,60 @@ async def test_audio_during_decode_coalesces_to_one_followup_refresh(
         (0, 2000),
         (0, 4000),
     ]
+    await session.teardown()
+
+
+@pytest.mark.asyncio
+async def test_final_does_not_wait_for_the_partial_it_replaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The final started only after a partial still running had returned, although that partial was then dropped."""
+    session, websocket, _client = await make_session(monkeypatch)
+    client = BlockingClient()
+    session.client = client  # type: ignore[assignment]
+
+    await session.dispatch(audio_event(make_pcm(2.0)))
+    await client.started.wait()
+    await session.dispatch({"type": "input_audio_buffer.commit"})
+    await asyncio.wait_for(asyncio.gather(*session.final_waiters), 2)
+
+    assert client.cancelled == [client.calls[0]]
+    # The worker goes on to the next segment.
+    await session.dispatch(audio_event(make_pcm(1.0)))
+    await session.dispatch({"type": "input_audio_buffer.commit"})
+    await asyncio.wait_for(session.dispatch({"type": "transcription.done"}), 2)
+
+    assert [
+        (event["segment_id"], event["text"], event["is_final"])
+        for event in websocket.events
+        if event["type"] == "transcription.segment"
+    ] == [(0, "text-2", True), (1, "text-3", True)]
+    assert not any(event["type"] == "error" for event in websocket.events)
+    await session.teardown()
+
+
+@pytest.mark.asyncio
+async def test_commit_does_not_cancel_the_final_of_the_segment_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, websocket, _client = await make_session(monkeypatch)
+    client = BlockingClient()
+    session.client = client  # type: ignore[assignment]
+
+    await session.dispatch(audio_event(make_pcm(1.0)))
+    await session.dispatch({"type": "input_audio_buffer.commit"})
+    await client.started.wait()
+    await session.dispatch(audio_event(make_pcm(1.0)))
+    await session.dispatch({"type": "input_audio_buffer.commit"})
+    client.release.set()
+    await asyncio.wait_for(session.dispatch({"type": "transcription.done"}), 2)
+
+    assert client.cancelled == []
+    assert [
+        (event["segment_id"], event["is_final"])
+        for event in websocket.events
+        if event["type"] == "transcription.segment"
+    ] == [(0, True), (1, True)]
     await session.teardown()
 
 
@@ -792,7 +851,7 @@ async def test_segments_and_completed_report_the_spoken_language(
 async def test_session_update_sets_the_decode_interval(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    session, websocket, client = await make_session(monkeypatch)
+    session, websocket, _client = await make_session(monkeypatch)
 
     await session.dispatch(
         {"type": "session.update", "session": {"decode_interval_ms": 100}}
@@ -814,7 +873,7 @@ async def test_session_update_sets_the_decode_interval(
     await session.dispatch(audio_event(make_pcm(0.5)))
     for _ in range(10):
         await asyncio.sleep(0)
-        if client.calls:
+        if any(event["type"] == "transcription.segment" for event in websocket.events):
             break
     partials = [
         event for event in websocket.events if event["type"] == "transcription.segment"

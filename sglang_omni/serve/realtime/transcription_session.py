@@ -22,7 +22,7 @@ from sglang_omni.audio.vad import (
     VADConfig,
     offsets_to_ms,
 )
-from sglang_omni.client import Client, GenerateRequest
+from sglang_omni.client import Client, CompletionResult, GenerateRequest
 from sglang_omni.config import RealtimeTranscriptionConfig
 from sglang_omni.serve.realtime.audio_buffer import (
     PCM16_BYTES_PER_SAMPLE,
@@ -197,6 +197,7 @@ class RealtimeTranscriptionSession:
         self.pending_finals: deque[FinalDecode] = deque()
         self.final_waiters: set[asyncio.Future[None]] = set()
         self.inflight_request_id: str | None = None
+        self.partial_decode: asyncio.Task[CompletionResult] | None = None
         self.decode_worker_task = self.spawn_decode_worker()
 
     @property
@@ -628,6 +629,11 @@ class RealtimeTranscriptionSession:
         self.audio_buffer.drop_before(end_sample)
         self.active_segment = None
         self.last_closed_segment_id = segment.segment_id
+        if self.partial_decode is not None:
+            # note (xinlij): the final replaces this partial, so it must not wait for it.
+            self.partial_decode.cancel()
+        else:
+            pass
         self.decode_event.set()
         await self.send(
             TranscriptionCommitted(
@@ -748,10 +754,19 @@ class RealtimeTranscriptionSession:
             request_id=request_id,
         )
         self.inflight_request_id = request_id
+        decode = asyncio.create_task(
+            self.client.completion(request, request_id=request_id)
+        )
+        self.partial_decode = None if is_final else decode
         try:
-            result = await self.client.completion(request, request_id=request_id)
+            result = await decode
         except asyncio.CancelledError:
-            raise
+            worker = asyncio.current_task()
+            is_replaced = not is_final and self.active_segment is not segment
+            if is_replaced and worker is not None and not worker.cancelling():
+                return
+            else:
+                raise
         except Exception as exc:
             await self.send_error("server_error", "transcription_failed", str(exc))
             return
@@ -760,6 +775,7 @@ class RealtimeTranscriptionSession:
                 self.inflight_request_id = None
             else:
                 pass
+            self.partial_decode = None
         if not is_final and self.active_segment is not segment:
             return
         else:
