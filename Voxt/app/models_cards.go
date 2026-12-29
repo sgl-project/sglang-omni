@@ -4,12 +4,9 @@ package main
 // feature-selection decisions live in models_view_state.go.
 
 import (
-	"runtime"
-
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 )
 
 type modelsLocalUI struct {
@@ -66,11 +63,7 @@ func modelDetail(c *ui.Context, row modelRowViewState, actions modelsActions) {
 	t := c.Theme()
 	ui.Row(c).Gap(px(t, sp3)).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, 2)).Children(func() {
-			var hint string
-			if runtime.GOOS == "windows" && row.ID == models.ASRCohere {
-				hint = i18n.T("Without a language hint, Cohere defaults to English.")
-			}
-			for _, text := range []string{row.Languages, hint, row.FamilyText} {
+			for _, text := range []string{row.Languages, row.detailHint, row.FamilyText} {
 				if text != "" {
 					caption(c, text)
 				}
