@@ -779,6 +779,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         if EVENT_DRIVEN and wait_pace is None:
             logger.warning("Adaptive WAIT is unavailable outside browser line mode")
         pending_frame = None
+        pure_wait_frame = None
         settle_origin: ScreenSample | None = None
         settle_region = None
         settle_surface = None
@@ -939,6 +940,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 settled_shot, settled_page = None, None if DESKTOP else self.page
                 native_sample = None
                 ordinary_deadline = None
+                decision_capture = None
+                decision_sample = None
+                terminal_decision_surface = None
                 if needs_settle:
                     trailing_history = history[len(screen_history) :]
                     if (
@@ -1209,7 +1213,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         self.table = controls
                 else:
                     pending, pending_frame = pending_frame, None
-                    await frame_scope.aclose()
+                    from_pure_wait = pending is not None and pending is pure_wait_frame
+                    pure_wait_frame = None
                     if pending is not None and not (
                         self.may_act.is_set()
                         and not self.stopped.is_set()
@@ -1220,6 +1225,25 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         pending = None
                     else:
                         pass
+                    if (
+                        from_pure_wait
+                        and pending is not None
+                        and not terminal_only
+                        and not (
+                            ordinary_deadline is not None
+                            and (self.tabs.opening or self.tabs.opened)
+                        )
+                    ):
+                        decision_capture, decision_sample = pending
+                        terminal_decision_surface = (
+                            self.page,
+                            self.tabs.generation,
+                            self.page.url,
+                            self.may_act.generation,
+                            decision_capture.capture_revision,
+                        )
+                    else:
+                        await frame_scope.aclose()
                     if ordinary_deadline is not None and (
                         pending is None or self.tabs.opening or self.tabs.opened
                     ):
@@ -2119,6 +2143,78 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             results.append("Progress update displayed")
                             communication_results += 1
                             continue
+                        if decision_capture is not None and action["action"] != "note":
+                            if (
+                                action["action"] == "done"
+                                and len(results) == communication_results
+                            ):
+                                if self.stopped.is_set():
+                                    return None
+                                self.tabs.follow()
+                                valid = (
+                                    self.may_act.is_set()
+                                    and not self.tabs.opening
+                                    and not self.page.is_closed()
+                                    and terminal_decision_surface
+                                    == (
+                                        self.page,
+                                        self.tabs.generation,
+                                        self.page.url,
+                                        self.may_act.generation,
+                                        decision_capture.revision,
+                                    )
+                                )
+                                fresh = None
+                                if valid:
+                                    deadline = monotonic() + browser.SETTLE_S
+                                    try:
+                                        async with asyncio.timeout_at(deadline):
+                                            fresh = await decision_capture.capture(
+                                                deadline
+                                            )
+                                    except TimeoutError:
+                                        fresh = None
+                                    self.tabs.follow()
+                                    valid = (
+                                        self.may_act.is_set()
+                                        and not self.stopped.is_set()
+                                        and not self.tabs.opening
+                                        and fresh is not None
+                                        and decision_capture.matches_surface(
+                                            self.page,
+                                            self.tabs.generation,
+                                            self.may_act.generation,
+                                        )
+                                        and terminal_decision_surface
+                                        == (
+                                            self.page,
+                                            self.tabs.generation,
+                                            self.page.url,
+                                            self.may_act.generation,
+                                            decision_capture.capture_revision,
+                                        )
+                                    )
+                                if self.stopped.is_set():
+                                    return None
+                                if (
+                                    not valid
+                                    or classify_wait_change(
+                                        decision_sample, fresh, strong_only=True
+                                    )
+                                    is VisualChange.STRONG
+                                ):
+                                    guessed = ""
+                                    if valid and decision_capture.reusable(
+                                        self.page,
+                                        self.tabs.generation,
+                                        self.may_act.generation,
+                                    ):
+                                        pending_frame = decision_capture, fresh
+                                    else:
+                                        await frame_scope.aclose()
+                                    break
+                            await frame_scope.aclose()
+                            decision_capture = None
                         if wait_pace is not None and action["action"] not in (
                             "wait",
                             "note",
@@ -3121,6 +3217,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                         observed_wait = True
                                         if released is not None:
                                             pending_frame = capture, released
+                                            if (
+                                                len(results) == communication_results
+                                                and not DESKTOP
+                                                and not CLIENT
+                                            ):
+                                                pure_wait_frame = pending_frame
                                         else:
                                             await frame_scope.aclose()
                                     else:
@@ -3488,6 +3590,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     continue
                 else:
                     pass
+                if decision_capture is not None and pending_frame is None:
+                    await frame_scope.aclose()
                 if (
                     self.bad_replies or retry_without_speech
                 ) and not self.stopped.is_set():
