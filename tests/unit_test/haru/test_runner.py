@@ -12,8 +12,14 @@ from haru.models.vibevoice_codec import VibeVoiceCodec
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
 from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.models.haru import runner as haru_runner
-from sglang_omni.models.haru.runner import HaruModelRunner, HaruSessionAdapter
+from sglang_omni.models.haru.runner import (
+    HaruModelRunner,
+    HaruRequestData,
+    HaruSessionAdapter,
+    HaruSessionState,
+)
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 
@@ -223,3 +229,199 @@ def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
         assert len(session_adapter.codec_streams) == 1
     finally:
         session_adapter.prompt_builder.shutdown()
+
+
+def make_state(**overrides) -> HaruSessionState:
+    defaults = dict(
+        sampling=Mock(),
+        prompt=Mock(),
+        codec=Mock(),
+        generator=Mock(),
+        detokenizer=Mock(),
+        dry_state=None,
+        previous_token=torch.tensor([3]),
+        previous_latent=torch.zeros((1, 1, 2)),
+    )
+    return HaruSessionState(**(defaults | overrides))
+
+
+def make_runner(page_size: int = 16) -> HaruModelRunner:
+    runner = object.__new__(HaruModelRunner)
+    runner.tp_worker = SimpleNamespace(
+        model_runner=SimpleNamespace(page_size=page_size)
+    )
+    runner.model = SimpleNamespace(
+        embed=Mock(return_value=torch.tensor([[[5.0, 6.0]]])),
+        frame_embeddings=torch.zeros((2, 2)),
+    )
+    return runner
+
+
+def make_adapter(state: HaruSessionState, *, page_size: int = 16, model=None):
+    adapter = object.__new__(HaruSessionAdapter)
+    adapter.runner = SimpleNamespace(page_size=page_size)
+    adapter.model = model
+    adapter.context_length = 64
+    session = SessionIdentity("session")
+    adapter.states = {session: state}
+    return adapter, session
+
+
+def test_prepare_unit_resets_only_on_page_alignment_gaps():
+    state = make_state(positions=51, snapshot_position=48)
+    adapter, session = make_adapter(state)
+    assert not adapter.prepare_unit(session, Mock(), Mock()).reset_history
+    state.snapshot_position = -1
+    assert adapter.prepare_unit(session, Mock(), Mock()).reset_history
+
+
+@pytest.mark.parametrize("page_size", [1, 16])
+def test_before_prefill_embeddings(page_size: int):
+    runner = make_runner(page_size)
+    state = make_state(
+        embeddings=None if page_size == 1 else torch.arange(8.0).reshape(4, 2)
+    )
+    request = HaruRequestData(
+        state=state,
+        user_latent=torch.zeros((1, 1, 2)),
+        retained_positions=3,
+        new_positions=1,
+    )
+    runner.before_prefill(
+        SimpleNamespace(forward_mode=ForwardMode.DECODE),
+        SimpleNamespace(prefix_lens=[3], extend_lens=[1]),
+        [SimpleNamespace(data=request)],
+    )
+    assert torch.equal(runner.model.frame_embeddings[0], torch.tensor([5.0, 6.0]))
+    if page_size == 1:
+        assert torch.equal(request.input_embeddings, torch.tensor([[5.0, 6.0]]))
+    else:
+        assert torch.equal(state.embeddings[3], torch.tensor([5.0, 6.0]))
+        state.mamba_snapshot = (["conv"], torch.zeros((1, 2)))
+        state.snapshot_position = 2
+        request.req = SimpleNamespace(
+            kv=SimpleNamespace(mamba_pool_idx=torch.tensor(2))
+        )
+        pool = Mock()
+        runner.tp_worker.model_runner.req_to_token_pool = SimpleNamespace(
+            mamba_pool=pool
+        )
+        batch = SimpleNamespace(
+            forward_mode=ForwardMode.EXTEND,
+            replace_embeds=None,
+            input_ids=torch.zeros(2, dtype=torch.long),
+        )
+        runner.before_prefill(
+            batch,
+            SimpleNamespace(prefix_lens=[2], extend_lens=[2]),
+            [SimpleNamespace(data=request)],
+        )
+        assert torch.equal(pool.load_cpu_copy.call_args.args[1], torch.tensor([2]))
+        expected = torch.tensor([[4.0, 5.0], [5.0, 6.0]])
+        assert torch.equal(get_omni_prefill_inputs(batch).input_embeds, expected)
+
+
+def test_open_build_splits_and_continues_paged_prompt(monkeypatch):
+    embeddings = torch.arange(102, dtype=torch.float32).reshape(1, 51, 2)
+    model = SimpleNamespace(
+        config=SimpleNamespace(frame_samples=4, lm={"vocab_size": 128}),
+        codec=Mock(),
+        device=torch.device("cpu"),
+        embed=Mock(return_value=embeddings),
+    )
+    prompt = SimpleNamespace(
+        tokens=torch.arange(51),
+        model_latents=torch.zeros((1, 1)),
+        user_latents=torch.zeros((1, 1)),
+        model_mask=torch.ones((1, 1)),
+        user_mask=torch.ones((1, 1)),
+    )
+    state = make_state(
+        prompt=SimpleNamespace(result=lambda: (prompt, Mock())),
+        previous_token=None,
+        previous_latent=None,
+    )
+    adapter, session = make_adapter(state, model=model)
+    monkeypatch.setattr(
+        haru_runner.torch,
+        "get_device_module",
+        lambda _: SimpleNamespace(
+            current_stream=lambda _: SimpleNamespace(wait_event=lambda _: None)
+        ),
+    )
+
+    def build(index: int) -> HaruRequestData:
+        return adapter.build(
+            session,
+            TimedChunk("audio", index, 0, 0, b"", format="pcm16"),
+            SimpleNamespace(
+                request_id=f"open-{index}",
+                request=OmniRequest(inputs=None, params={}),
+                data=None,
+            ),
+        )
+
+    request = build(0)
+    assert request.prefill_only is True
+    assert request.req.origin_input_ids == list(range(48))
+    assert request.retained_positions == 0
+    assert request.new_positions == 48
+    assert state.positions == 48
+    assert state.prompt_pending is True
+    assert torch.equal(state.embeddings[:51], embeddings[0])
+    continuation = build(1)
+    assert continuation.prefill_only is False
+    assert continuation.req.origin_input_ids == [49, 50]
+    assert continuation.retained_positions == 48
+    assert continuation.new_positions == 3
+    assert state.positions == 51
+    assert state.prompt_pending is False
+
+
+def test_prefill_only_step_advances_cache_without_sampling_or_emitting() -> None:
+    runner = make_runner()
+    runner.model.config = SimpleNamespace(
+        frame_samples=4,
+        sample_rate=16000,
+        pad_token_id=0,
+        eop_token_id=1,
+        eos_token_id=None,
+    )
+    runner.model.stream_weight = torch.zeros((4, 2))
+    runner.snapshot_mamba_state = Mock()
+    state = make_state(
+        positions=48,
+        tokens=list(range(51)),
+        embeddings=torch.zeros((65, 2)),
+        previous_token=None,
+        previous_latent=None,
+        codec=Mock(),
+        detokenizer=Mock(),
+    )
+    request = HaruRequestData(
+        req=SimpleNamespace(kv=SimpleNamespace(mamba_pool_idx=torch.tensor(2))),
+        state=state,
+        user_latent=None,
+        retained_positions=0,
+        new_positions=48,
+        prefill_only=True,
+    )
+    result = SimpleNamespace(
+        logits_output=SimpleNamespace(
+            next_token_logits=torch.zeros((1, 4)),
+            hidden_states=torch.zeros((1, 2)),
+        ),
+        next_token_ids=None,
+    )
+    runner.post_prefill(
+        result, None, SimpleNamespace(), [SimpleNamespace(data=request)]
+    )
+    assert result.next_token_ids.tolist() == [48]
+    assert state.positions == 48
+    assert state.tokens == list(range(51))
+    assert state.previous_token is None
+    assert state.previous_latent is None
+    assert request.frame is None
+    state.codec.decode.assert_not_called()
+    state.detokenizer.push.assert_not_called()
+    runner.snapshot_mamba_state.assert_called_once_with(request)

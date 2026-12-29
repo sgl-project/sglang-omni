@@ -4,8 +4,8 @@
 
 | Checkpoint | Backbone | Hardware |
 |---|---|---|
-| [`higurashi-ai/Haru-4B`](https://huggingface.co/higurashi-ai/Haru-4B) | Qwen3.5-4B (dense) | 1 CUDA GPU |
-| [`higurashi-ai/Haru-122B-A10B-Preview`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview) | Continually pretrained from `Qwen/Qwen3.5-122B-A10B` (122B total, 10B active) | 4 × 80 GB CUDA GPUs (`tp_size: 4`) or 2 × 141 GB H200 (`tp_size: 2`); ~247 GB bf16 checkpoint |
+| [`higurashi-ai/Haru-4B`](https://huggingface.co/higurashi-ai/Haru-4B) | Qwen3.5-4B (dense) | 1 CUDA GPU, Intel XPU, or Ascend NPU |
+| [`higurashi-ai/Haru-122B-A10B-Preview`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview) | Continually pretrained from `Qwen/Qwen3.5-122B-A10B` (122B total, 10B active) | 4 × 80 GB CUDA GPUs (`tp_size: 4`), 2 × 141 GB H200 (`tp_size: 2`), or 8 × 64 GB Ascend NPU (`tp_size: 8`); ~247 GB bf16 checkpoint |
 
 The model weights are released under the Apache-2.0 license, and the audio codec parameters come from [microsoft/VibeVoice](https://github.com/microsoft/VibeVoice) (MIT).
 
@@ -21,7 +21,7 @@ pip install "sglang-omni[haru]"
 
 For a source install from the repository root, run `uv pip install --prerelease=allow -e '.[haru]'`. Run the commands below from the repository root when referencing `examples/haru/session_122b_h100.yaml` or `playground/realtime/app.py`.
 
-On Intel XPU the commands above would pull CUDA torch; follow [Haru on Intel XPU](../other_platforms/installation_xpu.md#haru-full-duplex-speech-to-speech-single-xpu) instead.
+On Intel XPU the commands above would pull CUDA torch; follow [Haru on Intel XPU](../other_platforms/installation_xpu.md#haru-full-duplex-speech-to-speech-single-xpu) instead. On Ascend NPU, install the same extra and use the NPU configs below.
 
 ### Start the server and check readiness
 
@@ -30,6 +30,23 @@ Haru-4B on one CUDA GPU:
 ```bash
 sgl-omni serve --model-path higurashi-ai/Haru-4B --enable-realtime --port 8000
 ```
+
+Haru-4B on one Ascend NPU (`examples/configs/haru_4b_npu.yaml` sets the `ascend` attention backend, `page_size: 16`, and NPU graph defaults):
+
+```bash
+env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING -u TORCHDYNAMO_DISABLE \
+  sgl-omni serve --config examples/configs/haru_4b_npu.yaml --model-path higurashi-ai/Haru-4B --enable-realtime --port 8000
+```
+
+Haru-122B-A10B-Preview on eight 64 GB Ascend NPUs (TP=8; cold load can take ~11 min, hot load ~2–4 min):
+
+```bash
+env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING -u TORCHDYNAMO_DISABLE \
+  SGLANG_OMNI_STARTUP_TIMEOUT=1800 \
+  sgl-omni serve --config examples/configs/haru_122b_npu.yaml --model-path higurashi-ai/Haru-122B-A10B-Preview --enable-realtime --port 8000
+```
+
+On NPU, clear those variables before launch so the config defaults apply; keep `TASK_QUEUE_ENABLE` unset/`1` and `ASCEND_LAUNCH_BLOCKING` unset/`0`. The 122B config sets `PER_STREAM_QUEUE=0` because CANN 9.2.0 corrupts the runtime host heap when capturing TP8 graphs with per-stream queues. NPU uses `page_size: 16`; non-page-aligned opening prompts are split at the last full page so later frames reuse the recurrent snapshot instead of replaying into the 64-token prefill graph bucket.
 
 Haru-122B-A10B-Preview on four 80 GB CUDA GPUs with tensor parallelism (`examples/haru/session_122b_h100.yaml` sets `gpu: [0, 1, 2, 3]`, `tp_size: 4`, and `mem_fraction_static: 0.85`):
 
@@ -129,7 +146,7 @@ Server-side pipeline settings are passed as CLI flags to `sgl-omni serve` or set
 
 - **Research preview behavior.** Haru-122B-A10B-Preview is a research preview and Haru-4B is a pretrained base model. Output depends strongly on the character card (`instructions`) and voice reference (`reference_audio`), and the model can stay silent in some conversations.
 - **Realtime-only endpoint.** Haru serves `/v1/realtime` only; `/v1/chat/completions` and `/v1/audio/speech` are not supported.
-- **CUDA or Intel XPU.** Requires NVIDIA CUDA or Intel XPU without pipeline or expert parallelism (`pp_size == 1`, `ep_size == 1`). Only Haru-4B is validated on XPU; see [Haru on Intel XPU](../other_platforms/installation_xpu.md#haru-full-duplex-speech-to-speech-single-xpu).
+- **CUDA, Intel XPU, or Ascend NPU.** Requires NVIDIA CUDA, Intel XPU, or Ascend NPU without pipeline or expert parallelism (`pp_size == 1`, `ep_size == 1`). Only Haru-4B is validated on XPU. On NPU, keep `max_sessions: 1`: two concurrent sessions complete, but the hardware cannot sustain 7.5 Hz for both. See [Haru on Intel XPU](../other_platforms/installation_xpu.md#haru-full-duplex-speech-to-speech-single-xpu).
 - **Reference audio limits.** `session.sglang.reference_audio` (or its alias `session.sglang.tts_reference_audio`; passing both is rejected) must be a nonempty PCM16 WAV, 8–48 kHz, mono or stereo, at most **30 seconds** and **1 MiB**. Haru ships without voice clips; only use voices you have the right to use.
 - **Session state and context.** Each session holds at most **32,768** positions (about 70 minutes minus prompt at 7.5 Hz) and closes with `context_exhausted` when full. `instructions`, `reference_audio`, and `sampling` are fixed after the first `session.update`, and `conversation.item.truncate` is not supported.
 
@@ -139,12 +156,16 @@ Protocol details, close codes, and the browser playground are documented in the 
 
 ## Benchmark results
 
-Measured on 8×H100 80 GB and 8×H200 141 GB nodes (Haru-122B-A10B-Preview with `session_122b_h100.yaml` on H100 and `session_122b_h200.yaml` on H200; Haru-4B on one H100 80 GB), against the **133 ms** (7.5 Hz) frame budget:
+Measured on NVIDIA H100/H200 and Ascend 910 nodes (Haru-122B-A10B-Preview with `session_122b_h100.yaml` on H100 and `session_122b_h200.yaml` on H200; Haru-4B on one H100 80 GB), against the **133 ms** (7.5 Hz) frame budget:
 
 | Model | GPUs | Per-frame latency p50 | Max concurrent (0 frames > 133 ms) | Steady-state p99 at max |
 |---|---|---:|---:|---:|
 | Haru-4B | 1 × H100 80 GB | 9.8 ms | - | - |
+| Haru-4B | 1 × Ascend 910 64 GB | 83.3 ms | 1 | 96.4 ms |
 | Haru-122B-A10B-Preview | 4 × H100 80 GB (TP=4) | 13.5 ms | 24 | 55 ms |
 | Haru-122B-A10B-Preview | 2 × H200 141 GB (TP=2) | 14.9 ms | 28 | 91 ms |
+| Haru-122B-A10B-Preview | 8 × Ascend 910 64 GB (TP=8) | 114–118 ms | 1 | - |
 
 Concurrency for Haru-122B-A10B-Preview was measured with 40 s conversations joining 1 s apart: up to 24 concurrent conversations completed with zero frames over 133 ms including while new sessions joined, with steady-state p99 per-frame latency of 55 ms at 24. On H200, three TP=2 instances ran side by side on six GPUs with 28 conversations each (84 in total); that node's CPU cores reach at most 2.9 GHz, and the scheduler thread limits its capacity.
+
+On Ascend 910, the Haru-4B row uses `examples/configs/haru_4b_npu.yaml` on one NPU (startup ~45 s, peak HBM 15.6 GiB). The 122B row uses `examples/configs/haru_122b_npu.yaml` on eight NPUs with both NPU graphs enabled: unpaced throughput is 1.17× realtime without reference audio and 1.13× with reference; 30-frame paced p50 is 114–118 ms (p95 125–127 ms) without reference and 114 ms (p95 123 ms) for repeated reference sessions. The first reference session after server start has a one-time transient around frames 9–10; two 40-frame sessions produced byte-identical audio. Two concurrent sessions complete without errors but run at p50 ~5.5 s.

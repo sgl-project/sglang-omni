@@ -1,0 +1,25 @@
+# Haru-4B realtime sessions on a single Ascend NPU.
+# NPU decode and breakable prefill graphs require per-stream Host task queues,
+# so the pipeline sets PER_STREAM_QUEUE=1 for its worker process when the
+# launching shell leaves it unset. The NPU graph path does not use torch.compile;
+# disabling Dynamo also avoids a torch_npu 2.14 duplicate-object assertion when
+# unrelated modules import torch.compile at import time.
+config_cls: HaruPipelineConfig
+model_path: higurashi-ai/Haru-4B
+
+env_defaults:
+  PER_STREAM_QUEUE: "1"
+  TORCHDYNAMO_DISABLE: "1"
+
+stages:
+  haru:
+    gpu: 0
+    tp_size: 1
+    engine:
+      attention_backend: ascend
+      disable_cuda_graph: false
+      disable_overlap_schedule: true
+      enable_torch_compile: false
+      mem_fraction_static: 0.85
+      page_size: 16
+      sampling_backend: pytorch

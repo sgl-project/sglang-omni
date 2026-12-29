@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Build the native CUDA stage for Haru realtime sessions."""
+"""Build the native accelerator stage for Haru realtime sessions."""
 
 from __future__ import annotations
 
 import atexit
 import json
+import os
 import shutil
 import tempfile
 from collections.abc import Callable, Mapping
@@ -29,6 +30,7 @@ from sglang_omni.models.haru.config import (
 from sglang_omni.models.haru.runner import HaruModelRunner, HaruSessionAdapter
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import GenerationDefaults, TtsEngineBuilder
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -40,6 +42,8 @@ DEFAULT_CONTEXT_LENGTH = 32_768
 PROMPT_CUDA_GRAPH_MAX_POSITIONS = 2048
 # Measured on an Arc Pro B60: 9.92 GiB of weights on a 23.91 GiB card, where SGLang's automatic fraction scales its activation reserve from max_prefill_tokens, resolves to -0.128 and leaves the KV cache nothing. A stage default, so a configured fraction still replaces it.
 XPU_MEM_FRACTION_STATIC = 0.85
+# The Haru-4B bfloat16 checkpoint is 10.6 GB on a 64 GB NPU card; the same 0.85 static share as XPU and H100 leaves about 9 GB for activations and graphs.
+NPU_MEM_FRACTION_STATIC = 0.85
 
 
 class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
@@ -120,7 +124,14 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         overrides.setdefault("tp_size", self.tp_size)
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
-        return {
+        mem_fraction_static: float | None = None
+        if current_platform.is_xpu():
+            mem_fraction_static = XPU_MEM_FRACTION_STATIC
+        elif current_platform.is_npu():
+            mem_fraction_static = NPU_MEM_FRACTION_STATIC
+        else:
+            pass
+        defaults: GenerationDefaults = {
             "chunked_prefill_size": -1,
             "cuda_graph_backend_prefill": CudaGraphBackend.BREAKABLE,
             "cuda_graph_max_bs_prefill": PROMPT_CUDA_GRAPH_MAX_POSITIONS,
@@ -137,23 +148,30 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
                 self.max_sessions + REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
             ),
             "max_total_tokens": self.max_sessions * self.context_length,
-            "mem_fraction_static": (
-                XPU_MEM_FRACTION_STATIC if current_platform.is_xpu() else None
-            ),
+            "mem_fraction_static": mem_fraction_static,
             "sampling_backend": "pytorch",
             "skip_tokenizer_init": True,
             "trust_remote_code": False,
         }
+        if current_platform.is_npu():
+            defaults["attention_backend"] = "ascend"
+            # Ascend's FIA kernel requires a block size that is a multiple of 16 in
+            # [16, 512]. Haru replays its embeddings and recurrent snapshot across
+            # page-aligned prefixes, so the smallest legal page keeps the replay short.
+            defaults["page_size"] = 16
+        else:
+            pass
+        return defaults
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         config = resolved_view(server_args)
         if (
-            config.device not in {"cuda", "xpu"}
+            config.device not in {"cuda", "xpu", "npu"}
             or config.pp_size != 1
             or config.ep_size != 1
         ):
             raise ValueError(
-                "Haru realtime requires CUDA or XPU without pipeline or expert "
+                "Haru realtime requires CUDA, XPU, or NPU without pipeline or expert "
                 "parallelism"
             )
         elif config.tp_size != self.tp_size:
@@ -174,7 +192,29 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
                 "Haru needs a free request slot alongside its retained sessions"
             )
         else:
-            pass
+            # NPU hosts must match the queue mode each graph shape supports; a mismatch stalls or crashes capture.
+            if current_platform.is_npu() and not getattr(
+                config, "disable_cuda_graph", False
+            ):
+                if config.tp_size > 1:
+                    # TP graphs capture HCCL allreduce, which corrupts the CANN 9.2.0 host heap under per-stream queues.
+                    if (
+                        os.environ.get("PER_STREAM_QUEUE", "0") != "0"
+                        or os.environ.get("TASK_QUEUE_ENABLE", "1") != "1"
+                        or os.environ.get("ASCEND_LAUNCH_BLOCKING") == "1"
+                    ):
+                        raise ValueError(
+                            f"{self.model_name} TP>1 NPU graphs require "
+                            "PER_STREAM_QUEUE unset or 0, TASK_QUEUE_ENABLE unset "
+                            "or 1, and ASCEND_LAUNCH_BLOCKING unset or 0 before "
+                            "starting the server"
+                        )
+                    else:
+                        pass
+                else:
+                    validate_npu_graph_environment(self.model_name)
+            else:
+                pass
 
     def setup_model(
         self,
