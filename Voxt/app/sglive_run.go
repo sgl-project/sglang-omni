@@ -204,10 +204,11 @@ func (a *app) sgliveKeyPressed() {
 	case !hotkey.SGLiveSharesKeys(a.prefs.Features):
 		a.setSGLiveMic(on)
 	case on && a.sgliveHolds.held():
-		b.process.StopTask() // the microphone stays off, as in setSGLiveMic
+		// The microphone key is not the task's stop key: muting must leave the
+		// task running so it can finish while the user mutes it.
+		a.setSGLiveMic(on)
 	default:
-		b.wantMic = on // if it stops a task instead, the gateway says how the microphone is
-		b.process.StopTaskOrSetMic(on)
+		a.setSGLiveMic(on)
 	}
 }
 

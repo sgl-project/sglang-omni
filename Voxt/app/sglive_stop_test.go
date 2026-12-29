@@ -60,7 +60,7 @@ func TestSGLiveStopShortcut(t *testing.T) {
 	b.said(`{"stop":true}`, 2)
 	b.keyRec.ID = "note/0"
 	b.fire(hotkey.SGLiveStop, proto.PhaseTrigger)
-	b.said(`{"stop":true}`, 3)
+	b.said(`{"stop":true}`, 2)
 	b.keyRec.ID = ""
 
 	b.stopWith("RightControl")
@@ -78,8 +78,8 @@ func TestSGLiveStopShortcut(t *testing.T) {
 	b.said(`{"stop":true}`, 5)
 }
 
-// TestSGLiveOneShortcut: the gateway decides whether a press stops a task or is for
-// the microphone, and a late press only stops.
+// TestSGLiveOneShortcut: the same key toggles the microphone without stopping
+// the task, and a late press only stops.
 func TestSGLiveOneShortcut(t *testing.T) {
 	b := newBarApp(t, "", func(s *settings.Settings) { s.Features.SGLive.StopShortcut = s.Features.SGLive.Shortcut })
 	b.press()
@@ -88,10 +88,10 @@ func TestSGLiveOneShortcut(t *testing.T) {
 		t.Errorf("bindings %+v", b.hotkeyPlan().Bindings)
 	}
 	b.press()
-	b.said(`{"stop_or_mic":false}`, 1)
-	b.pump("the microphone as it is", func() bool { return b.bar.wantMic }) // the fake gateway stopped a task
+	b.said(`{"mic":false}`, 1)
+	b.pump("the microphone as it is", func() bool { return !b.bar.wantMic })
 	b.press()
-	b.said(`{"stop_or_mic":false}`, 2)
+	b.said(`{"mic":true}`, 2)
 	b.hotkeyGen = 5
 	b.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.SGLiveOpen("Control+Option+S", true), Phase: proto.PhaseTrigger, Generation: 1})
 	b.said(`{"stop":true}`, 1)
@@ -103,7 +103,7 @@ func TestSGLiveOneShortcut(t *testing.T) {
 	b.bar.wantMic = false
 	b.sgliveHolds.count(1)
 	b.press()
-	b.said(`{"stop":true}`, 3)
+	b.said(`{"stop":true}`, 2)
 	b.sgliveHolds.count(-1)
 }
 

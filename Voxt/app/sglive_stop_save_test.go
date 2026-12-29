@@ -52,8 +52,9 @@ type lostSave struct {
 
 func (s lostSave) Update(context.Context, func(*settings.Settings)) error { return s.err }
 
-// TestSGLiveStopWhileSaving: one shortcut opens and stops, and only the one that
-// opens is changed. The other stays in view, so it stops whatever the save does.
+// TestSGLiveStopWhileSaving: one shortcut opens and toggles the microphone, and
+// only the one that opens is changed. The other stays in view, so it stops whatever
+// the save does.
 func TestSGLiveStopWhileSaving(t *testing.T) {
 	const both = "Control+Option+S"
 	for _, failed := range []bool{false, true} {
@@ -78,7 +79,7 @@ func TestSGLiveStopWhileSaving(t *testing.T) {
 				b.pump("the shortcut as it was", func() bool { return b.prefs.Features.SGLive.Shortcut.Keys == both })
 				b.pump("the helper to know", func() bool { return keys.has(hotkey.SGLiveOpen(both, true)) })
 				b.press()
-				b.said(`{"stop_or_mic":true}`, 1)
+				b.said(`{"mic":true}`, 1)
 			} else {
 				b.pump("the helper to know", func() bool { return keys.has(hotkey.SGLiveStop) && keys.has(hotkey.SGLiveOpen("F6", false)) })
 				b.fire(hotkey.SGLiveStop, proto.PhaseTrigger)
@@ -86,8 +87,8 @@ func TestSGLiveStopWhileSaving(t *testing.T) {
 				b.hotkeyFired(old)
 				b.said(`{"stop":true}`, 3)
 			}
-			if said := b.gateway.Said(t); slices.ContainsFunc(said, func(line string) bool { return strings.HasPrefix(line, `{"mic"`) }) {
-				t.Errorf("a press for a stop went to the microphone: %q", said)
+			if said := b.gateway.Said(t); slices.ContainsFunc(said, func(line string) bool { return strings.HasPrefix(line, `{"stop_or_mic"`) }) {
+				t.Errorf("a microphone key still asked the gateway to stop the task: %q", said)
 			}
 		})
 	}
