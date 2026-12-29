@@ -119,6 +119,26 @@ final class HotkeyRecognizerTests: XCTestCase {
         XCTAssertEqual(run(c, [(0, 54, rcmd), (60, 54, 0)]), ["rc:trigger"])
     }
 
+    func testReleasingPartOfAnOldChordCannotStartANewShortcut() {
+        let rightOption = RawFlags.option | 0x40
+        let tap = Binding(id: "transcribe/0", modifiers: [.option: .right], behavior: .tap)
+        let hold = Binding(id: "transcribe/1", modifiers: [.option: .right], behavior: .longPress)
+        for release in [100.0, 500.0] {
+            var r = HotkeyRecognizer(config: defaults())
+            _ = r.handle(.flagsChanged(keyCode: 61, flags: rightOption, t: 0))
+            _ = r.handle(.flagsChanged(keyCode: 56, flags: rightOption | shift, t: 20))
+            r.configure(HotkeyConfig(bindings: [tap, hold], longPressMs: 300, generation: 1))
+
+            // Releasing Shift leaves Option down, but this is not a new press.
+            XCTAssertTrue(r.handle(.flagsChanged(keyCode: 56, flags: rightOption, t: 40)).events.isEmpty)
+            XCTAssertTrue(r.tick(now: release).isEmpty)
+            XCTAssertTrue(r.handle(.flagsChanged(keyCode: 61, flags: 0, t: release)).events.isEmpty)
+
+            _ = r.handle(.flagsChanged(keyCode: 61, flags: rightOption, t: 600))
+            XCTAssertEqual(r.handle(.flagsChanged(keyCode: 61, flags: 0, t: 650)).events.map(\.binding), [tap.id])
+        }
+    }
+
     func testLongPressReleaseAfterBindingsChange() {
         let hold = Binding(id: "transcribe/0", modifiers: [.command: .right], behavior: .longPress)
         let changed = Binding(id: hold.id, modifiers: [.command: .left], behavior: .longPress)

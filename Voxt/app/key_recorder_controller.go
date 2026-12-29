@@ -27,6 +27,8 @@ const (
 // key pressed starts anything: every way out goes through stopKeys.
 type keyRecorderState struct {
 	keyRecording
+	probe    *shortcutProbe
+	history  *shortcutResults
 	turn     int  // counts the recordings: an answer to an earlier one is late
 	shown    bool // this frame has the button
 	sequence int  // of hotkey.pause
@@ -34,6 +36,9 @@ type keyRecorderState struct {
 
 // recordKeys starts recording the shortcut of the key button id.
 func (a *app) recordKeys(id string) {
+	if a.keyRec.probe != nil {
+		a.stopKeys()
+	}
 	a.keyRec.turn++
 	a.keyRec.keyRecording = keyRecording{ID: id, Still: a.prefs.Appearance.ReduceMotion,
 		Window: !a.hstatus.Has(proto.MethodHotkeyRecord) || !a.hotkeys.Accessibility}
@@ -81,6 +86,17 @@ func (a *app) stopKeys() {
 	helper := !a.keyRec.Window
 	a.keyRec.turn++
 	a.keyRec.keyRecording = keyRecording{}
+	if p := a.keyRec.probe; p != nil {
+		if s := p.current(); s != nil && !s.passed && (s.unmatched || p.observed != "") {
+			a.rememberShortcut(s, probeUnmatched)
+		}
+		if p.unwatch != nil {
+			p.unwatch()
+		}
+		a.keyRec.probe = nil
+		a.syncHotkeys()
+		return
+	}
 	if helper {
 		helperCall(a, proto.MethodHotkeyCancelRecord, proto.Empty{}, 5*time.Second, func(proto.Empty, error) {})
 	}
@@ -107,7 +123,7 @@ func (a *app) keysFrame() {
 
 // pressKeys takes the keys pressed; known: the grammar has a name for them.
 func (a *app) pressKeys(keys string, known bool) {
-	if a.keyRec.ID == "" {
+	if a.keyRec.ID == "" || a.keyRec.probe != nil {
 		return
 	}
 	a.keyRec.Press++

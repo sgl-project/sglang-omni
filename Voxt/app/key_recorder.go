@@ -78,12 +78,40 @@ func keyButton(c *ui.Context, state keyButtonViewState, actions keyActions) ui.E
 		color = k.AccentInk
 		b.Border(2, k.Accent)
 	default:
-		b.Border(hairline, k.Ink(.12)).Background(k.Fill).Tooltip(i18n.T("Click to change"))
+		b.Border(hairline, k.Ink(.12)).Background(k.Fill)
+		tip := i18n.T("Click to change")
+		switch state.LastTest {
+		case probePassed:
+			color = k.AccentInk
+			tip = i18n.T("Last test passed. Click to change the shortcut.")
+		case probeUnmatched:
+			color = k.Warning
+			tip = i18n.T("Last test did not match. Click to change the shortcut.")
+		case probeSkipped:
+			color = k.Text2
+			tip = i18n.T("Skipped last time. Click to change the shortcut.")
+		}
+		if state.LastTest != "" {
+			b.Border(1, color.Alpha(.65)).Background(color.Alpha(.08))
+		}
+		b.Tooltip(tip)
 		if b.Hovered() {
 			b.Background(k.Pressed)
 		}
 	}
-	b.Children(func() { ui.Text(c, state.Text).FontSize(px(t, 12)).TextColor(color).SingleLine() })
+	b.Row().Gap(px(t, 4)).Children(func() {
+		if !state.Listening && state.LastTest != "" {
+			icon := icons.Minus
+			switch state.LastTest {
+			case probePassed:
+				icon = icons.CheckCircle
+			case probeUnmatched:
+				icon = icons.DangerCircle
+			}
+			ui.Icon(c, icon.Linear).Size(px(t, 13), px(t, 13)).TextColor(color)
+		}
+		ui.Text(c, state.Text).FontSize(px(t, 12)).TextColor(color).SingleLine()
+	})
 	if settingsSearchIndexing {
 		return b
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meetdetect"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -113,6 +114,9 @@ func (a *app) cardAwaitsReturn() bool {
 // hotkeyFired acts on a shortcut (the helper's hotkey.event, or a Carbon
 // shortcut).
 func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
+	if a.probeEvent(e) {
+		return
+	}
 	if e.Binding == proto.HotkeyCancel {
 		a.stopSGLiveTask() // whatever else it does here
 	}
@@ -421,6 +425,9 @@ func (a *app) syncHotkeys() {
 		// Tab switches a recording's feature; bound only then (session_switch.go).
 		params.Bindings = append(slices.Clone(params.Bindings), hotkey.ModeBindings(modeGeneration, plan.Cancel)...)
 	}
+	if p := a.keyRec.probe; p != nil {
+		p.configure(&params)
+	}
 	// The JSON, not %+v: that prints the address of Cancel (a new one from
 	// each plan), so every call looked changed, counted the generation up
 	// and dropped the events the helper had decided under the last one.
@@ -440,6 +447,16 @@ func (a *app) syncHotkeys() {
 			return
 		}
 		a.hotkeyStatusSequence = params.Sequence
+		if a.keyRec.probe != nil && a.hotkeyGen == generation {
+			if err != nil || !st.Installed {
+				a.keyRec.probe.hint = i18n.T("Shortcut listener unavailable. Check Permissions.")
+				if err != nil {
+					a.hotkeysSent = ""
+				}
+				return
+			}
+			a.probeReady()
+		}
 		if err != nil {
 			if a.hotkeysSent == key {
 				a.hotkeysSent = ""

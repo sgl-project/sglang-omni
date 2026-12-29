@@ -1,4 +1,9 @@
 {
+  "Last test passed. Click to change the shortcut.": "上次测试通过。点按修改快捷键。",
+  "Last test did not match. Click to change the shortcut.": "上次未匹配。点按修改快捷键。",
+  "Skipped last time. Click to change the shortcut.": "上次已跳过。点按修改快捷键。",
+  "Step %d of %d": "第 %d 项，共 %d 项",
+  "Shortcut listener unavailable. Check Permissions.": "无法监听快捷键，请检查权限",
   "Close task tab": "关闭任务标签页",
   "New task": "新建任务",
   "Voxt’s clean-up rules": "Voxt 自带的整理规则",

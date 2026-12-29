@@ -6,9 +6,19 @@ import (
 )
 
 func (a *app) shortcutsSettingsModel() settingsShortcutsViewState {
-	return buildSettingsShortcutsViewState(i18n.CurrentTranslator(), settingsShortcutsStateInput{
+	state := buildSettingsShortcutsViewState(i18n.CurrentTranslator(), settingsShortcutsStateInput{
 		Features: a.prefs.Features, AccessibilityInstalled: a.hotkeys.Installed, Recording: a.keyRec.keyRecording,
 	})
+	if h := a.keyRec.history; h != nil {
+		for i := range state.Rows {
+			row := &state.Rows[i]
+			row.Key.LastTest = h.entries[row.resultKey(a.prefs.Features)]
+			if row.Key.LastTest.pending() {
+				state.Retest++
+			}
+		}
+	}
+	return state
 }
 
 func (a *app) openShortcutPermissions() {

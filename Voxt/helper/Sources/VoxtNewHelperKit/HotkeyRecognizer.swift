@@ -335,6 +335,8 @@ public struct HotkeyRecognizer: Sendable {
             let heldKeys = keyLongFired.filter { c.bindings.contains($0.value) }
             let heldKeyDownAt = keyDownAt.filter { heldKeys[$0.key] != nil }
             reset()
+            // Releasing one modifier must not start a new shortcut with the remaining keys.
+            spoiled = heldChord == nil && !pressed.isEmpty
             longPressFired = heldChord
             chordStart = heldChordStart
             keyLongFired = heldKeys

@@ -10,6 +10,9 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
+// The test relies on the Mac helper preserving the per-step binding IDs.
+const shortcutTestsAvailable = runtime.GOOS == "darwin"
+
 type settingsShortcutRowViewState struct {
 	Feature        string             `json:"feature"`
 	Index          int                `json:"index"`
@@ -43,6 +46,7 @@ type shortcutPresetPickerViewState struct {
 }
 
 type settingsShortcutsViewState struct {
+	Retest                 int                            `json:"retest,omitempty"`
 	AccessibilityInstalled bool                           `json:"accessibility_installed"`
 	NoTapNotice            string                         `json:"no_tap_notice"`
 	StrictShortcuts        bool                           `json:"strict_shortcuts"`

@@ -386,6 +386,9 @@ func (a *app) view(c *uiContext) {
 	}, func() {
 		if settings.Open {
 			settingsSheets(c, settings, a.labSheetModel(), a, &a.lab.ui, &a.aeUI, a) // shell_settings.go
+			if p := a.keyRec.probe; p != nil && p.path == a.setRouter.Path() {
+				shortcutTestDialog(c, p.viewState(), a)
+			}
 			a.flushIcons()
 		}
 		// The Speech and Language models sections' dialogs, over Settings.

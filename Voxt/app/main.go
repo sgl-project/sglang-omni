@@ -120,9 +120,10 @@ func main() {
 		showFatal(err) // shell.go: explains, then quits
 		return
 	}
-	h := newHelperHost(resources, logDir)         // helperlink.go
-	a := newApp(lib, h)                           // app.go
-	a.dataHome = home                             // settings_storage.go
+	h := newHelperHost(resources, logDir) // helperlink.go
+	a := newApp(lib, h)                   // app.go
+	a.dataHome = home                     // settings_storage.go
+	a.loadShortcutResults()
 	a.openIcons(cacheDir)                         // appicons.go
 	a.omniCache = filepath.Join(cacheDir, "omni") // models_omni.go: Whisper's folders
 	a.muteJournal = outputJournal(home, cacheDir) // mute_link.go

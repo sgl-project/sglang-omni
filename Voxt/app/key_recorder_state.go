@@ -10,14 +10,15 @@ import (
 // keyButtonViewState is a key button: the shortcut it shows, or what it
 // says while it records.
 type keyButtonViewState struct {
-	ID        string `json:"id"` // hotkey.ID, and after it what tells two buttons of one shortcut apart
-	Label     string `json:"label"`
-	Text      string `json:"text"`
-	Listening bool   `json:"listening,omitempty"`
-	Refused   bool   `json:"refused,omitempty"` // Text says why the last keys were not taken
-	Window    bool   `json:"window,omitempty"`  // the window hears the keys, not the helper
-	Press     int    `json:"press,omitempty"`   // counts the keys heard: each refusal shakes
-	Still     bool   `json:"still,omitempty"`   // Reduce motion
+	LastTest  probeResult `json:"last_test,omitempty"`
+	ID        string      `json:"id"` // hotkey.ID, and after it what tells two buttons of one shortcut apart
+	Label     string      `json:"label"`
+	Text      string      `json:"text"`
+	Listening bool        `json:"listening,omitempty"`
+	Refused   bool        `json:"refused,omitempty"` // Text says why the last keys were not taken
+	Window    bool        `json:"window,omitempty"`  // the window hears the keys, not the helper
+	Press     int         `json:"press,omitempty"`   // counts the keys heard: each refusal shakes
+	Still     bool        `json:"still,omitempty"`   // Reduce motion
 }
 
 // keyNoticeViewState is a feature's page without a key to start it.

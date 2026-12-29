@@ -165,6 +165,9 @@ func (a *app) toastUndo(msg string, undo func()) {
 // quit releases what the app holds; it runs in App.OnQuit, before the
 // library closes.
 func (a *app) quit() {
+	if h := a.keyRec.history; h != nil {
+		h.writes.Wait()
+	}
 	a.stopTransferWatch()
 	a.closeHistoryAccess() // history_access.go: the socket goes first
 	a.setVoiceMatching(false)

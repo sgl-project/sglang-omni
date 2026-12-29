@@ -63,6 +63,10 @@ func TestEveryShortcutFeatureHasBothSettingsEntries(t *testing.T) {
 			if feature != hotkey.SGLive && feature != hotkey.SGLiveStop {
 				want = "Shortcut " + central.Key.Text
 			}
+			// Standalone pages such as Notes have no shortcut test dialog.
+			if slices.Contains(tt.AccessLabels(), "Test "+want) {
+				t.Errorf("%s page has a test button outside Settings → Shortcuts", feature)
+			}
 			if !slices.Contains(tt.AccessLabels(), want) {
 				t.Errorf("%s page has no direct shortcut recorder %q: %q", feature, want, tt.AccessLabels())
 			}

@@ -147,6 +147,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	}
 	a.sgliveSettingsChanged(old, new) // settings_sglive_controller.go
 	if !reflect.DeepEqual(old.Features, new.Features) {
+		a.pruneShortcutResults()
 		a.syncHotkeys()          // session_hotkeys.go
 		a.buildTrayMenu()        // the shortcuts it shows
 		a.meetingDetectChanged() // meeting_detect.go: Detect meetings, the hidden Meetings

@@ -27,6 +27,20 @@ func shortcutsSettings(c *ui.Context, state settingsShortcutsViewState, actions 
 		})
 	}
 	settingGroup(c, "", func() { shortcutPresetPicker(c, "sc", state.Preset, actions) })
+	// Only the central shortcuts page owns the test dialog.
+	var test func(string)
+	var tools func()
+	if shortcutTestsAvailable {
+		test = actions.testKeys
+		tools = func() {
+			if state.Retest > 0 && ghostButton(c.Key("sc-retest"), i18n.T("Retest pending (%d)", state.Retest)).Tooltip(i18n.T("Test only shortcuts that were unmatched or skipped last time.")).Clicked() && !settingsSearchIndexing {
+				test(retestID)
+			}
+			if ghostButton(c.Key("sc-test-all"), i18n.T("Test all shortcuts")).Clicked() && !settingsSearchIndexing {
+				test("")
+			}
+		}
+	}
 	rows := func(recording bool) {
 		for i := 0; i < len(state.Rows); {
 			n := i + 1
@@ -34,12 +48,12 @@ func shortcutsSettings(c *ui.Context, state settingsShortcutsViewState, actions 
 				n++
 			}
 			if state.Rows[i].WhileRecording == recording {
-				shortcutRow(c, state.Rows[i:n], state.AccessibilityInstalled, actions)
+				shortcutRow(c, state.Rows[i:n], state.AccessibilityInstalled, actions, test)
 			}
 			i = n
 		}
 	}
-	settingGroup(c, i18n.T("Features"), func() {
+	settingGroupBy(c, i18n.T("Features"), tools, func() {
 		rows(false)
 		title := i18n.T("Second keys and press style")
 		navRow(c, "sc-second", title, i18n.T("Another shortcut, a double tap or a long press"), "", func() { local.second = !local.second })
@@ -53,7 +67,7 @@ func shortcutsSettings(c *ui.Context, state settingsShortcutsViewState, actions 
 }
 
 // shortcutRow is a feature's shortcuts and their problems. A click on one opens its editor under the row.
-func shortcutRow(c *ui.Context, keys []settingsShortcutRowViewState, accessibilityInstalled bool, actions keyActions) {
+func shortcutRow(c *ui.Context, keys []settingsShortcutRowViewState, accessibilityInstalled bool, actions keyActions, test func(string)) {
 	t := c.Theme()
 	first := keys[0]
 	var problems []string
@@ -75,6 +89,13 @@ func shortcutRow(c *ui.Context, keys []settingsShortcutRowViewState, accessibili
 		}
 		for _, key := range keys {
 			keyButton(c, key.Key, actions)
+			if test == nil || !key.HasShortcut {
+				continue
+			}
+			text := i18n.T("Test")
+			if ghostButton(c.Key("test-"+key.Key.ID), text).Label(text+" "+key.Title+" "+key.KeyText).Clicked() && !settingsSearchIndexing {
+				test(key.Key.ID)
+			}
 		}
 	})
 }
@@ -86,7 +107,7 @@ func featureShortcutRows(c *ui.Context, state featureShortcutsViewState, actions
 		return
 	}
 	settingGroup(c, "", func() {
-		shortcutRow(c, state.Rows, state.HotkeysInstalled, actions)
+		shortcutRow(c, state.Rows, state.HotkeysInstalled, actions, nil)
 	})
 }
 
