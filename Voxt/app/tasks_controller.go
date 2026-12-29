@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,9 +44,12 @@ const (
 // taskRun is a task's conversation: a *harness.Session, or a test's.
 type taskRun interface {
 	Start()
-	SayWithBackup(words, context, backupDir string) error
+	SayWithBackup(words, context, backupDir string, resume harness.ResumeFrom) error
 	Answer(ask string, answers map[string]string) error
 	Allow(ask string, yes bool) error
+	AllowMore(ask string) error
+	Holds() bool
+	Revoke()
 	Stop()
 	Close()
 	InUse() bool
@@ -58,10 +62,12 @@ type taskRun interface {
 // taskItem is a task of the page: a conversation, with what it does now
 // or did last (snap) and its earlier turns.
 type taskItem struct {
-	id, dir string
-	model   settings.TaskModel
-	turns   []taskTurn
-	snap    harness.Snapshot
+	mailEdit      *taskMailEdit
+	id, dir, name string
+	model         settings.TaskModel
+	turns         []taskTurn
+	snap          harness.Snapshot
+	sglive        bool
 	// sessions are the conversations dsh keeps of it (tasks_forget.go).
 	sessions      []string
 	private       bool   // never save this conversation, even if history is turned back on
@@ -69,30 +75,32 @@ type taskItem struct {
 	followedSteps int    // steps already present when a follow-up was sent
 	// Insert needs both the app and the helper’s original field and selection.
 	// Neither is saved with the task.
-	target        proto.App
-	field         string
-	inserting     bool      // Insert is on its way
-	sending       bool      // the user's words are
-	sendStopped   bool      // Stop took precedence before the words reached the runtime.
-	resumeStarted time.Time // first words of this turn are a generated resume request
-	waitingDraft  *waitingTaskDraft
-	unseen        bool            // a result or failure the panel hasn't shown yet
-	sleeping      <-chan struct{} // closes after idle cleanup releases this run
+	target             proto.App
+	field              string
+	did                *sgliveDid // for said; nil: not known (tasks_sglive_did.go)
+	said               []string   // the user's last words
+	inserting, sending bool       // Insert is on its way, or the user's words are
+	sendStopped        bool       // Stop took precedence before the words reached the runtime.
+	resumeStarted      time.Time  // first words of this turn are a generated resume request
+	resumeTurn         int        // one-based index in turns of the original request, zero for a new task turn
+	waitingDraft       *waitingTaskDraft
+	unseen             bool            // a result or failure the panel hasn't shown yet
+	sleeping           <-chan struct{} // closes after idle cleanup releases this run
 	// run is nil for a task of an earlier run of Voxt, until it is said
-	// something; asks tells whether it runs with Ask me first, and gone
-	// ends its watchTask.
-	run        taskRun
-	asks       bool
-	keyVersion uint64
-	gone       chan struct{}
-	pathChecks map[string]*taskPathCheck
+	// something. Closing gone ends its watchTask.
+	run         taskRun
+	permissions taskPermissions
+	keyVersion  uint64
+	gone        chan struct{}
+	pathChecks  map[string]*taskPathCheck
 	// before is the folder as the last turn began, nil when it was not
 	// looked at, and files what that turn changed there (tasks_files.go).
-	noDiff   bool // a completed comparison found no changes for this turn
-	before   *taskFolderScan
-	files    []foldersnap.Change
-	undo     taskUndo
-	services *taskServices
+	noDiff     bool // a completed comparison found no changes for this turn
+	before     *taskFolderScan
+	files      []foldersnap.Change
+	finderOnly map[string]bool
+	undo       taskUndo
+	services   *taskServices
 }
 
 // taskTurn is an earlier turn: what the user said, and the answer.
@@ -102,22 +110,13 @@ type taskTurn struct {
 	NoDiff bool     `json:"no_diff,omitempty"`
 }
 
-// title is what the user asked first.
-func (item *taskItem) title() string {
-	words := item.snap.Words
-	if len(item.turns) > 0 {
-		words = item.turns[0].Words
-	}
-	if len(words) == 0 {
-		return ""
-	}
-	return words[0]
-}
-
 type tasksState struct {
-	tasks   tasksModel
-	tasksUI tasksLocalUI
-	panel   taskPanel // tasks_panel.go
+	localCovers   map[taskLocalCoverKey]taskCover
+	covers        map[string]taskCover
+	computerSetup taskComputerSetup
+	tasks         tasksModel
+	tasksUI       tasksLocalUI
+	panel         taskPanel // tasks_panel.go
 	// findHarness and newTaskRun replace internal/harness in tests.
 	findHarness func() (string, error)
 	newTaskRun  func(harness.Config) taskRun
@@ -132,24 +131,25 @@ type taskSelection struct {
 }
 
 type tasksModel struct {
-	items          []*taskItem // the newest first
-	sending        bool
-	sendingTo      string            // A new task is not in items until its first send succeeds.
-	sendingDraft   string            // words in flight, empty for Continue and Retry
-	problem        *taskFixViewState // why the last Send did not go, and what solves it
-	keyVersion     uint64            // Reopen a conversation after its credential changes, between turns.
-	checkID        uint64            // Ignore checks superseded by a new check or a saved key.
-	missing, noKey bool
-	found          bool
-	looked         time.Time
-	setup          taskSetup // the download of DeepSeek Harness
+	items                  []*taskItem // the newest first
+	sending                bool
+	sendingTo              string            // A new task is not in items until its first send succeeds.
+	sendingDraft           string            // words in flight, empty for Continue and Retry
+	problem                *taskFixViewState // why the last Send did not go, and what solves it
+	keyVersion             uint64            // Reopen a conversation after its credential changes, between turns.
+	checkID                uint64            // Ignore checks superseded by a new check or a saved key.
+	missing, noKey, sglive bool              // sglive: tasks go to an SGLive gateway (tasks_sglive.go)
+	found                  bool
+	looked                 time.Time
+	setup                  taskSetup // the download of DeepSeek Harness
 	// An empty destination starts a new task. Insert uses the last spoken target.
-	newDraft  *waitingTaskDraft // New-task speech that arrived while editing a follow-up.
+	newDraft  *waitingTaskDraft // Unsent new task, including late speech.
 	to        string
 	selection taskSelection
 	target    proto.App
 	field     string
-	spoken    bool // even a missing input field supersedes the previous spoken target
+	home      proto.App // the app the user was in as they spoke
+	spoken    bool      // even a missing input field supersedes the previous spoken target
 	// heardFor is the task the words being spoken now are for, as the
 	// shortcut was pressed.
 	heardFor      string
@@ -174,12 +174,12 @@ func (a *app) taskKeyPressed() {
 }
 
 // taskListening is the task that words spoken now are for: the one whose
-// card or capsule is visible, then the chosen draft, a pending send, or the newest busy task.
+// card is active (even when folded), then the draft, pending send or newest busy task.
 func (a *app) taskListening() string {
 	if a.panel.draft && a.panelVisible() && !a.tasks.sending {
 		return a.tasks.to
 	}
-	if item := a.task(a.panel.current); item != nil && a.panelVisible() && (a.panel.open || !a.tasks.sending && a.tasksUI.draft == "") {
+	if item := a.task(a.panel.current); item != nil && a.panelAvailable() && (a.panel.open || !a.tasks.sending && a.tasksUI.draft == "") {
 		return item.id
 	}
 	if !a.tasks.sending && strings.TrimSpace(a.tasksUI.draft) != "" || a.tasksWatched() && a.task(a.tasks.to) != nil {
@@ -201,7 +201,11 @@ func (a *app) taskListening() string {
 // task to. The text that was selected in target goes along as context,
 // which the draft shows and the user can take out.
 func (a *app) taskSpoken(text, selection string, target proto.App, field, to string) {
-	if a.keepLateSpeech(to, text, selection, target, field) {
+	a.taskHeard(taskSpeech{text, selection, target, field, target}, to)
+}
+
+func (a *app) taskHeard(said taskSpeech, to string) {
+	if a.keepLateSpeech(to, said) {
 		return
 	}
 	draft := strings.TrimSpace(a.tasksUI.draft)
@@ -216,7 +220,7 @@ func (a *app) taskSpoken(text, selection string, target proto.App, field, to str
 		}
 	}
 	next := a.currentTaskDraft()
-	next.appendSpeech(text, selection, target, field)
+	next.appendSpeech(said)
 	a.showTaskDraft(next)
 	if a.tasksWatched() {
 		a.tasksUI.focusDraft = true
@@ -225,7 +229,7 @@ func (a *app) taskSpoken(text, selection string, target proto.App, field, to str
 	if !a.prefs.Features.TaskTold && !a.tasks.setup.busy {
 		a.tasksShown() // First use via shortcut skips warmup and the Tasks page.
 	}
-	a.panelDraft()
+	a.panelSpokenDraft()
 }
 
 // talkToTask makes the draft the next words of task id; "": a new task's.
@@ -276,7 +280,7 @@ func (a *app) insertTaskAnswer(id string) {
 	item.inserting, a.panel.keyed = true, false // rule 4
 	a.syncTaskPanel()
 	ended := item.snap.Ended
-	text, target, field, io := taskAnswer(item.snap.Result).Give, item.target, item.field, a.textIO()
+	text, target, field, io := item.currentAnswer().pasteText(), item.target, item.field, a.textIO()
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -353,6 +357,14 @@ func (a *app) taskChanged(item *taskItem, snap harness.Snapshot) {
 	if a.quitting {
 		return
 	}
+	if !snap.Started.Equal(old.Started) || !snap.State.Busy() {
+		item.permissions = taskPermissions{mode: settings.TaskMode(a.prefs.Features.TaskPermission)}
+		item.pathChecks = nil
+	} else if old.ID != "" && snap.ID != old.ID {
+		// A replacement session must not restore a revoked preset mid-turn.
+		item.permissions = taskPermissions{}
+		item.pathChecks = nil
+	}
 	a.checkTaskPaths(item)
 	a.panelChanged(item, old)
 	if snap.State.Busy() || !old.State.Busy() {
@@ -361,12 +373,11 @@ func (a *app) taskChanged(item *taskItem, snap harness.Snapshot) {
 		}
 		return
 	}
-	// What was typed for its requests goes with them.
-	for key := range a.tasksUI.typed {
-		if strings.HasPrefix(key, item.id+"/") {
-			delete(a.tasksUI.typed, key)
-		}
-	}
+	a.prefetchTaskCover(item, snap)
+	// What was typed and chosen for its requests goes with them.
+	ofTask := func(key string) bool { return strings.HasPrefix(key, item.id+"/") }
+	maps.DeleteFunc(a.tasksUI.typed, func(key string, _ *string) bool { return ofTask(key) })
+	maps.DeleteFunc(a.tasksUI.choices, func(key string, _ map[string]string) bool { return ofTask(key) })
 	a.taskFolderChanged(item) // tasks_files.go
 	a.saveTasks()             // tasks_store.go
 	a.checkTaskServices(item.id, nil)
@@ -383,15 +394,8 @@ func (a *app) stopTask(id string) {
 		if item.sending {
 			item.sendStopped = true
 		}
+		item.permissions = taskPermissions{}
 		item.run.Stop()
-	}
-}
-
-// replyTask answers the request ask of task id, once. An error is a
-// request gone, which its snapshot tells.
-func (a *app) replyTask(id, ask string, allow bool) {
-	if item := a.task(id); item != nil && item.run != nil && (!allow || item.pathReady(ask)) && item.run.Allow(ask, allow) == nil {
-		a.panelAnswered()
 	}
 }
 
@@ -451,7 +455,8 @@ func (a *app) chooseTaskOption(id, ask, question, label string) {
 
 // sendTaskAnswers answers the request ask of task id with what was chosen
 // and typed; a question without either goes unanswered. Nothing is sent
-// with no answer at all: Skip the question is for that.
+// with no answer at all: Skip the question is for that. The answers stay
+// until the turn ends: a question comes back if they do not get through.
 func (a *app) sendTaskAnswers(id, ask string) {
 	item, questions := a.taskQuestionsOf(id, ask)
 	answers := a.taskAnswers(id, ask, questions)
@@ -461,7 +466,6 @@ func (a *app) sendTaskAnswers(id, ask string) {
 	if item.run == nil || item.run.Answer(ask, answers) != nil {
 		return
 	}
-	a.forgetTaskAnswers(id+"/"+ask, questions)
 	a.panelAnswered()
 }
 
@@ -496,36 +500,11 @@ func (a *app) removeTask(id string) {
 	a.saveTasks()
 }
 
-// copyTaskAnswer copies what a task's answer gives.
-func (a *app) copyTaskAnswer(id string) {
-	item := a.task(id)
-	if item == nil {
-		return
-	}
-	if text := taskAnswer(item.snap.Result).Give; text != "" {
-		a.copyFeatureText(text)
-		a.tasksUI.copied = id
-		a.later(1500*time.Millisecond, func() {
-			if a.tasksUI.copied == id {
-				a.tasksUI.copied = ""
-				a.syncTaskPanel()
-			}
-		})
-	}
-}
-
-// showTaskFolder shows the folder a task works in, where its files are.
-func (a *app) showTaskFolder(id string) {
-	if item := a.task(id); item != nil {
-		revealInFinder(item.dir)
-	}
-}
-
 // tasksAsking is how many tasks ask the user something.
 func (a *app) tasksAsking() int {
 	n := 0
 	for _, item := range a.tasks.items {
-		if item.snap.State == harness.Asking {
+		if item.visibleSnapshot().State == harness.Asking {
 			n++
 		}
 	}
@@ -538,7 +517,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
+	return taskStateInput{mailEdit: item.currentMail(), CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.request(), Name: item.name, Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.visibleSnapshot(), FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, FinderOnly: item.finderOnly, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Sends: a.sgliveSends != nil && a.sgliveSends(item.run), Paused: a.taskPaused(item), NoRepeat: a.sgliveNoRepeat(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {
@@ -546,10 +525,11 @@ func (a *app) tasksPageModel(now time.Time) tasksViewState {
 	translator := i18n.CurrentTranslator()
 	f := a.prefs.Features
 	input := tasksViewStateInput{
-		Query: a.tasksUI.query, Limit: a.tasksUI.shown, Sent: a.tasksUI.sent, InPanel: a.panel.overList(),
-		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, Setup: a.tasks.setup,
+		PermissionHint: !f.TaskComputer || !a.computerSetup.Access,
+		Query:          a.tasksUI.query, Limit: a.tasksUI.shown, Sent: a.tasksUI.sent, InPanel: a.panel.overList(),
+		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, SGLive: a.tasks.sglive, Setup: a.tasks.setup,
 		Sending: a.tasks.sending, Problem: a.tasks.problem, Now: now,
-		Dir: a.tasksDir(), Home: a.homeDir, Ask: f.TaskAsk, Keys: f.Task.Keys, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
+		Dir: a.tasksDir(), Home: a.homeDir, Ask: settings.TaskMode(f.TaskPermission) == settings.TaskAutomatic, Keys: f.Task.Keys, Trigger: f.Task.Trigger, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
 		Draft: a.tasksUI.draft, To: a.tasks.to, NewDraft: a.tasks.newDraft != nil, Selection: a.tasks.selection,
 	}
 	a.taskModelInput(&input)

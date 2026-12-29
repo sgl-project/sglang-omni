@@ -83,6 +83,56 @@ class StreamChunk:
     prompt: SpeakerPrompt
     caches: StreamCaches
     is_last_chunk: bool
+    # FC turn-start policy (reference O5.5): floor the first mel frames, notch the
+    # seam at the silence-prefix boundary, and prepend the 160 ms zero prefix.
+    fc_mel_floor_frames: int = 0
+    fc_seam_notch: tuple[int, int] | None = None
+    fc_gate_pos: int = 0
+    fc_left_pad_samples: int = 0
+
+
+def apply_fc_mel_floor(predicted_mel: torch.Tensor, frames: int) -> torch.Tensor:
+    """Replace the leading N mel frames with each channel's chunk minimum."""
+    if frames <= 0 or predicted_mel.shape[2] == 0:
+        return predicted_mel
+    else:
+        count = min(frames, predicted_mel.shape[2])
+        lowest = predicted_mel.amin(dim=2, keepdim=True)
+        floored = predicted_mel.clone()
+        floored[:, :, :count] = lowest.expand(-1, -1, count)
+        return floored
+
+
+def apply_fc_turn_start_postprocess(
+    speech: np.ndarray,
+    *,
+    notch_centre: int | None,
+    notch_half: int,
+    gate_pos: int,
+    left_pad_samples: int,
+) -> np.ndarray:
+    """Apply the reference O5.5 FC turn-start seam notch and first-chunk zero prefix."""
+    if notch_centre is not None and notch_half > 0 and speech.shape[-1] > 0:
+        length = speech.shape[-1]
+        start = gate_pos
+        end = start + length
+        if start < notch_centre + notch_half and end > notch_centre - notch_half:
+            positions = np.arange(start, end, dtype=np.float32)
+            distance = np.clip(
+                np.abs(positions - notch_centre) / float(notch_half), 0.0, 1.0
+            )
+            gain = 0.5 - 0.5 * np.cos(np.pi * distance)
+            speech = speech * gain
+        else:
+            pass
+    else:
+        pass
+    if left_pad_samples > 0 and speech.shape[-1] > 0:
+        pad_shape = [(0, 0)] * (speech.ndim - 1) + [(left_pad_samples, 0)]
+        speech = np.pad(speech, pad_shape, mode="constant")
+    else:
+        pass
+    return speech
 
 
 FLOW_TYPES = {
@@ -247,6 +297,7 @@ class Token2Wav(torch.nn.Module):
         device: torch.device,
         dtype: torch.dtype = torch.float32,
         n_timesteps: int = 10,
+        hift_weights_file: str = "hift.pt",
     ) -> None:
         super().__init__()
         if n_timesteps <= 0:
@@ -289,7 +340,7 @@ class Token2Wav(torch.nn.Module):
         self.flow.to(device).eval()
         self.hift = HiFTGenerator()
         weights = torch.load(
-            model_path / "hift.pt", map_location="cpu", weights_only=True
+            model_path / hift_weights_file, map_location="cpu", weights_only=True
         )
         self.hift.load_state_dict(
             {key.removeprefix("generator."): value for key, value in weights.items()},
@@ -541,6 +592,15 @@ class Token2Wav(torch.nn.Module):
                 is_last_chunk=[chunk.is_last_chunk for chunk in chunks],
                 n_timesteps=self.n_timesteps,
             )
+        for index, chunk in enumerate(chunks):
+            if chunk.fc_mel_floor_frames > 0:
+                predicted_mel, flow_cache = decoded[index]
+                decoded[index] = (
+                    apply_fc_mel_floor(predicted_mel, chunk.fc_mel_floor_frames),
+                    flow_cache,
+                )
+            else:
+                pass
         groups: dict[HiftBatchKey, list[int]] = defaultdict(list)
         for index, (chunk, (predicted_mel, flow_cache)) in enumerate(
             zip(chunks, decoded, strict=True)
@@ -604,11 +664,32 @@ class Token2Wav(torch.nn.Module):
                 speech = speech[:, : -self.source_cache_len]
             else:
                 pass
-            waveform = np.clip(speech.cpu().numpy(), -1.0, 1.0)
-            pcm = (waveform * 32767.0).astype("<i2")
+            speech_rows = speech.cpu().numpy()
             for position, index in enumerate(indices):
+                row = speech_rows[position]
+                chunk = chunks[index]
+                if chunk.fc_seam_notch is not None or chunk.fc_left_pad_samples:
+                    row = apply_fc_turn_start_postprocess(
+                        row,
+                        notch_centre=(
+                            chunk.fc_seam_notch[0]
+                            if chunk.fc_seam_notch is not None
+                            else None
+                        ),
+                        notch_half=(
+                            chunk.fc_seam_notch[1]
+                            if chunk.fc_seam_notch is not None
+                            else 0
+                        ),
+                        gate_pos=chunk.fc_gate_pos,
+                        left_pad_samples=chunk.fc_left_pad_samples,
+                    )
+                else:
+                    pass
+                waveform = np.clip(row, -1.0, 1.0)
+                pcm = (waveform * 32767.0).astype("<i2")
                 results[index] = (
-                    pcm[position].tobytes(),
+                    pcm.tobytes(),
                     (
                         decoded[index][1],
                         {

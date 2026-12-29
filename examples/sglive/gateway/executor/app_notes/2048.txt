@@ -1,0 +1,1 @@
+2048 is played with the arrow keys, never by clicking tiles.

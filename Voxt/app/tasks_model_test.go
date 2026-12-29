@@ -25,8 +25,10 @@ func TestTaskModelSelection(t *testing.T) {
 		t.Fatal("the default borrowed a custom key")
 	}
 	a.tasksUI.draft = "read the document"
-	click(t, tt, "Change…")
-	if err := tt.ClickControl("Task model"); err != nil {
+	tt.SetSize(windowWidth, 1600)
+	a.navigate(tasksSettingsPath)
+	frames(tt)
+	if err := tt.ClickControl("Model for tasks"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tt)
@@ -38,7 +40,7 @@ func TestTaskModelSelection(t *testing.T) {
 	if model.Provider != p.ID || model.Model != p.Model || model.BaseURL != "https://example.org/v1" || a.prefs.Features.TaskTold || a.tasks.noKey {
 		t.Fatalf("model selection: %+v, %q", model, tt.Texts())
 	}
-	a.settingsOpen = false
+	a.navigate(tasksPath)
 	frames(tt)
 	if !has(tt, "https://example.org/v1") || !has(tt, "Other changes need your approval") || !has(tt, "Got it") {
 		t.Fatal("the destination must be visible before sending")
@@ -248,13 +250,13 @@ func TestTaskModelAddFromDraft(t *testing.T) {
 	const endpoint = "https://api.openai.com/v1"
 	d.key = "new-key"
 	click(t, tt, "Save")
-	tt.Key(0, ui.KeyEscape)
-	frames(tt)
+	clickControl(t, tt, "Back to Settings")
+	click(t, tt, "Vocode")
 	if a.shownPath() != tasksPath || a.prefs.Features.TaskModel.Provider != "" || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
 		t.Fatal("saving a service changed the task or lost its draft")
 	}
 	click(t, tt, "Choose task model")
-	click(t, tt, "OpenAI · "+model)
+	click(t, tt, setupName(local.LLM, settings.Provider{ID: "openai", Model: model}))
 	m := a.prefs.Features.TaskModel
 	if m.Provider != "openai" || m.Model != model || m.BaseURL != endpoint || a.prefs.Features.TaskTold || !has(tt, "Got it") || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
 		t.Fatalf("selected model or draft: %v %q", m, tt.Texts())
@@ -287,13 +289,43 @@ func TestTaskModelSwitchFromDraft(t *testing.T) {
 	if !has(tt, setupName(local.LLM, first)) || !has(tt, setupName(local.LLM, second)) || !has(tt, "Add another model…") {
 		t.Fatalf("missing models: %q", tt.Texts())
 	}
-	click(t, tt, setupName(local.LLM, second))
-	if a.prefs.Features.TaskModel.Provider != second.ID || a.tasksPageModel(a.now()).ModelLabel != setupName(local.LLM, second) || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
+	secondModel, _ := taskModelOf(second)
+	secondLabel := a.taskModelDisplayLabel(secondModel)
+	click(t, tt, secondLabel)
+	if a.prefs.Features.TaskModel.Provider != second.ID || a.tasksPageModel(a.now()).ModelLabel != secondLabel || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
 		t.Fatal("same-named models must preserve the selected service and draft")
 	}
 	clickControl(t, tt, "Choose task model")
 	click(t, tt, "Add another model…")
 	if a.shownPath() != remotePath || a.provDlg.open || a.tasksUI.draft != "read notes" {
 		t.Fatal("add should open Language models without changing the draft")
+	}
+}
+
+func TestTaskFlashAliases(t *testing.T) {
+	a, _, _ := newTasksApp(t)
+	a.keys = &memKeys{m: map[string]string{"llm.deepseek": "test-key"}}
+	for _, name := range []string{"", "deepseek-v4-flash", "deepseek-flash"} {
+		p := settings.Provider{ID: taskKeyProvider, Model: name}
+		a.updateSettings(func(s *settings.Settings) { providers.Put(s, p) })
+		m, ok := taskModelOf(p)
+		if !ok || !officialTaskFlash(m) || setupModel(local.LLM, p) != "deepseek-flash" {
+			t.Fatalf("unexpected Flash setup: %+v", m)
+		}
+		for _, selected := range []settings.TaskModel{{}, m} {
+			a.updateSettings(func(s *settings.Settings) { s.Features.TaskModel = selected })
+			state := a.tasksSettingsModel()
+			if len(state.Models) != 1 || state.Models[0].Code != selected.Provider || state.Model != "DeepSeek" || state.Models[0].Label != state.Model {
+				t.Fatalf("Flash options: %+v (%s)", state.Models, state.Model)
+			}
+			if problem := a.taskModelProblem(&taskItem{model: selected}); problem != nil {
+				t.Fatalf("cannot resume original session: %+v", problem)
+			}
+		}
+	}
+	p := settings.Provider{ID: taskKeyProvider, Endpoint: "https://example.org/v1", Model: harness.TaskModel}
+	a.updateSettings(func(s *settings.Settings) { providers.Put(s, p) })
+	if len(a.taskModelOptions(false)) != 2 || a.taskModelProblem(nil) == nil {
+		t.Fatal("merged another destination or accepted a changed address")
 	}
 }

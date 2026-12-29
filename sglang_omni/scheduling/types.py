@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import (
@@ -14,11 +14,11 @@ from typing import (
     Protocol,
     SupportsIndex,
     SupportsInt,
-    TypedDict,
 )
 
-from typing_extensions import TypeVar
+from typing_extensions import TypedDict, TypeVar
 
+from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
 
 if TYPE_CHECKING:
@@ -46,6 +46,22 @@ class SchedulerRequest:
 
 
 ValueT = TypeVar("ValueT", default=object)
+
+
+@dataclass(slots=True, frozen=True)
+class PreparedResult:
+    """Wait for the copy before checking whether the result still needs CPU work."""
+
+    wait_for_copy: Callable[[], None]
+    finish: Callable[[], StagePayload]
+
+
+@dataclass(slots=True, frozen=True)
+class DeferredResult:
+    """Reserve host memory before preparing a result on the decode thread."""
+
+    prepare: Callable[[], PreparedResult]
+    buffer_bytes: int
 
 
 class CompletionFuture(Protocol):
@@ -100,6 +116,14 @@ class ModelRunnerOutput:
     # Optional pinned-host copy used for CPU-side result processing without a
     # pageable device-to-host synchronization.
     host_token_ids: "torch.Tensor | None" = None
+
+
+class TranscriptWord(TypedDict):
+    """One word with start and end in seconds from the beginning of the audio."""
+
+    word: str
+    start: float
+    end: float
 
 
 class SpecTokensDetailsDict(TypedDict):
@@ -179,6 +203,38 @@ class BeamLogitRules(Protocol):
 
 
 DiversityMode = Literal["parent", "rank"]
+DIVERSITY_MODES: tuple[DiversityMode, ...] = ("parent", "rank")
+EARLY_STOPPING_VALUES: dict[str, bool | Literal["never"]] = {
+    "true": True,
+    "false": False,
+    "never": "never",
+}
+
+
+def parse_beam_diversity_mode(raw: object) -> DiversityMode:
+    """beam_search_diversity_mode: "parent" (the default, TensorRT-LLM's beam kernel) or "rank" (the rule #4331 gave)."""
+    if raw is None:
+        return "parent"
+    elif isinstance(raw, str) and raw.strip().lower() in DIVERSITY_MODES:
+        return raw.strip().lower()  # type: ignore[return-value]
+    else:
+        raise ValueError(
+            f'beam_search_diversity_mode must be "parent" or "rank", got {raw!r}'
+        )
+
+
+def parse_beam_early_stopping(raw: object) -> bool | Literal["never"]:
+    """Hugging Face's early_stopping values, True, False or "never"; form fields send them as the strings "true", "false" and "never"."""
+    if raw is None:
+        return False
+    elif isinstance(raw, bool):
+        return raw
+    elif isinstance(raw, str) and raw.strip().lower() in EARLY_STOPPING_VALUES:
+        return EARLY_STOPPING_VALUES[raw.strip().lower()]
+    else:
+        raise ValueError(
+            'beam_search_early_stopping must be true, false or "never", ' f"got {raw!r}"
+        )
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -19,14 +19,16 @@ from sglang_omni.models.qwen3_tts.engine_builder import Qwen3TtsEngineBuilder
 from sglang_omni.models.qwen3_tts.request_builders import (
     make_qwen3_tts_scheduler_adapters,
 )
+from sglang_omni.models.sophon_realtime.spoken_text import spoken_text
+from sglang_omni.models.sophon_realtime.stages import im_end_id
 from sglang_omni.models.sophon_realtime.talker import (
-    IM_END,
     LEAD_TOKENS,
     SophonFlashTalkerBuilder,
     SophonFlashTalkerRequestData,
     SophonVoices,
     SpokenTokens,
     reply_token_ids,
+    talker_params,
 )
 from sglang_omni.models.sophon_realtime.talker_runner import (
     SophonFlashTalkerModelRunner,
@@ -57,14 +59,25 @@ class SophonTalkerScheduler(QwenTalkerScheduler):
         self.spoken = spoken
 
     def spoken_count(self, payload: StagePayload, final: bool) -> int:
-        return len(
-            self.spoken(reply_token_ids(list(payload.prefetched_chunks or [])), final)
-        )
+        direct_text = talker_params(payload).get("text")
+        if isinstance(direct_text, str):
+            return len(
+                self.spoken.tokens_from(spoken_text(direct_text, True), 0, True)[0]
+            )
+        else:
+            return len(
+                self.spoken(
+                    reply_token_ids(
+                        list(payload.prefetched_chunks or []), self.spoken.im_end
+                    ),
+                    final,
+                )
+            )
 
     def is_request_build_ready(
         self, payload: StagePayload, *, pending_stream_done: bool
     ) -> bool:
-        if pending_stream_done:
+        if pending_stream_done or is_direct_text(payload):
             return True
         else:
             return self.spoken_count(payload, final=False) >= LEAD_TOKENS
@@ -73,12 +86,17 @@ class SophonTalkerScheduler(QwenTalkerScheduler):
         self, payload: StagePayload, session_unit: object = None
     ) -> StagePayload | None:
         if (
-            not payload.prefetched_stream_done
+            not (payload.prefetched_stream_done or is_direct_text(payload))
             or self.spoken_count(payload, final=True) > 0
         ):
             return None
         else:
             return replace(payload, data={**payload.data, NO_SPEECH: True})
+
+
+def is_direct_text(payload: StagePayload) -> bool:
+    """A text to say, given with the request instead of streamed by the thinker."""
+    return isinstance(talker_params(payload).get("text"), str)
 
 
 def read_json(path: Path) -> dict[str, object]:
@@ -87,6 +105,7 @@ def read_json(path: Path) -> dict[str, object]:
 
 class SophonFlashTalkerEngineBuilder(Qwen3TtsEngineBuilder):
     model_name = "Sophon-Realtime Flash talker"
+    supports_async_decode = False
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
         super().pre_infra_setup(checkpoint_dir)
@@ -94,7 +113,12 @@ class SophonFlashTalkerEngineBuilder(Qwen3TtsEngineBuilder):
         config = read_json(checkpoint_root / "config.json")
         voice_dir = checkpoint_root / str(config.get("voices_subdir") or "voices")
         thinker_dir = checkpoint_root / str(config.get("thinker_subdir") or "thinker")
-        self.spoken = SpokenTokens(tokenizer=AutoTokenizer.from_pretrained(thinker_dir))
+        thinker_tokenizer = AutoTokenizer.from_pretrained(thinker_dir)
+        self.spoken = SpokenTokens(
+            tokenizer=thinker_tokenizer,
+            talker_tokenizer=AutoTokenizer.from_pretrained(checkpoint_dir),
+            im_end=im_end_id(thinker_tokenizer),
+        )
         self.sophon_builder = SophonFlashTalkerBuilder(
             voices=SophonVoices(voice_dir=str(voice_dir)),
             spoken=self.spoken,
@@ -120,7 +144,7 @@ class SophonFlashTalkerEngineBuilder(Qwen3TtsEngineBuilder):
     ]:
         # The stock adapters give the codec stream to the vocoder; the requests are ours.
         _, _, self.stream_output_builder = make_qwen3_tts_scheduler_adapters(
-            model=model, wrapper=self.wrapper
+            model=model, wrapper=self.wrapper, samples_on_device=False
         )
         return self.sophon_builder, self.sophon_builder.result
 
@@ -163,7 +187,7 @@ class SophonFlashTalkerEngineBuilder(Qwen3TtsEngineBuilder):
             request_finished_callback=self.make_request_finished_callback(),
             spoken=self.spoken,
             enable_partial_start=True,
-            im_end_token_id=IM_END,
+            im_end_token_id=self.spoken.im_end,
             **self.extra_scheduler_callbacks(),
             **extra_scheduler_kwargs,
         )

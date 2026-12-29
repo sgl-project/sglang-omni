@@ -30,6 +30,8 @@ type transferController struct {
 	devices                         []transfer.Device
 	draft                           *transferDraft
 	password                        []byte
+	legacyPath                      string
+	needsPassword                   bool
 	cancel                          context.CancelFunc
 	cancelOperation                 context.CancelFunc
 	generation                      int
@@ -185,8 +187,14 @@ func (a *app) manageTransfer(in settingsTransferIntent) {
 			a.loadTransferPreferences()
 		}
 	case "close", "cancel":
+		if in.Op == "cancel" && x.draft != nil {
+			x.needsPassword = !x.draft.unencrypted
+		}
 		x.clearDraft()
 		x.expanded = in.Op == "cancel"
+		if in.Op == "close" {
+			x.legacyPath, x.needsPassword = "", false
+		}
 		if x.stopPending || (!x.loaded && x.warning) {
 			return
 		}
@@ -228,6 +236,10 @@ func (a *app) manageTransfer(in settingsTransferIntent) {
 			x.message("", transfer.ErrUnencrypted)
 			return
 		}
+		if x.legacyPath != "" && (in.Op == "import" || in.Op == "import-unencrypted") {
+			a.importSettings(x.legacyPath, []byte(in.Password), unencrypted)
+			return
+		}
 		chooseSettingsFile(a, func(path string) { a.importSettings(path, []byte(in.Password), unencrypted) })
 	case "history":
 		if len(x.history) > 0 {
@@ -240,7 +252,7 @@ func (a *app) manageTransfer(in settingsTransferIntent) {
 			list, err := transfer.History(db)
 			a.post(func() {
 				x.history = list
-				x.message(i18n.T("Local restore points · up to 10 versions"), err)
+				x.message(i18n.T("Local restore points, up to 10 versions"), err)
 				if err == nil && len(list) == 0 {
 					x.status = i18n.T("No restore points yet.")
 				}
@@ -291,7 +303,7 @@ func (a *app) manageTransfer(in settingsTransferIntent) {
 			x.page = 0
 		case "map":
 			for _, app := range draft.options.Apps {
-				if app.Name+" · "+app.BundleID == in.Value {
+				if transferAppLabel(app.Name, app.BundleID) == in.Value {
 					draft.options.MapApps[in.Key] = app
 				}
 			}
@@ -332,7 +344,7 @@ func (a *app) exportSettings(path string, pass []byte) {
 			x.message(i18n.T("Settings exported to %s", filepath.Base(path)), err)
 			if err == nil && doc.ExcludedServices > 0 {
 				x.warning = true
-				x.status += " · " + i18n.T("%d services stayed on the source device.", doc.ExcludedServices)
+				x.status = i18n.T("%s. %s", x.status, i18n.T("%d services stayed on the source device.", doc.ExcludedServices))
 			}
 			if x.queued && err == nil {
 				a.transferTick()
@@ -362,9 +374,13 @@ func (a *app) importSettings(path string, pass []byte, unencrypted bool) {
 			doc, err = transfer.ReadFile(ctx, path, pass, source)
 		}
 		a.post(func() {
+			x.needsPassword = errors.Is(err, transfer.ErrPassword)
 			if err != nil {
 				x.message("", err)
 				return
+			}
+			if x.legacyPath == path {
+				opt.Sections = slices.Clone(doc.Sections)
 			}
 			a.reviewTransfer(transferDraft{kind: "import", file: filepath.Base(path), document: doc, options: opt, unencrypted: unencrypted})
 		})

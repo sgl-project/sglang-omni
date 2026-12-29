@@ -9,7 +9,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -341,17 +340,17 @@ func TestReturnFinishQueuedStateChange(t *testing.T) {
 	}
 	e := proto.HotkeyEventParams{Binding: "finish", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap}
 	a.prefs.Features.ReturnFinishes = false
-	if d := hotkey.Route(e, a.hotkeyPhase(), a.sess.HoldBinding, a.strictFeature(), a.returnFinishes()); d.Action != hotkey.None {
+	if d := hotkey.Route(e, a.hotkeyPhase(), a.sess.HoldBinding, a.strictFeature(), a.switching(), a.returnFinishes()); d.Action != hotkey.None {
 		t.Errorf("opt-out event stopped the session: %+v", d)
 	}
 	a.sess.Kind = store.KindTranslate
 	a.prefs.Features.ReturnFinishes = true
-	if d := hotkey.Route(e, a.hotkeyPhase(), a.sess.HoldBinding, a.strictFeature(), a.returnFinishes()); d.Action != hotkey.Stop {
+	if d := hotkey.Route(e, a.hotkeyPhase(), a.sess.HoldBinding, a.strictFeature(), a.switching(), a.returnFinishes()); d.Action != hotkey.Stop {
 		t.Errorf("Return did not stop a Translate recording: %+v", d)
 	}
 	a.sess.Kind = store.KindTranscribe
 	a.sess.Note = true
-	if d := hotkey.Route(e, a.hotkeyPhase(), a.sess.HoldBinding, a.strictFeature(), a.returnFinishes()); d.Action != hotkey.None {
+	if d := hotkey.Route(e, a.hotkeyPhase(), a.sess.HoldBinding, a.strictFeature(), a.switching(), a.returnFinishes()); d.Action != hotkey.None {
 		t.Errorf("event from the old Transcribe configuration stopped a note dictation: %+v", d)
 	}
 }
@@ -396,7 +395,7 @@ func TestReturnFinishPlanScope(t *testing.T) {
 			// must route to Stop in the same cases and nowhere else.
 			a.prefs.Features.PasteLast = settings.Hotkey{Keys: "Return"}
 			e := proto.HotkeyEventParams{Binding: hotkey.PasteLast, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap}
-			d := hotkey.Route(e, a.hotkeyPhase(), a.sess.HoldBinding, a.strictFeature(), a.returnFinishes())
+			d := hotkey.Route(e, a.hotkeyPhase(), a.sess.HoldBinding, a.strictFeature(), a.switching(), a.returnFinishes())
 			if stopped := d.Action == hotkey.Stop; stopped != tc.want {
 				t.Errorf("paste last on Return stops %v, want %v: %+v", stopped, tc.want, d)
 			}
@@ -456,34 +455,5 @@ func TestResolverSwitchOrder(t *testing.T) {
 	}
 	if want := []string{"deepseek", "lmstudio", "openai"}; !slices.Equal(got, want) {
 		t.Errorf("tried %v, want %v (ollama does not open)", got, want)
-	}
-}
-
-func TestMovedOrder(t *testing.T) {
-	models := []local.Model{{ID: "a"}, {ID: "b"}, {ID: "c"}}
-	for _, tc := range []struct {
-		order []string
-		id    string
-		by    int
-		want  []string
-	}{
-		{nil, "c", -1, []string{"a", "c", "b"}},
-		{[]string{"c"}, "a", 1, []string{"c", "b", "a"}},
-		{nil, "a", -1, nil},
-		{nil, "c", 1, nil},
-		{nil, "gone", 1, nil},
-		{nil, "c", -2, []string{"c", "a", "b"}}, // a drag past two rows
-		{nil, "a", 2, []string{"b", "c", "a"}},
-	} {
-		if got := movedOrder(models, tc.order, tc.id, tc.by); !slices.Equal(got, tc.want) {
-			t.Errorf("move %s by %d in %v: %v, want %v", tc.id, tc.by, tc.order, got, tc.want)
-		}
-	}
-	state := buildRemotePageViewState(i18n.NewTranslator("en"), remotePageStateInput{Switch: true, Models: models, Order: []string{"b"}})
-	if len(state.Order) != 3 || state.Order[0].ID != "b" || state.Order[0].Up || !state.Order[0].Down || state.Order[2].Down {
-		t.Errorf("order rows %+v", state.Order)
-	}
-	if off := buildRemotePageViewState(i18n.NewTranslator("en"), remotePageStateInput{Models: models}); off.Order != nil {
-		t.Errorf("rows with the switch off: %+v", off.Order)
 	}
 }

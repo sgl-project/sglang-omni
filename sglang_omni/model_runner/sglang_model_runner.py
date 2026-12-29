@@ -3,9 +3,11 @@ from __future__ import annotations
 import copy
 import dataclasses
 import logging
+import os
 from collections.abc import Iterator
 from dataclasses import dataclass
 from threading import Lock
+from typing import Protocol
 
 import torch
 from sglang.srt.configs.draft_parallel import DraftParallelLayout
@@ -33,14 +35,22 @@ from sglang.srt.model_executor.runner.eager_runner import EagerRunner
 from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
     PrefillCudaGraphRunner,
 )
-from sglang.srt.runtime_context import get_exec, get_flags, get_parallel, get_schedule
+from sglang.srt.runtime_context import (
+    get_exec,
+    get_flags,
+    get_model,
+    get_parallel,
+    get_schedule,
+)
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.utils import get_available_gpu_memory
 from torch import nn
 
+from sglang_omni.model_runner.jit_warmup import start_jit_kernel_warmup
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
-from sglang_omni.platforms import current_platform
+from sglang_omni.platforms import cpu_numa_memory, cpu_numa_topology, current_platform
+from sglang_omni.utils.cpu import cgroup_memory_limits_and_usage
 from sglang_omni.utils.gpu_memory import (
     calculate_stage_budget_available_bytes,
     calculate_stage_load_delta_bytes,
@@ -55,7 +65,17 @@ else:
     pass
 
 logger = logging.getLogger(__name__)
+
+
+class KVBudgetSizer(Protocol):
+    """One rank's KV-cache budget in bytes."""
+
+    def __call__(self) -> int: ...
+
+
 _PREFILL_RUNNER_DISPATCH_LOCK = Lock()
+# Stands for "no container limit" in the TP-rank MIN reduction of the container cap.
+NO_CONTAINER_CAP_BYTES = torch.iinfo(torch.int64).max
 _PREFILL_RUNNER_DISPATCH_DEFAULT: type | None = None
 
 
@@ -128,6 +148,9 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
 
     total_gpu_memory_fraction: float | None = None
     kv_cache_bytes: int | None = None
+    mem_fraction_static_explicit: bool = False
+    # Container cap on the budget SGLang splits between the hybrid state pool and the KV pool.
+    native_budget_cap_bytes: int | None = dataclasses.field(default=None, init=False)
 
     def _profile_available_bytes(self, pre_model_load_memory: float) -> int:
         """Profile KV-cache headroom for colocated SGLang AR stages.
@@ -205,36 +228,84 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         else:
             pass
 
-        if self.total_gpu_memory_fraction is None:
-            return KVCacheConfigurator._profile_available_bytes(
-                self, pre_model_load_memory
+        # Like the GPU path, an explicit static fraction without a stage budget keeps SGLang's own sizing.
+        cpu_budget = (
+            self.profile_available_bytes_from_numa_nodes()
+            if str(self.device) == "cpu"
+            and (
+                self.total_gpu_memory_fraction is not None
+                or not self.mem_fraction_static_explicit
             )
-        else:
-            pass
+            else None
+        )
+        if cpu_budget is not None:
+            available_bytes = cpu_budget
+        elif self.total_gpu_memory_fraction is None or str(self.device) == "cpu":
+            if str(self.device) != "cpu":
+                return KVCacheConfigurator._profile_available_bytes(
+                    self, pre_model_load_memory
+                )
+            else:
+                pass
 
-        process_memory = get_process_gpu_memory_bytes(self.gpu_id)
-        device_info = get_gpu_device_info(self.gpu_id)
-        total_memory = device_info.total_memory_bytes
+            # SGLang reads the host's free memory, not a container limit. On CPU the limit
+            # only ever lowers the size SGLang chose for the fraction the user passed.
+            def container_cap_bytes() -> int:
+                cap_bytes = self.cgroup_budget_bytes(
+                    cpu_numa_memory.process_resident_bytes()
+                )
+                return NO_CONTAINER_CAP_BYTES if cap_bytes is None else cap_bytes
 
-        if total_memory is None:
-            raise RuntimeError(
-                "Colocated SGLang AR stage requires total GPU memory for "
-                f"gpu_id={self.gpu_id}. Check CUDA_VISIBLE_DEVICES and CUDA "
-                "device visibility."
+            # The ranks agree on the cap before any enters SGLang's own reductions, so a failing
+            # rank cannot leave its peers in a different collective, and all size the same state pool.
+            shared_cap_bytes = self.shared_budget(container_cap_bytes)
+            cgroup_available_bytes = (
+                None if shared_cap_bytes == NO_CONTAINER_CAP_BYTES else shared_cap_bytes
             )
-        else:
-            pass
 
-        if process_memory is None or process_memory <= 0:
-            available_bytes = self.profile_available_bytes_from_stage_load_delta(
-                pre_model_load_memory,
-                total_memory,
-            )
+            def capped_bytes() -> int:
+                # The cap goes in before SGLang carves the hybrid state pool and draft ring out of the budget.
+                self.native_budget_cap_bytes = cgroup_available_bytes
+                try:
+                    native_bytes = KVCacheConfigurator._profile_available_bytes(
+                        self, pre_model_load_memory
+                    )
+                    cap_applied = self.native_budget_cap_bytes is None
+                finally:
+                    self.native_budget_cap_bytes = None
+                if cgroup_available_bytes is None or cap_applied:
+                    return native_bytes
+                else:
+                    draft_ring_bytes = (
+                        self._dflash_draft_kv_ring_bytes()
+                    )  # noqa: leading-underscore  # upstream name
+                    return min(native_bytes, cgroup_available_bytes - draft_ring_bytes)
+
+            return self.shared_budget(capped_bytes)
         else:
-            available_bytes = self.profile_available_bytes_from_process_memory(
-                total_memory,
-                process_memory,
-            )
+            process_memory = get_process_gpu_memory_bytes(self.gpu_id)
+            device_info = get_gpu_device_info(self.gpu_id)
+            total_memory = device_info.total_memory_bytes
+
+            if total_memory is None:
+                raise RuntimeError(
+                    "Colocated SGLang AR stage requires total GPU memory for "
+                    f"gpu_id={self.gpu_id}. Check CUDA_VISIBLE_DEVICES and CUDA "
+                    "device visibility."
+                )
+            else:
+                pass
+
+            if process_memory is None or process_memory <= 0:
+                available_bytes = self.profile_available_bytes_from_stage_load_delta(
+                    pre_model_load_memory,
+                    total_memory,
+                )
+            else:
+                available_bytes = self.profile_available_bytes_from_process_memory(
+                    total_memory,
+                    process_memory,
+                )
 
         draft_ring_bytes = (
             self._dflash_draft_kv_ring_bytes()
@@ -266,8 +337,219 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         )
         return kv_bytes
 
+    def _handle_max_mamba_cache(  # noqa: leading-underscore  # upstream name
+        self, total_rest_memory: float
+    ) -> float:
+        """Upstream hybrid state sizing, over a budget a pending container cap lowers first."""
+        if self.native_budget_cap_bytes is not None:
+            total_rest_memory = min(
+                total_rest_memory, self.native_budget_cap_bytes / (1 << 30)
+            )
+            self.native_budget_cap_bytes = None
+        else:
+            pass
+        return KVCacheConfigurator._handle_max_mamba_cache(  # noqa: leading-underscore  # upstream name
+            self, total_rest_memory
+        )
+
     def free_gpu_memory_bytes(self) -> int:
         return free_gpu_memory_bytes(self.device, self.gpu_id)
+
+    def shared_budget(self, compute: KVBudgetSizer) -> int:
+        """Run one rank's sizing and share the smallest result across the TP ranks.
+
+        A rank whose sizing fails still joins the reduction, or its peers hang in it; every rank then raises.
+        """
+        failure = None
+        try:
+            available_bytes = compute()
+        except Exception as exc:
+            failure = exc
+            available_bytes = 0
+        available_bytes = self.min_across_tp_ranks(available_bytes)
+        if available_bytes <= 0:
+            raise failure or RuntimeError(
+                "A tensor-parallel rank has no KV-cache headroom."
+            )
+        else:
+            return available_bytes
+
+    @staticmethod
+    def min_across_tp_ranks(available_bytes: int) -> int:
+        """Each rank samples its own node and container usage, but every tensor-parallel rank must size the same pool."""
+        world_group = get_parallel().world_group
+        if world_group.world_size > 1:
+            budget_tensor = torch.tensor(available_bytes, dtype=torch.int64)
+            torch.distributed.all_reduce(
+                budget_tensor,
+                op=torch.distributed.ReduceOp.MIN,
+                group=world_group.cpu_group,
+            )
+            return int(budget_tensor.item())
+        else:
+            return available_bytes
+
+    def cgroup_budget_bytes(self, process_memory: int) -> int | None:
+        """What container memory limits leave for this worker's KV cache; None without a limit.
+
+        Node sysfs ignores container limits. Each limited cgroup is one pool every worker draws
+        on, so what it has left after everything already loaded is split among the KV workers.
+        The fraction makes a different cgroup the tightest, so every limited one is sized.
+        """
+        limits_and_usage = cgroup_memory_limits_and_usage()
+        if not limits_and_usage:
+            return None
+        else:
+            pass
+        kv_worker_count = max(
+            int(os.environ.get(cpu_numa_memory.KV_WORKER_COUNT_ENV, "1")), 1
+        )
+        budgets = []
+        for cgroup_limit_bytes, cgroup_usage_bytes in limits_and_usage:
+            if self.total_gpu_memory_fraction is not None:
+                # A declared fraction is the stage's own share of the limit, as on a GPU.
+                available_bytes = min(
+                    calculate_stage_budget_available_bytes(
+                        total_memory_bytes=cgroup_limit_bytes,
+                        accounted_memory_bytes=process_memory,
+                        memory_fraction=self.total_gpu_memory_fraction,
+                        accounted_memory_label="process_used",
+                    ),
+                    (cgroup_limit_bytes - cgroup_usage_bytes) // kv_worker_count,
+                )
+            else:
+                available_bytes = (
+                    int(cgroup_limit_bytes * get_schedule().mem_fraction_static)
+                    - cgroup_usage_bytes
+                ) // kv_worker_count
+            budgets.append((available_bytes, cgroup_limit_bytes, cgroup_usage_bytes))
+        available_bytes, cgroup_limit_bytes, cgroup_usage_bytes = min(budgets)
+        if available_bytes <= 0:
+            raise RuntimeError(
+                "The cgroup memory limit leaves no KV-cache headroom: "
+                f"limit={format_bytes_gib(cgroup_limit_bytes)}, "
+                f"used={format_bytes_gib(cgroup_usage_bytes)}, "
+                f"kv_workers={kv_worker_count}"
+            )
+        else:
+            pass
+        return available_bytes
+
+    def profile_available_bytes_from_numa_nodes(self) -> int | None:
+        """CPU counterpart of the colocated GPU budget, over the allowed memory nodes.
+
+        Total memory is that of the allowed nodes. The budget fraction is the stage's
+        total_gpu_memory_fraction or, by default, the static memory fraction divided by the
+        number of KV workers. The memory already used is what this process
+        holds on those nodes. The result is also capped by this worker's share of each node's
+        free memory after the non-static slack, and takes the minimum across
+        tensor-parallel ranks so they size the same pool. Returns None on every rank when any
+        tensor-parallel rank is not bound to nodes.
+        """
+        nodes = cpu_numa_topology.bound_nodes()
+        # The ranks agree first, or a bound rank waits in a sizing reduction an unbound peer skips.
+        if self.min_across_tp_ranks(0 if nodes is None else 1) == 0:
+            return None
+        else:
+            pass
+        fraction = node_share = process_memory = node_free_bytes = total_memory = None
+
+        def sized_bytes() -> int:
+            nonlocal fraction, node_share, process_memory, node_free_bytes, total_memory
+            if not cpu_numa_topology.allowed_memory_nodes():
+                raise RuntimeError("Cannot read the allowed NUMA memory nodes.")
+            else:
+                pass
+            meminfo_by_node = {
+                node: cpu_numa_memory.read_node_meminfo_kibibytes(node)
+                for node in nodes
+            }
+            if any(
+                meminfo is None or "MemTotal" not in meminfo
+                for meminfo in meminfo_by_node.values()
+            ):
+                raise RuntimeError("Cannot read NUMA node total memory.")
+            else:
+                pass
+            total_memory = (
+                sum(meminfo["MemTotal"] for meminfo in meminfo_by_node.values()) * 1024
+            )
+            if not total_memory:
+                raise RuntimeError("Cannot read NUMA node total memory.")
+            else:
+                pass
+            # The static fraction leaves the activation and runtime reserve SGLang sizes for the node.
+            node_share = cpu_numa_memory.node_memory_share()
+            fraction = (
+                self.total_gpu_memory_fraction
+                if self.total_gpu_memory_fraction is not None
+                else node_share * get_schedule().mem_fraction_static
+            )
+            process_memory = cpu_numa_memory.process_node_bytes(nodes)
+            node_free = [
+                (
+                    (meminfo["MemFree"] + meminfo.get("Inactive(file)", 0)) * 1024
+                    if "MemFree" in meminfo
+                    else None
+                )
+                for meminfo in meminfo_by_node.values()
+            ]
+            node_free_bytes = (
+                sum(node_free) if all(free is not None for free in node_free) else None
+            )
+            available_bytes = calculate_stage_budget_available_bytes(
+                total_memory_bytes=total_memory,
+                accounted_memory_bytes=process_memory,
+                memory_fraction=fraction,
+                accounted_memory_label="process_used",
+            )
+            # Pages may concentrate on any one allowed node, even when membind was requested.
+            if node_free_bytes is not None:
+                for node, free in zip(nodes, node_free):
+                    node_total = meminfo_by_node[node]["MemTotal"] * 1024
+                    if not node_total:
+                        raise RuntimeError(f"Cannot read NUMA node {node} memory.")
+                    else:
+                        pass
+                    non_static_slack_bytes = (
+                        0
+                        if self.total_gpu_memory_fraction is not None
+                        else int(node_total * (1 - get_schedule().mem_fraction_static))
+                    )
+                    available_bytes = min(
+                        available_bytes,
+                        int((free - non_static_slack_bytes) * node_share),
+                    )
+                    if available_bytes <= 0:
+                        raise RuntimeError(
+                            "NUMA nodes leave no KV-cache headroom: "
+                            f"node={node}, free={format_bytes_gib(free)}, "
+                            f"non_static_slack={format_bytes_gib(non_static_slack_bytes)}"
+                        )
+                    else:
+                        pass
+            else:
+                raise RuntimeError("Cannot read NUMA node free memory.")
+            cgroup_available_bytes = self.cgroup_budget_bytes(
+                cpu_numa_memory.process_resident_bytes()
+            )
+            if cgroup_available_bytes is not None:
+                available_bytes = min(available_bytes, cgroup_available_bytes)
+            else:
+                pass
+            return available_bytes
+
+        available_bytes = self.shared_budget(sized_bytes)
+        logger.info(
+            f"SGLang AR memory profile: gpu_mem_accounting=numa_process "
+            f"nodes={nodes} node_memory_share={node_share:.3f} "
+            f"budget_fraction={fraction:.3f} "
+            f"total={format_bytes_gib(total_memory)} "
+            f"process_used={format_bytes_gib(process_memory)} "
+            f"node_free={format_bytes_gib(node_free_bytes)} "
+            f"available_for_kv={format_bytes_gib(available_bytes)}"
+        )
+        return available_bytes
 
     def profile_available_bytes_from_stage_load_delta(
         self,
@@ -452,13 +734,32 @@ class SGLModelRunner(ModelRunner):
         else:
             pass
 
-        super().__init__(
-            model_config=model_config,
-            mem_fraction_static=get_schedule().mem_fraction_static,
-            gpu_id=gpu_id,
-            nccl_port=nccl_port,
-            server_args=server_args,
-        )
+        if model_config is not None:
+            parallel = get_parallel()
+            self.jit_warmup = start_jit_kernel_warmup(
+                model_config=model_config,
+                gpu_id=gpu_id,
+                tp_size=parallel.tp_size,
+                attn_tp_size=parallel.attn_tp_size,
+                attn_dcp_size=parallel.attn_dcp_size,
+                kv_cache_dtype_name=get_model().kv_cache_dtype,
+            )
+        else:
+            self.jit_warmup = None
+
+        try:
+            super().__init__(
+                model_config=model_config,
+                mem_fraction_static=get_schedule().mem_fraction_static,
+                gpu_id=gpu_id,
+                nccl_port=nccl_port,
+                server_args=server_args,
+            )
+        finally:
+            if self.jit_warmup is not None:
+                self.jit_warmup.join()
+            else:
+                pass
 
     def _extend_forward_kwargs(self, forward_batch, pp_proxy_tensors):
         """Expose Omni's private prefill sidecar after graph admission.
@@ -634,6 +935,11 @@ class SGLModelRunner(ModelRunner):
         capture boundary instead of relying on every stage to mirror the
         scheduler's post-capture hook.
         """
+        jit_warmup = getattr(self, "jit_warmup", None)
+        if jit_warmup is not None:
+            jit_warmup.join()
+        else:
+            pass
         record = self.weight_share_record
         if record is not None:
             from sglang_omni.utils import ipc_weights
@@ -811,12 +1117,15 @@ class SGLModelRunner(ModelRunner):
             "MossTTSLocalSGLangModel": "sglang_omni.models.moss_tts_local.sglang_model:MossTTSLocalSGLangModel",
             "MossTranscribeDiarizeForConditionalGeneration": "sglang_omni.models.moss_transcribe_diarize.sglang_model:MossTranscribeDiarizeForConditionalGeneration",
             "VoxtralSGLangTTSModel": "sglang_omni.models.voxtral_tts.sglang_model:VoxtralSGLangTTSModel",
+            "VoxCPMSGLangModel": "sglang_omni.models.voxcpm.sglang_model:VoxCPMSGLangModel",
+            "VoxCPM2SGLangModel": "sglang_omni.models.voxcpm2.sglang_model:VoxCPM2SGLangModel",
             "Zonos2SGLangModel": "sglang_omni.models.zonos2.sglang_model:Zonos2SGLangModel",
             "LLaDA2MoeModelLM": "sglang_omni.models.llada2_uni.components.thinker:LLaDA2MoeModelLM",
             "WhisperForConditionalGeneration": "sglang_omni.models.whisper_asr.sglang_model:WhisperForConditionalGeneration",
             "WhisperDraftForCausalLM": "sglang_omni.models.whisper_asr.speculative:WhisperDraftForCausalLM",
             "Qwen3ASRForConditionalGeneration": "sglang_omni.models.qwen3_asr.sglang_model:Qwen3ASRForConditionalGeneration",
             "DuplexJevForConditionalGeneration": "sglang_omni.models.sophon_realtime.thinker:DuplexJevForConditionalGeneration",
+            "DuplexJevHybridForConditionalGeneration": "sglang_omni.models.sophon_realtime.thinker:DuplexJevHybridForConditionalGeneration",
             "FunAsrNanoForConditionalGeneration": "sglang_omni.models.fun_asr.sglang_model:FunAsrNanoForConditionalGeneration",
             "ArkasrForConditionalGeneration": "sglang_omni.models.arkasr.sglang_model:ArkasrForConditionalGeneration",
             "CohereAsrV2ForConditionalGeneration": "sglang_omni.models.cohere_asr_v2.sglang_model:CohereAsrV2ForConditionalGeneration",
@@ -883,4 +1192,8 @@ class SGLModelRunner(ModelRunner):
             },
             total_gpu_memory_fraction=self.total_gpu_memory_fraction,
             kv_cache_bytes=self.kv_cache_bytes,
+            mem_fraction_static_explicit=os.environ.get(
+                cpu_numa_memory.MEM_FRACTION_STATIC_SET_ENV
+            )
+            == "1",
         )

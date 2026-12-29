@@ -2,6 +2,7 @@
 
 Each model gets the screenshot (1280x800, as the executor sends it) and the executor's text, and its first action is
 judged against what a sound player does in that state. Usage: python bench/sts_steps.py RUNS MODEL...
+The state screenshots are not in the repository: capture the STATES below from the game into bench/sts/states/ first.
 """
 
 import asyncio
@@ -12,17 +13,17 @@ import os
 import sys
 import time
 
-os.environ["DESKTOP"] = "1"
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import anthropic  # noqa: E402
 import httpx  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
-from gateway.executor import (  # noqa: E402
-    GRID_COORDS,
-    SYSTEM_PROMPT,
-    is_command,
-    parse_action,
-)
+from gateway import config  # noqa: E402
+
+config.settings = config.Settings(desktop=True)
+from gateway.executor.actions import is_command  # noqa: E402
+from gateway.executor.actions import parse_action  # noqa: E402
+from gateway.executor.prompts import GRID_COORDS  # noqa: E402
+from gateway.executor.prompts import SYSTEM_PROMPT  # noqa: E402
 from PIL import Image  # noqa: E402
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
@@ -83,7 +84,7 @@ def screenshot(name):
     return base64.b64encode(buffer.getvalue()).decode()
 
 
-TEXT = f"Request: {REQUEST}\nActive window: Slay the Spire 2\nPrevious actions:\nnone"
+TEXT = f"Request: {REQUEST}\nActive window: Slay the Spire 2\nActions already done for what the user now says:\nnone"
 
 
 async def ask_claude(client, model, image):
@@ -224,4 +225,7 @@ async def main(runs, *models):
                 print("    miss", miss[:200], flush=True)
 
 
+# The miss lines quote the model's text, often Chinese; written to a file or a pipe on Windows, stdout would otherwise
+# use the locale encoding and the first such line would end the bench with an error.
+sys.stdout.reconfigure(encoding="utf-8")
 asyncio.run(main(*sys.argv[1:]))

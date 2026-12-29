@@ -891,6 +891,65 @@ def test_chat_rejects_invalid_envelope_before_generation(
 
 
 @pytest.mark.parametrize(
+    ("invalid_fields", "expected_detail"),
+    [
+        ({"num_beams": 2, "temperature": 0.7}, "needs temperature 0"),
+        ({"beam_width": 2, "logprobs": True}, "does not support logprobs"),
+        ({"num_beams": 2, "stream": True}, "returns final text only"),
+        ({"num_beams": 2, "stop": ["</s>"]}, "does not support stop strings"),
+    ],
+)
+def test_chat_rejects_unsupported_beam_options_with_400(
+    invalid_fields: dict[str, object], expected_detail: str
+) -> None:
+    client = TestClient(create_app(fault_client("qwen3-omni"), model_name="qwen3-omni"))
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "hello"}], **invalid_fields},
+    )
+
+    assert response.status_code == 400
+    assert expected_detail in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_detail"),
+    [
+        (
+            {"prompt": "hi", "sampling_params": {"beam_width": 2}},
+            "does not support logprobs",
+        ),
+        (
+            {
+                "prompt": "hi",
+                "return_logprob": False,
+                "sampling_params": {"beam_width": 2, "stop": ["</s>"]},
+            },
+            "does not support stop strings",
+        ),
+        (
+            {
+                "prompt": "hi",
+                "return_logprob": False,
+                "sampling_params": {"beam_width": 2, "temperature": 0.5},
+            },
+            "needs temperature 0",
+        ),
+    ],
+)
+def test_generate_rejects_unsupported_beam_options_with_400(
+    body: dict[str, object], expected_detail: str
+) -> None:
+    client = TestClient(create_app(fault_client("qwen3-omni"), model_name="qwen3-omni"))
+
+    response = client.post("/generate", json=body)
+
+    assert response.status_code == 400
+    assert expected_detail in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
     ("media", "expected_status"),
     [
         ({}, 422),
@@ -1865,6 +1924,21 @@ def test_chat_request_forwards_video_options(
     assert inputs["use_audio_in_video"] is use_audio_in_video
     assert inputs["video_fps"] == 4.0
     assert inputs["video_max_frames"] == 8
+
+
+def test_chat_request_forwards_mm_processor_kwargs() -> None:
+    req = ChatCompletionRequest(
+        model="MiniCPM-o-5.5",
+        messages=[{"role": "user", "content": "hello"}],
+        mm_processor_kwargs={"max_slice_nums": 1, "use_image_id": False},
+    )
+
+    omni_request = Client.build_omni_request(build_chat_generate_request(req))
+
+    assert omni_request.metadata["mm_processor_kwargs"] == {
+        "max_slice_nums": 1,
+        "use_image_id": False,
+    }
 
 
 def test_chat_request_keeps_every_set_sampling_value() -> None:
@@ -3250,6 +3324,97 @@ def test_streaming_transcription_probes_the_upload_once(monkeypatch) -> None:
 
     assert response.status_code == 200
     assert len(calls) == 1
+
+
+class RequestIdRecordingTranscriptionClient(SuccessfulTranscriptionClient):
+    """Keeps the request ID of every generation."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.request_ids: list[str | None] = []
+
+    async def completion(
+        self,
+        request: GenerateRequest,
+        *,
+        request_id: str,
+        audio_format: str = "wav",
+    ):
+        self.request_ids.append(request_id)
+        return await super().completion(
+            request, request_id=request_id, audio_format=audio_format
+        )
+
+    async def generate(
+        self,
+        request: GenerateRequest,
+        request_id: str | None = None,
+    ):
+        self.request_ids.append(request_id)
+        async for chunk in super().generate(request, request_id):
+            yield chunk
+
+
+@pytest.mark.parametrize("stream", ["false", "true"])
+@pytest.mark.parametrize("caller_request_id", [None, "turn-ab12-partial_asr-cd34.5"])
+def test_a_transcription_is_named_after_the_callers_request_id(
+    stream: str, caller_request_id: str | None
+) -> None:
+    """The server took its own ID over the caller's X-Request-Id and sent no ID in a non-stream answer."""
+    transcription_client = RequestIdRecordingTranscriptionClient()
+    client = chunking_test_client(transcription_client)
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "asr", "stream": stream},
+        files={"file": ("short.wav", wav_upload(0.5), "audio/wav")},
+        headers=(
+            {} if caller_request_id is None else {"X-Request-Id": caller_request_id}
+        ),
+    )
+
+    assert response.status_code == 200
+    answered_request_id = response.headers["X-Request-Id"]
+    assert transcription_client.request_ids == [answered_request_id]
+    if caller_request_id is None:
+        assert answered_request_id.startswith("transcription-")
+    else:
+        assert answered_request_id == caller_request_id
+
+
+@pytest.mark.parametrize("caller_request_id", ["", "a" * 129, "turn:1", "turn/1"])
+def test_a_transcription_refuses_a_malformed_request_id(caller_request_id: str) -> None:
+    transcription_client = RequestIdRecordingTranscriptionClient()
+    client = chunking_test_client(transcription_client)
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "asr"},
+        files={"file": ("short.wav", wav_upload(0.5), "audio/wav")},
+        headers={"X-Request-Id": caller_request_id},
+    )
+
+    assert response.status_code == 400
+    assert "X-Request-Id" in response.json()["detail"]
+    assert transcription_client.request_ids == []
+
+
+@pytest.mark.parametrize("stream", ["false", "true"])
+def test_a_request_id_in_use_answers_409(stream: str) -> None:
+    """A second request with the ID of one in flight answered 400, as if its body were wrong."""
+    client = chunking_test_client(
+        FailingTranscriptionClient("Request turn-ab12-asr-cd34 already exists")
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "asr", "stream": stream},
+        files={"file": ("short.wav", wav_upload(0.5), "audio/wav")},
+        headers={"X-Request-Id": "turn-ab12-asr-cd34"},
+    )
+
+    assert response.status_code == 409
+    assert "already exists" in response.json()["detail"]
 
 
 def test_streamed_audio_within_the_native_limit_streams_whole() -> None:
@@ -5062,6 +5227,7 @@ class WhisperBeamTranscriptionClient(SuccessfulTranscriptionClient):
 
         del request_id, audio_format
         self.requests.append(request)
+        timestamps = request.extra_params.get("return_word_timestamps", False)
         return CompletionResult(
             request_id="transcription-1",
             text="<|0.00|>hello there.<|1.20|>",
@@ -5073,6 +5239,14 @@ class WhisperBeamTranscriptionClient(SuccessfulTranscriptionClient):
                     finish_reason="stop",
                     token_ids=[50364, 10, 20, 50424],
                     token_logprobs=[-0.1, -0.4, -0.5, -0.25],
+                    words=(
+                        [
+                            {"word": " hello", "start": 0.0, "end": 0.4},
+                            {"word": " there.", "start": 0.4, "end": 1.2},
+                        ]
+                        if timestamps
+                        else None
+                    ),
                 ),
                 TranscriptHypothesis(
                     text="<|0.00|>hello, there.<|1.20|>",
@@ -5081,6 +5255,14 @@ class WhisperBeamTranscriptionClient(SuccessfulTranscriptionClient):
                     finish_reason="stop",
                     token_ids=[50364, 10, 11, 20, 50424],
                     token_logprobs=[-0.2, -0.6, -0.7, -0.5, -0.5],
+                    words=(
+                        [
+                            {"word": " hello,", "start": 0.0, "end": 0.5},
+                            {"word": " there.", "start": 0.6, "end": 1.2},
+                        ]
+                        if timestamps
+                        else None
+                    ),
                 ),
             ],
             no_speech_prob=0.0125,
@@ -5216,6 +5398,36 @@ def test_long_audio_detects_its_language_once_on_the_first_speech() -> None:
     assert transcription_client.chunk_index(first_speech[0]) > 0
     assert detection.prompt["audio_bytes"] == first_speech[1].prompt["audio_bytes"]
     assert {chunk.extra_params["language"] for _, chunk in chunks} == {"fr"}
+
+
+@pytest.mark.parametrize("response_format", ["json", "verbose_json"])
+def test_beam_transcription_returns_words_for_each_hypothesis(
+    response_format: str,
+) -> None:
+    backend = WhisperBeamTranscriptionClient()
+    client = TestClient(
+        create_app(
+            backend,
+            model_name="openai/whisper-large-v3",
+            architectures=["WhisperForConditionalGeneration"],
+        )
+    )
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "openai/whisper-large-v3",
+            "language": "en",
+            "beam_width": "2",
+            "response_format": response_format,
+            "return_word_timestamps": "true",
+        },
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+    assert response.status_code == 200
+    first, second = response.json()["sglext"]["n_best"]
+    assert first["words"][0] == {"word": " hello", "start": 0.0, "end": 0.4}
+    assert second["words"][0] == {"word": " hello,", "start": 0.0, "end": 0.5}
+    assert second["token_logprobs"] == [-0.2, -0.6, -0.7, -0.5, -0.5]
 
 
 @pytest.mark.parametrize("beam_width", [2, 16])
@@ -6019,6 +6231,24 @@ def test_client_default_result_builder_decodes_n_best_token_logprobs(
             "final transcripts only",
         ),
         ({}, None, ["WhisperForConditionalGeneration"], "split into chunks"),
+        (
+            {"beam_width": "1", "return_word_timestamps": "true"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "return_word_timestamps",
+        ),
+        (
+            {"response_format": "text", "return_word_timestamps": "true"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "return_word_timestamps",
+        ),
+        (
+            {"response_format": "srt", "return_word_timestamps": "true"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "return_word_timestamps",
+        ),
         (
             {"beam_width": "17"},
             b"RIFF",

@@ -124,7 +124,10 @@ CI_STAGES: tuple[CiStage, ...] = (
         preset_by_model_label={
             "run-qwen3-omni-30b-a3b-instruct": "qwen3-omni",
             "run-minicpm-o-4.5": "minicpmo",
+            "run-minicpm-o-5.5": "minicpmo5",
         },
+        # MiniCPM-o 5.5 has no H100 calibration baseline yet, so only its model
+        # label selects it and the random draw keeps the calibrated models.
         random_presets=("qwen3-omni", "minicpmo"),
         is_selected_by_model_label=True,
     ),
@@ -218,11 +221,14 @@ MODEL_DIRECTORIES_BY_PRESET = {
     "cosyvoice3": ("fun_cosyvoice3",),
     "qwen3-omni": ("qwen3_omni",),
     "minicpmo": ("minicpm_o",),
+    "minicpmo5": ("minicpm_o",),
 }
 MAX_TARGETS_PER_SUGGESTION = 2
 XPU_TEST_PATH_BY_MODEL_LABEL = {
     "run-ark-asr-3b": "tests/unit_test/arkasr",
     "run-qwen3-asr-1.7b": "tests/unit_test/qwen3_asr",
+    "run-qwen3-tts-12hz-1.7b-base": "tests/unit_test/qwen3_tts",
+    "run-qwen3-tts-12hz-1.7b-customvoice": "tests/unit_test/qwen3_tts",
     "run-whisper-large-v3": "tests/unit_test/whisper_asr",
 }
 

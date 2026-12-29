@@ -49,6 +49,7 @@ jobs:
               - 'scripts/npu/**'
               - '.dockerignore'
               - 'docker/npu.Dockerfile'
+              - '.github/scripts/omni_missing_dependencies.py'
               - '.github/scripts/resolve_ci_labels.py'
               - '.github/scripts/pr_ci_approval.py'
               - '.github/scripts/pr_ci_gate.py'
@@ -161,8 +162,6 @@ jobs:
         id: image
         timeout-minutes: 5
         shell: bash
-        env:
-          SOURCE_SHA: ${{ github.event_name == 'schedule' && github.sha || steps.approval.outputs.head_sha }}
         run: |
           # note (cocoa): Pin the digest so TTS and ASR use the same image even if the daily tag moves.
           manifest=$(docker buildx imagetools inspect "$NPU_CI_IMAGE" --format '{{json .Manifest}}')
@@ -177,24 +176,8 @@ jobs:
             echo '::error::NPU_CI_IMAGE must be an ARM64/910B image produced by Release Docker Images (NPU).'
             exit 1
           fi
-          # note (cocoa): Model jobs keep the image's dependencies, so compare its build inputs with those in the commit under test.
-          image_revision=$(jq -r '.config.Labels["org.opencontainers.image.revision"] // ""' <<< "$image_config")
-          if [[ ! "$image_revision" =~ ^[0-9a-f]{40}$ ]]; then
-            echo '::error::NPU_CI_IMAGE must record its source commit in org.opencontainers.image.revision.'
-            exit 1
-          fi
-          git fetch --no-tags --depth=1 origin "$image_revision" "$SOURCE_SHA"
-          image_inputs=(.dockerignore docker/npu.Dockerfile pyproject_npu.toml scripts/npu)
-          if ! git diff --quiet "$image_revision" "$SOURCE_SHA" -- "${image_inputs[@]}"; then
-            git diff --name-only "$image_revision" "$SOURCE_SHA" -- "${image_inputs[@]}"
-            echo '::error::NPU image inputs differ from this checkout. Build and publish a matching 910B test image with Release Docker Images (NPU), then update NPU_CI_IMAGE in this workflow. The model jobs do not upgrade the NPU runtime.'
-            exit 1
-          fi
           echo "image=$image" >> "$GITHUB_OUTPUT"
-          {
-            echo "NPU test image: $image"
-            echo "Image source commit: $image_revision"
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "NPU test image: $image" >> "$GITHUB_STEP_SUMMARY"
 
   models:
     name: ${{ matrix.model }} (NPU)
@@ -235,6 +218,8 @@ jobs:
       OMNI_RUN_NPU_TESTS: '1'
       OMP_NUM_THREADS: '8'
       HF_HUB_OFFLINE: '1'
+      HF_MODULES_CACHE: /tmp/hf_modules
+      HF_DATASETS_CACHE: /tmp/hf_datasets
       OMNI_NPU_TTS_MODEL: /root/.cache/modelscope/hub/models/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
       OMNI_NPU_TTS_CONFIG: *tts_config
       OMNI_NPU_TTS_OUTPUT: ${{ github.workspace }}/npu-ci-results/tts
@@ -255,15 +240,19 @@ jobs:
           EXPECTED_SHA: ${{ needs.preflight.outputs.exact_sha }}
         run: test -n "$EXPECTED_SHA" && test "$(git -c safe.directory="$PWD" rev-parse HEAD)" = "$EXPECTED_SHA"
 
-      - name: Check NPU runtime
+      - name: Install missing NPU project dependencies
         run: |
           mkdir -p npu-ci-results
           printf '%s\n' "$NPU_CI_IMAGE" > npu-ci-results/image.txt
+          git config --global --add safe.directory "$PWD"
           git rev-parse HEAD > npu-ci-results/source-sha.txt
           git status --short > npu-ci-results/source-status.txt
           source "${ASCEND_HOME_PATH:-/usr/local/Ascend/ascend-toolkit}/set_env.sh"
-          npu-smi info > npu-ci-results/npu-smi.txt
-          bash scripts/npu/install_npu.sh --check 2>&1 | tee npu-ci-results/environment-check.log
+          missing=$(python .github/scripts/omni_missing_dependencies.py pyproject_npu.toml)
+          if [[ -n "$missing" ]]; then
+            mapfile -t requirements <<< "$missing"
+            python -m pip install "${requirements[@]}"
+          fi
 
       - name: Refresh Omni editable install from PR source
         run: |
@@ -274,6 +263,12 @@ jobs:
           # Use Whisper's text normalizer without pulling its CUDA Triton dependency.
           python -m pip install --no-deps openai-whisper==20250625
           python -m pip freeze > npu-ci-results/packages.txt
+
+      - name: Check NPU runtime
+        run: |
+          source "${ASCEND_HOME_PATH:-/usr/local/Ascend/ascend-toolkit}/set_env.sh"
+          npu-smi info > npu-ci-results/npu-smi.txt
+          bash scripts/npu/install_npu.sh --check 2>&1 | tee npu-ci-results/environment-check.log
 
       - name: Prepare full SeedTTS dataset
         timeout-minutes: 20

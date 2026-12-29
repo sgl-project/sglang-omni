@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .shell { display: grid; grid-template-columns: 288px 1fr; }
+  aside { position: sticky; top: 56px; align-self: start; height: calc(100vh - 56px); padding: 20px 16px; border-right: 1px solid var(--line); }
+  #search { width: 100%; margin-bottom: 14px; }
+  aside button { display: block; width: 100%; margin-bottom: 2px; padding: 10px 14px; border: 0; border-radius: 8px; background: none; text-align: left; }
+  aside button.here { background: #dfe9fd; font-weight: 600; }
+  aside button small { display: block; color: var(--soft); font-size: 13px; }
+  aside p { padding: 10px 14px; color: var(--soft); }
+  main { width: 100%; max-width: 820px; margin: 0 auto; padding: 28px 32px 48px; }
+  .trail { display: flex; align-items: center; gap: 10px; margin-bottom: 20px; font-size: 22px; }
+  .trail button { padding: 0; border: 0; background: none; color: var(--accent); }
+  .group { margin: 22px 0 8px; color: var(--soft); }
+  .row { display: flex; align-items: center; gap: 16px; width: 100%; min-height: 60px; margin-bottom: 6px; padding: 10px 20px; border: 1px solid var(--line); border-radius: 10px; background: #fff; text-align: left; }
+  .row > :first-child { margin-right: auto; }
+  .row.found { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .row span + span { color: var(--soft); }
+  .row output { width: 52px; text-align: right; }
+  .row input[type=range] { width: 320px; }
+  .row select { min-width: 200px; }
+</style>
+</head>
+<body>
+<header class="bar"><b data-say="Settings|设置"></b></header>
+<div class="shell">
+  <aside><input type="search" id="search" autocomplete="off"><div id="side"></div></aside>
+  <main id="page"></main>
+</div>
+<script src="ui.js"></script>
+<script>
+const OFF_AFTER = ["1 minute|1 分钟", "5 minutes|5 分钟", "15 minutes|15 分钟", "30 minutes|30 分钟", "1 hour|1 小时", "Never|从不"];
+const hours = (first, last) => Array.from({length: last - first + 1}, (_, i) => {
+  const hour = (first + i) % 24;
+  return `${hour % 12 || 12} ${hour < 12 ? "AM" : "PM"}|${hour}:00`;
+});
+// Note (Jiaxin Deng): rows are data, [kind, key, label, value, choices], so that the search finds those of every page.
+const PAGES = {
+  network: {title: "Network|网络", rows: [
+    ["switch", "wifi", "Wi-Fi|无线网络", true], ["info", "Connected to|已连接", "Maple House 5G|枫叶小屋 5G"],
+    ["switch", "metered", "Use less data on this network|在此网络上节省流量", false],
+    ["switch", "hotspot", "Mobile hotspot|移动热点", false], ["switch", "airplane", "Airplane mode|飞行模式", false],
+  ]},
+  devices: {title: "Bluetooth & devices|蓝牙和设备", rows: [
+    ["switch", "bluetooth", "Bluetooth|蓝牙", true], ["link", "touchpad"], ["group", "Your devices|我的设备"],
+    ["device", "headphones", "Desk Headphones|书桌耳机", true], ["group", "Nearby|附近的设备"],
+    ["device", "hallSpeaker", "Hall Speaker|大厅音箱", false], ["device", "hallProjector", "Hall Projector|大厅投影仪", false],
+    ["device", "officeProjector", "Office Projector|办公室投影仪", false],
+  ]},
+  touchpad: {parent: "devices", title: "Touchpad|触控板", rows: [
+    ["slider", "pointerSpeed", "Pointer speed|指针速度", 50], ["switch", "naturalScroll", "Natural scrolling|自然滚动", true],
+    ["switch", "tapToClick", "Tap to click|轻点来点按", true],
+  ]},
+  display: {title: "Display|显示", rows: [
+    ["slider", "brightness", "Brightness|亮度", 85], ["slider", "contrast", "Contrast|对比度", 50],
+    ["switch", "autoBrightness", "Adjust brightness to the room|随环境光调节亮度", false], ["link", "nightLight"],
+    ["select", "textSize", "Text size|文字大小", "Medium|中", ["Small|小", "Medium|中", "Large|大", "Extra large|特大"]],
+    ["select", "refreshRate", "Refresh rate|刷新率", "60 Hz", ["60 Hz", "120 Hz"]],
+  ]},
+  nightLight: {parent: "display", title: "Night light|夜间模式", rows: [
+    ["switch", "nightLight", "Night light|夜间模式", false], ["slider", "warmth", "Warmth|色温", 60],
+  ]},
+  sound: {title: "Sound|声音", rows: [
+    ["slider", "volume", "Volume|音量", 25], ["slider", "alertVolume", "Alert volume|提示音音量", 80],
+    ["select", "output", "Play sound through|输出设备", "Laptop speakers|电脑扬声器", ["Laptop speakers|电脑扬声器", "Desk Headphones|书桌耳机"]],
+    ["switch", "startSound", "Play a sound at startup|开机时播放声音", true],
+  ]},
+  notifications: {title: "Notifications|通知", rows: [
+    ["link", "doNotDisturb"], ["switch", "lockScreen", "Show on the lock screen|在锁屏上显示", true], ["group", "Apps|应用"],
+    ["switch", "appCalendar", "Calendar|日历", true], ["switch", "appMail", "Mail|邮件", true], ["switch", "appMessages", "Messages|信息", true],
+    ["switch", "appNews", "News|新闻", true], ["switch", "appPhotos", "Photos|照片", true], ["switch", "appReminders", "Reminders|提醒事项", true],
+  ]},
+  doNotDisturb: {parent: "notifications", title: "Do Not Disturb|勿扰模式", rows: [
+    ["switch", "quietNow", "Do Not Disturb|勿扰模式", false], ["switch", "repeatCalls", "Let repeated calls through|允许重复来电", true],
+    ["group", "Schedule|定时"], ["switch", "quietDaily", "Turn on every night|每晚自动开启", false],
+    ["select", "quietFrom", "From|开始时间", "9 PM|21:00", hours(18, 25)], ["select", "quietTo", "To|结束时间", "8 AM|8:00", hours(5, 11)],
+  ]},
+  power: {title: "Power & battery|电源和电池", rows: [
+    ["info", "Battery|电量", "82%"], ["switch", "batterySaver", "Battery saver|省电模式", false], ["group", "Turn off the screen after|多久后关闭屏幕"],
+    ["select", "screenBattery", "On battery|使用电池时", "5 minutes|5 分钟", OFF_AFTER],
+    ["select", "screenPlugged", "Plugged in|接通电源时", "15 minutes|15 分钟", OFF_AFTER],
+  ]},
+  storage: {title: "Storage|存储", rows: [
+    ["info", "This laptop|这台电脑", "512 GB"], ["info", "Used|已用", "206.4 GB"], ["link", "usedSpace"],
+    ["switch", "clearTrash", "Empty Trash after 30 days|30 天后清空回收站", true],
+  ]},
+  usedSpace: {parent: "storage", title: "What is using space|空间占用情况", rows: [
+    ["info", "Apps|应用", "61.4 GB"], ["info", "Videos|视频", "52.3 GB"], ["info", "Photos|照片", "38.7 GB"],
+    ["info", "System|系统", "24.6 GB"], ["info", "Documents|文档", "16.6 GB"], ["info", "Music|音乐", "12.8 GB"],
+  ]},
+  accessibility: {title: "Accessibility|辅助功能", rows: [
+    ["link", "pointer"], ["link", "captions"], ["switch", "highContrast", "High contrast|高对比度", false],
+    ["switch", "lessMotion", "Show fewer animations|减少动画", false], ["switch", "screenReader", "Screen reader|屏幕朗读", false],
+  ]},
+  pointer: {parent: "accessibility", title: "Mouse pointer|鼠标指针", rows: [
+    ["select", "pointerSize", "Pointer size|指针大小", "Normal|标准", ["Small|小", "Normal|标准", "Large|大", "Extra large|特大"]],
+    ["select", "pointerColor", "Pointer color|指针颜色", "White|白色", ["White|白色", "Black|黑色", "Yellow|黄色"]],
+  ]},
+  captions: {parent: "accessibility", title: "Captions|字幕", rows: [
+    ["switch", "captions", "Show captions for all sound|为所有声音显示字幕", false],
+    ["select", "captionSize", "Caption size|字幕大小", "Medium|中", ["Small|小", "Medium|中", "Large|大"]],
+  ]},
+  time: {title: "Time & language|时间和语言", rows: [
+    ["switch", "autoTime", "Set the time automatically|自动设置时间", true],
+    ["select", "clock", "Clock|时钟", "12-hour|12 小时制", ["12-hour|12 小时制", "24-hour|24 小时制"]],
+    ["select", "firstDay", "Week starts on|每周第一天", "Sunday|星期日", ["Sunday|星期日", "Monday|星期一"]],
+  ]},
+};
+const entries = Object.values(PAGES).flatMap(page => page.rows);
+const values = Object.fromEntries(entries.filter(([, key, label, value]) => label && value !== undefined)
+  .map(([, key, , value]) => [key, typeof value === "string" ? say(value) : value]));
+const start = {...values};
+let current = "network", found = "";
+
+function appState() {
+  return {changed: differences(start, values), page: current, search: find("search").value};
+}
+
+function open(key, row = "") {
+  current = key;
+  found = row;
+  find("search").value = "";
+  scrollTo(0, 0);
+  draw();
+}
+
+function set(key, value) {
+  values[key] = value;
+  keepFocus(find("page"), draw);
+}
+
+function drawRow([kind, key, label, value, choices]) {
+  if (kind === "group") return make("h2", {className: "group", textContent: say(key)});
+  const className = found && found === key ? "row found" : "row";
+  if (kind === "info") return make("div", {className}, make("span", {textContent: say(key)}), make("span", {textContent: say(label)}));
+  if (kind === "link") {
+    const title = make("span", {textContent: say(PAGES[key].title)});
+    return make("button", {className: "row", onclick: () => open(key)}, title, make("span", {textContent: "›"}));
+  }
+  const text = say(label), name = make("span", {textContent: text});
+  if (kind === "switch") {
+    const box = make("input", {type: "checkbox", role: "switch", checked: values[key], ariaLabel: text});
+    box.onchange = () => set(key, box.checked);
+    return make("label", {className}, name, box);
+  } else if (kind === "select") {
+    const field = make("select", {ariaLabel: text}, ...choices.map(choice => new Option(say(choice))));
+    field.value = values[key];
+    field.disabled = ["quietFrom", "quietTo"].includes(key) && !values.quietDaily;
+    field.onchange = () => set(key, field.value);
+    return make("div", {className}, name, field);
+  } else if (kind === "slider") {
+    const shown = make("output", {textContent: `${values[key]}%`});
+    const field = make("input", {type: "range", min: 0, max: 100, step: 5, value: values[key], ariaLabel: text});
+    field.oninput = () => { values[key] = +field.value; shown.textContent = `${field.value}%`; };
+    return make("div", {className}, name, field, shown);
+  }
+  const button = make("button", {className: "plain", textContent: connectText(values[key]), ariaLabel: `${connectText(values[key])} ${text}`});
+  button.onclick = () => set(key, !values[key]);
+  return make("div", {className}, name, make("span", {textContent: values[key] ? say("Connected|已连接") : ""}), button);
+}
+
+const connectText = connected => connected ? say("Disconnect|断开") : say("Connect|连接");
+
+function results(words) {
+  const title = ([kind, key, label]) => ["group", "info"].includes(kind) ? key : label;
+  return Object.entries(PAGES).flatMap(([key, page]) => [
+    [say(page.title), page.parent ? say(PAGES[page.parent].title) : "", key, ""],
+    ...page.rows.filter(row => row[0] !== "link" && title(row) !== page.title).map(row => [say(title(row)), say(page.title), key, row[1]]),
+  ]).filter(([label]) => words.split(/\s+/).every(word => label.toLowerCase().includes(word))).slice(0, 8);
+}
+
+function drawSide() {
+  const words = find("search").value.trim().toLowerCase(), matches = results(words);
+  if (!words) {
+    const top = PAGES[current].parent || current;
+    find("side").replaceChildren(...Object.keys(PAGES).filter(key => !PAGES[key].parent).map(key =>
+      make("button", {className: key === top ? "here" : "", textContent: say(PAGES[key].title), onclick: () => open(key)})));
+  } else if (matches.length) {
+    find("side").replaceChildren(...matches.map(([label, where, page, row]) =>
+      make("button", {onclick: () => open(page, row)}, label, make("small", {textContent: where}))));
+  } else {
+    find("side").replaceChildren(make("p", {textContent: say("No results|没有找到相关设置")}));
+  }
+}
+
+function draw() {
+  const page = PAGES[current], trail = make("div", {className: "trail"});
+  if (page.parent) trail.append(make("button", {textContent: say(PAGES[page.parent].title), onclick: () => open(page.parent)}), "›");
+  trail.append(make("h1", {textContent: say(page.title)}));
+  find("page").replaceChildren(trail, ...page.rows.map(drawRow));
+  drawSide();
+}
+
+find("search").oninput = drawSide;
+find("search").onkeydown = event => { if (event.key === "Enter") document.querySelector("#side small")?.parentElement.click(); };
+openPage("Settings|设置");
+find("search").placeholder = say("Search settings|搜索设置");
+draw();
+</script>
+</body>
+</html>

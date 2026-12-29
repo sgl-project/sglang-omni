@@ -11,6 +11,7 @@ from sglang_omni.config.schema import (
     PlacementConfig,
     StageConfig,
 )
+from sglang_omni.models.index_translate import MAX_DUBBING_SPEECH_TOKENS
 from sglang_omni.models.index_translate.config import echo_checkpoint, kv_pool_defaults
 
 DUBBING = "sglang_omni.models.index_translate.dubbing"
@@ -64,6 +65,7 @@ class IndexEchoS2STPipelineConfig(PipelineConfig):
             factory=FactoryArgs(
                 dtype="bfloat16",
                 max_batch_size=8,
+                generated_tokens_per_row=MAX_DUBBING_SPEECH_TOKENS,
                 load_vocoder_only=True,
                 enable_dit_torch_compile=False,
                 enable_flow_cuda_graph=False,
