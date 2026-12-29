@@ -668,6 +668,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-readiness">Server Readiness</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#overload-admission-policy">Overload / admission policy</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prefill-cuda-graphs">Prefill CUDA graphs</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#decode-lookahead-and-mixed-prefills">Decode lookahead and mixed prefills</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prefill-admission-coalescing">Prefill Admission Coalescing</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#process-topology">Process topology</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#codec-decoding-defaults">Codec decoding defaults</a></li>
@@ -757,19 +758,45 @@
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.cuda_graph_bs_prefill</span></code></p></td>
 <td><p>Prefill token counts to capture</p></td>
-<td><p>a ladder from <code class="docutils literal notranslate"><span class="pre">1</span></code> up to the chunked prefill size</p></td>
+<td><p>a ladder from <code class="docutils literal notranslate"><span class="pre">1</span></code> up to the cap</p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.cuda_graph_max_bs_prefill</span></code></p></td>
 <td><p>Cap for the ladder</p></td>
-<td><p>the chunked prefill size</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">8192</span></code>, or the chunked prefill size without mixed prefills</p></td>
 </tr>
 </tbody>
 </table>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">full</span></code> captures the whole prefill transformer, attention included, as one graph per token count. <code class="docutils literal notranslate"><span class="pre">breakable</span></code> captures the layers in segments and runs attention between them. <code class="docutils literal notranslate"><span class="pre">full</span></code> needs the <code class="docutils literal notranslate"><span class="pre">fa3</span></code>, <code class="docutils literal notranslate"><span class="pre">fa4</span></code> or <code class="docutils literal notranslate"><span class="pre">flashinfer</span></code> attention backend. With another attention backend, Base and CustomVoice use <code class="docutils literal notranslate"><span class="pre">breakable</span></code>, and an explicit <code class="docutils literal notranslate"><span class="pre">full</span></code> fails at startup.</p>
 <p>On Hopper GPUs the full graph runs its prefill attention on <code class="docutils literal notranslate"><span class="pre">fa4</span></code> and holds every running request, unless you set <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.attention_backend</span></code>, <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.prefill_attention_backend</span></code> or an FP8 <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.kv_cache_dtype</span></code>. Decode keeps its own attention backend.</p>
-<p>The ladder reaches the chunked prefill size, which the server picks from the GPU’s memory (8192 tokens on an 80 GB GPU), so prefills batched together under load still replay. It starts at <code class="docutils literal notranslate"><span class="pre">1</span></code> because a prompt that is already cached prefills a single token.</p>
+<p>The ladder reaches 8192 tokens, the most a prefill batch holds, so prefills batched together under load still replay. With mixed prefills off it reaches the chunked prefill size, which the server picks from the GPU’s memory (also 8192 tokens on an 80 GB GPU). It starts at <code class="docutils literal notranslate"><span class="pre">1</span></code> because a prompt that is already cached prefills a single token.</p>
 <p>Opt out with <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.cuda_graph_backend_prefill</span> <span class="pre">disabled</span></code>. The default adds a few seconds of graph capture at startup. Setting <code class="docutils literal notranslate"><span class="pre">cuda_graph_max_bs_prefill</span></code> rebuilds the ladder up to the new cap, and declaring <code class="docutils literal notranslate"><span class="pre">cuda_graph_bs_prefill</span></code> yourself keeps your list as is.</p>
+</section>
+<section id="decode-lookahead-and-mixed-prefills">
+<h2>Decode lookahead and mixed prefills<a class="headerlink" href="#decode-lookahead-and-mixed-prefills" title="Link to this heading">#</a></h2>
+<p>On NVIDIA GPUs the engine launches each talker step before it reads the previous one. The semantic code, the code predictor and the next decode input run in one CUDA graph per batch size, and every request’s sampling values, code history, position and pending text stay in GPU tables. A request that ends takes part in one extra step, whose result is dropped.</p>
+<p>A prefill also carries the running requests’ next step, so admitting a request does not pause the others. Prompts are then never split into chunks.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Knob</p></th>
+<th class="head"><p>Meaning</p></th>
+<th class="head"><p>Default</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.factory.async_decode</span></code></p></td>
+<td><p>Launch a step before reading the previous one</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code>; NVIDIA GPUs with one engine rank</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.factory.mixed_prefill_decode</span></code></p></td>
+<td><p>Let a prefill carry the running requests</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code>; needs <code class="docutils literal notranslate"><span class="pre">async_decode</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>When the vocoder runs in the engine’s process, a stream’s first frame reaches it on the GPU as soon as its prefill is launched, and the vocoder queues its decode behind it. In a process of its own the vocoder gets the first frame once the engine has read it. Set both to <code class="docutils literal notranslate"><span class="pre">false</span></code> to get the step-by-step engine.</p>
+<p>A running request that joins a prefill is computed in the prefill graph, which rounds differently from the decode graph, so with a fixed <code class="docutils literal notranslate"><span class="pre">seed</span></code> its audio depends on which requests arrive meanwhile. With <code class="docutils literal notranslate"><span class="pre">mixed_prefill_decode</span></code> set to <code class="docutils literal notranslate"><span class="pre">false</span></code>, 256 seeded 1.7B CustomVoice requests kept their length at 4 concurrent requests, and 97% of them did at 16; with mixed prefills 64% and 25% did. The quality does not change: over 87,040 unseeded clips each at 64 concurrent requests, 0.29% did not match their text with and without the lookahead and mixed prefills.</p>
 </section>
 <section id="prefill-admission-coalescing">
 <h2>Prefill Admission Coalescing<a class="headerlink" href="#prefill-admission-coalescing" title="Link to this heading">#</a></h2>
@@ -816,7 +843,7 @@
 <span class="w">  </span>--vocoder.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.12
 </pre></div>
 </div>
-<p><code class="docutils literal notranslate"><span class="pre">--vocoder.process</span> <span class="pre">vocoder</span></code> composes with it (lower <code class="docutils literal notranslate"><span class="pre">tts_engine</span></code> to 0.72 and give the vocoder 0.15). Six SeedTTS samples at a fixed seed produced identical PCM in both layouts; the extra process costs its CUDA context plus the frontend weights.</p>
+<p><code class="docutils literal notranslate"><span class="pre">--vocoder.process</span> <span class="pre">vocoder</span></code> composes with it (lower <code class="docutils literal notranslate"><span class="pre">tts_engine</span></code> to 0.72 and give the vocoder 0.15). On an H200, every Qwen3-TTS checkpoint takes this three-process layout by default, see <a class="reference internal" href="../../basic_usage/mps_dp.html#default-replica-counts-on-an-h200"><span class="std std-ref">Default replica counts on an H200</span></a>. Six SeedTTS samples at a fixed seed produced identical PCM in both layouts; the extra process costs its CUDA context plus the frontend weights.</p>
 </section>
 <section id="codec-decoding-defaults">
 <h2>Codec decoding defaults<a class="headerlink" href="#codec-decoding-defaults" title="Link to this heading">#</a></h2>
@@ -856,7 +883,7 @@
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">enable_deterministic_inference</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 </pre></div>
 </div>
-<p>When enabled, the same prompt, reference audio, and seed produce byte-identical PCM across runtime batch sizes. This mode reduces throughput because it serializes reference preprocessing and vocoder decoding and disables both the initial and follow-up vocoder graph-capture paths (<code class="docutils literal notranslate"><span class="pre">initial_cuda_graph</span></code> and <code class="docutils literal notranslate"><span class="pre">followup_cuda_graph</span></code>), so it is disabled by default.</p>
+<p>When enabled, the same prompt, reference audio, and seed produce byte-identical PCM across runtime batch sizes. This mode reduces throughput because it serializes reference preprocessing and vocoder decoding, runs the engine without the decode lookahead and mixed prefills, and disables both the initial and follow-up vocoder graph-capture paths (<code class="docutils literal notranslate"><span class="pre">initial_cuda_graph</span></code> and <code class="docutils literal notranslate"><span class="pre">followup_cuda_graph</span></code>), so it is disabled by default.</p>
 </section>
 <section id="optional-cutedsl-decode">
 <h2>Optional CuTeDSL decode<a class="headerlink" href="#optional-cutedsl-decode" title="Link to this heading">#</a></h2>
@@ -903,6 +930,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-readiness">Server Readiness</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#overload-admission-policy">Overload / admission policy</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prefill-cuda-graphs">Prefill CUDA graphs</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#decode-lookahead-and-mixed-prefills">Decode lookahead and mixed prefills</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prefill-admission-coalescing">Prefill Admission Coalescing</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#process-topology">Process topology</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#codec-decoding-defaults">Codec decoding defaults</a></li>
