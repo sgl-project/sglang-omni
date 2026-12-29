@@ -1155,17 +1155,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     recent_screen_actions = [rounds[-2]]
                 else:
                     pass
-                if (
-                    last_note.startswith("FAILED:")
-                    and previous_shot is not None
-                    and context == last_context
-                    and not change
-                    and classify_wait_change(previous_shot, sample, strong_only=True)
-                    is VisualChange.UNCHANGED
+                if failures_since_change and (
+                    previous_shot is None
+                    or context != last_context
+                    or change
+                    or classify_wait_change(previous_shot, sample, strong_only=True)
+                    is not VisualChange.UNCHANGED
                 ):
-                    failures_since_change += 1
-                else:
                     failures_since_change = 0
+                else:
+                    pass
                 last_context = context
                 previous_shot = sample
                 repeated_failure = (
@@ -2632,6 +2631,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else:
                             pass
                         screen_action_history_indices.append(last_screen_history_index)
+                        failures_since_change = (
+                            failures_since_change + 1 if status == "failed" else 0
+                        )
                         last_screen_tool_id = (
                             call["id"] if isinstance(call, dict) else None
                         )
@@ -2855,7 +2857,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         communication_results += 1
                         previous_shot, clicked_at, needs_settle = None, None, False
                 elif len(results) == communication_results:
-                    previous_shot = None
+                    previous_shot = sample if failures_since_change else None
                 elif not last_screen_result:
                     last_screen_history_index = len(history) - 1
                     last_screen_tool_id = None

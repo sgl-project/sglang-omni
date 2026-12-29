@@ -150,6 +150,7 @@ RELEASE_NUMBER_JS = """async(e,[wheel,ms])=>{
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
+DRAG_START_PX = 4
 PEN_SHOWN_EVERY_S = 1 / 30
 # note (Songyi Li): Allow a frame or a short timer to advance focus without a long pause on a standalone field.
 AUTO_ADVANCE_TIMEOUT_MS = 60
@@ -1158,22 +1159,22 @@ class BrowserActions:
                 f"a line starts on a button or outside the drawing area, so {missing}"
             )
         is_first = self.drawing_place is None and bool(strokes)
-        if is_first:
-            start = strokes[0][0]
-            page, places = await self.page.evaluate(AREA_PLACES_JS, start)
-            self.drawing_place = start, page, places[0]
-        elif self.drawing_place is not None:
-            start, page, place = self.drawing_place
-            page_now, places = await self.page.evaluate(AREA_PLACES_JS, start)
-            if page_now != page or place not in places:
-                raise PlaywrightError(f"the page moved, so {missing}")
-            else:
-                pass
-        else:
-            pass
         corner = await self.on_screen((0, 0))
         shown_at = 0.0
         for start, *points in strokes:
+            if self.drawing_place is None:
+                page, places = await self.page.evaluate(AREA_PLACES_JS, start)
+                if not places:
+                    raise PlaywrightError(f"the page moved, so {missing}")
+                else:
+                    self.drawing_place = start, page, places[0]
+            else:
+                first_start, page, place = self.drawing_place
+                page_now, places = await self.page.evaluate(AREA_PLACES_JS, first_start)
+                if page_now != page or place not in places:
+                    raise PlaywrightError("the page moved, so the rest is missing")
+                else:
+                    pass
             await self.page.mouse.move(*start)
             async with self.button_down():
                 for x, y in points:
@@ -1258,12 +1259,14 @@ class BrowserActions:
             if DESKTOP:
                 await self.page.mouse.drag(start_x, start_y, end_x, end_y)
             else:
-                step_x = 4 if end_x >= start_x else -4
-                step_y = 4 if end_y >= start_y else -4
+                # A short native drag must still cross the browser's drag threshold.
+                delta_x, delta_y = end_x - start_x, end_y - start_y
+                distance = max(abs(delta_x), abs(delta_y))
+                scale = DRAG_START_PX / distance if distance else 0
                 await self.page.mouse.move(start_x, start_y)
                 async with self.button_down():
                     await self.page.mouse.move(
-                        start_x + step_x, start_y + step_y, steps=2
+                        start_x + delta_x * scale, start_y + delta_y * scale, steps=2
                     )
                     await self.page.mouse.move(end_x, end_y, steps=16)
         elif kind == "annotate" and not DESKTOP:

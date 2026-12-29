@@ -1600,7 +1600,7 @@ ran the card out of memory. For text output only, serve with `--text-only` and
 The talker's sampling graph does not capture on XPU: startup logs
 `MiniCPM-o talker sampling graph capture failed; sampling eagerly` with a
 `UR_RESULT_ERROR_UNSUPPORTED_FEATURE` traceback, and the talker then samples eagerly. See
-the [MiniCPM-o cookbook](../cookbook/minicpm_o.md) for chat with speech output, image and
+the [MiniCPM-o 4.5 cookbook](../cookbook/minicpm_o_4_5.md) for chat with speech output, image and
 audio input, and voice cloning.
 
 **Expected result:** Play `out.wav` to hear the input text.
