@@ -11,6 +11,7 @@ from sglang_omni.config.sources import patches_from_dotted_cli, sources_from_con
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY, resolve_variant
 from sglang_omni.utils import (
     architecture_from_hf_config,
+    is_sensevoice_small,
     try_resolve_arch_from_auk_layout,
     try_resolve_arch_from_cosyvoice3_layout,
     try_resolve_arch_from_irodori_layout,
@@ -28,6 +29,10 @@ from sglang_omni.utils.hf import is_index_translate_omni
 
 def resolve_config_cls_for_model_path(model_path: str):
     """Resolve a PipelineConfig class from HF config metadata."""
+    if is_sensevoice_small(model_path):
+        return PIPELINE_CONFIG_REGISTRY.get_config("SenseVoiceSmall")
+    else:
+        pass
     # note (db-ol): a pinned <repo-id>@<revision> spec resolves metadata at
     # the pinned revision without materializing the snapshot. The weights
     # download happens later, when resolve_checkpoint loads a stage.

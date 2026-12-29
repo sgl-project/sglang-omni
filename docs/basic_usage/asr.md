@@ -1,7 +1,7 @@
 # ASR Model Usage
 
 This guide uses [Qwen3-ASR](../cookbook/qwen3_asr.md) as the example. The same
-`/v1/audio/transcriptions` endpoint also serves Whisper ASR, Fun-ASR-Nano,
+`/v1/audio/transcriptions` endpoint also serves Whisper ASR, Fun-ASR-Nano, SenseVoiceSmall,
 ARK-ASR-3B, Nemotron 3.5 ASR, Nemotron Transcribe, MOSS-Transcribe-Diarize,
 Ming-3.0-ASR, and Cohere Transcribe 2 Nano. Three multi-task models transcribe
 through it too: Index-Translate Omni, Ming-3.0-audio-flash, and ZONOS3-Small.
@@ -41,6 +41,7 @@ packages a pipeline imports beyond the base installation.
 | [Qwen3-ASR](../cookbook/qwen3_asr.md) | `examples/configs/qwen3_asr_rtx4090.yaml`, `examples/configs/qwen3_asr_rtx5090.yaml` | Multilingual transcription with 30 language hints; chunked uploads up to one hour; live PCM through `/v1/realtime?intent=transcription` |
 | [Ming-3.0-ASR](../cookbook/ming3_asr.md) | `--model-path` only | Chinese and English only; splits uploads longer than 30 s; `srt` and `vtt` rejected |
 | [Fun-ASR-Nano](../cookbook/fun_asr.md) | `--model-path` only | Multilingual transcription; `language` also selects the output language; no translation route |
+| [SenseVoiceSmall](../cookbook/sensevoice.md) | `examples/configs/sensevoice.yaml` | Greedy CTC in five languages with automatic recognition and optional emotion and event tags |
 | [ARK-ASR-3B](../cookbook/arkasr.md) | `--model-path` only | Multilingual transcription; `language` is recorded but does not change its fixed prompt; prefill coalescing is tuned per GPU |
 | [Nemotron 3.5 ASR](../cookbook/nemotron3_5_asr.md) | `--model-path` only | Multilingual RNN-T transcription; greedy decoding only; native PCM streaming through `/v1/realtime` without VAD or manual commit |
 | [Nemotron Transcribe](../cookbook/nemotron_transcribe.md) | `--model-path` only | Whole-file transcription up to one hour as one decoder request; no realtime, timestamps, or translation; validated on one H100 80 GB |

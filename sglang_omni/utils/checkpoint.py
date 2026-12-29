@@ -21,6 +21,19 @@ def names_hub_repo(model_path: str, repo_id: str) -> bool:
     )
 
 
+def is_sensevoice_small(model_path: str) -> bool:
+    """Identify a SenseVoiceSmall snapshot without a Transformers config."""
+    files = (
+        "model.pt",
+        "am.mvn",
+        "chn_jpn_yue_eng_ko_spectok.bpe.model",
+        "config.yaml",
+    )
+    return names_hub_repo(model_path, "FunAudioLLM/SenseVoiceSmall") or all(
+        (Path(model_path) / name).is_file() for name in files
+    )
+
+
 def resolve_checkpoint(checkpoint: str) -> str:
     if os.path.isdir(checkpoint):
         return checkpoint

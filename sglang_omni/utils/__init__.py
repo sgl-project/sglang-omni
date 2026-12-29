@@ -4,6 +4,7 @@ from importlib import import_module
 
 _EXPORTS: dict[str, tuple[str, str]] = {
     "find_available_port": ("sglang_omni.utils.connection", "find_available_port"),
+    "is_sensevoice_small": ("sglang_omni.utils.checkpoint", "is_sensevoice_small"),
     "load_hf_config": ("sglang_omni.utils.hf", "load_hf_config"),
     "instantiate_module": ("sglang_omni.utils.hf", "instantiate_module"),
     "architecture_from_hf_config": (

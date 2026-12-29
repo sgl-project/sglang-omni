@@ -1,0 +1,2 @@
+config_cls: SenseVoicePipelineConfig
+model_path: FunAudioLLM/SenseVoiceSmall@e8033a3ec0ea17f96bff0a25158cd6853014c70e
