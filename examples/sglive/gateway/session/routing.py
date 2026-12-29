@@ -1164,7 +1164,9 @@ class Routing:
                     self.mark_speech_consumed(
                         "Clarification reply was already handled by voice."
                     )
-                await self.answer_question(question_id, text, publish_text=False)
+                await self.answer_question(
+                    question_id, text, publish_text=False, from_text=from_text
+                )
                 return
             elif self.question_replying is pending:
                 return
@@ -1374,12 +1376,11 @@ class Routing:
                 run.add_done_callback(speculation.task_done)
             # Note (Jiaxin Deng): the router gets the words as heard, so a stop never waits for this.
             is_command = not (from_text or from_offer or answer_only)
-            known = instant(text)
             polishing = (
                 asyncio.create_task(self.polish(text))
                 if POLISH
                 and is_command
-                and (known is None or known["action"] in ("type_text", "look"))
+                and (shortcut is None or shortcut["action"] in ("type_text", "look"))
                 else None
             )
             try:
@@ -1755,6 +1756,16 @@ class Routing:
                         route = {"action": "look"}
                     if self.pending is not asyncio.current_task():
                         return
+                if (
+                    route["action"] == "switch_tab"
+                    and shortcut == route
+                    and (self.task is None or self.task.done())
+                    and self.held_change is None
+                ):
+                    # Note (XXXXRT666): Resolve the user's number after the utterance ends. A model's number belongs to the tabs it saw.
+                    self.tabs.follow()
+                else:
+                    pass
                 if route["action"] == "switch_tab" and not (
                     1 <= route["index"] <= len(self.tabs.pages)
                 ):
@@ -2193,7 +2204,7 @@ class Routing:
         before_end = await self.before_dictation_end(words)
         leaving = before_end is not None
         words = (before_end if leaving else words).strip()
-        key = editing_key(words)
+        key = editing_key(words.rstrip(",， ") if leaving else words)
         if POLISH and not from_text and words and key is None:
             heard, said = text, words
             words = await self.polish(said)
@@ -2216,9 +2227,14 @@ class Routing:
             await self.broadcast(
                 {"type": "dictation", "on": True, "typing": bool(text)}
             )
+        turn = self.dictation_turn
+        if turn is not None and turn.job is not asyncio.current_task():
+            turn = None
         try:
             untyped = None
             if not text:
+                if turn is not None:
+                    turn.completed = True
                 return True
             elif not entering:
                 if (
@@ -2262,6 +2278,8 @@ class Routing:
                 ):
                     break
                 actions.pop(0)
+            if turn is not None:
+                turn.completed = not actions
         finally:
             if leaving and self.dictating:
                 self.dictating, self.typed_target = False, None
@@ -2274,8 +2292,12 @@ class Routing:
         """The tabs, or the page of a single one: the router gets no screenshot and dropped requests that fit the page."""
         if tabs := await self.tabs.describe():
             return tabs
-        title = await self.tabs.title(self.tabs.page, for_router=True)
-        return f"Open page: {title[:MAX_TITLE_LENGTH]}" if title else ""
+        page = self.tabs.page
+        title = await self.tabs.title(page, for_router=True)
+        if self.tabs.page is not page:
+            return await self.tabs.describe()
+        else:
+            return f"Open page: {title[:MAX_TITLE_LENGTH]}" if title else ""
 
     async def before_dictation_end(self, text: str) -> str | None:
         """The words to type before a command that ends dictation mode; None when there is no such command."""
@@ -2563,6 +2585,7 @@ class Routing:
         }
         await self.hooks.on_executor_event(done)
         await self.broadcast(done)
+        return result["status"] == "succeeded"
 
     async def act_on_client(self, action: dict) -> tuple[str, str]:
         outcome, message = client_result(await self.tabs.page.act(action))

@@ -297,27 +297,65 @@
         {
           "feature": "transcribe",
           "title": "Transcribe",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
           "note": "Needs a speech model"
         },
         {
           "feature": "translate",
           "title": "Translate",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
           "note": "Needs a speech model. Needs an LLM service"
         },
         {
           "feature": "rewrite",
           "title": "Rewrite",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
           "note": "Needs a speech model. Needs an LLM service"
         },
         {
           "feature": "meetings",
           "title": "Meetings",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
           "note": "Needs a speech model. Needs an LLM service"
+        },
+        {
+          "feature": "notes",
+          "title": "Notes",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
+          "note": "Speech model: Not set up. LLM: Not set up. Kept on the Notes page"
         },
         {
           "feature": "tasks",
           "title": "Vocode",
+          "models": {
+            "asr": "",
+            "llm": "DeepSeek"
+          },
           "note": "Works in ~/Voxt Tasks"
+        },
+        {
+          "feature": "sglive",
+          "title": "SGLive",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
+          "note": "Speech model: Not set up. LLM: Not set up"
         }
       ],
       "hears": [

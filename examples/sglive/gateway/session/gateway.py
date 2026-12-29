@@ -148,6 +148,14 @@ class RunningStop:
     finished: asyncio.Event = field(default_factory=asyncio.Event)
 
 
+@dataclass(kw_only=True)
+class DictationTurn:
+    job: asyncio.Task[None]
+    generation: int
+    completed: bool = False
+    cancelled: bool = False
+
+
 class Gateway(Speech, Routing, Questions, BarControl, Front):
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
@@ -280,6 +288,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.reply_generation = 0
         # Dictation mode: every utterance is typed as it was said, with no model in the way.
         self.dictating = False
+        self.dictation_turn: DictationTurn | None = None
         # Speech accumulated in this utterance with barge-in enabled, and whether it already interrupted TTS.
         self.tts_barge_in_speech_seconds = 0.0
         self.is_tts_interrupted_by_voice = False
@@ -413,6 +422,29 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             EventKind.DIALOGUE, format_interrupted_memory_entry(interrupted)
         )
 
+    def finish_dictation_turn(self, job: asyncio.Task[None]) -> None:
+        """Release a submitted browser draft only after the sentence and any mode change are complete."""
+        turn = self.dictation_turn
+        if turn is None or turn.job is not job:
+            return
+        self.dictation_turn = None
+        if (
+            turn.cancelled
+            or job.cancelled()
+            or turn.generation != self.input_generation
+        ):
+            status = "cancelled"
+        else:
+            status = "completed" if turn.completed else "failed"
+        event = {
+            "type": "dictation_resolved",
+            "dictation_turn": turn.generation,
+            "status": status,
+        }
+        text = json.dumps(event)
+        for sender in self.browser_senders.values():
+            sender.enqueue(event["type"], text)
+
     async def broadcast(self, event: dict[str, object]) -> None:
         if event["type"] in (
             "capture_timing",
@@ -439,6 +471,19 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 self.record("model_first_text_ms", first_text)
         else:
             pass
+        if (
+            event["type"] == "speech_stopped"
+            and not event.get("discarded")
+            and self.browser_senders
+            and self.dictating
+            and self.pending is not None
+            and not self.pending.done()
+        ):
+            self.dictation_turn = DictationTurn(
+                job=self.pending, generation=self.input_generation
+            )
+            self.pending.add_done_callback(self.finish_dictation_turn)
+            event = {**event, "dictation_turn": self.input_generation}
         request_id = REQUEST_ID.get()
         # Note (Jiaxin Deng): a stop can end several requests, so it names none of them.
         # A cancelled prefill can end after its request's "ended", which must stay the request's last event.
@@ -571,6 +616,13 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 await self.tts.speak(
                     speech_text, kind, confirmation=self.pending_confirm
                 )
+            elif kind == "question" and "id" in event and not event.get("resume"):
+                if event["id"] == self.current_question_id():
+                    await self.tts.speak(
+                        speech_text, kind, question=self.pending_question
+                    )
+                else:
+                    pass
             else:
                 await self.tts.speak(speech_text, kind)
 

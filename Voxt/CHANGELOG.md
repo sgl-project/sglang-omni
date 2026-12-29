@@ -27,6 +27,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Larger floating bar** in Settings → SGLive enlarges text, buttons and captions the next time you open SGLive.
 - **SGLive looks like Voxt**: the floating bar of SGLive opens in the theme, the accent color and the reading font of Settings → Appearance.
 - **SGLive: choose the shortcut that stops it**: Settings → SGLive → Stop takes another shortcut instead of Esc, also the one that opens SGLive. That one stops a running task, or else turns the microphone on or off.
+- **SGLive: start and stop sounds**: the sounds of Settings → Microphone and sound also play when SGLive's microphone turns on and off.
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
@@ -165,6 +166,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive：设置单次任务的步数上限**：在“设置 → SGLive → 单次任务的步数上限”中选择 10、25、50 或 100 步，默认仍为 25 步。
 - 在“设置 → SGLive”里开启**大号悬浮条**后，下次打开 SGLive 时会放大文字、按钮和字幕。
 - **SGLive：自定义停止快捷键**：在“设置 → SGLive → 停止”中更换 Esc，也可与打开 SGLive 的快捷键相同：有任务时按下即停止任务，否则开关麦克风。
+- **SGLive：开始和停止提示音**：SGLive 的麦克风打开和关闭时，也会播放“设置 → 麦克风与声音”中的提示音。
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
 
 #### 变更

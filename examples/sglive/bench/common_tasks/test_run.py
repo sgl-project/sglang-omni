@@ -42,6 +42,7 @@ from common_tasks.run import (  # noqa: E402
     MeteredStream,
     action_lines,
     main,
+    measured,
     note_usage,
     parse_arguments,
 )
@@ -805,6 +806,26 @@ def test_chat_repeats_match_the_destination_and_text(
     assert row["identical_chat_sends"] == repeats
 
 
+def test_first_action_can_follow_an_earlier_request_without_actions() -> None:
+    """A run lost its first action time when only the correction changed the page."""
+    (task,) = select_tasks("", "canvas.recolor_balloon")
+    first, correction = task.utterances
+    events = [
+        (1.0, {"type": "said", "text": first.text}),
+        (1.1, {"type": "task", "text": first.text}),
+        (2.6, {"type": "action", "action": {"action": "wait"}}),
+        (2.9, {"type": "done"}),
+        (3.0, {"type": "said", "text": correction.text}),
+        (3.1, {"type": "task", "text": correction.text}),
+        (3.2, {"type": "action_started", "action": {"action": "click"}}),
+        (3.3, {"type": "action", "action": {"action": "click"}}),
+        (3.4, {"type": "done"}),
+    ]
+    row = measured(task, Client(task), events, [], 3.5, False)
+    assert row["first_action_ms"] == 2300
+    assert [request["first_action_ms"] for request in row["requests"]] == [None, 300]
+
+
 def test_a_correction_is_said_after_the_action_it_waits_for(tmp_path: Path) -> None:
     milk, eggs, untick = lines_of_oracle("sample.correct_tick")
     server = ModelServer(
@@ -826,7 +847,7 @@ def test_a_correction_is_said_after_the_action_it_waits_for(tmp_path: Path) -> N
 
 
 def test_failures_are_rows(tmp_path: Path) -> None:
-    """Keep error and timeout rows without counting cleanup as an interruption."""
+    """A rejected stream lost its duration. Timeout cleanup must not count as an interruption."""
     server = ModelServer(
         {
             # A retried 500 would hit the same deadline as the endless wait.
@@ -842,6 +863,8 @@ def test_failures_are_rows(tmp_path: Path) -> None:
     assert finished.returncode == 0, finished.stderr
     broken, endless = sorted(rows, key=lambda row: row["task"], reverse=True)
     assert not broken["ok"] and "400" in broken["error"]
+    failed = next(call for call in broken["calls"] if call.get("status") == 400)
+    assert failed["total_ms"] >= 0
     assert not endless["ok"] and endless["error"] == "timeout"
     assert endless["action_count"] == 0 and endless["first_action_ms"] is None
     assert set(endless["actions"]) == {"wait"} and endless["total_ms"] >= 3000
