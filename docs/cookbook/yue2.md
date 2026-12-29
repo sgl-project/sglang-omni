@@ -6,7 +6,7 @@ The YuE2 and YuE2-Vae weights are CC BY-NC 4.0; commercial use is not permitted.
 
 ## Start the server
 
-Install SGLang-Omni following [Installation](../get_started/installation.md). For Intel GPUs, follow the [YuE2 XPU recipe](../other_platforms/installation_xpu.md#yue2-text-to-music-single-xpu).
+Install SGLang-Omni following [Installation](../get_started/installation.md). For Intel GPUs, follow the [YuE2 XPU recipe](../other_platforms/installation_xpu.md#yue2-text-to-music-single-xpu); for Intel Xeon CPUs, see [Intel CPU](#intel-cpu).
 
 Start one CUDA worker:
 
@@ -68,6 +68,28 @@ Model-specific settings use the existing `stage_params` field:
 | `ode_steps` | Midpoint flow-matching steps, at most 200. Default: 32. |
 
 Voice selection, reference-audio conditioning, speed changes and streaming output are unsupported. Cancellation is checked between AR tokens, acoustic solver evaluations and VAE tiles; an already submitted GPU operation finishes before cancellation takes effect.
+
+## Intel CPU
+
+Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md), including the [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload) for a manual install. YuE2 needs no extra packages. It was tested on a Xeon with AMX.
+
+Download the checkpoints once, 7.8 GB in total. Set `HF_HUB_CACHE` to a disk with enough room, in this shell and in the one that starts the server:
+
+```bash
+export HF_HUB_CACHE=/path/to/yue2
+hf download m-a-p/YuE2-3B
+hf download m-a-p/YuE2-Vae
+```
+
+Start the server with half of one socket's cores for each stage. For a Xeon 6980P (`lscpu -e` shows your core numbers):
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve --model-path m-a-p/YuE2-3B --port 8000 \
+  --yue2_ar.env.SGLANG_CPU_OMP_THREADS_BIND 0-63 \
+  --yue2_acoustic.env.SGLANG_CPU_OMP_THREADS_BIND 64-127
+```
+
+Without the core lists, each stage takes [a whole NUMA node](../other_platforms/installation_cpu.md#numa). Check that the cores you name are idle.
 
 ## Optional acceleration
 
