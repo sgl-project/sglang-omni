@@ -77,3 +77,48 @@ def test_the_lines_of_an_earlier_view_stay_in_the_prompt(
         assert "On earlier views" not in texts[0]
 
     run_script(monkeypatch, ["click 15 515 Next\n", "done"], check, VIEWS)
+
+
+def test_no_private_value_reaches_the_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    content = """<!doctype html><body><details><summary>More</summary>
+<textarea autocomplete=current-password>secret1</textarea><div contenteditable aria-label=Password>secret2</div></details>
+<span id=said>Security code</span><input aria-labelledby=said value=secret3><input autocomplete=ONE-TIME-CODE value=secret4>
+<div contenteditable=false>Fixed words</div>
+<div style="height:2000px"></div><div contenteditable aria-label=Password>secret5</div>
+<input aria-labelledby=said value=secret6>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        listed = texts[0]
+        assert "secret" not in listed and "Fixed words" not in listed
+        assert 'field "Security code" (filled)' in listed
+
+    run_script(monkeypatch, ["done"], check, content)
+
+
+@pytest.mark.parametrize("count", [2, 3, 4, 5])
+def test_a_short_list_stays_in_the_prompt_after_the_next_page(
+    monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    rows = "\n".join(f"Group {n}, {n + 16} seats" for n in range(count))
+    content = f"""<!doctype html><body><h1>Groups</h1>
+<button style="position:absolute;top:400px;left:0" onclick="list.innerText='Iris, 14 seats'">Next</button>
+<div id=list style="white-space:pre-line">{rows}</div>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "Iris" in texts[1]
+        assert all(row in texts[1] for row in rows.split("\n"))
+
+    run_script(monkeypatch, ["click 15 515 Next\n", "done"], check, content)
+
+
+def test_the_request_after_a_claim_has_the_claimed_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        claimed = await runner.step_text("request", [])
+        runner.claimed_list = runner.last_list
+        await page.evaluate("document.querySelector('button').textContent = 'Later'")
+        assert await runner.step_text("request", []) == claimed
+        assert "Later" in await runner.step_text("request", [])
+
+    run_script(monkeypatch, ["done"], check, PAGE)

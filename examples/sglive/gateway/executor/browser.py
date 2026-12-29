@@ -173,6 +173,10 @@ def shortcut_key_names(shortcut: str) -> list[str]:
     return names
 
 
+def is_another_view(before: list[str], gone: list[str]) -> bool:
+    return len(gone) * 2 > len(before)
+
+
 def page_change(before: list[str] | None, now: list[str] | None) -> str:
     """The note on which text the last actions brought up and took away, or an empty string."""
     if before is None or now is None:
@@ -181,7 +185,7 @@ def page_change(before: list[str] | None, now: list[str] | None) -> str:
         old, new = set(before), set(now)
         appeared = [line for line in now if line not in old]
         gone = [line for line in before if line not in new]
-    if len(gone) * 2 > len(before):
+    if is_another_view(before, gone):
         # Another page or view: that all of the old one is gone says nothing.
         gone = []
     else:

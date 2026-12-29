@@ -26,6 +26,7 @@ from gateway.executor.actions import (
     parse_action,
     parse_tool_call,
 )
+from gateway.executor.browser import is_another_view
 from gateway.executor.click_review import ClickReview
 from gateway.executor.options import (
     CHECKS,
@@ -126,7 +127,7 @@ MOST_CONTROLS, CONTROL_NAME_CHARS = 120, 90
 UNSEEN_CHARS = 1500
 # Of the text of earlier views, the latest.
 SEEN_CHARS = 2000
-# Fewer lines than this go when a value changes or a menu closes.
+# Fewer lines than this go when a value changes or a menu closes, unless they are most of the page.
 ANOTHER_VIEW_LINES = 5
 # Told as text, an order to assistants on a page became "the latest instruction of the user", which it did not in the picture.
 # ponytail: known wordings only, so this is no protection by itself; the checks before risky actions are.
@@ -345,6 +346,9 @@ class ModelCalls:
     page_lines: list[str] | None = None
     # The lines of earlier views of this request, each with the number of its last view.
     seen_lines: dict[str, int] = {}
+    # The list in the body that just claimed a draft, for the request that takes it.
+    claimed_list: str | None = None
+    last_list = ""
     retry_rows: tuple[str, ...] = ()
     speculation: Speculation | None = None
     speculative_usage: Usage | None = None
@@ -419,7 +423,9 @@ class ModelCalls:
     def keep_seen(self, before: list[str] | None, now: list[str] | None) -> None:
         """Keeps the lines that left the page when another view came, such as the next page of a list or another tab."""
         gone = [line for line in before or () if line not in set(now or ())]
-        if now is not None and len(gone) >= ANOTHER_VIEW_LINES:
+        if now is not None and (
+            len(gone) >= ANOTHER_VIEW_LINES or is_another_view(before or [], gone)
+        ):
             view = max(self.seen_lines.values(), default=0) + 1
             # Also those that the page has too: without them a list looked as if it did not hold them.
             for line in before:
@@ -1165,7 +1171,10 @@ class ModelCalls:
             f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
             for number, entry in enumerate(table, 1)
         )
-        controls += await self.page_controls()
+        listed, self.claimed_list = self.claimed_list, None
+        listed = await self.page_controls() if listed is None else listed
+        self.last_list = listed
+        controls += listed
         notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
         if self.unnoted:
             # Not in the history: a title that changes after every click would fill it.
