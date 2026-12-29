@@ -146,7 +146,7 @@ func fontRow(c *ui.Context, state settingsAppearanceViewState, actions settingsA
 
 // The two pickers share the same preview and open one at a time.
 func paletteSettings(c *ui.Context, state settingsAppearanceViewState, alpha float32, open, other *bool, title, hint, current, original string, choose func(string)) {
-	if !settingsSearchShows(title, hint) {
+	if !settingsSearchShowsWith([]string{hint}, title) {
 		return
 	}
 	t := c.Theme()
