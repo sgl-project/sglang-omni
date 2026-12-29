@@ -1,6 +1,7 @@
 """Dialogue during a task stays with its owner."""
 
 import asyncio
+import json
 from array import array
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -2184,6 +2185,27 @@ def test_only_a_marked_short_answer_is_said(content: str, expected: str | None) 
                 http, "http://127.0.0.1:1/v1", "Qwen/Qwen3.8-27B", "你好", [], None
             )
         assert answer == expected
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "text,language",
+    [("你是谁", "now, in Chinese"), ("Who are you?", "now, not in Chinese")],
+)
+def test_the_check_is_told_the_language_of_the_words(text: str, language: str) -> None:
+    async def run() -> None:
+        asked = []
+
+        def reply(request: httpx.Request) -> httpx.Response:
+            asked.append(json.loads(request.content)["messages"][-1]["content"])
+            return httpx.Response(500)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            await answer_when_spoken_to(
+                http, "http://127.0.0.1:1/v1", "Qwen/Qwen3.8-27B", text, [], None
+            )
+        assert language in asked[0]
 
     asyncio.run(run())
 

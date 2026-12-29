@@ -729,6 +729,8 @@ async def answer_when_spoken_to(
         ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
     )
     session = "\n".join(log) or "(nothing yet)"
+    # The Chinese name in the prompt drew a Chinese answer to English words.
+    language = "in Chinese" if re.search(r"[\u3400-\u9fff]", text) else "not in Chinese"
     body = {
         "model": model,
         "max_tokens": 120,
@@ -742,7 +744,7 @@ async def answer_when_spoken_to(
             {"role": "system", "content": SPOKEN_TO_PROMPT.format(target=target)},
             {
                 "role": "user",
-                "content": f'Session so far:\n{session}\nHeard now: "{text}"',
+                "content": f'Session so far:\n{session}\nHeard now, {language}: "{text}"',
             },
         ],
     }

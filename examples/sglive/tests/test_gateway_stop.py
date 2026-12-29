@@ -126,6 +126,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             patched("session", "DESKTOP", False),
             patched("session", "FRONT_WS", ""),
             patch.object(routing, "route_request", router),
+            patch.object(
+                routing, "answer_when_spoken_to", AsyncMock(return_value=None)
+            ),
         ):
             gateway.start_text("Start dictation.", 0.0)
             await gateway.pending
@@ -419,6 +422,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         with (
             patched("session", "DESKTOP", False),
             patch.object(routing, "route_request", router),
+            patch.object(
+                routing, "answer_when_spoken_to", AsyncMock(return_value=None)
+            ),
         ):
             gateway.start_text("Start dictation.", 0.0)
             await gateway.pending
