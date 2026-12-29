@@ -14,8 +14,10 @@ from sglang_omni.models.yue2 import engine_builder, stages
 from sglang_omni.models.yue2.engine_builder import Yue2EngineBuilder
 from sglang_omni.models.yue2.layers import Yue2ModelConfig
 from sglang_omni.models.yue2.model import Yue2Model
-from sglang_omni.models.yue2.request import CODEC_OFFSET
+from sglang_omni.models.yue2.model_runner import Yue2ModelRunner
+from sglang_omni.models.yue2.request import CODEC_OFFSET, SamplingConfig
 from sglang_omni.models.yue2.runtime import Yue2Runtime
+from sglang_omni.models.yue2.sglang_request_builder import Yue2ARRequestData
 from sglang_omni.models.yue2.vae import DecoderConfig, VaeConfig, Yue2Vae
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
@@ -134,3 +136,29 @@ def test_cpu_engine_refuses_a_float32_backbone(
             builder.validate_before_infrastructure(server_args)
     else:
         builder.validate_before_infrastructure(server_args)
+
+
+def test_batched_rows_sample_like_single_rows_on_cpu() -> None:
+    logits = torch.randn(
+        (4, 184704), generator=torch.Generator().manual_seed(0), dtype=torch.float32
+    ).to(torch.bfloat16)
+
+    def members() -> list[Yue2ARRequestData]:
+        return [
+            Yue2ARRequestData(
+                sampling=SamplingConfig(),
+                sampling_seed=100 + index,
+                generated_tokens=300 + 7 * index,
+            )
+            for index in range(4)
+        ]
+
+    together = Yue2ModelRunner.sample_group(logits, members(), "semantic", False)
+    alone = [
+        Yue2ModelRunner.sample_group(
+            logits[index : index + 1], [member], "semantic", False
+        ).item()
+        for index, member in enumerate(members())
+    ]
+
+    assert together.tolist() == alone
