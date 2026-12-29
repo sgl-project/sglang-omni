@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 28, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 29, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6635 at commit a59f73ca635c. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6635 at commit ec5ddb8c8436. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -1232,6 +1232,7 @@
 <section id="mac-ci">
 <h3>Mac CI<a class="headerlink" href="#mac-ci" title="Link to this heading">#</a></h3>
 <p>Mac CI runs the native runtime job on the MLX VM and the Voxt helper job on GitHub macOS. The native runtime job builds the MLX runtime and a stub server, then tests the protocol every native server shares on the stub server, each server’s startup checks, and that the installed runtime links only the system and itself. The Voxt helper tests job builds the helper once, runs its Swift tests, and runs six headless end-to-end tests: the helper’s read-only, icon and file-input checks, both text-fit checks, and a session over fake local models. For real-model API and accuracy checks, maintainers can select <code class="docutils literal notranslate"><span class="pre">run-mac-metal-ci</span></code> separately. The workflow starts when the pull request touches <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/</span></code>, <code class="docutils literal notranslate"><span class="pre">Voxt/</span></code>, <code class="docutils literal notranslate"><span class="pre">.github/workflows/mac-ci.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">.github/workflows/voxt*.yaml</span></code>; otherwise it does not appear on the pull request at all. Unlike the other hardware gates, its gate fails without a CI label, because Omni CI does not start on an MLX-only pull request. On a pull request, the native runtime job runs only when <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/</span></code> changes, while the Voxt helper tests job runs for any non-Markdown change under <code class="docutils literal notranslate"><span class="pre">Voxt/</span></code>; a change to the workflow itself runs both, and Voxt Nightly always runs both. A pull request that changes only Voxt documentation runs neither job and passes the gate without a label.</p>
+<p>Mac Metal CI also runs every night on main, where it measures Voxt’s speech recognition with Qwen3-ASR and MOSS-Transcribe-Diarize instead: the wait for the text after Stop, and the word and character error rates. The numbers are in the run’s summary.</p>
 <p>The stage label is <code class="docutils literal notranslate"><span class="pre">run-mac-ci</span></code>. Use it for any change on the MLX path: the SGLang Omni MLX runtime in <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/</span></code>, such as a runtime optimization or a new native server, as well as the Voxt app. It runs only this workflow, which waits for lint to pass and then starts the Mac jobs. It does not run PR Test or any other H100 job, because the Mac jobs test the MLX runtime and the Voxt helper, not the <code class="docutils literal notranslate"><span class="pre">sglang_omni</span></code> Python package that PR Test covers.</p>
 </section>
 </section>
@@ -1523,7 +1524,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 28, 2026.
+  Last updated on Dec 29, 2026.
   <br/>
 </p>
   </div>

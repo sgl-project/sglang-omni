@@ -52,7 +52,7 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 .mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mk[data-partner] { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6635 at commit a59f73ca635c. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/moshi.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/moshi.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>29 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-moshi">
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6635 at commit ec5ddb8c8436. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/moshi.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/moshi.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>29 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-moshi">
 <h1 data-eq="1">Moshi</h1>
 <p data-eq="2"><a class="reference external" href="https://arxiv.org/abs/2410.00037">Moshi</a> is Kyutai’s 7B full-duplex speech-to-speech model. Every 80 ms it reads one text token and 16 <a class="reference external" href="https://huggingface.co/kyutai/mimi">Mimi</a> codes (8 for what it says, 8 for what it hears) and writes the next frame without a separate VAD.</p>
 <div class="pst-scrollable-table-container"><table class="table">
@@ -84,7 +84,7 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 <div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="9"><span></span>hf<span class="w"> </span>download<span class="w"> </span>kyutai/moshiko-pytorch-bf16
 </pre></div>
 </div>
-<p data-eq="10">Everything runs on one GPU. On an 80 GB H100/H200, the LM reserves <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.3</span></code> and both Mimi codec instances stay under 1 GB each; raise <code class="docutils literal notranslate"><span class="pre">--lm.engine.mem_fraction_static</span></code> on smaller GPUs.</p>
+<p data-eq="10">Everything runs on one GPU. On an 80 GB H100/H200, the LM reserves <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.3</span></code> and both Mimi codec instances stay under 1 GB each; raise <code class="docutils literal notranslate"><span class="pre">--lm.engine.mem_fraction_static</span></code> on smaller GPUs. On Intel Xeon CPUs, follow the <a class="reference internal" href="../../../cookbook/personaplex.html#intel-cpu"><span class="std std-ref">PersonaPlex Intel CPU section</span></a> with this checkpoint.</p>
 </section>
 <section id="b-live-full-duplex-serving">
 <h2 data-eq="11">Live full-duplex serving</h2>
@@ -170,7 +170,7 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 <div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="9"><span></span>hf<span class="w"> </span>download<span class="w"> </span>kyutai/moshiko-pytorch-bf16
 </pre></div>
 </div>
-<p data-eq="10">Everything runs on one GPU. On an 80 GB H100/H200, the LM reserves <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.3</span></code> and both Mimi codec instances stay under 1 GB each; raise <code class="docutils literal notranslate"><span class="pre">--lm.engine.mem_fraction_static</span></code> on smaller GPUs.</p>
+<p data-eq="10">Everything runs on one GPU. On an 80 GB H100/H200, the LM reserves <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.3</span></code> and both Mimi codec instances stay under 1 GB each; raise <code class="docutils literal notranslate"><span class="pre">--lm.engine.mem_fraction_static</span></code> on smaller GPUs. On Intel Xeon CPUs, follow the <a class="reference internal" href="../../../cookbook/personaplex.html#intel-cpu"><span class="std std-ref">PersonaPlex Intel CPU section</span></a> with this checkpoint.</p>
 </section>
 <section id="h-live-full-duplex-serving">
 <h2 data-eq="11">Live full-duplex serving</h2>
@@ -190,73 +190,73 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 <div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="17"><span></span>python<span class="w"> </span>playground/realtime/app.py<span class="w"> </span>--api-base<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-4301">For Intel GPUs, follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#moshi-full-duplex-speech-to-speech-single-xpu"><span class="std std-ref">Moshi XPU recipe</span></a>.</p>
+<p class="mk mk-add" data-mk="h-4485">For Intel GPUs, follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#moshi-full-duplex-speech-to-speech-single-xpu"><span class="std std-ref">Moshi XPU recipe</span></a>.</p>
 <p data-eq="18">See <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#native-full-duplex-personaplex"><span class="std std-ref">Full-Duplex Guide</span></a> for session flags, concurrency settings, and the <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> protocol.</p>
 <section id="h-interrupting-the-reply">
-<h3 class="mk mk-add" data-mk="h-4879">Interrupting the reply</h3>
-<p class="mk mk-add" data-mk="h-4911"><code class="docutils literal notranslate"><span class="pre">response.cancel</span></code> ends the reply at once and keeps the conversation. The model goes on hearing the caller and stays silent until the caller has spoken again: at least <code class="docutils literal notranslate"><span class="pre">--cancel_silence_frames</span></code> frames (12, about 1 s) and at most <code class="docutils literal notranslate"><span class="pre">--max_cancel_silence_frames</span></code> (125, 10 s). Audio that was already waiting when the cancel arrived is heard but not answered aloud. The answer to the new speech is a new response. The playground’s stop button sends the event; the <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#native-full-duplex-personaplex"><span class="std std-ref">Full-Duplex Guide</span></a> has the details.</p>
-<p class="mk mk-add" data-mk="h-5780">The model decides itself what to say after that. Most of the time it answers the new question; now and then it ends its old sentence first.</p>
+<h3 class="mk mk-add" data-mk="h-5063">Interrupting the reply</h3>
+<p class="mk mk-add" data-mk="h-5095"><code class="docutils literal notranslate"><span class="pre">response.cancel</span></code> ends the reply at once and keeps the conversation. It is not available on Intel CPU. The model goes on hearing the caller and stays silent until the caller has spoken again: at least <code class="docutils literal notranslate"><span class="pre">--cancel_silence_frames</span></code> frames (12, about 1 s) and at most <code class="docutils literal notranslate"><span class="pre">--max_cancel_silence_frames</span></code> (125, 10 s). Audio that was already waiting when the cancel arrived is heard but not answered aloud. The answer to the new speech is a new response. The playground’s stop button sends the event; the <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#native-full-duplex-personaplex"><span class="std std-ref">Full-Duplex Guide</span></a> has the details.</p>
+<p class="mk mk-add" data-mk="h-5998">The model decides itself what to say after that. Most of the time it answers the new question; now and then it ends its old sentence first.</p>
 </section>
 <section id="h-realtime-capacity-on-intel-xpu">
-<h3 class="mk mk-add" data-mk="h-5984">Realtime capacity on Intel XPU</h3>
-<p class="mk mk-add" data-mk="h-6024">A conversation is live while the server takes in frames faster than one per 80 ms. On XPU the server encodes the next frame while the model still answers the last one, so a late conversation catches up sooner; at most two frames are in the pipeline, and a frame that arrives on time does not wait for another.</p>
-<p class="mk mk-add" data-mk="h-6341"><strong>Verified</strong> on 24 GB Intel Arc Pro B60 cards, one server per card, Linux 6.17, each server limited to 16 hyperthreads. <em>Lag</em> is what the client sees from sending a frame to receiving its reply; every frame was answered in every row.</p>
+<h3 class="mk mk-add" data-mk="h-6202">Realtime capacity on Intel XPU</h3>
+<p class="mk mk-add" data-mk="h-6242">A conversation is live while the server takes in frames faster than one per 80 ms. On XPU the server encodes the next frame while the model still answers the last one, so a late conversation catches up sooner; at most two frames are in the pipeline, and a frame that arrives on time does not wait for another.</p>
+<p class="mk mk-add" data-mk="h-6559"><strong>Verified</strong> on 24 GB Intel Arc Pro B60 cards, one server per card, Linux 6.17, each server limited to 16 hyperthreads. <em>Lag</em> is what the client sees from sending a frame to receiving its reply; every frame was answered in every row.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="mk mk-add row-odd" data-mk="h-6676"><th class="head"><p>Conversation</p></th>
+<tr class="mk mk-add row-odd" data-mk="h-6894"><th class="head"><p>Conversation</p></th>
 <th class="head"><p>BF16 weights</p></th>
 <th class="head"><p>FP8 weights</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="mk mk-add row-even" data-mk="h-6844"><td><p>Shortest time per frame, with input waiting</p></td>
+<tr class="mk mk-add row-even" data-mk="h-7062"><td><p>Shortest time per frame, with input waiting</p></td>
 <td><p>57 to 59 ms</p></td>
 <td><p>53 ms</p></td>
 </tr>
-<tr class="mk mk-add row-odd" data-mk="h-6981"><td><p>Lag recovered per 10 s</p></td>
+<tr class="mk mk-add row-odd" data-mk="h-7199"><td><p>Lag recovered per 10 s</p></td>
 <td><p>3.5 to 3.7 s</p></td>
 <td><p>5.0 s</p></td>
 </tr>
-<tr class="mk mk-add row-even" data-mk="h-7097"><td><p>Alone, 224 s: lag p50 / p99 / max</p></td>
+<tr class="mk mk-add row-even" data-mk="h-7315"><td><p>Alone, 224 s: lag p50 / p99 / max</p></td>
 <td><p>75 / 80 / 84 ms</p></td>
 <td><p>70 / 72 / 108 ms</p></td>
 </tr>
-<tr class="mk mk-add row-odd" data-mk="h-7239"><td><p>One busy thread on each of its CPUs, 16 s: max lag</p></td>
+<tr class="mk mk-add row-odd" data-mk="h-7457"><td><p>One busy thread on each of its CPUs, 16 s: max lag</p></td>
 <td><p>93 ms</p></td>
 <td><p>99 ms</p></td>
 </tr>
-<tr class="mk mk-add row-even" data-mk="h-7376"><td><p>Two busy threads on each of its CPUs, 16 s: max lag</p></td>
+<tr class="mk mk-add row-even" data-mk="h-7594"><td><p>Two busy threads on each of its CPUs, 16 s: max lag</p></td>
 <td><p>109 ms</p></td>
 <td><p>97 ms</p></td>
 </tr>
-<tr class="mk mk-add row-odd" data-mk="h-7516"><td><p>Five busy threads on each of its CPUs, 8 s: max lag</p></td>
+<tr class="mk mk-add row-odd" data-mk="h-7734"><td><p>Five busy threads on each of its CPUs, 8 s: max lag</p></td>
 <td><p>0.5 to 1.5 s</p></td>
 <td><p>0.8 to 1.1 s</p></td>
 </tr>
 </tbody>
 </table>
 </div>
-<p class="mk mk-add" data-mk="h-7693">After the last case the conversation caught up within 1 to 4 s.</p>
+<p class="mk mk-add" data-mk="h-7911">After the last case the conversation caught up within 1 to 4 s.</p>
 <ul class="simple">
-<li><p class="mk mk-add" data-mk="h-7788"><strong>Sessions.</strong> One conversation per card, enforced: <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> is 1 and a second caller gets HTTP 503. Two conversations on one card took at least 119 ms per frame. To serve more callers, start one server per card and send each caller to a free one.</p></li>
-<li><p class="mk mk-add" data-mk="h-8143"><strong>First conversation.</strong> The warm-up conversation adds 1.5 to 5 s to the startup. The first caller then saw a lag of at most 104 ms, against 787 to 1,029 ms without it.</p></li>
-<li><p class="mk mk-add" data-mk="h-8340"><strong>FP8.</strong> <code class="docutils literal notranslate"><span class="pre">--lm.engine.quantization</span> <span class="pre">fp8</span></code> is optional; BF16 is the default and the reference. In five calls each with four factual questions, BF16 answered 15 of 20 correctly and FP8 16 of 20. That is too small a sample to call the quality equal.</p></li>
-<li><p class="mk mk-add" data-mk="h-8712"><strong>Interruption.</strong> <code class="docutils literal notranslate"><span class="pre">response.done</span></code> arrived within 2.6 ms of <code class="docutils literal notranslate"><span class="pre">response.cancel</span></code>, with no audio of the old reply after it, also with 119 frames waiting. The answer to the next question began 0.07 to 0.23 s after its end.</p></li>
-<li><p class="mk mk-add" data-mk="h-9104"><strong>Transcript.</strong> The first word of a sentence can be missing from the text while the audio speaks it. The model does not produce that text token.</p></li>
+<li><p class="mk mk-add" data-mk="h-8006"><strong>Sessions.</strong> One conversation per card, enforced: <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> is 1 and a second caller gets HTTP 503. Two conversations on one card took at least 119 ms per frame. To serve more callers, start one server per card and send each caller to a free one.</p></li>
+<li><p class="mk mk-add" data-mk="h-8361"><strong>First conversation.</strong> The warm-up conversation adds 1.5 to 5 s to the startup. The first caller then saw a lag of at most 104 ms, against 787 to 1,029 ms without it.</p></li>
+<li><p class="mk mk-add" data-mk="h-8558"><strong>FP8.</strong> <code class="docutils literal notranslate"><span class="pre">--lm.engine.quantization</span> <span class="pre">fp8</span></code> is optional; BF16 is the default and the reference. In five calls each with four factual questions, BF16 answered 15 of 20 correctly and FP8 16 of 20. That is too small a sample to call the quality equal.</p></li>
+<li><p class="mk mk-add" data-mk="h-8930"><strong>Interruption.</strong> <code class="docutils literal notranslate"><span class="pre">response.done</span></code> arrived within 2.6 ms of <code class="docutils literal notranslate"><span class="pre">response.cancel</span></code>, with no audio of the old reply after it, also with 119 frames waiting. The answer to the next question began 0.07 to 0.23 s after its end.</p></li>
+<li><p class="mk mk-add" data-mk="h-9322"><strong>Transcript.</strong> The first word of a sentence can be missing from the text while the audio speaks it. The model does not produce that text token.</p></li>
 </ul>
-<p class="mk mk-add" data-mk="h-9280"><strong>CPU load.</strong> The LM thread waits for the card by yielding its CPU, and Linux hands the CPU to a competing thread for a whole time slice, about 3 ms, at each yield. On XPU the server therefore asks for 100 µs slices for its own threads, which needs no privilege, changes no other process and takes effect from Linux 6.12. <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_SCHEDULER_SLICE_US</span></code> sets another length, and <code class="docutils literal notranslate"><span class="pre">0</span></code> keeps the system’s.</p>
-<p class="mk mk-add" data-mk="h-9850"><strong>Recommended</strong>, not required:</p>
+<p class="mk mk-add" data-mk="h-9498"><strong>CPU load.</strong> The LM thread waits for the card by yielding its CPU, and Linux hands the CPU to a competing thread for a whole time slice, about 3 ms, at each yield. On XPU the server therefore asks for 100 µs slices for its own threads, which needs no privilege, changes no other process and takes effect from Linux 6.12. <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_SCHEDULER_SLICE_US</span></code> sets another length, and <code class="docutils literal notranslate"><span class="pre">0</span></code> keeps the system’s.</p>
+<p class="mk mk-add" data-mk="h-10068"><strong>Recommended</strong>, not required:</p>
 <ul class="simple">
-<li><p class="mk mk-add" data-mk="h-9925">Start the server under <code class="docutils literal notranslate"><span class="pre">taskset</span> <span class="pre">-c</span> <span class="pre">&lt;cpus&gt;</span></code> with CPUs that no other job uses; every stage process inherits them. <code class="docutils literal notranslate"><span class="pre">lscpu</span> <span class="pre">-e</span></code> lists them. With 2 instead of 16 a frame takes about 4 ms less, because the CPUs stay warm, but other work on those 2 then has nowhere else to go.</p></li>
-<li><p class="mk mk-add" data-mk="h-10438">Leave the NUMA node and <code class="docutils literal notranslate"><span class="pre">OMP_NUM_THREADS</span></code> alone: a server on the far node was as fast, and no stage runs OpenMP work during a conversation.</p></li>
+<li><p class="mk mk-add" data-mk="h-10143">Start the server under <code class="docutils literal notranslate"><span class="pre">taskset</span> <span class="pre">-c</span> <span class="pre">&lt;cpus&gt;</span></code> with CPUs that no other job uses; every stage process inherits them. <code class="docutils literal notranslate"><span class="pre">lscpu</span> <span class="pre">-e</span></code> lists them. With 2 instead of 16 a frame takes about 4 ms less, because the CPUs stay warm, but other work on those 2 then has nowhere else to go.</p></li>
+<li><p class="mk mk-add" data-mk="h-10656">Leave the NUMA node and <code class="docutils literal notranslate"><span class="pre">OMP_NUM_THREADS</span></code> alone: a server on the far node was as fast, and no stage runs OpenMP work during a conversation.</p></li>
 </ul>
-<p class="mk mk-add" data-mk="h-10669"><strong>Overload.</strong> The server never drops a caller’s frame, since the model has to step on each one. If the load stays, the lag grows; with about 40 s of input waiting, further appends are refused with <code class="docutils literal notranslate"><span class="pre">buffer_overflow</span></code>. Lower the load, or reconnect to start again without the lag.</p>
-<p class="mk mk-add" data-mk="h-11039">The log tells what happened. After 12 late frames in a row it warns, and while the conversation is behind it adds a line every 10 s such as:</p>
-<div class="highlight-text notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-11250"><span></span>host load while behind: busiest thread scheduler-lm ran 92 ms and waited for a CPU 603 ms per second, on CPU 286 at 3599 MHz; all threads waited 999 ms per second; host load 32
+<p class="mk mk-add" data-mk="h-10887"><strong>Overload.</strong> The server never drops a caller’s frame, since the model has to step on each one. If the load stays, the lag grows; with about 40 s of input waiting, further appends are refused with <code class="docutils literal notranslate"><span class="pre">buffer_overflow</span></code>. Lower the load, or reconnect to start again without the lag.</p>
+<p class="mk mk-add" data-mk="h-11257">The log tells what happened. After 12 late frames in a row it warns, and while the conversation is behind it adds a line every 10 s such as:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-11468"><span></span>host load while behind: busiest thread scheduler-lm ran 92 ms and waited for a CPU 603 ms per second, on CPU 286 at 3599 MHz; all threads waited 999 ms per second; host load 32
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-11465">A long wait means that other work holds the server’s CPUs. A short wait with a low clock points to the host’s power or thermal limit, and a short wait at a normal clock to the card. A summary of the frame ages follows when the conversation ends. For the time of each stage, use the <a class="reference internal" href="../../../developer_reference/profiler.html"><span class="std std-doc">request profiler</span></a>.</p>
-<p class="mk mk-add" data-mk="h-11883">No CPU placement protects a conversation from every load. In one earlier session frames took about 100 ms for 140 s while test suites ran on the shared host, and the lag reached 39.8 s. It never happened again, so its cause is not known.</p>
+<p class="mk mk-add" data-mk="h-11683">A long wait means that other work holds the server’s CPUs. A short wait with a low clock points to the host’s power or thermal limit, and a short wait at a normal clock to the card. A summary of the frame ages follows when the conversation ends. For the time of each stage, use the <a class="reference internal" href="../../../developer_reference/profiler.html"><span class="std std-doc">request profiler</span></a>.</p>
+<p class="mk mk-add" data-mk="h-12101">No CPU placement protects a conversation from every load. In one earlier session frames took about 100 ms for 140 s while test suites ran on the shared host, and the lag reached 39.8 s. It never happened again, so its cause is not known.</p>
 </section>
 </section>
 <section id="h-offline-and-http-serving">
