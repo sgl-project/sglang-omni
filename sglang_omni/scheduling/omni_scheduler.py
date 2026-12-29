@@ -6862,13 +6862,10 @@ class OmniScheduler(Generic[RequestDataT]):
 
         if evicted_ids:
             logger.warning(
-                "OmniScheduler evicted %d pending stream request(s) to enforce byte budget "
-                "(host_bytes=%d/%s device_bytes=%d/%s)",
-                len(evicted_ids),
-                budget.host_bytes,
-                budget.max_host_bytes,
-                budget.device_bytes,
-                budget.max_device_bytes,
+                f"OmniScheduler evicted {len(evicted_ids)} pending stream request(s) "
+                "to enforce byte budget "
+                f"(host_bytes={budget.host_bytes}/{budget.max_host_bytes} "
+                f"device_bytes={budget.device_bytes}/{budget.max_device_bytes})"
             )
         else:
             pass
