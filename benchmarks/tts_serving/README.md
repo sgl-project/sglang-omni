@@ -316,6 +316,26 @@ as written, so it must be a value the served model accepts (Qwen3-TTS takes
 fields. `score_wer` starts its own ASR server unless `--use-existing-server`
 is given, and writes one `wer_<lang>` directory per language.
 
+## Paired Listening Sample
+
+The steps below are device-independent and apply to any accelerator. Add device-specific results under a separate heading with the accelerator, software stack, exact revision, command, and artifact paths.
+
+### Device-independent validation
+
+Run `speech_sample` once against each running `/v1/audio/speech` endpoint. Use the same input text, reference WAV and transcript, but a different output filename for each run. The client requires streamed 24 kHz PCM16, not a particular accelerator.
+
+```bash
+python -m benchmarks.tts_serving.speech_sample \
+    --url http://127.0.0.1:8005/v1/audio/speech \
+    --model Qwen/Qwen3-TTS-12Hz-1.7B-Base \
+    --text 'The morning train leaves at nine.' \
+    --reference-wav examples/streaming_cascade/voices/vivian.wav \
+    --reference-text 'Hi there, it is nice to meet you, and I am happy to help with whatever you need today.' \
+    --output qwen3-tts.wav
+```
+
+For the second run, change `--url`, `--model` and `--output`. Compare the reported first-PCM latency and real-time factor, then listen to both WAVs for missing words, distortion and voice consistency. A successful capture does not establish speech quality. Use the WER evaluation above for a transcription score.
+
 ## Results
 
 The output directory contains:

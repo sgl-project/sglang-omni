@@ -180,8 +180,13 @@ def fused_transformer_unsupported_reason(module: nn.Module) -> str | None:
     device = module.norm.weight.device
     if triton is None:
         return "Triton is not installed"
-    elif device.type != "cuda":
-        return f"device {device} is not a CUDA device"
+    elif device.type not in ("cuda", "musa"):
+        return f"unsupported codec transformer device: {device}"
+    elif device.type == "musa" and module.norm.weight.dtype not in (
+        torch.float16,
+        torch.bfloat16,
+    ):
+        return "MUSA fused codec attention requires FP16 or BF16"
     elif module.training:
         return "the module is in training mode"
     elif config.pos_embed_type != "rope":
@@ -224,6 +229,15 @@ class CodecTransformer:
         self.eps = config.norm_eps
         self.window_size = module.window_size
         self.dtype = module.norm.weight.dtype
+        if module.norm.weight.device.type == "musa":
+            from flash_attn_3.interface import flash_attn_func
+
+            self.fa3_attention = flash_attn_func
+            logger.info(
+                "Drama 3 codec transformer: fused Triton with MUSA FA3 attention"
+            )
+        else:
+            self.fa3_attention = None
         with torch.no_grad():
             self.layers = [
                 LayerWeights(
@@ -260,7 +274,11 @@ class CodecTransformer:
         )
         query_width = self.head_count * self.head_dim
         freqs_cis = self.module.freqs_cis
-        if self.window_size is None or sequence_length <= self.window_size:
+        if (
+            self.fa3_attention is not None
+            or self.window_size is None
+            or sequence_length <= self.window_size
+        ):
             attention_mask = None
         else:
             attention_mask = self.module.make_window_limited_mask(
@@ -278,19 +296,28 @@ class CodecTransformer:
                 BLOCK_WIDTH=triton.next_power_of_2(query_width // 2),
             )
             query, key, value = (
-                part.view(
-                    batch_size, sequence_length, self.head_count, self.head_dim
-                ).transpose(1, 2)
+                part.view(batch_size, sequence_length, self.head_count, self.head_dim)
                 for part in qkv.split(query_width, dim=-1)
             )
-            attended = F.scaled_dot_product_attention(
-                query,
-                key,
-                value,
-                attn_mask=attention_mask,
-                is_causal=attention_mask is None,
-            )
-            attended = attended.transpose(1, 2).reshape(rows, query_width)
+            if self.fa3_attention is not None:
+                # The codec window counts the query token, FA3's left extent does not.
+                window = (
+                    (-1, -1)
+                    if not self.window_size or sequence_length <= self.window_size
+                    else (self.window_size - 1, 0)
+                )
+                attended = self.fa3_attention(
+                    query, key, value, causal=True, window_size=window
+                )
+            else:
+                attended = F.scaled_dot_product_attention(
+                    query.transpose(1, 2),
+                    key.transpose(1, 2),
+                    value.transpose(1, 2),
+                    attn_mask=attention_mask,
+                    is_causal=attention_mask is None,
+                ).transpose(1, 2)
+            attended = attended.reshape(rows, query_width)
             attention_output = F.linear(attended, layer.wo)
             self.add_scale_norm(
                 residual,

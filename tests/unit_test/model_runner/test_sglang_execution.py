@@ -22,6 +22,7 @@ from sglang.srt.model_executor.model_runner_components.cuda_graph_setup import (
 )
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
+from sglang_omni.model_runner import sglang_model_runner as sglang_model_runner_module
 from sglang_omni.model_runner.sglang_execution import SGLangExecutionBridge
 from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
 
@@ -42,6 +43,9 @@ def test_plain_decode_selects_its_backend_inside_an_existing_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A caller's verify context must not leak into ordinary decode."""
+    monkeypatch.setattr(
+        sglang_model_runner_module.current_platform, "is_musa", lambda: True
+    )
     target_runner = object.__new__(SGLModelRunner)
     plain_runner = object.__new__(SGLModelRunner)
     plain_runner.attn_backend = SimpleNamespace()
@@ -67,6 +71,7 @@ def test_plain_decode_selects_its_backend_inside_an_existing_context(
         assert runner is plain_runner
         assert forward_batch is batch
         assert pp_proxy_tensors is None
+        assert torch.is_inference_mode_enabled()
         assert get_attn_backend() is plain_runner.attn_backend
         assert batch.attn_backend is plain_runner.attn_backend
         return expected_output

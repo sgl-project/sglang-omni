@@ -67,6 +67,7 @@ class CapturedGraph:
     hidden_states: torch.Tensor  # [bucket, hidden] static input
     cu_seqlens: torch.Tensor  # [max_windows + 1] static window boundaries
     attention_metadata: VisionAttentionMetadata | None
+    attention_mask: torch.Tensor | None  # [1, bucket, bucket]
     output: torch.Tensor  # [bucket, output_dim] static result
 
 
@@ -106,6 +107,7 @@ class Qwen3ASREncoderLayerStackGraphRunner:
         self.graphs: dict[int, CapturedGraph] = {}  # bucket size -> recorded graph
         self.failed: set[int] = set()
         self.capture_attention_metadata: VisionAttentionMetadata | None = None
+        self.capture_attention_mask: torch.Tensor | None = None
 
     @property
     def tokens_per_window(self) -> int:
@@ -141,6 +143,7 @@ class Qwen3ASREncoderLayerStackGraphRunner:
             attention_kwargs = dict(
                 max_seqlen=self.max_seqlen,
                 forward_metadata=self.capture_attention_metadata,
+                attention_mask=self.capture_attention_mask,
             )
             h = layer.self_attn(x=h, cu_seqlens=cu_seqlens, **attention_kwargs)
             h = residual + h
@@ -166,11 +169,12 @@ class Qwen3ASREncoderLayerStackGraphRunner:
             bounds.append(bounds[-1] + size)
         static_cu = torch.tensor(bounds, dtype=torch.int32, device=self.device)
         attention_metadata = None
-        if current_platform.is_rocm():
-            # VisionAiterAttention otherwise recomputes max_seqlen with
-            # seq_lens.max().item() inside the captured region. The device-to-host
-            # sync is illegal during HIP graph capture. Keep the mutable tensor
-            # metadata static and supply the architectural maximum as a host scalar.
+        if current_platform.is_rocm() or current_platform.is_musa():
+            # ROCm and MUSA attention otherwise recompute max_seqlen by copying
+            # sequence lengths to the host inside the captured region. That
+            # device-to-host sync is illegal during graph capture. Keep the
+            # mutable tensor metadata static and supply the architectural maximum
+            # as a host scalar.
             attention_metadata = VisionAttentionMetadata(
                 cu_seqlens=static_cu,
                 seq_lens=static_cu[1:] - static_cu[:-1],
@@ -178,7 +182,20 @@ class Qwen3ASREncoderLayerStackGraphRunner:
             )
         else:
             pass
+        if current_platform.is_musa():
+            self.capture_attention_mask = torch.empty(
+                (1, bucket_size, bucket_size), dtype=torch.bool, device=self.device
+            )
+            self.fill_attention_mask(self.capture_attention_mask, bounds)
+        else:
+            self.capture_attention_mask = None
         return static_cu, attention_metadata
+
+    @staticmethod
+    def fill_attention_mask(mask: torch.Tensor, bounds: list[int]) -> None:
+        mask.zero_()
+        for start, end in zip(bounds, bounds[1:]):
+            mask[0, start:end, start:end] = True
 
     def capture(self, bucket_size: int) -> CapturedGraph:
         """Record one graph for a bucket-sized packed input."""
@@ -215,6 +232,7 @@ class Qwen3ASREncoderLayerStackGraphRunner:
             hidden_states=static_hs,
             cu_seqlens=static_cu,
             attention_metadata=attention_metadata,
+            attention_mask=self.capture_attention_mask,
             output=static_out,
         )
 
@@ -276,6 +294,11 @@ class Qwen3ASREncoderLayerStackGraphRunner:
         cu = torch.tensor(bounds, dtype=torch.int32)
 
         entry.hidden_states[:total].copy_(hidden_states)
+        if current_platform.is_musa():
+            assert entry.attention_mask is not None
+            self.fill_attention_mask(entry.attention_mask, bounds)
+        else:
+            pass
         self.replay(entry, cu)
         out = entry.output
         if out.dim() == 3:  # attention backends emit [1, tokens, dim]
