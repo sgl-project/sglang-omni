@@ -982,6 +982,22 @@ input("修改后的草稿");
 assert.deepEqual(sent.pop(), {type: "question_response", id: 4, text: "修改后的草稿"});
 emit({type: "question_answered", id: 4});
 
+// Another client approved Send while this browser still held a typed yes.
+const sendAction = {action: "click", element: "Send"};
+emit({type: "confirm_request", id: 5, action: sendAction});
+input("yes", false);
+emit({type: "action", action_id: 1, action: sendAction});
+emit({type: "confirm_request", id: 6, action: {action: "click", element: "Delete"}});
+const beforeConfirmation = sent.length;
+getElement("textform").onsubmit({preventDefault() {}});
+assert.equal(sent.length, beforeConfirmation);
+assert.equal(getElement("text").value, "yes");
+assert.match(getElement("voiceState").textContent, /问题已更新.*输入已保留/);
+input("no");
+assert.deepEqual(sent.pop(), {type: "text", text: "no"});
+emit({type: "declined"});
+begin();
+
 // Clarification never replaces the independent dangerous-action confirmation.
 emit({type: "confirm_request", id: 7, action: {action: "click", target: "删除"}});
 show("不能覆盖操作确认", "question", 5);

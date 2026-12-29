@@ -391,7 +391,7 @@ let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dicta
 let hasSpeechText = false;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
-let draftQuestionId = null, draftBound = false;
+let confirmationId = null, draftTarget = null;
 let nativeControls = false;
 // note (Haoling Pu): a working microphone picks up some noise even in a quiet room, so samples that are all exactly zero mean a muted or virtual device.
 const SILENT_AFTER_SECONDS = 3;
@@ -1006,6 +1006,7 @@ ws.onmessage = (message) => {
   }
   if (e.type === "confirm_request") {
     clearSubtitle();
+    confirmationId = e.id;
     // note (shichangs): A mouse or Space press on the previous question must not finish on the next one.
     for (const id of ["yes", "no"]) {
       const previous = $(id);
@@ -1094,25 +1095,26 @@ ws.onmessage = (message) => {
 
 $("stop").onclick = stopAll;
 addEventListener("keydown", (e) => { if (e.key === "Escape") stopAll(); });
+function inputTarget() {
+  if ($("confirm").style.display === "block") return `confirm:${confirmationId}`;
+  return pendingQuestionId === null ? "command" : `question:${pendingQuestionId}`;
+}
 $("text").oninput = () => {
-  if (!$("text").value.trim()) { draftBound = false; draftQuestionId = null; }
-  else if (!draftBound || draftQuestionId !== pendingQuestionId) { draftBound = true; draftQuestionId = pendingQuestionId; }
+  draftTarget = $("text").value.trim() ? inputTarget() : null;
 };
 $("textform").onsubmit = (e) => {
   e.preventDefault();
   const text = $("text").value.trim();
   if (!text || !connected()) return;
-  const replyId = draftBound ? draftQuestionId : pendingQuestionId;
-  if (draftBound && replyId !== pendingQuestionId) {
-    const isQuestionEnded = pendingQuestionId === null;
-    showText($("voiceState"), () => isQuestionEnded ? texts.questionEnded : texts.questionChanged);
+  const target = inputTarget();
+  if (draftTarget !== null && draftTarget !== target) {
+    showText($("voiceState"), () => target === "command" ? texts.questionEnded : texts.questionChanged);
     return;
   } else {
-    send(replyId === null ? { type: "text", text } : { type: "question_response", id: replyId, text });
+    send(pendingQuestionId === null ? { type: "text", text } : { type: "question_response", id: pendingQuestionId, text });
   }
   $("text").value = "";
-  draftBound = false;
-  draftQuestionId = null;
+  draftTarget = null;
 };
 $("end").onclick = () => {
   stopAll();
