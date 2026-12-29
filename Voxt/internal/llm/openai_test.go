@@ -661,6 +661,21 @@ func TestOpenAIRelaxThinkingFields(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "gemini thinking level", id: "gemini", model: "gemini-3.5-flash-lite",
+			reject: "Thinking level MINIMAL is not supported for this model",
+			ok:     jsonReply(200, oaText("ok")),
+			checkFirst: func(t *testing.T, b map[string]any) {
+				if b["reasoning_effort"] != "minimal" {
+					t.Fatalf("first body %v", b)
+				}
+			},
+			checkRetry: func(t *testing.T, b map[string]any) {
+				if b["reasoning_effort"] != nil {
+					t.Fatalf("retry kept reasoning_effort: %v", b)
+				}
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeServer(t, jsonReply(400, map[string]any{"error": map[string]any{"message": tc.reject}}), tc.ok)
