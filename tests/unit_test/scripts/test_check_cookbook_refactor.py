@@ -947,6 +947,23 @@ def test_a_repeated_command_moved_to_another_section_passes() -> None:
         assert quiet(fences_report([base], [bash_page("p.md", *head)])), head
 
 
+def test_a_replaced_copy_fails_when_its_twin_moved_without_a_blank_line() -> None:
+    """When one copy of a command moved to a subpage without a blank line and the other was replaced where it stood, the check exited 0."""
+    base = [bash_page("p.md", FETCH, SERVE, HEALTH, f"\n{SERVE}")]
+    head = [bash_page("p.md", FETCH, READY, HEALTH), bash_page("p/sub.md", SERVE)]
+    report = fences_report(base, head)
+    assert len(report.failures) == 1, report
+    assert report.failures[0].startswith(
+        f"fenced block replaced in place {SERVE_LABEL}"
+    )
+    assert f"+{READY}" in report.failures[0]
+    assert report.notes == [f"fenced block changed only in blank lines {SERVE_LABEL}"]
+    # Control: with no new block in the first copy's place, both copies moved.
+    head = [bash_page("p.md", FETCH, HEALTH), bash_page("p/sub.md", SERVE, SERVE)]
+    report = fences_report(base, head)
+    assert report.failures == [] and report.warnings == [], report
+
+
 def test_a_repeated_command_moved_to_a_subpage_passes() -> None:
     base = bash_page("p.md", FETCH, SERVE, HEALTH, SERVE)
     for page, sub in (

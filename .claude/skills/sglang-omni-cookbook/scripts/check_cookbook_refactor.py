@@ -860,37 +860,51 @@ def compare_fences(
     added = [block for block in page_blocks(head_pages) if block not in matched]
     removed = [block for block in page_blocks(base_pages) if block not in stayed]
     # A block that left its place may have moved, so it is matched to the same
-    # block anywhere. Copies whose place a new block took are tried last: when
-    # one copy moved and another was replaced, the replaced one is left over.
+    # block anywhere. Copies whose place a new block took go last, after every
+    # other copy had its exact, blank-line and split match: when one copy moved
+    # and another was replaced, the replaced one is left over.
     places = {(new_gap[b], b.info) for b in added if b in new_gap}
-    order = sorted(removed, key=lambda b: (old_gap.get(b), b.info) in places)
+    replaced = [b for b in removed if (old_gap.get(b), b.info) in places]
     moved: list[Block] = []
-    for block in order:
-        same = next((i for i, b in enumerate(added) if b.body == block.body), None)
-        if same is not None:
-            removed.remove(block)
-            moved.append(block)
-            del added[same]
-    for block in [b for b in order if b in removed]:
-        same = next((i for i, b in enumerate(added) if b.lines == block.lines), None)
-        if same is not None:
-            removed.remove(block)
-            moved.append(block)
-            del added[same]
-            report.note(f"fenced block changed only in blank lines {block.label}")
-    for block in [b for b in order if b in removed]:
-        parts = tiling(block.lines, [b.lines for b in added], [b.path for b in added])
-        if parts:
-            pieces = [added[i] for i in parts]
-            removed.remove(block)
-            # A block split where it stood has not left its place.
-            if all(new_gap.get(piece) != old_gap.get(block) for piece in pieces):
+    for bucket in ([b for b in removed if b not in replaced], replaced):
+        for block in bucket:
+            same = next((i for i, b in enumerate(added) if b.body == block.body), None)
+            if same is not None:
+                removed.remove(block)
                 moved.append(block)
-            for i in sorted(parts, reverse=True):
-                del added[i]
-            report.warn(
-                f"fenced block split into {len(parts)} blocks, {joined(pieces)} {block.label}"
+                del added[same]
+            else:
+                pass
+        for block in [b for b in bucket if b in removed]:
+            same = next(
+                (i for i, b in enumerate(added) if b.lines == block.lines), None
             )
+            if same is not None:
+                removed.remove(block)
+                moved.append(block)
+                del added[same]
+                report.note(f"fenced block changed only in blank lines {block.label}")
+            else:
+                pass
+        for block in [b for b in bucket if b in removed]:
+            parts = tiling(
+                block.lines, [b.lines for b in added], [b.path for b in added]
+            )
+            if parts:
+                pieces = [added[i] for i in parts]
+                removed.remove(block)
+                # A block split where it stood has not left its place.
+                if all(new_gap.get(piece) != old_gap.get(block) for piece in pieces):
+                    moved.append(block)
+                else:
+                    pass
+                for i in sorted(parts, reverse=True):
+                    del added[i]
+                report.warn(
+                    f"fenced block split into {len(parts)} blocks, {joined(pieces)} {block.label}"
+                )
+            else:
+                pass
     index = 0
     while index < len(added):
         block = added[index]
