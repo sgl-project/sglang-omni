@@ -47,6 +47,19 @@ func report(_ message: String) {
     _ = try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
 }
 
+// The input is injectable so native PCM can be tested without opening a device.
+protocol NativeMicrophoneInput: AnyObject {
+    var isVoiceProcessingEnabled: Bool { get }
+    var voiceProcessingOtherAudioDuckingConfiguration: AVAudioVoiceProcessingOtherAudioDuckingConfiguration { get set }
+    func setVoiceProcessingEnabled(_ enabled: Bool) throws
+    func outputFormat(forBus bus: AVAudioNodeBus) -> AVAudioFormat
+    func installTap(onBus bus: AVAudioNodeBus, bufferSize: AVAudioFrameCount, format: AVAudioFormat?,
+                    block tapBlock: @escaping AVAudioNodeTapBlock)
+    func removeTap(onBus bus: AVAudioNodeBus)
+}
+
+extension AVAudioInputNode: NativeMicrophoneInput {}
+
 func configureMicrophoneConverter(_ converter: AVAudioConverter, voiceProcessing: Bool) {
     if voiceProcessing {
         // Note (Jinyan): VPIO needs explicit uplink selection because downmixing its extra channels can be silent.
@@ -59,7 +72,12 @@ func configureMicrophoneConverter(_ converter: AVAudioConverter, voiceProcessing
 }
 
 final class NativeMicrophone {
-    private let engine = AVAudioEngine()
+    private let engine: AVAudioEngine
+    private let injectedInput: NativeMicrophoneInput?
+    private var input: NativeMicrophoneInput { injectedInput ?? engine.inputNode }
+    private let voiceProcessing: Bool
+    private let write: (Data) throws -> Void
+    private let terminate: (Int32) -> Void
     private let queue = DispatchQueue(label: "sglive.microphone", qos: .userInitiated)
     private let slots = DispatchSemaphore(value: maximumQueuedBuffers)
     private let stateLock = NSLock()
@@ -72,9 +90,20 @@ final class NativeMicrophone {
     private var pending = Data()
     private var configurationObserver: NSObjectProtocol?
 
+    init(engine: AVAudioEngine = AVAudioEngine(), input: NativeMicrophoneInput? = nil,
+         voiceProcessing: Bool = voiceProcessingEnabled,
+         write: @escaping (Data) throws -> Void = { try FileHandle.standardOutput.write(contentsOf: $0) },
+         terminate: @escaping (Int32) -> Void = { Darwin.exit($0) }) {
+        self.engine = engine
+        self.injectedInput = input
+        self.voiceProcessing = voiceProcessing
+        self.write = write
+        self.terminate = terminate
+    }
+
     func start() {
-        let input = engine.inputNode
-        if voiceProcessingEnabled {
+        let input = self.input
+        if voiceProcessing {
             do {
                 try input.setVoiceProcessingEnabled(true)
                 guard input.isVoiceProcessingEnabled else {
@@ -104,7 +133,7 @@ final class NativeMicrophone {
             finish("ERROR microphone format cannot be converted", code: 3)
             return
         }
-        configureMicrophoneConverter(converter, voiceProcessing: voiceProcessingEnabled)
+        configureMicrophoneConverter(converter, voiceProcessing: voiceProcessing)
         self.converter = converter
         outputFormat = output
         configurationObserver = NotificationCenter.default.addObserver(
@@ -216,7 +245,7 @@ final class NativeMicrophone {
         pending.append(UnsafeRawPointer(samples).assumingMemoryBound(to: UInt8.self), count: Int(output.frameLength) * MemoryLayout<Int16>.size)
         do {
             while pending.count >= frameBytes {
-                try FileHandle.standardOutput.write(contentsOf: pending.prefix(frameBytes))
+                try write(Data(pending.prefix(frameBytes)))
                 pending.removeFirst(frameBytes)
             }
         } catch {
@@ -234,7 +263,7 @@ final class NativeMicrophone {
         guard !alreadyStopped else { return }
         engine.stop()
         if installedTap {
-            engine.inputNode.removeTap(onBus: 0)
+            input.removeTap(onBus: 0)
             installedTap = false
         }
         if let configurationObserver {
@@ -243,7 +272,7 @@ final class NativeMicrophone {
         if let message {
             report(message.replacingOccurrences(of: "\n", with: " "))
         }
-        exit(code)
+        terminate(code)
     }
 }
 
