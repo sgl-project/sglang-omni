@@ -1703,6 +1703,18 @@ def test_only_a_scroll_to_an_end_of_the_page_waits_for_the_bounce(monkeypatch):
             ) == [0, 450]
 
         async with browser_page(
+            '<body style="height:2000px"><div id="items" style="height:400px;overflow:hidden">'
+            '<div style="height:2000px">Articles</div></div>'
+        ) as page:
+            runner = runner_for(page)
+            await page.mouse.move(100, 100)
+            await page.evaluate(
+                "items.scrollTop=800; items.addEventListener('wheel', e=>items.scrollTop+=e.deltaY, {passive:true})"
+            )
+            assert await seconds(runner, -400) >= 1
+            assert await page.evaluate("[scrollY, items.scrollTop]") == [0, 400]
+
+        async with browser_page(
             '<body style="height:2000px"><div id="rail" style="width:300px;height:180px;display:flex;overflow:auto;scroll-snap-type:x mandatory" '
             'onwheel="this.scrollLeft+=event.deltaY">'
             + '<div style="flex:0 0 300px;scroll-snap-align:start">Card</div>' * 4
