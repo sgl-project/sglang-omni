@@ -294,5 +294,9 @@ class Zonos3PipelineConfig(PipelineConfig):
         """A chat-layout checkpoint translates speech; the speech-only layout does not."""
         return chat_weight_directory(self.model_path, require_weights=False) is not None
 
+    def supports_chat_logprobs(self) -> bool:
+        """The preprocessing stage reports text token logprobs when requested."""
+        return True
+
 
 EntryClass = Zonos3PipelineConfig

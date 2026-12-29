@@ -949,6 +949,153 @@ def test_generate_rejects_unsupported_beam_options_with_400(
     assert expected_detail in response.json()["detail"]
 
 
+def test_chat_rejects_beam_for_model_without_beam_support() -> None:
+    client = TestClient(create_app(fault_client("qwen3-omni"), model_name="qwen3-omni"))
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "hello"}],
+            "beam_width": 2,
+            "temperature": 0.0,
+        },
+    )
+
+    assert response.status_code == 400
+    assert (
+        response.json()["detail"]
+        == "beam_width > 1 is not supported by the served model"
+    )
+
+
+def test_chat_accepts_beam_for_model_with_beam_support() -> None:
+    app = create_app(
+        Client(TextDeltaCoordinator(["beam"])),
+        model_name="minicpm-o",
+        supports_beam_search=True,
+    )
+
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "hello"}],
+            "beam_width": 2,
+            "temperature": 0.0,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "beam"
+
+
+def test_generate_rejects_beam_for_model_without_beam_support() -> None:
+    client = TestClient(create_app(fault_client("qwen3-omni"), model_name="qwen3-omni"))
+
+    response = client.post(
+        "/generate",
+        json={
+            "prompt": "hi",
+            "return_logprob": False,
+            "sampling_params": {"beam_width": 2, "temperature": 0.0},
+        },
+    )
+
+    assert response.status_code == 400
+    assert (
+        response.json()["detail"]
+        == "beam_width > 1 is not supported by the served model"
+    )
+
+
+def test_chat_rejects_logprobs_for_model_without_logprob_support() -> None:
+    client = TestClient(create_app(fault_client("qwen3-omni"), model_name="qwen3-omni"))
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "hello"}], "logprobs": True},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "logprobs is not supported by the served model"
+
+
+def test_chat_rejects_streaming_logprobs() -> None:
+    app = create_app(
+        Client(TextDeltaCoordinator(["hello"])),
+        model_name="zonos3",
+        supports_chat_logprobs=True,
+    )
+
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "hello"}],
+            "logprobs": True,
+            "stream": True,
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "logprobs is not supported with stream=true"
+
+
+def test_chat_returns_requested_logprobs() -> None:
+    entries = [
+        {
+            "token": "Hello",
+            "logprob": -0.1,
+            "top_logprobs": [{"token": "Hello", "logprob": -0.1}],
+        }
+    ]
+    app = create_app(
+        Client(TextDeltaCoordinator(["Hello"], text_logprobs=entries)),
+        model_name="zonos3",
+        supports_chat_logprobs=True,
+    )
+
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "hello"}], "logprobs": True},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["logprobs"] == {"content": entries}
+
+
+def test_chat_rejects_missing_requested_logprobs() -> None:
+    app = create_app(
+        Client(TextDeltaCoordinator(["Hello"])),
+        model_name="zonos3",
+        supports_chat_logprobs=True,
+    )
+
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "hello"}], "logprobs": True},
+    )
+
+    assert response.status_code == 501
+    assert response.json()["detail"] == "backend did not return requested logprobs"
+
+
+def test_chat_request_forwards_logprobs() -> None:
+    request = ChatCompletionRequest(
+        model="zonos3",
+        messages=[{"role": "user", "content": "hello"}],
+        logprobs=True,
+    )
+    unset = ChatCompletionRequest(
+        model="zonos3",
+        messages=[{"role": "user", "content": "hello"}],
+    )
+
+    params = Client.build_omni_request(build_chat_generate_request(request)).params
+    unset_params = Client.build_omni_request(build_chat_generate_request(unset)).params
+
+    assert params["logprobs"] is True
+    assert "logprobs" not in unset_params
+
+
 @pytest.mark.parametrize(
     ("media", "expected_status"),
     [

@@ -218,6 +218,25 @@ def test_generate_rejects_logprob_length_mismatch() -> None:
     assert "completion_tokens=2" in resp.text
 
 
+def test_generate_accepts_beam_for_model_with_beam_support() -> None:
+    client = RolloutClient(text_result())
+    tc = TestClient(
+        create_app(client, model_name="minicpm-o", supports_beam_search=True)
+    )
+
+    resp = tc.post(
+        "/generate",
+        json={
+            "prompt": "hi",
+            "return_logprob": False,
+            "sampling_params": {"beam_width": 2, "temperature": 0.0},
+        },
+    )
+
+    assert resp.status_code == 200
+    assert client.requests[0].sampling.beam_width == 2
+
+
 def test_generate_echoes_null_weight_version_without_failing() -> None:
     result = text_result()
     result.weight_version = None

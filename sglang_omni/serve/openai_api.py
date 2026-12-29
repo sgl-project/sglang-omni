@@ -259,6 +259,8 @@ def create_app(
     audio_chunking: ResolvedAudioChunking | None = None,
     interleaved_output: bool = False,
     audio_metrics: AudioMetrics | None = None,
+    supports_beam_search: bool = False,
+    supports_chat_logprobs: bool = False,
 ) -> FastAPI:
     """Create a FastAPI application with OpenAI-compatible endpoints.
 
@@ -276,6 +278,10 @@ def create_app(
             When present, reference inputs and uploaded-voice resolution are disabled.
         supports_audio_translation: Whether the configured pipeline supports
             /v1/audio/translations.
+        supports_beam_search: Whether the configured pipeline decodes
+            beam_width > 1 on /v1/chat/completions and /generate.
+        supports_chat_logprobs: Whether the configured pipeline returns
+            requested token logprobs on /v1/chat/completions.
         required_speech_reference_count: Exact reference count required before
             dispatching a speech request to the backend.
         speaker_embedding_size: Number of values a precomputed speaker
@@ -341,6 +347,8 @@ def create_app(
     app.state.model_name = model_name or "sglang-omni"
     app.state.architectures = [a for a in (architectures or []) if a]
     app.state.supports_audio_translation = supports_audio_translation
+    app.state.supports_beam_search = supports_beam_search
+    app.state.supports_chat_logprobs = supports_chat_logprobs
     app.state.audio_chunking = audio_chunking or ResolvedAudioChunking.disabled()
     app.state.interleaved_output = interleaved_output
     app.state.long_audio_admission = LongAudioAdmission(
@@ -1124,6 +1132,21 @@ def register_chat_completions(app: FastAPI) -> None:
                 status_code=400,
                 detail="beam_width > 1 does not support logprobs",
             )
+        elif beam_width > 1 and not app.state.supports_beam_search:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 is not supported by the served model",
+            )
+        elif req.logprobs and req.stream:
+            raise HTTPException(
+                status_code=400,
+                detail="logprobs is not supported with stream=true",
+            )
+        elif req.logprobs and not app.state.supports_chat_logprobs:
+            raise HTTPException(
+                status_code=400,
+                detail="logprobs is not supported by the served model",
+            )
         else:
             pass
 
@@ -1233,6 +1256,14 @@ async def chat_non_stream(
             prompt_tokens=result.usage.prompt_tokens or 0,
             completion_tokens=result.usage.completion_tokens or 0,
             total_tokens=result.usage.total_tokens or 0,
+        )
+    else:
+        pass
+
+    if req.logprobs and result.text_logprobs is None:
+        raise HTTPException(
+            status_code=501,
+            detail="backend did not return requested logprobs",
         )
     else:
         pass
@@ -1584,6 +1615,7 @@ def build_chat_generate_request(req: ChatCompletionRequest) -> GenerateRequest:
         ("talker_repetition_penalty", req.talker_repetition_penalty),
         ("talker_max_new_tokens", req.talker_max_new_tokens),
         ("enable_thinking", req.enable_thinking),
+        ("logprobs", req.logprobs),
     ):
         if value is not None:
             extra_params[field_name] = value
@@ -1676,6 +1708,11 @@ def register_generate(app: FastAPI) -> None:
             raise HTTPException(
                 status_code=400,
                 detail="beam_width > 1 needs temperature 0; beam search is deterministic",
+            )
+        elif beam_width > 1 and not app.state.supports_beam_search:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 is not supported by the served model",
             )
         else:
             pass

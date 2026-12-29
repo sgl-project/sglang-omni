@@ -269,6 +269,10 @@ class MiniCPMOPipelineConfig(PipelineConfig):
             pass
         return kwargs
 
+    def supports_beam_search(self) -> bool:
+        """The thinker request builder decodes beam_width > 1."""
+        return True
+
 
 class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
     """Text and speech pipeline producing one waveform per request."""

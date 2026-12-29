@@ -371,6 +371,10 @@ class Zonos3ChatPreprocessor:
             )
         else:
             pass
+        if params.get("logprobs") and top_logprobs == 0:
+            top_logprobs = 1
+        else:
+            pass
         guidance: tuple[GuidanceTwin, ...] = ()
         if task == "tts":
             scripted_text_ids = self.build_speech(

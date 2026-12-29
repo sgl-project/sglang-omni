@@ -932,6 +932,8 @@ async def run_server(
                 audio_chunking=pipeline_config.resolved_audio_chunking,
                 interleaved_output=type(pipeline_config).interleaved_output,
                 audio_metrics=omni_metrics.audio if omni_metrics is not None else None,
+                supports_beam_search=pipeline_config.supports_beam_search(),
+                supports_chat_logprobs=pipeline_config.supports_chat_logprobs(),
             )
             profiler_dir = os.environ.get("SGLANG_TORCH_PROFILER_DIR")
             profiler_ctl = ProfilerControlClient(mp_runner.stage_control_endpoints)
