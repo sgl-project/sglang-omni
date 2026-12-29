@@ -1,0 +1,702 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Cross-device Triton kernels for shared-cache async agent attention.
+
+Designed to run identically on both Huawei Ascend NPU (triton-ascend) and
+NVIDIA CUDA GPUs without depending on FlashInfer. Every kernel provides a
+pure-PyTorch fallback in case Triton compilation fails or is disabled via
+``SGLANG_OMNI_DISABLE_SHARED_CACHE_TRITON=1``.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Optional, Tuple
+
+import torch
+import triton
+import triton.language as tl
+
+_DISABLE_TRITON = os.environ.get("SGLANG_OMNI_DISABLE_SHARED_CACHE_TRITON", "0") == "1"
+
+
+# ---------------------------------------------------------------------------
+# 1. Per-token RoPE rotation by arbitrary integer offset (block-rel K / seg Q)
+# ---------------------------------------------------------------------------
+
+@triton.jit
+def _rope_offset_neox_kernel(
+    x_ptr,
+    offsets_ptr,
+    cos_sin_ptr,
+    out_ptr,
+    stride_xn,
+    stride_xh,
+    stride_xd,
+    stride_cn,
+    stride_cd,
+    n_heads: tl.constexpr,
+    half_dim: tl.constexpr,
+    max_pos: int,
+    BLOCK_D: tl.constexpr,
+):
+    """Rotate x[n, h, :] using NeoX half-split RoPE at integer offsets[n]."""
+    row_id = tl.program_id(0)
+    n = row_id // n_heads
+    h = row_id % n_heads
+
+    off = tl.load(offsets_ptr + n).to(tl.int32)
+    is_neg = off < 0
+    abs_off = tl.where(is_neg, -off, off)
+    abs_off = tl.minimum(abs_off, max_pos - 1)
+
+    d_offs = tl.arange(0, BLOCK_D)
+    d_mask = d_offs < half_dim
+
+    c_base = cos_sin_ptr + abs_off * stride_cn
+    cos = tl.load(c_base + d_offs * stride_cd, mask=d_mask, other=1.0).to(tl.float32)
+    sin = tl.load(c_base + (d_offs + half_dim) * stride_cd, mask=d_mask, other=0.0).to(
+        tl.float32
+    )
+    sin = tl.where(is_neg, -sin, sin)
+
+    x_base = x_ptr + n * stride_xn + h * stride_xh
+    o_base = out_ptr + n * stride_xn + h * stride_xh
+    x1 = tl.load(x_base + d_offs * stride_xd, mask=d_mask, other=0.0).to(tl.float32)
+    x2 = tl.load(x_base + (d_offs + half_dim) * stride_xd, mask=d_mask, other=0.0).to(
+        tl.float32
+    )
+
+    # Match SGLang / HuggingFace NeoX rotate_half:
+    #   out1 = x1 * cos - x2 * sin
+    #   out2 = x2 * cos + x1 * sin
+    out1 = x1 * cos - x2 * sin
+    out2 = x2 * cos + x1 * sin
+    tl.store(o_base + d_offs * stride_xd, out1.to(out_ptr.dtype.element_ty), mask=d_mask)
+    tl.store(
+        o_base + (d_offs + half_dim) * stride_xd,
+        out2.to(out_ptr.dtype.element_ty),
+        mask=d_mask,
+    )
+
+
+def apply_rope_offset_torch(
+    x: torch.Tensor,
+    offsets: torch.Tensor,
+    cos_sin_cache: torch.Tensor,
+    is_neox_style: bool = True,
+) -> torch.Tensor:
+    """Reference PyTorch implementation of per-token offset RoPE rotation."""
+    half_dim = x.shape[-1] // 2
+    orig_dtype = x.dtype
+    max_pos = cos_sin_cache.shape[0]
+    offs = offsets.to(torch.int64)
+    abs_offs = offs.abs().clamp(max=max_pos - 1)
+    cos = cos_sin_cache[abs_offs, :half_dim].to(torch.float32)
+    sin = cos_sin_cache[abs_offs, half_dim:].to(torch.float32)
+    sin = torch.where((offs < 0).unsqueeze(-1), -sin, sin)
+    cos = cos.unsqueeze(1)
+    sin = sin.unsqueeze(1)
+
+    if is_neox_style:
+        x1 = x[..., :half_dim].to(torch.float32)
+        x2 = x[..., half_dim:].to(torch.float32)
+        out = torch.cat([x1 * cos - x2 * sin, x2 * cos + x1 * sin], dim=-1)
+    else:
+        x1 = x[..., 0::2].to(torch.float32)
+        x2 = x[..., 1::2].to(torch.float32)
+        o1 = x1 * cos - x2 * sin
+        o2 = x2 * cos + x1 * sin
+        out = torch.stack([o1, o2], dim=-1).flatten(-2)
+    return out.to(orig_dtype)
+
+
+def apply_rope_offset(
+    x: torch.Tensor,
+    offsets: torch.Tensor,
+    cos_sin_cache: torch.Tensor,
+    is_neox_style: bool = True,
+) -> torch.Tensor:
+    """Apply per-token RoPE rotation using Triton with PyTorch fallback.
+
+    Args:
+        x: ``[N, num_heads, head_dim]``
+        offsets: ``[N]`` integer offsets (positive, zero, or negative)
+        cos_sin_cache: ``[max_pos, head_dim]`` with ``[cos, sin]`` halves
+        is_neox_style: True for half-split (Qwen3 default), False for interleaved
+    """
+    if x.shape[0] == 0:
+        return x.clone()
+    if _DISABLE_TRITON or not is_neox_style or x.device.type == "cpu":
+        return apply_rope_offset_torch(x, offsets, cos_sin_cache, is_neox_style)
+
+    n_tokens, n_heads, head_dim = x.shape
+    half_dim = head_dim // 2
+    block_d = triton.next_power_of_2(half_dim)
+    x_c = x.contiguous()
+    offsets_c = offsets.contiguous()
+    csc_c = cos_sin_cache.contiguous()
+    out = torch.empty_like(x_c)
+
+    _rope_offset_neox_kernel[(n_tokens * n_heads,)](
+        x_c,
+        offsets_c,
+        csc_c,
+        out,
+        x_c.stride(0),
+        x_c.stride(1),
+        x_c.stride(2),
+        csc_c.stride(0),
+        csc_c.stride(1),
+        n_heads=n_heads,
+        half_dim=half_dim,
+        max_pos=csc_c.shape[0],
+        BLOCK_D=block_d,
+    )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 2. Numerically stable LSE merge across segments (replaces flashinfer.merge_states)
+# ---------------------------------------------------------------------------
+
+@triton.jit
+def _merge_attn_states_kernel(
+    out_ptr,
+    lse_ptr,
+    merged_ptr,
+    stride_ow,
+    stride_om,
+    stride_oh,
+    stride_od,
+    stride_lw,
+    stride_lm,
+    stride_lh,
+    stride_mw,
+    stride_mh,
+    stride_md,
+    num_segments: int,
+    head_dim: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+):
+    """Merge M partial (output, lse) states per (worker, head) using natural-log LSE."""
+    w = tl.program_id(0)
+    h = tl.program_id(1)
+    d_offs = tl.arange(0, BLOCK_D)
+    d_mask = d_offs < head_dim
+
+    # First pass: find max LSE across segments
+    m_i = -float("inf")
+    for s in range(0, num_segments):
+        lse_s = tl.load(lse_ptr + w * stride_lw + s * stride_lm + h * stride_lh).to(
+            tl.float32
+        )
+        m_i = tl.maximum(m_i, lse_s)
+
+    # Second pass: accumulate exp(lse - max) * out
+    acc = tl.zeros([BLOCK_D], dtype=tl.float32)
+    denom = 0.0
+    for s in range(0, num_segments):
+        lse_s = tl.load(lse_ptr + w * stride_lw + s * stride_lm + h * stride_lh).to(
+            tl.float32
+        )
+        # Guard against -inf - (-inf) = NaN when all segments are masked
+        is_valid = lse_s > -1e30
+        wt = tl.where(is_valid, tl.exp(lse_s - m_i), 0.0)
+        v_s = tl.load(
+            out_ptr + w * stride_ow + s * stride_om + h * stride_oh + d_offs * stride_od,
+            mask=d_mask & is_valid,
+            other=0.0,
+        ).to(tl.float32)
+        acc += v_s * wt
+        denom += wt
+
+    safe_denom = tl.where(denom > 0.0, denom, 1.0)
+    res = acc / safe_denom
+    tl.store(
+        merged_ptr + w * stride_mw + h * stride_mh + d_offs * stride_md,
+        res.to(merged_ptr.dtype.element_ty),
+        mask=d_mask,
+    )
+
+
+def merge_attn_states_torch(
+    outputs: torch.Tensor,
+    lses: torch.Tensor,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Reference PyTorch LSE state merge.
+
+    Args:
+        outputs: ``[W, M, Hq, D]``
+        lses: ``[W, M, Hq]`` (natural-log LSE, ``-inf`` for padded segments)
+    """
+    orig_dtype = outputs.dtype
+    lse_f = lses.to(torch.float32)
+    m = lse_f.max(dim=1, keepdim=True).values  # [W, 1, Hq]
+    valid = torch.isfinite(lse_f) & (lse_f > -1e30)
+    safe_m = torch.where(torch.isfinite(m), m, torch.zeros_like(m))
+    weights = torch.where(valid, torch.exp(lse_f - safe_m), torch.zeros_like(lse_f))
+    denom = weights.sum(dim=1)  # [W, Hq]
+    safe_denom = torch.where(denom > 0, denom, torch.ones_like(denom))
+    merged = (outputs.to(torch.float32) * weights.unsqueeze(-1)).sum(dim=1) / safe_denom.unsqueeze(-1)
+    merged_lse = torch.where(denom > 0, safe_m.squeeze(1) + torch.log(safe_denom), torch.full_like(denom, float("-inf")))
+    return merged.to(orig_dtype), merged_lse
+
+
+def merge_attn_states(
+    outputs: torch.Tensor,
+    lses: torch.Tensor,
+) -> torch.Tensor:
+    """Merge ``[W, M, Hq, D]`` segment outputs weighted by natural-log ``lses [W, M, Hq]``."""
+    w_dim, m_dim, h_dim, d_dim = outputs.shape
+    if m_dim == 1:
+        return outputs[:, 0]
+    if _DISABLE_TRITON or outputs.device.type == "cpu":
+        merged, _ = merge_attn_states_torch(outputs, lses)
+        return merged
+
+    out_c = outputs.contiguous()
+    lse_c = lses.to(torch.float32).contiguous()
+    merged = torch.empty((w_dim, h_dim, d_dim), dtype=out_c.dtype, device=out_c.device)
+    block_d = triton.next_power_of_2(d_dim)
+
+    _merge_attn_states_kernel[(w_dim, h_dim)](
+        out_c,
+        lse_c,
+        merged,
+        out_c.stride(0),
+        out_c.stride(1),
+        out_c.stride(2),
+        out_c.stride(3),
+        lse_c.stride(0),
+        lse_c.stride(1),
+        lse_c.stride(2),
+        merged.stride(0),
+        merged.stride(1),
+        merged.stride(2),
+        num_segments=m_dim,
+        head_dim=d_dim,
+        BLOCK_D=block_d,
+    )
+    return merged
+
+
+# ---------------------------------------------------------------------------
+# 3. Cross-device slot-indexed segment attention returning (out, lse)
+# ---------------------------------------------------------------------------
+
+@triton.jit
+def _segment_attn_lse_kernel(
+    q_ptr,
+    k_cache_ptr,
+    v_cache_ptr,
+    slots_ptr,
+    slot_offsets_ptr,
+    slot_lens_ptr,
+    out_ptr,
+    lse_ptr,
+    stride_qn,
+    stride_qh,
+    stride_qd,
+    stride_ks,
+    stride_kh,
+    stride_kd,
+    stride_vs,
+    stride_vh,
+    stride_vd,
+    stride_on,
+    stride_oh,
+    stride_od,
+    stride_ln,
+    stride_lh,
+    sm_scale: float,
+    num_kv_heads: tl.constexpr,
+    group_size: tl.constexpr,
+    head_dim: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+):
+    """Compute exact attention over arbitrary physical KV slots for one (sub_row, q_head).
+
+    Each program handles one ``(sub_row, q_head)`` pair, iterating over
+    ``slot_lens[sub_row]`` physical token slots stored in
+    ``slots[slot_offsets[sub_row] : slot_offsets[sub_row] + slot_lens[sub_row]]``.
+    Outputs both the attention result and its exact natural-log LSE.
+    """
+    row = tl.program_id(0)
+    qh = tl.program_id(1)
+    kvh = qh // group_size
+
+    kv_start = tl.load(slot_offsets_ptr + row).to(tl.int32)
+    kv_len = tl.load(slot_lens_ptr + row).to(tl.int32)
+
+    d_offs = tl.arange(0, BLOCK_D)
+    d_mask = d_offs < head_dim
+
+    q = tl.load(
+        q_ptr + row * stride_qn + qh * stride_qh + d_offs * stride_qd,
+        mask=d_mask,
+        other=0.0,
+    ).to(tl.float32)
+
+    m_i = -float("inf")
+    l_i = 0.0
+    acc = tl.zeros([BLOCK_D], dtype=tl.float32)
+
+    for block_start in range(0, kv_len, BLOCK_N):
+        n_offs = block_start + tl.arange(0, BLOCK_N)
+        n_mask = n_offs < kv_len
+        phys_slots = tl.load(slots_ptr + kv_start + n_offs, mask=n_mask, other=0).to(
+            tl.int64
+        )
+
+        # Load K block [BLOCK_N, BLOCK_D]
+        k_ptrs = (
+            k_cache_ptr
+            + phys_slots[:, None] * stride_ks
+            + kvh * stride_kh
+            + d_offs[None, :] * stride_kd
+        )
+        k = tl.load(k_ptrs, mask=n_mask[:, None] & d_mask[None, :], other=0.0).to(
+            tl.float32
+        )
+
+        # scores: [BLOCK_N]
+        scores = tl.sum(k * q[None, :], axis=1) * sm_scale
+        scores = tl.where(n_mask, scores, -float("inf"))
+
+        m_ij = tl.max(scores, axis=0)
+        m_new = tl.maximum(m_i, m_ij)
+        alpha = tl.where(m_i > -1e30, tl.exp(m_i - m_new), 0.0)
+        p = tl.where(n_mask, tl.exp(scores - m_new), 0.0)
+
+        l_i = l_i * alpha + tl.sum(p, axis=0)
+
+        # Load V block [BLOCK_N, BLOCK_D]
+        v_ptrs = (
+            v_cache_ptr
+            + phys_slots[:, None] * stride_vs
+            + kvh * stride_vh
+            + d_offs[None, :] * stride_vd
+        )
+        v = tl.load(v_ptrs, mask=n_mask[:, None] & d_mask[None, :], other=0.0).to(
+            tl.float32
+        )
+        acc = acc * alpha + tl.sum(v * p[:, None], axis=0)
+        m_i = m_new
+
+    safe_l = tl.where(l_i > 0.0, l_i, 1.0)
+    out = acc / safe_l
+    lse = tl.where(l_i > 0.0, m_i + tl.log(safe_l), -float("inf"))
+
+    tl.store(
+        out_ptr + row * stride_on + qh * stride_oh + d_offs * stride_od,
+        out.to(out_ptr.dtype.element_ty),
+        mask=d_mask,
+    )
+    tl.store(lse_ptr + row * stride_ln + qh * stride_lh, lse)
+
+
+def segment_attn_lse_torch(
+    q: torch.Tensor,
+    k_cache: torch.Tensor,
+    v_cache: torch.Tensor,
+    slots: torch.Tensor,
+    slot_offsets: torch.Tensor,
+    slot_lens: torch.Tensor,
+    sm_scale: float,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Reference PyTorch slot-indexed attention returning ``(out, lse)``."""
+    n_sub, n_q_heads, head_dim = q.shape
+    n_kv_heads = k_cache.shape[1]
+    group_size = n_q_heads // n_kv_heads
+    out = torch.zeros_like(q)
+    lse = torch.full((n_sub, n_q_heads), float("-inf"), dtype=torch.float32, device=q.device)
+
+    offsets_cpu = slot_offsets.tolist()
+    lens_cpu = slot_lens.tolist()
+    for i in range(n_sub):
+        length = int(lens_cpu[i])
+        if length <= 0:
+            continue
+        start = int(offsets_cpu[i])
+        idx = slots[start : start + length].to(torch.long)
+        k = k_cache[idx].to(torch.float32)  # [L, Hkv, D]
+        v = v_cache[idx].to(torch.float32)  # [L, Hkv, D]
+        if group_size > 1:
+            k = k.repeat_interleave(group_size, dim=1)  # [L, Hq, D]
+            v = v.repeat_interleave(group_size, dim=1)
+        qi = q[i].to(torch.float32)  # [Hq, D]
+        scores = torch.einsum("hd,lhd->hl", qi, k) * sm_scale  # [Hq, L]
+        lse_i = torch.logsumexp(scores, dim=-1)  # [Hq]
+        probs = torch.exp(scores - lse_i.unsqueeze(-1))
+        out_i = torch.einsum("hl,lhd->hd", probs, v)
+        out[i] = out_i.to(q.dtype)
+        lse[i] = lse_i
+    return out, lse
+
+
+def segment_attn_lse(
+    q: torch.Tensor,
+    k_cache: torch.Tensor,
+    v_cache: torch.Tensor,
+    slots: torch.Tensor,
+    slot_offsets: torch.Tensor,
+    slot_lens: torch.Tensor,
+    sm_scale: float,
+    block_n: int = 64,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Cross-device slot-indexed segment attention returning ``(out, lse)``.
+
+    Args:
+        q: ``[N_sub, Hq, D]``
+        k_cache: ``[num_slots, Hkv, D]`` (flat ``page_size=1`` view)
+        v_cache: ``[num_slots, Hkv, D]``
+        slots: ``[total_slot_refs]`` int32/int64 physical slot indices
+        slot_offsets: ``[N_sub]`` int32/int64 starting index into ``slots``
+        slot_lens: ``[N_sub]`` int32/int64 valid slot count per sub-row
+        sm_scale: attention scaling factor (``head_dim ** -0.5``)
+    """
+    n_sub, n_q_heads, head_dim = q.shape
+    if n_sub == 0:
+        return (
+            torch.empty_like(q),
+            torch.empty((0, n_q_heads), dtype=torch.float32, device=q.device),
+        )
+    if _DISABLE_TRITON or q.device.type == "cpu":
+        return segment_attn_lse_torch(
+            q, k_cache, v_cache, slots, slot_offsets, slot_lens, sm_scale
+        )
+
+    n_kv_heads = k_cache.shape[1]
+    group_size = n_q_heads // n_kv_heads
+    q_c = q.contiguous()
+    slots_c = slots.contiguous()
+    off_c = slot_offsets.contiguous()
+    len_c = slot_lens.contiguous()
+
+    out = torch.empty_like(q_c)
+    lse = torch.empty((n_sub, n_q_heads), dtype=torch.float32, device=q_c.device)
+    block_d = triton.next_power_of_2(head_dim)
+
+    _segment_attn_lse_kernel[(n_sub, n_q_heads)](
+        q_c,
+        k_cache,
+        v_cache,
+        slots_c,
+        off_c,
+        len_c,
+        out,
+        lse,
+        q_c.stride(0),
+        q_c.stride(1),
+        q_c.stride(2),
+        k_cache.stride(0),
+        k_cache.stride(1),
+        k_cache.stride(2),
+        v_cache.stride(0),
+        v_cache.stride(1),
+        v_cache.stride(2),
+        out.stride(0),
+        out.stride(1),
+        out.stride(2),
+        lse.stride(0),
+        lse.stride(1),
+        sm_scale=float(sm_scale),
+        num_kv_heads=n_kv_heads,
+        group_size=group_size,
+        head_dim=head_dim,
+        BLOCK_N=block_n,
+        BLOCK_D=block_d,
+    )
+    return out, lse
+
+
+# ---------------------------------------------------------------------------
+# 4. Chunked causal self-prefill kernel returning (out, lse) — O(S) metadata
+# ---------------------------------------------------------------------------
+
+@triton.jit
+def _causal_prefill_self_lse_kernel(
+    q_ptr,
+    k_cache_ptr,
+    v_cache_ptr,
+    slots_ptr,
+    req_slot_offsets_ptr,
+    req_id_ptr,
+    q_causal_len_ptr,
+    out_ptr,
+    lse_ptr,
+    stride_qn,
+    stride_qh,
+    stride_qd,
+    stride_ks,
+    stride_kh,
+    stride_kd,
+    stride_vs,
+    stride_vh,
+    stride_vd,
+    stride_on,
+    stride_oh,
+    stride_od,
+    stride_ln,
+    stride_lh,
+    sm_scale: float,
+    num_kv_heads: tl.constexpr,
+    group_size: tl.constexpr,
+    head_dim: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+):
+    """Causal extend prefill over a block's OWN slots without O(S^2) slot expansion.
+
+    For each query token ``q_row``, it reads the owning request's slot range
+    starting at ``req_slot_offsets[req_id[q_row]]`` up to valid length
+    ``q_causal_len[q_row]`` (= ``prefix_len + local_t + 1``).
+    """
+    q_row = tl.program_id(0)
+    qh = tl.program_id(1)
+    kvh = qh // group_size
+
+    rid = tl.load(req_id_ptr + q_row).to(tl.int32)
+    kv_start = tl.load(req_slot_offsets_ptr + rid).to(tl.int32)
+    kv_len = tl.load(q_causal_len_ptr + q_row).to(tl.int32)
+
+    d_offs = tl.arange(0, BLOCK_D)
+    d_mask = d_offs < head_dim
+
+    q = tl.load(
+        q_ptr + q_row * stride_qn + qh * stride_qh + d_offs * stride_qd,
+        mask=d_mask,
+        other=0.0,
+    ).to(tl.float32)
+
+    m_i = -float("inf")
+    l_i = 0.0
+    acc = tl.zeros([BLOCK_D], dtype=tl.float32)
+
+    for block_start in range(0, kv_len, BLOCK_N):
+        n_offs = block_start + tl.arange(0, BLOCK_N)
+        n_mask = n_offs < kv_len
+        phys_slots = tl.load(slots_ptr + kv_start + n_offs, mask=n_mask, other=0).to(
+            tl.int64
+        )
+        k_ptrs = (
+            k_cache_ptr
+            + phys_slots[:, None] * stride_ks
+            + kvh * stride_kh
+            + d_offs[None, :] * stride_kd
+        )
+        k = tl.load(k_ptrs, mask=n_mask[:, None] & d_mask[None, :], other=0.0).to(
+            tl.float32
+        )
+        scores = tl.sum(k * q[None, :], axis=1) * sm_scale
+        scores = tl.where(n_mask, scores, -float("inf"))
+
+        m_ij = tl.max(scores, axis=0)
+        m_new = tl.maximum(m_i, m_ij)
+        alpha = tl.where(m_i > -1e30, tl.exp(m_i - m_new), 0.0)
+        p = tl.where(n_mask, tl.exp(scores - m_new), 0.0)
+
+        l_i = l_i * alpha + tl.sum(p, axis=0)
+        v_ptrs = (
+            v_cache_ptr
+            + phys_slots[:, None] * stride_vs
+            + kvh * stride_vh
+            + d_offs[None, :] * stride_vd
+        )
+        v = tl.load(v_ptrs, mask=n_mask[:, None] & d_mask[None, :], other=0.0).to(
+            tl.float32
+        )
+        acc = acc * alpha + tl.sum(v * p[:, None], axis=0)
+        m_i = m_new
+
+    safe_l = tl.where(l_i > 0.0, l_i, 1.0)
+    out = acc / safe_l
+    lse = tl.where(l_i > 0.0, m_i + tl.log(safe_l), -float("inf"))
+
+    tl.store(
+        out_ptr + q_row * stride_on + qh * stride_oh + d_offs * stride_od,
+        out.to(out_ptr.dtype.element_ty),
+        mask=d_mask,
+    )
+    tl.store(lse_ptr + q_row * stride_ln + qh * stride_lh, lse)
+
+
+def causal_prefill_self_lse(
+    q: torch.Tensor,
+    k_cache: torch.Tensor,
+    v_cache: torch.Tensor,
+    req_slots: torch.Tensor,
+    req_slot_offsets: torch.Tensor,
+    q_req_id: torch.Tensor,
+    q_causal_len: torch.Tensor,
+    sm_scale: float,
+    block_n: int = 64,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """O(S) causal extend prefill self-attention returning ``(out, lse)``.
+
+    Args:
+        q: ``[total_q_tokens, Hq, D]`` (already rotated to block-relative positions)
+        k_cache, v_cache: ``[num_slots, Hkv, D]``
+        req_slots: ``[sum(prefix_len + s_len)]`` concatenated physical slots per request
+        req_slot_offsets: ``[num_reqs]`` starting index into ``req_slots``
+        q_req_id: ``[total_q_tokens]`` request index owning each query row
+        q_causal_len: ``[total_q_tokens]`` ``prefix_len + local_t + 1``
+    """
+    n_q, n_q_heads, head_dim = q.shape
+    if n_q == 0:
+        return (
+            torch.empty_like(q),
+            torch.empty((0, n_q_heads), dtype=torch.float32, device=q.device),
+        )
+    if _DISABLE_TRITON or q.device.type == "cpu":
+        # Expand to generic torch reference
+        req_off_cpu = req_slot_offsets.tolist()
+        req_id_cpu = q_req_id.tolist()
+        offsets = torch.tensor(
+            [req_off_cpu[r] for r in req_id_cpu], dtype=torch.int32, device=q.device
+        )
+        return segment_attn_lse_torch(
+            q, k_cache, v_cache, req_slots, offsets, q_causal_len, sm_scale
+        )
+
+    n_kv_heads = k_cache.shape[1]
+    group_size = n_q_heads // n_kv_heads
+    q_c = q.contiguous()
+    out = torch.empty_like(q_c)
+    lse = torch.empty((n_q, n_q_heads), dtype=torch.float32, device=q_c.device)
+    block_d = triton.next_power_of_2(head_dim)
+
+    _causal_prefill_self_lse_kernel[(n_q, n_q_heads)](
+        q_c,
+        k_cache,
+        v_cache,
+        req_slots.contiguous(),
+        req_slot_offsets.contiguous(),
+        q_req_id.contiguous(),
+        q_causal_len.contiguous(),
+        out,
+        lse,
+        q_c.stride(0),
+        q_c.stride(1),
+        q_c.stride(2),
+        k_cache.stride(0),
+        k_cache.stride(1),
+        k_cache.stride(2),
+        v_cache.stride(0),
+        v_cache.stride(1),
+        v_cache.stride(2),
+        out.stride(0),
+        out.stride(1),
+        out.stride(2),
+        lse.stride(0),
+        lse.stride(1),
+        sm_scale=float(sm_scale),
+        num_kv_heads=n_kv_heads,
+        group_size=group_size,
+        head_dim=head_dim,
+        BLOCK_N=block_n,
+        BLOCK_D=block_d,
+    )
+    return out, lse
+
