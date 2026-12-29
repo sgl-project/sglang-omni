@@ -1304,6 +1304,16 @@ class Routing:
                 self.speculation["started"] += 1
                 run.add_done_callback(speculation.task_done)
             # Note (Jiaxin Deng): the router gets the words as heard, so a stop, a key or dictated text never waits for this.
+            native_controls = (
+                settings.supervised
+                and settings.native_client
+                and self.observer is not None
+                and not self.dictating
+                and not answer_only
+                and not from_offer
+                and question_id is None
+                and REQUEST_ID.get() is None
+            )
             is_command = not (from_text or from_offer or answer_only)
             polishing = (
                 asyncio.create_task(self.polish(text))
@@ -1334,6 +1344,7 @@ class Routing:
                         VOCABULARY,
                         EXECUTOR_REASONING,
                         is_same_window,
+                        **({"allow_captions": True} if native_controls else {}),
                         **({"allow_stop": True} if is_busy else {}),
                     )
                 draft = None
@@ -1496,6 +1507,38 @@ class Routing:
                         pass
                 else:
                     pass
+                if route["action"] == "voxt_captions":
+                    if (
+                        not native_controls
+                        or self.observer is None
+                        or not self.is_same_conversation()
+                        or self.pending_question is not None
+                        or self.pending_confirm is not None
+                        or self.dictating
+                        or (not from_text and self.microphone_held)
+                    ):
+                        return
+                    operation = route["operation"]
+                    if not from_text:
+                        self.mark_speech_consumed("Caption request handled by voice.")
+                    self.observer({"type": "captions", "action": operation})
+                    self.memory.record(EventKind.INSTRUCTION, text)
+                    self.memory.record(
+                        EventKind.RESULT, f"Requested Voxt captions: {operation}"
+                    )
+                    if self.task is None or self.task.done():
+                        await self.broadcast(
+                            {
+                                "type": "done",
+                                "status": "completed",
+                                "answer": (
+                                    "已将字幕请求交给 Voxt。"
+                                    if self.chinese
+                                    else "Sent the captions request to Voxt."
+                                ),
+                            }
+                        )
+                    return
                 if route["action"] == "progress":
                     if self.paused_change and self.locked_task() is not None:
                         await self.broadcast(

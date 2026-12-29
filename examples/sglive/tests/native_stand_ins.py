@@ -106,6 +106,9 @@ def replace_the_mac() -> None:
         def __init__(self, monitor: Monitor, hidden_process_id: int) -> None:
             self.monitor = monitor
 
+        async def stop_capture(self) -> None:
+            pass
+
         def initial_pointer(self) -> dict[str, object]:
             return {}
 

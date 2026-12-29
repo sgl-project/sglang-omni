@@ -129,6 +129,17 @@ LOOK_TOOL = tool(
         }
     },
 )
+CAPTIONS_TOOL = tool(
+    "voxt_captions",
+    "Control live subtitles for Mac audio on direct requests, including follow-ups. Exclude questions about how, quotes, negation, editing files and player controls.",
+    {
+        "operation": {
+            "type": "string",
+            "description": "show (saved position), top or bottom (show or move), hide (stop)",
+        }
+    },
+)
+
 SYSTEM_VOLUME_TOOL = tool(
     "system_volume",
     "Change the default output volume or mute state only for the whole computer. "
@@ -856,6 +867,7 @@ async def route_request(
     is_dictation_mode: bool = False,
     *,
     allow_stop: bool = False,
+    allow_captions: bool = False,
 ) -> dict:
     """A look has alone=True when the router found that the words need no earlier request."""
     if not is_dictation_mode and (route := instant(text)) is not None:
@@ -885,6 +897,8 @@ async def route_request(
             tools = [*tools, STOP_TASK_TOOL]
         else:
             pass
+    if allow_captions and not is_dictation_mode:
+        tools = [*tools, CAPTIONS_TOOL]
     if not is_dictation_mode and DICTATION_MENTION.search(in_simplified(text)):
         prompt += START_DICTATION_RULE
         tools = [*tools, START_DICTATION_TOOL]
@@ -998,6 +1012,10 @@ async def route_request(
             }
         else:
             return {"action": "look"}
+    if route["action"] == "voxt_captions":
+        if route["operation"] not in ("show", "top", "bottom", "hide"):
+            raise ValueError("Invalid caption operation")
+        return route
     if route["action"] == "system_volume":
         operation, percent = route["operation"], route["percent"]
         if re.search(r"\w", route.get("rest", "")):

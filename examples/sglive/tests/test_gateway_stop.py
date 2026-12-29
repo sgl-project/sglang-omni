@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
-from gateway import server
+from gateway import router, server
 from gateway.executor.executor import ActionPermission
 from gateway.executor.tabs import Tabs
 from gateway.session import front as session_front
@@ -19,6 +19,47 @@ from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind
 from gateway.session.progress import TaskProgress
 from patching import patch_all, patched
+
+
+@pytest.mark.parametrize(
+    ("allowed", "operation", "expected"),
+    [(True, "bottom", "voxt_captions"), (True, "invalid", None), (False, "show", None)],
+)
+def test_caption_tool_scope(
+    allowed: bool, operation: str, expected: str | None
+) -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert (
+            any(t["function"]["name"] == "voxt_captions" for t in body["tools"])
+            == allowed
+        )
+        assert "挡住脸了" in body["messages"][-1]["content"]
+        call = {
+            "function": {"name": "voxt_captions", "arguments": {"operation": operation}}
+        }
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    async def run() -> dict:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            return await router.route_request(
+                http,
+                "http://model/v1",
+                "model",
+                "挡住脸了，往下挪吧",
+                ["Requested Voxt captions: top"],
+                "",
+                "",
+                allow_captions=allowed,
+            )
+
+    if expected:
+        assert asyncio.run(run()) == {"action": expected, "operation": operation}
+    else:
+        with pytest.raises(ValueError):
+            asyncio.run(run())
 
 
 class GatewayStopTest(unittest.IsolatedAsyncioTestCase):

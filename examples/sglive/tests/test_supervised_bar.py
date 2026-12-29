@@ -155,7 +155,27 @@ def recognizer() -> Iterator[http.server.ThreadingHTTPServer]:
                 self.server.may_reply.wait(20)
             # A router that names no action leaves the request to the executor.
             choice = {"message": {"content": ""}, "finish_reason": "stop"}
-            text = json.dumps({"text": "hello", "choices": [choice]}).encode()
+            if (
+                is_request
+                and self.server.caption_reply
+                and any(
+                    t["function"]["name"] == "voxt_captions"
+                    for t in json.loads(body).get("tools", [])
+                )
+            ):
+                call = {
+                    "function": {
+                        "name": "voxt_captions",
+                        "arguments": {"operation": self.server.caption_reply},
+                    }
+                }
+                choice = {
+                    "message": {"tool_calls": [call]},
+                    "finish_reason": "tool_calls",
+                }
+            text = json.dumps(
+                {"text": self.server.transcript, "choices": [choice]}
+            ).encode()
             self.send_response(self.server.status if is_speech or is_request else 401)
             self.send_header("Content-Length", str(len(text)))
             self.end_headers()
@@ -169,6 +189,8 @@ def recognizer() -> Iterator[http.server.ThreadingHTTPServer]:
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Reply)
     server.heard, server.requests = [], []
+    server.caption_reply = None
+    server.transcript = "hello"
     server.status, server.may_reply = 200, threading.Event()
     server.may_reply.set()
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -308,6 +330,42 @@ def test_the_bar_says_in_chinese_why_the_model_failed(
     assert f"{LOG_PREFIX}HTTPStatusError" in gateway.read("errors")
     assert str(status) in gateway.read("errors")
     assert KEY not in gateway.read("errors")
+
+
+def test_captions_by_voice_and_by_text_while_held(launch, recognizer) -> None:
+    recognizer.caption_reply = "show"
+    recognizer.transcript = "帮我加个字幕吧。"
+    gateway = launch("requests-are-routed")
+    gateway.begin()
+    speaking = gateway.folder / "speaking"
+    speaking.touch()
+    gateway.send(mic=True)
+    wait_for(gateway.mics)
+    time.sleep(0.5)
+    speaking.unlink()
+    wait_for(lambda: {"event": "captions", "action": "show"} in gateway.events)
+    gateway.send(hold=True)
+    gateway.send(mic=False)
+    wait_for(lambda: gateway.mics() == [True, False])
+    for text, action in [
+        ("把字幕移到屏幕上方", "top"),
+        ("挡住脸了，挪到底下。", "bottom"),
+        ("关闭字幕", "hide"),
+    ]:
+        recognizer.caption_reply = action
+        gateway.tell("bar.pipe", json.dumps({"type": "bar_text", "text": text}))
+        wait_for(lambda: {"event": "captions", "action": action} in gateway.events)
+    assert any(
+        "Requested Voxt captions: top" in request for request in recognizer.requests
+    )
+    assert [e["action"] for e in gateway.events if e["event"] == "captions"] == [
+        "show",
+        "top",
+        "bottom",
+        "hide",
+    ]
+    assert gateway.mics() == [True, False]
+    assert not bar_errors(gateway)
 
 
 def test_a_hold_drops_what_was_said_and_hears_nothing(launch, recognizer) -> None:
