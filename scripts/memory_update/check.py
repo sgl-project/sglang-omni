@@ -37,6 +37,18 @@ def commenters(item: Evidence, pull_request: PullRequest) -> set[str]:
     return {c.author for c in pull_request.comments if quote in squash(c.body)}
 
 
+def maintainers(
+    evidence: tuple[Evidence, ...], prs: dict[int, PullRequest]
+) -> tuple[str, ...]:
+    names = {
+        name
+        for item in evidence
+        if item.kind == "comment"
+        for name in commenters(item, prs[item.pull_request])
+    }
+    return tuple(sorted(names))
+
+
 def is_verified(item: Evidence, pull_requests: dict[int, PullRequest]) -> bool:
     """The quote must appear in the named pull request."""
     pull_request = pull_requests.get(item.pull_request)
@@ -120,7 +132,12 @@ def check_changes(
         )
         if problem is None and change.action == "add" and added >= MAX_ADDED_RULES:
             problem = f"already adding {MAX_ADDED_RULES} rules in this run"
-        item = CheckedChange(change=change, evidence=evidence, rejected_because=problem)
+        item = CheckedChange(
+            change=change,
+            evidence=evidence,
+            maintainers=maintainers(evidence, prs),
+            rejected_because=problem,
+        )
         checked = (*checked, item)
         if problem is None and change.action == "add":
             added += 1

@@ -13,7 +13,24 @@ python -m scripts.memory_update --model-file /path/model.json --trace-path /path
 This edits `memory.md` in the checkout and nothing else. By default it reads the last 30 days; set
 `--since` and `--until` for another period. `--model-file` has the format of the review command.
 
-With `--publish`, it commits the change on a new branch, pushes it to `--push-remote` (default
+## Benchmark
+
+```bash
+  --benchmark-cases /path/dev30.json --benchmark-repository /path/clone \
+  --benchmark-output /path/runs --budget-file /path/budget.json
+```
+
+With these arguments, the reviewer runs 3 times with the current memory and 3 times with the proposed
+one. The change is dropped when, averaged and under either scoring protocol, more than 1 defect is
+lost or more than 2 false positives are added. This blocks a clear loss. It does not show that a rule
+helps. Finished runs in `--benchmark-output` are reused while memory, reviewer and model stay the same.
+
+`dev30.json` is a JSON list of labeled development cases. The reviewer gets them without labels. Keep
+the file and the runs outside this repository.
+
+## Publish
+
+With `--publish`, which needs the benchmark, it commits the change on a new branch, pushes it to `--push-remote` (default
 `origin`) and opens a pull request. It needs a clean checkout of the current `main`, and stops while
 an earlier update is still open. When nothing changes, it opens nothing.
 
@@ -24,7 +41,7 @@ entry runs on the 1st and 15th, about every two weeks. The variables must be set
 environment:
 
 ```text
-0 9 1,15 * * cd /path/sglang-omni && git fetch -q origin main && git checkout -q --detach origin/main && python -m scripts.memory_update --publish --model-file /path/model.json --trace-path /path/trace.jsonl
+0 9 1,15 * * cd /path/sglang-omni && git fetch -q origin main && git checkout -q --detach origin/main && python -m scripts.memory_update --publish --model-file /path/model.json --trace-path /path/trace.jsonl --exclude-file /path/exclude.json --benchmark-cases /path/dev30.json --benchmark-repository /path/clone --benchmark-output /path/runs --budget-file /path/budget.json
 ```
 
 ## What is accepted

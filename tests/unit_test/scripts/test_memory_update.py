@@ -314,3 +314,23 @@ def test_delete_reasons():
     ablated = frozenset({"first-rule"})
     assert problem(delete("agent_already_catches"), ablated=ablated) is None
     assert "unknown rule" in problem(delete("convention_changed", rule_id="nope"))
+
+
+@pytest.mark.parametrize("passed", [True, False])
+def test_the_benchmark_decides_whether_memory_changes(
+    run_cli, tmp_path, monkeypatch, passed
+):
+    result = {"passed": passed, "protocols": {}}
+    monkeypatch.setattr(cli, "run_benchmark", lambda *_: result)
+    names = ("benchmark-cases", "benchmark-repository", "benchmark-output")
+    options = [
+        part
+        for name in (*names, "budget-file")
+        for part in (f"--{name}", str(tmp_path / name))
+    ]
+    change = json.loads(add().model_dump_json())
+    code, memory, trace, _ = run_cli([change], *options)
+    assert code == 0 and (memory != MEMORY) is passed
+    assert trace[0]["benchmark"] == result
+    assert trace[1]["status"] == ("applied" if passed else "blocked")
+    assert trace[1]["maintainers"] == ["r1", "r2", "r3"]

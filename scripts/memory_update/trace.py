@@ -50,6 +50,7 @@ def apply_change(memory: Memory, checked: CheckedChange) -> tuple[Memory, dict]:
         "detail": change.detail,
         "old_text": old.text if old else None,
         "new_text": new.text if new else None,
+        "maintainers": list(checked.maintainers),
         "evidence": [item.model_dump() for item in checked.evidence],
         "unverified_evidence": [
             item.model_dump()
@@ -72,6 +73,7 @@ def trace_lines(
     changes: list[dict],
     before: str,
     after: str,
+    benchmark: dict | None,
 ) -> list[dict]:
     """One line for the run, then one per proposal. A run without proposals is still traced."""
     summary = {
@@ -82,8 +84,10 @@ def trace_lines(
         "documentation_count": collected.documentation_count,
         "not_approved": list(collected.not_approved),
         "excluded_count": collected.excluded_count,
+        "benchmark": benchmark,
         "applied": sum(change["status"] == "applied" for change in changes),
         "rejected": sum(change["status"] == "rejected" for change in changes),
+        "blocked": sum(change["status"] == "blocked" for change in changes),
         "memory_sha256_before": sha256(before),
         "memory_sha256_after": sha256(after),
     }

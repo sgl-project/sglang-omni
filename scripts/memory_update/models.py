@@ -61,4 +61,5 @@ class CheckedChange(Frozen):
 
     change: ProposedChange
     evidence: tuple[Evidence, ...]
+    maintainers: tuple[str, ...] = ()
     rejected_because: str | None = None

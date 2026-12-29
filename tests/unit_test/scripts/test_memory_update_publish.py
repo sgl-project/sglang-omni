@@ -19,12 +19,22 @@ RUN = {
     "prs_merged_from": "2026-11-28",
     "prs_merged_until": "2026-12-28",
     "applied": 1,
+    "benchmark": {
+        "protocols": {
+            "lines-v1": {
+                "after": [{}, {}, {}],
+                "caught_change": -0.33,
+                "false_positive_change": 1.0,
+            }
+        }
+    },
 }
 CHANGE = {
     "status": "applied",
     "action": "add",
     "rule_id": "new-rule",
     "reason": "new_convention",
+    "maintainers": ["bob"],
     "detail": "Ask @someone <!-- hidden",
     "evidence": [{"pull_request": 1, "kind": "comment", "quote": "a `quote`\n## x"}],
 }
@@ -85,6 +95,10 @@ def test_the_body_keeps_internal_details_out_and_neutralises_text():
     body = publish.render_body([RUN, CHANGE, REJECTED])
     assert "## Motivation" in body and "## Modifications" in body
     assert "secret-model" not in body and "rejected-rule" not in body
+    assert "-0.33 defects caught, +1.00 false positives" in body
+    assert "Only one maintainer" in body and "bob" not in body
+    two = {**CHANGE, "maintainers": ["bob", "cy"]}
+    assert "Only one maintainer" not in publish.render_body([RUN, two])
     assert "@someone" not in body and "<!--" not in body and "\n## x" not in body
 
 

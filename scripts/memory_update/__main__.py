@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from scripts.docs_review.models import ModelSettings
 from scripts.docs_review.transport import ChatSender, HttpChatSender, ReviewerError
+from scripts.memory_update.benchmark import Benchmark, BenchmarkError, run_benchmark
 from scripts.memory_update.check import check_changes
 from scripts.memory_update.collect import CollectError, collect
 from scripts.memory_update.memory_file import Memory, MemoryFormatError, parse_memory
@@ -33,6 +34,26 @@ DEFAULT_DAYS = 30
 MEMORY_PATH = ROOT / "scripts" / "docs_review" / "memory.md"
 
 
+BENCHMARK_ARGUMENTS = (
+    "benchmark-cases",
+    "benchmark-repository",
+    "benchmark-output",
+    "budget-file",
+)
+
+
+def read_benchmark(arguments: argparse.Namespace) -> Benchmark | None:
+    if arguments.benchmark_cases is None:
+        return None
+    return Benchmark(
+        cases=arguments.benchmark_cases.resolve(),
+        repository=arguments.benchmark_repository.resolve(),
+        output=arguments.benchmark_output.resolve(),
+        model_file=arguments.model_file.resolve(),
+        budget_file=arguments.budget_file.resolve(),
+    )
+
+
 def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m scripts.memory_update")
     parser.add_argument(
@@ -46,6 +67,8 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--include-pr", type=int, action="append", default=[])
     parser.add_argument("--publish", action="store_true", help="open a pull request")
     parser.add_argument("--push-remote", default="origin")
+    for name in BENCHMARK_ARGUMENTS:
+        parser.add_argument(f"--{name}", type=Path)
     parser.add_argument("--exclude-file", type=Path, help="JSON list of PR numbers")
     parser.add_argument("--ablation-file", type=Path, help="JSON list of rule ids")
     arguments = parser.parse_args(argv)
@@ -53,6 +76,15 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         arguments.since = arguments.until - timedelta(days=DEFAULT_DAYS)
     if arguments.trace_path.resolve().is_relative_to(ROOT):
         parser.error("--trace-path must be outside this public repository")
+    given = [getattr(arguments, name.replace("-", "_")) for name in BENCHMARK_ARGUMENTS]
+    if any(given) and not all(given):
+        parser.error(f"give all of --{', --'.join(BENCHMARK_ARGUMENTS)}")
+    if arguments.publish and not all(given):
+        parser.error("--publish needs the benchmark arguments")
+    if any(given) and any(
+        path.resolve().is_relative_to(ROOT) for path in (given[0], given[2])
+    ):
+        parser.error("keep the labeled cases and runs outside this public repository")
     if arguments.publish and arguments.memory_path.resolve() != MEMORY_PATH:
         parser.error("--publish only works with the memory.md of this checkout")
     if arguments.since > arguments.until:
@@ -76,8 +108,18 @@ def apply_all(
     for item in checked:
         memory, change = apply_change(memory, item)
         fields = [*fields, change]
-    changed = any(change["status"] == "applied" for change in fields)
-    return (memory.covered_until(until) if changed else memory), fields
+    return (memory.covered_until(until) if has_applied(fields) else memory), fields
+
+
+def has_applied(changes: list[dict]) -> bool:
+    return any(change["status"] == "applied" for change in changes)
+
+
+def block(changes: list[dict]) -> list[dict]:
+    """The rules were measured together, so a clear loss blocks all of them."""
+    return [
+        {**c, "status": "blocked"} if c["status"] == "applied" else c for c in changes
+    ]
 
 
 def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettings):
@@ -99,8 +141,13 @@ def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettin
     proposals = propose(sender, render_input(memory, pull_requests))
     checked = check_changes(proposals.changes, memory, pull_requests, ablated)
     updated, changes = apply_all(memory, checked, str(arguments.until))
-    applied = any(change["status"] == "applied" for change in changes)
-    after = updated.render() if applied else before
+    after = updated.render() if has_applied(changes) else before
+    benchmark = read_benchmark(arguments)
+    result = None
+    if benchmark is not None and has_applied(changes):
+        result = run_benchmark(benchmark, ROOT, before, after, model)
+        if not result["passed"]:
+            changes, after = block(changes), before
     run = RunInfo(
         run_id=started.strftime("%Y%m%dT%H%M%SZ"),
         started_at=started.isoformat(timespec="seconds"),
@@ -110,9 +157,9 @@ def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettin
         prs_merged_from=str(arguments.since),
         prs_merged_until=str(arguments.until),
     )
-    lines = trace_lines(run, collected, changes, before, after)
+    lines = trace_lines(run, collected, changes, before, after, result)
     append_trace(arguments.trace_path, lines)
-    if applied:
+    if after != before:
         arguments.memory_path.write_text(after, encoding="utf-8")
     return lines
 
@@ -139,6 +186,7 @@ def main(argv: list[str] | None = None) -> int:
         lines = update(arguments, HttpChatSender(model), model)
         url = publish_changes(arguments, lines) if arguments.publish else None
     except (
+        BenchmarkError,
         CollectError,
         MemoryFormatError,
         PublishError,
