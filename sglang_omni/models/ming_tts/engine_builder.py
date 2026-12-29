@@ -26,6 +26,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     build_default_prefill_cuda_graph_bs,
     get_decode_cuda_graph_bs,
 )
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
 if TYPE_CHECKING:
     from sglang.srt.server_args import ServerArgs
@@ -212,6 +213,16 @@ class MingTtsEngineBuilder(TtsEngineBuilder["MingTTSSGLangRequestData"]):
         overrides["chunked_prefill_size"] = 0
         if is_truthy(overrides.get("enable_torch_compile", False)):
             raise ValueError("Ming-Omni-TTS torch.compile is not currently supported")
+        else:
+            pass
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = (
+                int(overrides["max_running_requests"]) * self.context_length
+            )
         else:
             pass
 

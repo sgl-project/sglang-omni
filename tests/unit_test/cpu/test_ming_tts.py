@@ -15,12 +15,13 @@ if os.environ.get("SGLANG_USE_CPU_ENGINE") != "1":
         allow_module_level=True,
     )
 else:
-    from sglang_omni.models.ming_tts import sglang_model, stages
+    from sglang_omni.models.ming_tts import engine_builder, sglang_model, stages
     from sglang_omni.models.ming_tts.config import (
         AUDIO_DECODE_STAGE,
         REFERENCE_ENCODE_STAGE,
         MingTTSPipelineConfig,
     )
+    from sglang_omni.models.ming_tts.engine_builder import MingTtsEngineBuilder
     from sglang_omni.modules.ming_audio.flow.aggregator import Aggregator
     from sglang_omni.modules.ming_audio.flow.flow_loss import FlowLoss
     from sglang_omni.modules.ming_audio.flow.rotary import CachedRotaryEmbedding
@@ -29,6 +30,7 @@ else:
     )
     from sglang_omni.modules.ming_audio.vae.modeling_audio_vae import AudioVAE
 
+CONTEXT_LENGTH = 32768
 HIDDEN_SIZE = 128
 HEAD_COUNT = 2
 HEAD_SIZE = HIDDEN_SIZE // HEAD_COUNT
@@ -204,6 +206,38 @@ def test_cpu_tail_step_matches_float32_reference(
     torch.testing.assert_close(
         outputs.feedback_embeddings.float(), feedback, rtol=0, atol=0.05
     )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "kv_cache_bytes", "expected_tokens"),
+    [
+        ({"max_running_requests": 8}, None, 8 * CONTEXT_LENGTH),
+        ({"max_running_requests": 3}, None, 3 * CONTEXT_LENGTH),
+        ({"max_running_requests": 8, "max_total_tokens": 4096}, None, 4096),
+        ({"max_running_requests": 8}, 1 << 30, None),
+    ],
+    ids=["default", "request-limit", "token-limit", "byte-budget"],
+)
+def test_cpu_kv_pool_covers_the_running_requests(
+    monkeypatch: pytest.MonkeyPatch,
+    overrides: dict[str, int],
+    kv_cache_bytes: int | None,
+    expected_tokens: int | None,
+) -> None:
+    monkeypatch.setattr(
+        engine_builder, "peek_stage_kv_cache_bytes", lambda: kv_cache_bytes
+    )
+    builder = MingTtsEngineBuilder()
+    builder.context_length = CONTEXT_LENGTH
+    resolved = {
+        "disable_overlap_schedule": True,
+        "disable_radix_cache": True,
+        **overrides,
+    }
+
+    builder.adjust_overrides(resolved)
+
+    assert resolved.get("max_total_tokens") == expected_tokens
 
 
 def test_cpu_audio_decode_stage_streams_and_decodes_float32(
