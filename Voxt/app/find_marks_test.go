@@ -275,6 +275,7 @@ func TestSettingsFind(t *testing.T) {
 	tt.SetSize(400, 180)
 	a.navigate("/settings/audio")
 	a.settingsForm.search = "audio"
+	a.settingsForm.find.cur = 0 // direct assignment bypasses Changed; typing resets the current match too
 	frames(tt)
 	if r, _ := tt.Find("Mute other audio while recording"); r.Y < 180 {
 		t.Fatalf("the match is in view before Return (y %v): the window is not short enough", r.Y)
@@ -282,8 +283,13 @@ func TestSettingsFind(t *testing.T) {
 	click(t, tt, "Find in settings")
 	tt.Key(0, ui.KeyEnter)
 	frames(tt)
-	if r, ok := tt.Find("Mute other audio while recording"); !ok || r.Y+r.H > 180 || !has(tt, "1 of 1") {
+	if r, ok := tt.Find("Mute other audio while recording"); !ok || r.Y+r.H > 180 || !has(tt, "1 of 2") {
 		t.Errorf("Return did not bring the match into view: %v, %q", r, firstTexts(tt))
+	}
+	tt.Key(0, ui.KeyEnter)
+	frames(tt)
+	if r, ok := tt.Find("System audio recording"); !ok || r.Y+r.H > 180 || !has(tt, "2 of 2") {
+		t.Errorf("Return did not bring the global result into view: %v, %q", r, firstTexts(tt))
 	}
 	i18n.SetLocale("zh-Hans")
 	a.navigate("/settings/general")
