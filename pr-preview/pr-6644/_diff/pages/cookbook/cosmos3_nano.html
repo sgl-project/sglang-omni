@@ -1,0 +1,396 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: cookbook/cosmos3_nano.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6644 at commit 74552edd038a. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/cosmos3_nano.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/cosmos3_nano.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>22 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-cosmos3-nano-serving">
+<h1 data-eq="1">Cosmos3 Nano serving</h1>
+<p data-eq="2">Nano reuses native SGLang <code class="docutils literal notranslate"><span class="pre">Engine</span></code> and <code class="docutils literal notranslate"><span class="pre">OpenAIServingChat</span></code> for understanding and <code class="docutils literal notranslate"><span class="pre">multimodal_gen.DiffGenerator</span></code> for generation. Omni owns request routing, interleaving state and delivery. Native SGLang owns model loading, scheduling, KV caches, codecs and parallelism.</p>
+<section id="b-requirements">
+<h2 data-eq="3">Requirements</h2>
+<p data-eq="4">The pinned SGLang release serves Nano. The generation stage provides the Omni generation plugin to the native workers it starts, so the plugin needs no installation step and no other SGLang process loads it. The plugin lets an aborted or disconnected request stop its native generation within about one denoising step, and lets a request fail promptly when the native generation worker dies. If <code class="docutils literal notranslate"><span class="pre">SGLANG_PLUGINS</span></code> is set, it must list <code class="docutils literal notranslate"><span class="pre">omni_generation_cancellation</span></code>. Without the plugin, or with more than one native GPU for generation, startup logs a warning that names the reason, and an aborted request keeps the generation stage busy until its native generation finishes. A later SGLang that cancels natively is used instead of the plugin.</p>
+<p data-eq="5">Native Cosmos3 guardrails run when the <code class="docutils literal notranslate"><span class="pre">cosmos-guardrail</span></code> package is installed. Set <code class="docutils literal notranslate"><span class="pre">SGLANG_DISABLE_COSMOS3_GUARDRAILS=1</span></code> to turn them off, for example on hosts without network access to the guardrail checkpoint. Audiovisual generation requires the full Nano checkpoint and FFmpeg with AAC support. Keep checkpoint configuration and tokenizer files alongside the weights.</p>
+</section>
+<section id="b-interleaved-understanding-and-generation">
+<h2 data-eq="6">Interleaved understanding and generation</h2>
+<p data-eq="7">Save this as <code class="docutils literal notranslate"><span class="pre">cosmos3.yaml</span></code>. The default placement uses visible GPU 0 for generation, visible GPU 1 for the Reasoner and CPU for orchestration, so it needs two visible GPUs. Set <code class="docutils literal notranslate"><span class="pre">stages.reasoner.gpu</span></code> and <code class="docutils literal notranslate"><span class="pre">stages.generation.gpu</span></code>, or pass <code class="docutils literal notranslate"><span class="pre">--reasoner.gpu</span></code> and <code class="docutils literal notranslate"><span class="pre">--generation.gpu</span></code>, to choose other devices.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="8"><span></span><span class="nt">config_cls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Cosmos3UMMPipelineConfig</span>
+<span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/path/to/Cosmos3-Nano</span>
+<span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">generation</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">output_dir</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">outputs/cosmos3</span>
+</pre></div>
+</div>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="9"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>cosmos3.yaml<span class="w"> </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span>--model-name<span class="w"> </span>cosmos3
+curl<span class="w"> </span>-N<span class="w"> </span>http://127.0.0.1:8000/generate<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
+<span class="s1">    "prompt": "Create an image of a red cube, inspect it, then create a blue cube and compare them.",</span>
+<span class="s1">    "stream": true,</span>
+<span class="s1">    "stage_params": {"generation": {"width": 640, "height": 640, "seed": 7}}</span>
+<span class="s1">  }'</span>
+</pre></div>
+</div>
+<p data-eq="10">The Reasoner answers each turn with a structured decision: generate an image or a video from a prompt, or give the final answer. Generated media returns to the Reasoner in its next turn, until it answers final or eight generations ran. Answers and prompts may contain any text, including newlines and quotes. A blank final answer ends the request without a text segment, and a blank generation prompt is not run: the Reasoner gets a receipt saying so and decides again within the same eight generations. A generation that native SGLang ends without media fails the request with a server error, since native reports a guardrail block, running out of GPU memory and other failures alike as no output, and the generation stage log gives its reason. Malformed, oversized or extra media fail the request. Video generations default to 33 frames, and <code class="docutils literal notranslate"><span class="pre">stage_params.generation.num_frames</span></code> sets another count. With <code class="docutils literal notranslate"><span class="pre">action_mode</span></code> <code class="docutils literal notranslate"><span class="pre">forward_dynamics</span></code>, the Reasoner may only request videos. Other generation options in <code class="docutils literal notranslate"><span class="pre">stage_params.generation</span></code> apply to every generation of the request and are checked before the first turn, so a field the native image and video routes do not accept, such as <code class="docutils literal notranslate"><span class="pre">output_path</span></code>, is refused with 400 before any model work.</p>
+<p data-eq="11">Every accepted output is a segment with <code class="docutils literal notranslate"><span class="pre">type</span></code> <code class="docutils literal notranslate"><span class="pre">segment</span></code>, <code class="docutils literal notranslate"><span class="pre">execution_id</span></code>, a contiguous <code class="docutils literal notranslate"><span class="pre">segment_index</span></code>, <code class="docutils literal notranslate"><span class="pre">kind</span></code> (<code class="docutils literal notranslate"><span class="pre">text</span></code>, <code class="docutils literal notranslate"><span class="pre">image</span></code> or <code class="docutils literal notranslate"><span class="pre">video</span></code>) and <code class="docutils literal notranslate"><span class="pre">data</span></code>. Text data is a string. Media data carries <code class="docutils literal notranslate"><span class="pre">kind</span></code>, <code class="docutils literal notranslate"><span class="pre">mime_type</span></code>, <code class="docutils literal notranslate"><span class="pre">size_bytes</span></code>, <code class="docutils literal notranslate"><span class="pre">sha256</span></code> and <code class="docutils literal notranslate"><span class="pre">url</span></code>, a data URL with the bytes.</p>
+<ul class="simple">
+<li><p data-eq="12"><code class="docutils literal notranslate"><span class="pre">/generate</span></code> streams each segment once as <code class="docutils literal notranslate"><span class="pre">event:</span> <span class="pre">segment</span></code>, then <code class="docutils literal notranslate"><span class="pre">event:</span> <span class="pre">complete</span></code> with <code class="docutils literal notranslate"><span class="pre">finish_reason</span></code> and the segments as references without data, then <code class="docutils literal notranslate"><span class="pre">[DONE]</span></code>. Failure emits <code class="docutils literal notranslate"><span class="pre">event:</span> <span class="pre">error</span></code> with the error <code class="docutils literal notranslate"><span class="pre">message</span></code>, <code class="docutils literal notranslate"><span class="pre">type</span></code> and status <code class="docutils literal notranslate"><span class="pre">code</span></code>. Without <code class="docutils literal notranslate"><span class="pre">stream</span></code>, the response carries the joined text segments as <code class="docutils literal notranslate"><span class="pre">text</span></code> and <code class="docutils literal notranslate"><span class="pre">segments</span></code> with their data. Leave <code class="docutils literal notranslate"><span class="pre">return_logprob</span></code> unset: interleaved results carry no logprobs, so the default is dropped and setting it or another rollout artifact to true returns 400. Other pipelines refuse <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> on <code class="docutils literal notranslate"><span class="pre">/generate</span></code>.</p></li>
+<li><p data-eq="13"><code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code> returns <code class="docutils literal notranslate"><span class="pre">choices[0].message.segments</span></code> beside the joined text, or streams each segment as <code class="docutils literal notranslate"><span class="pre">choices[0].delta.segment</span></code>, text segments also as <code class="docutils literal notranslate"><span class="pre">delta.content</span></code>.</p></li>
+<li><p data-eq="14">The SDK returns <code class="docutils literal notranslate"><span class="pre">UMMCompletionResult.segments</span></code> from <code class="docutils literal notranslate"><span class="pre">Client.completion</span></code> and yields <code class="docutils literal notranslate"><span class="pre">UMMGenerateChunk.segment</span></code> from <code class="docutils literal notranslate"><span class="pre">Client.generate</span></code> with <code class="docutils literal notranslate"><span class="pre">stream=True</span></code>, both from <code class="docutils literal notranslate"><span class="pre">sglang_omni.client.types</span></code>.</p></li>
+</ul>
+<p data-eq="15">Decisions sample greedily. A sampling field the client sets, at the top level, in <code class="docutils literal notranslate"><span class="pre">stage_sampling.reasoner</span></code> or in <code class="docutils literal notranslate"><span class="pre">stage_params.reasoner</span></code>, applies to every decision. An SDK request sets a top level field by giving it a value other than its default, as on the native chat stage. Length and stop settings never apply to decisions, since the decision format bounds their length. Chat media and generation <code class="docutils literal notranslate"><span class="pre">image_path</span></code> and <code class="docutils literal notranslate"><span class="pre">video_path</span></code> options follow <code class="docutils literal notranslate"><span class="pre">--allowed-local-media-path</span></code> and <code class="docutils literal notranslate"><span class="pre">--allowed-media-domain</span></code> and are refused with 400 before any model work when the policy refuses them. Each Reasoner turn sends the whole conversation again, with the client’s chat media and every image and video generated so far, so the Reasoner reads them again on every turn. Generated media travel inline from the orchestrator to the Reasoner stage: with eight videos at the 8 MiB inline limit, the ninth Reasoner turn carries about 89.5 MB and one request relays about 402.7 MB to the Reasoner in total. Client chat media are fetched again on every turn.</p>
+<p data-eq="16">A local image or video in the chat, named by a path or a file URI, must be a regular file of at most <code class="docutils literal notranslate"><span class="pre">media_url_max_file_size_mb</span></code> MiB (64 by default), the same limit that applies to media the engine downloads. A larger file fails the request. To accept larger files, raise <code class="docutils literal notranslate"><span class="pre">stages.reasoner.engine.media_url_max_file_size_mb</span></code>; the new value also applies to downloaded media.</p>
+<p data-eq="17">The orchestrator bounds each request under <code class="docutils literal notranslate"><span class="pre">stages.orchestrator.factory</span></code>: <code class="docutils literal notranslate"><span class="pre">max_dispatches</span></code> (17, eight generations and the Reasoner turns around them), <code class="docutils literal notranslate"><span class="pre">max_outputs</span></code> (17), <code class="docutils literal notranslate"><span class="pre">max_active</span></code> (32 requests at once, which also caps admission, so excess requests get 503), <code class="docutils literal notranslate"><span class="pre">max_retained_bytes</span></code> (128 MiB) and <code class="docutils literal notranslate"><span class="pre">timeout_s</span></code> (3600). A request may retain up to <code class="docutils literal notranslate"><span class="pre">max_retained_bytes</span></code> of host memory in the orchestrator process, so 32 active requests hold at most 4 GiB. <code class="docutils literal notranslate"><span class="pre">max_active</span></code> bounds that memory and Reasoner concurrency. Generation capacity follows the measured generation time instead: the generation stage serves one request at a time, the oldest request first, and the orchestrator plans for every active request the generations it may still run so that each ends before its deadline at the longest generation and Reasoner turn times measured in the last <code class="docutils literal notranslate"><span class="pre">timeout_s</span></code>, a queued generation at the longest time of its modality. A new request plans as many of its eight generations as end before its deadline behind the generations planned for the active requests, and is refused with 503 when they leave it fewer than an idle server would. When a longer time is measured, including the first one after startup, the orchestrator plans again in the generation stage’s order. A request left without a planned generation is offered only a final answer, and a generation it already chose returns to the Reasoner as a receipt saying no time is left. A request that cannot finish even its queued generation and a final answer, with that generation at the shortest time measured for its modality, fails at once with 503 and a message saying why and that it can be retried later, and its generation is cancelled, instead of failing when <code class="docutils literal notranslate"><span class="pre">timeout_s</span></code> passes. A queued generation that fits only at that shortest time keeps its place, since the longest time of its modality may come from a longer generation of another request. A request whose plan was lowered gets a generation back when the requests after it keep theirs. Before the first generation after startup nothing is measured, so requests are admitted and the plan at the first measurement settles them, unless that first generation alone outlasts <code class="docutils literal notranslate"><span class="pre">timeout_s</span></code>. The largest output 17 dispatches can produce, eight videos at the 8 MiB inline limit and their turns with answers up to 8192 characters and prompts up to 4096, takes about 87 MiB, and the rest bounds the client’s chat history. An answer longer than 8192 characters or a prompt longer than 4096 exceeds these server limits and fails the request with a server error. A request whose history leaves too little room is refused with 400 before any turn. Configuration loading refuses a <code class="docutils literal notranslate"><span class="pre">max_retained_bytes</span></code> or <code class="docutils literal notranslate"><span class="pre">max_outputs</span></code> that cannot hold the largest output of <code class="docutils literal notranslate"><span class="pre">max_dispatches</span></code>. A request that outlives <code class="docutils literal notranslate"><span class="pre">timeout_s</span></code> fails with an error naming it. A non-streaming request returns the status as its HTTP status. A streaming request has already received HTTP 200, so its error carries the status as <code class="docutils literal notranslate"><span class="pre">code</span></code>. Use a fresh request ID for every request, and close unfinished SDK iterators so the request is aborted.</p>
+</section>
+<section id="b-direct-generation">
+<h2 data-eq="18">Direct generation</h2>
+<p data-eq="19">For native generation without interleaving, change <code class="docutils literal notranslate"><span class="pre">config_cls</span></code> to <code class="docutils literal notranslate"><span class="pre">Cosmos3PipelineConfig</span></code>. This uses visible GPU 0 and serves the native image, video and action routes described in <a class="reference internal" href="../../../basic_usage/native_media_routes.html"><span class="std std-doc">native media routes</span></a>. SDK generation returns caller-owned saved files. Actions are served by the native action route.</p>
+<p data-eq="20">The Policy-DROID checkpoint uses <code class="docutils literal notranslate"><span class="pre">raw_action_dim=8</span></code> in the joint position action space, as NVIDIA’s reference policy server does. Match observation layout, units and normalization to the checkpoint.</p>
+</section>
+<section id="b-intel-xpu">
+<h2 data-eq="21">Intel XPU</h2>
+<p data-eq="22">On Intel GPUs, first follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html"><span class="std std-doc">Intel XPU installation instructions</span></a>. The configurations above need no other change: both stages take an XPU memory default, because the resident placement this checkpoint asks for needs more device memory than the Intel cards serving it today hold. The generation stage streams the DiT layer by layer, which native SGLang selects on CUDA only; on a card large enough to hold the DiT resident, <code class="docutils literal notranslate"><span class="pre">layerwise_offload_components:</span> <span class="pre">null</span></code> under <code class="docutils literal notranslate"><span class="pre">stages.generation.factory.server_args_overrides</span></code> in the config file clears the selection. The Reasoner stage carries a <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> of 0.80, because native’s own automatic fraction of 0.591 leaves no room for the KV cache once the 16.33 GiB understanding tower has loaded. Set <code class="docutils literal notranslate"><span class="pre">stages.reasoner.gpu_memory_fraction</span></code> to another budget, or to <code class="docutils literal notranslate"><span class="pre">null</span></code> for native’s automatic fraction; an <code class="docutils literal notranslate"><span class="pre">engine.mem_fraction_static</span></code> entry wins over the budget as on every engine stage.</p>
+<p data-eq="23">Measured on one Intel Arc Pro B60 per stage (23.91 GiB each), at the default 35 denoising steps, with the checkpoint on a local disk:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="24"><th class="head"><p>Workflow</p></th>
+<th class="head"><p>Request</p></th>
+<th class="head"><p>Time</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="25"><td><p>Interleaved</p></td>
+<td><p>image generation and its understanding turn, 640x640</p></td>
+<td><p>45.5 s</p></td>
+</tr>
+<tr class="row-odd" data-eq="26"><td><p>Interleaved</p></td>
+<td><p>video generation and its understanding turn, 480x480, 17 frames</p></td>
+<td><p>47.0 s</p></td>
+</tr>
+<tr class="row-even" data-eq="27"><td><p>Interleaved</p></td>
+<td><p>two generations and three understanding turns, 640x640</p></td>
+<td><p>75.3 s</p></td>
+</tr>
+<tr class="row-odd" data-eq="28"><td><p>Interleaved</p></td>
+<td><p>two requests at once, 640x640 each</p></td>
+<td><p>72.9 s for both</p></td>
+</tr>
+<tr class="row-even" data-eq="29"><td><p>Direct</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/images/generations</span></code>, 640x640</p></td>
+<td><p>31.9 s, 5.56 GiB peak</p></td>
+</tr>
+<tr class="row-odd" data-eq="30"><td><p>Direct</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/videos</span></code>, 480x480, 17 frames</p></td>
+<td><p>39 s</p></td>
+</tr>
+<tr class="row-even" data-eq="31"><td><p>Direct</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/actions/generations</span></code>, inverse dynamics, 16 steps of 9 channels</p></td>
+<td><p>18.2 s</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="32">The generation stage holds about 26 GiB of pinned host memory for the streamed DiT, so leave that much host memory per generation stage. Seeded image generation repeats byte for byte across requests on one server. Audiovisual generation is untested on Intel GPUs, as are the action routes of the Policy-DROID checkpoint; <code class="docutils literal notranslate"><span class="pre">action_mode</span></code> <code class="docutils literal notranslate"><span class="pre">forward_dynamics</span></code> interleaving works with a <code class="docutils literal notranslate"><span class="pre">domain_name</span></code> the checkpoint knows.</p>
+</section>
+<section id="b-reusing-the-serving-pipeline">
+<h2 data-eq="33">Reusing the serving pipeline</h2>
+<p data-eq="34">The interleaving controller is model agnostic. Another unified model implements <code class="docutils literal notranslate"><span class="pre">UMMAdapter</span></code> from <code class="docutils literal notranslate"><span class="pre">sglang_omni.pipeline.umm</span></code> with <code class="docutils literal notranslate"><span class="pre">start</span></code>, <code class="docutils literal notranslate"><span class="pre">advance</span></code>, <code class="docutils literal notranslate"><span class="pre">usage</span></code> and <code class="docutils literal notranslate"><span class="pre">close</span></code>, and subclasses <code class="docutils literal notranslate"><span class="pre">UMMPipelineConfig</span></code>, as <code class="docutils literal notranslate"><span class="pre">Cosmos3UMMAdapter</span></code> and <code class="docutils literal notranslate"><span class="pre">Cosmos3UMMPipelineConfig</span></code> do. Keep prompts, decision formats, media conversion and modality rules in the adapter. The developer reference describes the controller contract.</p>
+<p data-eq="35">Qualify generated bytes in the following understanding turn, cancellation, deadlines and native ownership before enabling a new model. Interface reuse does not establish checkpoint quality or performance.</p>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-cosmos3-nano-serving">
+<h1 data-eq="1">Cosmos3 Nano serving</h1>
+<p data-eq="2">Nano reuses native SGLang <code class="docutils literal notranslate"><span class="pre">Engine</span></code> and <code class="docutils literal notranslate"><span class="pre">OpenAIServingChat</span></code> for understanding and <code class="docutils literal notranslate"><span class="pre">multimodal_gen.DiffGenerator</span></code> for generation. Omni owns request routing, interleaving state and delivery. Native SGLang owns model loading, scheduling, KV caches, codecs and parallelism.</p>
+<section id="h-requirements">
+<h2 data-eq="3">Requirements</h2>
+<p data-eq="4">The pinned SGLang release serves Nano. The generation stage provides the Omni generation plugin to the native workers it starts, so the plugin needs no installation step and no other SGLang process loads it. The plugin lets an aborted or disconnected request stop its native generation within about one denoising step, and lets a request fail promptly when the native generation worker dies. If <code class="docutils literal notranslate"><span class="pre">SGLANG_PLUGINS</span></code> is set, it must list <code class="docutils literal notranslate"><span class="pre">omni_generation_cancellation</span></code>. Without the plugin, or with more than one native GPU for generation, startup logs a warning that names the reason, and an aborted request keeps the generation stage busy until its native generation finishes. A later SGLang that cancels natively is used instead of the plugin.</p>
+<p data-eq="5">Native Cosmos3 guardrails run when the <code class="docutils literal notranslate"><span class="pre">cosmos-guardrail</span></code> package is installed. Set <code class="docutils literal notranslate"><span class="pre">SGLANG_DISABLE_COSMOS3_GUARDRAILS=1</span></code> to turn them off, for example on hosts without network access to the guardrail checkpoint. Audiovisual generation requires the full Nano checkpoint and FFmpeg with AAC support. Keep checkpoint configuration and tokenizer files alongside the weights.</p>
+</section>
+<section id="h-interleaved-understanding-and-generation">
+<h2 data-eq="6">Interleaved understanding and generation</h2>
+<p data-eq="7">Save this as <code class="docutils literal notranslate"><span class="pre">cosmos3.yaml</span></code>. The default placement uses visible GPU 0 for generation, visible GPU 1 for the Reasoner and CPU for orchestration, so it needs two visible GPUs. Set <code class="docutils literal notranslate"><span class="pre">stages.reasoner.gpu</span></code> and <code class="docutils literal notranslate"><span class="pre">stages.generation.gpu</span></code>, or pass <code class="docutils literal notranslate"><span class="pre">--reasoner.gpu</span></code> and <code class="docutils literal notranslate"><span class="pre">--generation.gpu</span></code>, to choose other devices.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="8"><span></span><span class="nt">config_cls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Cosmos3UMMPipelineConfig</span>
+<span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/path/to/Cosmos3-Nano</span>
+<span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">generation</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">output_dir</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">outputs/cosmos3</span>
+</pre></div>
+</div>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="9"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>cosmos3.yaml<span class="w"> </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span>--model-name<span class="w"> </span>cosmos3
+curl<span class="w"> </span>-N<span class="w"> </span>http://127.0.0.1:8000/generate<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
+<span class="s1">    "prompt": "Create an image of a red cube, inspect it, then create a blue cube and compare them.",</span>
+<span class="s1">    "stream": true,</span>
+<span class="s1">    "stage_params": {"generation": {"width": 640, "height": 640, "seed": 7}}</span>
+<span class="s1">  }'</span>
+</pre></div>
+</div>
+<p data-eq="10">The Reasoner answers each turn with a structured decision: generate an image or a video from a prompt, or give the final answer. Generated media returns to the Reasoner in its next turn, until it answers final or eight generations ran. Answers and prompts may contain any text, including newlines and quotes. A blank final answer ends the request without a text segment, and a blank generation prompt is not run: the Reasoner gets a receipt saying so and decides again within the same eight generations. A generation that native SGLang ends without media fails the request with a server error, since native reports a guardrail block, running out of GPU memory and other failures alike as no output, and the generation stage log gives its reason. Malformed, oversized or extra media fail the request. Video generations default to 33 frames, and <code class="docutils literal notranslate"><span class="pre">stage_params.generation.num_frames</span></code> sets another count. With <code class="docutils literal notranslate"><span class="pre">action_mode</span></code> <code class="docutils literal notranslate"><span class="pre">forward_dynamics</span></code>, the Reasoner may only request videos. Other generation options in <code class="docutils literal notranslate"><span class="pre">stage_params.generation</span></code> apply to every generation of the request and are checked before the first turn, so a field the native image and video routes do not accept, such as <code class="docutils literal notranslate"><span class="pre">output_path</span></code>, is refused with 400 before any model work.</p>
+<p data-eq="11">Every accepted output is a segment with <code class="docutils literal notranslate"><span class="pre">type</span></code> <code class="docutils literal notranslate"><span class="pre">segment</span></code>, <code class="docutils literal notranslate"><span class="pre">execution_id</span></code>, a contiguous <code class="docutils literal notranslate"><span class="pre">segment_index</span></code>, <code class="docutils literal notranslate"><span class="pre">kind</span></code> (<code class="docutils literal notranslate"><span class="pre">text</span></code>, <code class="docutils literal notranslate"><span class="pre">image</span></code> or <code class="docutils literal notranslate"><span class="pre">video</span></code>) and <code class="docutils literal notranslate"><span class="pre">data</span></code>. Text data is a string. Media data carries <code class="docutils literal notranslate"><span class="pre">kind</span></code>, <code class="docutils literal notranslate"><span class="pre">mime_type</span></code>, <code class="docutils literal notranslate"><span class="pre">size_bytes</span></code>, <code class="docutils literal notranslate"><span class="pre">sha256</span></code> and <code class="docutils literal notranslate"><span class="pre">url</span></code>, a data URL with the bytes.</p>
+<ul class="simple">
+<li><p data-eq="12"><code class="docutils literal notranslate"><span class="pre">/generate</span></code> streams each segment once as <code class="docutils literal notranslate"><span class="pre">event:</span> <span class="pre">segment</span></code>, then <code class="docutils literal notranslate"><span class="pre">event:</span> <span class="pre">complete</span></code> with <code class="docutils literal notranslate"><span class="pre">finish_reason</span></code> and the segments as references without data, then <code class="docutils literal notranslate"><span class="pre">[DONE]</span></code>. Failure emits <code class="docutils literal notranslate"><span class="pre">event:</span> <span class="pre">error</span></code> with the error <code class="docutils literal notranslate"><span class="pre">message</span></code>, <code class="docutils literal notranslate"><span class="pre">type</span></code> and status <code class="docutils literal notranslate"><span class="pre">code</span></code>. Without <code class="docutils literal notranslate"><span class="pre">stream</span></code>, the response carries the joined text segments as <code class="docutils literal notranslate"><span class="pre">text</span></code> and <code class="docutils literal notranslate"><span class="pre">segments</span></code> with their data. Leave <code class="docutils literal notranslate"><span class="pre">return_logprob</span></code> unset: interleaved results carry no logprobs, so the default is dropped and setting it or another rollout artifact to true returns 400. Other pipelines refuse <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> on <code class="docutils literal notranslate"><span class="pre">/generate</span></code>.</p></li>
+<li><p data-eq="13"><code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code> returns <code class="docutils literal notranslate"><span class="pre">choices[0].message.segments</span></code> beside the joined text, or streams each segment as <code class="docutils literal notranslate"><span class="pre">choices[0].delta.segment</span></code>, text segments also as <code class="docutils literal notranslate"><span class="pre">delta.content</span></code>.</p></li>
+<li><p data-eq="14">The SDK returns <code class="docutils literal notranslate"><span class="pre">UMMCompletionResult.segments</span></code> from <code class="docutils literal notranslate"><span class="pre">Client.completion</span></code> and yields <code class="docutils literal notranslate"><span class="pre">UMMGenerateChunk.segment</span></code> from <code class="docutils literal notranslate"><span class="pre">Client.generate</span></code> with <code class="docutils literal notranslate"><span class="pre">stream=True</span></code>, both from <code class="docutils literal notranslate"><span class="pre">sglang_omni.client.types</span></code>.</p></li>
+</ul>
+<p data-eq="15">Decisions sample greedily. A sampling field the client sets, at the top level, in <code class="docutils literal notranslate"><span class="pre">stage_sampling.reasoner</span></code> or in <code class="docutils literal notranslate"><span class="pre">stage_params.reasoner</span></code>, applies to every decision. An SDK request sets a top level field by giving it a value other than its default, as on the native chat stage. Length and stop settings never apply to decisions, since the decision format bounds their length. Chat media and generation <code class="docutils literal notranslate"><span class="pre">image_path</span></code> and <code class="docutils literal notranslate"><span class="pre">video_path</span></code> options follow <code class="docutils literal notranslate"><span class="pre">--allowed-local-media-path</span></code> and <code class="docutils literal notranslate"><span class="pre">--allowed-media-domain</span></code> and are refused with 400 before any model work when the policy refuses them. Each Reasoner turn sends the whole conversation again, with the client’s chat media and every image and video generated so far, so the Reasoner reads them again on every turn. Generated media travel inline from the orchestrator to the Reasoner stage: with eight videos at the 8 MiB inline limit, the ninth Reasoner turn carries about 89.5 MB and one request relays about 402.7 MB to the Reasoner in total. Client chat media are fetched again on every turn.</p>
+<p data-eq="16">A local image or video in the chat, named by a path or a file URI, must be a regular file of at most <code class="docutils literal notranslate"><span class="pre">media_url_max_file_size_mb</span></code> MiB (64 by default), the same limit that applies to media the engine downloads. A larger file fails the request. To accept larger files, raise <code class="docutils literal notranslate"><span class="pre">stages.reasoner.engine.media_url_max_file_size_mb</span></code>; the new value also applies to downloaded media.</p>
+<p data-eq="17">The orchestrator bounds each request under <code class="docutils literal notranslate"><span class="pre">stages.orchestrator.factory</span></code>: <code class="docutils literal notranslate"><span class="pre">max_dispatches</span></code> (17, eight generations and the Reasoner turns around them), <code class="docutils literal notranslate"><span class="pre">max_outputs</span></code> (17), <code class="docutils literal notranslate"><span class="pre">max_active</span></code> (32 requests at once, which also caps admission, so excess requests get 503), <code class="docutils literal notranslate"><span class="pre">max_retained_bytes</span></code> (128 MiB) and <code class="docutils literal notranslate"><span class="pre">timeout_s</span></code> (3600). A request may retain up to <code class="docutils literal notranslate"><span class="pre">max_retained_bytes</span></code> of host memory in the orchestrator process, so 32 active requests hold at most 4 GiB. <code class="docutils literal notranslate"><span class="pre">max_active</span></code> bounds that memory and Reasoner concurrency. Generation capacity follows the measured generation time instead: the generation stage serves one request at a time, the oldest request first, and the orchestrator plans for every active request the generations it may still run so that each ends before its deadline at the longest generation and Reasoner turn times measured in the last <code class="docutils literal notranslate"><span class="pre">timeout_s</span></code>, a queued generation at the longest time of its modality. A new request plans as many of its eight generations as end before its deadline behind the generations planned for the active requests, and is refused with 503 when they leave it fewer than an idle server would. When a longer time is measured, including the first one after startup, the orchestrator plans again in the generation stage’s order. A request left without a planned generation is offered only a final answer, and a generation it already chose returns to the Reasoner as a receipt saying no time is left. A request that cannot finish even its queued generation and a final answer, with that generation at the shortest time measured for its modality, fails at once with 503 and a message saying why and that it can be retried later, and its generation is cancelled, instead of failing when <code class="docutils literal notranslate"><span class="pre">timeout_s</span></code> passes. A queued generation that fits only at that shortest time keeps its place, since the longest time of its modality may come from a longer generation of another request. A request whose plan was lowered gets a generation back when the requests after it keep theirs. Before the first generation after startup nothing is measured, so requests are admitted and the plan at the first measurement settles them, unless that first generation alone outlasts <code class="docutils literal notranslate"><span class="pre">timeout_s</span></code>. The largest output 17 dispatches can produce, eight videos at the 8 MiB inline limit and their turns with answers up to 8192 characters and prompts up to 4096, takes about 87 MiB, and the rest bounds the client’s chat history. An answer longer than 8192 characters or a prompt longer than 4096 exceeds these server limits and fails the request with a server error. A request whose history leaves too little room is refused with 400 before any turn. Configuration loading refuses a <code class="docutils literal notranslate"><span class="pre">max_retained_bytes</span></code> or <code class="docutils literal notranslate"><span class="pre">max_outputs</span></code> that cannot hold the largest output of <code class="docutils literal notranslate"><span class="pre">max_dispatches</span></code>. A request that outlives <code class="docutils literal notranslate"><span class="pre">timeout_s</span></code> fails with an error naming it. A non-streaming request returns the status as its HTTP status. A streaming request has already received HTTP 200, so its error carries the status as <code class="docutils literal notranslate"><span class="pre">code</span></code>. Use a fresh request ID for every request, and close unfinished SDK iterators so the request is aborted.</p>
+</section>
+<section id="h-direct-generation">
+<h2 data-eq="18">Direct generation</h2>
+<p data-eq="19">For native generation without interleaving, change <code class="docutils literal notranslate"><span class="pre">config_cls</span></code> to <code class="docutils literal notranslate"><span class="pre">Cosmos3PipelineConfig</span></code>. This uses visible GPU 0 and serves the native image, video and action routes described in <a class="reference internal" href="../../../basic_usage/native_media_routes.html"><span class="std std-doc">native media routes</span></a>. SDK generation returns caller-owned saved files. Actions are served by the native action route.</p>
+<p data-eq="20">The Policy-DROID checkpoint uses <code class="docutils literal notranslate"><span class="pre">raw_action_dim=8</span></code> in the joint position action space, as NVIDIA’s reference policy server does. Match observation layout, units and normalization to the checkpoint.</p>
+</section>
+<section id="h-intel-xpu">
+<h2 data-eq="21">Intel XPU</h2>
+<p data-eq="22">On Intel GPUs, first follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html"><span class="std std-doc">Intel XPU installation instructions</span></a>. The configurations above need no other change: both stages take an XPU memory default, because the resident placement this checkpoint asks for needs more device memory than the Intel cards serving it today hold. The generation stage streams the DiT layer by layer, which native SGLang selects on CUDA only; on a card large enough to hold the DiT resident, <code class="docutils literal notranslate"><span class="pre">layerwise_offload_components:</span> <span class="pre">null</span></code> under <code class="docutils literal notranslate"><span class="pre">stages.generation.factory.server_args_overrides</span></code> in the config file clears the selection. The Reasoner stage carries a <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> of 0.80, because native’s own automatic fraction of 0.591 leaves no room for the KV cache once the 16.33 GiB understanding tower has loaded. Set <code class="docutils literal notranslate"><span class="pre">stages.reasoner.gpu_memory_fraction</span></code> to another budget, or to <code class="docutils literal notranslate"><span class="pre">null</span></code> for native’s automatic fraction; an <code class="docutils literal notranslate"><span class="pre">engine.mem_fraction_static</span></code> entry wins over the budget as on every engine stage.</p>
+<p data-eq="23">Measured on one Intel Arc Pro B60 per stage (23.91 GiB each), at the default 35 denoising steps, with the checkpoint on a local disk:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="24"><th class="head"><p>Workflow</p></th>
+<th class="head"><p>Request</p></th>
+<th class="head"><p>Time</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="25"><td><p>Interleaved</p></td>
+<td><p>image generation and its understanding turn, 640x640</p></td>
+<td><p>45.5 s</p></td>
+</tr>
+<tr class="row-odd" data-eq="26"><td><p>Interleaved</p></td>
+<td><p>video generation and its understanding turn, 480x480, 17 frames</p></td>
+<td><p>47.0 s</p></td>
+</tr>
+<tr class="row-even" data-eq="27"><td><p>Interleaved</p></td>
+<td><p>two generations and three understanding turns, 640x640</p></td>
+<td><p>75.3 s</p></td>
+</tr>
+<tr class="row-odd" data-eq="28"><td><p>Interleaved</p></td>
+<td><p>two requests at once, 640x640 each</p></td>
+<td><p>72.9 s for both</p></td>
+</tr>
+<tr class="row-even" data-eq="29"><td><p>Direct</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/images/generations</span></code>, 640x640</p></td>
+<td><p>31.9 s, 5.56 GiB peak</p></td>
+</tr>
+<tr class="row-odd" data-eq="30"><td><p>Direct</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/videos</span></code>, 480x480, 17 frames</p></td>
+<td><p>39 s</p></td>
+</tr>
+<tr class="row-even" data-eq="31"><td><p>Direct</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/actions/generations</span></code>, inverse dynamics, 16 steps of 9 channels</p></td>
+<td><p>18.2 s</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="32">The generation stage holds about 26 GiB of pinned host memory for the streamed DiT, so leave that much host memory per generation stage. Seeded image generation repeats byte for byte across requests on one server. Audiovisual generation is untested on Intel GPUs, as are the action routes of the Policy-DROID checkpoint; <code class="docutils literal notranslate"><span class="pre">action_mode</span></code> <code class="docutils literal notranslate"><span class="pre">forward_dynamics</span></code> interleaving works with a <code class="docutils literal notranslate"><span class="pre">domain_name</span></code> the checkpoint knows.</p>
+</section>
+<section id="h-intel-cpu">
+<h2 class="mk mk-add" data-mk="h-21671">Intel CPU</h2>
+<p class="mk mk-add" data-mk="h-21690">Follow the <a class="reference internal" href="../../../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation guide</span></a>. The Docker image is ready as built. A manual install also needs the <a class="reference internal" href="../../../other_platforms/installation_cpu.html#preload"><span class="std std-ref">tcmalloc and Intel OpenMP preload</span></a> and SGLang’s diffusion dependencies, installed from the <code class="docutils literal notranslate"><span class="pre">python</span></code> directory of the SGLang checkout:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-22313"><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span><span class="s2">".[diffusion]"</span><span class="w"> </span>--no-build-isolation<span class="w"> </span>--extra-index-url<span class="w"> </span>https://download.pytorch.org/whl/cpu
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-22645">The configurations above work unchanged. The interleaved configuration runs two engines. Give each stage half the cores of one socket, here on a Xeon 6980P (<code class="docutils literal notranslate"><span class="pre">lscpu</span> <span class="pre">-e</span></code> shows your core numbers):</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-23007"><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>cosmos3.yaml<span class="w"> </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span>--model-name<span class="w"> </span>cosmos3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--reasoner.env.SGLANG_CPU_OMP_THREADS_BIND<span class="w"> </span><span class="m">0</span>-63<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--generation.env.SGLANG_CPU_OMP_THREADS_BIND<span class="w"> </span><span class="m">64</span>-127
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-23842">Without the core lists both stages start on <a class="reference internal" href="../../../other_platforms/installation_cpu.html#numa"><span class="std std-ref">one NUMA node</span></a> and share all its cores, which is slower: 42 to 44 s instead of 28.5 to 30.1 s for an image and 101 to 112 s instead of 74.6 to 77.8 s for a video. The single-stage configurations need no core list. Keep other jobs off the cores you use.</p>
+<p class="mk mk-add" data-mk="h-24265">The Reasoner and the generation stage are the same native SGLang runtimes as on a GPU, in bf16 with AMX attention and AMX linears. Two things differ on CPU:</p>
+<ul class="simple">
+<li><p class="mk mk-add" data-mk="h-24453">The Reasoner’s KV pool is capped at 262,144 tokens, one request at the full context, which takes 36 GiB. Set <code class="docutils literal notranslate"><span class="pre">--reasoner.engine.max_total_tokens</span></code> for another size. <code class="docutils literal notranslate"><span class="pre">null</span></code> returns to native’s own sizing, which takes a share of all free host memory.</p></li>
+<li><p class="mk mk-add" data-mk="h-24863">The generation worker loads a second plugin, <code class="docutils literal notranslate"><span class="pre">omni_cosmos3_cpu</span></code>, that keeps the timestep and latent projections out of AMX packing, because SGLang 1.0.0 casts them after packing. If <code class="docutils literal notranslate"><span class="pre">SGLANG_PLUGINS</span></code> is set, it must list <code class="docutils literal notranslate"><span class="pre">omni_cosmos3_cpu</span></code> as well, or the stage refuses to start.</p></li>
+</ul>
+<p class="mk mk-add" data-mk="h-25379">Measured on a Xeon 6980P (128 cores per socket, 1 TB) with PyTorch 2.14.0+cpu and SGLang 1.0.0, at the default 35 denoising steps on an otherwise idle socket. Interleaved rows use the launch above; direct and text rows use the whole socket:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="mk mk-add row-odd" data-mk="h-25701"><th class="head"><p>Workflow</p></th>
+<th class="head"><p>Request</p></th>
+<th class="head"><p>Time</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="mk mk-add row-even" data-mk="h-25853"><td><p>Interleaved</p></td>
+<td><p>image generation and its understanding turn, 640x640</p></td>
+<td><p>28.5 to 30.1 s</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-26008"><td><p>Interleaved</p></td>
+<td><p>video generation and its understanding turn, 480x480, 17 frames</p></td>
+<td><p>74.6 to 77.8 s</p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-26173"><td><p>Interleaved</p></td>
+<td><p>two generations and three understanding turns, 640x640</p></td>
+<td><p>75.0 s</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-26322"><td><p>Interleaved</p></td>
+<td><p>two requests at once, 640x640 each</p></td>
+<td><p>68.1 s for both</p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-26459"><td><p>Direct</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/images/generations</span></code>, 640x640</p></td>
+<td><p>28 s</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-26653"><td><p>Direct</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/videos</span></code>, 480x480, 17 frames</p></td>
+<td><p>52 to 53 s</p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-26851"><td><p>Direct</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/actions/generations</span></code>, inverse dynamics, 16 steps of 9 channels</p></td>
+<td><p>43 to 45 s</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-27085"><td><p>Text</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code>, 128 tokens</p></td>
+<td><p>first token 0.4 to 0.5 s, 4.8 to 6.1 tokens/s</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="mk mk-add" data-mk="h-27343">At peak the Reasoner stage held 56 GiB of host memory and the generation stage 64 GiB. Seeded image generation repeats byte for byte across requests.</p>
+<p class="mk mk-add" data-mk="h-27500">The orchestrator plans each request against the longest generation it has measured, so slow generations fill its 3600 s deadline sooner than on a GPU and a further request gets 503. Raise <code class="docutils literal notranslate"><span class="pre">stages.orchestrator.factory.timeout_s</span></code> in the config file to queue more.</p>
+<p class="mk mk-add" data-mk="h-27842">Audiovisual generation, <code class="docutils literal notranslate"><span class="pre">forward_dynamics</span></code>, the Policy-DROID checkpoint, <code class="docutils literal notranslate"><span class="pre">tp_size</span></code> above 1 and CPUs without AMX are untested here.</p>
+</section>
+<section id="h-reusing-the-serving-pipeline">
+<h2 data-eq="33">Reusing the serving pipeline</h2>
+<p data-eq="34">The interleaving controller is model agnostic. Another unified model implements <code class="docutils literal notranslate"><span class="pre">UMMAdapter</span></code> from <code class="docutils literal notranslate"><span class="pre">sglang_omni.pipeline.umm</span></code> with <code class="docutils literal notranslate"><span class="pre">start</span></code>, <code class="docutils literal notranslate"><span class="pre">advance</span></code>, <code class="docutils literal notranslate"><span class="pre">usage</span></code> and <code class="docutils literal notranslate"><span class="pre">close</span></code>, and subclasses <code class="docutils literal notranslate"><span class="pre">UMMPipelineConfig</span></code>, as <code class="docutils literal notranslate"><span class="pre">Cosmos3UMMAdapter</span></code> and <code class="docutils literal notranslate"><span class="pre">Cosmos3UMMPipelineConfig</span></code> do. Keep prompts, decision formats, media conversion and modality rules in the adapter. The developer reference describes the controller contract.</p>
+<p data-eq="35">Qualify generated bytes in the following understanding turn, cancellation, deadlines and native ownership before enabling a new model. Interface reuse does not establish checkpoint quality or performance.</p>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>
