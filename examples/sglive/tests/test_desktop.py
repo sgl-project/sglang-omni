@@ -10828,6 +10828,60 @@ def test_a_count_in_the_name_of_another_control_is_not_stuck(
     assert (events[-1].get("status") == "stuck") is not listed
 
 
+@pytest.mark.parametrize("rows", [1, 2, 12])
+def test_small_changes_on_different_rows_with_the_same_name(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop, rows: int
+) -> None:
+    """Opening different messages from one sender was stopped as a loop after ten clicks."""
+
+    class Inbox(ButtonDesktop):
+        async def elements(self, target) -> list[dict]:
+            return [
+                {
+                    "role": "row",
+                    "name": "Campus",
+                    "rect": (0, y, 600, y + 60),
+                    "element": f"Course {number}",
+                }
+                for number, y in enumerate(range(0, 720, 60), 1)
+            ]
+
+        async def act(self, target, action, control=None, **kwargs) -> None:
+            self.actions.append(control["element"])
+
+        async def screenshot(self, *, target=None) -> bytes:
+            image = Image.new("RGB", target.image_size, "white")
+            text = (
+                f"{self.actions[-1]} - view {len(self.actions)}"
+                if self.actions
+                else "Inbox"
+            )
+            ImageDraw.Draw(image).text(
+                (400, 20), text, "black", ImageFont.load_default(24)
+            )
+            buffer = io.BytesIO()
+            image.save(buffer, "PNG")
+            return buffer.getvalue()
+
+    page = Inbox()
+
+    async def deltas(self, client, image, text):
+        if len(page.actions) < 12:
+            yield f"click #{len(page.actions) % rows + 1}\n"
+        else:
+            yield "done viewed"
+
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    emit = AsyncMock()
+    runner = Executor("", "local", Tabs([page]), emit, AsyncMock())
+    runner.may_act.set()
+    asyncio.run(runner.run("Read the course notices from Campus"))
+    count = 12 if rows == 12 else executor.SMALL_CHANGE_REPEATS
+    assert page.actions == [f"Course {index % rows + 1}" for index in range(count)]
+    assert emit.await_args.args[0]["status"] == ("completed" if rows == 12 else "stuck")
+
+
 @pytest.mark.parametrize("total", [3, 7])
 @pytest.mark.parametrize(
     "mode", ["counter", "renumber", "no_handle", "resize", "shift"]

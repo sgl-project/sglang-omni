@@ -1141,6 +1141,18 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         screen_action_history_indices[-SMALL_CHANGE_REPEATS:]
                     )
                 )
+                if only_small and MACOS:
+                    recent_clicks = [
+                        metric.action
+                        for metric in self.metrics[-SMALL_CHANGE_REPEATS:]
+                        if metric.action["action"] == "click"
+                    ]
+                    only_small = len(recent_clicks) < SMALL_CHANGE_REPEATS or any(
+                        same_action(first, second)
+                        for first, second in itertools.combinations(recent_clicks, 2)
+                    )
+                else:
+                    pass
                 # Note (Wilson Zheng): after a click and a wait the note goes to the wait, so the click never reads NO EFFECT; one click was repeated 22 times.
                 rounds = [
                     history_parts(history[index])[0]
