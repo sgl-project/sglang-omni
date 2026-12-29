@@ -82,12 +82,18 @@ func (a *app) commands() []command {
 		cmds = append(cmds, command{id: id, group: group, title: title, en: en, keys: keys, run: run, enabled: enabled})
 	}
 	for _, p := range pages { // every sidebar page (shell_pages.go navGroups)
+		if p.path == settingsPath {
+			continue // added below with its directory shortcut
+		}
 		if !a.pageHidden(p.path) {
 			add("go"+p.path, nav, pageTitle(p.path), p.title, pageKeys(p.path), true, func() { a.navigate(p.path) })
 		}
 	}
 	add("go/settings", nav, i18n.T("Settings"), "Settings", "⌘,", true, func() { a.navigate("/settings") })
 	for _, s := range settingsSections(a.prefs.Features) {
+		if _, moved := movedPaths[settingsPath+"/"+s.id]; moved {
+			continue // the top-level feature page already has its command
+		}
 		id := "go/settings/" + s.id
 		switch s.id {
 		case "models":
@@ -329,12 +335,9 @@ func (a *app) openURL(raw string) {
 	switch sec := section(path); {
 	case path == "/dictionary/profile":
 		a.switchDictionaryProfileByName(u.Query().Get("name"))
-	case slices.ContainsFunc(pages, func(p navPage) bool { return p.path == sec }): // every page
+	case sec != settingsPath && slices.ContainsFunc(pages, func(p navPage) bool { return p.path == sec }): // every page
 		a.navigate(sec)
-	case sec == "/settings":
-		if path == "/settings" {
-			path = "/settings/" + a.lastSettings
-		}
+	case sec == settingsPath:
 		a.navigate(path)
 	default:
 		a.toast(i18n.T("Unknown link: %s", raw))

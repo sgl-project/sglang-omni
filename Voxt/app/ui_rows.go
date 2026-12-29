@@ -79,7 +79,7 @@ func sectionTitle(c *ui.Context, title string) {
 
 func sectionTitleText(c *ui.Context, title string) ui.Element {
 	t := c.Theme()
-	return settingsName(c, title).FontWeight(600).TextColor(tok(t).Ink(.55))
+	return settingsName(c, title).FontWeight(600).TextColor(tok(t).Text2)
 }
 
 // sectionTitleTip is sectionTitle with a ⓘ beside it: the margin goes on

@@ -322,6 +322,10 @@ func scrollSettingsToText(tt *ui.Tester, s string) {
 	frames(tt)
 	r, ok := tt.Find(s)
 	anchor, anchored := tt.Find(i18n.T("Find in settings"))
+	if !anchored {
+		scrollToText(tt, s) // a top-level feature page has no Settings search field
+		return
+	}
 	if ok && anchored {
 		y := anchor.Y + anchor.H + 100
 		tt.Scroll(anchor.X+anchor.W/2, y, 0, r.Y-y)

@@ -31,11 +31,12 @@ type settingsForm struct {
 
 	// loginIs is whether macOS opens VoxtNew at login, as last read or
 	// set: the setting changes it only when they differ.
-	loginIs     bool
-	search      string
-	searchFocus bool
-	find        finder // Return steps through the matches (find_marks.go)
-	findN       int    // the matches the section and its global results showed last
+	loginIs         bool
+	search          string
+	searchFocus     bool
+	catalogSelected string // the Settings directory's keyboard selection
+	find            finder // Return steps through the matches (find_marks.go)
+	findN           int    // the matches the section and its global results showed last
 }
 
 // settingsSectionIcon is a settings section's icon.
@@ -127,8 +128,7 @@ type settingsDialogLocalUI struct {
 	AppRules      *appEnhancementLocalUI
 }
 
-// settingsPage is Settings (⌘,): a page over the one shown before, its
-// sections in a column on its left.
+// settingsPage is a non-feature Settings section in the content area.
 func settingsPage(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
 	if local.Storage != nil && (!state.Open || state.Storage == nil) {
 		local.Storage.clearTransferPassword()
@@ -139,7 +139,6 @@ func settingsPage(c *ui.Context, state settingsDialogViewState, actions settings
 	if c.Shortcut(ui.Cmd, ui.KeyF) {
 		local.Form.searchFocus = true
 	}
-	t := c.Theme()
 	local.Router.View(c, func(r *ui.Route) {
 		title, sectionEn := "", ""
 		id := ""
@@ -164,42 +163,107 @@ func settingsPage(c *ui.Context, state settingsDialogViewState, actions settings
 				*local.Open = false
 			}
 		})
-		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			// The section's name matching shows it whole; else its rows that match.
-			query := f.search
-			if settingsTextMatches(query, title, sectionEn) {
-				query = ""
-			}
-			scrollContext := c
-			if state.Storage != nil && state.Storage.Transfer != nil && state.Storage.Transfer.Expanded {
-				query = ""
-				if state.Storage.Transfer.Review {
-					scrollContext = c.Key("st-transfer-review")
-				}
-			}
-			ui.Scroll(scrollContext).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(px(t, settingsContentMaxW+2*pagePadX)).AlignSelf(ui.Center).Padding(px(t, 22), px(t, pagePadX), px(t, 40)).Children(func() {
-					settingsSearchQuery, settingsSearchHits = query, 0
-					settingsFind.query, settingsFind.n, settingsFind.cur, settingsFind.reveal = fq, 0, f.find.cur, moved
-					body := ui.Column(c).Gap(px(t, groupGap))
-					body.Children(func() { settingsSection(c, r, state, actions, local) })
-					settingsSearchQuery, settingsFind.query = "", ""
-					if query != "" && settingsSearchHits == 0 { // its other parts (lists, cards) do not match either
-						body.Invisible().Height(0)
-						caption(c, i18n.T("Nothing in this section matches your search."))
-					}
-					settingsGlobalSearchResults(c, state, actions, local)
-					if settingsFind.n != f.findN {
-						f.findN = settingsFind.n
-						c.AnimationFrame() // the count over the section shows it
-					}
-				})
-			})
+		// The section's name matching shows it whole; else its rows that match.
+		query := f.search
+		if settingsTextMatches(query, title, sectionEn) {
+			query = ""
+		}
+		settingsScroll(c, state, actions, local, query, fq, f.find.cur, f.findN, moved, func() {
+			settingsSection(c, r, state, actions, local)
 		})
 	}).Grow(1).MinHeight(0)
 }
 
-// settingsGroups are the sections' groups in the settings' column.
+// featureSettingsPage is a feature's ordinary top-level page. It reuses the
+// same section body as Settings, but has no Settings search, close, or back
+// chrome of its own.
+func featureSettingsPage(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
+	id := strings.TrimPrefix(state.Path, "/")
+	title := ""
+	for _, section := range state.Sections {
+		if section.ID == id {
+			title = section.Title
+			break
+		}
+	}
+	topBar(c, title, settingsSectionNote(id), nil)
+	settingsScroll(c, state, actions, local, "", "", 0, 0, false, func() {
+		settingsSectionContent(c, id, state, actions, local)
+	})
+}
+
+// settingsScroll is the one scrollable body used by Settings sections and
+// top-level feature pages. body draws the section's existing controls.
+func settingsScroll(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI, query, fq string, findCur, findN int, moved bool, body func()) {
+	t := c.Theme()
+	f := local.Form
+	ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+		scrollContext := c
+		if state.Storage != nil && state.Storage.Transfer != nil && state.Storage.Transfer.Expanded {
+			query = ""
+			if state.Storage.Transfer.Review {
+				scrollContext = c.Key("st-transfer-review")
+			}
+		}
+		ui.Scroll(scrollContext).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(px(t, settingsContentMaxW+2*pagePadX)).AlignSelf(ui.Center).Padding(px(t, 22), px(t, pagePadX), px(t, 40)).Children(func() {
+				settingsSearchQuery, settingsSearchHits = query, 0
+				settingsFind.query, settingsFind.n, settingsFind.cur, settingsFind.reveal = fq, 0, findCur, moved
+				column := ui.Column(c).Gap(px(t, groupGap))
+				column.Children(body)
+				settingsSearchQuery, settingsFind.query = "", ""
+				if query != "" && settingsSearchHits == 0 { // its other parts (lists, cards) do not match either
+					column.Invisible().Height(0)
+					caption(c, i18n.T("Nothing in this section matches your search."))
+				}
+				settingsGlobalSearchResults(c, state, actions, local)
+				if settingsFind.n != f.findN {
+					f.findN = settingsFind.n
+					c.AnimationFrame() // the count over the section shows it
+				}
+			})
+		})
+	})
+}
+
+// settingsCatalogPage is Settings (⌘,): a grouped directory in the content
+// area. Feature pages are deliberately not repeated in this directory.
+func settingsCatalogPage(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
+	topBar(c, i18n.T("Settings"), "", nil)
+	t := c.Theme()
+	k := tok(t)
+	selected := &local.Form.catalogSelected
+	ui.Column(c).Grow(1).MinHeight(0).Padding(px(t, 22), px(t, pagePadX), px(t, 40)).Children(func() {
+		ui.Sidebar(c, selected, func() {
+			for _, group := range settingsGroups() {
+				rows := func() {
+					for _, id := range group.ids {
+						for _, section := range state.Sections {
+							if section.ID != id {
+								continue
+							}
+							path := settingsPath + "/" + id
+							item := ui.SidebarItem(c, path, settingsSectionIcon(id).Get(path == *selected), section.Title)
+							if path == *selected {
+								item.Background(k.Pressed).FontWeight(600)
+							}
+						}
+					}
+				}
+				if group.title == "" {
+					rows()
+					continue
+				}
+				ui.SidebarSection(c, group.title, nil, rows)
+			}
+		}).Grow(1).MinHeight(0).Background(ui.Transparent).Label(i18n.T("Settings")).OnChange(func() {
+			actions.navigate(*selected)
+		})
+	})
+}
+
+// settingsGroups are the groups in the Settings directory. Feature pages
+// have their own top-level destinations, so they are not repeated here.
 func settingsGroups() []struct {
 	title string
 	ids   []string
@@ -209,7 +273,6 @@ func settingsGroups() []struct {
 		ids   []string
 	}{
 		{"", []string{"general", "shortcuts", "languages", "appearance"}},
-		{i18n.T("Features"), []string{"transcribe", "translate", "rewrite", "meetings", labTasks, "sglive"}},
 		{i18n.T("ASR and LLM"), []string{"how-it-works", "audio", "models", "app-enhancement", "experiments"}},
 		{i18n.T("Your data"), []string{"privacy", "storage"}},
 		{i18n.Platform("This Mac", "This PC"), []string{"permissions", "about"}},
@@ -261,37 +324,6 @@ func settingsSectionNote(id string) string {
 		return i18n.T("Updates and help")
 	}
 	return ""
-}
-
-// settingsSidebarGroups replaces the app's sidebar with the way back and
-// the settings sections, in the same groups and rows as the main sidebar.
-func settingsSidebarGroups(translator *i18n.Translator, sections []settingsSectionCatalogEntry, settingsPath, appPath string) []navGroupViewState {
-	titles := map[string]string{}
-	for _, section := range sections {
-		titles[section.id] = section.title
-	}
-	cur := strings.TrimPrefix(settingsPath, "/")
-	cur, _, _ = strings.Cut(cur, "/")
-	if cur == "language-models" {
-		cur = "models"
-	}
-	groups := []navGroupViewState{{Pages: []navPageViewState{{Path: appPath, Title: translator.T("Back")}}}}
-	for _, group := range settingsGroups() {
-		items := navGroupViewState{ID: "settings-" + group.ids[0], Title: group.title}
-		for _, id := range group.ids {
-			title := titles[id]
-			if title == "" {
-				continue
-			}
-			items.Pages = append(items.Pages, navPageViewState{
-				Path: "/settings/" + id, Title: title, Selected: cur == id,
-			})
-		}
-		if len(items.Pages) > 0 {
-			groups = append(groups, items)
-		}
-	}
-	return groups
 }
 
 // settingsContentMaxW is the widest a section's settings read.
@@ -360,7 +392,7 @@ func settingsSectionContent(c *ui.Context, id string, state settingsDialogViewSt
 	case "sglive":
 		sgliveSection(c, *state.SGLive, actions)
 	case "appearance":
-		appearanceSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI)
+		appearanceSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI, local.Form.ovStyle.opacity)
 		font := ""
 		if state.Overlay != nil {
 			overlaySettings(c, *state.Overlay, actions, &local.Form.ovStyle)

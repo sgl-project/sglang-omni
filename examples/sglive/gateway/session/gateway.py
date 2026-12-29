@@ -40,7 +40,7 @@ from gateway.session.options import (
 from gateway.session.phrases import is_stop
 from gateway.session.progress import TaskProgress
 from gateway.session.questions import Questions
-from gateway.session.routing import Routing
+from gateway.session.routing import Routing, WaitingRequest
 from gateway.session.speech import (
     LISTEN_PREFILL,
     NOISE_WINDOW_CHUNKS,
@@ -190,12 +190,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # What the task did, without the actions that failed.
         self.task_steps: list[dict[str, object]] = []
         # Requests heard during a task that have nothing to do with it, and the one the user was asked about last.
-        self.waiting: collections.deque[str] = collections.deque(
+        self.waiting: collections.deque[WaitingRequest] = collections.deque(
             maxlen=WAITING_REQUESTS
         )
-        self.offer: tuple[str, float] | None = None
+        self.offer: tuple[WaitingRequest, float] | None = None
         # The question that was open when the user began to speak: a yes to anything else must not start a request.
-        self.speech_offer: tuple[str, float] | None = None
+        self.speech_offer: tuple[WaitingRequest, float] | None = None
         self.pending: asyncio.Task | None = None
         self.checking_stop = False
         # The language of the native bar, for what the user reads there when a request fails.
@@ -571,6 +571,13 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 await self.tts.speak(
                     speech_text, kind, confirmation=self.pending_confirm
                 )
+            elif kind == "question" and "id" in event and not event.get("resume"):
+                if event["id"] == self.current_question_id():
+                    await self.tts.speak(
+                        speech_text, kind, question=self.pending_question
+                    )
+                else:
+                    pass
             else:
                 await self.tts.speak(speech_text, kind)
 

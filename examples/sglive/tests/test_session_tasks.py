@@ -740,6 +740,88 @@ def test_a_page_cannot_approve_what_it_asks_for(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "active, timing", [(1, "before"), (2, "before"), (2, "speaking"), (1, "finishing")]
+)
+def test_switch_to_tab_after_a_detail_closes_before_the_next_preview(
+    monkeypatch: pytest.MonkeyPatch, active: int, timing: str
+) -> None:
+    """A numbered switch still targeted a closed tab until the next preview."""
+
+    async def run() -> None:
+        content = '<a target="_blank" href="about:blank">Details</a>'
+        async with session(content) as (gateway, client, page):
+            tabs = gateway.tabs
+            tabs.watch(page.context)
+            for _ in range(2):
+                await ask(gateway, "switch to tab 1")
+                async with page.expect_popup() as opening:
+                    await page.locator("a").click()
+                detail = await opening.value
+                await detail.set_content("<title>Details</title>")
+                async with asyncio.timeout(5):
+                    while detail not in tabs.opened:
+                        await asyncio.sleep(0)
+                tabs.follow()
+            first, second = tabs.pages[1:]
+            await ask(gateway, f"switch to tab {active}")
+            if timing == "finishing":
+                switch = None
+
+                def on_answer(event: dict) -> None:
+                    nonlocal switch
+                    if event["type"] == "done" and switch is None:
+                        gateway.start_text("switch to tab 2", 0)
+                        switch = gateway.pending
+                    else:
+                        pass
+
+                async def judge(*args) -> str:
+                    await first.close()
+                    await original
+                    return "other"
+
+                async def route(http, url, model, text, *args, **kwargs) -> dict:
+                    return router.instant(text) or {"action": "look"}
+
+                script_models(monkeypatch, AsyncMock(return_value="done Catalog"))
+                monkeypatch.setattr(routing, "route_request", route)
+                monkeypatch.setattr(routing, "judge_for_task", judge)
+                gateway.observer = on_answer
+                gateway.start_text("Read the catalog title", 0)
+                original = gateway.pending
+                await asyncio.wait_for(original, timeout=5)
+                await asyncio.wait_for(switch, timeout=5)
+                assert first.is_closed()
+            elif timing == "speaking":
+                routed = asyncio.Event()
+
+                def observe(event: dict) -> None:
+                    if event["type"] == "routing_timing":
+                        routed.set()
+                    else:
+                        pass
+
+                gateway.observer = observe
+                gateway.transcribe = AsyncMock(return_value="切换到第二个标签页")
+                await gateway.on_mic(array("h", [2000] * 2048).tobytes())
+                for _ in range(2):
+                    await gateway.on_mic(bytes(4096))
+                await asyncio.wait_for(routed.wait(), timeout=5)
+                await first.close()
+                pending = gateway.pending
+                for _ in range(4):
+                    await gateway.on_mic(bytes(4096))
+                await asyncio.wait_for(pending, timeout=5)
+            else:
+                await first.close()
+                await ask(gateway, "switch to tab 2")
+            assert client.of("error") == []
+            assert tabs.index == 1 and tabs.page is second
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("index", [0, 3])
 def test_a_switch_to_a_missing_tab_is_answered_from_the_screen(
     monkeypatch: pytest.MonkeyPatch, index: int
@@ -3018,6 +3100,51 @@ def test_browser_dictation_retries_focus_after_navigation(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("typed_request", [True, False])
+def test_waiting_request_keeps_its_input_source(
+    monkeypatch: pytest.MonkeyPatch, typed_request: bool
+) -> None:
+    """A spoken yes labeled typed names as misheard, and a typed yes hid speech guidance."""
+    request = "Read the status of sGLive-CoreX"
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def submit(words: str, typed: bool) -> None:
+                if typed:
+                    await ask(gateway, words)
+                else:
+                    gateway.transcribe = AsyncMock(return_value=words)
+                    await hear(gateway)
+                    await gateway.pending
+
+            async def reply(prompt: str, step: int) -> str:
+                if 'now says: "Read the clock"' in prompt:
+                    await submit(request, typed_request)
+                    return "done 14:25"
+                else:
+                    assert f'The user now says: "{request}"' in prompt
+                    return (
+                        "done speech"
+                        if "(Speech transcript;" in prompt
+                        else "done text"
+                    )
+
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(
+                routing, "judge_for_task", AsyncMock(return_value="other")
+            )
+            await ask(gateway, "Read the clock")
+            assert request in client.of("done")[-1]["answer"]
+            await submit("yes", not typed_request)
+            assert client.of("task")[-1]["text"] == request
+            assert client.of("done")[-1]["answer"] == (
+                "text" if typed_request else "speech"
+            )
+
+    asyncio.run(run())
+
+
 def test_every_waiting_request_is_asked_about(monkeypatch: pytest.MonkeyPatch) -> None:
     """Starting the first one used to drop the others."""
 
@@ -3026,7 +3153,10 @@ def test_every_waiting_request_is_asked_about(monkeypatch: pytest.MonkeyPatch) -
 
             async def reply(prompt: str, step: int) -> str:
                 if 'now says: "press"' in prompt and step == 1:
-                    gateway.waiting.extend(["放首歌", "截个屏", "查天气"])
+                    gateway.waiting.extend(
+                        routing.WaitingRequest(text, from_text=False)
+                        for text in ("放首歌", "截个屏", "查天气")
+                    )
                 else:
                     pass
                 return "done ok"
@@ -3061,7 +3191,7 @@ def test_a_yes_said_before_the_question_starts_nothing(
                 return "好的"
 
             gateway.transcribe = transcribe
-            gateway.waiting.append("放首歌")
+            gateway.waiting.append(routing.WaitingRequest("放首歌", from_text=False))
             await hear(gateway)
             gateway.with_offer("Done.")
             asked.set()
@@ -3199,11 +3329,13 @@ def test_every_change_keeps_the_first_request(monkeypatch: pytest.MonkeyPatch) -
 def test_a_stop_forgets_the_requests_that_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     async def run() -> None:
         async with session(STEPS_PAGE) as (gateway, client, page):
-            gateway.waiting.append("放首歌")
+            gateway.waiting.append(routing.WaitingRequest("放首歌", from_text=False))
             assert "放首歌" in gateway.with_offer("Done.")
-            gateway.waiting.append("截个屏")
+            gateway.waiting.append(routing.WaitingRequest("截个屏", from_text=False))
             gateway.speech_offer = gateway.offer
-            assert gateway.accepted_offer("确认") == "放首歌"
+            assert gateway.accepted_offer("确认") == routing.WaitingRequest(
+                "放首歌", from_text=False
+            )
             await gateway.stop("voice")
             assert not gateway.waiting and gateway.accepted_offer("确认") is None
 
