@@ -71,6 +71,23 @@ func TestHomeHeatmapsStayCompact(t *testing.T) {
 	}
 }
 
+// TestHomeSummaryHeatmapStaysNineCells: the deck's 12pt cap must not enlarge
+// the summary card's original squares or push them out of the days tile.
+func TestHomeSummaryHeatmapStaysNineCells(t *testing.T) {
+	face := homeShareCardTestFace()
+	inks := insightsThemeInks(face.Theme)
+	img := ui.Render(func(c *ui.Context) {
+		insightsCardFace(c, &face, insightsSettled, false)
+	}, insightsCardW, insightsCardH, 1)
+	accent := rgbaOf(inks.Accent)
+	if !hasSolidCell(img, accent, 7, 7) {
+		t.Error("summary heatmap has no full-strength 9pt cell")
+	}
+	if hasSolidCell(img, accent, 8, 4) {
+		t.Error("summary heatmap cell exceeds 9pt and overflows its days tile")
+	}
+}
+
 func hasSolidCell(img *image.RGBA, want color.RGBA, width, height int) bool {
 	for y := 0; y+height <= img.Bounds().Dy(); y++ {
 		for x := 0; x+width <= img.Bounds().Dx(); x++ {
