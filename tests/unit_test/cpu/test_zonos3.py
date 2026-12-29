@@ -3,16 +3,25 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
 import torch
+import torch.nn.functional as F
 
-from sglang_omni.models.zonos3.backbone_kernels import select_experts
+from sglang_omni.models.zonos3.backbone_kernels import (
+    mix_blocks,
+    mix_running_block,
+    select_experts,
+    store_and_mix_values,
+)
 from sglang_omni.models.zonos3.sampling_kernels import (
     NO_CODE,
     philox_uniform,
     sample_code_rows,
 )
 
+HIDDEN_SIZE = 64
 CODEBOOK_COUNT = 3
 CODEBOOK_SIZE = 16
 VOCABULARY_SIZE = CODEBOOK_SIZE + 2
@@ -134,3 +143,70 @@ def test_cpu_expert_selection_breaks_ties_by_id_and_renormalizes() -> None:
     probabilities = torch.softmax(router_logits, dim=1)
     expected = probabilities.gather(1, ids.long())
     assert torch.allclose(weights, expected / expected.sum(dim=1, keepdim=True))
+
+
+def test_cpu_residual_mix_averages_the_stored_values_under_zero_queries() -> None:
+    generator = torch.Generator().manual_seed(2)
+    rows = torch.randn(3, 2, HIDDEN_SIZE, generator=generator).bfloat16()
+    values = torch.full((2, 3, HIDDEN_SIZE), torch.nan, dtype=torch.bfloat16)
+    value_logits = torch.full((2, 3, 3), torch.nan)
+    norm_weight = torch.rand(HIDDEN_SIZE, generator=generator)
+    for index, row in enumerate(rows):
+        mixed = store_and_mix_values(
+            row,
+            values,
+            torch.zeros(3, HIDDEN_SIZE),
+            value_logits,
+            norm_weight,
+            value_index=index,
+            store_epsilon=1e-6,
+            mix_epsilon=1e-6,
+            output_dtype=torch.bfloat16,
+        )
+        expected = F.rms_norm(
+            rows[: index + 1].float().mean(dim=0), (HIDDEN_SIZE,), norm_weight, 1e-6
+        )
+        assert mixed.dtype == torch.bfloat16
+        assert torch.allclose(mixed.float(), expected, atol=2e-2)
+
+    assert torch.equal(values, rows.transpose(0, 1))
+
+
+def test_cpu_block_mix_joins_the_running_block_by_its_share() -> None:
+    generator = torch.Generator().manual_seed(3)
+    block_count = 3
+    blocks = torch.randn(2, 5, HIDDEN_SIZE, generator=generator).bfloat16()
+    running_block = torch.randn(2, HIDDEN_SIZE, generator=generator).bfloat16()
+    queries = torch.zeros(2, HIDDEN_SIZE)
+    norm_weight = torch.ones(HIDDEN_SIZE)
+
+    mixed, log_weight_sums = mix_blocks(blocks, block_count, queries, epsilon=1e-6)
+    outputs = [
+        mix_running_block(
+            block,
+            queries[1],
+            mixed,
+            log_weight_sums,
+            norm_weight,
+            query_index=1,
+            source_epsilon=1e-6,
+            norm_epsilon=1e-6,
+            output_dtype=torch.bfloat16,
+            is_chat_format=True,
+        )
+        for block in (None, running_block)
+    ]
+
+    block_mean = blocks[:, :block_count].float().mean(dim=1)
+    assert torch.allclose(mixed[:, 1], block_mean, atol=1e-5)
+    assert torch.allclose(
+        log_weight_sums, torch.full((2, 2), math.log(block_count)), atol=1e-5
+    )
+    joined = (block_count * block_mean + running_block.float()) / (block_count + 1)
+    for output, source in zip(outputs, (block_mean, joined)):
+        assert output.dtype == torch.bfloat16
+        assert torch.allclose(
+            output.float(),
+            F.rms_norm(source, (HIDDEN_SIZE,), norm_weight, 1e-6),
+            atol=2e-2,
+        )
