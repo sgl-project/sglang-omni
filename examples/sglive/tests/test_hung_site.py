@@ -3,7 +3,7 @@
 import asyncio
 import time
 from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from gateway.executor import browser as executor_browser
@@ -97,6 +97,172 @@ def test_a_tab_that_never_answers_does_not_hold_up_the_others() -> None:
         assert await tabs.titles() == ["old", "busy"]
 
     asyncio.run(scenario())
+
+
+def test_preview_cancellation_leaves_one_title_read_for_the_router() -> None:
+    """The preview and router made two calls for the same document."""
+
+    async def run() -> None:
+        gateway = Gateway()
+        entered, resume = asyncio.Event(), asyncio.Event()
+
+        async def title() -> str:
+            entered.set()
+            await resume.wait()
+            return "Editor"
+
+        page = AsyncMock(url="about:blank")
+        page.title.side_effect = title
+        gateway.tabs = Tabs([page])
+        preview = asyncio.create_task(gateway.tabs.titles())
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            router = asyncio.create_task(gateway.screen_for_router())
+            await asyncio.sleep(0)
+            preview.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await preview
+            resume.set()
+            assert await router == "Open page: Editor"
+            page.title.assert_awaited_once()
+            page.title.side_effect = None
+            page.title.return_value = "Changed"
+            assert await gateway.screen_for_router() == "Open page: Changed"
+        finally:
+            resume.set()
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_a_stalled_single_tab_does_not_keep_delaying_the_router() -> None:
+    """Every routing attempt waited for the same stuck tab, even after a preview timed out."""
+
+    async def run() -> None:
+        page = AsyncMock(url="https://example.test/?private")
+        answer = asyncio.Event()
+        page.title.side_effect = answer.wait
+        gateway = Gateway()
+        gateway.tabs = Tabs([page])
+        try:
+            assert await gateway.tabs.titles() == [page.url]
+            for _ in range(2):
+                assert await gateway.screen_for_router() == ""
+            page.title.assert_awaited_once()
+            answer.set()
+            await asyncio.sleep(0)
+            page.title.side_effect = None
+            page.title.return_value = ""
+            assert await gateway.screen_for_router() == ""
+            assert await gateway.tabs.titles() == [page.url]
+            page.title.return_value = "Recovered"
+            assert await gateway.screen_for_router() == "Open page: Recovered"
+        finally:
+            answer.set()
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "boundary", ["reload", "close", "crash", "removed", "switch", "disconnect"]
+)
+def test_new_title_read_survives_a_late_old_reply(boundary: str) -> None:
+    """A discarded read must neither supply its title nor untrack a later read."""
+
+    async def run() -> None:
+        page = AsyncMock(url="about:blank")
+        page.on = Mock()
+        page.main_frame.page = page
+        gateway = Gateway()
+        tabs = gateway.tabs = Tabs([AsyncMock(url="about:blank"), page])
+        tabs.watch_page(page)
+        entered, finish = asyncio.Event(), asyncio.Event()
+        fresh, resume = asyncio.Event(), asyncio.Event()
+
+        async def title() -> str:
+            if not entered.is_set():
+                entered.set()
+                try:
+                    await finish.wait()
+                except asyncio.CancelledError:
+                    await finish.wait()
+                return "Old"
+            else:
+                fresh.set()
+                await resume.wait()
+                return "New"
+
+        page.title.side_effect = title
+        old = asyncio.create_task(tabs.title(page))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            if boundary == "reload":
+                tabs.navigated(page.main_frame)
+            elif boundary == "removed":
+                page.is_closed = Mock(return_value=True)
+                tabs.openers[page] = tabs.page
+                tabs.follow()
+                assert page not in tabs.pages
+            elif boundary in ("close", "crash"):
+                for call in page.on.call_args_list:
+                    if call.args[0] == boundary:
+                        call.args[1](page)
+                    else:
+                        pass
+            elif boundary == "switch":
+                assert await gateway.open_conversation("next")
+            else:
+                gateway.forget_conversations()
+            new = asyncio.create_task(tabs.title(page))
+            await asyncio.wait_for(fresh.wait(), 2)
+            finish.set()
+            assert await old == page.url
+            second = asyncio.create_task(tabs.title(page))
+            await asyncio.sleep(0)
+            resume.set()
+            assert await asyncio.gather(new, second) == ["New", "New"]
+            assert page.title.await_count == 2
+        finally:
+            finish.set()
+            resume.set()
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_title_list_cannot_mix_conversations() -> None:
+    """A slow tab kept a previous conversation's already-read titles alive."""
+
+    async def run() -> None:
+        gateway = Gateway()
+        first, slow = AsyncMock(url="/one"), AsyncMock(url="/two")
+        gateway.tabs = Tabs([first, slow])
+        first.title.return_value = "Old account"
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def late() -> str:
+            entered.set()
+            await release.wait()
+            return "Old balance"
+
+        slow.title.side_effect = late
+        reading = asyncio.create_task(gateway.tabs.titles())
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            first.title.assert_awaited_once()
+            gateway.forget_conversations()
+            release.set()
+            assert await reading == ["", ""]
+            first.title.return_value = "New account"
+            slow.title.side_effect = None
+            slow.title.return_value = "New balance"
+            assert await gateway.tabs.titles() == ["New account", "New balance"]
+        finally:
+            release.set()
+            await gateway.http.aclose()
+
+    asyncio.run(run())
 
 
 def test_alt_arrow_skips_an_unfocused_frame_that_never_loads(

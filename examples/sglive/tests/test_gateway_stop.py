@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from gateway import server
-from gateway.executor.executor import ActionPermission
+from gateway.executor.executor import ActionPermission, Executor
 from gateway.executor.tabs import Tabs
 from gateway.session import front as session_front
 from gateway.session import phrases, routing, speech
@@ -20,6 +20,12 @@ from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind
 from gateway.session.progress import TaskProgress
 from patching import patch_all, patched
+
+
+async def answer_after_adoption(executor: Executor, task: str) -> str:
+    # Note (Sh-Gao): a title read can yield to speculation before the router adopts this answer.
+    await executor.emit({"type": "done", "answer": "Sunny"})
+    return "Sunny"
 
 
 class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
@@ -389,14 +395,10 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             await gateway.pending
             return False
 
-        async def answer(task: str) -> str:
-            await gateway.on_executor_event({"type": "done", "answer": "Sunny"})
-            return "Sunny"
-
         with (
             patch.object(gateway.executor, "stop_loading", side_effect=next_request),
             patch.object(routing, "route_request", route),
-            patch.object(routing.Executor, "run", side_effect=answer),
+            patch.object(routing.Executor, "run", answer_after_adoption),
         ):
             await gateway.stop("button")
 
@@ -452,15 +454,11 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             else:
                 pass
 
-        async def answer(task: str) -> str:
-            await gateway.on_executor_event({"type": "done", "answer": "Sunny"})
-            return "Sunny"
-
         gateway.tts.cancel.side_effect = reconnect
         with (
             patched("session", "DESKTOP", False),
             patch.object(routing, "route_request", route),
-            patch.object(routing.Executor, "run", side_effect=answer),
+            patch.object(routing.Executor, "run", answer_after_adoption),
         ):
             for confirming in (False, True):
                 gateway.memory.record(EventKind.INSTRUCTION, "Find flights to Paris")
@@ -596,7 +594,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         await self.send({"type": "text", "text": "全选"})
         await self.gateway.stop("button")
         await self.send({"type": "text", "text": "换行"})
-        await asyncio.sleep(0)
+        await asyncio.wait_for(self.gateway.pending, 5)
         self.page.keyboard.press.assert_awaited_once_with("Enter")
 
     async def test_stop_during_transcription(self) -> None:
@@ -1192,7 +1190,13 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.page.keyboard.press.assert_awaited_once_with("Enter")
 
     async def test_partial_route_error_waits_for_final_silence(self) -> None:
-        route = AsyncMock(side_effect=httpx.ReadTimeout("routing"))
+        attempted = asyncio.Event()
+
+        async def fail(*args: object, **kwargs: object) -> None:
+            attempted.set()
+            raise httpx.ReadTimeout("routing")
+
+        route = AsyncMock(side_effect=fail)
         with (
             patch.object(
                 self.gateway, "transcribe", AsyncMock(return_value="press enter")
@@ -1200,6 +1204,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             patch.object(routing, "route_request", route),
         ):
             await self.start_partial_utterance()
+            await asyncio.wait_for(attempted.wait(), 5)
             route.assert_awaited_once()
             self.assertEqual(self.errors(), [])
             pending = self.gateway.pending

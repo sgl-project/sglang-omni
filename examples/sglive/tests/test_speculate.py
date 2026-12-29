@@ -543,6 +543,32 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(self.calls), 2)
                 self.assert_no_leak()
 
+    async def test_discard_during_a_page_read_cannot_wait_for_adoption(self) -> None:
+        """A late speculative event left the router waiting for a discarded run."""
+        reading = asyncio.Event()
+
+        async def finish_read(executor: Executor, task: str) -> None:
+            reading.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await executor.emit(
+                    {"type": "action_started", "action": {"action": "click"}}
+                )
+
+        self.route = {"action": "press_key", "key": "Tab"}
+        with patch.object(Executor, "run", finish_read):
+            self.utterance("Go to the next field")
+            await asyncio.wait_for(reading.wait(), 2)
+            self.route_gate.set()
+            await self.finish()
+        self.page.keyboard.press.assert_awaited_once_with("Tab")
+        self.assertEqual(
+            [event["action"]["action"] for event in self.events("action_started")],
+            ["press_key"],
+        )
+        self.assert_no_leak()
+
     async def test_other_routes_discard_the_speculative_run(self) -> None:
         for route in ({"action": "ignore"}, {"action": "press_key", "key": "Tab"}):
             for reply in ("type hello", "done finished"):
