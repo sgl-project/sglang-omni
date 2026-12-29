@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6845 at commit 0b4a8669beee. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6845 at commit ae6c0510a67e. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -1113,15 +1113,23 @@ python<span class="w"> </span>download_models.py<span class="w"> </span>--model<
 <p>Add <code class="docutils literal notranslate"><span class="pre">&quot;return_spec_tokens_details&quot;:</span> <span class="pre">true</span></code> to a chat request to get the acceptance statistics in <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code>.</p>
 <section id="minicpm-o-5-5">
 <span id="minicpm-o-55"></span><h3>MiniCPM-o 5.5<a class="headerlink" href="#minicpm-o-5-5" title="Link to this heading">#</a></h3>
-<p>The MiniCPM-o 5.5 Thinker can serve with the <a class="reference external" href="https://huggingface.co/wilsonzheng0327/MiniCPM-o-5.5-thinker-dflash">DFlash draft</a>. It is off by default. <code class="docutils literal notranslate"><span class="pre">examples/configs/minicpm_o5_5_chat_dflash.yaml</span></code> is the one-GPU chat config with the draft:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/configs/minicpm_o5_5_chat_dflash.yaml<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+<p>The MiniCPM-o 5.5 Thinker can serve with a <a class="reference external" href="https://huggingface.co/wilsonzheng0327/MiniCPM-o-5.5-thinker-dflash">DFlash draft</a>. It is off by default.</p>
+<p>Without the draft:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-5_5<span class="w"> </span>--text-only<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>With the draft:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-5_5<span class="w"> </span>--text-only<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.engine.speculative_draft_model_path<span class="w"> </span>wilsonzheng0327/MiniCPM-o-5.5-thinker-dflash<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
 <ul class="simple">
-<li><p><strong>Block size.</strong> The config sets <code class="docutils literal notranslate"><span class="pre">speculative_dflash_block_size:</span> <span class="pre">8</span></code>. The draft’s config says 16; its model card recommends 8 for serving.</p></li>
+<li><p><strong>Settings.</strong> The draft registry supplies the algorithm, the block size (8) and the draft’s revision. Set <code class="docutils literal notranslate"><span class="pre">--thinker.engine.speculative_dflash_block_size</span></code> to change the block size; the draft’s own config says 16.</p></li>
+<li><p><strong>Memory.</strong> Each request reserves about nine times as much hybrid state with the draft as without it. <code class="docutils literal notranslate"><span class="pre">examples/configs/minicpm_o5_5_chat_dflash.yaml</span></code> is the text chat config with a bounded KV pool and at most 32 running requests.</p></li>
 <li><p><strong>Mask token.</strong> The draft repository’s <code class="docutils literal notranslate"><span class="pre">mask_embedding.pt</span></code> holds the embedding of the draft’s mask token. SGLang writes it into the served model’s embedding table, so keep it beside the weights in a local copy.</p></li>
 <li><p><strong>Scheduling.</strong> Verify rounds overlap with host work by default. Add <code class="docutils literal notranslate"><span class="pre">--thinker.factory.enable_async_decode</span> <span class="pre">false</span></code> to run them synchronously.</p></li>
-<li><p><strong>Speech output.</strong> The draft speeds up the Thinker only. Read-aloud requests (<code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code>) generate no Thinker text, so they gain nothing.</p></li>
+<li><p><strong>Speech output.</strong> To serve speech too, replace <code class="docutils literal notranslate"><span class="pre">--text-only</span></code> with <code class="docutils literal notranslate"><span class="pre">--thinker.engine.max_running_requests</span> <span class="pre">32</span></code>: on one H200, the default of 64 leaves the Thinker no KV cache with the draft. The draft speeds up the Thinker only. Read-aloud requests (<code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code>) generate no Thinker text, so they gain nothing.</p></li>
 </ul>
 </section>
 </section>
