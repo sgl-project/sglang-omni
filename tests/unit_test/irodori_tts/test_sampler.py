@@ -216,6 +216,31 @@ def test_mixed_rf_schedules_integrate_velocity_per_request(
         )
 
 
+def test_modulation_table_reclaims_old_schedules_while_sampling() -> None:
+    """Changing step counts must not retain every past schedule or disturb an active clip."""
+    model = tiny_model()
+    generator = generator_for(model)
+    batcher = FlowBatcher(
+        model=model, max_requests=2, device=CPU, graph_max_row_frames=0
+    )
+
+    def flow(num_steps: int) -> FlowRequest:
+        clip = request([1, 20, 21], seconds=0.6, seed=3, num_steps=num_steps)
+        return generator.prepare([clip], [str(num_steps)])[0].flow
+
+    batcher.admit([flow(128), flow(120)])
+    batcher.remove({"128", "120"})
+    assert batcher.table is not None
+    previous_bytes = batcher.table.untyped_storage().nbytes()
+    actual = run(batcher, {0: [flow(4)], 1: [flow(6)]})
+    assert batcher.table.untyped_storage().nbytes() < previous_bytes
+    expected = run(
+        FlowBatcher(model=model, max_requests=2, device=CPU, graph_max_row_frames=0),
+        {0: [flow(4)], 1: [flow(6)]},
+    )
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
 def test_guidance_branches_follow_the_default_intervals() -> None:
     settings = GuidanceSettings(
         scales={"text": 3.0, "speaker": 5.0, "voice": 3.0, "style": 5.0},
