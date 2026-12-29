@@ -335,7 +335,10 @@ PAGE_LINES_JS = (
 )
 # The kind of control that a click gave the focus to, and where a slider stands, as numbers only: a page must not write into the prompt.
 CLICKED_CONTROL_JS = (
-    "point=>{const e=document.activeElement,hit=document.elementFromPoint(...point);if(!e?.contains(hit))return null;"
+    "point=>{let root=document,e=document.activeElement,hit=document.elementFromPoint(...point);const roots=[];"
+    "while(e&&e===hit&&e.shadowRoot){const next=e.shadowRoot.activeElement,over=e.shadowRoot.elementFromPoint(...point);"
+    "if(!next||!over)break;root=e.shadowRoot;roots.push(root);e=next;hit=over}"
+    "if(!e?.contains(hit))return null;"
     "const slider=(now,low,high)=>['slider',`${+now} (${+(low||0)} to ${+(high||100)})`];"
     "if(e.matches('input[type=range]'))return slider(e.value,e.min,e.max);"
     "if(e.matches('[role=slider][aria-valuenow]'))return slider(e.ariaValueNow,e.ariaValueMin,e.ariaValueMax);"
@@ -344,7 +347,8 @@ CLICKED_CONTROL_JS = (
     "getComputedStyle(hit).webkitUserModify!=='read-only'&&"
     "hit.checkVisibility({opacityProperty:true,visibilityProperty:true})&&"
     f"!hit.closest('{CONTROLS},summary,[role=link],[role=slider],[aria-readonly=true i],[aria-disabled=true i]')){{"
-    "const caret=document.caretPositionFromPoint?.(...point),selection=getSelection();"
+    "const caret=roots.length?document.caretPositionFromPoint?.(...point,{shadowRoots:roots}):document.caretPositionFromPoint?.(...point);"
+    "const selection=root.getSelection?.()||getSelection();"
     "if(caret&&selection?.isCollapsed&&e.contains(caret.offsetNode)&&"
     "selection.focusNode===caret.offsetNode&&selection.focusOffset===caret.offset)return ['editor','']}"
     "return null}"

@@ -1616,6 +1616,38 @@ class BrowserActions:
             except PlaywrightError:
                 return None
 
+    async def clicked_control(self, point: tuple[int, int]) -> list[str] | None:
+        """Identify the focused control at point, descending into shadow roots and frames."""
+        frame = self.page
+        x, y = float(point[0]), float(point[1])
+        try:
+            async with asyncio.timeout(1):
+                while True:
+                    handle = await frame.evaluate_handle(
+                        f"([x,y])=>{{const e=({INNERMOST_JS})([]),hit=({INNERMOST_JS})([x,y]);"
+                        "return e&&e===hit&&e.matches('iframe,frame')?e:null}",
+                        [x, y],
+                    )
+                    element = handle.as_element()
+                    if element is None:
+                        await handle.dispose()
+                        return await frame.evaluate(CLICKED_CONTROL_JS, [x, y])
+                    try:
+                        inner = await element.content_frame()
+                        if inner is None:
+                            return None
+                        x, y = await element.evaluate(
+                            "(frame,[x,y])=>{const rect=frame.getBoundingClientRect();"
+                            "return [(x-rect.left)*frame.offsetWidth/rect.width-frame.clientLeft,"
+                            "(y-rect.top)*frame.offsetHeight/rect.height-frame.clientTop]}",
+                            [x, y],
+                        )
+                    finally:
+                        await handle.dispose()
+                    frame = inner
+        except (PlaywrightError, TimeoutError):
+            return None
+
     async def screen_note(
         self,
         sample: ScreenSample,
@@ -1636,9 +1668,7 @@ class BrowserActions:
         if observed_wait and note == WAITED_NOTE:
             note = ""
         clicked_control = (
-            await self.page.evaluate(CLICKED_CONTROL_JS, list(clicked_at))
-            if note and clicked_at
-            else None
+            await self.clicked_control(clicked_at) if note and clicked_at else None
         )
         if clicked_control:
             control, position = clicked_control

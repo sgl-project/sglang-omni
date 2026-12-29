@@ -2054,6 +2054,93 @@ def test_a_click_on_a_slider_says_where_it_stands(
     run_script(monkeypatch, [click, click, "done"], check, CLICKED_CONTROLS)
 
 
+@pytest.mark.parametrize(
+    "host_kind,inner_html,expected,is_editor",
+    [
+        (
+            "shadow",
+            '<input style="width:400px;height:40px;outline:0">',
+            "that is the focused text field",
+            False,
+        ),
+        (
+            "shadow",
+            '<input type=range min=10 max=50 value=30 style="width:400px;height:40px;outline:0">',
+            "that is a slider, now at 30 (10 to 50)",
+            False,
+        ),
+        (
+            "shadow",
+            '<div role=slider tabindex=0 aria-valuenow=7 aria-valuemax=9 style="width:400px;height:40px;outline:0"></div>',
+            "that is a slider, now at 7 (0 to 9)",
+            False,
+        ),
+        (
+            "shadow",
+            '<div contenteditable style="width:400px;height:40px;outline:0"><b>Schedule</b><br>Other</div>',
+            "EDITOR FOCUSED",
+            True,
+        ),
+        (
+            "iframe",
+            '<input style="position:fixed;left:0;top:0;width:400px;height:40px;outline:0">',
+            "that is the focused text field",
+            False,
+        ),
+        (
+            "iframe",
+            '<input type=range min=10 max=50 value=30 style="position:fixed;left:0;top:0;width:400px;height:40px;outline:0">',
+            "that is a slider, now at 30 (10 to 50)",
+            False,
+        ),
+        (
+            "iframe",
+            '<div contenteditable style="position:fixed;left:0;top:0;width:400px;height:40px;outline:0"><b>Schedule</b><br>Other</div>',
+            "EDITOR FOCUSED",
+            True,
+        ),
+    ],
+    ids=[
+        "shadow_field",
+        "shadow_slider",
+        "shadow_role_slider",
+        "shadow_editor",
+        "iframe_field",
+        "iframe_slider",
+        "iframe_editor",
+    ],
+)
+def test_clicked_control_detects_controls_in_shadow_root_or_iframe(
+    monkeypatch: pytest.MonkeyPatch,
+    host_kind: str,
+    inner_html: str,
+    expected: str,
+    is_editor: bool,
+) -> None:
+    """Clicking a field, slider, or editor inside a shadow root or iframe must not fall back to plain NO EFFECT."""
+    if host_kind == "shadow":
+        content = (
+            '<div id=host style="position:fixed;left:0;top:0;width:400px;height:40px"></div>'
+            f"<script>host.attachShadow({{mode:'open'}}).innerHTML={inner_html!r};</script>"
+        )
+    else:
+        escaped = inner_html.replace('"', "&quot;")
+        content = (
+            f'<iframe id=f style="position:fixed;left:0;top:0;width:400px;height:40px;border:0" '
+            f'srcdoc="{escaped}"></iframe>'
+        )
+    click = "click 30 20\n" if is_editor else "click 156 20\n"
+
+    async def check(page, runner, answer, texts) -> None:
+        if is_editor:
+            assert expected in texts[1]
+            assert "NO EFFECT" not in texts[1]
+        else:
+            assert expected in texts[2]
+
+    run_script(monkeypatch, [click, click, "done"], check, content)
+
+
 def test_no_effect_click_elsewhere_keeps_the_plain_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
