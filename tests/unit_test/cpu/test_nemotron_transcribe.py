@@ -11,6 +11,7 @@ from sglang.srt.layers.amx_utils import amx_process_weight_after_loading
 from sglang.srt.models.nemotron_h import NemotronHMoE
 from sglang.srt.utils import cpu_has_amx_support
 
+from sglang_omni.models.nemotron_transcribe import config as pipeline_config
 from sglang_omni.models.nemotron_transcribe import engine_builder, sglang_model
 from sglang_omni.models.nemotron_transcribe.config import (
     NemotronTranscribePipelineConfig,
@@ -32,6 +33,7 @@ from sglang_omni.scheduling.stage_kv_budget import (
     consume_stage_kv_cache_bytes,
     stage_kv_cache_budget,
 )
+from sglang_omni.utils import cpu as cpu_utils
 
 CONTEXT_LENGTH = 4096
 EXPERTS = 16
@@ -163,6 +165,38 @@ def test_cpu_kv_pool_cap_yields_to_a_byte_budget(
         consume_stage_kv_cache_bytes()
 
     assert overrides == {"max_running_requests": 64}
+
+
+@pytest.mark.parametrize(
+    ("usable_cpus", "node_cores", "threads"),
+    [(256, 128, "32"), (48, None, "12"), (512, 16, "4")],
+    ids=["one-socket", "small-host", "small-node"],
+)
+def test_cpu_stage_threads_leave_room_for_every_openmp_pool(
+    monkeypatch: pytest.MonkeyPatch,
+    usable_cpus: int,
+    node_cores: int | None,
+    threads: str,
+) -> None:
+    monkeypatch.setattr(pipeline_config, "current_platform", CPUOmniPlatform())
+    monkeypatch.setattr(cpu_utils, "effective_cpu_count", lambda: usable_cpus)
+    monkeypatch.setattr(
+        CPUOmniPlatform, "get_process_thread_budget", lambda platform: node_cores
+    )
+    config = NemotronTranscribePipelineConfig(model_path="unused")
+
+    assert config.resolved_stage_env_defaults("asr")["OMP_NUM_THREADS"] == threads
+    config.stage_named("asr").env["OMP_NUM_THREADS"] = "48"
+    assert config.resolved_stage_env_defaults("asr")["OMP_NUM_THREADS"] == "48"
+
+
+def test_accelerator_stages_keep_the_shared_thread_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pipeline_config, "current_platform", CUDAOmniPlatform())
+    config = NemotronTranscribePipelineConfig(model_path="unused")
+
+    assert "OMP_NUM_THREADS" not in config.resolved_stage_env_defaults("asr")
 
 
 @pytest.mark.parametrize(
