@@ -1865,7 +1865,7 @@ class BrowserActions:
             change = page_change(self.page_lines, await self.read_page_lines())
             seen = history.copy()
             if seen and note:
-                seen[-1] += f"   {note}"
+                seen[-1] = self.noted_action(seen[-1], note, sample is previous_shot)
             else:
                 pass
             if seen and change:

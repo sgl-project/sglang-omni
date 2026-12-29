@@ -2309,6 +2309,37 @@ def test_padded_scaled_iframe_point_translation(
     run_script(monkeypatch, replies, check, content)
 
 
+@pytest.mark.parametrize(
+    "x,name,hits",
+    [(250, "Green", 3), (750, "Green", 0), (250, "green", 3), (250, "", 3)],
+)
+def test_unchanged_click_reports_only_dispatch(
+    monkeypatch: pytest.MonkeyPatch, x: int, name: str, hits: int
+) -> None:
+    """The model was told that a click had no effect even when the page counted it."""
+    content = """<style>body{margin:0}button{width:50%;height:100vh;background:green;border:0}</style>
+    <button onclick="hits++">Green</button><button>Green</button>
+    <script>window.hits=0</script>"""
+    click = f"click {x} 500 {name}".strip()
+    events = []
+
+    async def check(page, runner, answer, texts):
+        assert await page.evaluate("hits") == hits
+        assert events[-1]["status"] == "stuck"
+        feedback = [e["status"] for e in events if e["type"] == "action_feedback"]
+        assert feedback == ["no_effect"] * 3
+        line = (
+            f"click {x} 500   Click dispatched. No visible change. Check where it landed. "
+            "Count it once if the point was on the requested control."
+            if name == "Green"
+            else f"{click}   NO EFFECT: the screen did not change"
+        )
+        assert texts[1].endswith(line)
+        assert texts[2].endswith(f"{line}\n{line}")
+
+    run_script(monkeypatch, [click] * 4, check, content, events=events)
+
+
 def test_no_effect_click_elsewhere_keeps_the_plain_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

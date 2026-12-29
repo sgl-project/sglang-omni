@@ -72,6 +72,7 @@ from gateway.executor.requests import (
     with_more_room,
     with_reasoning,
 )
+from gateway.executor.screen import NO_EFFECT_NOTE, history_parts
 from gateway.executor.speculation import Speculation, Usage
 from gateway.model_profiles import model_profile
 from gateway.tool_calls import ToolCall, ToolCallDelta, action_choices
@@ -188,6 +189,12 @@ def pixel_to_grid(value: int, span: int) -> int:
 MAX_DRAWING_CHARS = 12000
 STROKE_START = re.compile(r"(?=M)")
 SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
+
+
+class DispatchedClick(str):
+    """Keep the original action and feedback for loop detection, and its actual point for the model."""
+
+    point: str
 
 
 class RejectedLine(str):
@@ -326,6 +333,7 @@ class ModelCalls:
     speculation: Speculation | None = None
     speculative_usage: Usage | None = None
     first_prefill = None
+    single_action: dict | None = None
 
     @asynccontextmanager
     async def visual_request(self):
@@ -1035,6 +1043,28 @@ class ModelCalls:
             offered,
         )
 
+    def noted_action(self, line: str, note: str, unchanged: bool) -> str:
+        entry = f"{line}   {note}"
+        click = self.single_action
+        if (
+            unchanged
+            and not DESKTOP
+            and STYLE == "line"
+            and click is not None
+            and click["action"] == "click"
+            and click.get("element")
+            and click["element"] == click.get("target")
+            and not click.get("disabled")
+            and history_parts(entry)[1] == NO_EFFECT_NOTE
+        ):
+            entry = DispatchedClick(entry)
+            entry.point = self.action_line(
+                {key: click[key] for key in ("action", "x", "y")}
+            )
+        else:
+            pass
+        return entry
+
     async def step_text(self, task: str, history: list[str], *, controls=None) -> str:
         table = self.table if controls is None else controls
         controls = "".join(
@@ -1081,7 +1111,14 @@ class ModelCalls:
             for (kind, line), group in groupby(
                 history, key=lambda item: (type(item), item)
             ):
-                if kind is not RejectedLine:
+                if kind is DispatchedClick:
+                    compact.extend(
+                        f"{item.point}   Click dispatched. No visible change. Check where it landed. "
+                        "Count it once if the point was on the requested control."
+                        for item in group
+                    )
+                    continue
+                elif kind is not RejectedLine:
                     compact.extend(group)
                     continue
                 count = len(list(group))
