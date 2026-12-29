@@ -1314,11 +1314,6 @@ class Routing:
                 async def emit(event: dict) -> None:
                     # The screenshot of a run that is discarded later has been sent all the same.
                     if event["type"] != "screen_upload":
-                        # Note (Sh-Gao): a page read can finish as the router discards this run. No one will adopt it now.
-                        if not adopted.is_set() and executor.stopped.is_set():
-                            raise asyncio.CancelledError
-                        else:
-                            pass
                         await adopted.wait()
                     await self.on_executor_event(event)
 
@@ -2218,13 +2213,8 @@ class Routing:
         """The tabs, or the page of a single one: the router gets no screenshot and dropped requests that fit the page."""
         if tabs := await self.tabs.describe():
             return tabs
-        page = self.tabs.page
-        generation = self.tabs.typing_target
-        title = await self.tabs.title(page, fallback_to_url=False)
-        if self.tabs.typing_target != generation or self.tabs.page is not page:
-            return ""
-        else:
-            return f"Open page: {title[:MAX_TITLE_LENGTH]}" if title else ""
+        title = await self.tabs.title(self.tabs.page, for_router=True)
+        return f"Open page: {title[:MAX_TITLE_LENGTH]}" if title else ""
 
     async def before_dictation_end(self, text: str) -> str | None:
         """The words to type before a command that ends dictation mode; None when there is no such command."""

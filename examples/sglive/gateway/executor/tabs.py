@@ -38,49 +38,6 @@ DIALOG_NOTES = {
 }
 
 
-@dataclass(slots=True)
-class PageTitle:
-    """Share a pending browser call and its timeout, never a completed title."""
-
-    page: Page
-    task: asyncio.Future[str] | None = None
-    answer: asyncio.Future[str] | None = None
-    stale: bool = False
-
-    def read(self) -> asyncio.Future[str]:
-        if self.task is not None and not self.task.done():
-            assert self.answer is not None
-            return self.answer
-        else:
-            loop = asyncio.get_running_loop()
-            answer = self.answer = loop.create_future()
-            self.task = asyncio.ensure_future(self.page.title())
-
-        def timeout() -> None:
-            # Note (Sh-Gao): keep the outstanding call so another request does not start a second wait.
-            if not answer.done():
-                answer.set_result("")
-            else:
-                pass
-
-        timer = loop.call_later(TITLE_TIMEOUT_S, timeout)
-
-        def finish(task: asyncio.Future[str]) -> None:
-            timer.cancel()
-            if self.task is task:
-                self.task = self.answer = None
-            else:
-                pass
-            result = "" if task.cancelled() or task.exception() else task.result()
-            if not answer.done():
-                answer.set_result(result)
-            else:
-                pass
-
-        self.task.add_done_callback(finish)
-        return answer
-
-
 @dataclass
 class Tabs:
     """The tabs of the isolated browser and which one is in front; shared by the gateway and every executor."""
@@ -102,7 +59,8 @@ class Tabs:
     windows: dict[Request, bool] = field(default_factory=dict, init=False)
     # When each request that has no answer yet was sent.
     requests: dict[Request, float] = field(default_factory=dict, init=False)
-    page_titles: dict[Page, PageTitle] = field(default_factory=dict, init=False)
+    # The tabs that have not said their title in time, until they do.
+    unanswered: set[Page] = field(default_factory=set, init=False)
     # The dialogs that pages opened since the model was last told of them, as their kind and text.
     dialogs: list[tuple[str, str]] = field(default_factory=list, init=False)
     # The tabs that crashed, as when memory runs out, until they are opened again.
@@ -126,8 +84,6 @@ class Tabs:
     def watch_page(self, page: Page) -> None:
         # Note (TtoastXin): Playwright stores its wrapper on the callback. A built-in set method cannot hold it.
         page.on("crash", lambda crashed: self.crashed.add(crashed))
-        page.on("crash", self.forget_title)
-        page.on("close", self.forget_title)
         page.on("framenavigated", self.navigated)
 
     def watch(self, context: BrowserContext) -> None:
@@ -221,10 +177,6 @@ class Tabs:
 
     def navigated(self, frame: Frame) -> None:
         """Only a committed navigation replaces the form result that a reload would send again."""
-        if frame is frame.page.main_frame:
-            self.forget_title(frame.page)
-        else:
-            pass
         if self.pages and frame is self.page.main_frame:
             self.main_frame_revision += 1
         request = self.navigations.get(frame)
@@ -335,7 +287,6 @@ class Tabs:
             if page not in self.openers or not page.is_closed()
         ]
         for page in [page for page in self.openers if page.is_closed()]:
-            self.forget_title(page)
             opener = self.openers.pop(page)
             # A window that the closed one opened goes back to where the closed one would have.
             for child, parent in self.openers.items():
@@ -347,48 +298,48 @@ class Tabs:
         if front is not previous:
             self.generation += 1
 
-    def forget_title(self, page: Page) -> None:
-        title = self.page_titles.pop(page, None)
-        if title is None:
-            return
-        else:
-            title.stale = True
-            if title.task is not None:
-                title.task.cancel()
-            else:
-                pass
+    def ask_title(self, page: Page) -> asyncio.Future[str]:
+        asking = asyncio.ensure_future(page.title())
 
-    def forget_titles(self) -> None:
-        for page in list(self.page_titles):
-            self.forget_title(page)
+        def end(asking: asyncio.Future[str]) -> BaseException | None:
+            self.unanswered.discard(page)
+            # A tab that closes raises, and by then nobody may be waiting.
+            return None if asking.cancelled() else asking.exception()
 
-    def page_title(self, page: Page) -> PageTitle:
-        if page not in self.page_titles:
-            self.page_titles[page] = PageTitle(page)
-        else:
-            pass
-        return self.page_titles[page]
+        asking.add_done_callback(end)
+        return asking
 
-    async def title(self, page: Page, *, fallback_to_url: bool = True) -> str:
-        source = self.page_title(page)
-        title = await asyncio.shield(source.read())
-        if not source.stale and title:
-            return title
+    async def title(self, page: Page, *, for_router: bool = False) -> str:
+        """A busy tab falls back to its URL in the tab list, but to no title in the single-tab router."""
+        if page in self.unanswered:
+            return "" if for_router else page.url
+        elif for_router:
+            # Note (Sh-Gao): keep the ordinary routing path inline. Only a timed-out read needs a probe to notice recovery.
+            try:
+                async with asyncio.timeout(TITLE_TIMEOUT_S):
+                    return await page.title()
+            except TimeoutError:
+                if page not in self.unanswered:
+                    self.unanswered.add(page)
+                    self.ask_title(page)
+                else:
+                    pass
+                return ""
+            except PlaywrightError:
+                return ""
         else:
-            return page.url if fallback_to_url else ""
+            asking = self.ask_title(page)
+        await asyncio.wait([asking], timeout=TITLE_TIMEOUT_S)
+        if not asking.done():
+            self.unanswered.add(page)
+            return page.url
+        elif asking.exception():
+            return page.url
+        else:
+            return asking.result() or page.url
 
     async def titles(self) -> list[str]:
-        sources = [self.page_title(page) for page in self.pages]
-        answers = [source.read() for source in sources]
-        # Note (Sh-Gao): one wait for the whole batch. Cancelling a preview must not cancel the router's read.
-        if answers:
-            await asyncio.wait(answers)
-        else:
-            pass
-        return [
-            "" if source.stale else answer.result() or source.page.url
-            for source, answer in zip(sources, answers)
-        ]
+        return await asyncio.gather(*(self.title(page) for page in self.pages))
 
     async def describe_for_executor(self, size: tuple[int, int]) -> str:
         """size is the range of the coordinates that the model writes."""

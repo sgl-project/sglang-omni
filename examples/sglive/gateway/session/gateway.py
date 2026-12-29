@@ -386,7 +386,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             return False
         else:
             pass
-        self.advance_conversation()
+        self.conversation_generation += 1
+        self.clear_waiting()
         self.other_memories[self.conversation] = self.memory
         self.memory = self.other_memories.pop(conversation, None) or self.new_memory()
         self.conversation = conversation
@@ -398,17 +399,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.waiting.clear()
         self.offer = self.speech_offer = None
 
-    def advance_conversation(self) -> None:
-        self.conversation_generation += 1
-        if self.tabs is not None:
-            self.tabs.forget_titles()
-        else:
-            pass
-        self.clear_waiting()
-
     def forget_conversations(self) -> None:
         self.input_generation += 1
-        self.advance_conversation()
+        self.conversation_generation += 1
+        self.clear_waiting()
         self.memory.reset()
         self.other_memories.clear()
         self.conversation = None
