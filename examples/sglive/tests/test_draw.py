@@ -1,6 +1,7 @@
 """Drawing with the pen and holding the mouse button down, in a real page."""
 
 import asyncio
+import io
 import json
 import math
 import re
@@ -19,9 +20,12 @@ from gateway.executor.actions import parse_action
 from gateway.executor.executor import WAIT_INSTRUCTION, Executor
 from gateway.executor.model import STROKE_START, FilteredReply
 from gateway.executor.page_scripts import STROKES_JS
+from gateway.executor.screen import left_line
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
 from patching import patch_all
+from PIL import Image, ImageDraw
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 PAGE = """<body style="margin:0"><canvas id=c width=1280 height=700 style="display:block;touch-action:none"></canvas>
@@ -92,7 +96,10 @@ def test_a_drawing_is_asked_for_on_its_own_and_drawn_round(
         prompts = [system for system, _ in requests]
         assert prompts[1] == executor_prompts.DRAW_PROMPT
         assert all(executor_prompts.DRAW_LINE_HELP in prompts[step] for step in (0, 2))
-        assert requests[1][1] == "Request: Draw a circle\nDraw: a big circle"
+        assert requests[1][1] == (
+            "Request: Draw a circle\nDraw: a big circle\n"
+            "Middle of the drawing area: (640, 360)"
+        )
         assert "draw 500 450 a big circle" in requests[2][1]
 
     on_page(check)
@@ -475,7 +482,7 @@ def test_a_stop_while_the_path_is_written_draws_nothing(
     script(monkeypatch, "draw 500 450 a circle\n")
     asked = asyncio.Event()
 
-    async def never(self, client, task, what):
+    async def never(self, client, task, what, middle):
         asked.set()
         await asyncio.sleep(60)
 
@@ -582,11 +589,57 @@ def test_the_bar_names_the_action() -> None:
     assert describe(parse_action("hold 5 5 800 Rec"), chinese=True) == "长按 Rec"
 
 
+def with_bar(gateway) -> list[tuple[float, float]]:
+    points = []
+    gateway.executor.show_pen, gateway.executor.page_top = points.append, 80
+    return points
+
+
 def started_points(gateway) -> list[object]:
     events = [call.args[0] for call in gateway.executor.emit.call_args_list]
     return [
         event["desktop_point"] for event in events if event["type"] == "action_started"
     ]
+
+
+def test_the_bar_follows_the_pen_on_the_screen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The browser's own pointer does not move, so without this nothing on the screen shows where it draws."""
+    script(monkeypatch, "draw 500 450 a line\n", "Line\nM 100 100 L 900 100", "done")
+
+    async def check(page, gateway) -> None:
+        await page.evaluate(
+            "for (const [name, value] of Object.entries({screenX: 40, screenY: 30}))"
+            " Object.defineProperty(window, name, {value, configurable: true})"
+        )
+        points = with_bar(gateway)
+        await gateway.executor.run("Draw a line")
+        assert 140 <= points[0][0] < 200 and points[-1] == (940, 210)
+        assert started_points(gateway) == [(680, 470)]
+
+    on_page(check)
+
+
+def test_a_page_that_does_not_tell_its_place_is_drawn_on_without_the_pointer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script(monkeypatch, "draw 500 450 a line\n", "Line\nM 100 100 L 900 100", "done")
+
+    async def check(page, gateway) -> None:
+        points = with_bar(gateway)
+        evaluate = page.evaluate
+
+        async def without_answer(script, *arguments):
+            if "screenX" in script:
+                await asyncio.sleep(60)
+            else:
+                return await evaluate(script, *arguments)
+
+        monkeypatch.setattr(page, "evaluate", without_answer)
+        await asyncio.wait_for(gateway.executor.run("Draw a line"), timeout=20)
+        assert len(await evaluate("strokes")) == 1
+        assert points == [] and started_points(gateway) == [None]
+
+    on_page(check)
 
 
 def test_the_pen_waits_while_the_user_speaks(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -823,3 +876,117 @@ def test_a_stop_between_two_parts_leaves_the_rest_out(
         assert await page.evaluate("strokes.length") == 1
 
     on_page(check)
+
+
+def test_a_pen_that_leaves_no_line_stops_the_drawing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a selection tool chosen, each stroke drags something else, so the screen still changes."""
+    go_on, prompts = written_slowly(
+        monkeypatch,
+        "Lines\nM 100 100 L 300 100 M 100 200",
+        " L 300 200 M 100 300 L 300 300",
+    )
+    go_on.set()
+
+    async def check(page, gateway) -> None:
+        gateway.executor.reasoning = "none"
+        await page.evaluate(
+            """pen.stroke = () => {};
+            addEventListener('pointerup', () => pen.fillRect(280, 80, 300, 200))"""
+        )
+        await gateway.executor.run("Draw lines")
+        assert await page.evaluate("strokes.length") == 1
+        assert "no line where the pen went, so the drawing was stopped" in prompts[-1]
+        assert "nothing was drawn" not in prompts[-1]
+
+    on_page(check)
+
+
+def test_the_height_above_the_page_is_read_from_a_move_of_the_pointer() -> None:
+    async def check(page, gateway) -> None:
+        assert await executor_browser.height_above_page(page) is not None
+
+    on_page(check)
+
+
+def test_a_line_that_shows_a_little_later_is_seen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    go_on, prompts = written_slowly(
+        monkeypatch, "Lines\nM 100 100 L 300 100 M 100 200", " L 300 200"
+    )
+    go_on.set()
+
+    async def check(page, gateway) -> None:
+        gateway.executor.reasoning = "none"
+        await page.evaluate(
+            """const now = pen.stroke.bind(pen); pen.stroke = () => {};
+            addEventListener('pointerup', () => setTimeout(now, 150))"""
+        )
+        await gateway.executor.run("Draw lines")
+        assert await page.evaluate("strokes.length") == 2
+        assert "FAILED" not in prompts[-1]
+
+    on_page(check)
+
+
+@pytest.mark.parametrize(
+    "shapes, seen",
+    [
+        ([((0, 101, 199, 102), (255, 0, 0))], True),
+        ([((0, 100, 159, 100), (255, 0, 0))], True),
+        ([((180, 60, 199, 140), (255, 0, 0))], False),
+        ([((0, 120, 199, 140), (255, 0, 0))], False),
+        ([], False),
+    ],
+    ids=["beside the path", "most of it", "shape across it", "elsewhere", "nothing"],
+)
+def test_a_line_is_told_from_a_change_elsewhere(shapes: list, seen: bool) -> None:
+    """The pen is red on a green of the same brightness, and the path ends on the edge of the picture."""
+
+    def picture(shapes: list) -> bytes:
+        image, data = Image.new("RGB", (200, 200), (0, 130, 0)), io.BytesIO()
+        for box, color in shapes:
+            ImageDraw.Draw(image).rectangle(box, fill=color)
+        image.save(data, "PNG")
+        return data.getvalue()
+
+    path = [[[x, 100] for x in range(0, 201, 10)]]
+    assert left_line(picture([]), picture(shapes), path) is seen
+
+
+def test_a_middle_outside_the_screen_is_not_told(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = script(
+        monkeypatch, "draw 1400 450 a line", "Line\nM 100 300 L 300 300", "done"
+    )
+
+    async def check(page, gateway) -> None:
+        gateway.executor.model = "deepseek-flash"
+        await gateway.executor.run("Draw a line")
+        assert requests[1][1] == "Request: Draw a line\nDraw: a line"
+        assert await page.evaluate("strokes.length") == 1
+
+    on_page(check)
+
+
+def test_the_height_is_read_again_when_the_start_page_leads_to_another() -> None:
+    answers = [PlaywrightError("Execution context was destroyed"), None, 80]
+    page = SimpleNamespace(
+        evaluate=AsyncMock(side_effect=answers),
+        mouse=SimpleNamespace(move=AsyncMock()),
+        wait_for_load_state=AsyncMock(),
+    )
+    assert asyncio.run(executor_browser.height_above_page(page)) == 80
+
+
+def test_a_page_that_never_answers_only_costs_the_pointer() -> None:
+    async def hangs(*arguments) -> None:
+        await asyncio.sleep(60)
+
+    page = SimpleNamespace(evaluate=hangs, wait_for_load_state=hangs)
+    began = time.monotonic()
+    assert asyncio.run(executor_browser.height_above_page(page)) is None
+    assert time.monotonic() - began < 6

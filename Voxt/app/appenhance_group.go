@@ -201,14 +201,14 @@ func appEnhancementAutoKeyEditor(c *ui.Context, state *appEnhancementGroupDetail
 		return
 	}
 	groupBlock(c, func() {
-		input := ui.TextInput(c.Key("ae-key-custom"), &local.keyText).Placeholder("Command+Return").Label(i18n.T("Custom key after inserting")).Font("monospace").MaxWidth(px(theme, 300))
+		input := ui.TextInput(c.Key("ae-key-custom"), &local.keyText).Placeholder(i18n.Platform("Command+Return", "Ctrl+Enter")).Label(i18n.T("Custom key after inserting")).Font("monospace").MaxWidth(px(theme, 300))
 		if input.Submitted() || input.Changed() && !input.Focused() {
 			actions.commitAppEnhancementCustomAutoKey(state.ID, local.keyText)
 		}
 		if local.keyErr != "" {
 			warnLine(c, local.keyErr)
 		} else {
-			caption(c, i18n.T("Type the keys and press Return: Command+Return, Control+Return, Tab."))
+			caption(c, i18n.Platform("Type the keys and press Return: Command+Return, Control+Return, Tab.", "Type the keys and press Enter: Ctrl+Enter, Shift+Enter, Tab."))
 		}
 	})
 }

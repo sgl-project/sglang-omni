@@ -423,6 +423,7 @@ func Migrate(data []byte) (Settings, error) {
 	migratePanelPlace(&s)
 	migrateReadingFont(data, &s)
 	migrateReturnFinishes(data, &s.Features)
+	migrateTaskAccount(data, &s.Features)
 	migratePickedTarget(data, &s)
 	migrateSoundPreset(&s.Audio)
 	migrateOptionsJSON(data, &s.Providers)

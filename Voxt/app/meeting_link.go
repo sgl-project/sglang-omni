@@ -67,15 +67,15 @@ func (a *app) openMeetings() {
 		System:   a.mic().SystemTrack(session.HelperAudio{H: a.host.sup, Method: proto.MethodCaptureSystem}),
 		Store:    a.lib.store.Meetings(),
 		Dir:      dir,
-		Settings: func() settings.Meeting { return a.prefs.Features.Meeting },
-		Others:   func() []string { return session.TranslateOthers(a.prefs) },
-		LiveOnly: func() bool { return a.prefs.Features.Meeting.PowerSavingLiveOnly && a.meetingANE() != nil },
-		Tuning:   func() settings.MeetingTuning { return a.prefs.Tuning.Meeting },
-		Clean:    func() settings.CleanTuning { return a.prefs.Tuning.Clean },
+		Settings: func() settings.Meeting { return a.lib.settings.Get().Features.Meeting },
+		Others:   func() []string { return session.TranslateOthers(a.lib.settings.Get()) },
+		LiveOnly: func() bool { return a.lib.settings.Get().Features.Meeting.PowerSavingLiveOnly && a.meetingANE() != nil },
+		Tuning:   func() settings.MeetingTuning { return a.lib.settings.Get().Tuning.Meeting },
+		Clean:    func() settings.CleanTuning { return a.lib.settings.Get().Tuning.Clean },
 		Log: func(msg string) {
 			a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityInfo, Message: msg})
 		},
-		Privacy:   func() settings.Privacy { return a.prefs.Privacy },
+		Privacy:   func() settings.Privacy { return a.lib.settings.Get().Privacy },
 		Now:       time.Now,
 		FreeSpace: func(path string) (int64, error) { return diskFree(path), nil },
 		ModelHold: modelHold,
@@ -96,7 +96,7 @@ func (a *app) openMeetings() {
 		},
 		LLMIsLocal: a.languageModelIsLocal,
 		MainLanguage: func() string {
-			return uitext.LangLabel(a.prefs.General.MainLanguage)
+			return uitext.LangLabel(a.lib.settings.Get().General.MainLanguage)
 		},
 		Context:         a.meetingTranscriptContext,
 		SpeechSettings:  func() (settings.Settings, string) { return a.lib.settings.Get(), i18n.Locale() },
