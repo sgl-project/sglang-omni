@@ -410,6 +410,32 @@ async def test_a_client_route_paces_the_reply_without_appends_and_returns_its_tu
 
 
 @pytest.mark.asyncio
+async def test_rejected_interrupt_preserves_the_client_reply(tmp_path: Path) -> None:
+    """An interrupt rejected for an unknown stage still discarded the remaining audio and turn.done."""
+    async with pipeline(tmp_path) as (coordinator, events, _):
+        reply_ms = 1000
+        identity, outputs = await open_client_route(coordinator, reply_ms)
+        await coordinator.append_session(identity, input_chunk(0))
+        await wait_until(lambda: coordinator.get_session(identity).pending_count == 0)
+        started = await asyncio.wait_for(anext(outputs), OUTPUT_TIMEOUT_S)
+        assert control_type(started) == "turn.started"
+
+        with pytest.raises(ValueError, match="not all on the session route"):
+            await coordinator.control_session(
+                identity,
+                control_chunk("interrupt", turn=1),
+                stages=["source", "missing"],
+            )
+        await coordinator.append_session(identity, input_chunk(1, eos=True))
+        received = await receive_until(outputs, is_confirmation_of(1))
+        audio_ms = sum(item.duration_ms for item in received if is_audio(item))
+        assert audio_ms == reply_ms
+        assert "turn.done" in [control_type(item) for item in received]
+        await wait_for_turn_done_returned(events)
+        await outputs.aclose()
+
+
+@pytest.mark.asyncio
 async def test_only_the_returned_turn_done_bypasses_full_admission(
     tmp_path: Path,
 ) -> None:

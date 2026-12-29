@@ -868,8 +868,6 @@ class CoordinatorSessions:
         session = self.get_session(session_identity)
         if session.is_closing or session.is_closed:
             raise RuntimeError("session is closing")
-        elif control_type(event) == INTERRUPT and session.pacer is not None:
-            session.output_bytes -= session.pacer.purge(event.turn)
         else:
             pass
         owners = [
@@ -881,6 +879,8 @@ class CoordinatorSessions:
             raise ValueError(
                 f"control stages {stages} are not all on the session route"
             )
+        elif control_type(event) == INTERRUPT and session.pacer is not None:
+            session.output_bytes -= session.pacer.purge(event.turn)
         else:
             pass
         barrier = (session.next_input, object())
