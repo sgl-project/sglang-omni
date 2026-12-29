@@ -10127,6 +10127,41 @@ def test_dispatch_leaves_screen_settling_to_the_executor(
     )
 
 
+def loop_ahead_of_monotonic() -> asyncio.AbstractEventLoop:
+    """An event loop like uvloop on a Mac that has slept: its clock also counts the time asleep."""
+    loop = asyncio.new_event_loop()
+    clock = loop.time
+    loop.time = lambda: clock() + 62057
+    return loop
+
+
+def test_an_observation_has_time_left_after_the_computer_slept() -> None:
+    page = Mock(
+        screen_stream=Mock(generation=0), screenshot=AsyncMock(return_value=b"frame")
+    )
+    page.elements = AsyncMock(return_value=["control"])
+    capture = FakeObservation(page, 1, 7)
+    with asyncio.Runner(loop_factory=loop_ahead_of_monotonic) as runner:
+        sample = runner.run(capture.capture(time.monotonic() + 5, required=True))
+    assert sample.data == b"frame"
+    assert capture.controls == ["control"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS capture contract")
+def test_macos_captures_after_the_computer_slept(quartz_page, monkeypatch) -> None:
+    page, target, _ = quartz_page
+    sample = Mock(data=b"frame", acquired_at=time.monotonic())
+    page.hidden_process_id = None
+    monkeypatch.setattr(macos, "screenshot", Mock(return_value=sample))
+    monkeypatch.setattr(page, "elements", AsyncMock(return_value=["control"]))
+    capture = page.observation(target, 7, lambda: True)
+    with asyncio.Runner(loop_factory=loop_ahead_of_monotonic) as runner:
+        assert (
+            runner.run(capture.capture(time.monotonic() + 5, required=True)) is sample
+        )
+    assert capture.controls == ["control"]
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS capture contract")
 def test_native_observation_belongs_to_its_target_and_permission(
     quartz_page, monkeypatch

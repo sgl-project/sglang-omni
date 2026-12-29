@@ -85,6 +85,20 @@ Local or private endpoints use two early settle previews and the native load gua
 
 Set `EXECUTOR_EVENT_DRIVEN=1` to let explicit browser WAIT wake on a visible change, including after successful ordinary actions in the same reply. This is off by default. It applies to browser line mode with Listen Ahead, Listen Prefill and Executor Draft enabled independently. Observation pressure and a time credit that resets on confirmed progress pace repeated wakes. A first late observation remains provisional and can use one early wake per episode when ordinary credit is insufficient. That wake adds its actual saved time to the debt, subject to the existing total limit. Mixed WAITs briefly coalesce weak changes when a local action effect is still provisional. A later WAIT can add up to 0.5 seconds to its normal 1.5-second deadline to repay saved time. With two or three decisions left and outstanding debt, a WAIT with same-surface action context can continue for up to one additional WAIT timeout. Confirmed progress releases it immediately. A Pure WAIT can use the age of its observed frame to advance its first strong-only probe, retaining the original schedule if that probe cannot release. When event-driven observation is enabled, ordinary browser actions may finish settling early when the next frame provides sufficient visual evidence. The frame is reused for the next decision. Otherwise, the existing settle deadline applies. This does not change explicit WAIT accounting.
 
+### What changed while the user was speaking?
+
+With the ASR and vision servers running and `pytest` installed, try a spoken stop or a remark to someone else. Use one utterance per 16 kHz mono PCM16 WAV. The script starts its own gateway in process and opens a fresh offline Chromium page.
+
+```bash
+PYTHONPATH=. python tests/interrupt_run.py /path/to/stop.wav --after 4
+```
+
+The typed request is to check ten boxes from top to bottom. When four are checked, the next 128 ms packet starts the recording. More boxes can change before the gateway detects speech. The JSON row is `eligible` only if there was one speech onset, the original task was still active and 1–9 boxes were checked at onset. Compare `checked_at_onset`, `checked_at_decision` and `checked_at_end`. A stop can arrive after the last box was checked.
+
+Each window counts non-wait calls to the executor's `execute` and checkbox `change` events separately. A click can change the page even if cancellation prevents its `action` reply. `pending` runs from speech detection to the gateway's voice stop call or its `ignored` event. For a stop, `stopping` covers cleanup through the `stopped` notification and `after_stop` covers the remaining observation, including one second after the gateway goes idle.
+
+`events` gives milliseconds from speech detection (from the first event if no speech was detected), the event and its detail. The script estimates the page clock offset from the shortest round trip to Chromium. A change within `clock_error_ms` of a boundary makes the affected count `null`. Missing windows are also `null`.
+
 ### Concurrent browser sessions
 
 Run the same typed click task on independent offline Chromium pages sharing one OpenAI-compatible router and vision endpoint. Start the model server first. From this folder, run
