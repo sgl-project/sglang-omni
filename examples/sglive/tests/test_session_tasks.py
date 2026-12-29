@@ -4141,5 +4141,7 @@ def test_side_talk_releases_a_send_without_waiting_for_the_full_transcript(
             gateway.start_text("submit the order", 0)
             await asyncio.sleep(2.5)
             assert bool(client.of("confirm_request")) == confirmed
+            if confirmed:
+                assert client.of("done")
 
     asyncio.run(run())

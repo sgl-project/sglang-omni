@@ -521,8 +521,9 @@ class Routing:
                     or self.task.done()
                 ):
                     return
-            elif event["type"] == "done":
-                # Note (Jiaxin Deng): a correction said over the last step came after the end and was taken for a new task.
+            elif event["type"] == "done" and not executor.may_act.is_set():
+                # A released waiting step can finish the task; an unreleased one still
+                # waits for the words so a correction is not taken for a new task.
                 await executor.may_act.understood.wait()
             else:
                 pass
