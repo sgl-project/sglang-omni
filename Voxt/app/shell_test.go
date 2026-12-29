@@ -204,7 +204,7 @@ func TestPaletteAndDeepLinks(t *testing.T) {
 	// Chinese words find commands too, through their translation.
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
 	a.paletteQuery = "翻译"
-	if items := a.paletteItems(); len(items) == 0 || !slices.ContainsFunc(items, func(c command) bool { return c.id == "go/settings/translate" }) {
+	if items := a.paletteItems(); len(items) == 0 || !slices.ContainsFunc(items, func(c command) bool { return c.id == "go/translate" }) {
 		t.Errorf("zh palette %+v", items)
 	}
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "en" })
@@ -371,8 +371,8 @@ func TestProblemCards(t *testing.T) {
 		t.Errorf("dismissed: %+v", a.notices)
 	}
 	click(t, tt, "Settings")
-	if !a.settingsOpen {
-		t.Error("Settings without notifications")
+	if a.shownPath() != settingsPath || !has(tt, "General") {
+		t.Error("Settings directory without notifications")
 	}
 }
 
