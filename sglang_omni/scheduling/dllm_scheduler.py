@@ -174,6 +174,7 @@ class DllmScheduler:
 
             self.apply_results(batch, batch_result)
             self.post_step(batch)
+            del batch, forward_batch, batch_result
 
     def drain_and_purge(self) -> bool:
         with self.abort_lock:

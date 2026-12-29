@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import queue
 import threading
+import weakref
 from array import array
 from datetime import timedelta
 from pathlib import Path
@@ -14,7 +15,8 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 from sglang.srt.dllm.config import DllmConfig
 from sglang.srt.managers.req_types import BaseFinishReason
-from sglang.srt.managers.schedule_batch import ReqKvInfo
+from sglang.srt.managers.schedule_batch import ReqKvInfo, ScheduleBatch
+from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
@@ -438,6 +440,47 @@ def test_cfg_chunked_admission_rolls_back_and_retries(
 
     assert batch.reqs == requests
     assert all(req.extend_len == 32 for req in batch.reqs)
+
+
+def test_dllm_releases_finished_step_before_idle(
+    chunked_scheduler: DllmScheduler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The idle scheduler kept the finished request and its input and output tensors alive."""
+    scheduler = chunked_scheduler
+    scheduler.model_config = SimpleNamespace(vocab_size=256, is_encoder_decoder=False)
+    scheduler.waiting_queue.pop()
+    request = weakref.ref(scheduler.waiting_queue[0])
+    tensors: list[weakref.ReferenceType[torch.Tensor]] = []
+
+    def generate(
+        forward_batch: SimpleNamespace, *, batch: ScheduleBatch
+    ) -> GenerationBatchResult:
+        assert forward_batch.reqs == batch.reqs
+        if batch.reqs[0].is_dllm_prefill():
+            return GenerationBatchResult(next_token_ids=[])
+        else:
+            pass
+        tokens = torch.arange(scheduler.dllm_config.block_size)
+        tensors.extend([weakref.ref(forward_batch.input_ids), weakref.ref(tokens)])
+        return GenerationBatchResult(next_token_ids=tokens)
+
+    def idle(seconds: float) -> None:
+        assert len(tensors) == 2
+        assert request() is None
+        assert all(tensor() is None for tensor in tensors)
+        scheduler.stop()
+
+    scheduler.tp_worker = SimpleNamespace(
+        model_runner=SimpleNamespace(device="cpu"), forward_batch_generation=generate
+    )
+    monkeypatch.setattr(
+        dllm_scheduler_module.DllmForwardBatch,
+        "init_new",
+        lambda batch, *args, **kwargs: SimpleNamespace(input_ids=batch.input_ids),
+    )
+    monkeypatch.setattr(dllm_scheduler_module, "time", SimpleNamespace(sleep=idle))
+    with get_context().override_server_args(page_size=1, max_prefill_tokens=64):
+        scheduler.start()
 
 
 def test_dllm_staging_admission_uses_dllm_config(
