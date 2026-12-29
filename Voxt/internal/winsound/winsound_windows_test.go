@@ -2,10 +2,13 @@ package winsound
 
 import (
 	"errors"
+	"flag"
 	"math"
 	"testing"
 	"time"
 )
+
+var playOnDevice = flag.Bool("winsound.play", false, "play test tones on the default Windows audio device")
 
 // tone is seconds of a quiet 440 Hz sine at 44.1 kHz.
 func tone(seconds float64) (left, right []float32) {
@@ -43,6 +46,9 @@ func ended(t *testing.T, v *Voice, within time.Duration, what string) {
 // itself, a long one ends at Stop, sounds overlap, and Stop after the end
 // is harmless. #6048: no cue played on Windows.
 func TestPlayOnWindows(t *testing.T) {
+	if !*playOnDevice {
+		t.Skip("to play test tones, run go test ./internal/winsound -run '^TestPlayOnWindows$' -count=1 -args -winsound.play")
+	}
 	short := play(t, 0.05, 0.01)
 	ended(t, short, 3*time.Second, "short")
 	short.Stop()
@@ -57,7 +63,9 @@ func TestPlayOnWindows(t *testing.T) {
 	}
 	other.Stop()
 	ended(t, other, 2*time.Second, "second stopped")
+}
 
+func TestPlayEmptyOnWindows(t *testing.T) {
 	if _, err := Play(nil, nil, 44100, 1); !errors.Is(err, ErrEmpty) {
 		t.Errorf("no samples: %v", err)
 	}
