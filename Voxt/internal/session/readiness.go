@@ -33,6 +33,7 @@ type LLMReadiness struct {
 	LLMInfo      Model
 	Fallback     LLM
 	FallbackInfo Model
+	NextFallback func(ctx context.Context) (LLM, Model)
 	Outcome      LLMOutcome
 	Err          error
 }

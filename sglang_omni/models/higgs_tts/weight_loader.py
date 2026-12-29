@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checkpoint weight-name remapping for HiggsMultimodalQwen3 (discrete TTS path).
 
-Higgs checkpoints use prefixes like ``tied.embedding.text_embedding.`` and
-``body.layers.``; sglang expects its own parameter-tree layout. The mapping
+Higgs checkpoints use prefixes like tied.embedding.text_embedding. and
+body.layers.; sglang expects its own parameter-tree layout. The mapping
 function is parameterised by the destination prefix so different model
 wrappers can supply their own layout.
 """
@@ -16,7 +16,7 @@ from dataclasses import dataclass
 class DiscreteWeightMapper:
     """Weight-name remapper for the discrete TTS path.
 
-    ``tie_modality`` must match the ckpt's ``tie_word_embeddings`` flag;
+    tie_modality must match the ckpt's tie_word_embeddings flag;
     when True the modality_head shares the embedding weight and the ckpt's
     head copy is dropped.
     """
@@ -37,7 +37,7 @@ class DiscreteWeightMapper:
         return mapping
 
     def map(self, name: str) -> str | None:
-        """Map ckpt name to downstream name; ``None`` to skip the weight."""
+        """Map ckpt name to downstream name; None to skip the weight."""
         for higgs_prefix, dest_prefix in self.instance_prefix_map().items():
             if name.startswith(higgs_prefix):
                 return dest_prefix + name[len(higgs_prefix) :]

@@ -14,13 +14,28 @@ tests/
 │   ├── test_tts_latency_ci.py
 │   ├── test_asr_ci_multi_speaker.py
 │   ├── test_asr_ci_seedtts.py
-│   └── test_fun_asr_realtime.py
+│   ├── test_asr_ci_realtime.py
+│   ├── test_fun_asr_realtime.py
+│   ├── test_haru_realtime.py
+│   └── test_amphionlive_realtime.py
 └── unit_test/
     ├── benchmarks/
     │   ├── test_duplex_*.py
     │   ├── test_fdb_*.py
     │   ├── test_dataset_regressions.py
     │   └── test_runtime_metrics.py
+    ├── ci/
+    │   ├── test_ci_stage_suggestion.py
+    │   ├── test_ensure_hf_models.py
+    │   ├── test_parallel_accelerator_pytest.py
+    │   ├── test_pr_ci_approval.py
+    │   ├── test_pr_description.py
+    │   ├── test_pr_labeler.py
+    │   ├── test_publish_docs.py
+    │   ├── test_run_accelerator_unit_tests.py
+    │   ├── test_sglive_voxt_auto_merge.py
+    │   ├── test_stale_branch_hint.py
+    │   └── test_workflows.py
     ├── cli/
     │   └── test_sglang_backend.py
     ├── client/
@@ -50,6 +65,18 @@ tests/
     │   └── test_video.py
     ├── sampling/
     │   └── test_seed.py
+    ├── scripts/
+    │   ├── test_asr_ci_labels.py
+    │   ├── test_check_comment_backticks.py
+    │   ├── test_check_diff_style.py
+    │   ├── test_check_doc_style.py
+    │   ├── test_check_doc_style_navigation.py
+    │   ├── test_check_if_else.py
+    │   ├── test_docs_diff.py
+    │   ├── test_mac_ci_gate.py
+    │   ├── test_mac_metal_ci_gate.py
+    │   ├── test_review_docs.py
+    │   └── test_xpu_ci_model_labels.py
     ├── vendor/
     │   ├── test_sglang_layers_patch.py
     │   └── test_sglang_server_args.py
@@ -81,6 +108,7 @@ tests/
     │   └── test_model_capabilities.py
     ├── model_runner/
     │   ├── test_arch_override.py
+    │   ├── test_jit_warmup.py
     │   └── test_prefill_cuda_graph_usage.py
     ├── audar_tts/
     │   └── test_pipeline.py
@@ -131,6 +159,7 @@ tests/
     │   ├── test_engine_builder.py
     │   ├── test_flow_head.py
     │   ├── test_hf_config.py
+    │   ├── test_incremental_codec.py
     │   ├── test_model_runner.py
     │   ├── test_pipeline.py
     │   ├── test_preprocessing.py
@@ -144,6 +173,12 @@ tests/
     │   └── test_vocoder_streaming.py
     ├── llada2_uni/
     │   └── test_request_builders.py
+    ├── miburi/
+    │   ├── test_gesture_stage.py
+    │   ├── test_miburi_config.py
+    │   ├── test_miburi_gesture_xpu.py
+    │   ├── test_miburi_loading.py
+    │   └── test_miburi_motion.py
     ├── minimax_music3/
     │   ├── test_core.py
     │   └── test_request_builders.py
@@ -152,6 +187,10 @@ tests/
     │   ├── test_paged_rollback.py
     │   ├── test_request_builders.py
     │   └── test_streaming_codec.py
+    ├── haru/
+    │   ├── test_moe_checkpoint.py
+    │   ├── test_realtime.py
+    │   └── test_runner.py
     ├── personaplex/
     │   ├── test_code2wav_stream.py
     │   ├── test_depformer.py
@@ -359,6 +398,12 @@ Relevant model CI ownership:
   and drives `/v1/realtime?intent=transcription` over a real WebSocket:
   manual commit across several rollback refreshes, server-VAD finalization
   without a commit, and recovery after a mid-decode disconnect.
+- `test_haru_realtime.py`: starts Haru-4B from `HARU_MODEL_PATH` with
+  `--enable-realtime`, so startup warmup runs, then drives `/v1/realtime` over
+  a real WebSocket twice with the same seed and reference voice: frames arrive
+  before the 400 ms unit completes, the tail pads to one unit, and the second
+  session replays the first byte for byte. Marked `accelerator`; skipped
+  without the checkpoint or `haru-speech`.
 - `utils.py`: shared fixture/helpers for talker/TTS WER CI —
   stops the upstream model server, runs `delete_gpu_process.sh --kill-orphans`, then launches
   a Qwen3-ASR router. It also owns the WER ASR concurrency constant
@@ -447,24 +492,30 @@ python3 -m pytest tests/test_model/test_ming_tp_parity_ci.py -q -s
   `test_asr_ci_seedtts.py` without editing source. Defaults to the
   `ASR_CI_MODEL` environment variable, then `fun`.
   `ark` serves ARK-ASR's default DFlash configuration at a pinned target revision. Select it in GitHub CI with `run-ark-asr-3b`, which runs SeedTTS ASR alone, or add `run-asr-ci` to run MOSS-TD multi-speaker as well. Calibration uses two H100 workers behind the managed router, at the stage's concurrency of 96.
-- CLI flag `--omni-ci-model {qwen3-omni,minicpmo}` selects the offline Omni
-  model tests. It defaults to `OMNI_CI_MODEL`, then `qwen3-omni`.
+- CLI flag `--omni-ci-model {qwen3-omni,minicpmo,minicpmo5}` selects the offline
+  Omni model tests. It defaults to `OMNI_CI_MODEL`, then `qwen3-omni`.
   GitHub CI runs the Omni stage with `run-omni-ci`, or with one of the
-  mutually exclusive `run-qwen3-omni-30b-a3b-instruct` and
-  `run-minicpm-o-4.5` labels, which also select the model; with neither,
-  the stage draws one at random. A manual dispatch takes the same labels through its
-  `ci_labels` input.
+  mutually exclusive `run-qwen3-omni-30b-a3b-instruct`,
+  `run-minicpm-o-4.5` and `run-minicpm-o-5.5` labels, which also select the
+  model; with neither, the stage draws one at random. MiniCPM-o 5.5 stays out
+  of the random pool until its thresholds are calibrated on H100. A manual
+  dispatch takes the same labels through its `ci_labels` input.
   Model selection does not imply calibrated performance or quality thresholds.
-  MiniCPM uses two complete one-GPU workers behind the Rust router, with
-  non-streaming speech output. The shared stages cover thinker length, SeedTTS,
-  and text/speech answers for MMMU, MMSU, Video-MME, and Video-AMME. Qwen's
-  TP2 and speech CUDA-graph assertions remain Qwen-only, as does the PCM stage.
-  `SGLANG_OMNI_TEST_MINICPMO_MODEL` can point to an offline checkpoint including
-  its `assets/token2wav` files and default reference audio.
-  MiniCPM's raw references in `omni_ci_config.py` are calibrated on H100 DP2
-  with the Rust router. Benchmarks enforce request completeness and the
-  model-specific accuracy, speed, WER, speaker similarity, and UTMOS gates.
-  Calibration establishes a baseline; ordinary CI must still pass for the
+  MiniCPM-o 4.5 uses two complete one-GPU workers behind the Rust router, with
+  non-streaming speech output. MiniCPM-o 5.5 uses one TP=2 worker across both
+  GPUs, with `downsample_mode` set to `4x` and non-streaming speech output. The
+  shared stages cover thinker length, SeedTTS, and text/speech answers for
+  MMMU, MMSU, Video-MME, and Video-AMME. The speech CUDA-graph assertion remains
+  Qwen-only, as does the PCM stage. `SGLANG_OMNI_TEST_MINICPMO_MODEL` can point
+  to an offline checkpoint including its `assets/token2wav` files and default
+  reference audio.
+  MiniCPM-o 4.5's raw references in `omni_ci_config.py` are calibrated on H100
+  DP2 with the Rust router. MiniCPM-o 5.5 has no H100 calibration baseline yet:
+  its thresholds reuse the 4.5 references as uncalibrated placeholders, so its
+  stages collect and report metrics before the explicit calibration gate rather
+  than gating on placeholder thresholds. Benchmarks enforce request completeness
+  and the model-specific accuracy, speed, WER, speaker similarity, and UTMOS
+  gates. Calibration establishes a baseline; ordinary CI must still pass for the
   revision being qualified. For an uncalibrated preset, metrics are collected
   before the explicit calibration gate. Calibration runs must omit `-x` so
   later quality metrics are collected after that expected gate.
@@ -562,6 +613,11 @@ that happened to contain an older version of the test.
     Graph replay without exposing padded rows.
   - prefill CUDA Graph usage: isolated counter state, replay/eager phase
     classification, executed-bucket counts, and JSON-safe model-info output.
+  - parallel JIT kernel warmup (`test_jit_warmup.py`): non-CUDA and
+    `SGLANG_CRASH_ON_JIT_COMPILE=1` gating, KV-width/alignment kernel
+    selection, concurrent execution and failure isolation, native SGLang
+    warmup-pool delegation, `SGLModelRunner` init/finally join lifecycle, and
+    an `accelerator` CUDA cache-population round-trip.
 - `unit_test/models/`: Model registry and cross-model contract tests:
   - static TTS `ModelCapabilities` declarations, registry lookup, aliases, and
     launcher startup logging.
@@ -587,6 +643,16 @@ that happened to contain an older version of the test.
     builder resolved once, the CUDA Graph config it declared reads back through
     `resolution_result` and the generation batch policy accessors, and the
     encoder memory reserve is applied to the declared fraction.
+  - session unit KV admission (`test_session_row_admission.py`): a unit SGLang's
+    prefill budget refuses for KV while nothing is running or admitted is marked
+    for a `session_capacity_exhausted` end; a unit held behind other work, or
+    held back for another reason, keeps waiting.
+  - session unit KV refusal through the real scheduler, bridge, streaming
+    session and a four-page CPU KV pool (`test_session_kv_refusal.py`): the
+    refused unit leaves the waiting queue and the bridge with a
+    `session_capacity_exhausted` error, its session keeps its KV until it
+    closes, the unit queued behind it is admitted on the next pass, and the
+    session's next unit is admitted once capacity returns.
 - `unit_test/qwen3_asr/`: Qwen3-ASR unit tests:
   - pipeline config and stage factory `max_running_requests=64` default,
     async-decode default,
@@ -922,6 +988,13 @@ that happened to contain an older version of the test.
   acoustic state, vocoder batching, and streaming cleanup. CUDA Graph parity in
   `test_tail.py` is marked `accelerator`; the remaining tests run on CPU.
 
+- `unit_test/haru/`: Haru realtime admission and first-frame output over a
+  fake session client, and loading a mixture-of-experts checkpoint into a small
+  model with bias-selected experts. Runner tests cover which steps replay the
+  decode CUDA graph and how conversations borrow codec streams and prompts.
+  Tests run on CPU without model weights and require SGLang and `haru-speech`,
+  but do not start an engine.
+
 - `unit_test/nemotron_voicechat/`: NemotronLabs VoiceChat request frame-count
   contract (thinker tokens vs talker steps), streaming code2wav equivalence
   with whole-utterance decoding, and checkpoint-shim isolation across
@@ -950,13 +1023,25 @@ that happened to contain an older version of the test.
   session over the WebSocket against a scripted pipeline). CPU only, no
   weights; runner and request tests need SGLang but start no engine.
 
+- `unit_test/miburi/`: MIBURI on tiny random native models: release-layout
+  checkpoint keys mapped onto the gesture LM and motion codecs (every tensor
+  loaded or named unused, weight norms folded), codec features to
+  `smplx_motion` rows, the gesture stage's session contract (one 80 ms motion
+  chunk per agent frame, idle slices in silence, batched sessions keeping the
+  codes and, up to batched rounding, the motion they have alone), and the
+  speech and gesture Session graph config. No weights; the `accelerator` cases
+  put the same tiny runtime on the device for the gesture frame's device graph
+  and its replay, a session, and the loader's weight placement.
+
 - `unit_test/llada2_uni/`: LLaDA2-Uni request lowering to the upstream
   diffusion-language-model token-array contract.
 
 - `unit_test/minimax_music3/`: MiniMax Music 3 request validation, placement,
   acoustic configuration, hidden-frame buffering, deterministic sampling,
-  attention and decoder contracts, abort handling, and relay tensor validation.
-  Kernel and CUDA Graph parity cases in `test_core.py` are marked `accelerator`.
+  attention and decoder contracts, abort handling, relay tensor validation, and
+  AR async decode committing the same frames as synchronous decode.
+  Kernel, CUDA Graph and seeded-sampler async decode parity cases in
+  `test_core.py` are marked `accelerator`.
 
 - `unit_test/preprocessing/`: Reference-audio cache identity, bit-exact cached
   resampling, audio-source resolution (including declared G.711 bytes getting

@@ -9,13 +9,16 @@ from collections.abc import AsyncGenerator
 import pytest
 
 from sglang_omni.admission import AdminDroppedRequestError, QueueFullError
+from sglang_omni.client import Client, GenerateRequest
 from sglang_omni.config import PipelineConfig, ProcessConfig
 from sglang_omni.config.topology import compile_logical_processes
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.replicas import ReplicaTopology, expand_replica_stages
 from sglang_omni.proto import CompleteMessage, OmniRequest, StreamMessage
-from sglang_omni.proto.messages import AbortMessage
+from sglang_omni.proto.admin import AdminResult
+from sglang_omni.proto.messages import AbortMessage, SubmitMessage
 from sglang_omni.proto.request import RequestState
+from sglang_omni.proto.session import SESSION_METADATA_KEY, TimedChunk
 from tests.unit_test.fixtures.pipeline_fakes import RecordingCoordinatorControlPlane
 from tests.unit_test.pipeline.helpers import stage
 
@@ -194,6 +197,42 @@ def test_coordinator_stream_uses_request_terminal_subset_after_cleanup() -> None
         await asyncio.wait_for(task, timeout=1)
 
         assert [event.from_stage for event in events] == ["decode"]
+
+    asyncio.run(run())
+
+
+def test_text_stream_ends_when_decode_completes_during_submit() -> None:
+    """A text-only stream waited for audio if decoding finished before submit returned."""
+
+    async def run() -> None:
+        coordinator = Coordinator(
+            "inproc://complete",
+            "inproc://abort",
+            entry_stage="preprocess",
+            terminal_stages=["decode", "code2wav"],
+            terminal_stages_resolver=lambda request: ["decode"],
+        )
+
+        class EarlyCompletion(RecordingCoordinatorControlPlane):
+            async def submit_to_stage(
+                self, stage: str, endpoint: str, message: SubmitMessage
+            ) -> None:
+                await super().submit_to_stage(stage, endpoint, message)
+                await coordinator.handle_completion(
+                    CompleteMessage(
+                        message.request_id, "decode", True, result={"text": "hi"}
+                    )
+                )
+
+        coordinator.control_plane = EarlyCompletion()
+        coordinator.register_stage("preprocess", "inproc://preprocess")
+        stream = coordinator.stream("text", "hello")
+        completion = await anext(stream)
+        assert isinstance(completion, CompleteMessage)
+        assert completion.result == {"text": "hi"}
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(anext(stream), timeout=1)
+        assert not coordinator.request_id_is_reserved("text")
 
     asyncio.run(run())
 
@@ -469,6 +508,43 @@ def test_abort_mode_pause_ends_in_flight_streams(
         await asyncio.gather(next_message, return_exceptions=True)
 
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during_cleanup", [False, True])
+async def test_abort_pause_preserves_reused_request_id(during_cleanup: bool) -> None:
+    """An abort pause cancelled a new request reusing a completed stream's ID."""
+    coordinator, control_plane = backlog_coordinator()
+    coordinator.running = True
+    original = await open_stream_and_take_one(coordinator, "same", 4)
+    pause = asyncio.create_task(coordinator.pause_generation(timeout_s=5))
+    await asyncio.sleep(0)
+    stage_name, _, message = control_plane.submitted[-1]
+    result = AdminResult(
+        message.operation.op_id, stage_name, message.operation.action, success=True
+    )
+    if during_cleanup:
+        coordinator.handle_admin_result(result)
+        # note (shichangs): The pause can schedule aborts before the reader exits.
+        await asyncio.sleep(0)
+    else:
+        pass
+    await coordinator.handle_completion(audio_completion("same", 4))
+    await original.aclose()
+    await coordinator.submit_request("same", "replacement")
+    replacement = coordinator.completion_futures["same"]
+    if not during_cleanup:
+        coordinator.handle_admin_result(result)
+    else:
+        pass
+
+    assert (await pause)["success"]
+    await coordinator.handle_completion(
+        CompleteMessage("same", "decode", True, result="new result")
+    )
+    assert await asyncio.wait_for(replacement, timeout=5) == "new result"
+    await coordinator.release_submission("same", replacement)
+    assert control_plane.aborts == []
 
 
 @pytest.mark.parametrize("broadcast_fails", [False, True])
@@ -1077,6 +1153,121 @@ def test_session_operation_keeps_stage_error_when_abort_fails() -> None:
     asyncio.run(run())
 
 
+def test_a_sessions_avatar_picture_reaches_its_owner_only_with_its_open() -> None:
+    """An append after a Session opens with an avatar picture carries the Session's params without the picture."""
+
+    class CompletingControlPlane(RecordingCoordinatorControlPlane):
+        def __init__(self, coordinator: Coordinator) -> None:
+            super().__init__()
+            self.coordinator = coordinator
+            self.completions: list[asyncio.Task] = []
+
+        async def submit_to_stage(self, stage: str, endpoint: str, msg) -> None:
+            await super().submit_to_stage(stage, endpoint, msg)
+            if msg.data.request.metadata[SESSION_METADATA_KEY]["operation"] != "read":
+                self.completions.append(
+                    asyncio.create_task(
+                        self.coordinator.handle_completion(
+                            CompleteMessage(msg.request_id, stage, True, result={})
+                        )
+                    )
+                )
+            else:
+                pass
+
+    async def run() -> None:
+        coordinator = Coordinator(
+            "inproc://complete",
+            "inproc://abort",
+            entry_stage="preprocess",
+        )
+        control_plane = CompletingControlPlane(coordinator)
+        coordinator.control_plane = control_plane
+        coordinator.register_stage("preprocess", "inproc://preprocess")
+        await coordinator.start()
+        picture = {"media_type": "image/png", "data": b"picture"}
+        identity = await coordinator.open_session(
+            OmniRequest(
+                None,
+                {
+                    "instructions": "Be terse.",
+                    "avatar": {"image": picture, "prompt": "smile", "seed": 7},
+                },
+            ),
+            stages=["preprocess"],
+        )
+        await coordinator.append_session(
+            identity, TimedChunk("audio", 0, 20, 0, b"\x00" * 640)
+        )
+        for _ in range(100):
+            if len(control_plane.submitted) >= 3:
+                break
+            else:
+                await asyncio.sleep(0.01)
+        params = {
+            msg.data.request.metadata[SESSION_METADATA_KEY]["operation"]: (
+                msg.data.request.params
+            )
+            for _, _, msg in control_plane.submitted
+        }
+        assert params["open"]["avatar"]["image"] == picture
+        assert params["append"] == {
+            "instructions": "Be terse.",
+            "avatar": {"prompt": "smile", "seed": 7},
+        }
+        await coordinator.close_session(identity)
+
+    asyncio.run(run())
+
+
+def test_failure_during_submit_keeps_admission_until_abort_succeeds() -> None:
+    """A late success freed a failed request's slot even though abort had not reached the stages."""
+
+    async def run() -> None:
+        coordinator = Coordinator(
+            "inproc://complete",
+            "inproc://abort",
+            entry_stage="preprocess",
+            terminal_stages=["decode"],
+            max_in_flight=1,
+        )
+
+        class EarlyFailure(RecordingCoordinatorControlPlane):
+            async def submit_to_stage(
+                self, stage: str, endpoint: str, message: SubmitMessage
+            ) -> None:
+                await super().submit_to_stage(stage, endpoint, message)
+                await coordinator.handle_completion(
+                    CompleteMessage(
+                        message.request_id, "decode", False, error="decode failed"
+                    )
+                )
+
+            async def broadcast_abort(self, message: AbortMessage) -> None:
+                raise RuntimeError(f"Cannot abort {message.request_id}")
+
+        coordinator.control_plane = EarlyFailure()
+        coordinator.register_stage("preprocess", "inproc://preprocess")
+        with pytest.raises(RuntimeError, match="decode failed"):
+            await coordinator.submit("failed", "hello")
+
+        coordinator.control_plane = RecordingCoordinatorControlPlane()
+        await coordinator.handle_completion(
+            CompleteMessage("failed", "decode", True, result={"text": "late"})
+        )
+        with pytest.raises(QueueFullError):
+            await coordinator.submit_request("next", "hello")
+
+        assert await coordinator.abort("failed")
+        await coordinator.submit_request("next", "hello")
+        await coordinator.handle_completion(
+            CompleteMessage("next", "decode", True, result={"text": "ok"})
+        )
+        assert coordinator.completion_futures["next"].result() == {"text": "ok"}
+
+    asyncio.run(run())
+
+
 def test_coordinator_rejects_submit_when_in_flight_cap_is_reached() -> None:
     async def run() -> None:
         coordinator = Coordinator(
@@ -1232,12 +1423,14 @@ def test_coordinator_normalizes_replica_instance_name_on_completion(
     asyncio.run(run())
 
 
-def compile_replica_runtime(stages, **replicas: int):
+def compile_replica_runtime(
+    stages, *, fill_requests: int | None = None, **replicas: int
+):
     config = PipelineConfig(
         stages=stages,
         model_path="dummy",
         processes={
-            process: ProcessConfig(num_replicas=count)
+            process: ProcessConfig(num_replicas=count, fill_requests=fill_requests)
             for process, count in replicas.items()
             if count > 1
         },
@@ -1247,13 +1440,14 @@ def compile_replica_runtime(stages, **replicas: int):
     return logical_plan, replica_topology
 
 
-def linear_replica_runtime(**replicas: int):
+def linear_replica_runtime(*, fill_requests: int | None = None, **replicas: int):
     return compile_replica_runtime(
         [
             stage("normalize", process="front", next="decode"),
             stage("decode", process="tail", next="postprocess"),
             stage("postprocess", process="tail", terminal=True),
         ],
+        fill_requests=fill_requests,
         **replicas,
     )
 
@@ -1271,6 +1465,40 @@ def multi_terminal_replica_runtime():
         ],
         audio=2,
     )
+
+
+def test_requests_sharing_replica_bindings_run_on_one_replica() -> None:
+    """A language detection and its transcription were bound round robin, so they ran on different replicas."""
+
+    async def run() -> None:
+        logical_plan, replica_topology = linear_replica_runtime(front=2)
+        coordinator = Coordinator(
+            "inproc://complete",
+            "inproc://abort",
+            entry_stage="normalize",
+            replica_topology=replica_topology,
+            logical_process_plan=logical_plan,
+        )
+        control_plane = RecordingCoordinatorControlPlane()
+        coordinator.control_plane = control_plane
+        for instance in replica_topology.replicas["normalize"]:
+            coordinator.register_stage(instance, f"inproc://{instance}")
+        replica_bindings = Client(coordinator).assign_replica_bindings("req")
+
+        for request_id in ("req-lang", "req"):
+            await coordinator.submit_request(
+                request_id,
+                Client.build_omni_request(
+                    GenerateRequest(prompt="hello", replica_bindings=replica_bindings)
+                ),
+            )
+
+        assert [instance for instance, _ep, _msg in control_plane.submitted] == [
+            "normalize@r0",
+            "normalize@r0",
+        ]
+
+    asyncio.run(run())
 
 
 def test_coordinator_projects_one_process_choice_onto_member_stages(
@@ -1308,6 +1536,48 @@ def test_coordinator_projects_one_process_choice_onto_member_stages(
         asyncio.run(run())
     assert "Coordinator submitted req=req-0" in caplog.text
     assert "bindings={'decode': 1, 'postprocess': 1}" in caplog.text
+
+
+def test_fill_first_binding_keeps_a_small_load_on_one_replica() -> None:
+    async def run() -> None:
+        logical_plan, replica_topology = linear_replica_runtime(tail=2, fill_requests=2)
+        coordinator = Coordinator(
+            "inproc://complete",
+            "inproc://abort",
+            entry_stage="normalize",
+            terminal_stages=["postprocess"],
+            replica_topology=replica_topology,
+            logical_process_plan=logical_plan,
+        )
+        control_plane = RecordingCoordinatorControlPlane()
+        coordinator.control_plane = control_plane
+        coordinator.register_stage("normalize", "inproc://normalize")
+
+        async def submit(request_id: str) -> int:
+            await coordinator.submit_request(request_id, "hello")
+            return control_plane.submitted[-1][2].replica_bindings["decode"]
+
+        async def finish(request_id: str, replica_index: int) -> None:
+            await coordinator.handle_completion(
+                CompleteMessage(request_id, f"postprocess@r{replica_index}", True)
+            )
+
+        # Server warmup sends one request per replica, each after the last one finished.
+        for request_id, expected_index in (("warmup-0", 0), ("warmup-1", 1)):
+            assert await submit(request_id) == expected_index
+            await finish(request_id, expected_index)
+
+        assert [await submit(f"req-{index}") for index in range(5)] == [0, 0, 1, 1, 0]
+        await finish("req-1", 0)
+        await finish("req-4", 0)
+        assert await submit("req-5") == 0
+        # A Session outlives its requests, so its replica stays round robin.
+        assert [
+            coordinator.session_binding_policy.bind("tail", 2, f"session-{index}")
+            for index in range(3)
+        ] == [0, 1, 0]
+
+    asyncio.run(run())
 
 
 def test_binding_validation_precedes_request_registration() -> None:

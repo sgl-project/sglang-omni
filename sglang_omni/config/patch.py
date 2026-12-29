@@ -9,19 +9,19 @@ Router worker entry, a CLI flag — is reduced to the same shape here::
 Sources therefore only have to parse *their own syntax*. Deciding which value
 wins is no longer spread across the sources; it is a property of the layer and
 specificity attached to each patch, and is executed in exactly one place
-(:mod:`sglang_omni.config.resolver`).
+(sglang_omni.config.resolver).
 
-Precedence is ``(layer, specificity, path depth, insertion order)``:
+Precedence is (layer, specificity, path depth, insertion order):
 
 * **layer** separates sources. A CLI value beats a YAML value because
-  ``Layer.CLI > Layer.USER_FILE``, not because of the order helpers happen to
-  run in ``cli/serve.py``.
-* **specificity** separates spellings *within* one source. ``--mem-fraction-static``
-  broadcasts to every engine stage, ``--thinker.engine.mem_fraction_static``
+  Layer.CLI > Layer.USER_FILE, not because of the order helpers happen to
+  run in cli/serve.py.
+* **specificity** separates spellings *within* one source. --mem-fraction-static
+  broadcasts to every engine stage, --thinker.engine.mem_fraction_static
   names one stage; both are legal at once and the explicit path must win.
 * **path depth** makes a container patch apply before a patch nested inside it,
-  so ``stages.thinker.env`` never clobbers a sibling
-  ``stages.thinker.env.OMP_NUM_THREADS``.
+  so stages.thinker.env never clobbers a sibling
+  stages.thinker.env.OMP_NUM_THREADS.
 * **insertion order** is the final tie-break, and only ever applies to patches
   that a duplicate check has already accepted.
 """
@@ -52,7 +52,7 @@ class Layer(IntEnum):
     """Cross-source precedence. Higher wins."""
 
     MODEL_DEFAULT = 0
-    """The model's Python pipeline definition in ``models/*/config.py``."""
+    """The model's Python pipeline definition in models/*/config.py."""
 
     USER_FILE = 10
     """The user's YAML document."""
@@ -65,13 +65,13 @@ class Specificity(IntEnum):
     """Precedence *within* one layer. Higher wins."""
 
     BROADCAST = 0
-    """A flag that fans out to several stages, e.g. ``--mem-fraction-static``."""
+    """A flag that fans out to several stages, e.g. --mem-fraction-static."""
 
     ROLE = 10
-    """A ``shared:`` selector entry expanded onto its matched stages."""
+    """A shared: selector entry expanded onto its matched stages."""
 
     EXPLICIT = 20
-    """A path the user wrote out in full, e.g. ``--thinker.tp_size``."""
+    """A path the user wrote out in full, e.g. --thinker.tp_size."""
 
 
 class SourceKind(str, Enum):
@@ -100,7 +100,7 @@ class ConfigSource:
     """File path, flag name, worker id — whatever names this source instance."""
 
     detail: str = ""
-    """Optional extra shown in ``config explain``, e.g. a shared-entry label."""
+    """Optional extra shown in config explain, e.g. a shared-entry label."""
 
     @property
     def layer(self) -> Layer:
@@ -125,7 +125,7 @@ class ConfigSource:
 
 @dataclass(frozen=True)
 class ConfigPatch:
-    """A single ``path = value`` assignment with its provenance."""
+    """A single path = value assignment with its provenance."""
 
     path: ConfigPath
     value: object
@@ -145,9 +145,9 @@ class ConfigPatch:
         specificity: Specificity = Specificity.EXPLICIT,
         coerce: bool = True,
     ) -> "ConfigPatch":
-        """Build a patch, compiling ``path`` and coercing ``value`` to its type.
+        """Build a patch, compiling path and coercing value to its type.
 
-        Raises :class:`~sglang_omni.config.path.ConfigPathError` when the path
+        Raises sglang_omni.config.path.ConfigPathError when the path
         is unknown or is not writable by a user-facing source.
         """
         compiled = (
@@ -254,7 +254,7 @@ class ConfigPatchSet:
         """Refuse a path two equally-ranked sources disagree about.
 
         Deliberately an error rather than a rule. Nothing about
-        ``--thinker.tp_size 4 --thinker.tp_size 8`` says which
+        --thinker.tp_size 4 --thinker.tp_size 8 says which
         one the user meant, and any tie-break this code invented -- argument
         order, flag length, alphabetical -- would be a rule people had to learn
         in order to predict what their own command line does.

@@ -41,6 +41,8 @@ else:
 
 # note (ratish): official qwen-tts generates the talker with min_new_tokens=2; an EOS on the first frame ended a request with no audio.
 QWEN3_TTS_MIN_NEW_FRAMES = 2
+# The talker vocabulary's last ids are control ids, of which only EOS is ever sampled.
+CODEC_CONTROL_ID_COUNT = 1024
 
 
 class Qwen3TTSModelInfo(TypedDict):
@@ -164,10 +166,8 @@ class Qwen3TTSModelRunner(ModelRunner):
         else:
             pass
 
-        # Qwen3-TTS reserves the final 1024 configured token IDs for codec
-        # control and suppresses that range except for codec EOS.
         configured_vocab = int(self.model.config.vocab_size)
-        suppress_start = max(0, configured_vocab - 1024)
+        suppress_start = max(0, configured_vocab - CODEC_CONTROL_ID_COUNT)
         suppress_stop = min(configured_vocab, logits.shape[1])
         if suppress_start >= suppress_stop:
             return
@@ -221,7 +221,6 @@ class Qwen3TTSModelRunner(ModelRunner):
             return
         else:
             pass
-        self.validate_seeded_sampling_supported(sampling_info)
         sampling_info.sampling_seed = self.model.semantic_sampling_seed_tensor[
             : len(requests)
         ]
@@ -284,11 +283,12 @@ class Qwen3TTSModelRunner(ModelRunner):
             codes_ready.record()
         else:
             pass
+        chunked_request = scheduler_output.chunked_request
         for row_idx, sched_req in enumerate(scheduler_output.requests):
             req_output = outputs[sched_req.request_id]
             # note (ratish): a middle prefill chunk samples at a prompt row; SGLang drops
             # that token, so it gives no frame, feedback or stream chunk either.
-            if sched_req.data.req.inflight_middle_chunks > 0 or req_output.data is None:
+            if sched_req.data.req is chunked_request or req_output.data is None:
                 continue
             else:
                 pass
@@ -304,10 +304,11 @@ class Qwen3TTSModelRunner(ModelRunner):
             sched_req.data.pending_feedback_queue.append(embeds_snap[row_idx])
 
     def finalize_skip_rids(self, scheduler_output: SchedulerOutput) -> set[str]:
+        chunked_request = scheduler_output.chunked_request
         return {
             sched_req.request_id
             for sched_req in scheduler_output.requests
-            if sched_req.data.req.inflight_middle_chunks > 0
+            if sched_req.data.req is chunked_request
         }
 
     def sample_positions(

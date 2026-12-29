@@ -65,10 +65,12 @@ class SpeculativeTargetWorker:
         skip_attn_backend_init: bool | None = None,
         *,
         capture_hidden_mode: CaptureHiddenMode | None = None,
-        return_kv_loc_plan: bool = False,
+        return_iteration_ids: bool = False,
     ) -> GenerationBatchResult:
         if pp_proxy_tensors is not None:
             raise ValueError("speculative decoding does not support pipeline parallel")
+        elif self.omni_runner is None:
+            raise RuntimeError("the speculative target runner is not attached")
         elif forward_batch is not None:
             assert batch is None and is_verify
             forward_batch.apply_deprecated_skip_attn_backend_init(
@@ -80,16 +82,8 @@ class SpeculativeTargetWorker:
             # note (wilsonzheng0327): a compact verify's graph epilogue copies the logits
             # before these hooks would run, so the scheduler admits under it only requests
             # whose hooks change nothing (speculative_request_error).
-            is_compact_verify = (
-                getattr(forward_batch.spec_info, "ragged_verify_layout", None)
-                is not None
-            )
-            if (
-                self.omni_runner is not None
-                and requests
-                and logits is not None
-                and not is_compact_verify
-            ):
+            is_compact_verify = forward_batch.ragged_verify_layout is not None
+            if requests and logits is not None and not is_compact_verify:
                 assert logits.shape[0] % len(requests) == 0, (
                     f"{logits.shape[0]} verify rows do not split over "
                     f"{len(requests)} requests"
@@ -105,7 +99,7 @@ class SpeculativeTargetWorker:
                     self.omni_runner.speculative_repetition_penalty_owner
                     == "verify_logits"
                 ):
-                    self.omni_runner.apply_speculative_repetition_penalty(
+                    self.omni_runner.apply_speculative_output_penalties(
                         logits.view(len(requests), rows_per_request, -1),
                         forward_batch,
                         requests,
@@ -118,18 +112,29 @@ class SpeculativeTargetWorker:
                         pass
                 else:
                     pass
+                if self.omni_runner.speculative_verify_masks_min_p:
+                    self.omni_runner.apply_speculative_min_p(
+                        logits.view(len(requests), rows_per_request, -1), requests
+                    )
+                else:
+                    pass
             else:
                 pass
-            return GenerationBatchResult(
+            batch_result = GenerationBatchResult(
                 logits_output=output.logits_output,
                 can_run_cuda_graph=output.can_run_graph,
                 expert_distribution_metrics=output.expert_distribution_metrics,
                 routed_experts_output=output.routed_experts_output,
                 indexer_topk_output=output.indexer_topk_output,
-                kv_loc_plan=forward_batch.kv_loc_plan if return_kv_loc_plan else None,
+                iteration_ids=(
+                    None if not return_iteration_ids else forward_batch.iteration_ids
+                ),
+                kv_weight_version_record=output.kv_weight_version_record,
             )
-        elif self.omni_runner is None:
-            raise RuntimeError("the speculative target runner is not attached")
+            self.omni_runner.post_speculative_target_forward(
+                batch_result, forward_batch, None, []
+            )
+            return batch_result
         else:
             # Prefill runs the model's own hooks and samples with its own sampler.
             assert batch is not None and not is_verify
@@ -146,6 +151,9 @@ class SpeculativeTargetWorker:
             ]
             batch_result = omni_runner.prepare_and_forward(
                 forward_batch, batch, requests, is_prefill=True
+            )
+            omni_runner.post_speculative_target_forward(
+                batch_result, forward_batch, batch, requests
             )
             if omni_runner.retain_prefill_input_embeds:
                 batch_result.logits_output.mm_input_embeds = (
@@ -168,7 +176,7 @@ class SpeculativeTargetWorker:
                 pass
             # note (wilsonzheng0327): The draft writes its KV into the slots this
             # plan resolved for the target.
-            batch_result.kv_loc_plan = (
-                forward_batch.kv_loc_plan if return_kv_loc_plan else None
+            batch_result.iteration_ids = (
+                forward_batch.iteration_ids if return_iteration_ids else None
             )
             return batch_result

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from sglang.srt.arg_groups.model_override_base import resolved_view
-from sglang.srt.server_args import ServerArgs
+from sglang.srt.server_args import ServerArgs, reject_removed_kwargs
 
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.utils.gpu_compat import apply_torch_compile_cache_env
@@ -88,6 +88,14 @@ def build_sglang_server_args(
     **overrides: object,
 ) -> ServerArgs:
     """Build ServerArgs with shared defaults for all SGLang AR engines."""
+    if overrides.get("lora_paths") or overrides.get("enable_lora"):
+        raise ValueError(
+            "SGLang-Omni's autoregressive engines do not support LoRA. "
+            "Remove engine.lora_paths and engine.enable_lora."
+        )
+    else:
+        pass
+
     kwargs: dict[str, object] = {
         "model_path": model_path,
         "trust_remote_code": True,
@@ -133,6 +141,7 @@ def build_sglang_server_args(
         kwargs["attention_backend"] = "triton"
     else:
         pass
+    reject_removed_kwargs(ServerArgs, kwargs)
     server_args = ServerArgs(**kwargs)
     server_args.resolve_once()
     resolved = resolved_view(server_args)
@@ -168,6 +177,11 @@ def build_sglang_server_args(
             "sglang-omni does not support "
             f"weight_cache_mode={resolved.weight_cache_mode!r}"
         )
+    else:
+        pass
+    # note (ratish): a stage prepares its next batch before the previous step's result is processed, which a pool that moves pages does not allow; its prefix cache choice, startup and budget are written for the static pools.
+    if resolved.enable_unified_memory:
+        raise ValueError("sglang-omni does not support enable_unified_memory")
     else:
         pass
     return server_args

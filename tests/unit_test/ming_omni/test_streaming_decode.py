@@ -497,8 +497,7 @@ def make_req_data(*, stream: bool) -> Any:
     """Minimal req_data as OmniScheduler would pass to stream_output_builder."""
     payload = OmniRequest(inputs={"text": "hi"}, params={"stream": stream})
     stage_payload = StagePayload(request_id="r", request=payload, data={})
-    req = SimpleNamespace(inflight_middle_chunks=0)
-    rd = SimpleNamespace(req=req, stage_payload=stage_payload)
+    rd = SimpleNamespace(req=SimpleNamespace(), stage_payload=stage_payload)
     return rd
 
 
@@ -518,14 +517,4 @@ def test_text_stream_builder_emits_when_streaming():
 def test_text_stream_builder_silent_when_not_streaming():
     builder = make_text_stream_output_builder()
     msgs = builder("req-1", make_req_data(stream=False), make_req_output(42))
-    assert msgs == []
-
-
-def test_text_stream_builder_silent_during_chunked_prefill():
-    builder = make_text_stream_output_builder()
-    payload = OmniRequest(inputs={"text": "hi"}, params={"stream": True})
-    stage_payload = StagePayload(request_id="r", request=payload, data={})
-    req = SimpleNamespace(inflight_middle_chunks=1)  # chunked prefill in progress
-    rd = SimpleNamespace(req=req, stage_payload=stage_payload)
-    msgs = builder("req-1", rd, make_req_output(42))
     assert msgs == []

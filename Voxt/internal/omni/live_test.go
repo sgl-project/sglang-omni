@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -248,6 +248,32 @@ func TestFinalPrior(t *testing.T) {
 				t.Errorf("language %q, chunk %d: %v", tc.lang, i, r.Fields)
 			}
 		}
+	}
+}
+
+// TestMossFinalGuess: MOSS's Final of a whole recording carries the preview's
+// text, which its server checks before the draft proposes, and no session.
+func TestMossFinalGuess(t *testing.T) {
+	f := newFake(t, omnitest.Opts{}, withServers(t, "moss_transcribe_diarize_server"))
+	st, err := f.asr(t, ASRMoss).Open(context.Background(), asr.StreamRequest{SampleRate: 16000, Lang: "zh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Send(tone(500*time.Millisecond, 0.3)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-st.Events():
+	case <-time.After(10 * time.Second):
+		t.Fatal("no partial")
+	}
+	if err := st.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, st)
+	finals := f.records("final")
+	if len(finals) != 1 || finals[0].Fields["guessed_text"] != "partial 5" || finals[0].Fields["realtime_session"] != "" {
+		t.Errorf("finals %+v, want the preview's text and no session", finals)
 	}
 }
 
@@ -721,9 +747,14 @@ func TestLiveServerDies(t *testing.T) {
 	pcm := tone(2500*time.Millisecond, 0.3)
 	sendAll(t, st, pcm)
 	pid := f.records("launch")[0].PID
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+	p, err := os.FindProcess(pid)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if err := p.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = p.Release()
 	f.waitLogged(t, "exited unexpectedly")
 	if err := st.Finish(); err != nil {
 		t.Fatal(err)

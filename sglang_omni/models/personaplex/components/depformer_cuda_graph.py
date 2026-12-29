@@ -165,10 +165,7 @@ class DepformerCudaGraphRunner:
         graph_pool = graph_backend.graph_pool_handle()
         capture_started = time.perf_counter()
         allocated_bytes_before = device_module.memory_allocated(device)
-        with (
-            device_module.device(device),
-            current_platform.graph_capture_attention(),
-        ):
+        with device_module.device(device):
             current_stream = device_module.current_stream(device)
             capture_stream.wait_stream(current_stream)
             # Note (Kokoro2336): Larger graphs claim the shared pool first so
@@ -207,7 +204,6 @@ class DepformerCudaGraphRunner:
         if (
             batch_size > 0
             and bucket_size is not None
-            and hidden_states.is_cuda
             and hidden_states.device == projection_weight.device
             and hidden_states.dtype == projection_weight.dtype
         ):

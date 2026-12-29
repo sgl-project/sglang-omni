@@ -51,15 +51,15 @@ class CodecStateStats(TypedDict, total=False):
 class Qwen3TTSCodecStateArena:
     """Bounded, reusable storage for per-stream incremental Codec state.
 
-    Every buffer from ``Qwen3TTSIncrementalDecoder.state_spec`` carries a
+    Every buffer from Qwen3TTSIncrementalDecoder.state_spec carries a
     leading slot dimension, so the arena is exactly the state a decode of
-    ``num_slots`` rows would use: ``gather`` selects a cohort's rows into a
-    contiguous state and ``scatter`` writes the advanced state back, except the
+    num_slots rows would use: gather selects a cohort's rows into a
+    contiguous state and scatter writes the advanced state back, except the
     conv state a channels-last decoder exchanges in place at the cohort's slots
     and the K/V a fused decoder keeps in per-slot rings.
 
-    Note (Qihao Liu): ``acquire`` zeroes a slot before handing it out, so a
-    reused slot is provably a cold start; ``release`` therefore returns a slot
+    Note (Qihao Liu): acquire zeroes a slot before handing it out, so a
+    reused slot is provably a cold start; release therefore returns a slot
     without clearing it.
     """
 
@@ -152,7 +152,7 @@ class Qwen3TTSCodecStateArena:
             )  # noqa: leading-underscore
 
     def acquire(self) -> int | None:
-        """Take a zeroed slot, or ``None`` when the arena is full."""
+        """Take a zeroed slot, or None when the arena is full."""
         with self.lock:
             if not self.free:
                 self._exhausted_count += 1  # noqa: leading-underscore

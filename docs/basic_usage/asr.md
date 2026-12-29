@@ -3,12 +3,14 @@
 This guide uses [Qwen3-ASR](../cookbook/qwen3_asr.md) as the example. The same
 `/v1/audio/transcriptions` endpoint also serves Whisper ASR, Fun-ASR-Nano,
 ARK-ASR-3B, Nemotron 3.5 ASR, Nemotron Transcribe, MOSS-Transcribe-Diarize,
-and Ming-3.0-ASR. Every ASR pipeline accepts one uploaded audio file per
-request and returns text.
+Ming-3.0-ASR, and Cohere Transcribe 2 Nano. Three multi-task models transcribe
+through it too: Index-Translate Omni, Ming-3.0-audio-flash, and ZONOS3-Small.
+Every pipeline accepts one uploaded audio file per request and returns text.
 
 Speech translation is a separate route. `/v1/audio/translations` is served only
-by pipelines that declare audio-translation capability: Whisper ASR translates
-source speech to English, and Hy-SimulMT translates Chinese to English. The
+by pipelines that declare audio-translation capability: Whisper ASR and
+ZONOS3-Small translate source speech to English, Hy-SimulMT translates Chinese
+to English, and Index-Translate Omni translates between Chinese and English. The
 other ASR models return HTTP 400 instead of silently transcribing. See
 [Audio Translations](audio_translations.md) for the support matrix and the
 response formats.
@@ -44,6 +46,10 @@ packages a pipeline imports beyond the base installation.
 | [Nemotron Transcribe](../cookbook/nemotron_transcribe.md) | `--model-path` only | Whole-file transcription up to one hour as one decoder request; no realtime, timestamps, or translation; validated on one H100 80 GB |
 | [MOSS-Transcribe-Diarize](../cookbook/moss_transcribe_diarize.md) | `--model-path` only | Multi-speaker transcription, diarization and timestamps in one pass; up to ~90 minutes; `verbose_json` speaker segments and `srt`/`vtt` from real timestamps |
 | [Whisper ASR](../cookbook/whisper_asr.md) | `--model-path` only | Experimental transcription and speech-to-English translation; `srt` and `vtt` subtitles with model-derived timestamps |
+| [Cohere Transcribe 2 Nano](../cookbook/cohere_asr_v2.md) | `--model-path` only | Verbatim transcription in 14 languages with language detection; splits uploads longer than 30 s; `srt` and `vtt` rejected |
+| [Index-Translate Omni](../cookbook/index_translate.md) | `--model-path` only | Chinese and English; set `language` to the spoken language, which defaults to Chinese; uploads up to 300 s by default; `srt` and `vtt` rejected |
+| [Ming-3.0-audio-flash](../cookbook/ming3_audio.md) | `--model-path` with `--thinker.tp_size 2` | Audio model that also answers questions and synthesizes speech; needs two GPUs; ignores `language`; `srt` and `vtt` rejected |
+| [ZONOS3-Small](../cookbook/zonos3.md#zonos3-small) | `--model-path` only | Speech model that also translates and chats; needs two H100s or one H200; ignores `language`; `srt` and `vtt` rejected |
 
 ## Launch the Server
 
@@ -131,7 +137,7 @@ whichever endpoint shape the pipeline implements:
   or server VAD, and read `transcription.segment` events until
   `transcription.completed`. Session options, partial-update semantics, and
   rollback behavior are documented in the
-  [Qwen3-ASR cookbook](../cookbook/qwen3_asr.md#live-pcm-transcription).
+  [Qwen3-ASR cookbook](../cookbook/qwen3_asr.md#realtime-transcription-websocket).
 - **`/v1/realtime?model=...`** — Nemotron 3.5 ASR uses this native path. Send
   mono 16 kHz PCM16 and read text output; it has no VAD, manual commit, language
   field, or `max_new_tokens`.
@@ -199,7 +205,7 @@ with open("tests/data/query_to_cars.wav", "rb") as audio_file:
 
 A complete WebSocket client that appends PCM packets, commits a segment, and
 reads the completed transcript is in the
-[Qwen3-ASR cookbook](../cookbook/qwen3_asr.md#live-pcm-transcription).
+[Qwen3-ASR cookbook](../cookbook/qwen3_asr.md#realtime-transcription-websocket).
 The session takes PCM16 packets as they arrive, so decode other formats first.
 
 ## Request Parameters
@@ -229,9 +235,11 @@ spoken language before transcribing. Set an explicit value when the language is
 known, or when automatic detection is unreliable for short or ambiguous audio.
 The field is model-specific in both its values and its effect: Qwen3-ASR takes
 30 codes and their canonical names, Ming-3.0-ASR takes only `en` and `zh`,
+Cohere Transcribe 2 Nano takes its 14 checkpoint languages,
 Fun-ASR-Nano uses it to select the output language, ARK-ASR records it without
 changing its fixed prompt, Nemotron 3.5 ASR takes `auto` or a checkpoint locale,
-and Nemotron Transcribe exposes no language field at all. Unsupported values
+Index-Translate Omni takes `en` and `zh`, Ming-3.0-audio-flash and ZONOS3-Small
+ignore it, and Nemotron Transcribe exposes no language field at all. Unsupported values
 fail the request rather than falling back to English.
 
 ## Long Audio
@@ -279,15 +287,15 @@ applies to transcription only.
 ## Benchmarking
 
 The shared ASR benchmark sweeps concurrency on SeedTTS reference audio through
-`/v1/audio/transcriptions`. It defaults to Qwen3-ASR and accepts other
-checkpoints through `--model-path`:
+`/v1/audio/transcriptions`. Without `--model` it requests the first model the
+server lists:
 
 ```bash
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8000 \
-  --model-path Qwen/Qwen3-ASR-1.7B \
-  --concurrencies 1,2,4,8,16,32,64 \
-  --repeats 3 --warmup
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8000 \
+  --model Qwen/Qwen3-ASR-1.7B \
+  --concurrency 1,2,4,8,16,32,64 \
+  --repeats 3 --cache warm
 ```
 
 The report includes RTF (processing time divided by audio duration) and RTFx

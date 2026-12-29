@@ -12,6 +12,12 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 )
 
+// bluetoothHold is how long the helper keeps a Bluetooth headset's input
+// running after a recording (proto.CaptureParams.HoldSeconds): a recording
+// within that time does not begin with the headset's silence. Meetings
+// record without it.
+const bluetoothHold = 20 * time.Second
+
 // listen records and recognises: the recognised text, or false when the
 // session ended (cancelled, failed, too short, nothing heard).
 func (r *run) listen() (string, bool) {
@@ -26,8 +32,10 @@ func (r *run) listen() (string, bool) {
 	capDone := make(chan capResult, 1)
 	go func() {
 		// MaxSeconds: the user's length limit only (0: a podcast runs until Stop; StopGrace covers a lost stop).
-		params := proto.CaptureParams{Devices: r.settings.Audio.Devices, SampleRate: asr.SampleRate, MaxSeconds: float64(r.settings.Audio.MaxSeconds)}
+		params := proto.CaptureParams{Devices: r.settings.Audio.Devices, SampleRate: asr.SampleRate, MaxSeconds: float64(r.settings.Audio.MaxSeconds),
+			HoldSeconds: bluetoothHold.Seconds()}
 		res, err := cfg.Audio.Record(capCtx, r.id, params, r.onAudio)
+		r.noteStartEnded()
 		r.pcm.close()
 		capDone <- capResult{res, err}
 	}()
@@ -113,6 +121,8 @@ func (r *run) listen() (string, bool) {
 			LiveResult:   r.settings.Audio.LiveResult,
 			EarlyPieces:  r.earlyPieces(),
 			LatePartials: latePartials,
+			KeepSilence:  r.settings.Audio.VAD.Off,
+			PieceTuning:  PieceTuning(r.settings.Tuning.ASR),
 		}
 		go func() {
 			s, err := st.Open(r.ctx, request)
@@ -167,15 +177,26 @@ func (r *run) listen() (string, bool) {
 		}
 		startOpen()
 	}
+	cancelRecording := func() {
+		if r.req.Task {
+			capCancel()
+			// The card can record again as soon as it sees Cancelled.
+			select {
+			case <-capDone:
+			case <-time.After(cfg.StopGrace):
+			}
+		}
+		r.endCancelled(stream)
+	}
 	for !recordDone {
 		select {
 		case <-r.ctx.Done():
-			r.endCancelled(stream)
+			cancelRecording()
 			return "", false
 		case s := <-svcDone:
 			svcDone = nil
 			if r.ctx.Err() != nil || r.cancelled.Load() {
-				r.endCancelled(stream)
+				cancelRecording()
 				return "", false
 			}
 			if s.err != nil {
@@ -191,7 +212,7 @@ func (r *run) listen() (string, bool) {
 		case result := <-r.init.asrDone:
 			r.init.asrDone = nil
 			if r.ctx.Err() != nil || r.cancelled.Load() {
-				r.endCancelled(stream)
+				cancelRecording()
 				return "", false
 			}
 			if result.Err != nil {
@@ -199,7 +220,7 @@ func (r *run) listen() (string, bool) {
 				return "", false
 			}
 			if !r.useASRReadiness(result) {
-				r.endCancelled(stream)
+				cancelRecording()
 				return "", false
 			}
 			if p := r.lacks(); p != nil {
@@ -210,7 +231,7 @@ func (r *run) listen() (string, bool) {
 		case terms := <-r.init.termsDone:
 			r.init.termsDone = nil
 			if r.ctx.Err() != nil || r.cancelled.Load() {
-				r.endCancelled(stream)
+				cancelRecording()
 				return "", false
 			}
 			r.useTerms(terms)
@@ -220,7 +241,7 @@ func (r *run) listen() (string, bool) {
 		case snippets := <-r.init.snippetsDone:
 			r.init.snippetsDone = nil
 			if r.ctx.Err() != nil || r.cancelled.Load() {
-				r.endCancelled(stream)
+				cancelRecording()
 				return "", false
 			}
 			r.useSnippets(snippets)
@@ -229,7 +250,7 @@ func (r *run) listen() (string, bool) {
 		case result := <-r.init.llmDone:
 			r.init.llmDone = nil
 			if !r.useLLMReadiness(result) {
-				r.endCancelled(stream)
+				cancelRecording()
 				return "", false
 			}
 			maybeWarm()
@@ -244,7 +265,7 @@ func (r *run) listen() (string, bool) {
 				if o.st != nil {
 					o.st.Close()
 				}
-				r.endCancelled(stream)
+				cancelRecording()
 				return "", false
 			}
 			if o.err != nil {
@@ -320,7 +341,7 @@ func (r *run) listen() (string, bool) {
 			if at.IsZero() {
 				at = r.recordStopAt(r.now())
 			}
-			r.m.update(r, func(s *Snapshot) { s.State, s.StoppedAt = Recognizing, at })
+			r.m.update(r, func(s *Snapshot) { s.State, s.StoppedAt = Recognizing, at; s.Waiting = r.waitOf(s) })
 			go func() {
 				ctx, cancel := context.WithTimeout(r.ctx, cfg.StopGrace)
 				defer cancel()
@@ -347,14 +368,14 @@ func (r *run) listen() (string, bool) {
 		r.endFailed(ProblemOf(captured.err), stream)
 		return "", false
 	}
-	pcm := r.pcm.bytes()
-	audioLen := asr.Duration(pcm, asr.SampleRate)
+	audioLen := pcmDuration(r.pcm.size())
 	r.m.update(r, func(s *Snapshot) {
 		s.State = Recognizing
 		if s.StoppedAt.IsZero() {
 			s.StoppedAt = r.now()
 		}
 		s.Timings.Audio = audioLen
+		s.Waiting = r.waitOf(s)
 	})
 	first := time.Duration(captured.res.FirstFrameMS * float64(time.Millisecond))
 	r.logf("info", "recorded %v (%s, %d frames, %d restarts, first audio after %v from %s)", audioLen.Round(time.Millisecond), captured.res.Reason,
@@ -368,7 +389,7 @@ func (r *run) listen() (string, bool) {
 			r.endFailed(&Problem{Code: ProblemInternal, Err: errors.New("the speech stream reader did not stop")}, nil)
 			return "", false
 		}
-		if r.typedOnly() {
+		if r.quietOK() {
 			return "", true
 		}
 		r.m.end(r, Cancelled, func(s *Snapshot) { s.Problem = &Problem{Code: ProblemTooShort} }, nil)
@@ -391,6 +412,8 @@ func (r *run) listen() (string, bool) {
 	var err error
 	salvaged := ""
 	if _, ok := r.streamer(); ok {
+		octx, ready, stop := r.openBound(actx)
+		defer stop()
 		for openDone != nil {
 			select {
 			case <-r.ctx.Done():
@@ -451,17 +474,18 @@ func (r *run) listen() (string, bool) {
 				r.enableEarlyPieces()
 				finals = r.feed(stream)
 				maybeWarm()
+				actx = ready()
 			case <-waitNote:
 				waitNote = nil
 				r.waitDue.Store(true)
 				r.noteWait()
-			case <-actx.Done():
+			case <-octx.Done():
 				if r.ctx.Err() != nil || r.cancelled.Load() {
 					r.endCancelled(stream)
 					return "", false
 				}
 				r.recognitionFailed = true
-				r.endFailed(r.timeoutProblem(actx), nil)
+				r.endFailed(r.timeoutProblem(octx), nil)
 				return "", false
 			}
 		}
@@ -483,32 +507,34 @@ func (r *run) listen() (string, bool) {
 			r.endFailed(&Problem{Code: ProblemInternal, Err: errors.New("the speech stream reader did not stop")}, nil)
 			return "", false
 		}
-		if silent && r.typedOnly() {
+		if silent && r.quietOK() {
 			return "", true
 		}
 		if silent {
-			// The gate held the whole recording: no speech, nothing sent.
-			r.logf("info", "no speech in %v: nothing sent to %s", audioLen.Round(time.Millisecond), r.svc.ASRInfo.ID)
-			r.recognitionFailed = true
-			r.m.update(r, func(s *Snapshot) { s.Timings.Sent = 0 })
-			r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
+			r.logf("info", "no speech in %v: stopped %s without a final result", audioLen.Round(time.Millisecond), r.svc.ASRInfo.ID)
+			r.endWordless()
 			return "", false
 		}
 	} else if ft, ok := r.svc.ASR.(asr.FileTranscriber); ok {
+		pcm, readErr := r.pcm.bytes()
+		if readErr != nil {
+			r.recognitionFailed = true
+			r.endFailed(&Problem{Code: ProblemInternal, Err: readErr}, nil)
+			return "", false
+		}
 		upload, speech := r.prepare(pcm)
-		if !speech && r.typedOnly() {
+		if !speech && r.quietOK() {
 			return "", true
 		}
 		if !speech {
 			r.logf("info", "no speech in %v: not sent to %s", audioLen.Round(time.Millisecond), r.svc.ASRInfo.ID)
-			r.recognitionFailed = true
 			r.m.update(r, func(s *Snapshot) { s.Timings.Sent = 0 })
-			r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
+			r.endWordless()
 			return "", false
 		}
 		sent := asr.Duration(upload, asr.SampleRate)
 		r.m.update(r, func(s *Snapshot) { s.Timings.Sent = sent })
-		request := asr.FileRequest{Audio: upload, Format: "pcm", SampleRate: asr.SampleRate, Lang: r.speechLang(), Hints: r.hints(), Prompt: r.speechContext(), MaxBytes: r.settings.Audio.UploadMB << 20}
+		request := r.fileRequest(upload)
 		var ok bool
 		res, err, ok = r.transcribeFile(actx, ft, request, &sceneDone, maybeWarm)
 		if !ok {
@@ -541,33 +567,14 @@ func (r *run) listen() (string, bool) {
 	raw, _ := withoutEndWord(strings.TrimSpace(r.inScript(res.Text, res.Lang)), word)
 	r.logf("info", "recognised %s in %v", r.logText(raw), asrTime.Round(time.Millisecond))
 	r.m.update(r, func(s *Snapshot) { s.Raw, s.Timings.ASR = raw, asrTime })
-	if raw == "" && r.typedOnly() {
+	if raw == "" && r.quietOK() {
 		return "", true
 	}
 	if raw == "" {
-		r.recognitionFailed = true
-		r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
+		r.endWordless()
 		return "", false
 	}
 	return raw, true
-}
-
-// salvage is the text a stream whose Final failed had (asr.Salvager:
-// its pieces or its preview), else the preview the snapshot shows.
-func (r *run) salvage(st asr.Stream) string {
-	if sv, ok := st.(asr.Salvager); ok {
-		if text := strings.TrimSpace(sv.Salvage()); text != "" {
-			return text
-		}
-	}
-	return strings.TrimSpace(r.m.snapshot(r).Partial)
-}
-
-// isCancelled reports whether a capture error is the end of a job that
-// Stop discarded (cancelled after Config.StopGrace).
-func isCancelled(err error, stopped bool) bool {
-	var pe *proto.Error
-	return stopped && errors.As(err, &pe) && pe.Code == proto.CodeCancelled
 }
 
 // inScript writes recognised Chinese text in the script of dictation

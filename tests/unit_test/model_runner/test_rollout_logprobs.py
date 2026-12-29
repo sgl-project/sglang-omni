@@ -21,8 +21,16 @@ def test_rollout_logprobs_align_per_request_at_batch_2(
     sampler_logprobs: torch.Tensor,
 ) -> None:
     runner = object.__new__(ModelRunner)
-    data0 = SimpleNamespace(return_logprob=True, output_token_logprobs=[])
-    data1 = SimpleNamespace(return_logprob=True, output_token_logprobs=[])
+    data0 = SimpleNamespace(
+        return_logprob=True,
+        output_token_logprobs=[],
+        req=SimpleNamespace(extend_end=1, full_untruncated_fill_ids=[1]),
+    )
+    data1 = SimpleNamespace(
+        return_logprob=True,
+        output_token_logprobs=[],
+        req=SimpleNamespace(extend_end=2, full_untruncated_fill_ids=[2, 3]),
+    )
     requests = [SimpleNamespace(data=data0), SimpleNamespace(data=data1)]
 
     runner.record_rollout_logprobs(sampler_logprobs, torch.tensor([11, 22]), requests)
@@ -32,6 +40,30 @@ def test_rollout_logprobs_align_per_request_at_batch_2(
     assert data1.output_token_logprobs[0][1] == 22
     assert math.isclose(data0.output_token_logprobs[0][0], -0.5, abs_tol=1e-4)
     assert math.isclose(data1.output_token_logprobs[0][0], -1.5, abs_tol=1e-4)
+
+
+def test_rollout_logprobs_skip_a_middle_prefill_chunk() -> None:
+    """A middle chunk's sampled token is never committed, so it records no logprob."""
+    runner = object.__new__(ModelRunner)
+    middle = SimpleNamespace(
+        return_logprob=True,
+        output_token_logprobs=[],
+        req=SimpleNamespace(extend_end=1, full_untruncated_fill_ids=[1, 2]),
+    )
+    last = SimpleNamespace(
+        return_logprob=True,
+        output_token_logprobs=[],
+        req=SimpleNamespace(extend_end=2, full_untruncated_fill_ids=[1, 2]),
+    )
+
+    runner.record_rollout_logprobs(
+        torch.tensor([-0.5, -1.5]),
+        torch.tensor([11, 22]),
+        [SimpleNamespace(data=middle), SimpleNamespace(data=last)],
+    )
+
+    assert middle.output_token_logprobs == []
+    assert last.output_token_logprobs == [[pytest.approx(-1.5), 22]]
 
 
 def test_rollout_logprobs_raises_on_batch_size_mismatch() -> None:
@@ -110,7 +142,9 @@ def test_sample_next_token_ids_requires_sampler_logprobs_when_requested() -> Non
     data = SimpleNamespace(return_logprob=True, output_token_logprobs=[], req=req)
     request = SimpleNamespace(data=data)
     forward_batch = SimpleNamespace(
-        sampling_info=SimpleNamespace(device="cpu", sampling_seed=None),
+        sampling_info=SimpleNamespace(
+            device="cpu", sampling_seed=None, rows_with_seed=None
+        ),
         top_logprobs_nums=None,
         token_ids_logprobs=None,
     )

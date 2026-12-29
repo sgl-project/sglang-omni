@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import weakref
 from collections.abc import Callable
 from typing import Any
 
@@ -47,6 +48,28 @@ def run_scheduler(
         thread.join(timeout=2.0)
 
 
+def test_idle_workers_release_completed_request() -> None:
+    """Concurrent workers retained the previous input and consumed result until more work arrived."""
+    input_released = threading.Event()
+    result_released = threading.Event()
+    scheduler = SimpleScheduler(set.copy, max_concurrency=2)
+    thread = threading.Thread(target=scheduler.start, daemon=True)
+    thread.start()
+    try:
+        payload = {"audio"}
+        weakref.finalize(payload, input_released.set)
+        scheduler.enqueue(IncomingMessage("first", "new_request", payload))
+        result = scheduler.outbox.get(timeout=2.0).data
+        assert result == payload
+        weakref.finalize(result, result_released.set)
+        del payload, result
+        assert input_released.wait(timeout=2.0)
+        assert result_released.wait(timeout=2.0)
+    finally:
+        scheduler.stop()
+        thread.join(timeout=2.0)
+
+
 def test_stop_runs_shutdown_callback_once() -> None:
     shutdowns: list[None] = []
     scheduler = SimpleScheduler(
@@ -60,9 +83,60 @@ def test_stop_runs_shutdown_callback_once() -> None:
     assert shutdowns == [None]
 
 
+@pytest.mark.parametrize("concurrency", [1, 2])
+def test_stop_before_start_keeps_queued_work_out_of_compute(concurrency: int) -> None:
+    """A late start dispatched work after the stage had shut down."""
+    computed: list[str] = []
+
+    def compute(value: str) -> str:
+        computed.append(value)
+        scheduler.stop()
+        return value
+
+    scheduler = SimpleScheduler(compute, max_concurrency=concurrency)
+    scheduler.inbox.put(IncomingMessage("req", "new_request", "queued"))
+    scheduler.stop()
+    scheduler.start()
+
+    assert not computed
+    assert scheduler.outbox.empty()
+    assert not scheduler.running
+
+
+def test_stop_during_batch_collection_skips_dispatch() -> None:
+    """A batch could reach compute after its cost check triggered shutdown."""
+    batches: list[list[str]] = []
+
+    def cost(payload: str) -> int:
+        if payload == "last":
+            scheduler.stop()
+        else:
+            pass
+        return 1
+
+    def compute_batch(payloads: list[str]) -> list[str]:
+        batches.append(payloads)
+        return payloads
+
+    scheduler = SimpleScheduler(
+        lambda value: value,
+        batch_compute_fn=compute_batch,
+        request_cost_fn=cost,
+        max_batch_size=2,
+        max_batch_cost=2,
+    )
+    for request_id in ("first", "last"):
+        scheduler.inbox.put(IncomingMessage(request_id, "new_request", request_id))
+    scheduler.start()
+
+    assert not batches
+    assert scheduler.outbox.empty()
+    assert not scheduler.has_pending_cache_writes()
+
+
 def test_max_concurrency_runs_sync_fn_in_parallel() -> None:
-    """Two sync ``compute_fn`` invocations must be in flight simultaneously
-    when ``max_concurrency=2``, not serialized."""
+    """Two sync compute_fn invocations must be in flight simultaneously
+    when max_concurrency=2, not serialized."""
     started: list[str] = []
     lock = threading.Lock()
     both_started = threading.Event()
@@ -97,7 +171,7 @@ def test_max_concurrency_runs_sync_fn_in_parallel() -> None:
 
 
 def test_max_concurrency_runs_async_fn_in_parallel() -> None:
-    """async ``compute_fn`` must also run concurrently (worker thread spins
+    """async compute_fn must also run concurrently (worker thread spins
     its own event loop so sync chunks inside the coroutine do not pin the
     scheduler's loop)."""
     started: list[str] = []
@@ -220,7 +294,7 @@ def test_max_concurrency_reports_errors_from_returned_coroutines() -> None:
 
 
 def test_max_concurrency_with_batch_fn_is_rejected() -> None:
-    """``max_concurrency > 1`` and ``batch_compute_fn`` are mutually exclusive
+    """max_concurrency > 1 and batch_compute_fn are mutually exclusive
     construction options."""
     with pytest.raises(ValueError, match="mutually exclusive"):
         SimpleScheduler(
@@ -232,7 +306,7 @@ def test_max_concurrency_with_batch_fn_is_rejected() -> None:
 
 
 def test_default_max_concurrency_is_one_for_backcompat() -> None:
-    """Without ``max_concurrency``, behavior matches the historical serial path."""
+    """Without max_concurrency, behavior matches the historical serial path."""
     started: list[str] = []
     lock = threading.Lock()
     release = threading.Event()

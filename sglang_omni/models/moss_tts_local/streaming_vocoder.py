@@ -476,7 +476,7 @@ class MossTTSLocalStreamingVocoderScheduler(
         return self.session
 
     def vocoder_cuda_graph_capture_frames(self) -> list[int]:
-        """Step lengths T to capture. Config ``vocoder_cuda_graph_frames`` overrides the default."""
+        """Step lengths T to capture. Config vocoder_cuda_graph_frames overrides the default."""
         if self.vocoder_cuda_graph_frames:
             # Validated at config (>= 1) and __init__ (<= max_step_frames); use as configured.
             return sorted(set(self.vocoder_cuda_graph_frames))
@@ -615,7 +615,7 @@ class MossTTSLocalStreamingVocoderScheduler(
         return payload
 
     def decode_codes_rows(self, codes_list: list[torch.Tensor]) -> list[torch.Tensor]:
-        """Decode ``[T, >=n_vq]`` row tensors to fp32 CPU waveforms via the
+        """Decode [T, >=n_vq] row tensors to fp32 CPU waveforms via the
         batched full-sequence path shared with MOSS-TTS Delay (decode_codes_batch);
         non-streaming work never enters the streaming session and touches no
         session-owned state."""

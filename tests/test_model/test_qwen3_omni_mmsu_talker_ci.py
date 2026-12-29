@@ -28,11 +28,11 @@ import pytest
 
 from benchmarks.dataset.mmsu import load_mmsu_samples
 from benchmarks.dataset.prepare import DATASETS
-from benchmarks.eval.benchmark_omni_mmsu import run as run_mmsu
 from benchmarks.metrics._format import format_benchmark_dataset_label
 from benchmarks.metrics.mmsu import print_mmsu_summary
 from benchmarks.metrics.wer import print_wer_summary
 from benchmarks.tasks.asr import compute_text_audio_consistency_from_records
+from benchmarks.tasks.audio_understanding import run_mmsu_eval as run_mmsu
 from tests.test_model.omni_ci_config import OmniCiModelPreset
 from tests.test_model.omni_router_utils import (
     ManagedRouterHandle,

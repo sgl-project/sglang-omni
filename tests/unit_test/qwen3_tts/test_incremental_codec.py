@@ -1173,7 +1173,7 @@ def test_first_decode_from_its_reach_matches_the_whole_reference(
     )
 
 
-@pytest.fixture(params=("cuda", "npu"))
+@pytest.fixture(params=("cuda", "npu", "xpu"))
 def codec_graph_device(request: pytest.FixtureRequest) -> torch.device:
     if request.param == "npu":
         if not current_platform.is_npu():
@@ -1190,8 +1190,13 @@ def codec_graph_device(request: pytest.FixtureRequest) -> torch.device:
             )
         )
         torch.npu.config.allow_internal_format = False
+    elif request.param == "xpu":
+        if not current_platform.is_xpu():
+            pytest.skip("XPU platform is required")
+        else:
+            pass
     else:
-        if not current_platform.is_cuda():
+        if current_platform.device_type != "cuda":
             pytest.skip("CUDA platform is required")
         else:
             pass
@@ -1348,10 +1353,12 @@ def test_incremental_codec_cuda_graph_alternates_shared_pool_keys(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
-def test_incremental_codec_cuda_graph_runners_alternate_in_one_pool() -> None:
+@pytest.mark.parametrize("codec_graph_device", ("cuda", "xpu"), indirect=True)
+def test_incremental_codec_cuda_graph_runners_alternate_in_one_pool(
+    codec_graph_device: torch.device,
+) -> None:
     torch.manual_seed(19)
-    device = torch.device("cuda", torch.cuda.current_device())
+    device = codec_graph_device
     decoder = Decoder().to(device).eval()
     incremental = Qwen3TTSIncrementalDecoder(decoder)
     arena = Qwen3TTSCodecStateArena(
@@ -1399,7 +1406,7 @@ def test_incremental_codec_cuda_graph_runners_alternate_in_one_pool() -> None:
         expected = incremental.decode(codes, eager_state)
         waveform = runner.decode_slots(codes, slots)
         assert waveform is not None
-        torch.cuda.synchronize(device)
+        torch.get_device_module(device).synchronize(device)
         torch.testing.assert_close(waveform, expected, rtol=2e-4, atol=2e-5)
     graph_state = arena.gather(slots)
     for graph_mapping, eager_mapping in zip(
@@ -1530,8 +1537,10 @@ def test_incremental_decoder_routes_only_precompiled_shapes_to_the_kernel(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
-def test_arena_bound_graph_replays_match_eager_and_advance_the_arena() -> None:
+@pytest.mark.parametrize("codec_graph_device", ("cuda", "xpu"), indirect=True)
+def test_arena_bound_graph_replays_match_eager_and_advance_the_arena(
+    codec_graph_device: torch.device,
+) -> None:
     """A captured graph gathers, decodes and scatters arena rows exactly like the eager path."""
     from sglang_omni.models.qwen3_tts.codec_state_arena import Qwen3TTSCodecStateArena
     from sglang_omni.models.qwen3_tts.incremental_codec_cuda_graph import (
@@ -1539,7 +1548,7 @@ def test_arena_bound_graph_replays_match_eager_and_advance_the_arena() -> None:
     )
 
     torch.manual_seed(7)
-    device = torch.device("cuda", torch.cuda.current_device())
+    device = codec_graph_device
     decoder = Decoder().to(device)
     incremental = Qwen3TTSIncrementalDecoder(decoder)
     arena = Qwen3TTSCodecStateArena(
@@ -1577,7 +1586,7 @@ def test_arena_bound_graph_replays_match_eager_and_advance_the_arena() -> None:
         waveform = runner.decode_slots(codes[..., i : i + 2], slots)
         assert waveform is not None
         actual.append(waveform.clone())
-    torch.cuda.synchronize()
+    torch.get_device_module(device).synchronize()
     torch.testing.assert_close(
         torch.cat(actual, dim=-1), expected, rtol=2e-4, atol=2e-5
     )
@@ -1598,7 +1607,7 @@ def test_arena_bound_graph_replays_match_eager_and_advance_the_arena() -> None:
     # lands on scratch
     single = runner.decode_slots(codes[:1, :, :2], slots[:1])
     assert single is not None and single.shape[0] == 1
-    torch.cuda.synchronize()
+    torch.get_device_module(device).synchronize()
     assert arena.gather(slots).frame_positions.tolist() == [8, 6]
     scratch_pools = (
         *arena.storage.conv_histories.values(),
@@ -1915,9 +1924,9 @@ def test_decoder_keeps_the_channels_first_path_off_the_cuda_platform(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize("codec_graph_device", ("cuda", "xpu"), indirect=True)
 def test_windowed_replays_match_one_eager_decode_and_its_arena_state(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, codec_graph_device: torch.device
 ) -> None:
     """A bootstrap split across captured windows, with one window replayed twice, leaves
     the waveform and every arena row where a single eager decode of the width would."""
@@ -1932,7 +1941,7 @@ def test_windowed_replays_match_one_eager_decode_and_its_arena_state(
 
     torch.manual_seed(23)
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
-    device = torch.device("cuda", torch.cuda.current_device())
+    device = codec_graph_device
     decoder = Decoder().to(device).eval()
     incremental = Qwen3TTSIncrementalDecoder(decoder)
     arena = Qwen3TTSCodecStateArena(
@@ -1992,7 +2001,7 @@ def test_windowed_replays_match_one_eager_decode_and_its_arena_state(
     deltas, waveform = scheduler.decode_incremental_windows(
         codes, plans, batch, runner, split
     )
-    torch.cuda.synchronize(device)
+    torch.get_device_module(device).synchronize(device)
 
     assert runner.stats()["runtime"]["replays"] == 4
     torch.testing.assert_close(waveform, eager_waveform[:, 0])
@@ -2018,13 +2027,13 @@ def test_windowed_replays_match_one_eager_decode_and_its_arena_state(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize("codec_graph_device", ("cuda", "xpu"), indirect=True)
 def test_tail_graph_replays_match_eager_tail_decodes_and_reuse_their_buffers(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, codec_graph_device: torch.device
 ) -> None:
     torch.manual_seed(43)
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
-    device = torch.device("cuda", torch.cuda.current_device())
+    device = codec_graph_device
     decoder = Decoder().to(device).eval()
     incremental = Qwen3TTSIncrementalDecoder(decoder)
     arena = Qwen3TTSCodecStateArena(
@@ -2060,7 +2069,7 @@ def test_tail_graph_replays_match_eager_tail_decodes_and_reuse_their_buffers(
 
         waveform = runner.decode_slots(codes, slots, valid_frames=widths)
         assert waveform is not None
-        torch.cuda.synchronize(device)
+        torch.get_device_module(device).synchronize(device)
         torch.testing.assert_close(waveform, expected, rtol=2e-4, atol=2e-5)
         graph_state = arena.gather(slots)
         eager_state = arena.gather(reference_slots)
@@ -2076,9 +2085,11 @@ def test_tail_graph_replays_match_eager_tail_decodes_and_reuse_their_buffers(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
-def test_tail_graph_runner_keeps_only_widths_that_hold_a_tail() -> None:
-    device = torch.device("cuda", torch.cuda.current_device())
+@pytest.mark.parametrize("codec_graph_device", ("cuda", "xpu"), indirect=True)
+def test_tail_graph_runner_keeps_only_widths_that_hold_a_tail(
+    codec_graph_device: torch.device,
+) -> None:
+    device = codec_graph_device
     incremental = Qwen3TTSIncrementalDecoder(Decoder().to(device).eval())
     arena = Qwen3TTSCodecStateArena(
         incremental, num_slots=2, device=device, dtype=torch.float32

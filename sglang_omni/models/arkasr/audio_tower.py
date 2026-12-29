@@ -196,7 +196,7 @@ class ArkAudioTower(nn.Module):
     ) -> torch.Tensor:
         """Encode mel features, optionally masking right-padded frames.
 
-        ``attention_mask`` is a [B, T] right-padded mask for the input mel
+        attention_mask is a [B, T] right-padded mask for the input mel
         frames.  It clears invalid conv1 frames before conv2, then is
         downsampled for SDPA.  This gives a short sample in a mixed-length
         batch the same right-edge convolution context and encoder states it

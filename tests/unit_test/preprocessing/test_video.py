@@ -14,6 +14,8 @@ import numpy as np
 import pytest
 import torch
 
+from sglang_omni.models.minicpm_o.prompt_frontend import render_ordered_chat
+from sglang_omni.models.minicpm_o.video_frontend import MAX_VIDEO_FRAMES
 from sglang_omni.preprocessing import audio, image, video
 from sglang_omni.preprocessing.resource_connector import MultiModalResourceConnector
 from sglang_omni.serve.openai_errors import is_bad_request_error
@@ -53,7 +55,7 @@ def test_invalid_video_probe_is_bounded(monkeypatch, has_frame):
     packets = []
 
     class Container:
-        streams = [SimpleNamespace(type="video")]
+        streams = [SimpleNamespace(type="video", codec_context=object())]
 
         def __enter__(self):
             return self
@@ -202,6 +204,29 @@ def test_video_reader_error_classification(
         video.load_video_path(path, decode_threads=16)
     assert caught.value.__cause__ is error
     assert is_bad_request_error(caught.value) is bad_request
+
+
+def test_video_cut_before_its_codec_description_is_invalid_media(tmp_path, monkeypatch):
+    """A video track without a codec context must be a bad request, not a crash in PyAV."""
+    path = tmp_path / "cut.mp4"
+    write_video_with_audio(path)
+    media = path.read_bytes()
+    path.write_bytes(media[: media.index(b"vide") + 13])
+    with av.open(str(path)) as container:
+        assert container.streams.video[0].codec_context is None
+
+    def fail(_item):
+        raise RuntimeError("reader failed")
+
+    monkeypatch.setattr(
+        video.qwen_vision, "get_video_reader_backend", lambda: "torchvision"
+    )
+    monkeypatch.setattr(
+        video.qwen_vision, "VIDEO_READER_BACKENDS", {"torchvision": fail}
+    )
+    with pytest.raises(video.VideoDecodeError, match="Invalid media data") as caught:
+        video.load_video_path(path, decode_threads=16)
+    assert is_bad_request_error(caught.value)
 
 
 @pytest.mark.asyncio
@@ -388,6 +413,65 @@ def mpeg4_video(tmp_path: Path) -> Path:
         for packet in stream.encode():
             container.mux(packet)
     return path
+
+
+@pytest.mark.parametrize(
+    "over_budget",
+    [
+        # A minimum frame size that pushes the clip past the total budget.
+        lambda path: video.load_video_path(
+            path, fps=2, min_pixels=200704, total_pixels=200704, decode_threads=16
+        ),
+        lambda path: video.check_caller_video_budget(
+            max_frames=None,
+            min_pixels=video.qwen_vision.VIDEO_MAX_PIXELS + 1,
+            total_pixels=None,
+        ),
+        lambda path: video.check_caller_video_budget(
+            max_frames=video.qwen_vision.FPS_MAX_FRAMES + 2,
+            min_pixels=None,
+            total_pixels=None,
+        ),
+        lambda path: video.check_caller_video_budget(
+            max_frames=None,
+            min_pixels=None,
+            total_pixels=video.qwen_vision.VIDEO_TOTAL_PIXELS + 1,
+        ),
+        lambda path: video.check_caller_video_budget(
+            max_frames=None,
+            min_pixels=None,
+            total_pixels=None,
+            max_pixels=602112,
+            server_max_pixels=200704,
+        ),
+        # MiniCPM-o's inline loader caps a clip at its own frame count.
+        lambda path: asyncio.run(
+            render_ordered_chat(
+                [
+                    {
+                        "role": "user",
+                        "content": [{"type": "video_url", "video_url": str(path)}],
+                    }
+                ],
+                video_max_frames=MAX_VIDEO_FRAMES + 1,
+            )
+        ),
+    ],
+    ids=[
+        "min_pixels_past_total",
+        "caller_min_pixels",
+        "caller_max_frames",
+        "caller_total_pixels",
+        "caller_max_pixels_over_server_setting",
+        "minicpmo_inline_max_frames",
+    ],
+)
+def test_video_requests_over_the_server_budget_are_rejected(
+    mpeg4_video: Path, over_budget
+) -> None:
+    with pytest.raises(video.VideoBudgetError) as excinfo:
+        over_budget(mpeg4_video)
+    assert is_bad_request_error(excinfo.value)
 
 
 @pytest.mark.parametrize("tensor_index", [0, 1, 2])

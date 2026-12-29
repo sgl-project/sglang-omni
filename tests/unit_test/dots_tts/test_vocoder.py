@@ -6,17 +6,22 @@ import asyncio
 import threading
 from pathlib import Path
 from types import MethodType, SimpleNamespace
+from unittest.mock import patch
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
 
 import sglang_omni.models.dots_tts.codec as codec_module
+from sglang_omni.config.runtime import apply_typed_stage_kwargs
 from sglang_omni.models.dots_tts.codec import (
+    LatentNormalizer,
     adapt_audio_vae_upsampling,
     decoder_forward,
 )
 from sglang_omni.models.dots_tts.compat import import_dots_tts
+from sglang_omni.models.dots_tts.flow_head import DECODE_STREAM_DEVICE_TYPES
 from sglang_omni.models.dots_tts.payload_types import DotsTTSState
 from sglang_omni.models.dots_tts.vocoder import (
     DotsTTSBatchVocoder,
@@ -25,6 +30,7 @@ from sglang_omni.models.dots_tts.vocoder import (
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
+from tests.unit_test.fixtures.accelerator import require_device_streams
 
 import_dots_tts()
 
@@ -110,6 +116,29 @@ def test_npu_native_upsampling_preserves_long_waveforms(
     actual = module(waveform.to(module.filter.device)).cpu()
     assert torch.isfinite(actual).all()
     torch.testing.assert_close(actual, expected, rtol=1e-3, atol=3e-4)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_load_latent_statistics_supports_numpy_arrays(
+    tmp_path: Path, dtype: type[np.float32] | type[np.float64]
+) -> None:
+    stats_path = tmp_path / "latent_stats.pt"
+    mean = np.array([1.5, -2.5], dtype=dtype)
+    var = np.array([4.0, 9.0], dtype=dtype)
+    torch.save({"mean": mean, "var": var}, stats_path)
+    with patch.object(torch, "load", wraps=torch.load) as load:
+        normalizer = LatentNormalizer(stats_path)
+        load.assert_called_once_with(stats_path, map_location="cpu", weights_only=True)
+        latents = torch.tensor([3.5, 3.5])
+        normalized = normalizer.normalize(latents)
+        expected_dtype = torch.from_numpy(mean).dtype
+        torch.testing.assert_close(
+            normalized, torch.tensor([1.0, 2.0], dtype=expected_dtype)
+        )
+        torch.testing.assert_close(
+            normalizer.denormalize(normalized), latents.to(expected_dtype)
+        )
+    load.assert_called_once()
 
 
 class FakeInference:
@@ -234,6 +263,50 @@ def test_invalid_latents_are_rejected(latents: torch.Tensor, message: str) -> No
         decode(DotsTTSBatchVocoder(make_codec()), [latents])
 
 
+@pytest.mark.parametrize("device", ["cpu", "npu"])
+def test_non_cuda_vocoder_uses_no_decode_stream(device: str) -> None:
+    codec = make_codec()
+    codec.device = SimpleNamespace(type=device)
+
+    assert DotsTTSStreamingVocoder(codec, optimize=True).decode_stream is None
+
+
+@pytest.mark.accelerator
+def test_non_streaming_batch_uses_vocoder_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    device = require_device_streams(DECODE_STREAM_DEVICE_TYPES)
+    codec = make_codec()
+    codec.device = device
+    vocoder = DotsTTSStreamingVocoder(codec, optimize=True)
+    streams = []
+    decode_latents = codec.inference.decode_latents
+
+    def decode_on_stream(latents: torch.Tensor) -> torch.Tensor:
+        streams.append(torch.get_device_module(device).current_stream(latents.device))
+        return decode_latents(latents)
+
+    monkeypatch.setattr(codec.inference, "decode_latents", decode_on_stream)
+    for name, value in (("a", 1.0), ("b", 2.0)):
+        vocoder.inbox.put(IncomingMessage(name, "new_request", payload(name, 8, value)))
+    worker = threading.Thread(target=vocoder.start)
+    worker.start()
+    try:
+        outputs = [vocoder.outbox.get(timeout=10) for _ in range(2)]
+    finally:
+        vocoder.stop()
+        worker.join(timeout=10)
+
+    assert not worker.is_alive()
+    assert streams == [vocoder.decode_stream]
+    for output, value in zip(outputs, (1.0, 2.0), strict=True):
+        assert output.type == "result"
+        assert (
+            output.data.data["audio_waveform"]
+            == torch.full((16,), value).numpy().tobytes()
+        )
+
+
 def test_streaming_vocoder_enables_payload_and_chunk_batching() -> None:
     codec = make_codec()
     scheduler = DotsTTSStreamingVocoder(
@@ -277,6 +350,40 @@ def test_non_streaming_batch_isolates_invalid_payload() -> None:
     assert [item.shape for item in codec.inference.inputs] == [(2, 16, 3)]
 
 
+def test_non_streaming_batch_skips_row_aborted_during_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request cancelled while validating a later row must not reach AudioVAE."""
+    codec = make_codec()
+    scheduler = DotsTTSStreamingVocoder(codec, optimize=False)
+    validate = scheduler.validate_non_streaming_payload
+
+    def validate_and_abort(item: StagePayload) -> None:
+        validate(item)
+        if item.request_id == "last":
+            scheduler.abort("cancelled")
+        else:
+            pass
+
+    monkeypatch.setattr(scheduler, "validate_non_streaming_payload", validate_and_abort)
+    scheduler.handle_new_request_batch(
+        [
+            IncomingMessage("first", "new_request", payload("first", 16, 1)),
+            IncomingMessage("cancelled", "new_request", payload("cancelled", 16, 2)),
+            IncomingMessage("last", "new_request", payload("last", 16, 3)),
+        ]
+    )
+
+    [decoded] = codec.inference.inputs
+    assert decoded[:, 0, 0].tolist() == [1, 3]
+    for request_id, value in [("first", 1), ("last", 3)]:
+        result = scheduler.outbox.get_nowait()
+        assert result.request_id == request_id
+        expected = np.full(32, value, np.float32).tobytes()
+        assert result.data.data["audio_waveform"] == expected
+    assert scheduler.outbox.empty()
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
@@ -285,21 +392,16 @@ def test_non_streaming_batch_isolates_invalid_payload() -> None:
         ({"stream_slots": 0}, "stream_slots"),
     ],
 )
-def test_invalid_batch_config_is_rejected(kwargs: dict, message: str) -> None:
+def test_invalid_batch_config_is_rejected(kwargs: dict[str, int], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         DotsTTSStreamingVocoder(make_codec(), optimize=False, **kwargs)
 
 
 class TestVocoderFactorySignature:
-    """The vocoder factory declares every kwarg it accepts.
-
-    With a ``**kwargs`` catch-all, a mistyped ``factory.*`` key -- or a
-    correctly spelled one the factory never reads -- would be swallowed
-    silently; without it, the typed-kwargs check refuses it."""
+    """Vocoder stage configuration accepts only declared factory arguments."""
 
     def test_an_unknown_factory_key_is_refused(self) -> None:
         stages = pytest.importorskip("sglang_omni.models.dots_tts.stages")
-        from sglang_omni.config.runtime import apply_typed_stage_kwargs
 
         with pytest.raises(ValueError, match="stream_slotz"):
             apply_typed_stage_kwargs(
@@ -311,7 +413,6 @@ class TestVocoderFactorySignature:
 
     def test_declared_kwargs_still_pass(self) -> None:
         stages = pytest.importorskip("sglang_omni.models.dots_tts.stages")
-        from sglang_omni.config.runtime import apply_typed_stage_kwargs
 
         out = apply_typed_stage_kwargs(
             stages.create_vocoder_executor,

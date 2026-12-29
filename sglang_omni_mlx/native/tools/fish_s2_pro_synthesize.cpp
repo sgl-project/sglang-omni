@@ -108,10 +108,10 @@ int main(int argc, char **argv) {
     contents << stream.rdbuf();
     const omni_common::DecodedAudio wav =
         omni_common::DecodeAnyWav(contents.str());
-    references.push_back(
-        {reference_text,
-         model.codec().Encode(omni_common::Resample(
-             wav.samples, wav.sample_rate, fish_dac::kSampleRate))});
+    references.push_back({reference_text, fish_dac::AudioEncoder(model_path)
+                                              .Encode(omni_common::Resample(
+                                                  wav.samples, wav.sample_rate,
+                                                  fish_dac::kSampleRate))});
   } else {
   }
   const fish_s2_pro::SpeechPrompt prompt = model.BuildPrompt(text, references);

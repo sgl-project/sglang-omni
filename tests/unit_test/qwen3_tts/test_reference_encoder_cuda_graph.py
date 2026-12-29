@@ -28,6 +28,7 @@ from sglang_omni.models.qwen3_tts.reference_encoder_cuda_graph import (
     pad_convs_by_integers,
     smallest_bucket,
 )
+from tests.unit_test.fixtures.qwen3_tts_codec import fake_codec_decoder_with_rotary
 
 HOP = 16
 
@@ -95,7 +96,10 @@ def test_speech_tokenizer_loader_pads_the_encoder_convs_by_integers(
         @classmethod
         def from_pretrained(cls, path, **kwargs):
             tokenizer = cls()
-            tokenizer.model = SimpleNamespace(encoder=MimiModel(config).encoder)
+            tokenizer.model = SimpleNamespace(
+                encoder=MimiModel(config).encoder,
+                decoder=fake_codec_decoder_with_rotary(),
+            )
             return tokenizer
 
     qwen_tts_module = types.ModuleType("qwen_tts")
@@ -217,6 +221,7 @@ def test_speech_tokenizer_loader_gives_the_encoder_float32_checkpoint_weights_wh
             super().__init__()
             self.proj = torch.nn.Linear(4, 4)
             self.register_buffer("inv_freq", torch.rand(4), persistent=False)
+            self.pre_transformer = fake_codec_decoder_with_rotary().pre_transformer
 
     class FakeQwen3TTSTokenizer:
         @classmethod
@@ -340,6 +345,8 @@ def test_reference_encoder_graph_replays_match_the_compiled_encode_and_miss_abov
     short = torch.randn(3 * hop + 5, device=device)
     long = torch.randn(7 * hop, device=device)
     long_other = torch.randn(6 * hop + 9, device=device)
+    # note (0xtoward): Make the non-default CUDA stream wait on the default stream allocations of short, long, and long_other before graph replay reads them.
+    stream.wait_stream(torch.cuda.current_stream(device))
     with torch.inference_mode(), torch.cuda.stream(stream):
         first = runner.encode(short)
         second = runner.encode(long)

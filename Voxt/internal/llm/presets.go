@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -79,10 +80,20 @@ var presets = sync.OnceValue(func() []Preset {
 // slice is a copy.
 func Presets() []Preset { return slices.Clone(presets()) }
 
-// LookupPreset returns the preset with id.
+// IsCustom says id is a server the user names: "custom", or one added
+// beside it ("custom-2", "custom-3"…) with its own address, model and key.
+func IsCustom(id string) bool {
+	n, ok := strings.CutPrefix(id, Custom+"-")
+	v, err := strconv.Atoi(n)
+	return id == Custom || ok && err == nil && v >= 2 && strconv.Itoa(v) == n
+}
+
+// LookupPreset returns the preset with id; an added custom server's is
+// Custom's under its own id.
 func LookupPreset(id string) (Preset, bool) {
 	for _, p := range presets() {
-		if p.ID == id {
+		if p.ID == id || p.ID == Custom && IsCustom(id) {
+			p.ID = id
 			return p, true
 		}
 	}

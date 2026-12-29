@@ -180,4 +180,69 @@ def test_fatal_policy_failure_completes_current_future_and_rejects_submits() -> 
     with pytest.raises(RuntimeError, match="worker has failed"):
         service.submit(3)
 
+    assert service.can_clear_cache() is True
     service.close()
+
+
+def test_can_clear_cache_stays_false_after_waiter_timeout_until_worker_caches() -> None:
+    from sglang_omni.scheduling.stage_cache import (
+        StageCacheRegistry,
+        StageOutputCache,
+        stage_cache_scope,
+    )
+
+    started = threading.Event()
+    release = threading.Event()
+
+    class BlockingCacheService(Service):
+        def __init__(self, registry: StageCacheRegistry) -> None:
+            with stage_cache_scope(registry):
+                self.cache = StageOutputCache(
+                    name="pre_lm_audio_embeddings",
+                    can_clear=self.can_clear_cache,
+                )
+            super().__init__()
+
+        def encode_batch(self, items: list[int]) -> list[int]:
+            started.set()
+            assert release.wait(timeout=5)
+            return super().encode_batch(items)
+
+        def cache_embedding(
+            self, item: int, embedding: int, host_copy: object | None = None
+        ) -> None:
+            super().cache_embedding(item, embedding, host_copy)
+            self.cache.put(str(item), embedding)
+
+    registry = StageCacheRegistry()
+    service = BlockingCacheService(registry)
+    try:
+        assert service.can_clear_cache() is True
+        future = service.submit(7)
+        assert started.wait(timeout=2)
+
+        with pytest.raises(TimeoutError):
+            future.result(timeout=0.01)
+
+        assert service.can_clear_cache() is False
+        assert registry.busy_cache_ids() == ["pre_lm_audio_embeddings:1"]
+        assert registry.clear() == ([], ["pre_lm_audio_embeddings:1"])
+
+        release.set()
+        assert future.result(timeout=2) == 14
+        assert service.can_clear_cache() is True
+        assert service.cache.get("7") == 14
+        assert registry.busy_cache_ids() == []
+        assert registry.clear() == (["pre_lm_audio_embeddings:1"], [])
+        assert service.cache.get("7") is None
+
+        def fail_enqueue(_item: int, _future: object) -> None:
+            raise RuntimeError("encoder closed")
+
+        service.enqueue = fail_enqueue  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match="encoder closed"):
+            service.submit(8)
+        assert service.can_clear_cache() is True
+    finally:
+        release.set()
+        service.close()

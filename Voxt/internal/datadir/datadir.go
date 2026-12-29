@@ -95,6 +95,13 @@ func ReadLocation(def string) Location {
 // is missing (an external drive not connected) is an error: the app
 // explains and quits rather than start an empty library.
 func Resolve(def string) (string, error) {
+	dir, _, err := ResolveWithLibraryKeys(def)
+	return dir, err
+}
+
+// ResolveWithLibraryKeys returns the requested keys only after a successful swap.
+// hasKey, when given, reports whether this device still has a key for an account.
+func ResolveWithLibraryKeys(def string, hasKey ...func(account string) bool) (string, *LibraryKeys, error) {
 	var rs PendingReset
 	if readJSON(filepath.Join(def, ResetFile), &rs) {
 		eraseEverything(def, rs)
@@ -106,15 +113,19 @@ func Resolve(def string) (string, error) {
 	dir := def
 	if loc := ReadLocation(def); loc.Dir != "" {
 		if fi, err := os.Stat(loc.Dir); err != nil || !fi.IsDir() {
-			return "", fmt.Errorf("the data folder %s (chosen in Settings → Storage) is not available: connect its drive, or remove %s to start over in %s",
+			return "", nil, fmt.Errorf("the data folder %s (chosen in Settings → Storage) is not available: connect its drive, or remove %s to start over in %s",
 				loc.Dir, filepath.Join(def, LocationFile), def)
 		}
 		dir = loc.Dir
 	}
 	if _, err := os.Stat(filepath.Join(dir, ImportFile)); err == nil {
-		finishImport(context.Background(), dir)
+		var keyCheck func(account string) bool
+		if len(hasKey) > 0 {
+			keyCheck = hasKey[0]
+		}
+		return dir, finishImport(context.Background(), dir, keyCheck), nil
 	}
-	return dir, nil
+	return dir, nil, nil
 }
 
 // SkipData reports the files a move or a size count leaves out: the

@@ -6,12 +6,17 @@ from __future__ import annotations
 import importlib
 import logging
 import os
+import sys
 from collections.abc import Callable
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
-from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.arg_groups.model_override_base import (
+    attention_backends_of,
+    resolved_view,
+)
 from sglang.srt.model_executor.cuda_graph_config import Phase, with_phase
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -42,6 +47,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     nested_prefill_overrides,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.checkpoint import resolve_checkpoint as _resolve_checkpoint
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
@@ -63,6 +69,18 @@ def engine_headroom_bytes() -> int:
     return _ENGINE_HEADROOM_BYTES
 
 
+def decodes_from_fa3_graphs(server_args: ServerArgs) -> bool:
+    """Whether every decode batch replays an FA3 graph, which async decode chains."""
+    cfg = resolved_view(server_args)
+    decode = cfg.cuda_graph_config.decode
+    _, decode_attention_backend = attention_backends_of(cfg)
+    return (
+        decode_attention_backend == "fa3"
+        and decode.backend != CudaGraphBackend.DISABLED
+        and int(decode.max_bs or 0) >= cfg.max_running_requests
+    )
+
+
 class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
     model_name = "Fun-CosyVoice3"
     context_length = 4096
@@ -75,8 +93,10 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         *,
         token_hop_len: int = TOKEN_HOP_LEN,
         onnx_intra_op_threads: int = 16,
+        enable_async_decode: bool = True,
     ) -> None:
         super().__init__()
+        self.enable_async_decode = enable_async_decode
         hop = int(token_hop_len)
         if hop <= 0:
             raise ValueError(f"token_hop_len must be positive, got {token_hop_len}")
@@ -86,6 +106,7 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         self.checkpoint_root: str | None = None
         self.device: str | None = None
         self.has_draft_model: bool = False
+        self.draft_checkpoint: TemporaryDirectory[str] | None = None
 
         # note (Dayuxiaoshui): both ONNX sessions get a pool of this size, so
         # cap it at the host core count instead of trusting the default of 16.
@@ -194,6 +215,7 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
             # note (wilsonzheng0327): the draft modules import Triton kernels, which
             # a Torch MPS host of this builder cannot load.
             from sglang_omni.models.fun_cosyvoice3.dspark_draft import (
+                DECODE_BURST_ROUNDS,
                 DRAFT_TOKENS_PER_STEP,
                 VERIFY_TOKENS_PER_STEP,
                 materialize_draft_checkpoint,
@@ -211,20 +233,28 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
             # note (wilsonzheng0327): SGLang reads the draft config while resolving
             # the server args, so the stage-vocabulary copy must exist before that.
             overrides["speculative_algorithm"] = SpeculativeAlgorithm.DSPARK.name
-            overrides["speculative_draft_model_path"] = materialize_draft_checkpoint(
+            self.draft_checkpoint = materialize_draft_checkpoint(
                 draft_model_path, overrides.get("speculative_draft_model_revision")
             )
+            overrides["speculative_draft_model_path"] = self.draft_checkpoint.name
             overrides["speculative_draft_model_revision"] = None
             overrides["speculative_dspark_block_size"] = DRAFT_TOKENS_PER_STEP
             # note (wilsonzheng0327): matches the scheduler's per-decode reservation,
-            # two verify windows past each request's tokens, which the server args
-            # cannot report before they are resolved.
+            # two verify windows past each request's tokens, or two bursts of them,
+            # which the server args cannot report before they are resolved.
             speculative_reserve_tokens = 2 * VERIFY_TOKENS_PER_STEP
+            if current_platform.is_cuda():
+                speculative_reserve_tokens *= DECODE_BURST_ROUNDS
+            else:
+                pass
             self.has_draft_model = True
         # Note (Jiaxin Deng): the fraction alone sized a 62 GB pool on an
         # H100 that the running requests can never fill; the vocoder shares
         # the GPU and was left about 10 GB of dynamic-shape headroom.
-        if overrides.get("max_total_tokens") is None:
+        if (
+            overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
             overrides["max_total_tokens"] = overrides["max_running_requests"] * (
                 self.context_length + speculative_reserve_tokens
             )
@@ -240,7 +270,7 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         gpu_id: int,
         server_args: ServerArgs,
     ) -> None:
-        # note(ratish): the fine-tuned weights and the ONNX sessions live for
+        # note(ratish): the fine-tuned weights and the reference encoders live for
         # the whole process, so they are built before sglang reads free memory
         # for the KV pool.
         del checkpoint_dir, gpu_id, server_args
@@ -251,11 +281,15 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         model_worker.model_runner.model_config.vocab_size = TOTAL_VOCAB_SIZE
 
         model = model_worker.model_runner.model
-        llm_pt_path = os.path.join(root, "llm.pt")
-        logger.info("Loading CosyVoice3 fine-tuned weights from %s", llm_pt_path)
-        state_dict = torch.load(llm_pt_path, map_location="cpu", weights_only=True)
-        model.load_weights(list(state_dict.items()))
-        logger.info("CosyVoice3 weights loaded")
+        if current_platform.is_cpu():
+            # FunCosyVoice3SGLangModel.load_weights reads llm.pt with the backbone.
+            pass
+        else:
+            llm_pt_path = os.path.join(root, "llm.pt")
+            logger.info("Loading CosyVoice3 fine-tuned weights from %s", llm_pt_path)
+            state_dict = torch.load(llm_pt_path, map_location="cpu", weights_only=True)
+            model.load_weights(list(state_dict.items()))
+            logger.info("CosyVoice3 weights loaded")
 
         tokenizer_path = os.path.join(root, "CosyVoice-BlankEN")
         speech_tokenizer_path = os.path.join(root, "speech_tokenizer_v3.onnx")
@@ -267,9 +301,7 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
             device=device,
             intra_op_threads=self.onnx_intra_op_threads,
         )
-        # note (ratish): ONNX Runtime keeps its arena outside torch at the peak it
-        # reached, so one reference at the cap makes it resident before either pool
-        # is sized from free memory.
+        # Warm the longest reference before sizing either pool from free memory.
         speech_tokenizer.extract_speech_token(
             np.zeros((1, MAX_REFERENCE_SAMPLES), dtype=np.float32)
         )
@@ -358,6 +390,13 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
                 pass
         else:
             pass
+        self.enable_async_decode = (
+            self.enable_async_decode
+            and self.has_draft_model
+            and current_platform.is_cuda()
+            and server_args is not None
+            and decodes_from_fa3_graphs(server_args)
+        )
 
     def make_adapters(self, model: torch.nn.Module) -> tuple[
         Callable[[StagePayload], CosyVoice3SGLangRequestData],
@@ -368,7 +407,12 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
     def extra_scheduler_kwargs(self) -> SchedulerExtras[CosyVoice3SGLangRequestData]:
         # note (ratish): the vocoder shares this process and card on its own stream, and
         # at equal priority the AR's decode replays wait behind its kernels.
-        return {"should_run_top_priority_stream": current_platform.is_cuda()}
+        return {
+            "should_run_top_priority_stream": current_platform.is_cuda(),
+            "enable_async_decode": self.enable_async_decode,
+            # note (XXXXRT): processing a prefill moves the request onto the prompt pages the radix cache already holds. A decode launched before that reads its own last page, which rounds differently from batch to batch, so a seeded request stops repeating.
+            "prefill_drain_below_batch_size": sys.maxsize,
+        }
 
     def infra_kwargs(self) -> InfrastructureOptions:
         if not self.has_draft_model:
@@ -382,6 +426,8 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         return {
             "supports_speculative_decoding": True,
             "speculative_worker_class": FunCosyVoice3DSparkWorker,
+            "enable_async_decode": self.enable_async_decode,
+            "should_run_top_priority_stream": current_platform.is_cuda(),
         }
 
     def make_abort_callback(self) -> Callable[[str], None]:
@@ -393,3 +439,7 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         model_runner: FunCosyVoice3ModelRunner,
     ) -> None:
         model_runner.set_stream_outbox(scheduler.outbox)
+        if self.has_draft_model:
+            scheduler.draft_worker.capture_decode_bursts(scheduler.metrics_reporter)
+        else:
+            pass
