@@ -165,6 +165,9 @@ class ScriptedMac:
     def presses_checkout(self, hit: tuple[str, str], enter: bool = False) -> bool:
         return False
 
+    def may_lose(self, element, activates: bool, named: str) -> bool:
+        return False
+
     def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
         return []
 
@@ -190,6 +193,9 @@ class ScriptedMac:
 
     def apps_on_other_screens(self) -> list[str]:
         return []
+
+    def windows_on_screen(self, size: tuple[int, int]) -> str:
+        return ""
 
     async def title(self) -> str:
         return self.application

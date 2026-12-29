@@ -39,6 +39,28 @@ func TestPolish(t *testing.T) {
 	}
 }
 
+// TestPolishSnippets: a trigger in a request is its snippet, as in a dictation, and stays
+// out of the log.
+func TestPolishSnippets(t *testing.T) {
+	model := &fakeLLM{text: "Send it to my email address, please."}
+	h := newHarness(t, &fakeFile{}, nil, func(cfg *Config, s *settings.Settings) {
+		withSnippets(cfg, s)
+		s.Privacy.LogText = true
+		cfg.ResolveLLM = func(context.Context, Kind, settings.Settings) LLMReadiness { return LLMReadiness{LLM: model} }
+	})
+	for said, want := range map[string]string{
+		"send it to my email address please": "Send it to ruiling@example.com, please.",
+		"My email address.":                  "ruiling@example.com",
+	} {
+		if text, err := h.m.Polish(t.Context(), said); err != nil || text != want {
+			t.Errorf("%q: got %q, %v", said, text, err)
+		}
+	}
+	if len(model.requests()) != 1 || h.logged("ruiling") {
+		t.Errorf("%d requests, logs %q", len(model.requests()), h.logs)
+	}
+}
+
 // TestPolishFailures: the next model takes over from one that fails, and without a
 // model there is no text.
 func TestPolishFailures(t *testing.T) {

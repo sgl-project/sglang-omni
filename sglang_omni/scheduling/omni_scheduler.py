@@ -84,6 +84,7 @@ from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.swa import PureSWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
+from sglang.srt.mem_cache.kv.state_storage import StateSlotsExhausted
 from sglang.srt.mem_cache.kv_weight_version_tracker import KvWeightVersionTracker
 from sglang.srt.mem_cache.memory_pool import (
     HybridReqToTokenPool,
@@ -167,12 +168,15 @@ from sglang_omni.scheduling.message import (
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionBridge,
-    SessionPrefillAdder,
     SessionUnit,
     is_close_request,
 )
 from sglang_omni.scheduling.sglang_backend.history_cut import DraftSessionKV
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
+from sglang_omni.scheduling.state_slot_admission import (
+    StateSlotPrefillAdder,
+    StateSlotSessionPrefillAdder,
+)
 from sglang_omni.scheduling.types import (
     ARRequestData,
     CompletionFuture,
@@ -312,6 +316,110 @@ def compact_decode_input_history(data: ARRequestData) -> None:
     else:
         pass
     data.decode_input_embeds = list(torch.stack(history).unbind(0))
+
+
+STATE_SLOT_PREFILL_ATTEMPT_LIMIT = 3
+
+
+def run_state_slot_prefill_plan(
+    scheduler: object, running_batch: ScheduleBatch
+) -> NextBatchPlan:
+    """Call SGLang's prefill entry and recover a state-slot allocation failure.
+
+    SGLang's fixed-pool prefill budget does not price recurrent state slots, so
+    a prefill can still raise StateSlotsExhausted out of prepare_for_extend.
+    Catch it here and requeue the admitted requests instead of letting it end
+    the scheduler process.
+    """
+    launched_before = {
+        id(req) for req in getattr(scheduler, "prefill_launched_reqs", ())
+    }
+    chunked_before = {id(req) for req in getattr(scheduler, "chunked_reqs", ())}
+    waiting_order = {
+        id(req): position
+        for position, req in enumerate(getattr(scheduler, "waiting_queue", ()))
+    }
+    try:
+        return _Upstream.get_new_batch_prefill(scheduler, running_batch)
+    except StateSlotsExhausted as error:
+        recover_state_slot_prefill_failure(
+            scheduler,
+            error,
+            launched_before=launched_before,
+            chunked_before=chunked_before,
+            waiting_order=waiting_order,
+        )
+        return NextBatchPlan(batch_to_run=None, running_batch=running_batch)
+
+
+def recover_state_slot_prefill_failure(
+    scheduler: object,
+    error: Exception,
+    *,
+    launched_before: set[int],
+    chunked_before: set[int],
+    waiting_order: dict[int, int],
+) -> None:
+    """Requeue requests whose prefill recurrent state-slot allocation failed.
+
+    StateStorage.acquire takes its slots in one allocation and acquire_rows
+    returns the bound rows before StateSlotsExhausted surfaces, so a failed
+    batch holds no state slots. Requests admitted in this pass go back to the
+    waiting queue; one that keeps failing is aborted with a clear error
+    instead of keeping the scheduler in a retry loop.
+    """
+    failed = [
+        req
+        for req in getattr(scheduler, "prefill_launched_reqs", ())
+        if id(req) not in launched_before
+    ]
+    failed.extend(
+        req
+        for req in getattr(scheduler, "chunked_reqs", ())
+        if id(req) not in chunked_before
+    )
+    failed.sort(key=lambda req: waiting_order.get(id(req), len(waiting_order)))
+    if not failed:
+        logger.error(
+            "Prefill recurrent state-slot allocation failed with no admitted "
+            f"request: {error}"
+        )
+        return
+    else:
+        pass
+    attempts = getattr(scheduler, "state_slot_prefill_attempts", None)
+    if attempts is None:
+        attempts = scheduler.state_slot_prefill_attempts = {}
+    else:
+        pass
+    to_abort = []
+    for req in failed:
+        attempts[req.rid] = attempts.get(req.rid, 0) + 1
+        if attempts[req.rid] >= STATE_SLOT_PREFILL_ATTEMPT_LIMIT:
+            to_abort.append(req)
+        else:
+            pass
+    move(failed, scheduler.waiting_queue, at=0)
+    logger.warning(
+        "Prefill recurrent state-slot allocation failed for "
+        f"{len(failed)} request(s): {error}"
+    )
+    emit_request_error = getattr(scheduler, "emit_request_error", None)
+    abort = getattr(scheduler, "abort", None)
+    for req in to_abort:
+        attempts.pop(req.rid, None)
+        message = RuntimeError(
+            "Request kept failing recurrent state-slot allocation during "
+            f"prefill after {STATE_SLOT_PREFILL_ATTEMPT_LIMIT} attempts: {error}"
+        )
+        if emit_request_error is not None:
+            emit_request_error(req.rid, message)
+        else:
+            logger.error(f"{req.rid}: {message}")
+        if abort is not None:
+            abort(req.rid)
+        else:
+            pass
 
 
 def detach_request_data(req: Req) -> None:
@@ -3499,9 +3607,32 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def get_prefill_adder_class(self) -> type[PrefillAdder]:
         if self.session_bridge is not None:
-            return SessionPrefillAdder
+            return StateSlotSessionPrefillAdder
         else:
-            return _Upstream.get_prefill_adder_class(self)
+            base = _Upstream.get_prefill_adder_class(self)
+            if base is PrefillAdder:
+                return StateSlotPrefillAdder
+            else:
+                return base
+
+    def state_slot_prefill_plan(self, running_batch: ScheduleBatch) -> NextBatchPlan:
+        return run_state_slot_prefill_plan(self, running_batch)
+
+    def recover_from_state_slot_prefill_failure(
+        self,
+        error: Exception,
+        *,
+        launched_before: set[int],
+        chunked_before: set[int],
+        waiting_order: dict[int, int],
+    ) -> None:
+        recover_state_slot_prefill_failure(
+            self,
+            error,
+            launched_before=launched_before,
+            chunked_before=chunked_before,
+            waiting_order=waiting_order,
+        )
 
     def get_new_batch_prefill(self, running_batch: ScheduleBatch) -> NextBatchPlan:
         if not self.enable_plain_fallback:
@@ -3538,7 +3669,7 @@ class OmniScheduler(Generic[RequestDataT]):
         waiting = self.prefill_coalesce_waiting_requests(running_batch)
         if waiting is None:
             return self.align_mixed_prefill_plan(
-                _Upstream.get_new_batch_prefill(self, running_batch)
+                run_state_slot_prefill_plan(self, running_batch)
             )
         else:
             pass
@@ -3559,7 +3690,7 @@ class OmniScheduler(Generic[RequestDataT]):
             else:
                 pass
             return self.align_mixed_prefill_plan(
-                _Upstream.get_new_batch_prefill(self, running_batch)
+                run_state_slot_prefill_plan(self, running_batch)
             )
 
     def align_mixed_prefill_plan(self, plan: NextBatchPlan) -> NextBatchPlan:
@@ -4192,9 +4323,17 @@ class OmniScheduler(Generic[RequestDataT]):
                 # FINISH_ABORT; run the cleanup abort() deferred (callbacks are
                 # idempotent) and drop the stale terminal result so it cannot
                 # resurrect the request downstream.
+                abort_error = getattr(req, "omni_abort_error", None)
                 self.run_abort_callback(rid)
                 self.first_emit_done.discard(rid)
-                self.emit_model_path_end_once(rid, status="aborted")
+                if abort_error is not None:
+                    # note (MayDomine): a beam spawn aborted for missing state
+                    # slots records its error here; report it so the caller
+                    # does not wait forever for a terminal result.
+                    self.emit_model_path_end_once(rid, status="error")
+                    self.emit_request_error(rid, abort_error)
+                else:
+                    self.emit_model_path_end_once(rid, status="aborted")
                 detach_request_data(req)
                 continue
             else:

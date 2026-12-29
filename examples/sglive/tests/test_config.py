@@ -75,7 +75,7 @@ def test_tts_options_and_command_line_overrides(tmp_path: Path) -> None:
     file = tmp_path / "sglive.yaml"
     file.write_text(
         "tts_base_url: http://speech/v1//\ntts_voice: original\n"
-        "tts_model: clone\ntts_ref_audio: voice.wav\n"
+        "tts_model: clone\ntts_ref_audio: voice.wav\ntts_progress: false\n"
     )
     loaded = config.from_command_line(
         ["--config", str(file), "--tts-voice", "speaker", "--tts-ref-text", "Hello"]
@@ -83,6 +83,10 @@ def test_tts_options_and_command_line_overrides(tmp_path: Path) -> None:
     assert loaded.tts_base_url == "http://speech/v1"
     assert (loaded.tts_model, loaded.tts_voice) == ("clone", "speaker")
     assert (loaded.tts_ref_audio, loaded.tts_ref_text) == ("voice.wav", "Hello")
+    assert not loaded.tts_progress
+    assert config.from_command_line(
+        ["--config", str(file), "--tts-progress"]
+    ).tts_progress
     disabled = config.from_command_line(
         [
             "--config",

@@ -314,6 +314,17 @@ func TestRewriteTypingDuringFollowUpSurvivesItsEnd(t *testing.T) {
 				return a.sess.ID != first && a.sess.ID == a.boxSessionID() && a.sess.State.Live()
 			})
 			a.boxActions().textChanged("typed while waiting")
+			tt := hudTester(a.boxView, boxWinW, boxWinH)
+			tt.SetFocused(true)
+			frames(tt)
+			tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, boxPNG(t)))))
+			seq := a.boxSeq
+			tt.Command("paste")
+			frames(tt)
+			if a.boxSeq != seq || !tt.HasText("Wait for the reply to finish before adding an image.") {
+				t.Fatalf("image paste during reply: sequence %d -> %d, subtitle %q", seq, a.boxSeq, a.boxSubtitle())
+			}
+
 			if cancelled {
 				a.boxEscape()
 			}

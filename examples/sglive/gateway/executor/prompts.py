@@ -49,12 +49,14 @@ append_json JSON_STRING  adds one complete decoded JSON string at the end, prese
 enter
 select X Y OPTION    for a dropdown; never click its options
 scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
+annotate KIND TEXT   only when asked to mark visible page text. Use highlight, circle (word), ring (passage) or arrow and copy the exact text. Add a short label after " | ", e.g. annotate arrow HTTP | protocol. Use annotate clear to remove all marks.
 tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; key Alt+ArrowLeft goes back a page, key Alt+ArrowRight forward, key F5 reloads; games such as 2048 are played with the arrow keys, never by clicking tiles
 progress TEXT        a short, important update for the user, not routine clicks; then continue
 question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
 ignore               the user's words are not a request for the browser
+cannot WHY       every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
     + HOLD_RULE
 )
@@ -75,6 +77,7 @@ progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
+cannot WHY           every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 Prefer keyboard shortcuts to clicking menus.
 Asked to play, you play: opening the game is not the end. Playing has no natural end, so it is never done: every turn
 write {calls} key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play
@@ -88,6 +91,7 @@ progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
+cannot WHY           every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 You can only click what the Controls list has. You cannot type, press keys, scroll, drag or open applications yet. If the
 request needs that and no click does the same, write done and tell the user what you could not do."""
 # After every other line, like hold: a form in the command list makes Qwen fail ordinary tasks.
@@ -220,6 +224,10 @@ DRAW_PROMPT = (
 )
 if not CLIENT:
     SYSTEM_PROMPT += HELD_CLICK_RULE.format(key="Command" if MACOS else "Control")
+# Outside the command list, like the held click.
+SWITCH_RULE = "If the window you need is covered or not on the screen, bring its application to the front with {command} first."
+if MACOS:
+    SYSTEM_PROMPT += "\n" + SWITCH_RULE.format(command="open NAME")
 if not CLIENT:
     # With a client screen the client asks the user, and it does not get the mark.
     SYSTEM_PROMPT += ASK_RULE
@@ -229,7 +237,8 @@ TOOLS_PROMPT = (
     + "Typing replaces the content of the focused field, so click the field first. Call answer when the request is "
     "finished, with what to tell the user (the full text when asked to read something). A request with no natural end, "
     "such as playing a game, is never finished: keep acting. Call ignore when the user's words are not a request for "
-    "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. "
+    "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. Call cannot with a reason "
+    "only after trying and failing, never use answer for that. "
     + COMMUNICATION_RULES
     + " "
     + EFFECT_RULE
@@ -245,7 +254,8 @@ DESKTOP_PROMPT = (
     + "Typing goes to the focused window. Call answer "
     "when the request is finished, with one short sentence for the user. A request with no natural end, such as playing "
     "a game, is never finished: keep acting. Call ignore when the user's words are not a request for the computer: a "
-    "remark, thanks, agreement such as OK or good, or speech to someone else. "
+    "remark, thanks, agreement such as OK or good, or speech to someone else. Call cannot with a reason only after "
+    "trying and failing, never use answer for that. "
     + COMMUNICATION_RULES
     + " "
     + EFFECT_RULE
@@ -329,6 +339,11 @@ TOOLS = [
         {"content": {"type": "string", "description": "The answer content"}},
     ),
     tool("ignore", "The user's words are not a request for the browser", {}),
+    tool(
+        "cannot",
+        "Every method tried still cannot finish the request; explain why to the user instead of calling answer",
+        {"text": {"type": "string"}},
+    ),
 ]
 if DESKTOP:
     ELEMENT = {
@@ -353,7 +368,8 @@ if DESKTOP:
         *[
             entry
             for entry in TOOLS
-            if entry["function"]["name"] in ("type", "key", "answer", "ignore")
+            if entry["function"]["name"]
+            in ("type", "key", "answer", "ignore", "cannot")
             or (not CLIENT and entry["function"]["name"] == "hold")
         ],
     ]
@@ -366,6 +382,8 @@ if DESKTOP:
             )
         )
     TOOLS_PROMPT = DESKTOP_PROMPT
+    if MACOS:
+        TOOLS_PROMPT += " " + SWITCH_RULE.format(command="open_app")
 TOOLS.extend(
     tool(name, description, {"text": {"type": "string"}})
     for name, description in (

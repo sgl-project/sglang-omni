@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import json
+import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -78,6 +79,12 @@ def test_haru_session_update_reports_capabilities(haru_server: Server) -> None:
         assert capabilities["native_full_duplex"] is True
         assert capabilities["output_modalities"] == ["audio"]
         assert capabilities["input_audio_format"]["rate"] == 24000
+
+
+def test_haru_capabilities_name_the_served_model(haru_server: Server) -> None:
+    url = f"http://127.0.0.1:{haru_server.port}/v1/realtime/capabilities"
+    with urllib.request.urlopen(url) as response:
+        assert json.load(response)["model"] == haru_directory().resolve().name
 
 
 def test_haru_append_produces_an_audio_delta(haru_server: Server) -> None:
@@ -300,3 +307,12 @@ def test_haru_sends_one_receipt_per_unit_of_16khz_input(
         ]
         assert sum(durations_ms) == sample_count / 16
         assert len(durations_ms) == -(-sample_count // UNIT_SAMPLES_16KHZ)
+        output_starts_ms = [
+            event["sglang"]["media_time"]["t_start_ms"]
+            for event in events
+            if event["type"] in ("response.created", "response.output_audio.delta")
+        ]
+        assert output_starts_ms == sorted(output_starts_ms)
+        assert set(output_starts_ms) == {
+            400 * unit for unit in range(len(durations_ms))
+        }

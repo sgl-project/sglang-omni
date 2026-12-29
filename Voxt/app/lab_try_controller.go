@@ -180,7 +180,7 @@ func (a *app) runLabMeetingTest(feature string, u *llmDebugState, setup settings
 		case feature == labSummary:
 			var sum meeting.Summary
 			if sum, err = meeting.GenerateSummary(ctx, chat, rules, language, text); err == nil {
-				answer = strings.TrimSpace(sum.Title + "\n" + sum.Body + "\n" + strings.Join(sum.Todos, "\n"))
+				answer = strings.TrimSpace(strings.Join(slices.Concat([]string{sum.Title, sum.Body}, sum.Takeaways, sum.Todos), "\n"))
 			}
 		default:
 			answer, err = meeting.TryCorrection(ctx, chat, tc, rules, tuning, text)

@@ -407,7 +407,10 @@ def test_qwen3_tts_speech_tokenizer_is_loaded_once_per_process_key(
     loads: list[tuple[str, dict[str, object]]] = []
 
     class FakeQwen3TTSTokenizer:
-        model = SimpleNamespace(encoder=torch.nn.Module())
+        model = SimpleNamespace(
+            encoder=torch.nn.Module(),
+            decoder=qwen3_tts_codec.fake_codec_decoder_with_rotary(),
+        )
 
         @classmethod
         def from_pretrained(cls, path, **kwargs):
@@ -459,6 +462,8 @@ def test_qwen3_tts_speech_tokenizer_is_loaded_once_per_process_key(
         float32_encoder=False,
     )
 
+    rotary = vocoder_copy.model.decoder.pre_transformer.rotary_emb
+    assert torch.allclose(rotary.inv_freq, torch.tensor([1.0, 0.1, 0.01, 0.001]))
     assert engine_copy is vocoder_copy
     assert len({id(vocoder_copy), id(other_device), id(other_attention)}) == 3
     assert other_checkpoint is not vocoder_copy
@@ -518,6 +523,7 @@ def test_qwen3_tts_engine_attaches_its_process_speech_tokenizer_before_the_pool(
         def __init__(self) -> None:
             self.model = fake_speech_tokenizer().model
             self.model.encoder.to(torch.bfloat16)
+            self.model.decoder = qwen3_tts_codec.fake_codec_decoder_with_rotary()
 
         @classmethod
         def from_pretrained(cls, path, **kwargs):

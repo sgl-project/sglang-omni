@@ -1029,6 +1029,7 @@ class CoordinatorSessions:
         async def run() -> None:
             await self.completion_futures[request_id]
 
+        clean_close = False
         try:
             if operation in ("close", "read"):
                 await run()
@@ -1056,12 +1057,13 @@ class CoordinatorSessions:
                 and not future.cancelled()
                 and isinstance(future.exception(), asyncio.CancelledError)
             )
-            if (
+            clean_close = (
                 operation == "read"
                 and isinstance(exc, asyncio.CancelledError)
                 and session.is_closing
                 and not is_aborted
-            ):
+            )
+            if clean_close:
                 # note (CuzMi): Closing a session cancels its read, so a read cancel after the close began is the expected end.
                 pass
             else:
@@ -1083,7 +1085,9 @@ class CoordinatorSessions:
             self.session_stream_handlers.pop(request_id, None)
             future = self.completion_futures.get(request_id)
             if future is not None:
-                await self.release_submission(request_id, future)
+                await self.release_submission(
+                    request_id, future, clean_session_close=clean_close
+                )
             else:
                 pass
 

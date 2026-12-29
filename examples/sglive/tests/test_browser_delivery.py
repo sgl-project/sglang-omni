@@ -253,6 +253,36 @@ class BrowserDeliveryTest(unittest.IsolatedAsyncioTestCase):
         delivered = [await asyncio.wait_for(self.slow.sent.get(), 1) for _ in range(4)]
         self.assertEqual(delivered[1:], [audio, transcript, stopped])
 
+    async def test_stop_reports_speech_started_by_another_page_during_cleanup(
+        self,
+    ) -> None:
+        """A delayed Stop from one page reset the other page's new listening state."""
+        cleaning = asyncio.Event()
+
+        async def on_stop(reason):
+            cleaning.set()
+            await self.release.wait()
+
+        with (
+            patch.object(self.gateway.hooks, "on_stop", on_stop),
+            patch.object(self.gateway, "start_connecting"),
+        ):
+            self.fast.incoming.put_nowait(
+                {"type": "websocket.receive", "text": '{"type":"stop"}'}
+            )
+            await asyncio.wait_for(cleaning.wait(), 1)
+            self.slow.incoming.put_nowait(
+                {"type": "websocket.receive", "bytes": b"\xd0\x07" * 2048}
+            )
+            try:
+                heard = await asyncio.wait_for(self.fast.sent.get(), 1)
+                self.assertEqual(heard["type"], "speech_started")
+            finally:
+                self.release.set()
+            stopped = await asyncio.wait_for(self.fast.sent.get(), 1)
+            self.assertEqual(stopped["type"], "stopped")
+            self.assertTrue(stopped.get("new_speech"))
+
     async def test_microphone_packet_cannot_replace_a_queued_stop(self) -> None:
         """A sound arriving with a typed stop made the browser report the stop as ignored."""
         active = self.gateway.task = asyncio.create_task(asyncio.Event().wait())

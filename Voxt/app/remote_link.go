@@ -192,8 +192,16 @@ type keyring interface {
 // keychain is the macOS Keychain (internal/secrets).
 type keychain struct{}
 
-func (keychain) Get(account string) (string, error) { return secrets.Key(account, "").Get() }
+func (keychain) Get(account string) (string, error) {
+	if err := checkRealKeychain(); err != nil {
+		return "", err
+	}
+	return secrets.Key(account, "").Get()
+}
 func (keychain) Set(account, label, value string) error {
+	if err := checkRealKeychain(); err != nil {
+		return err
+	}
 	return secrets.Key(account, label).Set(value)
 }
 

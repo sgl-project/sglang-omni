@@ -19,6 +19,7 @@ from gateway.executor.executor import IGNORED, Executor, Ignored
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.requests import model_call, start_turn
 from gateway.executor.tabs import Tabs
+from gateway.session import first_words
 from gateway.session.front import REQUEST_ID
 from gateway.session.gateway import Gateway
 from patching import judge_by, patch_all
@@ -1307,9 +1308,11 @@ def test_contextual_resume_waits_for_a_clear_reply(
 
 
 @pytest.mark.parametrize("verdict", ["resume", "change", "stop"])
-def test_a_late_resume_verdict_cannot_act_on_a_finished_task(
+def test_a_finished_task_reports_its_end_only_after_the_reply_is_judged(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, verdict: str
 ) -> None:
+    """A change said over the last step came after the end and was taken for a new task."""
+
     async def run() -> None:
         async with connected(monkeypatch, tmp_path) as (session, socket):
             gateway = session.gateway
@@ -1328,11 +1331,13 @@ def test_a_late_resume_verdict_cannot_act_on_a_finished_task(
             socket.send(text("yeah", "reply"))
             await asyncio.wait_for(session.route_started.wait(), 2)
             session.finish_original.set()
-            await until(lambda: "original" in socket.ended())
+            await asyncio.sleep(0.05)
+            assert "original" not in socket.ended()
             session.resume_route.set()
-            await until(lambda: "reply" in socket.ended())
-            assert not socket.of("question_answered") and not socket.of("stopped")
-            assert not session.acted and gateway.pending_question is None
+            await until(lambda: {"reply", "original"} <= set(socket.ended()))
+            assert session.acted == (["yeah"] if verdict == "change" else [])
+            assert bool(socket.of("stopped")) == (verdict != "resume")
+            assert gateway.pending_question is None and not gateway.paused_change
 
     asyncio.run(run())
 
@@ -1361,6 +1366,29 @@ def test_original_completion_dismisses_recovery_question(
             socket.send(text("open", "next"))
             await until(lambda: "next" in socket.ended())
             assert session.acted == ["open"]
+
+    asyncio.run(run())
+
+
+def test_side_talk_does_not_restart_a_task_whose_change_is_planned(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            socket.send(text("work", "original"))
+            await until(lambda: socket.of("task"))
+            owner = gateway.executor
+            socket.send(text("slowchange", "change"))
+            await asyncio.wait_for(session.candidate_started.wait(), 2)
+            candidate = gateway.pending_executor
+            gateway.hold(source="speech", is_sound=True)
+            judge = AsyncMock(return_value="ignore")
+            monkeypatch.setattr(first_words, "judge_for_task", judge)
+            await gateway.first_words.seam.hear("你晚上吃什么", False)
+            assert not owner.may_act.is_set() and not candidate.may_act.is_set()
+            gateway.release()
+            assert not owner.may_act.is_set() and candidate.may_act.is_set()
 
     asyncio.run(run())
 
@@ -1514,12 +1542,12 @@ def test_typed_remark_cannot_release_a_task_after_an_unjudged_instruction_is_los
             await asyncio.wait_for(session.route_started.wait(), 2)
             if lost_input == "original done":
                 session.finish_original.set()
-                await until(lambda: "original" in socket.ended())
             else:
                 pass
             socket.send(text("chat", "remark"))
             await until(lambda: "remark" in socket.ended())
             if lost_input == "original done":
+                await until(lambda: "original" in socket.ended())
                 session.candidate_gate.set()
                 await until(lambda: "change" in socket.ended())
                 assert not session.acted and not gateway.resume_question
@@ -2157,9 +2185,11 @@ def test_each_model_request_carries_the_id_of_its_record(
             assert [calls[call_id]["kind"] for call_id in sent_ids] == [
                 "asr",
                 "route",
+                "route",
             ] * 2
             turns = [calls[call_id]["turn"] for call_id in sent_ids]
-            assert turns[0] == turns[1] != turns[2] == turns[3]
+            assert len(set(turns[:3])) == len(set(turns[3:])) == 1
+            assert turns[0] != turns[3]
             assert all(
                 0 < call["sent_ns"] <= call["ended_ns"] for call in calls.values()
             )
@@ -2180,12 +2210,12 @@ def test_a_typed_request_names_its_model_calls_after_its_id(
         ):
             gateway.start_text("look at this", 0, request_id="voxt-7")
             await asyncio.wait_for(gateway.pending, timeout=2)
-            [call] = listener.calls().values()
-            assert (call["turn"], call["kind"], [call["id"]]) == (
-                "voxt-7",
-                "route",
-                sent_ids,
-            )
+            # The router ignores the words, and a second call asks whether they are for SGLive itself.
+            calls = list(listener.calls().values())
+            assert [(call["turn"], call["kind"]) for call in calls] == [
+                ("voxt-7", "route")
+            ] * 2
+            assert [call["id"] for call in calls] == sent_ids
 
     asyncio.run(run())
 

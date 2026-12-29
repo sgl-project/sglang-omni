@@ -112,6 +112,11 @@ func (server *helperServer) paste(automation *comObject, params proto.PasteParam
 	if focusErr == nil && identity.isPassword {
 		return result, fmt.Errorf("refusing to paste into a password field")
 	}
+	if focusErr == nil {
+		if err := wpsKeepParagraphMark(identity.processID, nativeWindow(watched)); err != nil {
+			fmt.Fprintln(os.Stderr, "wps paragraph mark:", err)
+		}
+	}
 
 	var before fieldReading
 	verify := params.VerifyMS > 0 && focusErr == nil

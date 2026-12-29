@@ -1213,7 +1213,13 @@ class Coordinator(SessionGraphRunner):
         else:
             pass
 
-    async def release_submission(self, request_id: str, future: asyncio.Future) -> None:
+    async def release_submission(
+        self,
+        request_id: str,
+        future: asyncio.Future,
+        *,
+        clean_session_close: bool = False,
+    ) -> None:
         """Release a submission whose caller no longer awaits its completion."""
         if self.completion_futures.get(request_id) is not future:
             return
@@ -1226,7 +1232,10 @@ class Coordinator(SessionGraphRunner):
         else:
             pass
         try:
-            await self.abort(request_id)
+            if clean_session_close:
+                await self.abort(request_id, clean_close=True)
+            else:
+                await self.abort(request_id)
         except Exception:  # noqa: S110  # abort task logs its own failure
             # The coordinator-owned abort task logs its own failure and the
             # request stays owned until a later abort or stop releases it.
@@ -1281,11 +1290,13 @@ class Coordinator(SessionGraphRunner):
         else:
             future.set_exception(exc)
 
-    async def abort(self, request_id: str) -> bool:
+    async def abort(self, request_id: str, *, clean_close: bool = False) -> bool:
         """Abort a request.
 
         Args:
             request_id: Request to abort
+            clean_close: True when a closing session releases its read request;
+                this is a normal close, not a client or admin abort.
 
         Returns:
             True if aborted, False if not found
@@ -1313,7 +1324,7 @@ class Coordinator(SessionGraphRunner):
             pass
 
         abort_task = asyncio.create_task(
-            self.run_abort(request_id),
+            self.run_abort(request_id, clean_close=clean_close),
             name=f"coordinator-abort-{request_id}",
         )
         self.abort_tasks[request_id] = abort_task
@@ -1325,6 +1336,8 @@ class Coordinator(SessionGraphRunner):
     async def run_abort(
         self,
         request_id: str,
+        *,
+        clean_close: bool = False,
     ) -> bool:
         await self.control_plane.broadcast_abort(AbortMessage(request_id=request_id))
 
@@ -1355,7 +1368,10 @@ class Coordinator(SessionGraphRunner):
         self.partial_results.pop(request_id, None)
         self.clear_request_sampling(request_id)
 
-        logger.info("Coordinator aborted req=%s", request_id)
+        if clean_close:
+            logger.info(f"Coordinator released req={request_id} on session close")
+        else:
+            logger.info(f"Coordinator aborted req={request_id}")
         return True
 
     def on_abort_task_done(
