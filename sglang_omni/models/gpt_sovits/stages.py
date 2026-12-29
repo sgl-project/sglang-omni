@@ -5,12 +5,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
 import queue
+import subprocess
+import sys
 from collections.abc import Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 import numpy as np
@@ -33,7 +37,11 @@ from sglang_omni.models.gpt_sovits.engine_builder import GPTSoVITSEngineBuilder
 from sglang_omni.models.gpt_sovits.frontend.g2pw import G2PWPredictor
 from sglang_omni.models.gpt_sovits.frontend.text_frontend import TextFrontend
 from sglang_omni.models.gpt_sovits.model_runner import GPTSoVITSRequestData
-from sglang_omni.models.gpt_sovits.payload_types import GPTSoVITSState, SentenceStream
+from sglang_omni.models.gpt_sovits.payload_types import (
+    GPTSoVITSState,
+    HandoffEvents,
+    SentenceStream,
+)
 from sglang_omni.models.gpt_sovits.request_builders import GPTSoVITSPreprocessor
 from sglang_omni.models.gpt_sovits.scheduler import GPTSoVITSScheduler
 from sglang_omni.models.gpt_sovits.sovits.config import (
@@ -67,6 +75,44 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 from sglang_omni.utils.device import resolve_concrete_device
+
+logger = logging.getLogger(__name__)
+
+# note (XXXXRT666): each copy busies one CPU at the lowest scheduling class and exits within 0.1 s of losing its stage process, so a crash leaves no busy loop behind.
+IDLE_SPIN_PROGRAM = """
+import os, sys, time
+cpu, stage_pid = int(sys.argv[1]), int(sys.argv[2])
+os.sched_setaffinity(0, {cpu})
+os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+while os.getppid() == stage_pid:
+    deadline = time.monotonic() + 0.1
+    while time.monotonic() < deadline:
+        pass
+"""
+
+
+def cpu_quota_file(cgroup_membership: str, cgroup_root: Path) -> Path | None:
+    """The CFS bandwidth limit on this process's cgroup or an ancestor, which the idle spin processes would spend."""
+    for line in cgroup_membership.splitlines():
+        hierarchy_id, controllers, cgroup_path = line.split(":", 2)
+        if hierarchy_id == "0" and not controllers:
+            mount, limit_name, unlimited = cgroup_root, "cpu.max", "max"
+        elif "cpu" in controllers.split(","):
+            mount, limit_name, unlimited = (
+                cgroup_root / controllers,
+                "cpu.cfs_quota_us",
+                "-1",
+            )
+        else:
+            continue
+        levels = PurePosixPath(cgroup_path).parts[1:]
+        for depth in range(len(levels), -1, -1):
+            limit_file = mount.joinpath(*levels[:depth], limit_name)
+            if limit_file.is_file() and limit_file.read_text().split()[0] != unlimited:
+                return limit_file
+            else:
+                pass
+    return None
 
 
 def load_sovits_config(checkpoint_directory: Path) -> SoVITSConfig | SoVITSV5Config:
@@ -105,15 +151,16 @@ def create_preprocessing_executor(
     bert_encoder = ChineseBertEncoder.from_directory(
         checkpoint_directory / "bert", device=resolved_device, dtype=torch_dtype
     )
+    reference_encoder = ReferenceEncoder.from_directory(
+        checkpoint_directory,
+        sovits_config=sovits_config,
+        device=resolved_device,
+        dtype=torch_dtype,
+    )
     preprocessor = GPTSoVITSPreprocessor(
         frontend=TextFrontend(asset_dir=checkpoint_directory / "frontend", g2pw=g2pw),
         bert_encoder=bert_encoder,
-        reference_encoder=ReferenceEncoder.from_directory(
-            checkpoint_directory,
-            sovits_config=sovits_config,
-            device=resolved_device,
-            dtype=torch_dtype,
-        ),
+        reference_encoder=reference_encoder,
         sovits_version=sovits_config.version,
         device=resolved_device,
         reference_cache=reference_cache,
@@ -126,6 +173,10 @@ def create_preprocessing_executor(
     ):
         # note (XXXXRT666): a single frontend worker consumes each replay before reusing the shared graph pool.
         pool = torch.cuda.graph_pool_handle()
+        if reference_encoder.speaker_encoder is not None:
+            reference_encoder.speaker_encoder.capture_graphs(preprocessor.stream, pool)
+        else:
+            pass
         if bert_encoder.fast_encoder is not None:
             bert_encoder.fast_encoder.capture_graphs(preprocessor.stream, pool)
         else:
@@ -156,28 +207,41 @@ class PreprocessingScheduler(SimpleScheduler[StagePayload, StagePayload]):
     def __init__(self, preprocessor: GPTSoVITSPreprocessor) -> None:
         super().__init__(preprocessor)
         self.preprocessor = preprocessor
+        self.handoff_events = HandoffEvents()
 
     def run_single(self, msg: IncomingMessage, loop: asyncio.AbstractEventLoop) -> None:
+        # note (XXXXRT666): As in SimpleScheduler, a request cancelled while queued skips G2P, BERT and the reference encoder, and its errors are dropped.
+        if self.consume_if_aborted(msg.request_id):
+            return
+        else:
+            pass
         first = isinstance(msg.data, StagePayload)
         if first:
-            if not msg.data.request.params.get("stream"):
-                super().run_single(msg, loop)
-                return
-            else:
-                work = self.preprocessor.prepare_batches(msg.data, stream_first=True)
+            work = self.preprocessor.prepare_batches(
+                msg.data, stream_first=bool(msg.data.request.params.get("stream"))
+            )
         else:
             assert isinstance(msg.data, Iterator)
             work = msg.data
         stream = self.preprocessor.stream
         assert stream is not None
         with torch.cuda.stream(stream):
-            result = next(work)
-            stream.synchronize()
+            try:
+                result = next(work)
+            except Exception:
+                if self.consume_if_aborted(msg.request_id):
+                    return
+                else:
+                    pass
+                raise
+            # note (XXXXRT666): Only the colocated AR stream needs to wait for these features.
+            ready = self.handoff_events.record(stream)
         if self.consume_if_aborted(msg.request_id):
             return
         else:
             state = result.data
             assert isinstance(state, GPTSoVITSState)
+            state.stream_event = ready
         if first and state.stream is not None:
             # note (XXXXRT666): only a local CUDA pipeline shares this continuation. The frontend worker stays free for other requests.
             state.resume_frontend = partial(
@@ -210,10 +274,45 @@ def create_tts_engine_executor(
     async_decode: bool,
     compile_sampler: bool,
     sampler_cuda_graph: bool,
+    keep_cpus_awake: bool,
     prefix_rows: int | None = 0,
     server_args_overrides: dict[str, object] | None = None,
 ) -> OmniScheduler[GPTSoVITSRequestData]:
     """The text-to-semantic engine on SGLang."""
+    if keep_cpus_awake and not sys.platform.startswith("linux"):
+        raise ValueError("keep_cpus_awake needs Linux SCHED_IDLE")
+    elif keep_cpus_awake:
+        quota_file = cpu_quota_file(
+            Path("/proc/self/cgroup").read_text(), Path("/sys/fs/cgroup")
+        )
+        if quota_file is not None:
+            raise ValueError(
+                f"keep_cpus_awake cannot run under the CPU quota in {quota_file}: "
+                "the spin processes spend the same quota and get the serving threads "
+                "throttled. Limit CPUs with a cpuset or taskset instead"
+            )
+        else:
+            pass
+        cpu_ids = sorted(os.sched_getaffinity(0))
+        for cpu_id in cpu_ids:
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    IDLE_SPIN_PROGRAM,
+                    str(cpu_id),
+                    str(os.getpid()),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        logger.info(
+            f"Keeping CPUs {cpu_ids} out of idle states with SCHED_IDLE spin processes"
+        )
+    else:
+        pass
     checkpoint_directory = resolve_checkpoint(model_path)
     scheduler = GPTSoVITSEngineBuilder(
         context_length=context_length,
@@ -397,6 +496,9 @@ class VocoderScheduler(SimpleScheduler[StagePayload, StagePayload]):
         return batch
 
 
+AudioPayload = dict[str, bytes | memoryview | list[int] | str | int]
+
+
 @dataclass(kw_only=True)
 class VocoderSentence:
     semantic_ids: torch.Tensor
@@ -422,6 +524,83 @@ def leading_silence_samples(samples: np.ndarray, sample_rate: int) -> int:
     threshold = min(power.max() * 0.001, full_scale**2 * 1e-5)
     active = (power > threshold) | (np.abs(frames).max(axis=1) > full_scale * 0.01)
     return max(0, int(active.argmax()) - 5) * frame_samples
+
+
+def pcm16_samples(waveform: torch.Tensor) -> torch.Tensor:
+    # note (XXXXRT666): the client will only add a container. Match its float32 clipping and truncation before host transfer.
+    return waveform.float().clamp(-1, 1).mul_(32767).to(torch.int16)
+
+
+class HostAudioCopy:
+    """Bring a vocoder batch's audio to the host with one non-blocking copy per sample format and one wait.
+
+    A pageable copy per request holds the CUDA driver until its decode finishes, which stalls event creation in the other stage threads of the process. The returned arrays are views that the next call overwrites.
+    """
+
+    def __init__(self) -> None:
+        self.buffers: dict[torch.dtype, torch.Tensor] = {}
+        self.copied = torch.cuda.Event()
+
+    def __call__(self, samples: list[torch.Tensor]) -> list[np.ndarray]:
+        hosts = []
+        for group in samples:
+            buffer = self.buffers.get(group.dtype)
+            if buffer is None or buffer.numel() < group.numel():
+                buffer = torch.empty(
+                    1 << (group.numel() - 1).bit_length(),
+                    dtype=group.dtype,
+                    pin_memory=True,
+                )
+                self.buffers[group.dtype] = buffer
+            else:
+                pass
+            host = buffer[: group.numel()]
+            host.copy_(group, non_blocking=True)
+            hosts.append(host.numpy())
+        self.copied.record()
+        self.copied.synchronize()
+        return hosts
+
+
+def waveform_payloads(
+    requests: list[VocoderRequest],
+    waveforms: list[list[torch.Tensor] | None],
+    sample_rate: int,
+    host_copy: HostAudioCopy | None = None,
+) -> list[AudioPayload]:
+    """Encode each request's audio; with host_copy, one cast and one host copy serve every request of a sample format."""
+    payloads: dict[int, AudioPayload] = {}
+    formats: dict[bool, list[int]] = {}
+    for index, (request, sentences) in enumerate(zip(requests, waveforms, strict=True)):
+        if sentences is None:
+            payloads[index] = {"sample_rate": sample_rate, "modality": "audio"}
+        elif host_copy is None or not sentences:
+            payloads[index] = request.waveform_payload(sentences, sample_rate)
+        else:
+            formats.setdefault(request.accepts_pcm16(sentences[0]), []).append(index)
+    batches = []
+    for use_pcm16, indexes in formats.items():
+        flat = torch.cat(
+            [sentence.reshape(-1) for index in indexes for sentence in waveforms[index]]
+        )
+        batches.append(pcm16_samples(flat) if use_pcm16 else flat.detach().float())
+    hosts = host_copy(batches) if host_copy is not None and batches else []
+    for (use_pcm16, indexes), host in zip(formats.items(), hosts, strict=True):
+        offset = 0
+        for index in indexes:
+            sentences = waveforms[index]
+            assert sentences is not None
+            count = sum(sentence.numel() for sentence in sentences)
+            samples = host[offset : offset + count]
+            offset += count
+            payloads[index] = requests[index].samples_payload(
+                # note (XXXXRT666): PCM payloads keep a view of their samples, and the next batch overwrites the pinned buffer.
+                samples.copy() if use_pcm16 else samples,
+                sentences[0].numel(),
+                sample_rate,
+                use_pcm16=use_pcm16,
+            )
+    return [payloads[index] for index in range(len(requests))]
 
 
 class VocoderRequest:
@@ -494,11 +673,10 @@ class VocoderRequest:
         else:
             pass
 
-    def audio(
-        self, sample_rate: int
-    ) -> dict[str, bytes | memoryview | list[int] | str | int]:
+    def take_waveforms(self) -> list[torch.Tensor] | None:
+        """This request's decoded sentences in text order; None when the stream already sent them."""
         if self.state.stream is not None and self.state.stream.emit_chunks:
-            return {"sample_rate": sample_rate, "modality": "audio"}
+            return None
         else:
             pass
         waveforms = (
@@ -511,31 +689,47 @@ class VocoderRequest:
         for row in self.rows:
             assert row.waveform is not None
             waveforms.append(row.waveform)
-        return self.waveform_payload(waveforms, sample_rate)
+        return waveforms
+
+    def accepts_pcm16(self, waveform: torch.Tensor) -> bool:
+        return (
+            waveform.is_cuda
+            and current_platform.is_cuda()
+            and bool(self.payload.request.metadata.get("accept_pcm16"))
+        )
 
     def waveform_payload(
         self, waveforms: list[torch.Tensor], sample_rate: int
-    ) -> dict[str, bytes | memoryview | list[int] | str | int]:
+    ) -> AudioPayload:
         if not waveforms:
             waveform = torch.zeros(0)
         elif len(waveforms) == 1:
             waveform = waveforms[0]
         else:
             waveform = torch.cat(waveforms)
-        use_pcm16 = (
-            waveform.is_cuda
-            and current_platform.is_cuda()
-            and self.payload.request.metadata.get("accept_pcm16")
-        )
+        use_pcm16 = self.accepts_pcm16(waveform)
         if use_pcm16:
-            # note (XXXXRT666): the client will only add a container. Match its float32 clipping and truncation before host transfer.
-            waveform = waveform.float().clamp(-1, 1).mul_(32767).to(torch.int16)
+            waveform = pcm16_samples(waveform)
         else:
             waveform = waveform.detach().float()
-        samples = waveform.cpu().numpy().reshape(-1)
+        return self.samples_payload(
+            waveform.cpu().numpy().reshape(-1),
+            waveforms[0].numel() if waveforms else 0,
+            sample_rate,
+            use_pcm16=use_pcm16,
+        )
+
+    def samples_payload(
+        self,
+        samples: np.ndarray,
+        first_sentence_samples: int,
+        sample_rate: int,
+        *,
+        use_pcm16: bool,
+    ) -> AudioPayload:
         stream = self.state.stream
         if samples.size and (stream is None or not stream.has_emitted_audio):
-            first_sentence = samples[: waveforms[0].numel()]
+            first_sentence = samples[:first_sentence_samples]
             samples = samples[leading_silence_samples(first_sentence, sample_rate) :]
             if stream is not None:
                 stream.has_emitted_audio = True
@@ -554,12 +748,18 @@ class VocoderRequest:
                 samples, sample_rate=sample_rate, modality="audio"
             )
 
-    def result(self, sample_rate: int) -> StagePayload:
+    def result(
+        self, sample_rate: int, audio: AudioPayload | None = None
+    ) -> StagePayload:
+        if audio is None:
+            audio = waveform_payloads([self], [self.take_waveforms()], sample_rate)[0]
+        else:
+            pass
         return StagePayload(
             request_id=self.payload.request_id,
             request=self.payload.request,
             data={
-                **self.audio(sample_rate),
+                **audio,
                 "usage": {
                     "prompt_tokens": self.prompt_tokens,
                     "completion_tokens": self.completion_tokens,
@@ -646,6 +846,7 @@ def create_vocoder_executor(
             sovits_config,
             device=resolved_device,
             dtype=torch_dtype,
+            max_batch_size=sentence_batch_size,
         )
     # note (XXXXRT666): loading frees float32 staging copies of the weights; hand their cached blocks back to the other stages on the GPU
     torch.cuda.empty_cache()
@@ -657,6 +858,7 @@ def create_vocoder_executor(
         vocoder_stream.wait_stream(torch.cuda.current_stream(resolved_device))
     else:
         vocoder_stream = None
+    host_copy = HostAudioCopy() if use_cuda_batches else None
 
     def vocode_batches(
         payloads: list[StagePayload], *, prefix: bool = False
@@ -760,9 +962,12 @@ def create_vocoder_executor(
                         OutgoingMessage(
                             request_id=payloads[0].request_id,
                             type="stream",
-                            data=requests[0].waveform_payload(
-                                decoded, synthesizer.sample_rate
-                            ),
+                            data=waveform_payloads(
+                                requests[:1],
+                                [decoded],
+                                synthesizer.sample_rate,
+                                host_copy,
+                            )[0],
                             metadata={"modality": "audio"},
                             on_sent=on_sent,
                         )
@@ -781,8 +986,15 @@ def create_vocoder_executor(
                 else nullcontext()
             )
             with result_context:
+                audios = waveform_payloads(
+                    requests,
+                    [request.take_waveforms() for request in requests],
+                    synthesizer.sample_rate,
+                    host_copy,
+                )
                 results = [
-                    request.result(synthesizer.sample_rate) for request in requests
+                    request.result(synthesizer.sample_rate, audio)
+                    for request, audio in zip(requests, audios, strict=True)
                 ]
             yield results
 

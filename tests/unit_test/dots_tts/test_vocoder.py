@@ -21,6 +21,7 @@ from sglang_omni.models.dots_tts.codec import (
     decoder_forward,
 )
 from sglang_omni.models.dots_tts.compat import import_dots_tts
+from sglang_omni.models.dots_tts.flow_head import DECODE_STREAM_DEVICE_TYPES
 from sglang_omni.models.dots_tts.payload_types import DotsTTSState
 from sglang_omni.models.dots_tts.vocoder import (
     DotsTTSBatchVocoder,
@@ -29,7 +30,7 @@ from sglang_omni.models.dots_tts.vocoder import (
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
-from tests.unit_test.fixtures.accelerator import require_cuda
+from tests.unit_test.fixtures.accelerator import require_device_streams
 
 import_dots_tts()
 
@@ -262,7 +263,7 @@ def test_invalid_latents_are_rejected(latents: torch.Tensor, message: str) -> No
         decode(DotsTTSBatchVocoder(make_codec()), [latents])
 
 
-@pytest.mark.parametrize("device", ["cpu", "xpu", "npu"])
+@pytest.mark.parametrize("device", ["cpu", "npu"])
 def test_non_cuda_vocoder_uses_no_decode_stream(device: str) -> None:
     codec = make_codec()
     codec.device = SimpleNamespace(type=device)
@@ -274,15 +275,15 @@ def test_non_cuda_vocoder_uses_no_decode_stream(device: str) -> None:
 def test_non_streaming_batch_uses_vocoder_stream(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    require_cuda()
+    device = require_device_streams(DECODE_STREAM_DEVICE_TYPES)
     codec = make_codec()
-    codec.device = torch.device("cuda")
+    codec.device = device
     vocoder = DotsTTSStreamingVocoder(codec, optimize=True)
     streams = []
     decode_latents = codec.inference.decode_latents
 
     def decode_on_stream(latents: torch.Tensor) -> torch.Tensor:
-        streams.append(torch.cuda.current_stream(latents.device))
+        streams.append(torch.get_device_module(device).current_stream(latents.device))
         return decode_latents(latents)
 
     monkeypatch.setattr(codec.inference, "decode_latents", decode_on_stream)

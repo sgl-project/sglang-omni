@@ -163,10 +163,12 @@ def review_findings(
     reviewer: DocumentationReviewer, review_input: str, retry_count: int
 ) -> tuple[list[Finding], str, int]:
     max_attempts = retry_count + 1
+    last_error = ""
     for attempt in range(1, max_attempts + 1):
         try:
             output = reviewer.review(review_input)
-        except ReviewerError:
+        except ReviewerError as error:
+            last_error = str(error)
             continue
         else:
             try:
@@ -175,7 +177,9 @@ def review_findings(
                 return [], "model output was not a finding list", attempt
             else:
                 return findings, "", attempt
-    return [], "model request failed", max_attempts
+    detail = last_error.removeprefix("model request failed").lstrip(": ")
+    reason = f"model request failed after {max_attempts} attempt(s)"
+    return [], f"{reason}: {detail}" if detail else reason, max_attempts
 
 
 def assemble_report(

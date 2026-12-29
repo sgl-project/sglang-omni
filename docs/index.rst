@@ -199,12 +199,14 @@ Community & Resources
    cookbook/companies/boson_ai.md
    cookbook/companies/cohere.md
    cookbook/companies/dots_studio.md
+   cookbook/companies/adventists_ai.md
    cookbook/companies/fireredteam.md
    cookbook/companies/fish_audio.md
    cookbook/companies/fun_audio_llm.md
    cookbook/companies/google_deepmind.md
    cookbook/companies/higurashi_ai.md
    cookbook/companies/inclusionai.md
+   cookbook/companies/kyutai.md
    cookbook/companies/map.md
    cookbook/companies/minimax.md
    cookbook/companies/mistral_ai.md
@@ -216,6 +218,7 @@ Community & Resources
    cookbook/companies/soul_ai_lab.md
    cookbook/companies/tencent.md
    cookbook/companies/zyphra.md
+   cookbook/companies/amphion.md
    cookbook/companies/other.md
 
 .. toctree::

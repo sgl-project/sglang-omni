@@ -274,11 +274,12 @@ def test_duplex_yaml_builds_session_stages(
         assert (
             kwargs["server_args_overrides"]["enable_torch_compile"] is compile_enabled
         )
-    for encoder in (
-        native_stages.MiniCPMOAudioEncoder,
-        native_stages.MiniCPMOImageEncoder,
-    ):
-        encoder.assert_called_once_with("unused", device="cpu", dtype="float32")
+    native_stages.MiniCPMOAudioEncoder.assert_called_once_with(
+        "unused", device="cpu", dtype="float32"
+    )
+    native_stages.MiniCPMOImageEncoder.assert_called_once_with(
+        "unused", device="cpu", dtype="float32", downsample_mode="16x"
+    )
     assert (
         native_stages.PerceptionHooks.call_args.kwargs["image_encoder"]
         is native_stages.MiniCPMOImageEncoder.return_value
@@ -442,6 +443,10 @@ def test_duplex_settings_select_decode_graphs_without_compile(
         "disable_cuda_graph"
         not in MiniCPMOThinkerEngineBuilder().generation_defaults(dtype="bfloat16")
     )
+    assert (
+        "disable_radix_cache"
+        not in MiniCPMOThinkerEngineBuilder().generation_defaults(dtype="bfloat16")
+    )
 
 
 @pytest.mark.parametrize(
@@ -562,6 +567,26 @@ def test_duplex_deployment_grants_images_by_slice_count() -> None:
     assert capabilities.input_modalities == ("audio", "image")
     assert capabilities.image_frames_per_unit == (4, 3, 2, 2, 1, 1, 1, 1, 1)
     assert capabilities.default_max_slice_nums == 1
+
+
+@pytest.mark.parametrize(
+    ("vision", "max_stack_frames", "max_stack_slice_nums"),
+    [({}, 5, 4), ({"max_frames_per_unit": 1}, 1, 1)],
+)
+def test_duplex_deployment_stacks_only_with_room_for_two_frames(
+    vision: dict[str, int], max_stack_frames: int, max_stack_slice_nums: int
+) -> None:
+    """Up to the checkpoint's 5 frames per second, at the slice counts that leave room for two frames per unit: up to 4 by default, none when one frame per unit is the limit."""
+    capabilities = build_realtime_deployment(
+        Mock(),
+        MiniCPMODuplexPipelineConfig(
+            model_path="unused", vision=MiniCPMODuplexVision(**vision)
+        ),
+    ).capabilities
+    assert (capabilities.max_stack_frames, capabilities.max_stack_slice_nums) == (
+        max_stack_frames,
+        max_stack_slice_nums,
+    )
 
 
 def invoke_variant_session(
@@ -908,4 +933,85 @@ def test_npu_chunk_graph_width_rejects_unsupported_limits(
         MiniCPMODuplexPipelineConfig(
             model_path="unused",
             speech={"chunk_npu_graph_max_streams": max_graph_streams},
+        )
+
+
+def test_hybrid_duplex_thinker_ignores_dense_kv_cache_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 5.5 hybrid thinker keeps fraction-based sizing even when kv_cache_tokens is derived."""
+    model_dir = tmp_path / "hybrid-model"
+    model_dir.mkdir()
+    config = {
+        "model_type": "minicpmo",
+        "architectures": ["MiniCPMO"],
+        "attention_bias": False,
+        "text_model_type": "qwen3_5_moe_text",
+        "layer_types": ["linear_attention"] * 3 + ["full_attention"],
+        "num_hidden_layers": 4,
+        "hidden_size": 64,
+        "vocab_size": 128,
+        "num_attention_heads": 8,
+        "num_key_value_heads": 8,
+        "head_dim": 8,
+        "vision_config": {"hidden_size": 32},
+    }
+    (model_dir / "config.json").write_text(json.dumps(config))
+    captured: dict[str, object] = {}
+
+    class RecordingBuilder:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def build(self, model_path: str, **kwargs: object) -> str:
+            captured["build"] = (model_path, kwargs)
+            return "scheduler"
+
+    def fail_budget(*args: object, **kwargs: object) -> None:
+        raise AssertionError("hybrid thinker must not declare a dense kv_cache_bytes")
+
+    monkeypatch.setattr(native_stages, "MiniCPMOThinkerEngineBuilder", RecordingBuilder)
+    monkeypatch.setattr(native_stages, "stage_kv_cache_budget", fail_budget)
+
+    result = native_stages.create_thinker_scheduler(
+        str(model_dir),
+        device="cpu",
+        kv_cache_tokens=1000,
+        total_gpu_memory_fraction=0.52,
+    )
+
+    assert result == "scheduler"
+    build = captured["build"]
+    assert isinstance(build, tuple)
+    assert build[1]["total_gpu_memory_fraction"] == 0.52
+
+
+def test_dense_duplex_deployment_does_not_advertise_fc_sampling(tmp_path: Path) -> None:
+    model_dir = tmp_path / "dense-model"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "minicpmo",
+                "architectures": ["MiniCPMO"],
+                "attention_bias": False,
+                "hidden_size": 64,
+                "vocab_size": 128,
+                "num_attention_heads": 8,
+                "num_key_value_heads": 8,
+                "head_dim": 8,
+                "num_hidden_layers": 1,
+                "vision_config": {"hidden_size": 32},
+            }
+        )
+    )
+    config = MiniCPMODuplexPipelineConfig(model_path=str(model_dir))
+    capabilities = build_realtime_deployment(Mock(), config).capabilities
+    assert "duplex_protocol" not in capabilities.sampling_parameters
+    with pytest.raises(ValueError, match="FC duplex protocol"):
+        build_realtime_deployment(
+            Mock(),
+            MiniCPMODuplexPipelineConfig(
+                model_path=str(model_dir), sampling={"duplex_protocol": "fc"}
+            ),
         )

@@ -10,7 +10,7 @@ backbone hidden states and exposes the head via compute_logits.
 
 from __future__ import annotations
 
-from typing import Iterable, Optional, Tuple
+from typing import Iterable
 
 import torch
 import torch.nn as nn
@@ -123,8 +123,8 @@ class Zonos2SonicRouter(nn.Module):
         self.register_buffer("balancing_biases", torch.zeros(e), persistent=True)
 
     def forward(
-        self, h: torch.Tensor, router_states: Optional[torch.Tensor]
-    ) -> Tuple[StandardTopKOutput, torch.Tensor]:
+        self, h: torch.Tensor, router_states: torch.Tensor | None
+    ) -> tuple[StandardTopKOutput, torch.Tensor]:
         h = self.down_proj(h)
         if self.use_eda and router_states is not None:
             h, rs_next = add_rms_norm(
@@ -166,8 +166,8 @@ class Zonos2MoEBlock(nn.Module):
         )
 
     def forward(
-        self, x: torch.Tensor, router_states: Optional[torch.Tensor]
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        self, x: torch.Tensor, router_states: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         topk, rs_next = self.router(x, router_states)
         return self.experts(x, topk), rs_next
 
@@ -277,7 +277,7 @@ class Zonos2SGLangModel(nn.Module):
         # decode loop. Built by capture_tail_graphs; empty -> eager runner path.
         self.tail_buckets: list[int] = []
         self.tail_graphs: dict[int, ReplayableGraph] = {}
-        self.tail_params: Optional[TTSSamplingParams] = None
+        self.tail_params: TTSSamplingParams | None = None
         self.tail_top_k_max: int = 0
         self.tail_any_top_p: bool = False
         self.tail_any_min_p: bool = False
@@ -320,7 +320,7 @@ class Zonos2SGLangModel(nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
+        input_embeds: torch.Tensor | None = None,
         **kwargs: object,
     ) -> LogitsProcessorOutput:
         # Prefill: the runner stages the summed (speaker-injected) embedding on
@@ -464,7 +464,7 @@ class Zonos2SGLangModel(nn.Module):
         return cg["codes"][:bs], cg["keys"][:bs], cg["feedback"][:bs]
 
     @torch.no_grad()
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         sd = {k: v for k, v in weights}
         sd = (
             sd.get("model", sd)

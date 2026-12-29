@@ -191,9 +191,11 @@ def test_chunked_http_sends_each_chunk_with_its_own_budget(
     [
         ("en", "It's FIVE words right here.", "it's five words", 2, 5),
         ("zh", "今天天气好。", "今天天气好好好", 2, 5),
+        ("en", "hello", "hello 你好", 2, 1),
+        ("zh", "今天", "今าาา天", 3, 2),
     ],
 )
-def test_score_counts_dropped_tails_and_repeated_text(
+def test_score_counts_dropped_and_inserted_text(
     language: str, reference: str, hypothesis: str, errors: int, reference_tokens: int
 ) -> None:
     result = score(reference, hypothesis, language)

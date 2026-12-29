@@ -24,7 +24,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -44,6 +43,7 @@ type parkedSlot struct {
 	titled        string
 	answer, under answerCard
 	followUp      string
+	draft         askDraft
 	// conv is the conversation of the card it last closed: switching
 	// back, or a restart, rebuilds that card from History (wall 164).
 	conv string
@@ -87,7 +87,6 @@ func (a *app) switchSlot(id int) {
 	if id == a.slot || n < 0 || a.answer.inserting {
 		return // an insert pastes: its callback must find its card in place
 	}
-	pin, pinned := a.cardWindowFrame()
 	wasBox, boxTarget := a.box.open, a.box.target
 	if a.box.open && a.sess.State.Live() && a.sess.ID == a.boxSessionID() && !a.answerBackgroundable() {
 		a.closeBox() // which cancels its session
@@ -108,9 +107,6 @@ func (a *app) switchSlot(id int) {
 	if a.box.open {
 		a.closeBox()
 	}
-	if pinned {
-		a.slotPin = &pin
-	}
 	from := &a.slots[a.slotIndex(a.slot)]
 	if from.answer.open && a.answer.open && !a.under.open {
 		a.under = from.answer // the card that waited here since the restart, never shown
@@ -120,7 +116,10 @@ func (a *app) switchSlot(id int) {
 		from.followUp = a.followUp
 	}
 	to := &a.slots[n]
+	// Only the active session owns the shared Ask editor and its restart draft.
+	from.draft, a.askDraft, to.draft = a.askDraft, to.draft, askDraft{}
 	a.slot = id
+	a.persistAskDraft()
 	a.answer, a.under, a.followUp = to.answer, to.under, to.followUp
 	to.answer, to.under, to.followUp = answerCard{}, answerCard{}, ""
 	a.notice, a.renaming = nil, false
@@ -154,6 +153,17 @@ func cardLog(c answerCard) string {
 // switchSession is the user's own switch to session id (a session on
 // the card, a session shortcut): it counts in Settings' use counts.
 func (a *app) switchSession(id int) {
+	if a.taskInFront() || a.panel.open && a.panelVisible() {
+		if a.sess.State.Live() || a.slotIndex(id) < 0 {
+			return
+		}
+		a.panel.selected = false
+		if id == a.slot {
+			a.showSession(id)
+			a.overlaySync()
+			return
+		}
+	}
 	from := a.slot
 	a.switchSlot(id)
 	if a.slot == from {
@@ -171,6 +181,9 @@ func (a *app) switchSession(id int) {
 // newSession adds an empty session at the end of the list and switches
 // to it (the session row's "+").
 func (a *app) newSession() {
+	if a.taskVoiceOnCard() {
+		return
+	}
 	a.sessions()
 	a.slotSeq++
 	a.slots = append(a.slots, parkedSlot{id: a.slotSeq})
@@ -255,13 +268,15 @@ func (a *app) sessionChips() []sessionChipViewState {
 	}
 	list := a.sessions() // one session too: the row's "+" adds the next
 	chips := make([]sessionChipViewState, len(list))
+	// Keep the selected chip the same width when switching to a task.
+	hasTaskTabs := a.prefs.Features.TasksOn && (len(a.panel.ids) > 0 || a.panel.draft || a.tasks.newDraft != nil)
 	for i, p := range list {
 		chip := sessionChipViewState{ID: p.id, Title: cmpOr(p.name, p.title), Current: p.id == a.slot, Renaming: a.renaming && p.id == a.renameID}
 		if chip.Renaming {
 			chip.Title = p.title // the field's placeholder: what an empty name gives
 		}
 		most := sessionShortMax
-		if chip.Current {
+		if chip.Current && !hasTaskTabs {
 			most = sessionTitleMax // a name the user typed can be longer
 		}
 		if short := cutTitle(chip.Title, most); !chip.Renaming && short != chip.Title {
@@ -397,18 +412,8 @@ func (a *app) boxForAnswer() {
 // boxIn opens the Rewrite card for target with nothing running: an
 // answer restored in it, or a new session's first instruction to come.
 func (a *app) boxIn(target proto.App) {
-	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true, dragged: a.ov.cardDragged}
+	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true}
+	a.restoreAskDraft()
 	a.boxShare.reset()
 	a.boxSync()
-}
-
-// cardWindowFrame is the frame of the card window on screen, if any.
-func (a *app) cardWindowFrame() (mygo.Rectangle, bool) {
-	switch {
-	case a.box.open && a.box.winShown:
-		return a.box.frame, true
-	case a.ov.shown && a.ov.mode == ovAnswer:
-		return a.ov.frame, true
-	}
-	return mygo.Rectangle{}, false
 }

@@ -80,7 +80,13 @@ from sglang_omni.http.admin_auth import (
     resolve_admin_api_key,
 )
 from sglang_omni.http.favicon import register_favicon
-from sglang_omni.proto.admin import AdminResponse
+from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_FLUSH_CACHE,
+    AdminErrorResponse,
+    AdminResponse,
+    AdminTimeoutError,
+)
 from sglang_omni.proto.session import SessionLimits
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
 from sglang_omni.serve.audio_metrics import AudioMetrics
@@ -814,6 +820,44 @@ def register_models(app: FastAPI) -> None:
 def register_admin(app: FastAPI, admin_api_key: str | None = None) -> None:
     _auth = make_admin_auth_dependency(admin_api_key)
 
+    @app.exception_handler(AdminTimeoutError)
+    async def handle_admin_timeout(
+        request: Request, exc: AdminTimeoutError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=504, content={"detail": exc.response})
+
+    @app.post(
+        "/flush_cache",
+        dependencies=[Depends(_auth)],
+        response_model=AdminResponse,
+        responses={
+            400: {"model": AdminErrorResponse},
+            504: {"model": AdminErrorResponse},
+        },
+    )
+    async def flush_cache() -> JSONResponse:
+        """Flush the reusable caches of every stage and the API server process."""
+        client: Client = app.state.client
+        return admin_response(
+            await client.admin(ADMIN_FLUSH_CACHE, include_api_process_caches=True)
+        )
+
+    @app.get(
+        "/cache_stats",
+        dependencies=[Depends(_auth)],
+        response_model=AdminResponse,
+        responses={
+            400: {"model": AdminErrorResponse},
+            504: {"model": AdminErrorResponse},
+        },
+    )
+    async def cache_stats() -> JSONResponse:
+        """Snapshot cache counters and sizes. Stages without a prefix cache report null."""
+        client: Client = app.state.client
+        return admin_response(
+            await client.admin(ADMIN_CACHE_STATS, include_api_process_caches=True)
+        )
+
     @app.get("/model_info", dependencies=[Depends(_auth)])
     async def model_info_get() -> JSONResponse:
         client: Client = app.state.client
@@ -1059,6 +1103,30 @@ def register_chat_completions(app: FastAPI) -> None:
         created = int(time.time())
         model = req.model or default_model
 
+        beam_width = req.effective_beam_width or 1
+        if beam_width > 1 and req.stream:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 returns final text only; set stream to false",
+            )
+        elif beam_width > 1 and req.stop:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 does not support stop strings; use stop_token_ids",
+            )
+        elif beam_width > 1 and req.temperature is not None and req.temperature > 0.0:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 needs temperature 0; beam search is deterministic",
+            )
+        elif beam_width > 1 and req.logprobs:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 does not support logprobs",
+            )
+        else:
+            pass
+
         gen_req = build_chat_generate_request(req)
 
         # Determine audio format from request
@@ -1178,6 +1246,11 @@ async def chat_non_stream(
                 index=0,
                 message=message,
                 finish_reason=result.finish_reason,
+                logprobs=(
+                    None
+                    if result.text_logprobs is None
+                    else {"content": result.text_logprobs}
+                ),
             )
         ],
         usage=usage,
@@ -1415,6 +1488,11 @@ def build_chat_generate_request(req: ChatCompletionRequest) -> GenerateRequest:
         stop=stop,
         seed=req.seed,
         max_new_tokens=req.effective_max_tokens,
+        beam_width=req.effective_beam_width,
+        beam_search_diversity_rate=req.beam_search_diversity_rate,
+        beam_search_diversity_mode=req.beam_search_diversity_mode,
+        beam_search_length_penalty=req.beam_search_length_penalty,
+        beam_search_early_stopping=req.beam_search_early_stopping,
     )
 
     # Convert messages
@@ -1493,14 +1571,19 @@ def build_chat_generate_request(req: ChatCompletionRequest) -> GenerateRequest:
         metadata["use_audio_in_video"] = req.use_audio_in_video
     else:
         pass
+    if req.mm_processor_kwargs is not None:
+        metadata["mm_processor_kwargs"] = req.mm_processor_kwargs
+    else:
+        pass
 
-    extra_params: dict[str, int | float] = {}
+    extra_params: dict[str, int | float | bool] = {}
     for field_name, value in (
         ("talker_temperature", req.talker_temperature),
         ("talker_top_p", req.talker_top_p),
         ("talker_top_k", req.talker_top_k),
         ("talker_repetition_penalty", req.talker_repetition_penalty),
         ("talker_max_new_tokens", req.talker_max_new_tokens),
+        ("enable_thinking", req.enable_thinking),
     ):
         if value is not None:
             extra_params[field_name] = value
@@ -1568,6 +1651,31 @@ def register_generate(app: FastAPI) -> None:
             raise HTTPException(
                 status_code=400,
                 detail="stream=true is not supported by /generate yet",
+            )
+        else:
+            pass
+        beam_width = req.sampling_params.effective_beam_width or 1
+        if beam_width > 1 and req.return_logprob:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "beam_width > 1 does not support logprobs; "
+                    "set return_logprob=false"
+                ),
+            )
+        elif beam_width > 1 and req.sampling_params.stop:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 does not support stop strings; use stop_token_ids",
+            )
+        elif (
+            beam_width > 1
+            and req.sampling_params.temperature is not None
+            and req.sampling_params.temperature > 0.0
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 needs temperature 0; beam search is deterministic",
             )
         else:
             pass
@@ -1661,7 +1769,7 @@ async def generate_stream(
 
 
 def rollout_sampling_to_client(params: RolloutSamplingParams) -> SamplingParams:
-    kwargs: dict[str, int | float | list[int] | list[str]] = {}
+    kwargs: dict[str, int | float | list[int] | list[str] | bool | str] = {}
     for key, value in (
         ("temperature", params.temperature),
         ("top_p", params.top_p),
@@ -1671,6 +1779,11 @@ def rollout_sampling_to_client(params: RolloutSamplingParams) -> SamplingParams:
         ("stop_token_ids", params.stop_token_ids),
         ("seed", params.seed),
         ("max_new_tokens", params.max_new_tokens),
+        ("beam_width", params.effective_beam_width),
+        ("beam_search_diversity_rate", params.beam_search_diversity_rate),
+        ("beam_search_diversity_mode", params.beam_search_diversity_mode),
+        ("beam_search_length_penalty", params.beam_search_length_penalty),
+        ("beam_search_early_stopping", params.beam_search_early_stopping),
     ):
         if value is not None:
             kwargs[key] = value

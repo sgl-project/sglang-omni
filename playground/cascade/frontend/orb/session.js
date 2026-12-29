@@ -75,10 +75,12 @@ export function playingTextEnd(text, progress, playedMs) {
   let next = null;
   for (const point of progress) {
     if (point.audioMs <= playedMs && point.textEnd > start.textEnd) start = point;
-    else if (point.audioMs > playedMs && point.textEnd > start.textEnd && (next === null || point.textEnd < next.textEnd)) next = point;
+    else if (point.audioMs > playedMs && point.textEnd > start.textEnd) {
+      if (next === null || point.textEnd < next.textEnd || (point.textEnd === next.textEnd && point.aligned)) next = point;
+    }
   }
   const startUnits = codeUnitOffset(text, start.textEnd);
-  if (next === null || next.textEnd <= start.textEnd) return startUnits;
+  if (next === null || next.aligned || next.textEnd <= start.textEnd) return startUnits;
   // note (luojiaxuan): Only the two ends of the stretch are timed, so the caption takes its words as evenly paced between them; a stretch whose end is not timed yet waits at its start.
   const reached = codeUnitOffset(text, Math.floor(start.textEnd + ((next.textEnd - start.textEnd) * (playedMs - start.audioMs)) / (next.audioMs - start.audioMs)));
   let end = startUnits;
@@ -179,8 +181,9 @@ export class DuplexSession {
   // is when that history keeps it whole, so a reply cut before or inside its block never shows it. A block the reply
   // left open ends with the reply once it has completed.
   get screen() {
-    if (!this.skipsScreenBlocks) return { text: "", earlier: false };
     for (const [responseId, reply] of [...this.replies.entries()].reverse()) {
+      if (reply.screen) return { text: reply.screen, earlier: responseId !== this.lastReplyId };
+      if (!this.skipsScreenBlocks) continue;
       const cut = (reply.status !== null && reply.status !== "completed") || reply.stopped;
       let reachedEnd;
       if (cut && reply.keptEnd !== null) {
@@ -409,7 +412,7 @@ export class DuplexSession {
       case "response.created":
         this.responseOpen = true;
         this.responseId = (event.response && event.response.id) || null;
-        this.replies.set(this.responseId, { text: "", itemId: null, progress: [], playedMs: 0, stopped: false, status: null, keptEnd: null });
+        this.replies.set(this.responseId, { text: "", screen: "", itemId: null, progress: [], playedMs: 0, stopped: false, status: null, keptEnd: null });
         this.lastReplyId = this.responseId;
         if (this.replies.size > MAX_REPLIES_KEPT) this.replies.delete(this.replies.keys().next().value);
         this.emit("response", { open: true, id: this.responseId });
@@ -431,8 +434,18 @@ export class DuplexSession {
         break;
       case "sglang.response.progress": {
         const reply = this.reply(event.response_id);
-        if (reply) reply.progress.push({ textEnd: event.text_end, audioMs: event.audio_ms });
+        if (reply) {
+          reply.progress.push({ textEnd: event.text_end, audioMs: event.audio_ms, aligned: event.aligned === true });
+        }
         this.emit("progress", event.response_id);
+        break;
+      }
+      case "sglang.response.screen": {
+        const reply = this.reply(event.response_id);
+        if (reply && !reply.stopped && !reply.screen && (reply.status === null || reply.status === "completed")) {
+          reply.screen = event.text;
+          this.emit("progress", event.response_id);
+        }
         break;
       }
       case "sglang.response.heard": {

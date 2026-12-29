@@ -21,12 +21,18 @@
 #include "common/kv_cache.h"
 #include "common/layers.h"
 #include "common/qwen3_decoder.h"
+#include "draft_test_utils.h"
 #include "mlx/mlx.h"
 #include "nlohmann/json.hpp"
 
 namespace {
 
 namespace mx = mlx::core;
+using omni_test::FormatTokens;
+using omni_test::NormWeights;
+using omni_test::RandomMatrix;
+using omni_test::Require;
+using omni_test::RequireTokensEqual;
 
 constexpr int kTargetLayers = 2;
 constexpr int kDraftLayers = 1;
@@ -41,38 +47,6 @@ constexpr int kMaskTokenId = 0;
 constexpr float kRmsNormEps = 1e-6f;
 constexpr float kRopeTheta = 10000.0f;
 constexpr float kMinLogitGap = 0.02f;
-
-void Require(bool condition, std::string_view message) {
-  if (!condition) {
-    throw std::runtime_error(std::string(message));
-  } else {
-  }
-}
-
-std::string FormatTokens(const std::vector<int> &tokens) {
-  std::ostringstream out;
-  out << "[";
-  for (size_t i = 0; i < tokens.size(); ++i) {
-    if (i > 0) {
-      out << ", ";
-    } else {
-    }
-    out << tokens[i];
-  }
-  out << "]";
-  return out.str();
-}
-
-void RequireTokensEqual(const std::vector<int> &actual,
-                        const std::vector<int> &expected,
-                        std::string_view label) {
-  if (actual != expected) {
-    throw std::runtime_error(std::string(label) + ": got tokens " +
-                             FormatTokens(actual) + ", expected " +
-                             FormatTokens(expected));
-  } else {
-  }
-}
 
 void RequireClose(const mx::array &actual, const mx::array &expected,
                   float atol, std::string_view label) {
@@ -91,62 +65,12 @@ void RequireClose(const mx::array &actual, const mx::array &expected,
   }
 }
 
-mx::array RandomMatrix(std::mt19937 &rng, const mx::Shape &shape, float scale) {
-  std::uniform_real_distribution<float> dist(-scale, scale);
-  size_t count = 1;
-  for (int dim : shape) {
-    count *= static_cast<size_t>(dim);
-  }
-  std::vector<float> values(count);
-  for (float &v : values) {
-    v = dist(rng);
-  }
-  return mx::array(values.data(), shape, mx::float32);
-}
-
-mx::array NormWeights(std::mt19937 &rng, int size) {
-  std::uniform_real_distribution<float> dist(0.8f, 1.2f);
-  std::vector<float> values(static_cast<size_t>(size));
-  for (float &v : values) {
-    v = dist(rng);
-  }
-  return mx::array(values.data(), {size}, mx::float32);
-}
-
 void AddQwen3Layers(omni_common::WeightMap &weights, std::mt19937 &rng,
                     int num_layers, float weight_scale) {
-  for (int layer = 0; layer < num_layers; ++layer) {
-    const std::string prefix = "layers." + std::to_string(layer);
-    weights.emplace(prefix + ".input_layernorm.weight",
-                    NormWeights(rng, kHiddenSize));
-    weights.emplace(prefix + ".post_attention_layernorm.weight",
-                    NormWeights(rng, kHiddenSize));
-    weights.emplace(
-        prefix + ".self_attn.q_proj.weight",
-        RandomMatrix(rng, {kHeads * kHeadDim, kHiddenSize}, weight_scale));
-    weights.emplace(
-        prefix + ".self_attn.k_proj.weight",
-        RandomMatrix(rng, {kKvHeads * kHeadDim, kHiddenSize}, weight_scale));
-    weights.emplace(
-        prefix + ".self_attn.v_proj.weight",
-        RandomMatrix(rng, {kKvHeads * kHeadDim, kHiddenSize}, weight_scale));
-    weights.emplace(
-        prefix + ".self_attn.o_proj.weight",
-        RandomMatrix(rng, {kHiddenSize, kHeads * kHeadDim}, weight_scale));
-    weights.emplace(prefix + ".self_attn.q_norm.weight",
-                    NormWeights(rng, kHeadDim));
-    weights.emplace(prefix + ".self_attn.k_norm.weight",
-                    NormWeights(rng, kHeadDim));
-    weights.emplace(
-        prefix + ".mlp.gate_proj.weight",
-        RandomMatrix(rng, {kIntermediateSize, kHiddenSize}, weight_scale));
-    weights.emplace(
-        prefix + ".mlp.up_proj.weight",
-        RandomMatrix(rng, {kIntermediateSize, kHiddenSize}, weight_scale));
-    weights.emplace(
-        prefix + ".mlp.down_proj.weight",
-        RandomMatrix(rng, {kHiddenSize, kIntermediateSize}, weight_scale));
-  }
+  omni_test::AddQwen3Layers(weights, rng, "",
+                            {num_layers, kHiddenSize, kIntermediateSize, kHeads,
+                             kKvHeads, kHeadDim, true},
+                            weight_scale);
 }
 
 omni_common::Qwen3DecoderConfig MakeDecoderConfig(int num_layers) {
@@ -230,36 +154,11 @@ struct TargetModel {
   omni_common::Qwen3Decoder decoder;
 };
 
-class TempDir {
-public:
-  explicit TempDir(std::string_view tag) {
-    static std::atomic<int> counter{0};
-    path_ = std::filesystem::temp_directory_path() /
-            ("sglang_omni_dflash_test_" + std::string(tag) + "_" +
-             std::to_string(counter.fetch_add(1)));
-    std::filesystem::remove_all(path_);
-    std::filesystem::create_directories(path_);
-  }
-
-  ~TempDir() {
-    std::error_code ec;
-    std::filesystem::remove_all(path_, ec);
-  }
-
-  TempDir(const TempDir &) = delete;
-  TempDir &operator=(const TempDir &) = delete;
-
-  const std::filesystem::path &path() const { return path_; }
-
-private:
-  std::filesystem::path path_;
-};
-
 omni_common::DFlashDraft MakeConstantDraft(
     const omni_common::Qwen3Decoder &target, int proposed_token_id,
     int block_size, uint32_t seed,
     omni_common::DraftPolicy policy = omni_common::DraftPolicy::kFixed) {
-  TempDir dir("draft");
+  omni_test::TempDir dir("sglang_omni_dflash_test", "draft");
   const nlohmann::json config = {
       {"block_size", block_size},
       {"mask_token_id", kMaskTokenId},

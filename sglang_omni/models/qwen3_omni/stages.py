@@ -1037,13 +1037,9 @@ def create_preprocessing_executor(
     # Note (wenyao): threaded dispatch deepens thinker batches, and greedy bf16 MoE
     # answers shift with batch composition (Video-MME CI flipped); serial by default.
     if max_concurrency <= 1:
-        from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
-
         return SimpleScheduler[StagePayload, StagePayload](_preprocess)
     else:
         pass
-
-    from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 
     return ThreadedSimpleScheduler[StagePayload, StagePayload](
         _preprocess, max_concurrency=max_concurrency
@@ -1058,7 +1054,6 @@ def create_aggregate_executor(
     # note (lennox): identity stage placed on GPU for colocation only;
     # it does not touch the device.
     del device, gpu_id
-    from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 
     def _identity(payload: StagePayload) -> StagePayload:
         return payload
@@ -1073,7 +1068,6 @@ def create_image_encoder_executor(
     gpu_id: int | None = None,
     dtype: str | None = None,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
-    from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
     from sglang_omni.utils.device import resolve_concrete_device
 
     device = str(resolve_concrete_device(device, gpu_id))
@@ -1082,6 +1076,7 @@ def create_image_encoder_executor(
         max_size=QWEN3_ENCODER_CACHE_MAX_ENTRIES,
         max_bytes=QWEN3_ENCODER_CACHE_MAX_BYTES,
         cache_device="cpu",
+        name="image_encoder_outputs",
     )
 
     def _encode(payload: StagePayload) -> StagePayload:
@@ -1149,7 +1144,6 @@ def create_audio_encoder_executor(
     dtype: str | None = None,
     enable_layer_cuda_graph: bool = False,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
-    from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
     from sglang_omni.utils.device import resolve_concrete_device
 
     device = str(resolve_concrete_device(device, gpu_id))
@@ -1163,6 +1157,7 @@ def create_audio_encoder_executor(
         max_size=QWEN3_ENCODER_CACHE_MAX_ENTRIES,
         max_bytes=QWEN3_ENCODER_CACHE_MAX_BYTES,
         cache_device="cpu",
+        name="audio_encoder_outputs",
     )
 
     def _encode(payload: StagePayload) -> StagePayload:

@@ -45,9 +45,6 @@ type Live struct {
 	// merged stream, which voxtnew-ane cuts into sentences itself), only
 	// once it ended by itself (voxtnew-ane exited).
 	KeepStream bool
-	// ReopenEnded: a stream that ended by itself is opened again, after a
-	// growing wait when it ended right after it opened (captions only).
-	ReopenEnded bool
 	// LimitNow, when set, is the caption phrase limit now (0: no captions),
 	// read at each chunk: captions turn on and off mid-meeting.
 	LimitNow func() time.Duration
@@ -146,7 +143,6 @@ func (l *Live) PushStereo(ctx context.Context, stereo, mono []byte) error {
 func (l *Live) push(ctx context.Context, send, pcm []byte) error {
 	if l.LimitNow != nil {
 		l.committer.captionLimit = l.LimitNow()
-		l.ReopenEnded = l.committer.captionLimit > 0
 	}
 	// Before any reopen below: a stream down when the language changed
 	// reopens in the new one.
@@ -160,13 +156,9 @@ func (l *Live) push(ctx context.Context, send, pcm []byte) error {
 		if !l.reopen {
 			return nil
 		}
-		// Captions wait between failed reopens too, and the audio's time passes.
-		if l.KeepStream || l.ReopenEnded || l.Clock().Before(l.reopenAt) {
-			if !l.reopenKept(ctx, pcm) { // live_keep.go
-				return nil
-			}
-		} else if err := l.open(ctx); err != nil {
-			return err
+		// A wait between failed reopens, and the audio's time passes.
+		if !l.reopenKept(ctx, pcm) { // live_keep.go
+			return nil
 		}
 	}
 	if err := l.stream.Send(send); err != nil {
@@ -180,7 +172,7 @@ func (l *Live) push(ctx context.Context, send, pcm []byte) error {
 		// failed this time keeps its stream. One that ended right after it
 		// opened (a service that accepts, then closes) is reopened after a
 		// growing wait, not at the next chunk.
-		if l.ReopenEnded && l.drainEvents() {
+		if l.drainEvents() {
 			if l.Clock().Sub(l.streamOpen) < reopenFirst {
 				l.lose()
 				l.pass(pcm)

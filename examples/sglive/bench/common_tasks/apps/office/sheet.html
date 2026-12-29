@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbook</title>
+<link rel="stylesheet" href="office.css">
+<style>
+  .top { position: sticky; top: 0; z-index: 10; background: #fff; }
+  .line { display: flex; align-items: center; height: 36px; border-bottom: 1px solid #d5dae2; }
+  #where { width: 72px; text-align: center; font-weight: 600; border-right: 1px solid #d5dae2; }
+  .line i { padding: 0 12px; color: #7a8497; }
+  #formula { flex: 1; height: 100%; padding: 0 8px; border: 0; outline: 0; }
+  table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; background: #fff; }
+  th, td { height: 28px; padding: 0; border: solid #dfe3e9; border-width: 0 1px 1px 0; font-size: 15px; line-height: 27px; cursor: default; user-select: none; }
+  th { background: #f1f3f6; color: #5b6577; font-weight: 400; }
+  th.on { background: #d5e2f8; color: #1c4f9f; }
+  thead th { position: sticky; top: 132px; z-index: 6; height: 26px; line-height: 25px; }
+  td { position: relative; scroll-margin: 200px 0 40px; }
+  td span { display: block; height: 27px; padding: 0 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  td.number span { text-align: right; }
+  td.bold { font-weight: 650; }
+  td.picked { background: #e4eefd; }
+  tbody tr:first-child > * { position: sticky; top: 158px; z-index: 5; background: #eaf0f8; }
+  tr.total td { background: #f6f7f9; }
+  td .more { position: absolute; right: 4px; top: 3px; width: 26px; height: 21px; padding: 0; font-size: 13px; line-height: 18px; border-radius: 4px; }
+  td .more.on { border-color: #2563c9; background: #2563c9; color: #fff; }
+  #at { position: absolute; inset: -1px; width: calc(100% + 2px); height: 29px; padding: 0 7px; border: 2px solid #2563c9; outline: 0; background: transparent; caret-color: transparent; cursor: default; }
+  #at.open { background: #fff; caret-color: auto; cursor: text; }
+  #menu { width: 270px; padding: 8px; }
+  #menu > button { display: block; width: 100%; border: 0; text-align: left; }
+  #menu .pick { display: flex; gap: 6px; margin-top: 6px; padding: 8px 6px 2px; border-top: 1px solid #e6e9ee; }
+  #menu .pick button { padding: 2px 8px; border: 0; color: #2563c9; }
+  #menu .values { max-height: 230px; overflow-y: auto; }
+  #menu label { display: flex; align-items: center; gap: 10px; padding: 5px 14px; }
+  #menu label input { width: 17px; height: 17px; margin: 0; }
+  #menu .end { display: flex; justify-content: flex-end; gap: 8px; padding: 8px 6px 4px; }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="head"><span class="app" data-text="app"></span><span class="name"></span></div>
+  <div class="tools">
+    <button id="undo" data-text="undo"></button><button id="redo" data-text="redo"></button><hr>
+    <button id="bold" data-text="bold"></button><button id="sum" data-text="sum"></button>
+  </div>
+  <div class="line"><output id="where"></output><i>fx</i><input id="formula" autocomplete="off"></div>
+</div>
+<table><thead></thead><tbody></tbody></table>
+<div id="menu" class="pop" hidden></div>
+<script src="books.js"></script>
+<script src="sheet.js"></script>
+</body>
+</html>

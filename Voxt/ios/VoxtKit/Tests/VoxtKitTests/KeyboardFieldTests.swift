@@ -150,14 +150,14 @@ import Testing
 
     @Test func movedCaretStillTypesAtTheNewCaret() {
         let s = ready()
-        s.input.text = "ab"
+        s.input.text = "甲乙" // Chinese before the caret: no space goes before the answer
         s.record()
         s.input.caret = 1
         answer("X", in: s)
-        #expect(s.input.text == "aXb" && s.input.typed == ["X"] && s.model.canUndo)
+        #expect(s.input.text == "甲X乙" && s.input.typed == ["X"] && s.model.canUndo)
         #expect(s.channel!.acknowledgedResultID() == 7)
         s.model.undo()
-        #expect(s.input.text == "ab" && s.input.deleted == 1 && !s.model.canUndo)
+        #expect(s.input.text == "甲乙" && s.input.deleted == 1 && !s.model.canUndo)
     }
 
     @Test func newDocumentStillTypes() {
@@ -204,13 +204,11 @@ import Testing
     @Test func resultArrivingBeforeProxyIsReadyWaitsForViewDidAppearInsteadOfDropping() {
         let s = ready()
         s.input.isReadyForInput = false
-        // Simulates viewWillAppear firing before view.window attaches.
         s.model.appear()
         answer("Never dropped", in: s)
         #expect(s.input.typed.isEmpty)
         #expect(s.channel!.acknowledgedResultID() == 0)
 
-        // Simulates viewDidAppear once view.window != nil.
         s.input.isReadyForInput = true
         s.model.appear()
         #expect(s.input.text == "Never dropped" && s.input.typed == ["Never dropped"])
@@ -225,12 +223,10 @@ import Testing
         s.model.disappear()
         try! s.channel!.publish(KeyboardModelTests.alive(.done, resultID: 7, result: "After brief dismiss"))
 
-        // 1) viewWillAppear: view.window is still nil so proxy/documentIdentifier are nil.
         s.input.isReadyForInput = false
         s.model.appear()
         #expect(s.input.typed.isEmpty && s.model.recoveryText == nil && s.channel!.acknowledgedResultID() == 0)
 
-        // 2) viewDidAppear: view.window attaches and original documentIdentifier is visible.
         s.input.isReadyForInput = true
         s.model.appear()
         #expect(s.input.text == "After brief dismiss" && s.model.recoveryText == nil && s.channel!.acknowledgedResultID() == 7)
@@ -248,7 +244,6 @@ import Testing
         #expect(s.input.typed == ["Host ignored me", "Host ignored me"])
         #expect(s.model.recoveryText == "Host ignored me")
 
-        // User taps 1-tap Insert once field accepts input again.
         s.input.dropInserts = false
         s.model.insertRecovery()
         #expect(s.input.text == "Host ignored me" && s.model.recoveryText == nil)

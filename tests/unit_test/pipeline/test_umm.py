@@ -38,7 +38,7 @@ from sglang_omni.pipeline.umm import (
     route_umm,
     umm_stream_done_targets,
 )
-from sglang_omni.proto import DataAckMessage, DataReadyMessage
+from sglang_omni.proto import DataAckMessage, DataReadyMessage, SubmitMessage
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SESSION_METADATA_KEY
 from sglang_omni.relay.shm import ShmRelay
@@ -968,3 +968,79 @@ async def test_waiting_controller_reports_its_deadline_through_its_stage(ending)
     assert list(controller.contexts) == ([] if ending == "deadline" else ["other"])
     with pytest.raises(RuntimeError, match="inactive request"):
         controller.advance(reply(dispatched, generate("late")))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["deadline", "shed"])
+async def test_waiting_controller_reports_deadline_and_shed_with_positive_generation(
+    ending,
+):
+    clock = [0.0]
+    waiting = []
+
+    class Planner(SplitAdapter):
+        def start(self, context):
+            if ending == "shed":
+                for other in waiting:
+                    other.shed()
+            else:
+                pass
+            waiting.append(context)
+            return super().start(context)
+
+    adapter = Planner()
+    controller = make_controller(
+        adapter,
+        limits=limits(timeout_s=1),
+        stage_name="planner",
+        clock=lambda: clock[0],
+    )
+    orchestrator = make_stage(name="planner", get_next=route_umm, scheduler=controller)
+    orchestrator.send_to_stage = AsyncMock()
+    loop = asyncio.get_running_loop()
+
+    await orchestrator.on_submit(
+        SubmitMessage(request_id="req", data=initial("req"), generation=2)
+    )
+    controller.run_single(controller.inbox.get_nowait(), loop)
+    orchestrator.end_outbox_drain()
+    await orchestrator.drain_outbox_external()
+    assert orchestrator.send_to_stage.await_count == 1
+    assert not orchestrator.active_requests
+    assert orchestrator.completed_requests["req"] == 2
+    assert controller.contexts["req"].generation == 2
+
+    if ending == "shed":
+        await orchestrator.on_submit(
+            SubmitMessage(request_id="other", data=initial("other"), generation=5)
+        )
+        controller.run_single(controller.inbox.get_nowait(), loop)
+        orchestrator.end_outbox_drain()
+        await orchestrator.drain_outbox_external()
+        assert orchestrator.send_to_stage.await_count == 2
+        assert not orchestrator.active_requests
+        assert orchestrator.completed_requests["other"] == 5
+        assert controller.contexts["req"].generation == 2
+        assert controller.contexts["other"].generation == 5
+    else:
+        clock[0] = 2.0
+
+    controller.expire()
+    controller.expire()
+    orchestrator.end_outbox_drain()
+    await orchestrator.drain_outbox_external()
+
+    (failure,) = orchestrator.control_plane.completions
+    assert failure.request_id == "req"
+    assert not failure.success and "timeout_s=1" in failure.error
+    assert not orchestrator.active_requests and "req" in orchestrator.aborted
+    assert orchestrator.completed_requests["req"] == 2
+    error = QueueFullError.from_message(failure.error)
+    status, wording, reason = {
+        "deadline": (500, "deadline exceeded", "expired"),
+        "shed": (503, "Retry it later", "shed"),
+    }[ending]
+    assert generation_error_status_code(error) == status and wording in str(error)
+    assert "stages.planner.factory.timeout_s" in str(error)
+    assert adapter.closed == [reason]
+    assert list(controller.contexts) == ([] if ending == "deadline" else ["other"])

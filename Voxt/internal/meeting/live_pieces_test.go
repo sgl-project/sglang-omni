@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
@@ -200,9 +202,12 @@ func TestLivePiecesOff(t *testing.T) {
 // are corrected as the piece comes, another meeting's are not, and the
 // final pass's speculation skips the lines asked.
 func TestFeedCorrection(t *testing.T) {
-	m, _, chat := correctFixture(t)
+	m, repo, chat := correctFixture(t)
 	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{} }
 	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 4} }
+	if err := repo.SetMeetingContext(context.Background(), "m", "Roadmap review with Priya"); err != nil {
+		t.Fatal(err)
+	}
 	o := m.startCorrectOverlap("m")
 	m.cfg.correctOverlap = o
 	m.feedCorrection("m", []Segment{{Text: "Box one"}, {Text: "Box two"}, {Text: "Box three"}})
@@ -210,6 +215,9 @@ func TestFeedCorrection(t *testing.T) {
 	fixed := o.take()
 	if len(fixed) != 3 || fixed["Box one"] != "Voxt one" || fixed["Box three"] != "Voxt three" {
 		t.Fatalf("corrected while recording: %v, want the piece's three lines", fixed)
+	}
+	if sys := chat.reqs[0].Messages[0].Content; !strings.Contains(sys, "A Voxt product meeting\n\nRoadmap review with Priya") {
+		t.Errorf("the correction while recording lacks the meeting's own context:\n%s", sys)
 	}
 	o.speculate(m.cfg, []Segment{{Text: "Box one"}, {Text: "Box two"}, {Text: "Box three"}, {Text: "Box four"}})
 	o.take()
@@ -313,5 +321,74 @@ func TestPieceGapIsLogged(t *testing.T) {
 	}
 	if len(logged) != 1 || !strings.Contains(logged[0], "stop at 10s, a gap to 40s") {
 		t.Errorf("logged %q, want the gap from 10 s to 40 s", logged)
+	}
+}
+
+// failOnceFile fails its first request.
+type failOnceFile struct {
+	overlapFileASR
+	failed bool
+}
+
+func (f *failOnceFile) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Result, error) {
+	if !f.failed {
+		f.failed = true
+		return asr.Result{}, errors.New("speaker model failed")
+	}
+	return f.overlapFileASR.Transcribe(ctx, req)
+}
+
+// TestRetryTakesLivePiecesAgain: a final pass that fails on the system track
+// keeps the microphone's lines from the recording, and Continue processing
+// takes them instead of recognising the whole track again (12-20: a retry
+// sent all 90 microphone pieces of a 55-minute meeting again).
+func TestRetryTakesLivePiecesAgain(t *testing.T) {
+	m, mic, _ := liveFixture(t, settings.MeetingTuning{})
+	sys := &failOnceFile{}
+	m.cfg.Dir = t.TempDir()
+	m.cfg.Settings = func() settings.Meeting { return settings.Meeting{NoAutoSummary: true} }
+	m.cfg.Privacy = func() settings.Privacy { return settings.Privacy{KeepHistory: true} }
+	m.cfg.ASR = func(_ context.Context, src Source) (TrackASR, error) {
+		if src == SourceSystem {
+			return TrackASR{Caps: sys.Caps(), File: sys}, nil
+		}
+		return TrackASR{Caps: mic.Caps(), File: mic, Pieces: livePieceRule}, nil
+	}
+	ctx := context.Background()
+	mt, err := m.cfg.Store.CreateMeeting(ctx, store.Meeting{ID: "m1", Status: store.MeetingFinishing, Mode: StoreMode(ModeMeeting), Audio: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newArchive(filepath.Join(m.cfg.Dir, "m1"))
+	for _, src := range []Source{SourceMic, SourceSystem} {
+		if err := a.Write(src, tonePCMSamples(rateSamples(20*time.Second))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	l := &livePieces{meeting: "m1", cancel: func() {}, tracks: map[Source]*pieceTrack{SourceMic: {}}}
+	l.add(Segment{Source: SourceMic, End: 20 * time.Second, Text: "said while recording"})
+	m.cfg.livePieces, m.id = l, "m1"
+
+	m.runFinalize(ctx, mt)
+	if m.piecesFor("m1") == nil {
+		t.Fatal("the failed pass dropped the microphone's lines")
+	}
+	before := calls(mic)
+	if err := m.Reprocess(ctx, "m1"); err != nil {
+		t.Fatal(err)
+	}
+	_, rows, err := m.cfg.Store.Meeting(ctx, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := false
+	for _, row := range rows {
+		kept = kept || row.Text == "said while recording"
+	}
+	if !kept || calls(mic) != before || m.piecesFor("m1") != nil {
+		t.Errorf("retry: live line kept %v, %d more microphone requests, pieces left %v; rows %+v", kept, calls(mic)-before, m.piecesFor("m1") != nil, rows)
 	}
 }

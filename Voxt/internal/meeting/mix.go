@@ -334,7 +334,7 @@ func (tr *trackTranscriber) mergedPush(ctx context.Context) func(stereo, mono []
 		}
 		tr.pcmBytes += int64(len(mono))
 		_ = tr.live.PushStereo(ctx, stereo, mono)
-		tr.mgr.updateMergedLive(inScript(tr.live.LiveText(), "", tr.script), tr.live.LiveSpeaker())
+		tr.mgr.updateMergedLive(spokenAs(inScript(tr.live.LiveText(), "", tr.script), tr.spoken), tr.live.LiveSpeaker())
 	}
 }
 

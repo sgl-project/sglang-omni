@@ -3,6 +3,7 @@ package meeting
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -30,6 +31,10 @@ type TrackASR struct {
 	// Script is the script Chinese is written in, "zh-Hans" or "zh-Hant"
 	// ("": the speech model's), whatever Lang leaves to the model.
 	Script string
+	// Spoken writes a recognised line as dictation's transcript has it:
+	// the dictionary's aliases replaced by their terms (dict.Replace), on
+	// the live path and the final pass alike. nil: as recognised.
+	Spoken func(text string) string
 	// Pieces is how dictation cuts a long recording with this model
 	// (asr.PieceCutter, with the Speech pieces rows); the final pass cuts
 	// each track the same way. Zero: the model has none, PlanChunks.
@@ -65,7 +70,8 @@ type trackTranscriber struct {
 	// ending and ended: one stopTracksLocked ends the merged stream, others wait for it.
 	ending   bool // under Manager.mu
 	ended    chan struct{}
-	script   string // TrackASR.Script
+	script   string              // TrackASR.Script
+	spoken   func(string) string // TrackASR.Spoken
 	pcmBytes int64
 	timeBase time.Duration
 	// marks place the stream's audio in the archive, which pads gaps and
@@ -89,6 +95,10 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 	if err != nil {
 		return nil, err
 	}
+	m.mu.Lock()
+	id := m.id
+	m.mu.Unlock()
+	ta = ta.withContext(m.cfg.ownContext(ctx, id))
 	if ta.Stereo != nil {
 		return nil, m.openMerged(ctx, ta, owner)
 	}
@@ -98,7 +108,7 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 // openTranscriber makes src's transcriber, or with merged the meeting's
 // merged stream (TrackASR.Stereo).
 func (m *Manager) openTranscriber(ctx context.Context, ta TrackASR, src Source, job string, owner *track, merged bool) (*trackTranscriber, error) {
-	tr := &trackTranscriber{mgr: m, src: src, job: job, script: ta.Script, owner: owner}
+	tr := &trackTranscriber{mgr: m, src: src, job: job, script: ta.Script, spoken: ta.Spoken, owner: owner}
 	vadStream := ta.VAD
 	if vadStream == nil && !ta.OwnVAD {
 		vadModel := ta.VADModel
@@ -163,7 +173,7 @@ func (m *Manager) openTranscriber(ctx context.Context, ta TrackASR, src Source, 
 		}
 		tr.cutter.captionLimit = limit
 		tr.cutter.SetModel(vadStream)
-		tr.file = scriptedFile{ta.File, ta.Script}
+		tr.file = scriptedFile{ta.File, ta.Script, ta.Spoken}
 		tr.utterCh = make(chan Utterance, 8)
 		tr.stop = make(chan struct{})
 		tr.wg.Add(1)
@@ -189,7 +199,7 @@ func (tr *trackTranscriber) onPCM(ctx context.Context, pcm []byte) error {
 		if tr.silero && tr.live.spoke() != was {
 			tr.mgr.noteSpeech(tr.src)
 		}
-		tr.updateLive(inScript(tr.live.LiveText(), "", tr.script))
+		tr.updateLive(spokenAs(inScript(tr.live.LiveText(), "", tr.script), tr.spoken))
 		return nil
 	}
 	tr.cutter.captionLimit = tr.mgr.currentCaptionLimit()
@@ -283,9 +293,10 @@ func (tr *trackTranscriber) piece(seg Segment) {
 	tr.mgr.addPiece(seg, tr.owner)
 }
 
-// place puts a line of the stream on the meeting's timeline, in its script.
+// place puts a line of the stream on the meeting's timeline, in its
+// script and with the dictionary's terms.
 func (tr *trackTranscriber) place(seg Segment) Segment {
-	seg.Text = inScript(seg.Text, "", tr.script)
+	seg.Text = spokenAs(inScript(seg.Text, "", tr.script), tr.spoken)
 	seg.Start += tr.timeBase
 	seg.End += tr.timeBase
 	if seg.Source == SourceMic {
@@ -398,6 +409,12 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 	if seg.Source == SourceSystem && seg.Speaker == "" && !m.snap.SpeakerFailed {
 		seg.Speaker, _ = m.acoustic.labelFor(seg.Start, seg.End)
 	}
+	// Retire only this track's stale preview. Cloning keeps earlier snapshots unchanged.
+	if m.snap.Live[seg.Source] != "" {
+		live := maps.Clone(m.snap.Live)
+		delete(live, seg.Source)
+		m.snap.Live = live
+	}
 	idx := m.segIdx
 	m.segIdx++
 	seg.StoreIdx = idx // before the snapshot's copy: translations find lines by it
@@ -410,8 +427,13 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 		m.snap.Segments = m.snap.Segments[len(m.snap.Segments)-maxSnapshotSegments:]
 	}
 	seq := m.seq
-	target := m.snap.Translate
 	tr := m.translator
+	var generation uint64
+	if tr != nil && strings.TrimSpace(m.snap.Translate) != "" {
+		generation = tr.Gen()
+	} else {
+		tr = nil
+	}
 	if m.captions != nil {
 		m.queueCaption(seg)
 	}
@@ -440,11 +462,13 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 				}
 			}
 		}
-		m.mu.Unlock()
-		m.writeSpeakerLabels(seq, labels)
-		if tr != nil && strings.TrimSpace(target) != "" {
+		// A target change during the insert already backfilled this line.
+		// A switch-off or a new meeting must not restart the old request.
+		if tr != nil && m.seq == seq && m.translator == tr && tr.Gen() == generation {
 			tr.Enqueue([]Segment{seg})
 		}
+		m.mu.Unlock()
+		m.writeSpeakerLabels(seq, labels)
 	}()
 }
 

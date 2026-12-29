@@ -1,7 +1,6 @@
 package session
 
 import (
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -28,7 +27,6 @@ func TestBackgroundComposesBesideANewSession(t *testing.T) {
 	h := newHarness(t, &fakeFile{text: "dictated"}, &fakeLLM{text: full, chunk: 2, pause: 15 * time.Millisecond}, func(c *Config, s *settings.Settings) {
 		c.Select = &fakeSelector{text: "Dear Ann"}
 		s.Features.Transcribe.Enhance = false // the dictation stays as recognised
-		s.Features.Translate.ShowCard = true  // a Translate with its card waits
 	})
 	id, _ := h.m.Start(StartRequest{Kind: store.KindRewrite, Target: slack})
 	h.speak(id, 3)
@@ -39,12 +37,6 @@ func TestBackgroundComposesBesideANewSession(t *testing.T) {
 	}
 	if h.m.Background(id) || h.m.Background("nobody") {
 		t.Fatal("backgrounded twice or a stranger")
-	}
-	for _, kind := range []store.Kind{store.KindRewrite, store.KindTranslate} {
-		if extra, err := h.m.Start(StartRequest{Kind: kind, Target: slack}); !errors.Is(err, ErrBusy) {
-			h.m.Cancel(extra)
-			t.Errorf("%s started beside the backgrounded answer: %v", kind, err)
-		}
 	}
 	other, err := h.m.Start(StartRequest{Kind: store.KindTranscribe, Target: slack})
 	if err != nil || other == id {
@@ -74,40 +66,38 @@ func TestBackgroundComposesBesideANewSession(t *testing.T) {
 	}
 }
 
+// A session of any kind starts beside a backgrounded answer, and a second
+// answer backgrounds beside the first: neither is cancelled.
 func TestBackgroundStartRules(t *testing.T) {
-	for _, req := range []StartRequest{
-		{Kind: store.KindRewrite, Target: slack},
-		{Kind: store.KindTranslate, Target: slack},
-		{Kind: store.KindTranscribe, Target: slack, Try: true},
-	} {
-		h := newHarness(t, &fakeFile{text: "dictated"}, &fakeLLM{hang: true}, func(c *Config, s *settings.Settings) {
-			c.Select = &fakeSelector{text: "Dear Ann"}
-			s.Features.Translate.ShowCard = true // a Translate with its card waits
-		})
-		id, _ := h.m.Start(StartRequest{Kind: store.KindRewrite, Target: slack})
-		h.speak(id, 3)
-		h.rec.waitFor(t, "the answer streaming", func(s Snapshot) bool { return s.ID == id && s.CanStop() })
-		if !h.m.Background(id) {
-			t.Fatal("a composing session would not background")
-		}
-		if _, err := h.m.Start(req); err != ErrBusy {
-			t.Errorf("%s with a background answer: err=%v, want ErrBusy", req.Kind, err)
-		}
-	}
 	h := newHarness(t, &fakeFile{text: "dictated"}, &fakeLLM{hang: true}, func(c *Config, s *settings.Settings) {
 		c.Select = &fakeSelector{text: "Dear Ann"}
+		s.Features.Translate.ShowCard = true
 	})
-	id, _ := h.m.Start(StartRequest{Kind: store.KindRewrite, Target: slack})
-	h.speak(id, 3)
-	h.rec.waitFor(t, "the answer streaming", func(s Snapshot) bool { return s.ID == id && s.CanStop() })
-	if !h.m.Background(id) {
-		t.Fatal("a composing session would not background")
+	var streaming []string
+	for _, kind := range []store.Kind{store.KindRewrite, store.KindTranslate, store.KindRewrite} {
+		id, err := h.m.Start(StartRequest{Kind: kind, Target: slack})
+		if err != nil {
+			t.Fatalf("%s beside %d background answers: %v", kind, len(streaming), err)
+		}
+		if kind == store.KindRewrite {
+			h.say(id, 3)
+		}
+		h.rec.waitFor(t, "the answer streaming", func(s Snapshot) bool { return s.ID == id && s.CanStop() })
+		if _, err := h.m.Start(StartRequest{Kind: store.KindTranscribe, Target: slack}); err != ErrBusy {
+			t.Errorf("beside a foreground session: err=%v, want ErrBusy", err)
+		}
+		if !h.m.Background(id) {
+			t.Fatalf("answer %d would not background", len(streaming)+1)
+		}
+		streaming = append(streaming, id)
 	}
-	other, err := h.m.Start(StartRequest{Kind: store.KindTranscribe, Target: slack})
-	if err != nil || other == id {
-		t.Fatalf("ordinary Transcribe was refused beside the background answer: %v", err)
+	for _, id := range streaming {
+		h.m.StopLLM(id)
+		end := h.rec.waitFor(t, "a background answer's end", func(s Snapshot) bool { return s.ID == id && s.State.Ended() })
+		if end.State != Done || end.Result == "" {
+			t.Errorf("answer %s ended %s %q", id, end.State, end.Result)
+		}
 	}
-	h.m.Cancel(other)
 }
 
 func TestBackgroundPersistenceDoesNotBlockForeground(t *testing.T) {

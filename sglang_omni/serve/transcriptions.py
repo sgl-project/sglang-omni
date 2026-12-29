@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import re
 import uuid
 from collections.abc import Awaitable
 from dataclasses import dataclass
@@ -43,6 +44,8 @@ from sglang_omni.serve.transcription_chunking import (
 logger = logging.getLogger(__name__)
 
 TRANSCRIPTIONS_ENDPOINT = "/v1/audio/transcriptions"
+# The caller's X-Request-Id names the request in the server's logs and its answer; no ":" or "/", which some request builders and debug dumps give a meaning.
+CALLER_REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
 TRANSCRIPTION_RESPONSE_FORMATS = (
     speech_to_text.DEFAULT_RESPONSE_FORMATS | speech_to_text.SEGMENT_RESPONSE_FORMATS
 )
@@ -250,7 +253,16 @@ def register_transcriptions(app: FastAPI) -> None:
     ) -> Response:
         client: Client = app.state.client
         default_model: str = app.state.model_name
-        request_id = f"transcription-{uuid.uuid4()}"
+        caller_request_id = request.headers.get("X-Request-Id")
+        if caller_request_id is None:
+            request_id = f"transcription-{uuid.uuid4()}"
+        elif CALLER_REQUEST_ID.fullmatch(caller_request_id) is None:
+            raise HTTPException(
+                status_code=400,
+                detail="X-Request-Id must be 1 to 128 letters, digits, '.', '_' or '-'",
+            )
+        else:
+            request_id = caller_request_id
 
         response_format = form.response_format.strip().lower()
         segment_timestamps = response_format in speech_to_text.SEGMENT_RESPONSE_FORMATS
@@ -266,6 +278,11 @@ def register_transcriptions(app: FastAPI) -> None:
                     "requires a segment-timestamp capability"
                 ),
             )
+        elif form.keyterms is not None and not adapter.supports_keyterms:
+            raise HTTPException(
+                status_code=400,
+                detail="keyterms requires a model whose prompt takes hotwords",
+            )
         elif beam_width > 1 and not adapter.supports_beam_search:
             raise HTTPException(
                 status_code=400,
@@ -275,6 +292,13 @@ def register_transcriptions(app: FastAPI) -> None:
             raise HTTPException(
                 status_code=400,
                 detail=f"beam_width must be at most {MAX_BEAM_WIDTH}, got {beam_width}",
+            )
+        elif form.return_word_timestamps and (
+            beam_width == 1 or response_format not in {"json", "verbose_json"}
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="return_word_timestamps requires beam_width > 1 and json or verbose_json",
             )
         elif beam_width > 1 and form.stream:
             raise HTTPException(
@@ -344,6 +368,7 @@ def register_transcriptions(app: FastAPI) -> None:
                 language=language,
                 prompt=form.prompt,
                 temperature=form.temperature,
+                keyterms=form.keyterms,
                 repetition_penalty=form.repetition_penalty,
                 max_new_tokens=form.max_new_tokens,
                 stream=True,
@@ -401,7 +426,7 @@ def register_transcriptions(app: FastAPI) -> None:
                 admitted = False
             else:
                 pass
-            return await transcribe_planned_upload(
+            response = await transcribe_planned_upload(
                 request,
                 app,
                 form,
@@ -411,6 +436,8 @@ def register_transcriptions(app: FastAPI) -> None:
                 request_id=request_id,
                 segment_timestamps=segment_timestamps,
             )
+            response.headers["X-Request-Id"] = request_id
+            return response
         finally:
             if admitted:
                 admission.release()
@@ -535,10 +562,12 @@ async def transcribe_planned_upload(
             language=language,
             prompt=form.prompt,
             temperature=form.temperature,
+            keyterms=form.keyterms,
             repetition_penalty=form.repetition_penalty,
             max_new_tokens=form.max_new_tokens,
             segment_timestamps=segment_timestamps,
             beam_width=form.beam_width,
+            return_word_timestamps=form.return_word_timestamps,
             beam_search_diversity_rate=form.beam_search_diversity_rate,
             beam_search_diversity_mode=form.beam_search_diversity_mode,
             beam_search_length_penalty=form.beam_search_length_penalty,
@@ -566,6 +595,7 @@ async def transcribe_planned_upload(
                     finish_reason=hypothesis.finish_reason,
                     token_ids=list(hypothesis.token_ids),
                     token_logprobs=list(hypothesis.token_logprobs),
+                    words=hypothesis.words,
                 )
                 for hypothesis in result.n_best
             ]
@@ -598,6 +628,7 @@ async def transcribe_planned_upload(
                     reported_language if form.return_language_probability else None
                 ),
             ),
+            applied_keyterms=None if form.keyterms is None else len(form.keyterms),
         )
     else:
         pass

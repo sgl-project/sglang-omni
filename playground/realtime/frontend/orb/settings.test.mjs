@@ -16,7 +16,7 @@ const PRESETS = {
   omni: [],
 };
 const PRESET_AUDIO = { ref_audio: { name: "ref_minicpm_signature.wav", data: Buffer.from(new Float32Array(PRESET_SAMPLES).buffer).toString("base64"), duration: PRESET_SAMPLES.length / 16000 } };
-const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset"];
+const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "stackRow", "setStack", "stackHint", "settingsReset"];
 
 class FakeElement {
   constructor(id) {
@@ -82,6 +82,10 @@ function optionValues(select) {
   return select.options.map((option) => option.value);
 }
 
+function disabledChoices(ui) {
+  return [ui.setSlices, ui.setStack].map((select) => select.options.filter((option) => option.disabled).map((option) => option.value));
+}
+
 function choose(ui, id, value) {
   ui[id].value = value;
   return ui[id].listeners.change();
@@ -143,6 +147,8 @@ test("MiniCPM-o renders every declared knob with a neutral placeholder and sends
   assert.equal(ui.turnRow.hidden, true);
   assert.equal(ui.presetRow.hidden, false);
   assert.ok(requests.includes("/api/presets"));
+  assert.equal(ui.stackRow.hidden, false);
+  assert.deepEqual(optionValues(ui.setStack), ["", "2", "3", "4", "5"]);
 
   const granted = sessionUpdate(settings);
   assert.deepEqual(Object.keys(granted).sort(), ["instructions", "output_modalities", "sglang"]);
@@ -164,6 +170,31 @@ test("MiniCPM-o renders every declared knob with a neutral placeholder and sends
     instructions: "Answer briefly.",
     sglang: { sampling: { greedy: true, temperature: 0.5, top_k: 40, force_listen_count: 0 } },
   });
+  await choose(ui, "setStack", "5");
+  assert.equal(sessionUpdate(settings).sglang.stack_frames, 5);
+});
+
+test("MiniCPM-o greys out the camera detail and frames per second that the server cannot take together", async () => {
+  const { ui } = await createSettings(CAPABILITIES.minicpm_o);
+  assert.equal(ui.stackHint.hidden, false);
+  assert.equal(ui.stackHint.textContent, "More than 1 camera frame per second needs camera detail 4 or lower.");
+  assert.deepEqual(disabledChoices(ui), [[], []]);
+
+  await choose(ui, "setStack", "5");
+  assert.deepEqual(disabledChoices(ui), [["5", "6", "7", "8", "9"], []]);
+  await choose(ui, "setStack", "");
+  await choose(ui, "setSlices", "5");
+  assert.deepEqual(disabledChoices(ui), [[], ["2", "3", "4", "5"]]);
+});
+
+test("MiniCPM-o reads Server default camera detail as the deployment's default, which can rule out high refresh", async () => {
+  const image = { ...CAPABILITIES.minicpm_o.input_image_format, default_max_slice_nums: 5 };
+  const { ui } = await createSettings({ ...CAPABILITIES.minicpm_o, input_image_format: image });
+  assert.deepEqual(disabledChoices(ui), [[], ["2", "3", "4", "5"]]);
+
+  await choose(ui, "setSlices", "4");
+  await choose(ui, "setStack", "5");
+  assert.deepEqual(disabledChoices(ui), [["", "5", "6", "7", "8", "9"], []]);
 });
 
 test("Qwen3-Omni gets its own sampling knobs and server VAD, no preset and no voice", async () => {
@@ -186,8 +217,11 @@ test("Qwen3-Omni gets its own sampling knobs and server VAD, no preset and no vo
   assert.equal(ui.turnRow.hidden, false);
   assert.deepEqual(optionValues(ui.setTurnType), ["", "server_vad"]);
   assert.equal(ui.silenceRow.hidden, true);
+  assert.equal(ui.stackRow.hidden, true);
+  assert.equal(ui.stackHint.hidden, true);
   assert.deepEqual(sessionUpdate(settings), { output_modalities: ["audio"] });
 
+  await choose(ui, "setStack", "3");
   await choose(ui, "setTurnType", "server_vad");
   assert.equal(ui.silenceRow.hidden, false);
   assert.equal(ui.eagernessRow.hidden, true);
@@ -354,4 +388,44 @@ test("saved settings are kept per model and an entry without a model is ignored"
   assert.equal(sessionUpdate(reloaded.settings).sglang.sampling.temperature, 0.5);
   const otherReloaded = await createSettings(CAPABILITIES.streaming_cascade, { storage });
   assert.equal(sessionUpdate(otherReloaded.settings).instructions, "Answer in English.");
+});
+
+
+test("Orb renders and sends non-numeric sampling controls with their real types", async () => {
+  const capabilities = {
+    ...CAPABILITIES.minicpm_o,
+    sampling_parameters: [
+      ...CAPABILITIES.minicpm_o.sampling_parameters,
+      "duplex_protocol",
+      "listen_speak_decision_mode",
+      "strict_unit",
+      "tts_pad_protocol",
+    ],
+  };
+  const { settings, ui } = await createSettings(capabilities);
+  const inputs = Object.fromEntries(ui.samplingFields.children.map((label) => {
+    const [caption, input] = label.children;
+    return [input.name, { caption: caption.textContent, input }];
+  }));
+  assert.equal(inputs.duplex_protocol.input.type, undefined);
+  assert.equal(inputs.duplex_protocol.caption, "Duplex protocol");
+  assert.deepEqual(optionValues(inputs.duplex_protocol.input), ["", "chat", "fc"]);
+  assert.equal(inputs.strict_unit.input.type, "checkbox");
+  assert.equal(inputs.listen_speak_decision_mode.caption, "Listen/speak decision");
+  assert.deepEqual(optionValues(inputs.listen_speak_decision_mode.input), ["", "legacy", "binary"]);
+  assert.equal(inputs.tts_pad_protocol.caption, "TTS pad protocol");
+
+  settings.state.sampling = {
+    duplex_protocol: "fc",
+    listen_speak_decision_mode: "binary",
+    strict_unit: true,
+    tts_pad_protocol: "revised",
+  };
+  const session = sessionUpdate(settings);
+  assert.deepEqual(session.sglang.sampling, {
+    duplex_protocol: "fc",
+    listen_speak_decision_mode: "binary",
+    strict_unit: true,
+    tts_pad_protocol: "revised",
+  });
 });
