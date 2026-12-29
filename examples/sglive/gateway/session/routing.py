@@ -17,7 +17,6 @@ from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import executor_headers, model_call, start_turn
 from gateway.executor.speculation import Speculation
-from gateway.executor.tabs import TITLE_TIMEOUT_S
 from gateway.executor.tick_executor import TickExecutor
 from gateway.model_profiles import model_profile
 from gateway.remote import client_result
@@ -2214,11 +2213,7 @@ class Routing:
         """The tabs, or the page of a single one: the router gets no screenshot and dropped requests that fit the page."""
         if tabs := await self.tabs.describe():
             return tabs
-        try:
-            async with asyncio.timeout(TITLE_TIMEOUT_S):
-                title = await self.tabs.page.title()
-        except (PlaywrightError, TimeoutError):
-            return ""
+        title = await self.tabs.title(self.tabs.page, for_router=True)
         return f"Open page: {title[:MAX_TITLE_LENGTH]}" if title else ""
 
     async def before_dictation_end(self, text: str) -> str | None:
