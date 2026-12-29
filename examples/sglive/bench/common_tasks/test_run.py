@@ -808,6 +808,7 @@ def test_a_correction_is_said_after_the_action_it_waits_for(tmp_path: Path) -> N
 
 
 def test_failures_are_rows(tmp_path: Path) -> None:
+    """Keep error and timeout rows without counting cleanup as an interruption."""
     server = ModelServer(
         {
             # A retried 500 would hit the same deadline as the endless wait.
@@ -826,6 +827,7 @@ def test_failures_are_rows(tmp_path: Path) -> None:
     assert not endless["ok"] and endless["error"] == "timeout"
     assert endless["action_count"] == 0 and endless["first_action_ms"] is None
     assert set(endless["actions"]) == {"wait"} and endless["total_ms"] >= 3000
+    assert endless["interrupt_to_stop_ms"] == []
 
 
 def test_a_checker_exception_leaves_a_claim_unverified(tmp_path: Path) -> None:
