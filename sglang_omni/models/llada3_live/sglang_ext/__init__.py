@@ -18,9 +18,7 @@ def register_llada_live():
     )
 
     AutoConfig.register(LLaDA3LiveConfig.model_type, LLaDA3LiveConfig, exist_ok=True)
-    ModelRegistry.models[LLaDA3LiveForConditionalGeneration.__name__] = (
-        LLaDA3LiveForConditionalGeneration
-    )
+    ModelRegistry.models["BailingMoeV3ForCausalLM"] = LLaDA3LiveForConditionalGeneration
     PROCESSOR_MAPPING[LLaDA3LiveForConditionalGeneration] = (
         LLaDA3LiveMultimodalProcessor
     )

@@ -11,7 +11,7 @@ from sglang_omni.models.llada3_live.sglang_ext.layers.llada_live_audio import (
     LLaDA3LiveMultiModalProjector,
 )
 from sglang.srt.managers.mm_utils import embed_mm_inputs
-from sglang.srt.managers.schedule_batch import MultimodalProcessorOutput
+from sglang.srt.managers.req_types import MultimodalProcessorOutput
 from sglang.srt.models.bailing_moe_v3 import BailingMoeV3ForCausalLM
 
 

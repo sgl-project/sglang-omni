@@ -33,9 +33,8 @@ class LLaDA3LiveConfig(BailingHybridConfig):
         # Derive it from the text configuration rather than a second set of defaults.
         flat = dict(kwargs)
         flat.update(text)
-        flat["architectures"] = kwargs.get(
-            "architectures", ["LLaDA3LiveForConditionalGeneration"]
-        )
+        # SGLang selects MLA and the hybrid cache by this architecture name.
+        flat["architectures"] = ["BailingMoeV3ForCausalLM"]
         super().__init__(**flat)
         self.text_config = BailingHybridConfig(**text)
         self.audio_config = PretrainedConfig(**(audio_config or {}))
