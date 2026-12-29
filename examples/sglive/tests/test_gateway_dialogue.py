@@ -9,7 +9,9 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 from gateway import config, server
-from gateway.executor.executor import ActionPermission
+from gateway.bar.state import Bar, Phase
+from gateway.executor.executor import ActionPermission, Executor
+from gateway.router import answer_when_spoken_to
 from gateway.session import listen_ahead, routing
 from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind, SessionMemory
@@ -225,6 +227,9 @@ def test_only_a_mic_check_skips_routing_and_it_needs_a_name_while_busy(
                 pass
             monkeypatch.setattr(
                 routing, "answer_side_question", AsyncMock(return_value=None)
+            )
+            monkeypatch.setattr(
+                routing, "answer_when_spoken_to", AsyncMock(return_value=None)
             )
             route.return_value = {"action": "ignore"}
             await submit_reply(gateway, source, words)
@@ -2033,3 +2038,173 @@ def test_words_heard_only_in_part_of_a_sound_approve_nothing(monkeypatch, words)
             check.cancel()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("source", ["voice", "text"])
+@pytest.mark.parametrize("action", ["ignore", "look"])
+@pytest.mark.parametrize("answer", ["能听到，我在。", None])
+def test_words_for_sglive_itself_are_answered_once_when_idle(
+    monkeypatch: pytest.MonkeyPatch, source: str, action: str, answer: str | None
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, route):
+            gateway.task = gateway.executor = gateway.task_progress = None
+            route.return_value = {"action": action}
+            executor = AsyncMock(return_value=routing.IGNORED)
+            monkeypatch.setattr(Executor, "run", executor)
+            ask = AsyncMock(return_value=answer)
+            monkeypatch.setattr(routing, "answer_when_spoken_to", ask)
+            history = gateway.memory.lines()
+            words = "hello, 能听到我说话吗？"
+            await submit_reply(gateway, source, words)
+            if gateway.task is not None:
+                await gateway.task
+            else:
+                pass
+            events = [call.args[0] for call in gateway.broadcast.await_args_list]
+            ask.assert_awaited_once()
+            assert ask.await_args.args[3:5] == (words, history)
+            assert executor.await_count == (action == "look")
+            spoken = [speech_text_for_event(event) for event in events]
+            ignored = [event for event in events if event["type"] == "ignored"]
+            if answer:
+                assert [said for said in spoken if said] == [("done", answer)]
+                assert [e["text"] for e in events if e["type"] == "task"] == [words]
+                assert not ignored
+                assert gateway.memory.lines()[: len(history)] == history
+                assert words in gateway.memory.lines()[-2]
+                assert answer in gateway.memory.lines()[-1]
+            else:
+                assert not any(spoken) and len(ignored) == 1
+                assert gateway.memory.lines() == history
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "state,action",
+    [
+        ("busy", "ignore"),
+        ("question", "ignore"),
+        ("confirm", "ignore"),
+        ("dictating", "ignore"),
+        ("dictating", "look"),
+    ],
+)
+def test_ignored_words_get_no_answer_while_something_else_is_open(
+    monkeypatch: pytest.MonkeyPatch, state: str, action: str
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, route):
+            route.return_value = {"action": action}
+            monkeypatch.setattr(
+                Executor, "run", AsyncMock(return_value=routing.IGNORED)
+            )
+            ask = AsyncMock(return_value="能听到，我在。")
+            monkeypatch.setattr(routing, "answer_when_spoken_to", ask)
+            monkeypatch.setattr(
+                routing, "answer_side_question", AsyncMock(return_value=None)
+            )
+            if state != "busy":
+                gateway.task = gateway.executor = gateway.task_progress = None
+            else:
+                pass
+            if state == "question":
+                gateway.pending_question = Mock()
+            elif state == "confirm":
+                gateway.pending_confirm = Mock()
+            elif state == "dictating":
+                monkeypatch.setattr(routing, "is_dictating", Mock(return_value=True))
+                gateway.is_typed_window = Mock(return_value=True)
+            else:
+                pass
+            gateway.start_text("你好", 0)
+            await asyncio.wait_for(gateway.pending, 1)
+            types = [call.args[0]["type"] for call in gateway.broadcast.await_args_list]
+            # Words during a question are taken as its answer.
+            assert "done" not in types and ("ignored" in types) is (state != "question")
+            ask.assert_not_awaited()
+            gateway.pending_question = gateway.pending_confirm = None
+
+    asyncio.run(run())
+
+
+def test_new_words_replace_an_answer_that_is_not_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, route):
+            gateway.task = gateway.executor = gateway.task_progress = None
+            route.return_value = {"action": "ignore"}
+            asked = asyncio.Event()
+
+            async def ask(http, base_url, model, text, log, reasoning) -> str | None:
+                if text == "你好":
+                    asked.set()
+                    await asyncio.sleep(60)
+                else:
+                    pass
+                return f"回答 {text}"
+
+            monkeypatch.setattr(routing, "answer_when_spoken_to", ask)
+            gateway.start_text("你好", 0)
+            await asyncio.wait_for(asked.wait(), 1)
+            gateway.start_text("你是谁", 0)
+            await asyncio.wait_for(gateway.pending, 1)
+            events = [call.args[0] for call in gateway.broadcast.await_args_list]
+            assert [e["answer"] for e in events if e["type"] == "done"] == [
+                "回答 你是谁"
+            ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "content,expected",
+    [
+        ("ANSWER: 能听到，我在。", "能听到，我在。"),
+        ("Answer：I am here.", "I am here."),
+        ("ANSWER: 你好，我在，有什么可以帮你的吗？", "你好，我在"),
+        ("ANSWER: 有什么可以帮你的吗？", None),
+        ("ANSWER: PASS", None),
+        ("PASS", None),
+        ("能听到。", None),
+        ("ANSWER: one\ntwo", None),
+        ("ANSWER: <tool_call>", None),
+    ],
+)
+def test_only_a_marked_short_answer_is_said(content: str, expected: str | None) -> None:
+    async def run() -> None:
+        reply = {
+            "choices": [{"finish_reason": "stop", "message": {"content": content}}]
+        }
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
+        async with httpx.AsyncClient(transport=transport) as http:
+            answer = await answer_when_spoken_to(
+                http, "http://127.0.0.1:1/v1", "Qwen/Qwen3.8-27B", "你好", [], None
+            )
+        assert answer == expected
+
+    asyncio.run(run())
+
+
+def test_a_failed_check_leaves_the_words_ignored() -> None:
+    async def run() -> None:
+        transport = httpx.MockTransport(lambda request: httpx.Response(500))
+        async with httpx.AsyncClient(transport=transport) as http:
+            assert (
+                await answer_when_spoken_to(
+                    http, "http://127.0.0.1:1/v1", "Qwen/Qwen3.8-27B", "你好", [], None
+                )
+                is None
+            )
+
+    asyncio.run(run())
+
+
+def test_the_bar_shows_the_answer_as_a_result() -> None:
+    bar = Bar()
+    bar.apply({"type": "phase", "phase": "routing"})
+    bar.apply({"type": "task", "text": "你是谁", "route": "reply"})
+    view = bar.apply({"type": "done", "status": "completed", "answer": "我是小助手。"})
+    assert view.phase is Phase.IDLE and "我是小助手。" in str(view)

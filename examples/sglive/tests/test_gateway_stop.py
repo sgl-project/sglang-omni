@@ -1152,6 +1152,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             patched("session", "SPECULATE", False),
             patch.object(gateway, "transcribe", AsyncMock(return_value="Scroll down.")),
             patch.object(routing, "route_request", route),
+            patch.object(
+                routing, "answer_when_spoken_to", AsyncMock(return_value=None)
+            ),
         ):
             # A finishes ASR after the endpoint. B carries A. C repeats the same request independently.
             for i in range(3):
