@@ -661,7 +661,7 @@ class PageChecks:
                 )
 
     async def addresses(self, action: dict) -> list[str]:
-        """The email addresses typed next to the button that a browser action presses, if it presses one."""
+        """The visible email addresses in the targeted form or near a standalone button."""
         # Note (Wilson Zheng): fields only. A mail site that turns a recipient into a chip shows no address here.
         if DESKTOP or not ("x" in action or presses_focused(action)):
             return []
