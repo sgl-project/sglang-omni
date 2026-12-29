@@ -1159,22 +1159,22 @@ class BrowserActions:
                 f"a line starts on a button or outside the drawing area, so {missing}"
             )
         is_first = self.drawing_place is None and bool(strokes)
-        if is_first:
-            start = strokes[0][0]
-            page, places = await self.page.evaluate(AREA_PLACES_JS, start)
-            self.drawing_place = start, page, places[0]
-        elif self.drawing_place is not None:
-            start, page, place = self.drawing_place
-            page_now, places = await self.page.evaluate(AREA_PLACES_JS, start)
-            if page_now != page or place not in places:
-                raise PlaywrightError(f"the page moved, so {missing}")
-            else:
-                pass
-        else:
-            pass
         corner = await self.on_screen((0, 0))
         shown_at = 0.0
         for start, *points in strokes:
+            if self.drawing_place is None:
+                page, places = await self.page.evaluate(AREA_PLACES_JS, start)
+                if not places:
+                    raise PlaywrightError(f"the page moved, so {missing}")
+                else:
+                    self.drawing_place = start, page, places[0]
+            else:
+                first_start, page, place = self.drawing_place
+                page_now, places = await self.page.evaluate(AREA_PLACES_JS, first_start)
+                if page_now != page or place not in places:
+                    raise PlaywrightError("the page moved, so the rest is missing")
+                else:
+                    pass
             await self.page.mouse.move(*start)
             async with self.button_down():
                 for x, y in points:
