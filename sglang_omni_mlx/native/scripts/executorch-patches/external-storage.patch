@@ -1,0 +1,134 @@
+diff --git a/backends/cuda/runtime/cuda_weight_cache.cpp b/backends/cuda/runtime/cuda_weight_cache.cpp
+index ae32c42..f0f3f0e 100644
+--- a/backends/cuda/runtime/cuda_weight_cache.cpp
++++ b/backends/cuda/runtime/cuda_weight_cache.cpp
+@@ -23,10 +23,13 @@
+ #include <executorch/backends/aoti/slim/core/slim_tensor.h>
+ #include <executorch/backends/aoti/slim/factory/from_blob.h>
+ #include <executorch/backends/aoti/slim/util/array_ref_util.h>
++#include <executorch/backends/cuda/runtime/external_storage.h>
+ #include <executorch/runtime/platform/log.h>
+
+ namespace executorch::backends::cuda {
+
++thread_local ExternalStorages* load_storages = nullptr;
++
+ using aoti::AOTInductorConstantMapEntry;
+ using aoti::AtenTensorHandle;
+ using aoti::slim::SlimTensor;
+@@ -663,29 +666,48 @@ Error CudaWeightCache::load(
+       continue;
+     }
+
+-    std::shared_ptr<CudaWeightStorage> storage;
+-    bool reused = false;
+-    const auto logical_scope = key_scopes.find(entry.storage_key);
+-    ET_CHECK_OR_RETURN_ERROR(
+-        logical_scope != key_scopes.end(),
+-        NotFound,
+-        "CUDA FQN storage '%s' is missing from named data",
+-        entry.storage_key.c_str());
+-    ET_CHECK_OK_OR_RETURN_ERROR(
+-        acquire_storage(
+-            named_data_map,
+-            entry,
+-            logical_scope->second,
+-            device_index,
+-            storage,
+-            reused),
+-        "Failed to load CUDA FQN storage '%s'",
+-        entry.storage_key.c_str());
+-    reused_storages += reused ? 1 : 0;
+-    handle->fqn_weight_storages.push_back(storage);
++    void* data = nullptr;
++    if (load_storages && load_storages->count(entry.fqn) != 0) {
++      auto& buffer = load_storages->at(entry.fqn);
++      ET_CHECK_OR_RETURN_ERROR(
++          buffer.address && buffer.device == device_index &&
++              entry.device_type ==
++                  static_cast<int32_t>(aoti::slim::c10::DeviceType::CUDA) &&
++              entry.dtype == buffer.dtype && entry.storage_offset == 0 &&
++              entry.sizes == buffer.sizes && entry.strides == buffer.strides &&
++              entry.storage_nbytes == buffer.bytes,
++          InvalidProgram,
++          "External buffer mismatch for '%s'",
++          entry.fqn.c_str());
++      data = buffer.address;
++      ++buffer.bindings;
++      ++external_storages;
++    } else {
++      std::shared_ptr<CudaWeightStorage> storage;
++      bool reused = false;
++      const auto logical_scope = key_scopes.find(entry.storage_key);
++      ET_CHECK_OR_RETURN_ERROR(
++          logical_scope != key_scopes.end(),
++          NotFound,
++          "CUDA FQN storage '%s' is missing from named data",
++          entry.storage_key.c_str());
++      ET_CHECK_OK_OR_RETURN_ERROR(
++          acquire_storage(
++              named_data_map,
++              entry,
++              logical_scope->second,
++              device_index,
++              storage,
++              reused),
++          "Failed to load CUDA FQN storage '%s'",
++          entry.storage_key.c_str());
++      reused_storages += reused ? 1 : 0;
++      handle->fqn_weight_storages.push_back(storage);
++      data = storage->data;
++    }
+
+     auto tensor = std::make_unique<SlimTensor>(aoti::slim::from_blob(
+-        storage->data,
++        data,
+         aoti::slim::makeArrayRef(entry.sizes),
+         aoti::slim::makeArrayRef(entry.strides),
+         static_cast<aoti::slim::c10::ScalarType>(entry.dtype),
+diff --git a/backends/cuda/runtime/external_storage.h b/backends/cuda/runtime/external_storage.h
+new file mode 100644
+index 0000000..ec26b49
+--- /dev/null
++++ b/backends/cuda/runtime/external_storage.h
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <cstdint>
++#include <map>
++#include <string>
++#include <vector>
++
++namespace executorch::backends::cuda {
++struct ExternalStorage {
++  void* address;
++  int device;
++  int32_t dtype;
++  uint64_t bytes;
++  std::vector<int64_t> sizes;
++  std::vector<int64_t> strides;
++  int bindings = 0;
++};
++
++using ExternalStorages = std::map<std::string, ExternalStorage>;
++
++// The caller initializes these buffers and owns them until the methods die.
++// Only synchronous method loading on the calling thread sees the binding.
++extern thread_local ExternalStorages* load_storages;
++
++class StorageScope {
++ public:
++  explicit StorageScope(ExternalStorages& buffers) : previous_(load_storages) {
++    load_storages = &buffers;
++  }
++  ~StorageScope() {
++    load_storages = previous_;
++  }
++  StorageScope(const StorageScope&) = delete;
++  StorageScope& operator=(const StorageScope&) = delete;
++
++ private:
++  ExternalStorages* previous_;
++};
++} // namespace executorch::backends::cuda

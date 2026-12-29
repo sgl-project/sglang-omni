@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Greedy decoding with the prefill and round programs of an exported folder.
-// Two caches of keys and values stay filled between prompts, and what a prompt
-// has in common with the beginning of one is not computed again.
+// The preview and the final prompt share a pool of keys and values.
 #pragma once
 
 #include <atomic>
@@ -14,6 +13,7 @@
 
 #include "common/transcription.h"
 #include "nlohmann/json.hpp"
+#include "runtime/kv_cache.h"
 #include "runtime/programs.h"
 #include "runtime/window_store.h"
 
@@ -49,6 +49,7 @@ public:
                           int max_new_tokens,
                           const std::function<bool(int)> &commit,
                           const std::atomic<bool> &cancel);
+  void ReleaseAfterFinal();
   // Computes the prompt for a later one that begins with it.
   void Prefill(const Prompt &prompt, const std::atomic<bool> &cancel);
 
@@ -69,6 +70,7 @@ private:
   // Exchanges the cache with the spare one if that keeps more for this prompt
   // and loses less.
   void ChooseCache(const Positions &positions);
+  void ReserveRows(int rows);
   // Fills the cache with positions from start on and returns the token after
   // each of the last output_count ones.
   std::vector<int> Fill(const Positions &positions, int start,
@@ -89,6 +91,8 @@ private:
   const int most_rows_;
   const int fixed_output_rows_;
   const std::vector<int> fixed_lengths_;
+  // The program's tensors and captured graphs borrow the cache addresses.
+  KvCache cache_;
   Program program_;
   // What the filled positions of the cache that the programs use hold.
   std::vector<int64_t> contents_;
@@ -96,8 +100,6 @@ private:
   std::vector<int64_t> spare_contents_;
   // By the number of rows rounded up to a step, the fixed length to use.
   std::map<int, int> fixed_rows_;
-  // The numbers from 0.
-  DeviceMemory numbers_;
   // The audio of one step.
   DeviceMemory audio_;
   PinnedMemory host_inputs_;

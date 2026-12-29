@@ -177,6 +177,9 @@ MossTranscriber::Transcribe(const std::vector<float> &samples,
                                       chunk.max_new_tokens,
                                       chunk.offset_seconds, cancel));
   }
+  if (!options.keeps_prefilled_window) {
+    engine_->decoder.ReleaseAfterFinal();
+  }
   return JoinChunks(results);
 }
 

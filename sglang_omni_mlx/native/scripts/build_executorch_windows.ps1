@@ -6,7 +6,7 @@
 #   build_executorch_windows.ps1 -Output <dir> [-Work <dir>]
 #
 # Needs Visual Studio 2022 or later (C++), the CUDA Toolkit 13 ($env:CUDA_PATH; only its
-# headers, cudart_static.lib and cudart64_13.dll), CMake, Ninja and Git on PATH.
+# compiler, headers, cudart_static.lib and cudart64_13.dll), CMake, Ninja and Git on PATH.
 param(
   [Parameter(Mandatory = $true)][string]$Output,
   [string]$Work = ""
@@ -33,7 +33,7 @@ if (-not $vs) { throw 'Visual Studio 2022 or later with the C++ tools is require
 cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
   if ($_ -match '^([^=]+)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2] }
 }
-if (-not $env:CUDA_PATH -or -not (Test-Path "$env:CUDA_PATH\include\cuda_runtime.h")) { throw 'CUDA_PATH must name a CUDA Toolkit 13' }
+if (-not $env:CUDA_PATH -or -not (Test-Path "$env:CUDA_PATH\bin\nvcc.exe")) { throw 'CUDA_PATH must name a CUDA Toolkit 13 with nvcc' }
 
 # A wheel is a zip archive; its version must be the one the programs were exported with.
 $wheel = 'executorch-1.7.0%2Bcu132-cp312-cp312-win_amd64.whl'
@@ -50,7 +50,7 @@ if (-not (Test-Path "$package\executorch\share\cmake\executorch-config.cmake")) 
 
 $cmakeDir = Join-Path $Work 'cmake'
 Invoke-Native cmake -S $source -B $cmakeDir -G Ninja -DCMAKE_BUILD_TYPE=Release `
-  -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl `
+  -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl "-DCMAKE_CUDA_COMPILER=$env:CUDA_PATH/bin/nvcc.exe" `
   "-Dexecutorch_DIR=$package/executorch/share/cmake" "-DCMAKE_INSTALL_PREFIX=$Output"
 Invoke-Native cmake --build $cmakeDir
 Invoke-Native cmake --install $cmakeDir

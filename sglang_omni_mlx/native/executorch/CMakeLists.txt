@@ -5,7 +5,12 @@ cmake_minimum_required(VERSION 3.28)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "")
 endif()
-project(sglang_omni_executorch LANGUAGES C CXX)
+# Ship native exchange kernels so a driver need not JIT a newer toolkit's PTX.
+set(CMAKE_CUDA_ARCHITECTURES all-major)
+project(sglang_omni_executorch LANGUAGES C CXX CUDA)
+set(CMAKE_CUDA_STANDARD 17)
+# The servers explicitly link the same CUDA runtime as the wheel.
+set(CMAKE_CUDA_RUNTIME_LIBRARY None)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,7 +22,7 @@ if(MSVC)
   set(OMNI_FAST_LOOPS "/arch:AVX2;/fp:fast")
   set(OMNI_ANY_CPU_LOOPS "/fp:fast")
   set(OMNI_PLATFORM_LIBS icu normaliz ws2_32)
-  add_compile_options(/utf-8 /bigobj /Zc:__cplusplus)
+  add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/utf-8;/bigobj;/Zc:__cplusplus>")
   add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
 else()
   set(OMNI_WARNINGS -Wall -Wextra)
@@ -30,8 +35,7 @@ else()
   set(CIVETWEB_THREAD_STACK_SIZE 1048576 CACHE STRING "" FORCE)
 endif()
 
-find_package(executorch 1.7 REQUIRED)
-# note (XXXXRT): FindCUDAToolkit wants nvcc, which neither these servers nor the CUDA packages of PyTorch have.
+find_package(executorch 1.7.0 EXACT REQUIRED)
 find_path(CUDART_INCLUDE_DIR cuda_runtime.h HINTS ENV CUDA_PATH PATH_SUFFIXES include REQUIRED)
 if(WIN32)
   # note (XXXXRT): ExecuTorch's DLLs have it inside too. The exported programs still import cudart64_13.dll, which build_executorch_windows.ps1 puts beside the servers.
@@ -43,6 +47,7 @@ find_library(CUDART_LIBRARY NAMES ${CUDART_NAMES} HINTS ENV CUDA_PATH PATH_SUFFI
 
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 include(FetchContent)
+include(cuda_backend.cmake)
 FetchContent_Declare(
   nlohmann_json
   URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
@@ -100,6 +105,7 @@ add_library(omni_executorch STATIC
   src/engine.cpp
   src/runtime/decoder.cpp
   src/runtime/guesses.cpp
+  src/runtime/kv_cache.cpp
   src/runtime/log_mel.cpp
   src/runtime/programs.cpp
   src/runtime/speech_program.cpp
@@ -108,8 +114,9 @@ add_library(omni_executorch STATIC
   src/silero_vad/silero_vad.cpp)
 # note (XXXXRT): this folder's headers come first, so that the servers get its transcribers.
 target_include_directories(omni_executorch PUBLIC src ../src "${CUDART_INCLUDE_DIR}")
+target_include_directories(omni_executorch SYSTEM PUBLIC ${EXECUTORCH_INCLUDE_DIRS} "${OMNI_ET_HEADERS}")
 target_link_libraries(omni_executorch PUBLIC
-  executorch::runtime executorch::backend_cuda executorch::extension_cuda
+  executorch::runtime executorch::extension_cuda
   "${CUDART_LIBRARY}" nlohmann_json::nlohmann_json pcre2-8-static civetweb-c-library
   ${OMNI_PLATFORM_LIBS})
 target_compile_options(omni_executorch PRIVATE ${OMNI_WARNINGS})
@@ -174,14 +181,22 @@ set(OMNI_SERVERS cohere_transcribe_server moss_transcribe_diarize_server
   whisper_server)
 foreach(server ${OMNI_SERVERS})
   target_link_libraries(${server} PRIVATE omni_executorch)
+  if(server STREQUAL "qwen3_asr_server" OR server STREQUAL "moss_transcribe_diarize_server")
+    target_link_libraries(${server} PRIVATE omni_cuda_backend)
+  else()
+    target_link_libraries(${server} PRIVATE executorch::backend_cuda)
+  endif()
   target_compile_options(${server} PRIVATE ${OMNI_WARNINGS})
   if(WIN32)
     target_sources(${server} PRIVATE windows/utf8.manifest)
   endif()
 endforeach()
 
+add_executable(kv_cache_test EXCLUDE_FROM_ALL tests/kv_cache_test.cpp)
+target_link_libraries(kv_cache_test PRIVATE omni_executorch omni_cuda_backend)
+
 # note (XXXXRT): Voxt is only released for Windows among the systems with these servers, so on Linux they run from the build folder.
 if(WIN32)
   install(TARGETS ${OMNI_SERVERS} RUNTIME DESTINATION .)
-  install(FILES $<TARGET_RUNTIME_DLLS:qwen3_asr_server> ${EXECUTORCH_RUNTIME_DLLS_EXTRA} DESTINATION .)
+  install(FILES $<TARGET_RUNTIME_DLLS:whisper_server> ${EXECUTORCH_RUNTIME_DLLS_EXTRA} DESTINATION .)
 endif()

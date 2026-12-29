@@ -71,14 +71,15 @@ With ExecuTorch 1.6 the programs crashed on Windows while they loaded a CUDA gra
 
 ## The servers for Voxt
 
-`sglang_omni_mlx/native/executorch` has servers that run the same programs in C++, without Python or PyTorch. They have the API of Voxt's MLX servers, whose code they share for everything but the models: realtime previews, dictionaries, long recordings and voice detection. The pip packages from above bring the headers and libraries, so on Linux they need only a C++20 compiler, ICU (`libicu-dev` on Ubuntu) and three more packages:
+`sglang_omni_mlx/native/executorch` has servers that run the same programs in C++, without Python or PyTorch. They have the API of Voxt's MLX servers, whose code they share for everything but the models: realtime previews, dictionaries, long recordings and voice detection. On Linux, use a C++20 compiler, Git, ICU (`libicu-dev` on Ubuntu) and the following packages in the environment above. Keep nvcc and NVVM on the same CUDA release.
 
 ```bash
-uv pip install cmake ninja "nvidia-cuda-crt==13.2.*"
+uv pip install cmake ninja "nvidia-cuda-crt==13.2.*" "nvidia-cuda-nvcc==13.2.*" "nvidia-nvvm==13.2.*" "nvidia-cuda-cccl==13.2.*"
 ```
 
 ```bash
 SITE=$(python -c "import sysconfig; print(sysconfig.get_path('purelib'))")
+export CUDACXX="$SITE/nvidia/cu13/bin/nvcc"
 ```
 
 ```bash
@@ -88,6 +89,12 @@ cmake -G Ninja -S ../../sglang_omni_mlx/native/executorch -B build "-DCMAKE_PREF
 ```bash
 build/qwen3_asr_server --model-path programs/qwen3-asr-0.6b --port 8000
 ```
+
+For Qwen3-ASR and MOSS, CMake fetches the pinned ExecuTorch 1.7.0 sources, applies the [external storage patch](../../sglang_omni_mlx/native/scripts/executorch-patches/external-storage.patch) and links the rebuilt CUDA delegate into the two servers. The wheel still supplies the runtime and the AOTI shims. The Python benchmarks and the other servers use the wheel's original delegate.
+
+The published decoders keep stable CUDA graph addresses while the preview and final prefixes share GPU memory. The pool grows at 1024 and 3072 rows, up to 6144. A write can shorten the other cached prefix, which is recomputed on demand. MOSS releases the extra blocks after a non-preview transcription. A result computed during a pause can be used without a second call, so the extra blocks can stay until the next such transcription.
+
+To test the KV mappings, exchange and graph replay on a GPU without downloading a model, run `cmake --build build --target kv_cache_test && build/kv_cache_test`.
 
 Each model has its own server, and the name of its programs is also the name of their branch in [XXXXRT/executorch-asr-cuda](https://huggingface.co/XXXXRT/executorch-asr-cuda):
 

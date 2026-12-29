@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <numeric>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -17,7 +18,6 @@ namespace {
 constexpr int kDraftTokens = 7;
 constexpr int kMostProposedGuesses = 32;
 constexpr int kRowStep = 32;
-constexpr int kExchangeStep = 256;
 // The programs with any number of rows take no fewer.
 constexpr int kLeastRows = 2;
 
@@ -39,6 +39,9 @@ Decoder::Decoder(const std::filesystem::path &directory,
       fixed_output_rows_(settings.at("fixed_output_rows")),
       fixed_lengths_(settings.at("fixed_rows").get<std::vector<int>>()),
       program_(directory, "decoder") {
+  if (cache_length_ != KvCache::kRows) {
+    throw std::runtime_error("Unexpected decoder KV length");
+  }
   const size_t audio_bytes =
       static_cast<size_t>(most_rows_) * hidden_size_ * sizeof(uint16_t);
   audio_ = AllocateOnDevice(audio_bytes);
@@ -47,14 +50,19 @@ Decoder::Decoder(const std::filesystem::path &directory,
   host_inputs_ = AllocatePinned(input_bytes);
   inputs_ = AllocateOnDevice(input_bytes);
   host_tokens_ = AllocatePinned(most_rows_ * sizeof(int64_t));
-  std::vector<int64_t> numbers(spare_length_);
-  std::iota(numbers.begin(), numbers.end(), 0);
-  numbers_ = OnDevice(numbers);
-  for (const char *const method : {"prefill", "round", "exchange"}) {
-    program_.LoadMethod(method);
+  auto buffers = cache_.Allocate();
+  {
+    executorch::backends::cuda::StorageScope scope(buffers);
+    program_.LoadMethod("prefill");
+    program_.LoadMethod("round");
+    for (const int rows : fixed_lengths_) {
+      program_.LoadMethod("prefill_" + std::to_string(rows));
+    }
   }
-  for (const int rows : fixed_lengths_) {
-    program_.LoadMethod("prefill_" + std::to_string(rows));
+  for (const auto &[name, buffer] : buffers) {
+    if (!buffer.bindings) {
+      throw std::runtime_error("Missing decoder KV buffer " + name);
+    }
   }
   ChooseFixedRows();
 }
@@ -68,6 +76,10 @@ uint16_t *Decoder::AudioRow(int row) const {
 // the exact one.
 void Decoder::ChooseFixedRows() {
   const int longest = fixed_lengths_.back();
+  ReserveRows(longest);
+  std::vector<int64_t> positions(std::max(longest, fixed_output_rows_));
+  std::iota(positions.begin(), positions.end(), 0);
+  const DeviceMemory numbers = OnDevice(positions);
   const DeviceMemory token_ids = OnDevice(std::vector<int64_t>(longest, 0));
   const DeviceMemory audio_rows = OnDevice(std::vector<int64_t>(longest, -1));
   const auto milliseconds = [&](const std::string &method, int rows,
@@ -76,8 +88,8 @@ void Decoder::ChooseFixedRows() {
         DeviceTensor(token_ids.get(), {1, rows}, ElementType::kInt64),
         DeviceTensor(AudioRow(0), {rows, hidden_size_}, ElementType::kBfloat16),
         DeviceTensor(audio_rows.get(), {rows}, ElementType::kInt64),
-        DeviceTensor(numbers_.get(), {rows}, ElementType::kInt64),
-        DeviceTensor(numbers_.get(), {output_rows}, ElementType::kInt64)};
+        DeviceTensor(numbers.get(), {rows}, ElementType::kInt64),
+        DeviceTensor(numbers.get(), {output_rows}, ElementType::kInt64)};
     return ShortestMilliseconds([&] { program_.Run(method, inputs); });
   };
   std::map<int, double> exact;
@@ -154,12 +166,27 @@ void Decoder::ChooseCache(const Positions &positions) {
   }
   const auto filled =
       static_cast<int>(std::max(contents_.size(), spare_contents_.size()));
-  const int count = std::min(spare_length_, RoundUp(filled, kExchangeStep));
-  program_.Run("exchange",
-               {DeviceTensor(numbers_.get(), {count}, ElementType::kInt64)});
+  cache_.Exchange(filled);
   contents_.resize(
       std::min(contents_.size(), static_cast<size_t>(spare_length_)));
   std::swap(contents_, spare_contents_);
+}
+
+void Decoder::ReserveRows(int rows) {
+  cache_.Reserve(rows, static_cast<int>(spare_contents_.size()));
+  // Drop only the end of the spare prefix that this write will overwrite.
+  const size_t remaining = cache_.Capacity() - rows;
+  if (spare_contents_.size() > remaining) {
+    spare_contents_.resize(remaining);
+  }
+}
+
+void Decoder::ReleaseAfterFinal() {
+  if (cache_.Capacity() > KvCache::kRowsPerGroup) {
+    contents_.clear();
+    spare_contents_.clear();
+    cache_.ReleaseAfterFinal();
+  }
 }
 
 std::vector<int> Decoder::ReadTokens(const executorch::aten::Tensor &tokens) {
@@ -196,6 +223,7 @@ std::vector<int> Decoder::FillStep(const Positions &positions, int start,
   // note (XXXXRT): the rows after the end are filler, which later calls
   // overwrite before anything reads it.
   const int rows = is_fixed ? fixed->second : count;
+  ReserveRows(start + rows);
   const int output_rows = is_fixed ? fixed_output_rows_ : output_count;
 
   const auto first = positions.audio_rows.begin() + start;
@@ -260,6 +288,7 @@ std::vector<int> Decoder::FillStep(const Positions &positions, int start,
 }
 
 std::vector<int> Decoder::Round(int token) {
+  ReserveRows(static_cast<int>(contents_.size()) + kDraftTokens + 1);
   constexpr size_t kPositionOffset = kAlignment / sizeof(int64_t);
   auto *host = static_cast<int64_t *>(host_inputs_.get());
   host[0] = token;
