@@ -670,6 +670,7 @@ class Bar:
     def __init__(self, chinese: bool = False) -> None:
         self.chinese = chinese
         self.heard = ""
+        self.heard_partial = False
         self.pending_status = ""
         self.is_hearing = False
         self.status = "等待指令" if chinese else READY
@@ -903,6 +904,7 @@ class Bar:
                 self.mic_active = self.mic_pending = False
                 self.mic_message = ""
                 self.heard = self.task = self.asked_row = ""
+                self.heard_partial = False
                 self.command = self.pending_command = self.pending_status = ""
                 self.rows = {}
                 self.is_box_over = False
@@ -918,9 +920,11 @@ class Bar:
                 self.is_hearing = False
         elif kind == "speech_started":
             self.heard, self.is_hearing = "", True
+            self.heard_partial = False
             self.pending_command = self.pending_status = ""
         elif kind == "user_text":
             self.heard = event["text"]
+            self.heard_partial = bool(event.get("partial"))
             # Until the router accepts a task these words can still be side talk or a progress question.
             if (
                 not self.is_dictating
@@ -937,6 +941,9 @@ class Bar:
             # Muting cancels a partial transcript. Otherwise keep it until the router answers.
             if event.get("discarded"):
                 self.pending_command = ""
+                if self.heard_partial:
+                    self.heard = ""
+                    self.heard_partial = False
             elif self.pending_status and self.is_task_over():
                 self.task = ""
                 self.phase, self.status = Phase.WORKING, self.pending_status

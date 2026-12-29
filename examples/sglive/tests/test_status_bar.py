@@ -393,7 +393,34 @@ def test_discarded_speech_leaves_the_idle_bar_as_it_was(
         bar.apply({"type": "user_text", "text": "noise", "partial": True})
         bar.apply({"type": "phase", "phase": "routing"})
     after = bar.apply({"type": "speech_stopped", "discarded": True})
-    assert after == replace(before, voice=after.voice)
+    assert after == before
+
+
+@pytest.mark.parametrize("discarded", [False, True])
+@pytest.mark.parametrize("final", [False, True])
+def test_mute_and_resume_clear_only_discarded_partial_captions(
+    discarded: bool, final: bool
+) -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "mic_state", "active": True})
+    task = bar.apply(LOOK)
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "user_text", "text": "partial", "partial": True})
+    if final:
+        bar.apply({"type": "user_text", "text": "sent", "partial": False})
+    stopped = bar.apply({"type": "speech_stopped", "discarded": discarded})
+    paused = bar.apply({"type": "mic_state", "active": False})
+    resumed = bar.apply({"type": "mic_state", "active": True})
+    expected = "sent" if final else ("" if discarded else "partial")
+    for view in (stopped, paused, resumed):
+        assert view.voice == expected
+        assert view.command == task.command
+        assert view.phase is Phase.WORKING
+    assert not paused.mic_active and resumed.mic_active
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "user_text", "text": "next", "partial": False})
+    assert bar.apply({"type": "speech_stopped"}).voice == "next"
 
 
 def test_finished_speech_keeps_the_status_until_the_router_answers() -> None:
