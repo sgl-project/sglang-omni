@@ -95,7 +95,9 @@ MakeDownsampleQwen3Config(const RedAEConfig &cfg) {
   qwen.has_query_key_norm = true;
   qwen.traditional_rope = false;
   qwen.hidden_size = cfg.enc_hidden_size;
-  qwen.sliding_window = -1;
+  // Note (XXXXRT666): a group is this many tokens, so the window hides none; it
+  // spares every group the 256 positions an unbounded cache starts with.
+  qwen.sliding_window = cfg.enc_extra_downsample_rate + 1;
   return qwen;
 }
 
