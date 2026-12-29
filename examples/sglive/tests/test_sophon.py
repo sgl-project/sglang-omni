@@ -517,36 +517,58 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         """Cancelling the approval reply after approval resolved must not drop the executed task's spoken outcome."""
-        FakeExecutor.after_confirm = asyncio.Event()
-        task = await self.call("c1", "computer_task", {"instruction": "填完 submit"})
-        self.addCleanup(task.cancel)
-        while self.gateway.pending_confirm is None:
-            await asyncio.sleep(0)
-        self.sent.clear()
-        approval = asyncio.create_task(
-            self.hooks.on_call(
-                {
-                    "type": "response.function_call_arguments.done",
-                    "response_id": "resp1",
-                    "call_id": "approve",
-                    "name": "answer_confirmation",
-                    "arguments": {"approve": True},
-                }
-            )
-        )
-        while self.hooks.outcome_waiter is None:
-            await asyncio.sleep(0)
-        await self.hooks.on_front_event(
-            {
-                "type": "response.done",
-                "response": {"id": "resp1", "status": "cancelled"},
-            }
-        )
-        FakeExecutor.after_confirm.set()
-        await asyncio.wait_for(asyncio.gather(task, approval), 2)
-        self.assertNotIn("approve", self.results())
-        self.assertEqual(self.says(), ["名字已经填好了。"])
-        self.assertIn("执行器已完成：名字已经填好了。", self.notes())
+        cases = [
+            (
+                "finished",
+                None,
+                "名字已经填好了。",
+                "执行器已完成：名字已经填好了。",
+            ),
+            (
+                "failed",
+                RuntimeError("boom"),
+                sophon.SAY_FAILED["zh"],
+                f"执行器停下了，任务没有完成：{sophon.SAY_FAILED['zh']}",
+            ),
+        ]
+        for label, failure, expected_say, expected_note in cases:
+            with self.subTest(label):
+                FakeExecutor.fail = failure
+                FakeExecutor.after_confirm = asyncio.Event()
+                response_id = f"resp-{label}"
+                call_id = f"approve-{label}"
+                task = await self.call(
+                    f"c1-{label}", "computer_task", {"instruction": "填完 submit"}
+                )
+                self.addCleanup(task.cancel)
+                while self.gateway.pending_confirm is None:
+                    await asyncio.sleep(0)
+                self.sent.clear()
+                approval = asyncio.create_task(
+                    self.hooks.on_call(
+                        {
+                            "type": "response.function_call_arguments.done",
+                            "response_id": response_id,
+                            "call_id": call_id,
+                            "name": "answer_confirmation",
+                            "arguments": {"approve": True},
+                        }
+                    )
+                )
+                while self.hooks.outcome_waiter is None:
+                    await asyncio.sleep(0)
+                await self.hooks.on_front_event(
+                    {
+                        "type": "response.done",
+                        "response": {"id": response_id, "status": "cancelled"},
+                    }
+                )
+                FakeExecutor.after_confirm.set()
+                await asyncio.wait_for(asyncio.gather(task, approval), 2)
+                self.assertNotIn(call_id, self.results())
+                self.assertEqual(self.says(), [expected_say])
+                self.assertIn(expected_note, self.notes())
+        FakeExecutor.fail = None
 
     async def test_stop_after_approval_stays_silent_when_reply_cancelled(self) -> None:
         """Stopping after approval cancels the reply and must not announce a stale approval or result."""
