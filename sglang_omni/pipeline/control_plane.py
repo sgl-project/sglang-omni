@@ -25,7 +25,7 @@ from sglang_omni.proto import (
     SubmitMessage,
     parse_message,
 )
-from sglang_omni.proto.messages import StreamChunkBatchMessage
+from sglang_omni.proto.messages import StreamChunkBatchMessage, StreamConsumedMessage
 
 logger = logging.getLogger(__name__)
 ControlMessage = (
@@ -36,6 +36,7 @@ ControlMessage = (
     | StreamChunkBatchMessage
     | KVTransferPrepareMessage
     | KVTransferReadyMessage
+    | StreamConsumedMessage
     | AbortMessage
     | CompleteMessage
     | StreamMessage
@@ -364,6 +365,7 @@ class StageControlPlane:
         | DataAckMessage
         | DataReadyMessage
         | StreamChunkBatchMessage
+        | StreamConsumedMessage
         | SubmitMessage
         | ShutdownMessage
         | FreezeGCMessage
@@ -381,6 +383,7 @@ class StageControlPlane:
             (
                 DataReadyMessage,
                 StreamChunkBatchMessage,
+                StreamConsumedMessage,
                 DataAckMessage,
                 SubmitMessage,
                 ShutdownMessage,
@@ -399,7 +402,12 @@ class StageControlPlane:
         self,
         next_stage: str,
         next_stage_endpoint: str,
-        msg: DataReadyMessage | StreamChunkBatchMessage | DataAckMessage,
+        msg: (
+            DataReadyMessage
+            | StreamChunkBatchMessage
+            | StreamConsumedMessage
+            | DataAckMessage
+        ),
     ) -> None:
         """Send a stage-to-stage control message."""
         await send_to_endpoint(self.next_stage_sockets, next_stage_endpoint, msg)

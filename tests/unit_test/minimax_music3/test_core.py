@@ -26,6 +26,7 @@ from sglang_omni.models.minimax_music3.acoustic import (
 )
 from sglang_omni.models.minimax_music3.chunking import chunk_windows
 from sglang_omni.models.minimax_music3.config import (
+    AR_MAX_UNCONSUMED_WINDOWS,
     MiniMaxMusic3DualGPUPipelineConfig,
     MiniMaxMusic3PipelineConfig,
     MiniMaxMusic3SingleGPUPipelineConfig,
@@ -1147,6 +1148,17 @@ def test_reference_replay_keeps_decode_synchronous() -> None:
     assert runner.lookahead_eligible(batch)
     runner.forced_codes_dir = "/references"
     assert not runner.lookahead_eligible(batch)
+
+
+def test_serial_offload_drops_the_ar_window_limit() -> None:
+    """Under serial offload the AR finishes a request before the DiT starts on it, so the AR must not wait on windows nothing can take yet."""
+    config = MiniMaxMusic3SingleGPUPipelineConfig(model_path="/models/minimax")
+    offloaded = config.with_serial_offload(frozenset({"ar", "dit"}))
+
+    assert config.stage_named("minimax_music3_ar").max_unconsumed_stream_chunks == {
+        "dit_dav": AR_MAX_UNCONSUMED_WINDOWS
+    }
+    assert offloaded.stage_named("minimax_music3_ar").max_unconsumed_stream_chunks == {}
 
 
 def test_async_decode_switch_reaches_the_scheduler_and_offload_stays_sync(
