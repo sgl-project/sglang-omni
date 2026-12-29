@@ -87,6 +87,40 @@ func TestSessionCardsFollowAppearanceScale(t *testing.T) {
 	}
 }
 
+func TestPointerOnCardUsesScaledCardFrame(t *testing.T) {
+	for _, scale := range scaleGeometryScales {
+		t.Run(fmt.Sprintf("scale-%.2f", scale), func(t *testing.T) {
+			a := &app{}
+			a.prefs.Appearance.Scale = scale
+			a.ov.native = true
+			a.ov.shown = true
+			a.ov.mode = ovAnswer
+			a.ov.frame = mygo.Rectangle{X: 100, Y: 100, Width: 400, Height: 300}
+			stillPointer(t, func(*app, mygo.Point) bool { return true })
+
+			frame := scaledCardFrame(a.ov.frame, scale)
+			pad := scaledCardFrame(mygo.Rectangle{Width: layout.Pad, Height: layout.Pad}, scale)
+			rightEdge := frame.X + frame.Width - pad.Width
+			bottomEdge := frame.Y + frame.Height - pad.Height
+			for _, test := range []struct {
+				name string
+				at   mygo.Point
+				want bool
+			}{
+				{name: "inside right edge", at: mygo.Point{X: rightEdge - 1, Y: frame.Y + frame.Height/2}, want: true},
+				{name: "outside right edge", at: mygo.Point{X: rightEdge, Y: frame.Y + frame.Height/2}},
+				{name: "inside bottom edge", at: mygo.Point{X: frame.X + frame.Width/2, Y: bottomEdge - 1}, want: true},
+				{name: "outside bottom edge", at: mygo.Point{X: frame.X + frame.Width/2, Y: bottomEdge}},
+			} {
+				overlayCursor = func() mygo.Point { return test.at }
+				if got := a.pointerOnCard(); got != test.want {
+					t.Errorf("%s at scale %.2f: pointerOnCard = %t at %+v, want %t (scaled card %+v, pad %+v)", test.name, scale, got, test.at, test.want, frame, pad)
+				}
+			}
+		})
+	}
+}
+
 func TestScaledPreviewUsesNativeMetricsAndCardHeights(t *testing.T) {
 	request := sessionOverlayPreviewRequest{key: "card", text: ovSized{size: 16}, blockIndex: -1}
 	for _, scale := range scaleGeometryScales {
