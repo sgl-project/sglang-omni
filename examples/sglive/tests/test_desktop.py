@@ -8359,6 +8359,53 @@ def test_a_cancelled_click_releases_the_button(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize("has_bar", [True, False])
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"action": "click", "x": 500, "y": 500},
+        {"action": "drag", "x": 100, "y": 200, "to_x": 900, "to_y": 600},
+        {"action": "scroll", "x": 900, "y": 500, "dy": 300},
+    ],
+)
+def test_the_pointer_is_left_alone_while_the_user_drags_the_bar(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, has_bar: bool, action: dict
+) -> None:
+    page, target, log = quartz_page
+    page.pointer_bar = Mock(process=Mock(pid=42)) if has_bar else None
+    monkeypatch.setattr(macos, "window_frames", lambda *args, **kwargs: [])
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.callback, monitor.generation = Mock(), 0
+    monitor.ignored_process_id, monitor.client_process_id = 42, None
+    page.monitor = monitor
+    quartz, polls = macos_input.Q, []
+    with monkeypatch.context() as patched:
+        # The window server names the bar as the target of the press.
+        patched.setattr(
+            quartz,
+            "CGEventGetIntegerValueField",
+            lambda event, field: (
+                42 if field == quartz.kCGEventTargetUnixProcessID else 0
+            ),
+        )
+        monitor.receive(None, quartz.kCGEventLeftMouseDown, None, None)
+    monitor.callback.assert_called_once_with(False, True)
+
+    def is_down(state: int, button: int) -> bool:
+        polls.append(state)
+        if len(polls) <= 5:
+            assert not {"move", "down", "wheel"} & set(log)
+        else:
+            pass
+        return len(polls) < 5
+
+    monkeypatch.setattr(quartz, "CGEventSourceButtonState", is_down)
+    asyncio.run(page.act(target, action))
+    assert len(polls) >= 5
+    assert "wheel" in log if action["action"] == "scroll" else log[-1] == "up"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 def test_a_user_who_takes_over_during_the_hover_prevents_the_click(
     quartz_page, monkeypatch: pytest.MonkeyPatch
 ) -> None:

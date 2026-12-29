@@ -7,7 +7,7 @@ import inspect
 import itertools
 import os
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from time import monotonic_ns
 from typing import Protocol
@@ -402,6 +402,10 @@ class InputMonitor:
 
     # False while the user has another shortcut for stopping.
     escape_stops = True
+    # Whether the last press of the left button was on the bar or a caption.
+    bar_pressed = False
+    # Where the bar and the captions were before the pointer lock hid them.
+    hidden_frames: Sequence[tuple[float, float, float, float]] = ()
 
     def __init__(self, callback: OnInput) -> None:
         self.callback = callback
@@ -490,12 +494,23 @@ class InputMonitor:
                 )
                 if not is_bar_input and kind != Q.kCGEventKeyDown:
                     point = Q.CGEventGetLocation(event)
-                    is_bar_input = any(
-                        left <= point.x < right and top <= point.y < bottom
-                        for left, top, right, bottom in window_frames(
-                            self.ignored_process_id
+
+                    def is_in(
+                        frames: Sequence[tuple[float, float, float, float]]
+                    ) -> bool:
+                        return any(
+                            left <= point.x < right and top <= point.y < bottom
+                            for left, top, right, bottom in frames
                         )
-                    )
+
+                    is_bar_input = is_in(window_frames(self.ignored_process_id))
+                    if not is_bar_input and is_in(self.hidden_frames):
+                        # Note (Jiaxin Deng): the user meant the bar, but the app under it got the press, so a planned
+                        # click must look again.
+                        self.generation += 1
+                        is_bar_input = True
+                    else:
+                        pass
             if (
                 self.client_process_id is not None
                 and not is_bar_input
@@ -511,6 +526,10 @@ class InputMonitor:
                 is_bar_input = process == self.client_process_id
             if not is_bar_input:
                 self.generation += 1
+            if kind == Q.kCGEventLeftMouseDown:
+                self.bar_pressed = is_bar_input
+            else:
+                pass
             # After a trackpad flick macOS scrolls on by itself. The page still moves, so a planned click must look again,
             # but no finger is on the trackpad, so the task goes on.
             if kind == Q.kCGEventScrollWheel and Q.CGEventGetIntegerValueField(

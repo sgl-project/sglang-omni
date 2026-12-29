@@ -549,6 +549,86 @@ def test_panel_mouse_events_do_not_invalidate_actions(
     asyncio.run(run())
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input and panel")
+def test_a_press_where_the_lock_just_hid_the_bar_does_not_stop_the_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bar vanishes for each click near it, also while the user reaches for it."""
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.task = asyncio.create_task(asyncio.Event().wait())
+        gateway.stop = AsyncMock()
+        monitor = macos.InputMonitor.__new__(macos.InputMonitor)
+        monitor.callback = gateway.on_input
+        monitor.ignored_process_id = 42
+        monitor.client_process_id = None
+        monitor.generation = 1
+        monitor.composing = False
+        quartz = macos_input.Q
+        windows = [
+            {
+                "kCGWindowOwnerPID": 42,
+                "kCGWindowBounds": {"X": 10, "Y": 10, "Width": 100, "Height": 40},
+            }
+        ]
+        hidden = False
+
+        async def lock() -> int:
+            nonlocal hidden
+            hidden = True
+            return 7
+
+        def unlock(pointer_id: int) -> None:
+            nonlocal hidden
+            hidden = False
+
+        page = macos.DesktopPage.__new__(macos.DesktopPage)
+        page.monitor = monitor
+        page.pointer_bar = Mock(
+            lock_pointer=lock, unlock_pointer=unlock, process=Mock(pid=42)
+        )
+        page.check = Mock()
+        page.focus = Mock(return_value=9)
+        target = Mock(generation=1, point=Mock(return_value=(50, 30)))
+        monkeypatch.setattr(
+            quartz,
+            "CGWindowListCopyWindowInfo",
+            lambda options, window: (
+                []
+                if hidden and options == quartz.kCGWindowListOptionOnScreenOnly
+                else windows
+            ),
+        )
+        monkeypatch.setattr(quartz, "CGEventGetIntegerValueField", Mock(return_value=0))
+
+        async def press(x: float, y: float) -> None:
+            monkeypatch.setattr(quartz, "CGEventGetLocation", lambda _: Mock(x=x, y=y))
+            monitor.receive(None, quartz.kCGEventLeftMouseDown, None, None)
+            await asyncio.sleep(0)
+
+        try:
+            async with page.pointer_guard(
+                target, {"action": "click", "x": 500, "y": 500}
+            ):
+                await press(20, 30)
+                gateway.stop.assert_not_awaited()
+                # The app below got the press, so the click that was planned looks again.
+                assert monitor.generation == 2
+                await press(400, 30)
+                assert gateway.stop.await_args.args[0] == "user input"
+            gateway.stop.reset_mock()
+            windows.clear()
+            await press(20, 30)
+            gateway.stop.assert_awaited_once()
+        finally:
+            gateway.task.cancel()
+            await asyncio.gather(gateway.task, return_exceptions=True)
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS pointer gate")
 def test_hit_inspection_waits_only_for_overlapping_panel_and_rechecks_gate(
     monkeypatch: pytest.MonkeyPatch,
