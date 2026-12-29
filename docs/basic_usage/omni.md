@@ -290,7 +290,7 @@ Start the model with its realtime deployment configuration and connect to `/v1/r
 
 - [Qwen3-Omni standard speech pipeline](../cookbook/qwen3_omni.md#realtime-speech-with-server-side-turn-detection): turn-based conversation events and server-side turn detection.
 - [Qwen3-Omni persistent session profile](../cookbook/qwen3_omni.md#qwen3-omni-persistent-session-stages): the shared session protocol with persistent KV state.
-- [MiniCPM-o](../cookbook/minicpm_o.md): model-specific full-duplex setup and the shared session protocol.
+- [MiniCPM-o 4.5](../cookbook/minicpm_o_4_5.md#full-duplex): model-specific full-duplex setup and the shared session protocol. [MiniCPM-o 5.5](../cookbook/minicpm_o_5_5.md) adds the Omni Agent (FC) protocol.
 
 Where supported, audio arrives as base64 PCM16 in `input_audio_buffer.append`; client commits or server-side turn detection delimit turns. Native full-duplex deployments have their own turn controls. Setting `stream: true` on a chat request creates an SSE response, not a realtime session.
 
