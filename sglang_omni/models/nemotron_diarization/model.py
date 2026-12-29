@@ -148,6 +148,19 @@ class RotaryEmbedding(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Apply NeOX rotation with separate FP32 products and addition."""
         batch, heads, frames, head_dim = q.shape
+        if q.device.type == "cpu":
+            cos, sin = self.cos[:frames], self.sin[:frames]
+            q_out, k_out = (
+                value * cos
+                + torch.cat(
+                    [-value[..., head_dim // 2 :], value[..., : head_dim // 2]], dim=-1
+                )
+                * sin
+                for value in (q, k)
+            )
+            return q_out, k_out
+        else:
+            pass
         # note (Richard Wang): The kernel reads table rows by frame without a bound check.
         assert frames <= len(self.cos), f"{frames} frames exceed the rotary table"
         size = (batch, heads, frames, head_dim)
@@ -179,7 +192,10 @@ class Attention(nn.Module):
         self.out_proj = nn.Linear(512, 512)
 
     def forward(
-        self, hidden_states: torch.Tensor, rotary: RotaryEmbedding, mask: BlockMask
+        self,
+        hidden_states: torch.Tensor,
+        rotary: RotaryEmbedding,
+        mask: BlockMask | torch.Tensor,
     ) -> torch.Tensor:
         qkv = (
             self.w_qkv(hidden_states)
@@ -188,11 +204,14 @@ class Attention(nn.Module):
         )
         q, k, v = qkv.unbind(0)
         q, k = rotary(q, k)
-        # note (Richard Wang): Tile by window length only and keep the 64-row FP32 summation order.
-        block_rows = 16 if hidden_states.shape[1] < MASK_BLOCK_FRAMES else 64
-        attention_output = compiled_flex_attention(
-            q, k, v, block_mask=mask, kernel_options={"BLOCK_M": block_rows}
-        )
+        if isinstance(mask, torch.Tensor):
+            attention_output = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+        else:
+            # note (Richard Wang): Tile by window length only and keep the 64-row FP32 summation order.
+            block_rows = 16 if hidden_states.shape[1] < MASK_BLOCK_FRAMES else 64
+            attention_output = compiled_flex_attention(
+                q, k, v, block_mask=mask, kernel_options={"BLOCK_M": block_rows}
+            )
         return self.out_proj(
             attention_output.transpose(1, 2)
             .contiguous()
@@ -221,7 +240,10 @@ class TransformerBlock(nn.Module):
         self.ffn = FeedForward()
 
     def forward(
-        self, hidden_states: torch.Tensor, rotary: RotaryEmbedding, mask: BlockMask
+        self,
+        hidden_states: torch.Tensor,
+        rotary: RotaryEmbedding,
+        mask: BlockMask | torch.Tensor,
     ) -> torch.Tensor:
         hidden_states = hidden_states + self.attn(
             self.norm1(hidden_states), rotary, mask
@@ -294,7 +316,10 @@ class TransformerEncoder(nn.Module):
         return masks[mask_key]
 
     def forward(self, embeddings: torch.Tensor, valid_length: int) -> torch.Tensor:
-        mask = self.attention_mask(embeddings.shape[1], valid_length)
+        if embeddings.device.type == "cpu":
+            mask = (torch.arange(embeddings.shape[1]) < valid_length)[None, None, None]
+        else:
+            mask = self.attention_mask(embeddings.shape[1], valid_length)
         hidden_states = self.embed_norm(embeddings)
         for layer in self.layers:
             hidden_states = layer(hidden_states, self.pos_enc, mask)

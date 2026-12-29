@@ -261,8 +261,10 @@ class Env:
         await asyncio.sleep(PAUSE_S)
 
     async def press(self, key: str) -> None:
-        action = {"action": "enter"} if key == "Enter" else {"action": "key"}
-        await self.begin(action | ({} if key == "Enter" else {"key": key}))
+        action = (
+            {"action": "enter"} if key == "Enter" else {"action": "key", "key": key}
+        )
+        await self.begin(action)
         await self.page.keyboard.press(key)
         await asyncio.sleep(PAUSE_S)
 
@@ -338,6 +340,16 @@ class Env:
         raise AssertionError(f"{target} cannot be clicked: {place}")
 
 
+def action_text(action: dict) -> str:
+    """A model line with the confirmation mark before the command."""
+    words = [
+        str(value)
+        for name, value in action.items()
+        if name not in ("ask", "target", "disabled") and value != ""
+    ]
+    return ("ask " if action.get("ask") else "") + " ".join(words)
+
+
 def grid(x: float, y: float) -> dict[str, int]:
     """Pixels on the 0-1000 grid of the gateway's actions."""
     return {
@@ -373,7 +385,9 @@ def mentions(answer: str, *forms: str) -> bool:
 
     def plain(text: str) -> str:
         text = unicodedata.normalize("NFKC", text).casefold()
-        return " ".join(re.sub(r"(?<=\d),(?=\d{3})", "", text).split())
+        text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
+        text = re.sub(r"(?<![\d.])(\d+\.\d*?[1-9])0+(?!\d|[.:]\d)", r"\1", text)
+        return " ".join(text.split())
 
     return any(
         re.search(

@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable
 from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
 from typing_extensions import Unpack
 
+from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler, OmniSchedulerArguments
 
 TURN_QUESTION, SPEAKER, THOUGHT = 0, 1, 2
@@ -64,7 +65,29 @@ class SophonThinkerScheduler(OmniScheduler):
     ) -> None:
         super().__init__(*args, **kwargs)
         self.thought_yield_s = thought_yield_s
+        self.admission_time_s = 0.0
         self.adder_classes: dict[type[PrefillAdder], type[PrefillAdder]] = {}
+
+    def drain_local_inbox(self) -> list[IncomingMessage]:
+        messages = super().drain_local_inbox()
+        if self.thought_yield_s > 0 and (
+            self.tp_size == 1 or messages or len(self.waiting_queue) > 0
+        ):
+            # Only the first rank drains its inbox. Its clock travels with the messages, so every rank holds or admits the thought in the same pass. With nothing to admit it is left out: an empty inbox then costs one broadcast instead of two. A single GPU broadcasts nothing and always reads it, since a request built on a worker is queued after its message's pass.
+            messages.append(
+                IncomingMessage(request_id="", type="wakeup", data=time.monotonic())
+            )
+        else:
+            pass
+        return messages
+
+    def recv_scheduler_messages(self) -> list[IncomingMessage]:
+        messages = super().recv_scheduler_messages()
+        if self.thought_yield_s > 0 and messages:
+            self.admission_time_s = messages.pop().data
+        else:
+            pass
+        return messages
 
     def get_new_batch_prefill(self, running_batch):
         if self.thought_yield_s > 0 and len(self.waiting_queue) > 1:
@@ -90,7 +113,12 @@ class SophonThinkerScheduler(OmniScheduler):
                         *(getattr(self.running_batch, "reqs", None) or []),
                         *scheduler.waiting_queue,
                     ]
-                    if thought_waits(req, others, scheduler.thought_yield_s):
+                    if thought_waits(
+                        req,
+                        others,
+                        scheduler.thought_yield_s,
+                        clock=lambda: scheduler.admission_time_s,
+                    ):
                         # Not admitted in this pass; it stays in the waiting queue.
                         return AddReqResult.CONTINUE
                     else:

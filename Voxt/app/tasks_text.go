@@ -90,6 +90,8 @@ func taskStepText(translator *i18n.Translator, step harness.Step, dir, home stri
 	}
 	named := detail != "" && !strings.HasPrefix(detail, "{") // not the whole input for want of a main argument
 	switch {
+	case step.Account != "":
+		return translator.T("Using your sign-in at %s", plainText(step.Account))
 	case step.Tool == "voxt_browser":
 		return translator.T("Uses the task browser")
 	case step.Tool == "voxt_computer":

@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 
+import yaml
+
 from benchmarks.benchmarker.utils import start_server_from_cmd, stop_server
 from benchmarks.duplex.fdb.common import (
     JUDGE_MODEL_ID,
@@ -45,8 +47,59 @@ ALIGNER_MODEL_ID = "Qwen/Qwen3-ForcedAligner-0.6B"
 ALIGNER_SCRIPT = REPO_ROOT / "examples" / "streaming_cascade" / "alignment_worker.py"
 
 
+def launch_config_override() -> Path | None:
+    """A duplex config file to serve instead of the engine's built-in launch shape.
+
+    The checkpoints the runbook ships (MiniCPM-o 4.5, Qwen3-Omni, the cascade)
+    launch from a model path or a repository config. A checkpoint whose stages
+    span two GPUs and whose engine needs its own placement (MiniCPM-o 5.5) is
+    served from a config file instead, selected with FDB_LAUNCH_CONFIG.
+    """
+    value = os.environ.get("FDB_LAUNCH_CONFIG")
+    return Path(value).resolve() if value else None
+
+
+def max_sessions_override(default: int) -> int:
+    """Sessions the model server admits; FDB_MAX_SESSIONS overrides the engine default."""
+    value = os.environ.get("FDB_MAX_SESSIONS")
+    return int(value) if value else default
+
+
+def server_gpu_count_override(default: int) -> int:
+    """GPUs one model server spans; FDB_SERVER_GPUS overrides the engine default."""
+    value = os.environ.get("FDB_SERVER_GPUS")
+    return int(value) if value else default
+
+
+def resolved_launch_config(settings: Settings) -> Path | None:
+    """The launch config to serve, with FDB_MAX_SESSIONS applied when it is set.
+
+    The serve CLI takes capacity from the config file, not from a flag, so an
+    override is written to a copy under the run's work directory.
+    """
+    launch_config = launch_config_override()
+    max_sessions = os.environ.get("FDB_MAX_SESSIONS")
+    if launch_config is None or max_sessions is None:
+        return launch_config
+    else:
+        pass
+    data = yaml.safe_load(launch_config.read_text()) or {}
+    data["max_sessions"] = int(max_sessions)
+    target = (
+        settings.fdb_work
+        / "launch-configs"
+        / f"{launch_config.stem}-max{max_sessions}.yaml"
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(yaml.safe_dump(data, sort_keys=False))
+    return target
+
+
 def model_server_command(settings: Settings) -> list[str]:
-    if settings.engine.launch_config is None:
+    launch_config = resolved_launch_config(settings)
+    if launch_config is not None:
+        model_arguments = ["--config", str(launch_config)]
+    elif settings.engine.launch_config is None:
         model_arguments = [
             "--model-path",
             str(settings.model_path),
@@ -55,8 +108,11 @@ def model_server_command(settings: Settings) -> list[str]:
         ]
     else:
         model_arguments = ["--config", str(REPO_ROOT / settings.engine.launch_config)]
-    if settings.engine.sets_max_sessions:
-        model_arguments += ["--max_sessions", str(settings.engine.max_sessions)]
+    if settings.engine.sets_max_sessions and launch_config is None:
+        model_arguments += [
+            "--max_sessions",
+            str(max_sessions_override(settings.engine.max_sessions)),
+        ]
     else:
         pass
     return [
@@ -96,12 +152,13 @@ def model_server_env(settings: Settings) -> dict[str, str]:
 
 def model_server_gpus(settings: Settings) -> str:
     """The job GPU, or every visible GPU for a system that spans several."""
-    if settings.engine.server_gpu_count == 1:
+    server_gpu_count = server_gpu_count_override(settings.engine.server_gpu_count)
+    if server_gpu_count == 1:
         return settings.gpu
-    elif len(visible_devices()) != settings.engine.server_gpu_count:
+    elif len(visible_devices()) != server_gpu_count:
         raise SystemExit(
             f"ERROR: ENGINE={settings.engine.name} runs one server on "
-            f"{settings.engine.server_gpu_count} GPUs; set CUDA_VISIBLE_DEVICES "
+            f"{server_gpu_count} GPUs; set CUDA_VISIBLE_DEVICES "
             "to exactly that many."
         )
     else:

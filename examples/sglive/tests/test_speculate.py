@@ -16,7 +16,7 @@ from gateway.executor.speculation import Speculation
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from patching import patched, unfocused_page
+from patching import FakeObservation, patched, unfocused_page
 from PIL import Image
 
 LOOK = {"action": "look"}
@@ -63,6 +63,9 @@ class Desktop:
     def apps_on_other_screens(self) -> list[str]:
         return []
 
+    def windows_on_screen(self, size: tuple[int, int]) -> str:
+        return ""
+
     async def title(self) -> str:
         return "Editor"
 
@@ -100,12 +103,20 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         for patcher in (
             patch.object(routing, "SPECULATE", True, create=True),
             patch.object(routing, "route_request", self.route_request),
+            patch.object(routing, "answer_when_spoken_to", self.no_answer),
             patch.object(Executor, "deltas", self.fake_deltas()),
             patch.object(browser, "SETTLE_S", 0),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
         await self.make_gateway()
+
+    async def no_answer(self, *args) -> None:
+        self.running_at_check = [
+            task
+            for task in asyncio.all_tasks()
+            if task.get_coro().__name__ == "speculate" and not task.cancelling()
+        ]
 
     async def make_gateway(self, route: dict = LOOK, reply: str = "type hello") -> None:
         self.gateway = Gateway()
@@ -284,6 +295,7 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
                         await asyncio.wait_for(ready.wait(), 2)
                         self.route_gate.set()
                         await self.finish()
+                self.assertEqual(self.running_at_check, [])
                 totals = self.gateway.speculation
                 self.assertEqual(totals["started"], 1)
                 self.assertEqual(totals["discarded"], 1)
@@ -367,6 +379,12 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_window_switch_while_routing_plans_on_the_new_window(self) -> None:
         desktop = Desktop()
+        desktop.screen_stream = MagicMock(generation=0)
+        desktop.dispatch_timing = {}
+        desktop.stop_capture = AsyncMock()
+        desktop.observation = lambda target, permission, current: FakeObservation(
+            desktop, target, permission
+        )
         self.gateway.tabs = Tabs([desktop])
         planned: list[Executor] = []
 
@@ -596,6 +614,52 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.gateway.speculation)
         self.assertTrue(self.calls[0][2])
         self.page.keyboard.type.assert_awaited_once_with("hello")
+
+    async def test_correction_cannot_release_the_original_speculative_action(
+        self,
+    ) -> None:
+        """A late answer for the first request must not type the old name during a correction."""
+        correction_started = asyncio.Event()
+        original_answered = asyncio.Event()
+        confirm_change = asyncio.Event()
+
+        async def deltas(agent: Executor, client: object, image: str, text: str):
+            self.calls.append((agent, client, self.route_returned))
+            if len(self.calls) == 1:
+                self.model_called.set()
+                await correction_started.wait()
+                original_answered.set()
+                yield "type Ada"
+            elif len(self.calls) == 2:
+                correction_started.set()
+                await confirm_change.wait()
+                yield "type Grace"
+            else:
+                yield "done ok"
+
+        with (
+            patch.object(Executor, "deltas", deltas),
+            patch.object(routing, "judge_for_task", AsyncMock(return_value="change")),
+        ):
+            self.utterance("Fill in Ada")
+            await asyncio.wait_for(self.model_called.wait(), 2)
+            original = self.calls[0][0]
+            self.route_gate.set()
+            await asyncio.wait_for(original.may_act.wait(), 2)
+            self.utterance("Change the name to Grace")
+            await asyncio.wait_for(correction_started.wait(), 2)
+            self.assertIs(self.gateway.executor, original)
+            await asyncio.wait_for(original_answered.wait(), 2)
+            self.page.keyboard.type.assert_not_awaited()
+            confirm_change.set()
+            await self.finish()
+        self.assertIsNot(self.gateway.executor, original)
+        self.assertIs(self.gateway.executor, self.calls[1][0])
+        self.page.keyboard.type.assert_awaited_once_with("Grace")
+        self.assertEqual(self.gateway.speculation["started"], 1)
+        self.assertEqual(self.gateway.speculation["adopted"], 1)
+        self.assertEqual(self.gateway.speculation["discarded"], 0)
+        self.assert_no_leak()
 
     async def test_flag_off_routes_first(self) -> None:
         with patch.object(routing, "SPECULATE", False, create=True):

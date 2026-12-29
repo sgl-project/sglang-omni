@@ -37,9 +37,11 @@ type Features struct {
 	// when it was off, turns on.
 	TasksOn bool `json:"tasksOn"`
 	// TaskComputer exposes the optional tool, without granting app access.
-	TaskExtension    bool `json:"taskExtension,omitempty"`
-	TaskRememberMail bool `json:"taskRememberMail,omitempty"`
 	TaskComputer     bool `json:"taskComputer,omitempty"`
+	TaskRememberMail bool `json:"taskRememberMail,omitempty"`
+	// TaskAccount is the browser for sites that need the user's account:
+	// TaskAccountChrome, or a browser of Voxt's for anything else.
+	TaskAccount string `json:"taskAccount,omitempty"`
 	// TaskCapsule keeps a floating status visible after folding a task.
 	TaskCapsule bool `json:"taskCapsule,omitempty"`
 	// Task speaks a task for DeepSeek Harness (the Tasks page): a
@@ -302,6 +304,22 @@ type Browser struct {
 	Name     string `json:"name,omitempty"`
 }
 
+// TaskAccountChrome opens the sites that need an account in the user's own
+// Chrome, through the Voxt extension.
+const TaskAccountChrome = "chrome"
+
+// migrateTaskAccount reads the switch for that extension, taskExtension.
+func migrateTaskAccount(data []byte, f *Features) {
+	var doc struct {
+		Features struct {
+			TaskExtension bool `json:"taskExtension"`
+		} `json:"features"`
+	}
+	if f.TaskAccount == "" && json.Unmarshal(data, &doc) == nil && doc.Features.TaskExtension {
+		f.TaskAccount = TaskAccountChrome
+	}
+}
+
 // migrateReturnFinishes keeps the Return switch Transcribe had before it
 // covered every feature (features.transcribe.returnFinishes): a document
 // without features.returnFinishes takes it.
@@ -350,7 +368,7 @@ func migrateSessionKeys(data []byte, f *Features) {
 // shortcutTaken reports whether a shortcut in f can match the same press
 // as keys, as hotkey.Check counts a clash.
 func shortcutTaken(f Features, keys string) bool {
-	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task, f.SGLive.Shortcut}, f.Transcribe.Hotkeys...)
+	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task, f.SGLive.Shortcut, f.SGLive.StopShortcut}, f.Transcribe.Hotkeys...)
 	all = append(append(all, f.Translate.Hotkeys...), f.Rewrite.Hotkeys...)
 	for _, h := range all {
 		if chordOverlaps(h.Keys, keys) {

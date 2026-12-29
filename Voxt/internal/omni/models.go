@@ -24,6 +24,7 @@ const (
 	ASRCohere       = "asr.cohere"        // Cohere Transcribe 03-2026
 	ASRNemotron     = "asr.nemotron"      // Nemotron 3.5 ASR streaming 0.6B 8-bit
 	ASRMoss         = "asr.moss"          // MOSS-Transcribe-Diarize
+	ASRXASR         = "asr.xasr"          // X-ASR Zipformer int8 (pure CPU)
 )
 
 // Server kinds (--model-kind): qwen3_asr_server serves the first two; the
@@ -31,6 +32,7 @@ const (
 const (
 	kindQwen3ASR   = "qwen3_asr"
 	kindSileroVAD  = "silero_vad"
+	kindXASR       = "xasr"
 	kindWhisper    = "whisper"
 	kindParakeet   = "parakeet"
 	kindSenseVoice = "sensevoice"
@@ -68,14 +70,20 @@ type Spec struct {
 // runtime without Binary may run it there.
 func servedByQwen(kind string) bool { return kind == kindQwen3ASR || kind == kindSileroVAD }
 
+// servedByCPU reports whether cpu_asr_server serves kind directly.
+func servedByCPU(binaryName, kind string) bool {
+	return (binaryName == "cpu_asr_server" || binaryName == "cpu_asr_server.exe") &&
+		(kind == kindSileroVAD || kind == kindXASR)
+}
+
 // ASRTuning is a speech model's request policy (Voxt's, for Qwen3-ASR).
 type ASRTuning struct {
-	// TokensPerSecond and ExtraTokens make a Final's budget:
+	// TokensPerSecond and ExtraTokens make the budget of each request of a
+	// Final, from the seconds of its audio:
 	// ceil(seconds × TokensPerSecond) + ExtraTokens, within
 	// [MinTokens, MaxTokens] (Voxt: 28/s covers dense mixed Chinese and
 	// English; the end token still stops early).
-	// TokensPerSecond 0: each request's budget is MaxTokens (0: the
-	// server's own), not shared by the chunks.
+	// TokensPerSecond 0: the budget is MaxTokens (0: the server's own).
 	TokensPerSecond float64
 	ExtraTokens     int
 	MinTokens       int
@@ -120,6 +128,10 @@ type ASRTuning struct {
 	// SpeechOnly: the model gets only the speech Silero finds (speech.go),
 	// as Whisper and MOSS invent words for audio without any.
 	SpeechOnly bool
+	// PauseFinal: a live session runs the Final once the user has been silent
+	// this long, and Stop takes it when nothing was said since
+	// (pause_final.go). It needs SpeechOnly and Silero. 0: only after Stop.
+	PauseFinal time.Duration
 	// SkipSpeechFree: a request whose audio has no speech is not made
 	// (speechFree): told the language, Qwen3-ASR writes its context, or
 	// words of its own, for it.
@@ -279,13 +291,21 @@ var specs = []Spec{
 	{
 		ID: ASRMoss, Repo: "OpenMOSS-Team/MOSS-Transcribe-Diarize", Revision: "704aa4a9c304e8520be88901e0d1960158ef5b15",
 		Kind: kindMoss, Binary: "moss_transcribe_diarize_server", Languages: []string{"zh", "en"}, ASR: func() *ASRTuning {
-			t := streamTuning(60)
+			// One request up to the server's limit: it cuts a longer one
+			// at its pauses into chunks of at most 60 s and decodes them
+			// together.
+			t := streamTuning(1200)
 			t.ContextTerms, t.ContextChars = 500, 8000
 			t.Hotwords = true
 			t.Instruction = mossPlain
 			t.SpeechOnly = true
+			t.PauseFinal = 300 * time.Millisecond
 			return t
 		}(),
+	},
+	{
+		ID: ASRXASR, Repo: "Qun1023/x-asr-zipformer-int8-onnx", Revision: "fedf94d12b93452d446e15899e335d65aa61bf01",
+		Kind: kindXASR, Binary: "cpu_asr_server", Languages: []string{"zh", "en"}, ASR: batchTuning(60, 0),
 	},
 	{
 		ID: VADSilero, Repo: "mlx-community/silero-vad-v6", Revision: "2ebf4a5e10726a2e78ddd4d70eedfb6f1c33eb06",

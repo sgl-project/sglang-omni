@@ -61,7 +61,7 @@ func overlayPreview(c *ui.Context, state *settingsOverlayViewState, form *overla
 			ui.Box(c.Key("bar")).Size(w, h).Shrink(0).PassThrough().Children(func() {
 				ui.Box(c).Absolute().Fill().Radius(overlay.Radius).Material(glass.Blur{Radius: 8})
 				face := ui.Column(c.Key("face")).Absolute().Left(0).Top(0).Right(0).Bottom(0)
-				faceStyle(c, face, overlay.Radius, face.Animate("alpha", overlay.Alpha, previewMove)).Children(func() {
+				sessionFace(c, face, overlay.Radius, face.Animate("alpha", overlay.Alpha, previewMove), overlay.Height, &view).Children(func() {
 					look := pillLook{lines: overlay.LiveLines, font: style.ReadingFont, w: overlay.Width}
 					look.linesW, look.linesH = linesRoom(&view.Pill, overlay.Width, overlay.Height)
 					overlayPill(c, &view, look, nil)
@@ -84,7 +84,7 @@ func windowPreview(c *ui.Context, font string) {
 				for i, item := range []struct {
 					icon icons.Icon
 					name string
-				}{{icons.LineHistory, i18n.T("History")}, {icons.LineBook, i18n.T("Dictionary")}, {icons.LineNotes, i18n.T("Notes")}} {
+				}{{icons.History, i18n.T("History")}, {icons.NotebookBookmark, i18n.T("Dictionary")}, {icons.Notes, i18n.T("Notes")}} {
 					row := ui.Row(c.Key(i)).Gap(px(t, 7)).AlignItems(ui.Center).Height(px(t, 24)).Padding(0, px(t, 6)).Radius(px(t, 6))
 					if i == 0 {
 						row.Background(k.AccentSoft)

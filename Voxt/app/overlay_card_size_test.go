@@ -310,6 +310,84 @@ func TestFinishedCardScrollsPastItsBody(t *testing.T) {
 	}
 }
 
+// TestCardResizesFromEveryEdgeAndCorner drives the same handles as the native
+// card: a held edge resizes and reflows the card, and letting go saves the
+// size for the next card of that feature.
+func TestCardResizesFromEveryEdgeAndCorner(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		edges uint8
+		dx    float32
+		dy    float32
+	}{
+		{name: "right", edges: cardEdgeRight, dx: 50},
+		{name: "left", edges: cardEdgeLeft, dx: -50},
+		{name: "top", edges: cardEdgeTop, dy: 50},
+		{name: "bottom", edges: cardEdgeBottom, dy: 50},
+		{name: "corner", edges: cardEdgeRight | cardEdgeBottom, dx: 50, dy: 50},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			open := func() {
+				a.answer = answerCard{open: true, kind: store.KindRewrite, text: strings.Repeat("A goroutine is a lightweight thread. ", 6)}
+				a.overlaySync()
+			}
+			open()
+			tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+			frames(tt)
+			tt.SetSize(a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+			frames(tt)
+			w, h := a.ov.w, a.ov.h
+			x, y := float32(layout.Pad+w/2), float32(layout.Pad+h/2)
+			if test.edges&cardEdgeLeft != 0 {
+				x = float32(layout.Pad + 2)
+			}
+			if test.edges&cardEdgeRight != 0 {
+				x = float32(layout.Pad + w - 2)
+			}
+			if test.edges&cardEdgeTop != 0 {
+				y = float32(layout.Pad + 2)
+			}
+			if test.edges&cardEdgeBottom != 0 {
+				y = float32(layout.Pad + h - 2)
+			}
+			wantW, wantH := w, h
+			if test.edges&cardEdgeLeft != 0 {
+				wantW = w - int(test.dx)
+			}
+			if test.edges&cardEdgeRight != 0 {
+				wantW = w + int(test.dx)
+			}
+			if test.edges&cardEdgeTop != 0 {
+				wantH = h - int(test.dy)
+			}
+			if test.edges&cardEdgeBottom != 0 {
+				wantH = h + int(test.dy)
+			}
+
+			tt.Press(x, y)
+			tt.Move(x+test.dx/2, y+test.dy/2)
+			frames(tt)
+			tt.Move(x+test.dx, y+test.dy)
+			frames(tt)
+			if a.ov.w != wantW || a.ov.h != wantH {
+				t.Fatalf("held at %dx%d, want %dx%d", a.ov.w, a.ov.h, wantW, wantH)
+			}
+			tt.Release(x+test.dx, y+test.dy)
+			frames(tt)
+			got := a.settings.Get().Features.CardFrames[hotkey.Rewrite]
+			if got.W != wantW || test.edges&(cardEdgeTop|cardEdgeBottom) != 0 && got.H != wantH {
+				t.Fatalf("saved %+v, want the dragged %dx%d", got, wantW, wantH)
+			}
+			a.closeAnswer()
+			open()
+			if a.ov.w != wantW {
+				t.Errorf("next card is %d wide, want the saved %d", a.ov.w, wantW)
+			}
+		})
+	}
+}
+
 // setCardSize sets a card's step in features.cardSizes, which only the settings file has now.
 func (a *app) setCardSize(feature string, step int) {
 	a.updateSettings(func(s *settings.Settings) {

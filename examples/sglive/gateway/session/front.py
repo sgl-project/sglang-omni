@@ -11,7 +11,10 @@ from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 import websockets
+from gateway.config import settings
+from gateway.executor.options import PREVIEW_SCALE
 from gateway.executor.requests import LOOPBACK_HOSTS, screen_upload
+from gateway.session.front_frames import ChangeGate
 from gateway.session.options import FRONT_WS
 
 # Screen frames fill the front model's 8192-token context quickly, so it gets one unsliced frame every few seconds.
@@ -35,6 +38,9 @@ FRONT_INSTRUCTIONS = (
     "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
 )
 REQUEST_ID: ContextVar[str | None] = ContextVar("REQUEST_ID", default=None)
+CONVERSATION_GENERATION: ContextVar[int | None] = ContextVar(
+    "CONVERSATION_GENERATION", default=None
+)
 MAX_REQUEST_ID_CHARACTERS = 64
 
 
@@ -80,12 +86,29 @@ class Front:
             finally:
                 REQUEST_ID.reset(token)
 
+    async def front_inject(self, text: str, *, role: str = "system") -> bool:
+        cleaned = text.strip()[:3000]
+        if not self.front or not self.front_supports_inject or not cleaned:
+            return False
+        await self.front_send(
+            {
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": role,
+                    "content": [{"type": "input_text", "text": cleaned}],
+                },
+            }
+        )
+        return self.front is not None
+
     def reset_front(self) -> None:
         self.front = None
         self.hooks.on_front_lost()
         self.front_delegate_ready = False
         self.delegate_call_id = None
         self.front_seq = 0
+        self.front_supports_inject = False
         self.mic_ms = 0.0
 
     def start_front(self) -> None:
@@ -205,6 +228,15 @@ class Front:
                         if kind == "session.updated" and self.front is not front:
                             self.front = front
                             self.front_delegate_ready = FRONT_DELEGATE
+                            granted = (
+                                event.get("session", {})
+                                .get("sglang", {})
+                                .get("granted")
+                                or {}
+                            )
+                            self.front_supports_inject = bool(
+                                granted.get("supports_text_injection")
+                            )
                             await self.broadcast(
                                 {
                                     "type": "front_ready",
@@ -261,6 +293,9 @@ class Front:
 
     async def frame_loop(self) -> None:
         last_front = 0.0
+        gate = ChangeGate()
+        gated_front = None
+        gated_mic_ms: float | None = None
         while True:
             await asyncio.sleep(0.2)
             if not self.clients:
@@ -276,13 +311,19 @@ class Front:
                 if client not in self.without_frames
             )
             if not preview and (
-                not self.front or time.monotonic() - last_front < FRONT_FRAME_PERIOD_S
+                not self.front
+                or (
+                    not settings.front_frames_on_change
+                    and time.monotonic() - last_front < FRONT_FRAME_PERIOD_S
+                )
             ):
                 continue
             try:
                 page = self.tabs.page
                 url = page.url
-                shot = await page.screenshot(type="jpeg", quality=55, timeout=2000)
+                shot = await page.screenshot(
+                    type="jpeg", quality=55, timeout=2000, **PREVIEW_SCALE
+                )
                 if preview:
                     titles = await self.tabs.titles()
                 if self.tabs.page is not page or page.url != url:
@@ -300,7 +341,22 @@ class Front:
                         "active": self.tabs.index,
                     }
                 )
-            if self.front and time.monotonic() - last_front >= FRONT_FRAME_PERIOD_S:
+            if self.front is None:
+                is_front_due = False
+            elif settings.front_frames_on_change:
+                if self.front is not gated_front:
+                    # A new session has not seen any screen yet.
+                    gate, gated_front, gated_mic_ms = ChangeGate(), self.front, None
+                else:
+                    pass
+                # The session takes a few frames per second of audio, so frames wait while the microphone is paused.
+                is_front_due = self.mic_ms != gated_mic_ms and gate.should_send(
+                    shot, self.mic_ms / 1000
+                )
+                gated_mic_ms = self.mic_ms
+            else:
+                is_front_due = time.monotonic() - last_front >= FRONT_FRAME_PERIOD_S
+            if is_front_due:
                 last_front = time.monotonic()
                 async with screen_upload(self.broadcast):
                     await self.front_send(
