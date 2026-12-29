@@ -528,6 +528,23 @@ async function run() {
   emit({ type: "stopped", reason: "button" });
   assert.equal(taskState(), "completed");
 
+  emit({ type: "task", text: "输入示例", route: "type_text" });
+  const typing = { action_id: 1, action: { action: "type_text", text: "示例" } };
+  emit({ type: "action_started", ...typing });
+  emit({ type: "action", ...typing, status: "uncertain" });
+  assert.equal(taskState(), "working");
+  assert.equal(getElement("taskState").textContent, "结果待确认");
+  emit({ type: "error", terminal: true, message: "请检查输入框。" });
+  assert.equal(taskState(), "failed");
+  assert.equal(status(0), "uncertain");
+  assert.equal(getElement("taskResult").textContent, "请检查输入框。");
+
+  emit({ type: "task", text: "打开计算器", route: "open_app" });
+  emit({ type: "action", action: { action: "open_app", name: "Calculator" }, status: "uncertain", message: "应用仍在启动" });
+  emit({ type: "done", status: "completed", answer: "" });
+  assert.equal(taskState(), "completed");
+  assert.equal(getElement("taskResult").textContent, "应用仍在启动");
+
   emit({ type: "task", text: "向下滚动", route: "look" });
   emit({ type: "assistant_message", kind: "progress", text: "向下滚动中" });
   emit({ type: "speech_started" });
