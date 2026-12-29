@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 27, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 29, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6428 at commit ff645027f85e. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6428 at commit 1d3416665c03. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -420,6 +420,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/asr_bench.html">ASR benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/tts_bench.html">TTS benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/omni_offline_bench.html">MiniCPM-o offline benchmark runbook</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../developer_reference/full_duplex_bench_v3.html">Full-Duplex-Bench v3 (Omni Agent FC)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/qwen3_asr_concurrency_profile.html">Qwen3-ASR High-Concurrency Benchmark and Bottleneck Profile</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/qwen3_asr_dflash_benchmarks.html">Qwen3-ASR DFlash Benchmarks</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/omni_reference_results.html">Omni Understanding Reference Results, May 2026</a></li>
@@ -842,19 +843,23 @@
 <td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
 <td><p>Maximum concurrent conversations. Extra connections receive HTTP 503. Warmup exercises every batch size up to this value.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--codec_backend</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--reference_cache_bytes</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">67108864</span></code> (64 MiB)</p></td>
+<td><p>Per-rank LRU budget for the deterministic codec means of voice references, keyed by WAV SHA-256 and counted in device bytes; oversized entries are not retained. Set <code class="docutils literal notranslate"><span class="pre">0</span></code> to disable retention. Noise is sampled separately for each session.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--codec_backend</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">auto</span></code></p></td>
 <td><p>VibeVoice codec backend: <code class="docutils literal notranslate"><span class="pre">auto</span></code>, <code class="docutils literal notranslate"><span class="pre">triton</span></code>, or <code class="docutils literal notranslate"><span class="pre">torch</span></code>.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--instructions</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--instructions</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">&quot;&quot;</span></code></p></td>
 <td><p>Default character card when a session omits <code class="docutils literal notranslate"><span class="pre">instructions</span></code>.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--haru.engine.mem_fraction_static</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--haru.engine.mem_fraction_static</span></code></p></td>
 <td><p>auto on CUDA (<code class="docutils literal notranslate"><span class="pre">0.85</span></code> in <code class="docutils literal notranslate"><span class="pre">session_122b_h100.yaml</span></code>); <code class="docutils literal notranslate"><span class="pre">0.85</span></code> on XPU</p></td>
 <td><p>Static GPU memory fraction for the <code class="docutils literal notranslate"><span class="pre">haru</span></code> stage (<code class="docutils literal notranslate"><span class="pre">--mem-fraction-static</span></code> also sets it).</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--skip-server-warmup</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--skip-server-warmup</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p>Report ready without running startup warmup sessions.</p></td>
 </tr>
@@ -1004,7 +1009,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 27, 2026.
+  Last updated on Dec 29, 2026.
   <br/>
 </p>
   </div>

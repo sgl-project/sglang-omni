@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 27, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 29, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6428 at commit ff645027f85e. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6428 at commit 1d3416665c03. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -420,6 +420,7 @@
 <li class="toctree-l2"><a class="reference internal" href="asr_bench.html">ASR benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="tts_bench.html">TTS benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="omni_offline_bench.html">MiniCPM-o offline benchmark runbook</a></li>
+<li class="toctree-l2"><a class="reference internal" href="full_duplex_bench_v3.html">Full-Duplex-Bench v3 (Omni Agent FC)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="qwen3_asr_concurrency_profile.html">Qwen3-ASR High-Concurrency Benchmark and Bottleneck Profile</a></li>
 <li class="toctree-l2"><a class="reference internal" href="qwen3_asr_dflash_benchmarks.html">Qwen3-ASR DFlash Benchmarks</a></li>
 <li class="toctree-l2"><a class="reference internal" href="omni_reference_results.html">Omni Understanding Reference Results, May 2026</a></li>
@@ -934,7 +935,7 @@
 </section>
 <section id="the-omni-ci-workflow">
 <h2>The Omni CI workflow<a class="headerlink" href="#the-omni-ci-workflow" title="Link to this heading">#</a></h2>
-<p>Omni CI runs the hosted CPU unit tests (<code class="docutils literal notranslate"><span class="pre">unit-test-cpu-0</span></code> through <code class="docutils literal notranslate"><span class="pre">unit-test-cpu-7</span></code>), PR Test (<code class="docutils literal notranslate"><span class="pre">unit-test-accelerator-a/b</span></code>), and the seven H100 model stages. Its preflight job waits for lint, resolves the labels and draws the models once. After preflight, the eight GitHub-hosted CPU unit-test jobs start immediately in parallel with H100 shared setup (<code class="docutils literal notranslate"><span class="pre">setup</span></code> builds the virtualenv and downloads model weights), without waiting for or occupying H100 runners. With every stage label, the H100 stages run in this order:</p>
+<p>Omni CI runs the hosted CPU unit tests (<code class="docutils literal notranslate"><span class="pre">unit-test-cpu-0</span></code> through <code class="docutils literal notranslate"><span class="pre">unit-test-cpu-7</span></code>, checked by <code class="docutils literal notranslate"><span class="pre">unit-test-cpu-collect</span></code> and <code class="docutils literal notranslate"><span class="pre">unit-test-cpu-coverage</span></code>), PR Test (<code class="docutils literal notranslate"><span class="pre">unit-test-accelerator-a/b</span></code>), and the seven H100 model stages. Its preflight job waits for lint, resolves the labels and draws the models once. After preflight, the eight GitHub-hosted CPU unit-test jobs and the unpartitioned collection start immediately in parallel with H100 shared setup (<code class="docutils literal notranslate"><span class="pre">setup</span></code> builds the virtualenv and downloads model weights), without waiting for or occupying H100 runners. With every stage label, the H100 stages run in this order:</p>
 <p>PR Test → ASR, TTS, MPS, Omni and Duplex side by side</p>
 <p>Only PR Test and the selected stages actually run; a stage that is not selected is skipped at once. ASR, TTS, MPS, Omni and Duplex start independently as soon as PR Test finishes, whether it passed or not, and their jobs spread over whichever H100 runners are free; they do not wait for the hosted CPU partitions. Jobs within a stage run side by side as well. TTS’s SeedTTS voice cloning job runs its non-streaming and streaming benchmarks one after the other, because its last check compares their results. MPS uses <code class="docutils literal notranslate"><span class="pre">github.sha</span></code> (the merge commit on a regular <code class="docutils literal notranslate"><span class="pre">pull_request</span></code> run), so it shares the same virtualenv and does not wait for TTS or other model stages. A stage that fails does not stop any other stage. A failed setup job blocks the H100 stages, while hosted CPU unit tests continue independently.</p>
 <section id="pr-test">
@@ -949,6 +950,12 @@
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">unit-test-cpu-0</span></code> through <code class="docutils literal notranslate"><span class="pre">unit-test-cpu-7</span></code></p></td>
 <td><p>Eight runtime-balanced partitions of <code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">tests/</span> <span class="pre">-m</span> <span class="pre">&quot;not</span> <span class="pre">benchmark</span> <span class="pre">and</span> <span class="pre">not</span> <span class="pre">accelerator&quot;</span></code> on separate GitHub-hosted Ubuntu VMs</p></td>
 </tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">unit-test-cpu-collect</span></code></p></td>
+<td><p>An unpartitioned <code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">--collect-only</span></code> of the same selection, in the same environment and in parallel with the partitions</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">unit-test-cpu-coverage</span></code></p></td>
+<td><p>Fails unless the final attempts of the eight partitions together selected the tests of <code class="docutils literal notranslate"><span class="pre">unit-test-cpu-collect</span></code>, each as often as it was collected, and ran them</p></td>
+</tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">unit-test-accelerator-a</span></code></p></td>
 <td><p>First runtime-balanced partition of <code class="docutils literal notranslate"><span class="pre">pytest</span> <span class="pre">tests/</span> <span class="pre">-m</span> <span class="pre">&quot;accelerator</span> <span class="pre">and</span> <span class="pre">not</span> <span class="pre">benchmark&quot;</span></code>, the unit tests that need a GPU</p></td>
 </tr>
@@ -958,7 +965,8 @@
 </tbody>
 </table>
 </div>
-<p>Each CPU VM installs the dependencies for the checked-out revision in a fresh environment, runs its partition with retries, and uploads its JUnit report and attempt logs. The CPU and accelerator partitions run as independent matrix jobs with fail-fast disabled. Files stay intact and are balanced using <code class="docutils literal notranslate"><span class="pre">.github/unit_test_durations.json</span></code> for the CPU suite and <code class="docutils literal notranslate"><span class="pre">.github/unit_test_accelerator_durations.json</span></code> for the accelerator suite; a file with both kinds of test has a weight in each. Pytest discovers new tests automatically; files without a timing entry receive a one-second estimate, and new cases in an existing file stay in that file’s partition. Local pytest remains unpartitioned unless the CI plugin is explicitly loaded.</p>
+<p>Each CPU VM installs the dependencies for the checked-out revision in a fresh environment, runs its partition with retries, and uploads its JUnit report, attempt logs and a coverage report of the tests it selected and their outcomes. The CPU and accelerator partitions run as independent matrix jobs with fail-fast disabled. Files stay intact and are balanced using <code class="docutils literal notranslate"><span class="pre">.github/unit_test_durations.json</span></code> for the CPU suite and <code class="docutils literal notranslate"><span class="pre">.github/unit_test_accelerator_durations.json</span></code> for the accelerator suite; a file with both kinds of test has a weight in each. Pytest discovers new tests automatically; files without a timing entry receive a one-second estimate, and new cases in an existing file stay in that file’s partition. The combined selections and executions from the final authoritative attempts of the partitions must match the unpartitioned collection, including test multiplicities: a test collected once is selected by exactly one partition and run there once in that partition’s final attempt, and earlier retry attempts do not count. A <code class="docutils literal notranslate"><span class="pre">pytest_collection_modifyitems</span></code> hook that runs after the partition plugin, or a <code class="docutils literal notranslate"><span class="pre">pytest_collection_finish</span></code> hook that edits <code class="docutils literal notranslate"><span class="pre">session.items</span></code>, selects from each partition’s own list and can drop a test from every partition, so <code class="docutils literal notranslate"><span class="pre">unit-test-cpu-coverage</span></code> compares the node IDs each partition selected with <code class="docutils literal notranslate"><span class="pre">unit-test-cpu-collect</span></code>. It fails the run on a missing, duplicated or unexpected test, on a test a partition ran more often than it selected it (for example one that a plugin reruns), on an unpartitioned collection that did not exit 0 or selected nothing, on a missing or unfinished partition report, on a partition whose latest report does not come from the last pytest attempt its job recorded, on a report or job record that is malformed, names no commit, records an invalid execution, names a partition outside the eight, or differs from another report or record of the same attempt, and on a partition whose last attempt exited with a non-zero status, or exited 0 without running all its tests or with a failed test; it runs after failed partitions too and lists each partition’s outcomes in its job summary. It checks which tests ran, not how they behaved. A test that a hook marks as skipped counts as run, and a module that skips itself at import has no tests on either side. A parametrize ID that differs between processes, such as one built from an object’s <code class="docutils literal notranslate"><span class="pre">repr</span></code> or <code class="docutils literal notranslate"><span class="pre">id()</span></code>, fails the check: it is missing on one side and unexpected on the other. A PR revision without <code class="docutils literal notranslate"><span class="pre">scripts/ci/utils/pytest_partition_coverage.py</span></code> runs its partitions unchecked, with a notice. Local pytest remains unpartitioned unless the CI plugin is explicitly loaded.</p>
+<p>Coverage report format 2 records one entry per execution under <code class="docutils literal notranslate"><span class="pre">executions_by_node_id</span></code>, even when a node ID repeats. Each setup starts an incomplete entry. A completed entry requires the parent’s setup, its own call if setup passed, and teardown. A failed subtest fails the execution even if the parent passes. Skips, expected failures and non-strict unexpected passes count as completed. Only a boolean <code class="docutils literal notranslate"><span class="pre">finished:</span> <span class="pre">true</span></code> can certify the last attempt. The checker rejects older or mixed formats because format 1 cannot prove which execution completed. Re-run all jobs together at the same revision if artifacts are incompatible. Partial re-runs at that revision can reuse valid reports from jobs that were not repeated.</p>
 <p>The CPU weights are per-file p90 elapsed estimates from three successful H100 A/B runs: <a class="reference external" href="https://github.com/sgl-project/sglang-omni/actions/runs/41197670240">41197670240</a>, <a class="reference external" href="https://github.com/sgl-project/sglang-omni/actions/runs/41161315193">41161315193</a> and <a class="reference external" href="https://github.com/sgl-project/sglang-omni/actions/runs/41140707601">41140707601</a>. Each file has three observations. The estimates aggregate timestamp intervals between completed pytest cases, excluding initial collection; they are not isolated setup/call/teardown measurements. These are PR runs with different revisions, not scheduled main-branch observations. The weights are a committed snapshot, not an automatically refreshed model.</p>
 <p>The accelerator weights are per-file p90 estimates of the same kind, from the first attempt of three H100 accelerator jobs on 2026-11-21: <a class="reference external" href="https://github.com/sgl-project/sglang-omni/actions/runs/44939177878/job/136957056283">136957056283</a>, <a class="reference external" href="https://github.com/sgl-project/sglang-omni/actions/runs/44947746078/job/136979600046">136979600046</a> and <a class="reference external" href="https://github.com/sgl-project/sglang-omni/actions/runs/44948801830/job/136987314462">136987314462</a>. Each of those attempts stopped at a failure in <code class="docutils literal notranslate"><span class="pre">tests/unit_test/whisper_asr/test_draft_cuda_graph.py</span></code>, so that file and the five after it take their weights from three earlier successful jobs: <a class="reference external" href="https://github.com/sgl-project/sglang-omni/actions/runs/44925396141/job/136910764501">136910764501</a>, <a class="reference external" href="https://github.com/sgl-project/sglang-omni/actions/runs/44905131915/job/136849929132">136849929132</a> and <a class="reference external" href="https://github.com/sgl-project/sglang-omni/actions/runs/44905114597/job/136850113353">136850113353</a>.</p>
 <p><code class="docutils literal notranslate"><span class="pre">run-unit-test-ci-only</span></code> selects the hosted CPU unit tests and H100 accelerator unit tests without selecting model or hardware stages. It does not run the Intel Xeon job <code class="docutils literal notranslate"><span class="pre">intel-cpu-ci</span> <span class="pre">(unit_test/cpu)</span></code>; that job needs <code class="docutils literal notranslate"><span class="pre">run-intel-cpu-ci</span></code> and the CPU path filter. Other stage labels remain additive, so keep them absent for unit tests only. Shared setup still runs for the accelerator unit tests, including model-weight provisioning. Both unit-test suites also run whenever any other stage label selects a stage, the Intel hardware stages included. <code class="docutils literal notranslate"><span class="pre">run-mac-ci</span></code> and <code class="docutils literal notranslate"><span class="pre">run-lint-only</span></code> do not run unit tests or setup.</p>
@@ -1145,7 +1153,7 @@
 <td><p>Video with its audio track: accuracy and speed.</p></td>
 </tr>
 <tr class="row-even"><td><p>stage 10 - Video-AMME Talker</p></td>
-<td><p>Video with audio and spoken answers, with the thinker sharded across two GPUs (tensor parallel size 2).</p></td>
+<td><p>Video with audio and spoken answers, with the thinker on both GPUs: tensor parallel size 2 for Qwen3-Omni and MiniCPM-o 5.5, and two data-parallel workers for MiniCPM-o 4.5.</p></td>
 </tr>
 <tr class="row-odd"><td><p>stage 11 - process replicas</p></td>
 <td><p>A two-GPU deployment with one code2wav replica on each GPU; checks that both replicas start, register and receive requests. Runs only for Qwen3-Omni.</p></td>
@@ -1170,9 +1178,14 @@
 <td><p><code class="docutils literal notranslate"><span class="pre">openbmb/MiniCPM-o-4_5</span></code></p></td>
 <td><p>Yes</p></td>
 </tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run-minicpm-o-5.5</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">openbmb/MiniCPM-o-5_5</span></code></p></td>
+<td><p>No</p></td>
+</tr>
 </tbody>
 </table>
 </div>
+<p>MiniCPM-o 4.5 runs as two one-GPU data-parallel workers behind the router. MiniCPM-o 5.5 is a 35B-A3B hybrid model that needs both H100s: one worker runs the thinker at tensor parallel size 2 with <code class="docutils literal notranslate"><span class="pre">downsample_mode</span></code> set to <code class="docutils literal notranslate"><span class="pre">4x</span></code>. MiniCPM-o 5.5 has no H100 calibration baseline yet. Its thresholds reuse the MiniCPM-o 4.5 reference numbers as uncalibrated placeholders: the stages collect metrics and reach an explicit calibration gate instead of gating on the placeholder thresholds, and only its model label selects it.</p>
 </section>
 <section id="duplex">
 <h3>Duplex<a class="headerlink" href="#duplex" title="Link to this heading">#</a></h3>
@@ -1225,6 +1238,7 @@
 <section id="mac-ci">
 <h3>Mac CI<a class="headerlink" href="#mac-ci" title="Link to this heading">#</a></h3>
 <p>Mac CI runs the native runtime job on the MLX VM and the Voxt helper job on GitHub macOS. The native runtime job builds the MLX runtime and a stub server, then tests the protocol every native server shares on the stub server, each server’s startup checks, and that the installed runtime links only the system and itself. The Voxt helper tests job builds the helper once, runs its Swift tests, and runs six headless end-to-end tests: the helper’s read-only, icon and file-input checks, both text-fit checks, and a session over fake local models. For real-model API and accuracy checks, maintainers can select <code class="docutils literal notranslate"><span class="pre">run-mac-metal-ci</span></code> separately. The workflow starts when the pull request touches <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/</span></code>, <code class="docutils literal notranslate"><span class="pre">Voxt/</span></code>, <code class="docutils literal notranslate"><span class="pre">.github/workflows/mac-ci.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">.github/workflows/voxt*.yaml</span></code>; otherwise it does not appear on the pull request at all. Unlike the other hardware gates, its gate fails without a CI label, because Omni CI does not start on an MLX-only pull request. On a pull request, the native runtime job runs only when <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/</span></code> changes, while the Voxt helper tests job runs for any non-Markdown change under <code class="docutils literal notranslate"><span class="pre">Voxt/</span></code>; a change to the workflow itself runs both, and Voxt Nightly always runs both. A pull request that changes only Voxt documentation runs neither job and passes the gate without a label.</p>
+<p>Mac Metal CI also runs every night on main, where it measures Voxt’s speech recognition with Qwen3-ASR and MOSS-Transcribe-Diarize instead: the wait for the text after Stop, and the word and character error rates. The numbers are in the run’s summary.</p>
 <p>The stage label is <code class="docutils literal notranslate"><span class="pre">run-mac-ci</span></code>. Use it for any change on the MLX path: the SGLang Omni MLX runtime in <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/</span></code>, such as a runtime optimization or a new native server, as well as the Voxt app. It runs only this workflow, which waits for lint to pass and then starts the Mac jobs. It does not run PR Test or any other H100 job, because the Mac jobs test the MLX runtime and the Voxt helper, not the <code class="docutils literal notranslate"><span class="pre">sglang_omni</span></code> Python package that PR Test covers.</p>
 </section>
 </section>
@@ -1309,10 +1323,13 @@
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run-minicpm-o-4.5</span></code></p></td>
 <td><p>PR Test, then Omni on MiniCPM-o 4.5. Duplex does not run.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">run-tts-ci</span></code>, <code class="docutils literal notranslate"><span class="pre">run-minicpm-o-4.5</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">run-minicpm-o-5.5</span></code></p></td>
+<td><p>PR Test, then Omni on MiniCPM-o 5.5. Duplex does not run.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run-tts-ci</span></code>, <code class="docutils literal notranslate"><span class="pre">run-minicpm-o-4.5</span></code></p></td>
 <td><p>PR Test, then TTS on a random model and Omni on MiniCPM-o 4.5.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run-tts-ci</span></code>, <code class="docutils literal notranslate"><span class="pre">run-higgs-tts-3-4b</span></code>, <code class="docutils literal notranslate"><span class="pre">run-moss-tts-local-transformer-v1.5</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">run-tts-ci</span></code>, <code class="docutils literal notranslate"><span class="pre">run-higgs-tts-3-4b</span></code>, <code class="docutils literal notranslate"><span class="pre">run-moss-tts-local-transformer-v1.5</span></code></p></td>
 <td><p>Nothing. The gate fails, because TTS and MPS accept two model labels.</p></td>
 </tr>
 </tbody>
@@ -1356,7 +1373,7 @@
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">higgs</span></code>, <code class="docutils literal notranslate"><span class="pre">moss</span></code>, <code class="docutils literal notranslate"><span class="pre">qwen3-tts</span></code>, <code class="docutils literal notranslate"><span class="pre">qwen3-tts-custom-voice</span></code>, <code class="docutils literal notranslate"><span class="pre">cosyvoice3</span></code></p></td>
 <td><p>That TTS model’s label</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-omni</span></code>, <code class="docutils literal notranslate"><span class="pre">minicpmo</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-omni</span></code>, <code class="docutils literal notranslate"><span class="pre">minicpmo</span></code>, <code class="docutils literal notranslate"><span class="pre">minicpmo5</span></code></p></td>
 <td><p>That Omni model’s label</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">mps-higgs</span></code>, <code class="docutils literal notranslate"><span class="pre">mps-moss</span></code></p></td>
@@ -1516,7 +1533,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 27, 2026.
+  Last updated on Dec 29, 2026.
   <br/>
 </p>
   </div>

@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 27, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 29, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6428 at commit ff645027f85e. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6428 at commit 1d3416665c03. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -420,6 +420,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/asr_bench.html">ASR benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/tts_bench.html">TTS benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/omni_offline_bench.html">MiniCPM-o offline benchmark runbook</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../developer_reference/full_duplex_bench_v3.html">Full-Duplex-Bench v3 (Omni Agent FC)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/qwen3_asr_concurrency_profile.html">Qwen3-ASR High-Concurrency Benchmark and Bottleneck Profile</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/qwen3_asr_dflash_benchmarks.html">Qwen3-ASR DFlash Benchmarks</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../developer_reference/omni_reference_results.html">Omni Understanding Reference Results, May 2026</a></li>
@@ -671,6 +672,7 @@
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#encoder-compilation-on-sm120">Encoder Compilation on SM120</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 </ul>
@@ -745,6 +747,18 @@ hf<span class="w"> </span>download<span class="w"> </span>FunAudioLLM/Fun-ASR-Na
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
+<section id="encoder-compilation-on-sm120">
+<h3>Encoder Compilation on SM120<a class="headerlink" href="#encoder-compilation-on-sm120" title="Link to this heading">#</a></h3>
+<p>On SM120 GPUs such as the RTX 5080 and RTX 5090 the audio encoder layers run through <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> inside the encoder CUDA graphs, with or without the DFlash draft. The server compiles and captures the batch and length buckets before the first request, as far as the free memory allows. Each capture starts only with at least 3 GB free, and a bucket without a graph runs eager. With less than 3 GB free after the engine loads, the server skips the compile and the whole encoder runs eager. The compile adds about 2 minutes to the first start on an RTX 5080, and about 7 s to later starts, which reuse the disk cache. Other GPUs capture uncompiled graphs with the first requests.</p>
+<p>With less than 14 GB free at launch, the server also makes the KV pool smaller to leave room for the graphs: <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> requests at the full context length. A smaller pool keeps fewer cached prefixes, which can reduce prefix reuse. The pool stays small even if the server then skips the compile. Set <code class="docutils literal notranslate"><span class="pre">--asr.engine.max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">--asr.engine.kv_cache_bytes</span></code> to size it yourself.</p>
+<p>With compiled encoder graphs in use, the encoder does not wait to fill a batch. In all other cases it waits up to 10 ms. <code class="docutils literal notranslate"><span class="pre">--asr.factory.pre_lm_max_batch_wait_ms</span></code> sets the wait yourself. To go back to the uncompiled encoder and its 10 ms wait:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>FunAudioLLM/Fun-ASR-Nano-2512-hf<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.enable_encoder_torch_compile<span class="w"> </span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+</section>
 <section id="ascend-npu">
 <h3>Ascend NPU<a class="headerlink" href="#ascend-npu" title="Link to this heading">#</a></h3>
 <p>Prepare the runtime using the <a class="reference external" href="../get_started/installation_npu.md"><span class="xref myst">NPU installation guide</span></a>. The NPU example uses a pipeline configuration to collect the recommended NPU settings in one reusable launch command.</p>
@@ -882,7 +896,7 @@ text; it does not change the final transcript.</p>
 <li><p><strong>Accuracy.</strong> The decoder verifies every proposed token. On SeedTTS, corpus WER is 1.86% in both modes for EN, and 1.44% without the draft against 1.42% with it for ZH.</p></li>
 <li><p><strong>Sampling.</strong> <code class="docutils literal notranslate"><span class="pre">temperature</span></code> and <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> work. Verify applies the penalty exactly to every token it checks, so realtime transcription, which sets it once a session carries a transcript prefix, also serves with the draft.</p></li>
 <li><p><strong>Latency.</strong> Fun-ASR holds a ready prefill until 16 requests are ready or 24 ms have passed. With the draft it stops holding while decode runs, since each decode round is a whole verify round; <code class="docutils literal notranslate"><span class="pre">--asr.factory.prefill_coalesce_after_builds_during_decode</span> <span class="pre">true</span></code> keeps the hold. Streamed first text p95 on one H200 is within 2 ms of no draft at concurrency 1, 35–39% lower at 4, and 4–7% higher at 16 on SeedTTS EN and ZH.</p></li>
-<li><p><strong>Compilation.</strong> Torch compile is turned off under the draft: on SGLang 0.5.23 the compiled path makes the draft half as fast as no draft at concurrency 1. Without a draft it stays on, since it speeds up concurrency 1 by about 17%. A server with the draft therefore starts in about 30 s, against about 3 minutes without it.</p></li>
+<li><p><strong>Compilation.</strong> The draft turns off Torch compile for the decoder only. The audio encoder still compiles on SM120, see <a class="reference internal" href="#encoder-compilation-on-sm120"><span class="std std-ref">Encoder Compilation on SM120</span></a>. On SGLang 0.5.23 the compiled decoder makes the draft half as fast as no draft at concurrency 1. Without a draft the decoder compile stays on, since it speeds up concurrency 1 by about 17%. A server with the draft therefore starts in about 30 s, against about 3 minutes without it.</p></li>
 <li><p><strong>Cost.</strong> The draft’s KV takes about 15% of the pool, and async decode is off.</p></li>
 <li><p><strong>Acceptance.</strong> Send the form field <code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details=true</span></code> to get <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code> (<code class="docutils literal notranslate"><span class="pre">spec_accept_length</span></code>, <code class="docutils literal notranslate"><span class="pre">spec_accept_rate</span></code>, the draft counts and the per-verify histogram) on <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> responses and on the streamed <code class="docutils literal notranslate"><span class="pre">transcript.text.done</span></code> event. Audio long enough to be transcribed in chunks returns none.</p></li>
 </ul>
@@ -1171,6 +1185,7 @@ request builder; explicit <code class="docutils literal notranslate"><span class
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#encoder-compilation-on-sm120">Encoder Compilation on SM120</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 </ul>
@@ -1215,7 +1230,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 27, 2026.
+  Last updated on Dec 29, 2026.
   <br/>
 </p>
   </div>

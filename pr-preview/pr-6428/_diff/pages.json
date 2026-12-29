@@ -1,12 +1,50 @@
 {
   "changed": [
     {
+      "page": "cookbook/auk.html",
+      "title": "AuK",
+      "added": 39,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/minicpm_o.html",
+      "title": "MiniCPM-o",
+      "added": 77,
+      "removed": 0
+    },
+    {
       "page": "cookbook/nemotron_voicechat.html",
       "title": "NemotronLabs VoiceChat",
-      "added": 26,
-      "removed": 5
+      "added": 30,
+      "removed": 8
+    },
+    {
+      "page": "developer_reference/ci_labels.html",
+      "title": "CI Workflows and Labels",
+      "added": 8,
+      "removed": 2
+    },
+    {
+      "page": "developer_reference/full_duplex_guide.html",
+      "title": "Full-Duplex Guide",
+      "added": 5,
+      "removed": 1
+    },
+    {
+      "page": "developer_reference/omni_offline_bench.html",
+      "title": "MiniCPM-o offline benchmark runbook",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "developer_reference/sections/benchmarks_and_profiling.html",
+      "title": "Benchmarks & Profiling",
+      "added": 1,
+      "removed": 0
     }
   ],
-  "added": [],
+  "added": [
+    "developer_reference/full_duplex_bench_v3.html"
+  ],
   "removed": []
 }
