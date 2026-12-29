@@ -1,5 +1,5 @@
 // A dsh plugin for what the SDK protocol cannot do: put words into the turn that runs, end a turn with
-// all it started, and tell what still runs. It answers on a Unix socket, one JSON object a line:
+// all it started, and tell what still runs. It answers on a Unix socket or a Windows named pipe, one JSON object a line:
 //
 //   {"method": "steer", "sessionId", "text"}  -> {"ok": true}; refused when no turn runs: the host prompts instead
 //   {"method": "cancel", "sessionId"}         -> {"cancelling": true}, then {"ok": true} once all work has ended
@@ -15,10 +15,11 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { createServer } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { protectWindows, windowsTools } from './windows.mjs';
 import { callKey } from './approval.mjs';
 import { createKnown } from './known.mjs';
 import { originals, recover } from './originals.mjs';
@@ -449,6 +450,13 @@ export function guardUsage(ctx) {
 }
 
 export function apply(ctx, { socket: path, home, computer, browserLabels }) {
+  const windows = process.platform === 'win32';
+  let token;
+  if (windows) {
+    const auth = JSON.parse(readFileSync(new URL('./pipe.json', import.meta.url), 'utf8'));
+    if (!auth.Token || auth.Path !== path || computer) throw Error('Invalid Windows task configuration');
+    token = auth.Token;
+  }
   const resetUsage = guardUsage(ctx);
   const history = promptHistory();
   // whys tells the model why the app refused one call of a tool.
@@ -479,6 +487,10 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
   function select(agent) {
     release?.();
     release = undefined;
+    if (windows) {
+      release = agent.ctx.tools.restrict({ allow: [...windowsTools] });
+      return;
+    }
     if (mode === 'normal') return;
     const allow = [turn.app ? 'voxt_computer' : 'voxt_browser', 'read', 'write', 'edit', 'glob', 'grep', 'ask_user_question'];
     release = agent.ctx.tools.restrict({ allow });
@@ -491,7 +503,9 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
     }
   });
   const cwd = process.cwd();
-  if (process.platform === 'darwin') {
+  if (windows) {
+    protectWindows(ctx, JSON.parse(readFileSync(new URL('./private.json', import.meta.url), 'utf8')), cwd);
+  } else if (process.platform === 'darwin') {
     protect(ctx, JSON.parse(readFileSync(new URL('./private.json', import.meta.url), 'utf8')), cwd, dirname(fileURLToPath(import.meta.url)));
   }
   let failed = false;
@@ -504,7 +518,7 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
       const saved = await new Promise((resolve) => {
         pending.set(id, resolve);
         timer = setTimeout(resolve, 15000, false);
-        const params = { id, path: relative(cwd, file) };
+        const params = { id, path: relative(cwd, file).split(sep).join('/') };
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'voxt/backup', params }) + '\n');
       });
       if (!saved) {
@@ -545,10 +559,10 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
   }, { prepend: true });
   const inside = (file) => {
     const path = relative(cwd, file);
-    return path !== '..' && !path.startsWith('../');
+    return path !== '..' && !isAbsolute(path) && !path.startsWith('..' + sep);
   };
   guard(ctx, (file) => versions ? backup(file) : kept.file(file), (file) => {
-    if (!versions) return inside(file) && !relative(cwd, file).startsWith('.trash/');
+    if (!versions) return inside(file) && !relative(cwd, file).startsWith('.trash' + sep);
     if (failed) throw Error('The backup failed. Stop editing.');
     return inside(file);
   });
@@ -622,7 +636,7 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
       turn.whys.set(callKey(message.agent, message.call), text);
       return { ok: true };
     }
-    if (method === 'privacy') return { ok: process.platform === 'darwin' };
+    if (method === 'privacy') return { ok: process.platform === 'darwin' || windows };
     if (method === 'versions') {
       failed = false;
       versions = text === 'true';
@@ -671,6 +685,7 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
     createInterface({ input: socket }).on('line', async (line) => {
       const reply = await Promise.resolve().then(() => {
         const request = JSON.parse(line);
+        if (windows && request.nonce !== token) return { ok: false };
         if (request.method === 'cancel' && !socket.destroyed) socket.write('{"cancelling":true}\n');
         return answer(request);
       }).catch((error) => ({ ok: false, error: String(error?.message ?? error) }));

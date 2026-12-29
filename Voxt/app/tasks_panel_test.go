@@ -309,7 +309,7 @@ func TestTaskPanelPermission(t *testing.T) {
 	run := (*r.runs)[0]
 	run.did = nil
 	r.change(item, func(s *harness.Snapshot) {
-		s.State, s.Asks = harness.Asking, []harness.Ask{{ID: "1", Step: harness.Step{ID: "c1", Tool: "write", Input: `{"file_path":"` + a.homeDir + `/voxt-try.txt","content":"你好"}`}}}
+		s.State, s.Asks = harness.Asking, []harness.Ask{{ID: "1", Step: harness.Step{ID: "c1", Tool: "write", Input: taskWriteExample(t, a.homeDir, "voxt-try.txt", "你好")}}}
 	})
 	if view := r.view(); !view.Open || a.panel.keyed || view.Capsule.Tone != toneNeed || view.Capsule.Text != "Needs your OK" {
 		t.Fatalf("the request: open %v, keyed %v, %+v", view.Open, a.panel.keyed, view.Capsule)

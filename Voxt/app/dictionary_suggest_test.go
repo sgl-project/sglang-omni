@@ -35,7 +35,7 @@ func suggestTester(t *testing.T, suggestions ...learn.Suggestion) (*app, *ui.Tes
 func clickControl(t *testing.T, tt *ui.Tester, label string) {
 	t.Helper()
 	frames(tt)
-	if err := tt.ClickControl(label); err != nil {
+	if err := tt.ClickControl(platformText(label)); err != nil {
 		t.Fatalf("%v (labels %q)", err, tt.AccessLabels())
 	}
 	frames(tt)
@@ -45,7 +45,7 @@ func clickControl(t *testing.T, tt *ui.Tester, label string) {
 func chooseOption(t *testing.T, tt *ui.Tester, label, option string) {
 	t.Helper()
 	clickControl(t, tt, label)
-	box, _ := tt.Find(label)
+	box, _ := tt.Find(platformText(label))
 	tt.Advance(time.Second) // a wheel turn right after the page's would still scroll the page
 	for range 30 {
 		r, ok := tt.Find(option)

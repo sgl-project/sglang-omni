@@ -13,9 +13,20 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
+// A shared set of golden files covers both runtime variants on every host.
+func modelsFixtureCatalog() []models.Model {
+	catalog := models.Catalog()
+	for i, model := range catalog {
+		if model.ID == models.SpeakerDiarization {
+			catalog[i] = models.SpeakerModelOn("darwin")
+		}
+	}
+	return catalog
+}
+
 func modelsFixtureInput() modelsViewStateInput {
 	return modelsViewStateInput{
-		Catalog: models.Catalog(),
+		Catalog: modelsFixtureCatalog(),
 		Status: map[string]models.Status{
 			models.ASRAccurate:  {Installed: true, OnDisk: true, Mine: true, Users: []string{"AudioSmith"}},
 			models.VADSilero:    {Installed: true, OnDisk: true, Mine: true},
@@ -41,7 +52,7 @@ func modelsFixtureModelInput(model models.Model) modelsViewStateInput {
 		status.Users = []string{"AudioSmith"}
 	}
 	if model.Kind == models.Draft {
-		for _, parent := range models.Catalog() {
+		for _, parent := range modelsFixtureCatalog() {
 			if parent.Draft == model.ID {
 				input.Catalog = []models.Model{parent, model}
 				input.Status[parent.ID] = models.Status{Installed: true, OnDisk: true}
@@ -80,7 +91,7 @@ func modelsFixtureScenarios() []meetingFixtureScenario {
 		input.InstalledASR, input.Memory = nil, nil
 	})
 
-	for _, model := range models.Catalog() {
+	for _, model := range append(modelsFixtureCatalog(), models.SpeakerModelOn("windows")) {
 		for _, value := range []struct {
 			prefix  string
 			name    string

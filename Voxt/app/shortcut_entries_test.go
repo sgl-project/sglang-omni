@@ -144,7 +144,7 @@ func TestFeatureShortcutEditUpdatesCentralShortcuts(t *testing.T) {
 		t.Fatalf("saved %q", got)
 	}
 	for _, row := range a.shortcutsSettingsModel().Rows {
-		if row.Feature == hotkey.Transcribe && row.KeyText != "⌃⌥K" {
+		if row.Feature == hotkey.Transcribe && row.KeyText != platformText("⌃⌥K") {
 			t.Fatalf("central row after the feature-page edit = %q, want ⌃⌥K", row.KeyText)
 		}
 	}

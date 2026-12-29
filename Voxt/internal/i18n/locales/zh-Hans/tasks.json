@@ -428,5 +428,20 @@
   "Open this page in a separate background Chrome browser?": "在独立的后台 Chrome 浏览器打开这个网页？",
   "Share this page’s text and controls with your task model?": "把这个网页的文字和控件信息发给任务模型？",
   "Fill in “%s” on this page?": "填写网页上的“%s”？",
-  "Click “%s” on this page?": "要点击网页上的“%s”吗？"
+  "Click “%s” on this page?": "要点击网页上的“%s”吗？",
+  "How much free disk space does this PC have?": "这台电脑还剩多少磁盘空间？",
+  "Which five installed apps take the most space on this PC?": "这台电脑上安装的哪五个应用占用空间最多？",
+  "Let the task operate apps on this PC?": "允许任务操作这台电脑上的应用？",
+  "If “Remember sign-ins” is on, Voxt saves the sign-in on this PC.": "若已开启“记住网站登录状态”，Voxt 会在这台电脑上保留登录状态",
+  "Speak a task, and Voxt works on it in a folder on this PC": "说出任务，Voxt 在这台电脑的文件夹里完成",
+  "SGLive could not capture this screen. Check Windows privacy settings and try again.": "SGLive 无法捕获此屏幕。请检查 Windows 隐私设置后重试。",
+  "Windows is waiting for you to respond to a system dialog. Answer it, then try SGLive again.": "Windows 正在等待你回应系统对话框。回应后请重试 SGLive。",
+  "DeepSeek Harness requires Windows x64.": "DeepSeek Harness 需要 64 位 Windows（x64）",
+  "DeepSeek Harness is not installed on this PC yet.": "这台电脑尚未安装 DeepSeek Harness",
+  "Draft an itinerary for three days in Beijing and save it as a text file": "帮我写一份北京三日游的行程，存成文本文件",
+  "Create a meeting agenda template and save it as agenda.md": "写一个会议议程模板，保存为 agenda.md",
+  "Make a weekly checklist and save it as a CSV file": "做一份每周任务清单，保存为 CSV 文件",
+  "Vocode reads and changes documents in the task folder without asking. Your requests, selections and the files it reads go to the selected model.\nPut only files you want to share in that folder. This Windows version cannot run commands or control apps.": "Vocode 可以直接读写任务文件夹中的文档。你的请求、选中的文字和它读取的文件内容会发给所选模型。\n请只把愿意分享的文件放在这个文件夹中。此 Windows 版本的文档任务无法运行命令或控制应用。",
+  "Voxt could not verify its private DeepSeek Harness. Check the task runtime folder.": "Voxt 无法验证专用的 DeepSeek Harness。请检查任务运行时文件夹。",
+  "Install DeepSeek Harness %s for Voxt only (%d MB) to work with documents on Windows.": "为 Voxt 单独安装 DeepSeek Harness %s（%d MB），即可在 Windows 上处理文档"
 }

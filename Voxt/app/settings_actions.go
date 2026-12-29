@@ -47,6 +47,7 @@ type settingsMeetingActions interface {
 	setMeetingLanguage(code string)
 	setMeetingSpeakers(when string)
 	downloadMeetingSpeakerModel()
+	setVoiceMatching(enabled bool)
 	setMeetingLLM(languageModelID string)
 }
 

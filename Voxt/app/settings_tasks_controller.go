@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -32,7 +31,7 @@ func (a *app) tasksBusy() bool {
 // other one of DeepSeek Harness and SGLive.
 // shortcut: one agreement is kept, so going back asks again; keep two if people switch often.
 func (a *app) recheckTaskTold() {
-	if f := a.prefs.Features; f.TaskTold && f.TaskToldSGLive != a.tasks.sglive {
+	if f := a.prefs.Features; f.TaskTold && (f.TaskToldSGLive != a.tasks.sglive || f.TaskToldDocuments != a.documentTasks) {
 		a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = false })
 	}
 }
@@ -54,6 +53,12 @@ func (a *app) tasksSettingsModel() settingsTasksViewState {
 		Feature: hotkey.Task, Features: a.prefs.Features, HotkeysInstalled: a.hotkeys.Installed, Recording: a.keyRec.keyRecording,
 	})
 	state.Busy = a.tasksBusy()
+	if a.documentTasks {
+		state.Documents = true
+		state.Computer, state.RememberMail, state.Chrome = false, false, false
+		state.Permission, state.Permissions = "", nil
+		state.PermissionNote = translator.T("Only files in the task folder are available. Commands, browsers and app control are off.")
+	}
 	if state.Computer {
 		setup := a.computerSetup
 		state.Setup = &setup
@@ -75,7 +80,7 @@ func (a *app) chooseTasksFolder() {
 	chooseFolder(a, i18n.T("Choose the task folder"), i18n.T("Choose"), func(dir string) {
 		// Tasks that ask still write in their folder without asking: not all
 		// of the home.
-		if rel, err := filepath.Rel(dir, a.homeDir); err != nil || rel != ".." && !strings.HasPrefix(rel, "../") {
+		if !taskFolderAllowed(dir, a.homeDir) {
 			a.toast(i18n.T("That folder holds your whole home folder. Choose another one."))
 			return
 		}
@@ -84,6 +89,9 @@ func (a *app) chooseTasksFolder() {
 }
 
 func (a *app) setTaskPermission(mode string) {
+	if a.documentTasks {
+		return
+	}
 	a.revokeTaskPermissions()
 	a.updateSettings(func(s *settings.Settings) { s.Features.TaskPermission = settings.TaskMode(mode) })
 }
@@ -163,7 +171,7 @@ func (s taskComputerSetup) nextAfter(previous string) string {
 func (a *app) checkTaskComputer(interactive bool) { a.probeTaskComputer(interactive, "") }
 
 func (a *app) probeTaskComputer(interactive bool, previous string) {
-	if a.computerSetup.Checking || !a.prefs.Features.TaskComputer {
+	if a.documentTasks || a.computerSetup.Checking || !a.prefs.Features.TaskComputer {
 		return
 	}
 	a.computerSetup.awaiting = ""
@@ -209,6 +217,9 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 }
 
 func (a *app) setTaskAccount(chrome bool) {
+	if a.documentTasks {
+		return
+	}
 	account := ""
 	if chrome {
 		account = settings.TaskAccountChrome
@@ -224,6 +235,9 @@ func (a *app) setTaskAccount(chrome bool) {
 }
 
 func (a *app) setTaskRememberMail(on bool) {
+	if a.documentTasks {
+		return
+	}
 	if a.tasksBusy() || a.prefs.Features.TaskRememberMail == on {
 		return
 	}
@@ -232,6 +246,9 @@ func (a *app) setTaskRememberMail(on bool) {
 }
 
 func (a *app) setTaskComputer(on bool) {
+	if a.documentTasks {
+		return
+	}
 	if a.tasksBusy() || a.prefs.Features.TaskComputer == on {
 		return
 	}

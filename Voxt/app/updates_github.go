@@ -4,7 +4,7 @@ package main
 // release build whose mygo.json has no feed cannot update itself, but it
 // can tell the user that a newer version is out. releaseUpdates is the
 // updateService of such a build (main.go): it reads GitHub's releases of
-// the repository and keeps the newest voxt-vX.Y.Z (and voxt-vX.Y.Z-beta.N
+// the repository and keeps the newest matching voxt-vX.Y.Z or voxt-win-vX.Y.Z (and voxt-vX.Y.Z-beta.N
 // or Voxt Beta's voxt-vX.Y.Z-beta.YYYYMMDD.N while Beta updates is on)
 // that is not a draft. The request carries
 // User-Agent Voxt/<version> and the ETag of the last answer, nothing
@@ -12,7 +12,7 @@ package main
 //
 // Check for Updates… (the menus, ⌘K, Settings → About) opens a dialog
 // that checks, then shows the new version's notes with Download (its
-// disk image, else its release page), says the app is up to date, or why
+// platform package, else its release page), says the app is up to date, or why
 // the check failed. Once a day, and a minute after launch when the last
 // check is older than that, a check runs in the background: a newer
 // version surfaces in the sidebar footer update button and the menu bar
@@ -43,7 +43,11 @@ import (
 
 // releasesURL lists the repository's releases, newest first; tests use
 // their server's.
-const releasesURL = "https://api.github.com/repos/sgl-project/sglang-omni/releases?per_page=30"
+const (
+	projectAPI  = "https://api.github.com/repos/sgl-project/sglang-omni"
+	projectWeb  = "https://github.com/sgl-project/sglang-omni"
+	releasesURL = projectAPI + "/releases?per_page=100"
+)
 
 // releaseTimeout bounds a check; tests shorten it.
 var releaseTimeout = 10 * time.Second
@@ -77,8 +81,8 @@ var openExternal = func(u string) { go mygo.Shell.OpenExternal(u) }
 var errRateLimited = errors.New("GitHub's rate limit reached")
 
 var (
-	releaseTag     = regexp.MustCompile(`^voxt-v(\d+\.\d+\.\d+(?:-beta\.\d+(?:\.\d+)?)?)$`)
-	releaseVersion = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+)(?:\.(\d+))?)?$`)
+	installerDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	releaseVersion  = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+)(?:\.(\d+))?)?$`)
 )
 
 // version is X.Y.Z, X.Y.Z-beta.N or Voxt Beta's X.Y.Z-beta.YYYYMMDD.N as
@@ -94,29 +98,39 @@ func parseVersion(s string) (version, bool) {
 	}
 	var v version
 	for i, p := range m[1:4] {
-		v[i], _ = strconv.Atoi(p)
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return version{}, false
+		}
+		v[i] = n
 	}
 	if m[4] == "" {
 		v[3] = 1
 	}
-	v[4], _ = strconv.Atoi(m[4])
-	v[5], _ = strconv.Atoi(m[5])
+	for i, field := range m[4:] {
+		if field != "" {
+			n, err := strconv.Atoi(field)
+			if err != nil {
+				return version{}, false
+			}
+			v[4+i] = n
+		}
+	}
 	return v, true
 }
 
-// checksReleases reports whether a build of version v without an update
-// feed checks GitHub's releases: macOS releases and betas only (the
-// repository's voxt-v* releases ship macOS disk images, not Windows
-// installers).
+// Feedless builds follow their own channel. Version counters across platforms are independent.
 func checksReleases(platform string, dev bool, v string) bool {
-	return platform == "darwin" && !dev && releaseVersion.MatchString(v)
+	_, valid := parseVersion(v)
+	return (platform == "darwin" || platform == "windows") && !dev && valid
 }
 
 // release is a version found: its notes (Markdown) and where to get it.
 type release struct {
 	Version  string
 	Notes    string
-	Download string // its disk image, else its release page
+	Download string
+	SHA256   string // Windows installer digest from the release assets
 }
 
 // ghRelease is a release as GitHub's API lists it.
@@ -127,14 +141,21 @@ type ghRelease struct {
 	Body       string `json:"body"`
 	Page       string `json:"html_url"`
 	Assets     []struct {
-		Name string `json:"name"`
-		URL  string `json:"browser_download_url"`
+		Name   string `json:"name"`
+		URL    string `json:"browser_download_url"`
+		Digest string `json:"digest"`
 	} `json:"assets"`
 }
 
 // fetchReleases reads the list at address; etag is the last answer's (""
 // none). An unchanged list (304) returns nil and etag.
 func fetchReleases(ctx context.Context, client *http.Client, address, agent, etag string) ([]ghRelease, string, error) {
+	return fetchProjectList[ghRelease](ctx, client, address, agent, etag, maxReleases)
+}
+
+// fetchProjectList shares conditional requests, size limits and rate
+// handling between release checks and the user-opened activity panel.
+func fetchProjectList[T any](ctx context.Context, client *http.Client, address, agent, etag string, limit int64) ([]T, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, etag, err
@@ -157,41 +178,80 @@ func fetchReleases(ctx context.Context, client *http.Client, address, agent, eta
 	case resp.StatusCode/100 != 2:
 		return nil, etag, fmt.Errorf("GitHub answered HTTP %d", resp.StatusCode)
 	}
-	var list []ghRelease
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxReleases)).Decode(&list); err != nil {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, etag, err
+	}
+	if int64(len(body)) > limit {
+		return nil, etag, fmt.Errorf("GitHub response exceeds %d bytes", limit)
+	}
+	var list []T
+	if err := json.Unmarshal(body, &list); err != nil {
 		return nil, etag, fmt.Errorf("GitHub's answer: %w", err)
 	}
 	if list == nil {
-		list = []ghRelease{} // null: no release, still an answer
+		list = []T{} // null: no items, still an answer
 	}
 	return list, resp.Header.Get("ETag"), nil
 }
 
-// newestRelease is the newest Voxt release of list that is not a draft,
-// betas included when beta is.
-func newestRelease(list []ghRelease, beta bool) (release, version, bool) {
+// A tag alone is not an installer. Require the exact setup file, checksum
+// sidecar and GitHub asset digest before offering an unsigned Windows build.
+func windowsInstaller(r ghRelease, number string) (release, bool) {
+	name := "Voxt-" + number + "-windows-amd64-setup.exe"
+	prefix := projectWeb + "/releases/download/" + r.Tag + "/"
+	var digest string
+	checksum := false
+	for _, asset := range r.Assets {
+		if asset.URL != prefix+asset.Name {
+			continue
+		}
+		switch asset.Name {
+		case name:
+			if installerDigest.MatchString(asset.Digest) {
+				digest = strings.TrimPrefix(asset.Digest, "sha256:")
+			}
+		case name + ".sha256":
+			checksum = true
+		}
+	}
+	return release{Version: number, Notes: trimNotes(r.Body), Download: prefix + name, SHA256: digest}, checksum && digest != ""
+}
+
+func newestRelease(list []ghRelease, platform string, beta bool) (release, version, bool) {
 	var best release
 	var bestV version
 	found := false
+	prefix := "voxt-v"
+	if platform == "windows" {
+		prefix = "voxt-win-v"
+	} else if platform != "darwin" {
+		return best, bestV, false
+	}
 	for _, r := range list {
-		m := releaseTag.FindStringSubmatch(r.Tag)
-		if r.Draft || m == nil {
+		number, match := strings.CutPrefix(r.Tag, prefix)
+		if !match || r.Draft {
 			continue
 		}
-		v, _ := parseVersion(m[1])
-		if (r.Prerelease || v[3] == 0) && !beta {
+		v, ok := parseVersion(number)
+		if !ok || (!beta && (r.Prerelease || v[3] == 0)) || (found && slices.Compare(v[:], bestV[:]) <= 0) {
 			continue
 		}
-		if found && slices.Compare(v[:], bestV[:]) <= 0 {
-			continue
-		}
-		best, bestV, found = release{Version: m[1], Notes: trimNotes(r.Body), Download: r.Page}, v, true
-		for _, as := range r.Assets {
-			if strings.HasSuffix(as.Name, ".dmg") && strings.Contains(as.Name, m[1]) {
-				best.Download = as.URL
-				break
+		candidate := release{Version: number, Notes: trimNotes(r.Body), Download: r.Page}
+		if platform == "windows" {
+			candidate, ok = windowsInstaller(r, number)
+			if !ok {
+				continue
+			}
+		} else {
+			for _, asset := range r.Assets {
+				if asset.Name == "Voxt-"+number+"-arm64.dmg" {
+					candidate.Download = asset.URL
+					break
+				}
 			}
 		}
+		best, bestV, found = candidate, v, true
 	}
 	return best, bestV, found
 }
@@ -209,11 +269,12 @@ func trimNotes(s string) string {
 // releaseUpdates is the updateService of a release build without an
 // update feed.
 type releaseUpdates struct {
-	store   settings.Service
-	url     string
-	version string // the running one
-	open    func() // CheckNow: the app's dialog (main thread)
-	bgCheck func() // CheckBackground: non-dialog check (main thread)
+	platform string
+	store    settings.Service
+	url      string
+	version  string // the running one
+	open     func() // CheckNow: the app's dialog (main thread)
+	bgCheck  func() // CheckBackground: non-dialog check (main thread)
 
 	mu      sync.Mutex
 	pre     bool        // SetPrereleases
@@ -222,8 +283,8 @@ type releaseUpdates struct {
 	changes []*func()
 }
 
-func newReleaseUpdates(store settings.Service, url, version string, open func()) *releaseUpdates {
-	return &releaseUpdates{store: store, url: url, version: version, open: open}
+func newReleaseUpdates(platform string, store settings.Service, url, version string, open func()) *releaseUpdates {
+	return &releaseUpdates{platform: platform, store: store, url: url, version: version, open: open}
 }
 
 func (r *releaseUpdates) Prefs() updatePrefs {
@@ -314,7 +375,7 @@ func (r *releaseUpdates) check(ctx context.Context, client *http.Client) (releas
 		r.etag, r.list = etag, got
 		r.mu.Unlock()
 	}
-	rel, v, ok := newestRelease(list, beta)
+	rel, v, ok := newestRelease(list, r.platform, beta)
 	isNewer := ok && r.newer(v)
 	avail := ""
 	if isNewer {
@@ -357,7 +418,8 @@ func (a *app) releaseDialogModel() releaseViewState {
 	return buildReleaseViewState(i18n.CurrentTranslator(), releaseViewStateInput{
 		Available: true, RunningVersion: r.version, Done: a.relDone,
 		Newer: a.relNewer, Found: a.relFound, Err: a.relErr,
-		ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font),
+		MissingInstaller: r.platform == "windows" && a.relFound.Version == "",
+		ReadingFont:      settings.ResolveFont(a.prefs.Appearance.Font),
 	})
 }
 

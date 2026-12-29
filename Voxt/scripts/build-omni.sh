@@ -68,8 +68,9 @@ if ! bash "$NATIVE/scripts/build_runtime.sh" "$WORK/runtime" "$WORK/work" >"$log
 fi
 
 # Only what VoxtNew runs: the speech models' servers, and MLX beside them.
-servers=(qwen3_asr_server whisper_server parakeet_server sensevoice_server cohere_transcribe_server
-  nemotron_asr_server moss_transcribe_diarize_server meeting_voice_encoder)
+server_names="$(cd "$ROOT" && CGO_ENABLED=0 go run ./scripts/runtime-map -platform darwin -native "$NATIVE" -servers)"
+read -r -a servers <<< "$server_names"
+servers+=(qwen3_asr_server meeting_voice_encoder)
 rm -rf "$OUT/bin"
 mkdir -p "$OUT/bin"
 for s in "${servers[@]}"; do
@@ -104,6 +105,7 @@ if [[ "$probe" != *"--model-kind must be"* ]]; then
   echo "the staged qwen3_asr_server does not start: $probe" >&2
   exit 1
 fi
+(cd "$ROOT" && CGO_ENABLED=0 go run ./scripts/runtime-map -platform darwin -native "$NATIVE" -verify "$OUT/bin") > "$OUT/voxt-runtime.json"
 du -sh "$OUT/bin" | sed "s|^|staged |"
 echo "VOXTNEW_OMNI_RUNTIME=$OUT"
 

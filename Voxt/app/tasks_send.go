@@ -60,7 +60,7 @@ func (a *app) taskConfig(dir string, model settings.TaskModel) (harness.Config, 
 	}
 	noKey := err == nil && problem == nil && key == ""
 	if err == nil && problem == nil && !noKey {
-		if err := os.MkdirAll(cfg.Home, 0o700); err != nil { // its sessions, and nothing of the user's ~/.dsh
+		if err := harness.PrepareHome(cfg.Home); err != nil { // its sessions, and nothing of the user's ~/.dsh
 			problem = taskNotStarted(err)
 		} else if dir == own && os.MkdirAll(dir, 0o755) != nil {
 			problem = &taskFixViewState{Text: i18n.T("Could not make the folder %s.", homeShort(dir, home)), Warn: true, Progress: -1}
@@ -84,6 +84,14 @@ func (a *app) taskConfig(dir string, model settings.TaskModel) (harness.Config, 
 	}
 	cfg.Env = []string{env + "=" + key}
 	return cfg, nil
+}
+
+func (a *app) taskBrowserSettings() (bool, bool, string) {
+	if a.documentTasks {
+		return false, false, ""
+	}
+	f := a.prefs.Features
+	return f.TaskComputer, f.TaskRememberMail, f.TaskAccount
 }
 
 func configureTaskBrowser(cfg *harness.Config, enabled, remember bool, account string) {
@@ -144,7 +152,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 	target, field, home, spoken := a.tasks.target, a.tasks.field, a.tasks.home, a.tasks.spoken
 	to, selection := a.tasks.to, a.tasks.selection
 	run, id := item.run, item.snap.ID
-	computer, remember, account := a.prefs.Features.TaskComputer, a.prefs.Features.TaskRememberMail, a.prefs.Features.TaskAccount
+	computer, remember, account := a.taskBrowserSettings()
 	rests := !item.snap.State.Busy()
 	keyVersion := a.tasks.keyVersion
 	fresh := run == nil || item.snap.State == harness.Failed || rests && item.keyVersion != keyVersion
@@ -180,7 +188,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 		var err error
 		var missingFolder bool
 		var browserProblem string
-		if rests && !item.sglive {
+		if rests && !item.sglive && !a.documentTasks {
 			browserProblem = harness.BrowserProblem(cmp.Or(string(resume), words), computer, account)
 		}
 		if bound {
@@ -414,13 +422,14 @@ func (a *app) warmTask() {
 	if a.tasks.warm != nil || a.tasks.missing || a.tasks.noKey || a.quitting || a.taskModelProblem(nil) != nil {
 		return
 	}
-	computer, remember, account := a.prefs.Features.TaskComputer, a.prefs.Features.TaskRememberMail, a.prefs.Features.TaskAccount
+	computer, remember, account := a.taskBrowserSettings()
 	dir, model := a.tasksDir(), a.prefs.Features.TaskModel
 	a.async(func() {
 		cfg, err := a.taskConfig(dir, model)
 		configureTaskBrowser(&cfg, computer, remember, account)
 		a.post(func() {
-			if err != nil || computer != a.prefs.Features.TaskComputer || remember != a.prefs.Features.TaskRememberMail || account != a.prefs.Features.TaskAccount || model != a.prefs.Features.TaskModel || a.taskModelProblem(nil) != nil || !a.prefs.Features.TasksOn || a.tasks.warm != nil || a.quitting {
+			currentComputer, currentRemember, currentAccount := a.taskBrowserSettings()
+			if err != nil || computer != currentComputer || remember != currentRemember || account != currentAccount || model != a.prefs.Features.TaskModel || a.taskModelProblem(nil) != nil || !a.prefs.Features.TasksOn || a.tasks.warm != nil || a.quitting {
 				return
 			}
 			a.tasks.warm, a.tasks.warmAs = a.taskRunFor(cfg), cfg

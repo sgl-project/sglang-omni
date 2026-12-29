@@ -3,6 +3,7 @@ package harness
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -20,7 +21,8 @@ func TestCompatibleModelPatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "- id: skill-filesystem\n  config: {agentsHome: "+dir+"}\n") {
+	quotedDir, _ := json.Marshal(dir)
+	if !strings.Contains(string(raw), "- id: skill-filesystem\n  config: {agentsHome: "+string(quotedDir)+"}\n") {
 		t.Fatal("task skills must use a private agents home")
 	}
 	_, data, ok := strings.Cut(string(raw), "- id: llm-pi-ai\n  config: ")
@@ -68,7 +70,7 @@ func TestModelErrorDoesNotStoreKey(t *testing.T) {
 
 func TestOptionalComputerPatch(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
-		cfg := Config{Computer: enabled, Command: []string{"/Applications/DeepSeek Harness.app" + desktopCLI}}
+		cfg := Config{Computer: enabled, Command: []string{filepath.VolumeName(t.TempDir()) + "/Applications/DeepSeek Harness.app" + desktopCLI}}
 		dir, patch, err := pluginDir(cfg)
 		if err != nil {
 			t.Fatal(err)

@@ -16,7 +16,7 @@ func (a *app) tasksShown() {
 	recheckSpace := a.tasks.setup.err == errSetupDisk
 	a.async(func() {
 		bin, err := a.harnessBinary()
-		spaceAvailable := recheckSpace && taskInstallFits(a.taskInstallDir(err), bin)
+		spaceAvailable := recheckSpace && a.taskRuntimeFits(a.taskInstallDir(err), bin)
 		noKey := err == nil && a.taskKey(model) == ""
 		a.post(func() {
 			if a.tasks.checkID == id {
@@ -69,6 +69,9 @@ func (a *app) harnessBinary() (string, error) {
 
 // A newer shared app belongs to the user. Never replace it with an older build.
 func (a *app) taskInstallDir(problem error) string {
+	if a.documentTasks {
+		return filepath.Join(a.harnessDir(), "desktop", harness.WindowsVersion)
+	}
 	if problem == harness.ErrDesktopUnknown {
 		return filepath.Join(a.harnessDir(), "desktop", harness.DesktopVersion)
 	}

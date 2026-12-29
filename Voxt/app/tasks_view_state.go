@@ -78,6 +78,7 @@ type taskDayViewState struct {
 }
 
 type tasksViewStateInput struct {
+	Documents      bool
 	PermissionHint bool
 	ModelLabel     string
 	Model, Address string
@@ -140,7 +141,11 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 		state.Settings = translator.T("%s, %s", state.Settings, in.Model+" ("+in.Address+")")
 	}
 	if state.Total == 0 {
-		for _, example := range taskExampleList(translator) {
+		examples := taskExampleList(translator)
+		if in.Documents {
+			examples = documentExamples(translator)
+		}
+		for _, example := range examples {
 			state.Examples = append(state.Examples, example.Text)
 		}
 	}

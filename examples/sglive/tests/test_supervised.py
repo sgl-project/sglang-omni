@@ -278,7 +278,9 @@ def test_a_bad_line_ends_the_start_without_showing_it(line: str) -> None:
         (["--desktop", "--native-client", "--port", "8900"], "chooses the address"),
         (
             ["--desktop", "--native-client"],
-            None if sys.platform == "darwin" else "--native-client requires macOS",
+            None
+            if sys.platform in {"darwin", "win32"}
+            else "--native-client requires macOS or Windows",
         ),
         (["--desktop", "--no-status-bar"], None),
     ],

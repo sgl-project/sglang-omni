@@ -118,8 +118,8 @@ func TestParseVersion(t *testing.T) {
 	if !checksReleases("darwin", false, "2.0.3") || !checksReleases("darwin", false, "2.0.4-beta.1") || !checksReleases("darwin", false, "2.0.4-beta.20261111.120") || checksReleases("darwin", true, "2.0.3") || checksReleases("darwin", false, "0.0.0-dev") {
 		t.Error("checksReleases")
 	}
-	if checksReleases("windows", false, "2.2.1-beta.20261210.8") || checksReleases("windows", false, "2.2.0") {
-		t.Error("Windows builds must skip the macOS GitHub release check")
+	if !checksReleases("windows", false, "2.2.1-beta.20261210.8") || !checksReleases("windows", false, "2.2.0") || checksReleases("windows", true, "2.2.0") || checksReleases("linux", false, "2.2.0") {
+		t.Error("release and development build channels")
 	}
 }
 
@@ -132,7 +132,7 @@ func TestReleaseCheck(t *testing.T) {
 	srv := &ghServer{list: todayReleases, etag: `"e1"`}
 	url := srv.start(t)
 	store := settings.NewMemory()
-	r := newReleaseUpdates(store, url, "2.0.3", nil)
+	r := newReleaseUpdates("darwin", store, url, "2.0.3", nil)
 	client := &http.Client{}
 	check := func() (release, bool, error) { return r.check(context.Background(), client) }
 
@@ -205,7 +205,7 @@ func TestReleaseCheckMergeBetas(t *testing.T) {
 	url := srv.start(t)
 	check := func(running string, beta bool) (release, bool) {
 		t.Helper()
-		r := newReleaseUpdates(settings.NewMemory(), url, running, nil)
+		r := newReleaseUpdates("darwin", settings.NewMemory(), url, running, nil)
 		r.SetPrereleases(beta)
 		rel, newer, err := r.check(context.Background(), &http.Client{})
 		if err != nil {
@@ -242,7 +242,7 @@ func TestReleaseCheckMergeBetas(t *testing.T) {
 func newReleaseApp(t *testing.T, srv *ghServer) (*app, *ui.Tester) {
 	t.Helper()
 	a, _, tt := newTestApp(t)
-	r := newReleaseUpdates(a.settings, srv.start(t), "2.0.3", a.checkReleasesNow)
+	r := newReleaseUpdates("darwin", a.settings, srv.start(t), "2.0.3", a.checkReleasesNow)
 	r.bgCheck = func() { a.post(a.checkReleasesBackground) }
 	a.upd = r
 	a.connectUpdates()
@@ -286,7 +286,7 @@ func TestReleaseDialog(t *testing.T) {
 	}
 
 	a.checkForUpdates() // the menus' and ⌘K's
-	if !has(tt, "Voxt 2.0.4 is available") || !has(tt, "You have Voxt 2.0.3.") || !has(tt, "Faster.") || !hasPrefix(tt, "Download gets it from GitHub.") {
+	if !has(tt, "Voxt 2.0.4 is available") || !has(tt, "You have Voxt 2.0.3.") || !has(tt, "Faster.") || !hasPrefix(tt, platformDownloadHint()) {
 		t.Fatalf("available: %q", firstTexts(tt))
 	}
 	click(t, tt, "Download")
@@ -339,7 +339,7 @@ func TestReleaseAutoCheck(t *testing.T) {
 	srv := &ghServer{list: newerReleases}
 	dir := t.TempDir()
 	a, _, tt := newTestAppIn(t, dir)
-	a.upd = newReleaseUpdates(a.settings, srv.start(t), "2.0.3", a.checkReleasesNow)
+	a.upd = newReleaseUpdates("darwin", a.settings, srv.start(t), "2.0.3", a.checkReleasesNow)
 	a.connectUpdates()
 	got := opened(t)
 	cards := func(a *app) []core.Notification {
@@ -373,7 +373,7 @@ func TestReleaseAutoCheck(t *testing.T) {
 	a.quit()
 	a.lib.close()
 	a, _, tt = newTestAppIn(t, dir)
-	a.upd = newReleaseUpdates(a.settings, srv.url(), "2.0.3", a.checkReleasesNow)
+	a.upd = newReleaseUpdates("darwin", a.settings, srv.url(), "2.0.3", a.checkReleasesNow)
 	a.connectUpdates()
 	a.loadUpdates()
 	a.autoCheckReleases() // still within 24 hours: no new request
@@ -410,7 +410,7 @@ func TestReleaseAutoCheck(t *testing.T) {
 	// Turning Beta updates on finds a beta; turning it off re-checks and clears
 	// the beta from the sidebar, tray and persisted settings (and hides it even
 	// if the follow-up check fails offline).
-	r := newReleaseUpdates(a.settings, srv.url(), "2.0.3", a.checkReleasesNow)
+	r := newReleaseUpdates("darwin", a.settings, srv.url(), "2.0.3", a.checkReleasesNow)
 	r.bgCheck = func() { a.post(a.checkReleasesBackground) }
 	a.upd = r
 	a.connectUpdates()
@@ -438,7 +438,7 @@ func TestReleaseAutoCheck(t *testing.T) {
 	srv.set(func(s *ghServer) { s.status = 0 })
 
 	// Back on 2.0.3: failures say nothing; off, nothing is asked.
-	a.upd = newReleaseUpdates(a.settings, srv.url(), "2.0.3", a.checkReleasesNow)
+	a.upd = newReleaseUpdates("darwin", a.settings, srv.url(), "2.0.3", a.checkReleasesNow)
 	a.connectUpdates()
 	srv.set(func(s *ghServer) { s.status = http.StatusBadGateway })
 	a.settings.Update(context.Background(), func(s *settings.Settings) { s.Updates.LastCheck = time.Time{} })
@@ -481,7 +481,7 @@ func TestReleaseAbout(t *testing.T) {
 			t.Errorf("about lacks %q: %q", s, firstTexts(tt))
 		}
 	}
-	if !hasPrefix(tt, "Voxt does not install updates itself") || has(tt, "Install updates without asking") || has(tt, "This version does not update automatically.") {
+	if !hasPrefix(tt, i18n.Platform("Voxt does not install updates itself", "Voxt checks for Windows installers on GitHub")) || has(tt, "Install updates without asking") || has(tt, "This version does not update automatically.") {
 		t.Errorf("about: %q", firstTexts(tt))
 	}
 	click(t, tt, "Check now")
@@ -521,7 +521,7 @@ func TestReleaseLive(t *testing.T) {
 	if os.Getenv("VOXTNEW_LIVE_RELEASES") == "" {
 		t.Skip("set VOXTNEW_LIVE_RELEASES=1 to ask api.github.com")
 	}
-	r := newReleaseUpdates(settings.NewMemory(), releasesURL, "2.0.3", nil)
+	r := newReleaseUpdates("darwin", settings.NewMemory(), releasesURL, "2.0.3", nil)
 	rel, newer, err := r.check(context.Background(), &http.Client{Timeout: releaseTimeout})
 	t.Logf("newest %s, newer than 2.0.3: %v, download %s, err %v", rel.Version, newer, rel.Download, err)
 	if err != nil || rel.Version == "" {

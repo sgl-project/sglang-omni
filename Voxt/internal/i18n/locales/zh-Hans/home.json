@@ -66,5 +66,7 @@
   "Per minute": "字/分钟",
   "Voxt mascot": "Voxt 吉祥物",
   "Share": "分享",
-  "Transcribe has no shortcut. Add one, or start it from the tray.": "转录还没有快捷键，可以添加一个，或从托盘开始"
+  "Transcribe has no shortcut. Add one, or start it from the tray.": "转录还没有快捷键，可以添加一个，或从托盘开始",
+  "Check microphone access in Windows Settings before recording.": "录音前请在 Windows 设置中检查麦克风权限",
+  "Voxt cannot access the microphone. Allow desktop apps to use it in Windows Settings.": "Voxt 无法使用麦克风。请在 Windows 设置中允许桌面应用访问麦克风。"
 }

@@ -94,19 +94,14 @@ func (a *app) transferOptions() transfer.Options {
 		Approved: map[string]string{}, Available: map[string]string{}}
 	for _, kind := range []local.Kind{local.ASR, local.LLM} {
 		for _, model := range a.installed(kind) {
-			windows := runtime.GOOS == "windows"
-			if windows && kind == local.ASR && model.ID != models.ASRAccurate {
-				if _, localModel := models.Lookup(model.ID); localModel {
-					continue
-				}
-			}
 			for _, feature := range []string{"transcribe", "translate", "rewrite", "meeting"} {
 				if !model.For(feature) {
 					continue
 				}
 				base := feature + "/" + string(kind) + "."
 				o.Available[base+model.ID] = model.ID
-				if windows && kind == local.ASR && model.ID == models.ASRAccurate {
+				// A native 6-bit installation always wins over the legacy 8-bit fallback.
+				if runtime.GOOS == "windows" && kind == local.ASR && model.ID == models.ASRAccurate && o.Available[base+models.ASRQwen6bit] == "" {
 					o.Available[base+models.ASRQwen6bit] = model.ID
 				}
 			}

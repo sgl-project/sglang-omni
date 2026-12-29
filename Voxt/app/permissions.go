@@ -100,7 +100,7 @@ func permissionBadge(c *ui.Context, permission permissionRowViewState) {
 
 // permissionOpen is the button to a permission's pane in System Settings.
 func permissionOpen(c *ui.Context, key string, permission permissionRowViewState, actions privacyActions) {
-	if permission.Open && ghostIconButton(c.Key(key), icons.SquareArrowRightUp, i18n.T("Open System Settings")).Label(i18n.T("Open System Settings")).Clicked() {
+	if permission.Open && ghostIconButton(c.Key(key), icons.SquareArrowRightUp, i18n.Platform("Open System Settings", "Open Windows Settings")).Label(i18n.Platform("Open System Settings", "Open Windows Settings")).Clicked() {
 		actions.openPrivacy(c.Services(), permission.SettingsURL)
 	}
 }

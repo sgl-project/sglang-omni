@@ -141,7 +141,7 @@ func buildSGLiveScreenConsent(translator *i18n.Translator, s settings.SGLive, al
 	model := s.Model
 	text := translator.T("While SGLive works, it sends this model what you say, pictures of your whole screen, and the names of buttons, windows and apps. Close anything you do not want to share.")
 	if u, err := url.Parse(model.BaseURL); err == nil && core.IsLoopback(u.Hostname()) {
-		text += " " + translator.T("This data goes to a server on this Mac.")
+		text += " " + i18n.PlatformFor(translator, "This data goes to a server on this Mac.", "This data goes to a server on this PC.")
 	}
 	asks := translator.T("SGLive can click and type in your apps, and sends most messages without asking. It asks before it pays, orders, transfers money or deletes for good, and sometimes when it is not sure, but it can miss one.")
 	if s.ApproveAll {
@@ -187,7 +187,7 @@ func buildSGLiveStatus(translator *i18n.Translator, in settingsSGLiveStateInput,
 // buildSGLivePermission is the missing permission. A start reads it again and
 // again; after that nobody does.
 func buildSGLivePermission(translator *i18n.Translator, view sgliveView) *sglivePermissionViewState {
-	state := &sglivePermissionViewState{Row: permissionRowViewState{Open: true, Status: translator.T("Check in System Settings")}}
+	state := &sglivePermissionViewState{Row: permissionRowViewState{Open: true, Status: i18n.PlatformFor(translator, "Check in System Settings", "Check in Windows Settings")}}
 	if view.Phase == sgliveStarting {
 		state.Row.Known, state.Row.Status = true, translator.T("Not allowed")
 	}

@@ -17,9 +17,11 @@ import (
 	"io"
 	"net"
 	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/historyapi"
 )
 
-// SocketName is the socket's name in the default data folder.
+// SocketName names the private socket or Windows endpoint file in the data folder.
 const SocketName = "dictionary.sock"
 
 // The ops of a request: OpImport merges a file's terms, OpNotes answers
@@ -220,7 +222,7 @@ func notes(path string, req Request, data []byte) (string, error) {
 // exchange sends req and the data after it to the app at path and
 // returns its answer; the app's error comes back as the error.
 func exchange(path string, req Request, data []byte) (reply, error) {
-	conn, err := net.Dial("unix", path)
+	conn, err := historyapi.Dial(path)
 	if err != nil {
 		return reply{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}

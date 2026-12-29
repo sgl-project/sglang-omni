@@ -18,6 +18,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/edition"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/secrets"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/transfer"
 )
@@ -152,7 +153,7 @@ func parse(argv []string) (args, error) {
 
 func clientName(name string) bool {
 	n := strings.TrimSuffix(strings.ToLower(name), ".exe")
-	return n == "voxt" || n == "voxtnew" || n == "voxt-sync-app"
+	return n == "voxt" || n == "voxtnew" || n == "voxt preview" || n == "voxtpreview" || n == "voxt-sync-app"
 }
 
 func defaultDB() (string, string, error) {
@@ -160,7 +161,7 @@ func defaultDB() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	def := filepath.Join(root, "VoxtNew")
+	def := filepath.Join(root, edition.Profile)
 	dir := datadir.ReadLocation(def).Dir
 	if dir == "" {
 		dir = def

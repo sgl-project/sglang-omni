@@ -14,7 +14,7 @@ import (
 
 func TestMeetingLiveSpeakersIndependentOfFinalLabels(t *testing.T) {
 	if !liveSpeakersOn(runtime.GOOS) {
-		t.Skip("live speaker labels run on macOS only (TestMeetingSpeakersOnWindows)")
+		t.Skip("no speaker backend on this platform (TestMeetingSpeakersOnWindows)")
 	}
 	a, _, _ := newTestApp(t)
 	seedModels(t, a, models.SpeakerDiarization)

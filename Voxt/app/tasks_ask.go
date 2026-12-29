@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
@@ -267,12 +268,13 @@ func taskRunsPath(path, dir, home string) bool {
 }
 
 func taskRunsOne(path string, homes []string) bool {
-	lower := strings.ToLower(path)
-	if strings.Contains(lower, "/.git/hooks/") || strings.HasSuffix(lower, "/.git/config") {
+	lower := strings.ToLower(filepath.ToSlash(path))
+	fromRoot := strings.TrimPrefix(lower, strings.ToLower(filepath.ToSlash(filepath.VolumeName(path))))
+	if taskSystemPath(path, fromRoot) || strings.Contains(lower, "/.git/hooks/") || strings.HasSuffix(lower, "/.git/config") {
 		return true
 	}
 	for _, root := range taskRunsRoots {
-		if strings.HasPrefix(lower, root) {
+		if strings.HasPrefix(fromRoot, root) {
 			return true
 		}
 	}
@@ -281,7 +283,7 @@ func taskRunsOne(path string, homes []string) bool {
 		return true
 	}
 	for _, home := range homes {
-		rest, ok := strings.CutPrefix(lower, strings.ToLower(home)+"/")
+		rest, ok := strings.CutPrefix(lower, strings.ToLower(filepath.ToSlash(home))+"/")
 		if !ok || home == "" {
 			continue
 		}
@@ -299,7 +301,7 @@ func taskRunsOne(path string, homes []string) bool {
 func taskRealPath(path string) string {
 	rest := ""
 	for cur := filepath.Clean(path); ; cur = filepath.Dir(cur) {
-		if real, err := filepath.EvalSymlinks(cur); err == nil {
+		if real, err := foldersnap.ResolvePath(cur); err == nil {
 			return filepath.Join(real, rest)
 		}
 		if parent := filepath.Dir(cur); parent == cur {

@@ -202,7 +202,7 @@ class Settings(BaseModel):
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"
     )
     status_bar: bool = option(True, "screen", "status bar above every window")
-    large_bar: bool = option(False, "screen", "larger macOS controls and captions")
+    large_bar: bool = option(False, "screen", "larger controls and captions")
     bar_theme: Literal["light", "dark", "black"] = option(
         "dark",
         "screen",
@@ -216,7 +216,7 @@ class Settings(BaseModel):
     bar_font: Literal["serif", "system", "mono"] = option(
         "serif",
         "screen",
-        "font of the status bar on macOS: serif, system or mono (default serif)",
+        "font of the status bar: serif, system or mono (default serif)",
     )
     reply_seconds: float | None = option(
         None,
@@ -355,9 +355,9 @@ class Settings(BaseModel):
             raise ValueError(
                 "--supervised chooses the address; leave out --host --port"
             )
-        elif self.native_client and sys.platform != "darwin":
-            # Otherwise the supervisor hears that a gateway without a microphone is ready.
-            raise ValueError("--native-client requires macOS")
+        elif self.native_client and sys.platform not in {"darwin", "win32"}:
+            # Only these desktops ship both native controls and a microphone.
+            raise ValueError("--native-client requires macOS or Windows")
         else:
             return self
 

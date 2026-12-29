@@ -5,15 +5,11 @@ from __future__ import annotations
 import sys
 
 import AppKit
-
-
-def bar_font_name(arguments: list[str]) -> str:
-    name = "--bar-font"
-    return arguments[arguments.index(name) + 1] if name in arguments else "serif"
+from gateway.bar.appearance import bar_font_name, bar_scale
 
 
 FONT_NAME = bar_font_name(sys.argv)
-BAR_SCALE = 1.25 if "--large-bar" in sys.argv else 1
+BAR_SCALE = bar_scale(sys.argv)
 
 
 def bar_points(size: int) -> int:

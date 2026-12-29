@@ -378,6 +378,7 @@ public struct App: Codable, Sendable, Equatable {
 public struct TextRange: Codable, Sendable, Equatable {
     public var location: Int
     public var length: Int
+    public var field: String?
     public init(location: Int, length: Int) {
         self.location = location
         self.length = length

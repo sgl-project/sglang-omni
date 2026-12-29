@@ -14,7 +14,7 @@
 // memory. A failure is logged and never stops VoxtNew: the family is
 // optional (spec §15.2).
 //
-// Imports: settings.
+// Imports: edition, models, settings.
 package actnow
 
 import (
@@ -30,6 +30,7 @@ import (
 	fammodels "github.com/hehehai/actnowkit/models"
 	"github.com/hehehai/actnowkit/registry"
 	famsettings "github.com/hehehai/actnowkit/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/edition"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -39,7 +40,7 @@ const AppID = "voxtnew"
 
 // DevBundleID names VoxtNew when it does not run from a bundle (go run,
 // tests of the app).
-const DevBundleID = "dev.hehehai.voxtnew.dev"
+const DevBundleID = edition.BundleID + ".dev"
 
 // Config is how VoxtNew joins the family.
 type Config struct {

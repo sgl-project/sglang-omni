@@ -67,6 +67,7 @@ type sgliveState struct {
 }
 
 func (a *app) useSGLive(endpoint string) {
+	a.documentTasks = false
 	link := &sgliveLink{endpoint: endpoint, turned: func(snap harness.Snapshot) {
 		a.post(func() { a.speakAnswer(snap) })
 	}}

@@ -192,6 +192,7 @@ func (a *app) navigate(path string) {
 		a.openSettings("/" + rest)
 		return
 	}
+	a.showProjectActivity(false)
 	a.settingsOpen = false
 	if path == a.router.Path() {
 		return

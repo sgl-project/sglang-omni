@@ -118,11 +118,11 @@ var windowsChords = func() map[string]string {
 // SystemShortcut names the system shortcut c takes on this computer, ""
 // for none.
 func SystemShortcut(c Chord) string {
-	return systemShortcutOn(runtime.GOOS, c)
+	return SystemShortcutOn(runtime.GOOS, c)
 }
 
-// systemShortcutOn is SystemShortcut on goos's table.
-func systemShortcutOn(goos string, c Chord) string {
+// SystemShortcutOn is SystemShortcut on goos's table.
+func SystemShortcutOn(goos string, c Chord) string {
 	// Sides do not matter to the system's shortcuts.
 	plain := Chord{Mods: map[string]string{}, Key: c.Key}
 	for f := range c.Mods {
@@ -140,7 +140,7 @@ func systemShortcutOn(goos string, c Chord) string {
 // would take copy or paste from every app. macOS keeps such a shortcut and
 // warns.
 func leftToSystem(goos string, c Chord) bool {
-	return goos == "windows" && systemShortcutOn(goos, c) == SystemEditing
+	return goos == "windows" && SystemShortcutOn(goos, c) == SystemEditing
 }
 
 // NeedsTap reports whether a hotkey works only through the helper's
@@ -209,7 +209,7 @@ func checkOn(goos string, f settings.Features) []Problem {
 			if !clash {
 				if _, fn := c.Mods[proto.ModFn]; fn && goos == "windows" {
 					out = append(out, Problem{Feature: feat, Index: i, Code: ProblemNoFn})
-				} else if sys := systemShortcutOn(goos, c); sys != "" {
+				} else if sys := SystemShortcutOn(goos, c); sys != "" {
 					out = append(out, Problem{Feature: feat, Index: i, Code: ProblemSystem, System: sys})
 				} else if Refused(c) && feat != CancelID {
 					// Cancel may be a bare key: it is only taken while a

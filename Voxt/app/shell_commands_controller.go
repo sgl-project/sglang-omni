@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/edition"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -316,7 +317,7 @@ func (a *app) toggleKeepOnTop() {
 // through it too.
 func (a *app) openURL(raw string) {
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "" && !strings.EqualFold(u.Scheme, "voxtnew")) {
+	if err != nil || (u.Scheme != "" && !strings.EqualFold(u.Scheme, edition.Scheme)) {
 		a.toast(i18n.T("Unknown link: %s", raw))
 		return
 	}

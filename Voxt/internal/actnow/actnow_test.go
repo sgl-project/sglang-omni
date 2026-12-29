@@ -13,6 +13,7 @@ import (
 	"github.com/hehehai/actnowkit/registry"
 	famsettings "github.com/hehehai/actnowkit/settings"
 	"github.com/hehehai/actnowkit/shortcuts"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/edition"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -46,9 +47,9 @@ func TestManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.App != AppID || got.Variant != family.Release || got.Name != "Voxt" || got.Version != "0.1.0-beta.1" || got.URLScheme != "voxtnew" ||
+	if got.App != AppID || got.Variant != family.Release || got.Name != edition.Name || got.Version != "0.1.0-beta.1" || got.URLScheme != edition.Scheme ||
 		got.Models == nil || got.Models.Root != fx.Hub || !slices.Equal(got.Capabilities, []string{"models.hf", "asr.local", "llm.local", "dictation"}) ||
-		got.Links["shortcuts"] != "voxtnew://settings/shortcuts" {
+		got.Links["shortcuts"] != edition.Scheme+"://settings/shortcuts" {
 		t.Errorf("manifest %+v", got)
 	}
 	type sc struct{ id, keys, trigger string }

@@ -78,23 +78,3 @@ func kindEnv(kind string) []string {
 	}
 	return env
 }
-
-// Runs reports whether this platform's runtime serves model id (true for
-// a model that is not omni's): the CUDA ones build the speech
-// recognition servers.
-func Runs(id string) bool {
-	s, ok := Lookup(id)
-	if !ok {
-		return true
-	}
-	switch s.Kind {
-	case kindQwen3ASR, kindSileroVAD, kindXASR, kindParakeet, kindSenseVoice, kindCohere, kindNemotron, kindMoss:
-		return true
-	case kindWhisper:
-		// Note (Jiaxin Deng): on CUDA, Whisper Large v3 and Small decode wrong
-		// text without a language hint (no language token); Turbo does not.
-		return id == ASRWhisperTurbo
-	default:
-		return false
-	}
-}

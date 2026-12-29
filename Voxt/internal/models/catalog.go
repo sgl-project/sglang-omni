@@ -50,6 +50,7 @@ const (
 	// CoreML: Core ML models, independent audio speaker identification
 	// (speaker.go) and voxtnew-ane on the Neural Engine (helper/Sources/VoxtNewANE).
 	CoreML Runtime = "coreml"
+	ONNX   Runtime = "onnx" // dedicated Windows speaker process, CPU only
 )
 
 // NeuralEngine reports whether m is a speech model on the Neural Engine,

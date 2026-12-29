@@ -1,16 +1,24 @@
 package local
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 )
 
-// TestInstalledServedOnly: a model the Windows runtime does not serve,
-// though on disk (another app's download), is offered for no feature.
+// All served Whisper variants are selectable. A Core ML meeting model
+// in an imported library must never appear as a CUDA provider.
 func TestInstalledServedOnly(t *testing.T) {
-	m, _ := openModels(t, models.ASRFast, models.ASRWhisperLarge)
-	if l := NewLibrary(m, Openers{}, nil).Installed(ASR); len(l) != 1 || l[0].ID != models.ASRFast {
-		t.Errorf("asr %+v", l)
+	ids := []string{models.ASRFast, models.ASRWhisperTurbo, models.ASRWhisperLarge, models.ASRWhisperSmall}
+	m, _ := openModels(t, append(ids, models.ANECohereNano)...)
+	got := NewLibrary(m, Openers{}, nil).Installed(ASR)
+	if len(got) != len(ids) {
+		t.Fatalf("unexpected models: %+v", got)
+	}
+	for _, id := range ids {
+		if !slices.ContainsFunc(got, func(m Model) bool { return m.ID == id }) {
+			t.Errorf("missing %s", id)
+		}
 	}
 }

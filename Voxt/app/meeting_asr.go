@@ -227,6 +227,5 @@ func (a *app) meetingSpeakerReady() bool {
 }
 
 // liveSpeakersOn reports whether goos can label speakers as they speak.
-// The model is Core ML's, run by a Swift program in the app bundle
-// (Resources/speaker): Windows has neither.
-func liveSpeakersOn(goos string) bool { return goos != "windows" }
+// Both packages ship a local helper speaking the same frame protocol.
+func liveSpeakersOn(goos string) bool { return goos == "darwin" || goos == "windows" }

@@ -23,23 +23,31 @@ type desktopRelease struct {
 
 // Pinned from https://download.deepseek.com/dsh-desk/feeds/mac-arm64/stable-mac.yml.
 const (
-	DownloadSize = 376408088
-	InstallSpace = 1536 << 20
+	WindowsVersion      = "0.4.0-rc.2"
+	WindowsDownloadSize = 313306880
+	WindowsInstallSpace = 2048 << 20
+	DownloadSize        = 376408088
+	InstallSpace        = 1536 << 20
 )
 
 var (
-	ErrUnsupported = errors.New("this installer requires a Mac with Apple silicon")
+	ErrUnsupported = errors.New("unsupported platform for the desktop task runtime")
 	ErrInUse       = errors.New("quit DeepSeek Harness before updating")
 	ErrDownload    = errors.New("DeepSeek Harness download failed")
 	ErrDamaged     = errors.New("DeepSeek Harness download failed verification")
 )
 
-// Runs reports whether DeepSeek Harness runs on this computer: its
-// desktop app is built for Macs with Apple silicon only.
-func Runs() bool { return runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" }
+// Runs covers the signed releases for which Voxt has a tested plugin.
+func Runs() bool {
+	return runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" ||
+		runtime.GOOS == "windows" && runtime.GOARCH == "amd64"
+}
 
-// Install adds the official app to the user's Applications folder.
+// Install adds the official app to Applications on macOS, or a private versioned directory on Windows.
 func Install(ctx context.Context, applications, previous string, progress func(done, total int64)) error {
+	if runtime.GOOS == "windows" {
+		return installWindows(ctx, applications, previous, progress)
+	}
 	if !Runs() {
 		return ErrUnsupported
 	}

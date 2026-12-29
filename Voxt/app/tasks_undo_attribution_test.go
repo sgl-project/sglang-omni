@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap/snaptest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 )
 
@@ -67,7 +68,7 @@ func TestTasksUndoOwnership(t *testing.T) {
 					must(os.Mkdir(a.tasksDir(), 0700))
 				case "alias":
 					a.prefs.Features.TaskDir = filepath.Join(t.TempDir(), "alias")
-					must(os.Symlink(dir, a.tasksDir()))
+					must(snaptest.LinkDir(dir, a.tasksDir()))
 				case "independent":
 					a.prefs.Features.TaskDir = t.TempDir()
 				}

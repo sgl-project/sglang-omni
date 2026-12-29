@@ -32,11 +32,19 @@ config.settings = config.from_command_line()
 from gateway import server
 class Listener:
     def stop(self): pass
+class StandInBar:
+    is_open = True
+    process = type("Child", (), {"poll": lambda self: None, "pid": 0})()
+    async def lock_pointer(self): return 1
+    def unlock_pointer(self, number): assert number == 1
+    def send(self, event): pass
+    def close(self): self.is_open = False
 class Page:
     def __init__(self, *arguments): pass
     def initial_pointer(self): return {}
 server.on_physical_input = lambda callback: (Listener(),)
 server.DesktopPage = Page
+server.gateway.start_bar = lambda: setattr(server.gateway, "bar", StandInBar())
 sys.exit(supervised.run())
 """
 
@@ -106,6 +114,20 @@ def main() -> None:
             sys.exit(f"{package.name} has no licence")
     start_and_end("-m", "gateway", "--client-screen")
     start_and_end("-c", DESKTOP, "--desktop", "--no-status-bar")
+    # Keep the app's exact mode in the packaging check. A client-screen
+    # gateway alone cannot catch a refused native client or failed handshake.
+    start_and_end(
+        "-c",
+        DESKTOP,
+        "--desktop",
+        "--native-client",
+        "--executor-notes",
+        "--large-bar",
+        "--bar-font",
+        "mono",
+        "--bar-theme",
+        "black",
+    )
 
 
 if __name__ == "__main__":

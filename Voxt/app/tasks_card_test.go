@@ -6,8 +6,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -207,8 +209,10 @@ func TestTaskAskWarns(t *testing.T) {
 	if os.WriteFile(script, []byte("#!/bin/sh\n"), 0o755) != nil || os.WriteFile(plain, []byte("x"), 0o644) != nil {
 		t.Fatal("no files")
 	}
-	in := taskStateInput{Dir: "/w", Home: "/Users/u"}
+	vol := filepath.VolumeName(dir)
+	in := taskStateInput{Dir: filepath.Join(dir, "work"), Home: filepath.FromSlash(vol + "/Users/u")}
 	build := func(tool, input string) taskAskViewState {
+		input = strings.ReplaceAll(input, "/Users/u/", vol+"/Users/u/")
 		ask := harness.Ask{ID: "1", Step: harness.Step{Tool: tool, Input: input}}
 		item := &taskItem{dir: in.Dir, snap: harness.Snapshot{Asks: []harness.Ask{ask}}}
 		a := &app{homeDir: in.Home}
@@ -222,7 +226,7 @@ func TestTaskAskWarns(t *testing.T) {
 	}{
 		{"write", `"file_path":"/Users/u/Documents/a.txt","content":"x"`, false},
 		{"edit", `"file_path":"/Users/u/notes/b.md","new_string":"y"`, false},
-		{"write", `"file_path":"` + plain + `","content":"x"`, false},
+		{"write", `"file_path":"` + filepath.ToSlash(plain) + `","content":"x"`, false},
 		{"bash", `"command":"cp a ~/b"`, true},
 		{"apply_patch", `"patch":"*** a"`, true},
 		{"write", `"file_path":"/Users/u/Library/LaunchAgents/x.plist","content":"x"`, true},
@@ -230,7 +234,7 @@ func TestTaskAskWarns(t *testing.T) {
 		{"write", `"file_path":"/Users/u/code/.git/hooks/pre-commit","content":"x"`, true},
 		{"write", `"file_path":"/Users/u/go/bin/check","content":"x"`, true},
 		{"write", `"file_path":"/Users/u/.local/bin/run","content":"x"`, true},
-		{"write", `"file_path":"` + script + `","content":"x"`, true}, // already runnable
+		{"write", `"file_path":"` + filepath.ToSlash(script) + `","content":"x"`, true}, // already runnable
 	} {
 		if got := build(c.tool, "{"+c.args+`,"sandbox_permissions":"danger-full-access"}`); (got.Warning != "") != c.warns {
 			t.Errorf("%s %s: warning %q", c.tool, c.args, got.Warning)
@@ -259,11 +263,19 @@ func TestTaskRunsPathSpellings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(home, ".zshrc"), filepath.Join(docs, "notes.txt")); err != nil {
-		t.Fatal(err)
-	}
+	t.Run("file symlink", func(t *testing.T) {
+		link := filepath.Join(docs, "notes.txt")
+		err := os.Symlink(filepath.Join(home, ".zshrc"), link)
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skip("file symbolic links require Windows Developer Mode")
+		}
+		if err != nil || !taskRunsPath(link, tasks, home) {
+			t.Fatalf("startup link: %v", err)
+		}
+	})
+	vol := filepath.VolumeName(home)
 	for path, runs := range map[string]bool{
-		"/private/etc/hosts": true, "../.zshrc": true, filepath.Join(docs, "notes.txt"): true, "/library/LaunchDaemons/x.plist": true,
+		vol + "/private/etc/hosts": true, "../.zshrc": true, vol + "/library/LaunchDaemons/x.plist": true,
 		filepath.Join(home, ".ZSHRC"): true, filepath.Join(docs, "report.md"): false, "report.md": false,
 	} {
 		if got := taskRunsPath(path, tasks, home); got != runs {

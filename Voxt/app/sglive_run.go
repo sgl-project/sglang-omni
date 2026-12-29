@@ -383,7 +383,7 @@ func sgliveTroubleOf(err error) *sgliveTrouble {
 	case errors.Is(err, errSGLiveUnread):
 		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive did not start, because Voxt could not read which permissions it has. Try again.")}
 	case errors.Is(err, errSGLiveKey):
-		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive did not start, because Voxt could not read the model's key from the Keychain.")}
+		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.Platform("SGLive did not start, because Voxt could not read the model's key from the Keychain.", "SGLive did not start, because Voxt could not read the model's key from Credential Manager.")}
 	case errors.Is(err, sglive.ErrNotReady):
 		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive took too long to start. Try again.")}
 	case errors.Is(err, errSGLiveWasOpen):

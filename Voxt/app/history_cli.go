@@ -16,6 +16,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/edition"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/historyapi"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -45,7 +46,7 @@ func historySocketPath() string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(dir, "VoxtNew", historyapi.SocketName)
+	return filepath.Join(dir, edition.Profile, historyapi.SocketName)
 }
 
 func historyCLI(args []string, stdout, stderr io.Writer, loc *time.Location, socket string) int {

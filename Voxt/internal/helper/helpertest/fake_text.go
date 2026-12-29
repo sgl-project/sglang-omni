@@ -165,7 +165,7 @@ func (f *fake) textio(m proto.Message) {
 		}
 		res.SystemPrompt = f.opts["focus"] == "system-prompt"
 		if sel := f.opts["selection"]; sel != "" {
-			res.Selection = &proto.TextRange{Location: 0, Length: len([]rune(sel))}
+			res.Selection = &proto.TextRange{Location: 0, Length: len(utf16.Encode([]rune(sel))), Field: "fixture-selected-field"}
 		}
 		f.result(m.ID, res)
 	case proto.MethodTextSelection:

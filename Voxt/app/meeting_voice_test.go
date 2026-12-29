@@ -128,3 +128,25 @@ func TestShortVoiceReviewPages(t *testing.T) {
 		t.Fatal("cancel during individual review")
 	}
 }
+
+func TestVoiceMatchingSettingRequiresEligibleFinalPass(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.prefs.General.MainLanguage = "zh-Hans"
+	a.local = &meetingMTDLocal{provider: &meetingDiarizerFake{}}
+	if a.meetingSettingsModel().VoiceMatching != nil {
+		t.Fatal("voice matching shown without final speaker labels")
+	}
+	a.prefs.Features.Meeting.Speakers = true
+	if state := a.meetingSettingsModel(); state.VoiceMatching == nil || *state.VoiceMatching {
+		t.Fatal("eligible meeting must offer matching, off by default")
+	}
+	a.prefs.Features.Meeting.NoFinalPass = true
+	if a.meetingSettingsModel().VoiceMatching != nil {
+		t.Fatal("voice matching shown while final pass is off")
+	}
+	a.prefs.Features.Meeting.NoFinalPass = false
+	a.prefs.Features.Meeting.Lang = "ja"
+	if a.meetingSettingsModel().VoiceMatching != nil {
+		t.Fatal("voice matching shown for an unsupported language")
+	}
+}

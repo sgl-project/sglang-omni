@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from gateway.child_process import child_options
+from gateway.child_process import child_options, interpreter_options
 from gateway.config import settings
 from gateway.native_playback import Playback
 from websockets.exceptions import ConnectionClosed
@@ -27,6 +27,7 @@ STARTUP_SECONDS = 30
 STOP_SECONDS = 2
 NATIVE_CAPTURE_HELPER = settings.native_capture_helper
 NATIVE_MIC_VOICE_PROCESSING = settings.native_mic_voice_processing
+PRIVACY_SETTINGS = "Windows Settings" if sys.platform == "win32" else "System Settings"
 
 
 class NativeDesktopClient:
@@ -216,7 +217,7 @@ class NativeDesktopClient:
                 await self.capture_failed(
                     "麦克风已断开，请检查设备与系统麦克风权限。"
                     if self.chinese
-                    else "The microphone was disconnected. Check the device and the microphone permission in System Settings."
+                    else f"The microphone was disconnected. Check the device and the microphone permission in {PRIVACY_SETTINGS}."
                 )
 
     async def read_audio(self) -> None:
@@ -230,7 +231,7 @@ class NativeDesktopClient:
                 await self.capture_failed(
                     "麦克风已断开，请检查设备与系统麦克风权限。"
                     if self.chinese
-                    else "The microphone was disconnected. Check the device and the microphone permission in System Settings."
+                    else f"The microphone was disconnected. Check the device and the microphone permission in {PRIVACY_SETTINGS}."
                 )
         except ConnectionClosed:
             # Note (Jinyan): The session's final cleanup owns capture after disconnect.
@@ -259,7 +260,7 @@ class NativeDesktopClient:
             await self.capture_failed(
                 "无法打开麦克风，请检查系统麦克风权限。"
                 if self.chinese
-                else "The microphone could not be opened. Check its permission in System Settings."
+                else f"The microphone could not be opened. Check its permission in {PRIVACY_SETTINGS}."
             )
 
     async def finish_capture_failure(
@@ -319,6 +320,7 @@ class NativeDesktopClient:
             arguments = []
         elif sys.platform == "win32":
             arguments = [
+                *interpreter_options(),
                 str(Path(__file__).with_name("native_mic_windows.py")),
                 *(["--chinese"] if self.chinese else []),
             ]
@@ -486,7 +488,7 @@ class NativeDesktopClient:
                 timed_out = (
                     "麦克风启动超时，请检查系统麦克风权限后重试。"
                     if self.chinese
-                    else "The microphone took too long to start. Check its permission in System Settings and try again."
+                    else f"The microphone took too long to start. Check its permission in {PRIVACY_SETTINGS} and try again."
                 )
                 message = timed_out if isinstance(exc, TimeoutError) else str(exc)
                 try:

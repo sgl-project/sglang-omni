@@ -23,12 +23,12 @@ func TestSettingsSearchFindsRows(t *testing.T) {
 		{"zh-Hans", "菜单栏", "Voxt 显示在"},
 	} {
 		i18n.SetLocale(c.locale)
-		a.settingsForm.search = c.query
+		a.settingsForm.search = platformText(c.query)
 		if !has(tt, c.want) {
 			t.Errorf("%s %q: no %q in %q", c.locale, c.query, c.want, tt.Texts())
 		}
 	}
-	a.settingsForm.search = "Dock"
+	a.settingsForm.search = platformText("Dock")
 	if has(tt, "登录时打开") {
 		t.Errorf(`zh-Hans "Dock" shows rows that do not match: %q`, tt.Texts())
 	}

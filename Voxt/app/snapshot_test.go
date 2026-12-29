@@ -188,6 +188,11 @@ func snapshotsMain(t *testing.T, out string) {
 				save("settings-overlay-preview")
 			}
 		}
+		// SGLive names the selected preset's model, not its provider.
+		a.updateSettings(func(s *settings.Settings) { s.Features.SGLive.Model = fixtureClaude })
+		a.navigate("/settings/how-it-works")
+		save("settings-how-it-works-sglive-preset")
+
 		a.settingsOpen = false
 
 		// The shell's overlays.
@@ -248,7 +253,7 @@ func snapshotsMain(t *testing.T, out string) {
 		// the dialog's four states, the card of a background check.
 		fake := a.upd
 		srv := &ghServer{list: newerReleases}
-		a.upd = newReleaseUpdates(a.settings, srv.start(t), "2.0.3", a.checkReleasesNow)
+		a.upd = newReleaseUpdates("darwin", a.settings, srv.start(t), "2.0.3", a.checkReleasesNow)
 		a.connectUpdates()
 		a.updKnown = false
 		a.navigate("/settings/about")

@@ -60,7 +60,9 @@ func (a *app) fixTask(id, action string) {
 		a.openProviderDialog(local.LLM, taskKeyProvider)
 		a.provDlg.taskKeyOnly = true
 	case taskFixTold:
-		a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold, s.Features.TaskToldSGLive = true, a.tasks.sglive })
+		a.updateSettings(func(s *settings.Settings) {
+			s.Features.TaskTold, s.Features.TaskToldSGLive, s.Features.TaskToldDocuments = true, a.tasks.sglive, a.documentTasks
+		})
 	case taskFixFolder:
 		a.tasks.problem = nil
 		a.chooseTasksFolder()
@@ -80,6 +82,14 @@ func taskInstallFits(dir, bin string) bool {
 	}
 	free := diskFree(dir)
 	return free < 0 || free >= harness.InstallSpace
+}
+
+func (a *app) taskRuntimeFits(dir, bin string) bool {
+	if a.documentTasks {
+		free := diskFree(a.dataDir())
+		return free < 0 || free >= harness.WindowsInstallSpace
+	}
+	return taskInstallFits(dir, bin)
 }
 
 // setUpHarness installs the desktop app or updates it with explicit consent.
@@ -117,8 +127,10 @@ func (a *app) setUpHarness(action string) {
 		bin, lookupErr := a.harnessBinary()
 		var err error
 		if lookupErr == expected && ctx.Err() == nil {
-			harness.CleanInstallStaging(ctx, dir, bin)
-			if !taskInstallFits(dir, bin) {
+			if !a.documentTasks {
+				harness.CleanInstallStaging(ctx, dir, bin)
+			}
+			if !a.taskRuntimeFits(dir, bin) {
 				err = errSetupDisk
 			} else if ctx.Err() == nil {
 				err = installHarness(ctx, dir, bin, progress)
@@ -143,6 +155,9 @@ func (a *app) setUpHarness(action string) {
 func taskSendProblem(dir, own, home string) *taskFixViewState {
 	if st, err := os.Stat(dir); dir != own && (err != nil || !st.IsDir()) {
 		return &taskFixViewState{Text: i18n.T("The folder %s is not there any more.", homeShort(dir, home)), Button: i18n.T("Choose a folder…"), Action: taskFixFolder, Warn: true, Progress: -1}
+	}
+	if !taskFolderAllowed(dir, home) || !taskFolderAllowed(taskRealPath(dir), taskRealPath(home)) {
+		return &taskFixViewState{Text: i18n.T("That folder holds your whole home folder. Choose another one."), Button: i18n.T("Choose a folder…"), Action: taskFixFolder, Warn: true, Progress: -1}
 	}
 	probe := dir
 	if _, err := os.Stat(probe); err != nil {

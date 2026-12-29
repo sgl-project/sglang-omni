@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -61,7 +62,7 @@ func desktopAt(root string) (string, error) {
 		return "", err
 	}
 	bin := bundle + desktopCLI
-	if st, err := os.Lstat(bin); err != nil || !st.Mode().IsRegular() || st.Mode()&0o111 == 0 {
+	if st, err := os.Lstat(bin); err != nil || !st.Mode().IsRegular() || runtime.GOOS != "windows" && st.Mode()&0o111 == 0 {
 		return "", ErrDesktopInvalid
 	}
 	return bin, nil
@@ -84,6 +85,9 @@ func desktopVersion(bundle string) (string, error) {
 
 // VerifyDesktop runs before each launch. Polling the UI only reads the version.
 func VerifyDesktop(ctx context.Context, bin string) error {
+	if runtime.GOOS == "windows" {
+		return verifyWindowsDesktop(ctx, bin)
+	}
 	bundle, ok := strings.CutSuffix(bin, desktopCLI)
 	if !ok {
 		return ErrDesktopInvalid
@@ -109,6 +113,12 @@ func verifyBundle(ctx context.Context, bundle, version string) error {
 	return nil
 }
 
+const windowsExecutable = "DeepSeek Harness.exe"
+
+func windowsDesktop(command []string) bool {
+	return runtime.GOOS == "windows" && len(command) == 1 && filepath.IsAbs(command[0]) && filepath.Base(command[0]) == windowsExecutable
+}
+
 // desktopInvocation mirrors the pinned macOS launcher's final exec. Executing
 // the shell script inside the bundle can cause an App Management prompt even
 // for a status query. Keep the original CLI path for discovery and signature
@@ -116,6 +126,9 @@ func verifyBundle(ctx context.Context, bundle, version string) error {
 func desktopInvocation(command []string) ([]string, bool) {
 	if len(command) != 1 {
 		return command, false
+	}
+	if windowsDesktop(command) {
+		return []string{command[0], "--expose-internals", filepath.Join(filepath.Dir(command[0]), "resources", "app.asar", "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib", "cli.js")}, true
 	}
 	bundle, ok := strings.CutSuffix(command[0], desktopCLI)
 	if !ok || !filepath.IsAbs(bundle) {

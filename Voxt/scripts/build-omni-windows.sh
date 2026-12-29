@@ -40,10 +40,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$NATIVE/s
 RT="$WORK/runtime"
 rm -rf "$OUT"
 mkdir -p "$OUT/bin"
+cp -f "$RT/bin/meeting_voice_encoder.exe" "$OUT/bin/"
 cp -f "$RT/bin/qwen3_asr_server.exe" "$OUT/bin/"
 cp -f "$RT/bin/qwen3_asr_server.exe" "$OUT/bin/silero_vad_server.exe"
-servers=(whisper_server parakeet_server sensevoice_server cohere_transcribe_server
-  nemotron_asr_server moss_transcribe_diarize_server)
+# Resolve the same server set the app exposes. Fail on an unmapped new backend.
+server_names="$(cd "$ROOT" && CGO_ENABLED=0 go run ./scripts/runtime-map -platform windows -native "$NATIVE" -servers)"
+read -r -a servers <<< "$server_names"
 for server in "${servers[@]}"; do
   cp -f "$RT/bin/$server.exe" "$OUT/bin/"
 done
@@ -62,7 +64,8 @@ for server in "${servers[@]}"; do
     exit 1
   fi
 done
-if [[ -f "$RT/bin/cpu_asr_server.exe" ]]; then
+if [[ -f "$RT/bin/cpu_asr_server.exe" && -f "$RT/bin/voxtnew-speaker.exe" ]]; then
+  cp -f "$RT/bin/voxtnew-speaker.exe" "$OUT/bin/voxtnew-speaker.exe"
   cp -f "$RT/bin/cpu_asr_server.exe" "$OUT/bin/cpu_asr_server.exe"
   if [[ -f "$RT/bin/silero_vad_v5.onnx" ]]; then
     cp -f "$RT/bin/silero_vad_v5.onnx" "$OUT/bin/silero_vad_v5.onnx"
@@ -75,5 +78,6 @@ if [[ "$probe" != *"--cache-limit-mb must"* ]]; then
   echo "the staged cpu_asr_server does not start: $probe" >&2
   exit 1
 fi
+(cd "$ROOT" && CGO_ENABLED=0 go run ./scripts/runtime-map -platform windows -native "$NATIVE" -verify "$OUT/bin") > "$OUT/voxt-runtime.json"
 du -sh "$OUT" | sed "s|^|staged |"
 echo "VOXTNEW_OMNI_RUNTIME=$OUT"

@@ -60,7 +60,11 @@ if (-not $CudnnDir) {
   }
 }
 
-$mlxCommit = 'fc344c986c4169d99f76b5d95ae6b4a58a359a63'
+# Use the same reviewed revision as Metal. Read only a literal SHA, never
+# evaluate the shell script. A moved pin changes this build's cache key.
+$mlxPins = @(Select-String -LiteralPath (Join-Path $native 'scripts/build_runtime.sh') -Pattern '^mlx_commit=([0-9a-f]{40})$' -CaseSensitive)
+if ($mlxPins.Count -ne 1) { throw 'Expected one full mlx_commit in scripts/build_runtime.sh' }
+$mlxCommit = $mlxPins[0].Matches[0].Groups[1].Value
 $patches = @(Get-ChildItem "$native\scripts\mlx-patches\*.patch", "$native\scripts\mlx-patches-windows\*.patch" | Sort-Object { $_.Directory.Name }, Name)
 $hasher = [Security.Cryptography.SHA256]::Create()
 $patchBytes = [byte[]]@($patches | ForEach-Object { [IO.File]::ReadAllBytes($_.FullName) } | ForEach-Object { $_ })

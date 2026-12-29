@@ -28,6 +28,7 @@ func dshKeeps(t *testing.T, a *app, names ...string) func() []string {
 		found, _ := filepath.Glob(filepath.Join(sessions, "*", "*"))
 		for i := range found {
 			found[i], _ = filepath.Rel(sessions, found[i])
+			found[i] = filepath.ToSlash(found[i])
 		}
 		return found
 	}

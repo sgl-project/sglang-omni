@@ -242,7 +242,7 @@ func (s *Session) stopLocked() {
 			if p.baseline.Load() != nil {
 				_, scanErr = p.scan(owned)
 			}
-			_ = p.cmd.Process.Kill() // the queued stop cleans up only this turn
+			p.stopRuntime() // the queued stop cleans up only this turn
 		}
 	})
 	s.doLocked(func() {

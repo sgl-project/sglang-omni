@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/privatefile"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
@@ -38,7 +39,7 @@ func exportSnapshot(ctx context.Context, db, dst string, readKeys func(settings.
 	if err := checkSideFiles(dst); err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(filepath.Dir(dst), ".voxt-export-")
+	tmp, err := privatefile.TempDir(filepath.Dir(dst), ".voxt-export-")
 	if err != nil {
 		return err
 	}
@@ -82,6 +83,9 @@ func exportSnapshot(ctx context.Context, db, dst string, readKeys func(settings.
 		return err
 	}
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := privatefile.Seal(snap); err != nil {
 		return err
 	}
 	return os.Rename(snap, dst)

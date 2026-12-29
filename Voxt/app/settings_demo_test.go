@@ -45,7 +45,7 @@ func TestSettingsDemoActionControls(t *testing.T) {
 				frames(tester)
 			}
 			if test.scroll != "" {
-				scrollToText(tester, test.scroll)
+				scrollToText(tester, platformText(test.scroll))
 				frames(tester)
 			}
 			if test.row != "" {

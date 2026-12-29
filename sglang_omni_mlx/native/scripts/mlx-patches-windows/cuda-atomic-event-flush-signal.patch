@@ -1,0 +1,15 @@
+diff --git a/mlx/backend/cuda/event.cu b/mlx/backend/cuda/event.cu
+index aef5096..164ad6f 100644
+--- a/mlx/backend/cuda/event.cu
++++ b/mlx/backend/cuda/event.cu
+@@ -275,6 +275,10 @@ void AtomicEvent::signal(uint32_t value) {
+ 
+ void AtomicEvent::signal(cudaStream_t stream, uint32_t value) {
+   event_signal_kernel<<<1, 1, 0, stream>>>(ptr(), value);
++#ifdef _WIN32
++  // WDDM can hold the launch in a batch that nothing else flushes.
++  cudaStreamQuery(stream);
++#endif
+ }
+ 
+ void AtomicEvent::signal(Stream s, uint32_t value) {

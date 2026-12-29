@@ -22,17 +22,19 @@ type updatesViewStateInput struct {
 }
 
 type updatesViewState struct {
-	Available            bool   `json:"available"`
-	Known                bool   `json:"known"`
-	Enabled              bool   `json:"enabled"`
-	CheckOnly            bool   `json:"check_only"`
-	BundleUpdated        bool   `json:"bundle_updated"`
-	AutoCheck            bool   `json:"auto_check"`
-	AutoInstall          bool   `json:"auto_install"`
-	Beta                 bool   `json:"beta"`
-	CheckDescription     string `json:"check_description"`
-	AutomaticDescription string `json:"automatic_description"`
-	BetaNote             string `json:"beta_note"`
+	Preview              bool                      `json:"-"`
+	Activity             *projectActivityViewState `json:"activity,omitempty"`
+	Available            bool                      `json:"available"`
+	Known                bool                      `json:"known"`
+	Enabled              bool                      `json:"enabled"`
+	CheckOnly            bool                      `json:"check_only"`
+	BundleUpdated        bool                      `json:"bundle_updated"`
+	AutoCheck            bool                      `json:"auto_check"`
+	AutoInstall          bool                      `json:"auto_install"`
+	Beta                 bool                      `json:"beta"`
+	CheckDescription     string                    `json:"check_description"`
+	AutomaticDescription string                    `json:"automatic_description"`
+	BetaNote             string                    `json:"beta_note"`
 }
 
 func buildUpdatesViewState(translator *i18n.Translator, input updatesViewStateInput) updatesViewState {
@@ -47,7 +49,7 @@ func buildUpdatesViewState(translator *i18n.Translator, input updatesViewStateIn
 	switch {
 	case !input.Known:
 	case !input.Prefs.Enabled:
-		state.CheckDescription = translator.T("This copy cannot update itself because it is a development build or is in a folder Voxt cannot write to. Move Voxt to Applications.")
+		state.CheckDescription = i18n.PlatformFor(translator, "This copy cannot update itself because it is a development build or is in a folder Voxt cannot write to. Move Voxt to Applications.", "This copy cannot update itself. Check the Windows releases on GitHub.")
 	case input.Prefs.LastCheck.IsZero():
 		state.CheckDescription = translator.T("Not checked yet.")
 	default:
@@ -68,13 +70,14 @@ func buildUpdatesViewState(translator *i18n.Translator, input updatesViewStateIn
 }
 
 type releaseViewStateInput struct {
-	Available      bool
-	RunningVersion string
-	Done           bool
-	Newer          bool
-	Found          release
-	Err            error
-	ReadingFont    string
+	MissingInstaller bool
+	Available        bool
+	RunningVersion   string
+	Done             bool
+	Newer            bool
+	Found            release
+	Err              error
+	ReadingFont      string
 }
 
 type releaseViewState struct {
@@ -86,6 +89,7 @@ type releaseViewState struct {
 	ErrorText   string `json:"error_text"`
 	Notes       string `json:"notes"`
 	Download    string `json:"download"`
+	SHA256      string `json:"sha256,omitempty"`
 	ReadingFont string `json:"reading_font,omitempty"`
 }
 
@@ -99,10 +103,13 @@ func buildReleaseViewState(translator *i18n.Translator, input releaseViewStateIn
 	case input.Err != nil:
 		state.Title = translator.T("Couldn't check for updates")
 		state.ErrorText = releaseErrTextFor(translator, input.Err)
+	case input.MissingInstaller:
+		state.Title = translator.T("No matching Windows installer")
+		state.Subtitle = translator.T("GitHub has no verified Windows installer for this update channel.")
 	case input.Newer:
 		state.Title = translator.T("Voxt %s is available", input.Found.Version)
 		state.Subtitle = translator.T("You have Voxt %s.", input.RunningVersion)
-		state.Notes, state.Download = input.Found.Notes, input.Found.Download
+		state.Notes, state.Download, state.SHA256 = input.Found.Notes, input.Found.Download, input.Found.SHA256
 	default:
 		state.Title = translator.T("You're up to date")
 		state.Subtitle = translator.T("Voxt %s is the newest version.", input.RunningVersion)

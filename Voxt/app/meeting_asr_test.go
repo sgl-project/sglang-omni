@@ -379,7 +379,7 @@ func TestMeetingTrackASRWiresVADModel(t *testing.T) {
 
 func TestMeetingLiveSpeakersKeepSelectedASR(t *testing.T) {
 	if !liveSpeakersOn(runtime.GOOS) {
-		t.Skip("live speaker labels run on macOS only (TestMeetingSpeakersOnWindows)")
+		t.Skip("no speaker backend on this platform (TestMeetingSpeakersOnWindows)")
 	}
 	a, _, _ := newTestApp(t)
 	backend := &meetingGateLocal{stream: true}

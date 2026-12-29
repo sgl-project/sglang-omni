@@ -22,8 +22,8 @@ namespace whisper {
 inline constexpr int kDefaultDraftSteps = 7;
 
 struct WhisperOptions {
-  // An ISO code or an English language name; blank or unknown leaves the
-  // language token out.
+  // ISO code or English name. For multilingual checkpoints, detect the
+  // language from the first audio window if the hint is absent or unknown.
   std::string language;
   // Zero is the Swift port's default budget; each window keeps within the
   // text context.
@@ -56,6 +56,7 @@ private:
 
   // The code of the language token a language names, when there is one.
   std::optional<std::string> LanguageCode(const std::string &language) const;
+  std::string DetectLanguage(const mlx::core::array &first_window) const;
   // Text of generated ids: special and timestamp ids dropped, byte-level
   // decoded, tokenization spaces cleaned up.
   std::string DecodeText(const std::vector<int> &token_ids) const;

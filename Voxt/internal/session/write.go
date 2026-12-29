@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -181,7 +182,13 @@ func (r *run) write(raw, selection string) {
 	o := finishOpts{replace: selection != "" || r.overSelection, over: cmp.Or(selection, r.over)}
 	r.m.mu.Unlock()
 	if o.replace {
-		o.overAt = r.startRange()
+		// The selection can arrive before the initial focus reply.
+		// A card retry has no fresh focus read and must keep its original target.
+		if r.req.Text != nil {
+			o.overAt = r.req.RetryOver
+		} else if editable, _ := r.selectedAtStart(); editable {
+			o.overAt = r.startRange()
+		}
 	}
 	if r.settings.Features.ShowsCard(string(kind)) {
 		o.card = deliver.ReasonCard
@@ -199,6 +206,7 @@ func (r *run) write(raw, selection string) {
 	r.m.update(r, func(s *Snapshot) {
 		s.State, s.Selection, s.Card, s.CanSkip, s.Spoken = Composing, selection, o.card != "" && !r.req.Try, keepSpeech, raw
 		s.Typed = r.typed
+		s.OverAt = o.overAt // keep the binding even if the model fails
 		if kind == store.KindTranslate {
 			s.TargetLanguage = r.target
 		}
@@ -227,7 +235,10 @@ func (r *run) write(raw, selection string) {
 			}
 		case o.card == "":
 			r.logf("info", "the answer goes to the card: %s", res.Reason)
-			o.card, o.replace = res.Reason, false
+			o.card = res.Reason
+			// A failed preflight cannot turn a bound rewrite into a free
+			// insertion in whichever field is focused on the next click.
+			o.replace = o.overAt != nil || runtime.GOOS == "windows"
 			r.m.update(r, func(s *Snapshot) { s.Card, s.Delivery = true, res.Reason })
 		}
 		r.confirmReplace(&o)

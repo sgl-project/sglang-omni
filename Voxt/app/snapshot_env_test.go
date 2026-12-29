@@ -159,7 +159,11 @@ func testDir(t *testing.T) string {
 // overflow the 104-byte socket path limit on macOS.
 func shortTempDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "vx")
+	base := ""
+	if runtime.GOOS != "windows" && len(os.TempDir()) > 60 {
+		base = "/tmp"
+	}
+	dir, err := os.MkdirTemp(base, "vx")
 	if err != nil {
 		t.Fatal(err)
 	}

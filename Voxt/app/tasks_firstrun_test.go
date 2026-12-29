@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -128,7 +129,9 @@ func TestTasksFirstRun(t *testing.T) {
 	r.drain(func() bool { return !a.tasks.noKey })
 	// An example goes into the draft: it is not sent.
 	a.chooseTaskExample(view.Examples[1])
-	if a.tasksUI.draft != "How much free disk space does this Mac have?" || !a.tasksUI.focusDraft || r.run != nil || *a.tasksUI.draftSel != [2]int{44, 44} {
+	wantDraft := platformText("How much free disk space does this Mac have?")
+	end := len([]rune(wantDraft))
+	if a.tasksUI.draft != wantDraft || !a.tasksUI.focusDraft || r.run != nil || *a.tasksUI.draftSel != [2]int{end, end} {
 		t.Errorf("example: draft %q, sent %v, selection %v", a.tasksUI.draft, r.run, a.tasksUI.draftSel)
 	}
 	if start, end := taskExampleSelection(i18n.CurrentTranslator(), view.Examples[0]); string([]rune(view.Examples[0])[start:end]) != "Beijing" {
@@ -163,7 +166,7 @@ func TestTasksSetupProblems(t *testing.T) {
 	}{
 		{harness.ErrDownload, "Could not download DeepSeek Harness. Check the network.", "Try again"},
 		{harness.ErrDamaged, "The download of DeepSeek Harness was damaged.", "Try again"},
-		{harness.ErrUnsupported, "DeepSeek Harness does not run on this Mac.", ""},
+		{harness.ErrUnsupported, i18n.Platform("DeepSeek Harness does not run on this Mac.", "DeepSeek Harness requires Windows x64."), ""},
 		{errors.New("permission denied"), "Could not set up DeepSeek Harness.", "Try again"},
 	} {
 		a, r := newFirstRunApp(t)
@@ -285,6 +288,10 @@ func TestTasksDesktopRuntime(t *testing.T) {
 	}
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		rejectMacTaskRuntime(t, a, bin)
+		return
 	}
 	a.fixTask("", taskFixSetup) // stale action after an update
 	r.drain(func() bool { return !a.tasks.setup.busy && a.tasks.noKey })
@@ -567,6 +574,17 @@ func checkNewerDesktop(t *testing.T, system bool) {
 		return bin
 	}
 	newer := write(shared, "1.0.0")
+	if runtime.GOOS == "windows" {
+		// Check both the shared and the private install locations.
+		rejectMacTaskRuntime(t, a, newer)
+		write(shared, "unknown")
+		if _, err := a.harnessBinary(); err != harness.ErrDesktopUnknown {
+			t.Fatalf("unrecognized desktop: %v", err)
+		}
+		private := write(a.taskInstallDir(harness.ErrDesktopUnknown), harness.DesktopVersion)
+		rejectMacTaskRuntime(t, a, private)
+		return
+	}
 	if got, err := a.harnessBinary(); got != newer || err != nil {
 		t.Fatalf("newer shared desktop: %q, %v", got, err)
 	}
@@ -614,4 +632,18 @@ func checkNewerDesktop(t *testing.T, system bool) {
 		t.Fatalf("changed shared app: %v", err)
 	}
 
+}
+
+// A copied .app can have a valid plist but must never be a Windows runtime.
+func rejectMacTaskRuntime(t *testing.T, a *app, bin string) {
+	t.Helper()
+	if harness.Runs() {
+		t.Fatal("offered macOS Desktop on Windows")
+	}
+	if got, err := a.harnessBinary(); got != "" || err != harness.ErrDesktopInvalid {
+		t.Fatalf("accepted a Mac launcher: %q, %v", got, err)
+	}
+	if err := harness.VerifyDesktop(t.Context(), filepath.ToSlash(bin)); err != harness.ErrDesktopInvalid {
+		t.Fatalf("accepted an unsigned Mac bundle: %v", err)
+	}
 }

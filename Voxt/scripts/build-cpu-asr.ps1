@@ -73,6 +73,11 @@ if (-not $ServerExe) {
   throw "cpu_asr_server.exe not found under $BuildDir"
 }
 Copy-Item $ServerExe.FullName (Join-Path $BinDir "cpu_asr_server.exe") -Force
+$SpeakerExe = Get-ChildItem -Path $BuildDir -Recurse -Filter "voxtnew-speaker.exe" | Select-Object -First 1
+if (-not $SpeakerExe) {
+  throw "voxtnew-speaker.exe not found under $BuildDir"
+}
+Copy-Item $SpeakerExe.FullName (Join-Path $BinDir "voxtnew-speaker.exe") -Force
 Get-ChildItem -Path $SherpaRoot -Recurse -Filter "*.dll" | ForEach-Object {
   Copy-Item $_.FullName $BinDir -Force
 }

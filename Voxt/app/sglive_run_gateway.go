@@ -112,6 +112,9 @@ func (a *app) runGateway(ctx context.Context, start int, gateway sglive.Gateway,
 	}
 	a.sgliveHolds.follow(process)
 	defer a.sgliveHolds.follow(nil)
+	if sgliveFollowsWhenReady {
+		a.followSGLiveAgain()
+	}
 	defer context.AfterFunc(ctx, process.Stop)()
 	a.post(func() { a.sgliveOpened(start, process) })
 	if err := process.Wait(); err != nil && !errors.Is(err, sglive.ErrClosed) {
@@ -161,14 +164,14 @@ func (m sgliveMissing) Error() string { return "Voxt does not have the permissio
 func (m sgliveMissing) trouble() *sgliveTrouble {
 	name, short := sglivePermissionName(string(m))
 	return &sgliveTrouble{missing: string(m), action: actionSGLive, short: short,
-		text: i18n.T("SGLive did not start, because Voxt does not have the permission “%s”. Allow Voxt in System Settings → Privacy & Security, then try again. If that does not help, quit and reopen Voxt.", name)}
+		text: i18n.Platform("SGLive did not start, because Voxt does not have the permission “%s”. Allow Voxt in System Settings → Privacy & Security, then try again. If that does not help, quit and reopen Voxt.", "SGLive could not start without “%s”. Check Windows privacy settings and try again.", name)}
 }
 
 // sgliveWaits is the word while a start waits for a permission.
 func sgliveWaits(permission string) *sgliveTrouble {
 	name, short := sglivePermissionName(permission)
 	return &sgliveTrouble{missing: permission, action: actionSGLive, short: short,
-		text: i18n.T("SGLive needs the permission “%s”. Allow Voxt in System Settings → Privacy & Security, and SGLive goes on by itself.", name)}
+		text: i18n.Platform("SGLive needs the permission “%s”. Allow Voxt in System Settings → Privacy & Security, and SGLive goes on by itself.", "SGLive is waiting for “%s”. Check Windows privacy settings to continue.", name)}
 }
 
 // sglivePermissionName is what System Settings calls it, and that it is needed.
@@ -292,6 +295,11 @@ func (a *app) sgliveHas(ctx context.Context, gateway sglive.Gateway, name string
 		proto.PermissionAccessibility: got.Accessibility, proto.PermissionScreenRecording: got.ScreenRecording, proto.PermissionInputMonitoring: got.InputMonitoring,
 	}[name], nil
 }
+
+// sgliveFollowsWhenReady has the helper follow the gateway again once it is ready.
+// On Windows that puts Voxt's hooks before the gateway's, which it sets while it
+// starts. Tests replace it.
+var sgliveFollowsWhenReady = runtime.GOOS == "windows"
 
 // sgliveFollow has the helper follow what the running gateway holds down.
 type sgliveFollow struct {

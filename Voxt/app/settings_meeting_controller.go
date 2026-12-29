@@ -53,6 +53,10 @@ func (a *app) meetingSettingsModel() settingsMeetingViewState {
 	state := buildSettingsMeetingViewState(i18n.CurrentTranslator(), settingsMeetingStateInput{
 		SpokenAuto: session.MainLanguage(a.prefs, i18n.Locale()), Meeting: meeting, ReadyASR: readyASR, ShownASR: shownASR, AutomaticASR: automaticASR, ANE: a.meetingANEInput(), ReadyLLM: a.installed(local.LLM), CorrectionText: a.meetingUI.correction.text,
 	})
+	enabled := a.voiceModel.Load() != nil
+	if enabled || (!meeting.NoFinalPass && a.meetingMTDReady()) {
+		state.VoiceMatching = &enabled
+	}
 	state.Shortcuts = buildFeatureShortcutsViewState(i18n.CurrentTranslator(), featureShortcutStateInput{
 		Feature: hotkey.Meeting, Features: a.prefs.Features, HotkeysInstalled: a.hotkeys.Installed, Recording: a.keyRec.keyRecording,
 	})

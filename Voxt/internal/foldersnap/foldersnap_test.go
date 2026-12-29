@@ -4,10 +4,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+
 	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap/snaptest"
 )
 
 // write makes the files in dir, name by name; a name ending in "/" is a
@@ -41,13 +46,24 @@ func look(t *testing.T, dir string) Folder {
 	return folder
 }
 
+func unavailableLink(err error) bool {
+	// ERROR_PRIVILEGE_NOT_HELD on a Windows host without Developer Mode.
+	return runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314))
+}
+
 // TestDiff: each thing that happened is told once, as a user would.
 func TestDiff(t *testing.T) {
 	dir := t.TempDir()
 	at := func(name string) string { return filepath.Join(dir, name) }
 	write(t, dir, "keep.txt", "edit.txt", "delete.txt", "old-name.txt", "photo.jpg", "trashed.txt",
 		"dropped/a.txt", "dropped/b/c.txt", "misc stuff/a.txt", "misc stuff/sub/b.txt", "becomes-folder", "becomes-file/x.txt", "empty/", "sub/mode.txt")
-	must(t, os.Symlink("keep.txt", at("link")))
+	linkErr := os.Symlink("keep.txt", at("link"))
+	if unavailableLink(linkErr) {
+		// Still cover all the real file moves and the change at this name.
+		write(t, dir, "link")
+	} else {
+		must(t, linkErr)
+	}
 	then := look(t, dir)
 	if got := Diff(then, look(t, dir)); len(got) != 0 {
 		t.Fatalf("nothing happened: %+v", got)
@@ -63,8 +79,17 @@ func TestDiff(t *testing.T) {
 		must(t, os.RemoveAll(at(name)))
 	}
 	write(t, dir, "becomes-folder/y.txt", "becomes-file")
-	must(t, os.Symlink("edit.txt", at("link")))
-	must(t, os.Chmod(at("sub/mode.txt"), 0o600))
+	if linkErr == nil {
+		must(t, os.Symlink("edit.txt", at("link")))
+	} else {
+		must(t, os.WriteFile(at("link"), []byte("a different target"), 0o644))
+	}
+	if runtime.GOOS == "windows" {
+		// Windows represents only the owner-write bit through chmod.
+		must(t, os.Chmod(at("sub/mode.txt"), 0o444))
+	} else {
+		must(t, os.Chmod(at("sub/mode.txt"), 0o600))
+	}
 
 	want := []Change{
 		{"2024", New, ""}, {"becomes-file", Changed, ""}, {"becomes-folder", Changed, ""}, {"delete.txt", Deleted, ""}, {"dropped", Deleted, ""},
@@ -107,8 +132,8 @@ func TestLookHasALimit(t *testing.T) {
 func TestLookLinkedRoot(t *testing.T) {
 	dir, other := t.TempDir(), t.TempDir()
 	link := filepath.Join(t.TempDir(), "selected")
-	must(t, os.Symlink(dir, link))
-	must(t, os.Symlink(other, filepath.Join(dir, "alias")))
+	must(t, snaptest.LinkDir(dir, link))
+	must(t, snaptest.LinkDir(other, filepath.Join(dir, "alias")))
 	write(t, dir, "note.txt")
 	write(t, other, "outside.txt")
 	got := look(t, link)
@@ -116,8 +141,19 @@ func TestLookLinkedRoot(t *testing.T) {
 		t.Fatalf("linked root: %+v", got)
 	}
 	missing := filepath.Join(dir, "missing")
-	must(t, os.Symlink(filepath.Join(dir, "absent"), missing))
+	absent := filepath.Join(dir, "absent")
+	must(t, os.Mkdir(absent, 0o700))
+	must(t, snaptest.LinkDir(absent, missing))
+	must(t, os.Remove(absent))
 	if _, err := Look(missing, 10); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("broken root: %v", err)
+	}
+}
+
+func TestLinkTargetChangedWithoutTouchingTheFile(t *testing.T) {
+	before := Folder{{path: "shortcut", mode: os.ModeSymlink, link: "keep.txt"}}
+	after := Folder{{path: "shortcut", mode: os.ModeSymlink, link: "edit.txt"}}
+	if got := Diff(before, after); !slices.Equal(got, []Change{{"shortcut", Changed, ""}}) {
+		t.Fatalf("changed link: %+v", got)
 	}
 }

@@ -46,7 +46,7 @@ func (s *Session) saveFolder(dest string) error {
 	if err := separateFolders(source, dest); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dest, 0700); err != nil {
+	if err := prepareBackups(dest); err != nil {
 		return err
 	}
 	if err := separateFolders(source, dest); err != nil {
@@ -118,10 +118,10 @@ func prunePartialBackups(dir string, before time.Time) error {
 
 func removePartialBackup(path string, before time.Time) error {
 	info, err := os.Lstat(path)
-	if err != nil || info.Mode() != 0600 || !info.ModTime().Before(before) || info.Size() < 4 {
+	if err != nil || !privatePartial(path, info) || !info.ModTime().Before(before) || info.Size() < 4 {
 		return err
 	}
-	if !singleLink(info) || !ownedByMe(info) {
+	if !ownedDocument(path, info) {
 		return nil
 	}
 	f, err := os.OpenFile(path, readNoFollow, 0)
@@ -185,7 +185,7 @@ func separateFolders(source *os.Root, dest string) error {
 		return err
 	}
 	for {
-		resolved, err := filepath.EvalSymlinks(path)
+		resolved, err := foldersnap.ResolvePath(path)
 		if err == nil {
 			path = resolved
 			break
@@ -270,6 +270,9 @@ func archiveFolder(root *os.Root, archive *zip.Writer, stopped func() bool) erro
 			return err
 		}
 		defer src.Close()
+		if !backupSource(src, info) {
+			return os.ErrPermission
+		}
 		dst, err := archive.CreateHeader(header)
 		if err != nil {
 			return err

@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
@@ -159,8 +160,10 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // homeShort is path from the home folder, as ~/…
 func homeShort(path, home string) string {
-	if rest, ok := strings.CutPrefix(path, home+"/"); ok && home != "" {
-		return "~/" + rest
+	if home != "" && path != "" {
+		if rel, err := filepath.Rel(home, path); err == nil && rel != "." && filepath.IsLocal(rel) {
+			return "~/" + filepath.ToSlash(rel)
+		}
 	}
 	return path
 }

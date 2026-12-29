@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
 
 #include "common/generation.h"
@@ -187,6 +189,10 @@ WhisperTranscriber::WhisperTranscriber(
   } else {
   }
   for (const auto &[code, id] : language_ids_) {
+    if (code.empty() || id < 0 || id >= model_.config().vocabulary_size) {
+      throw std::invalid_argument("Whisper language token outside vocabulary");
+    } else {
+    }
     special_token_ids_.insert(id);
   }
 
@@ -438,6 +444,27 @@ WhisperTranscriber::WindowResult WhisperTranscriber::DecodeWithDraft(
   return result;
 }
 
+// The decoder predicts the language immediately after the start token.
+// Restrict the choice to the checkpoint's language tokens on device. The
+// probe reuses the first audio encoding and has its own short-lived caches,
+// so neither normal nor speculative decoding sees a partially filled cache.
+std::string
+WhisperTranscriber::DetectLanguage(const mx::array &first_window) const {
+  std::vector<int32_t> ids;
+  ids.reserve(language_ids_.size());
+  for (const auto &entry : language_ids_) {
+    ids.push_back(entry.second);
+  }
+  const mx::array start(&start_of_transcript_id_, {1, 1}, mx::int32);
+  std::vector<DecoderLayerCache> caches(model_.config().text_layer_count);
+  const mx::array logits = model_.Decode(start, 0, first_window, caches, 1);
+  const mx::array candidates(ids.data(), {static_cast<int>(ids.size())},
+                             mx::int32);
+  const auto scores = mx::take(mx::reshape(logits, {-1}), candidates, 0);
+  const auto choice = mx::argmax(scores).item<uint32_t>();
+  return std::next(language_ids_.begin(), choice)->first;
+}
+
 omni_common::TranscriptionResult
 WhisperTranscriber::Transcribe(const std::vector<float> &samples,
                                const WhisperOptions &options,
@@ -466,9 +493,12 @@ WhisperTranscriber::Transcribe(const std::vector<float> &samples,
   const int requested_tokens = options.max_new_tokens != 0
                                    ? options.max_new_tokens
                                    : context_length - 16;
-  const int max_new_tokens = std::max(
-      1, std::min(requested_tokens,
-                  context_length - static_cast<int>(prompt_ids.size()) - 1));
+  const bool detect_language =
+      is_multilingual_ && !result.language && !language_ids_.empty();
+  const int prompt_length =
+      static_cast<int>(prompt_ids.size()) + (detect_language ? 1 : 0);
+  const int max_new_tokens =
+      std::max(1, std::min(requested_tokens, context_length - prompt_length - 1));
 
   // Note (khazic): audio up to 30 s is one window; longer audio is cut every 30
   // s. Each window is padded with silence, or trimmed, to exactly 30 s and
@@ -507,6 +537,16 @@ WhisperTranscriber::Transcribe(const std::vector<float> &samples,
                                          : mx::concatenate(window_states, 0);
     if (cancel.load()) {
       throw omni_common::GenerationCancelled();
+    } else {
+    }
+    if (first_window == 0 && detect_language) {
+      result.language = DetectLanguage(window_states.front());
+      prompt_ids.insert(prompt_ids.begin() + 1,
+                        language_ids_.at(*result.language));
+      if (cancel.load()) {
+        throw omni_common::GenerationCancelled();
+      } else {
+      }
     } else {
     }
     const std::vector<WindowResult> windows =

@@ -119,7 +119,7 @@ func (l *tasksLocalUI) typedFor(key string) *string {
 
 func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local *tasksLocalUI) {
 	t := c.Theme()
-	topBar(c, i18n.T("Vocode"), i18n.T("Speak a task, and Voxt works on it in a folder on this Mac"), func() {
+	topBar(c, i18n.T("Vocode"), i18n.Platform("Speak a task, and Voxt works on it in a folder on this Mac", "Speak a task, and Voxt works on it in a folder on this PC"), func() {
 		if state.Total > 0 || local.query != "" {
 			if searchField(c, "tasks-search", &local.query, i18n.T("Search"), px(t, 240)).Label(i18n.T("Search tasks")).Changed() {
 				local.sent = nil

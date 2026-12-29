@@ -10,7 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,33 +38,58 @@ type Folder []entry
 // Links inside the folder are recorded, with where they point, without
 // following them.
 func Look(dir string, most int) (Folder, error) {
-	dir, err := filepath.EvalSymlinks(dir)
+	// A Windows junction used as the selected root can enumerate as an
+	// empty irregular entry through Root.FS. Follow just that selection,
+	// then pin the selected object. Descendants remain links.
+	selected, err := os.Stat(dir)
 	if err != nil {
 		return nil, err
 	}
+	resolved, err := ResolvePath(dir)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(resolved)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	pinned, err := root.Stat(".")
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(selected, pinned) {
+		return nil, os.ErrPermission
+	}
 	folder := Folder{}
-	err = filepath.WalkDir(dir, func(at string, d fs.DirEntry, err error) error {
-		if err != nil || at == dir {
+	err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil || rel == "." {
 			return err
 		}
-		rel, _ := filepath.Rel(dir, at)
 		if rel == ".trash" && d.IsDir() {
-			return filepath.SkipDir
+			return fs.SkipDir
 		}
-		if finderOwn(d.Name()) || d.Type()&^(fs.ModeDir|fs.ModeSymlink) != 0 {
+		// Go reports Windows directory junctions as irregular entries. Read
+		// only their target, never descend through them.
+		irregular := runtime.GOOS == "windows" && d.Type() == fs.ModeIrregular
+		if finderOwn(d.Name()) || !irregular && d.Type()&^(fs.ModeDir|fs.ModeSymlink) != 0 {
 			return nil
 		}
-		e := entry{path: filepath.ToSlash(rel), mode: fs.ModeDir}
+		e := entry{path: rel, mode: fs.ModeDir}
 		if !d.IsDir() {
 			info, err := d.Info()
 			if err != nil {
 				return err
 			}
 			e.mode, e.size, e.time = info.Mode(), info.Size(), info.ModTime().UnixNano()
-			if e.mode&fs.ModeSymlink != 0 {
-				if e.link, err = os.Readlink(at); err != nil {
+			if irregular || e.mode&fs.ModeSymlink != 0 {
+				if e.link, err = root.Readlink(rel); err != nil {
+					if irregular {
+						return nil // another kind of reparse point, not a readable link
+					}
 					return err
 				}
+				e.mode = e.mode&^fs.ModeIrregular | fs.ModeSymlink
 			}
 		}
 		if len(folder) == most {

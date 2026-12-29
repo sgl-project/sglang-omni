@@ -46,7 +46,7 @@ func TestTooltipsAreShort(t *testing.T) {
 	files, _ := filepath.Glob("app/*.go")
 	n := 0
 	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") || strings.Contains(file, "/onboarding") {
+		if strings.HasSuffix(file, "_test.go") || strings.HasPrefix(filepath.Base(file), "onboarding") {
 			continue
 		}
 		f, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)

@@ -19,6 +19,7 @@ from gateway.desktop.system_prompts import (
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
     windows_system_asks,
 )
+from gateway.desktop.windows_input import mark_input
 from gateway.desktop.windows_volume import set_muted, set_volume
 from gateway.executor.actions import presses_focused, risky_control, split_shortcut
 from gateway.executor.options import VIEWPORT, dump
@@ -1585,15 +1586,19 @@ class DesktopPage:
         )
 
 
+mark_input()
+
 WM_KEYDOWN = 0x0100
 WM_SYSKEYDOWN = 0x0104
+# Shift, Control and Alt. Alone they do nothing yet, and Voxt's shortcuts are held on them; macOS does not report them either.
+QUIET_KEYS = {0x10, 0x11, 0x12, *range(0xA0, 0xA6)}
 LLKHF_INJECTED = 0x10
 # Shift, Control, Alt and both Windows keys.
 MODIFIER_KEY_CODES = (0x10, 0x11, VK_MENU, 0x5B, 0x5C)
 LLMHF_INJECTED = 0x01
 # Windows promotes a touch or pen contact to mouse messages whose extra information carries this signature
 # (MI_WP_SIGNATURE in Microsoft's "System Events and Mouse Messages"). A touch or pen contact arrives flagged
-# injected, like this program's own clicks through pynput, whose extra information is 0.
+# injected, like this program's own clicks, which carry the mark of windows_input.
 MI_WP_SIGNATURE = 0xFF515700
 SIGNATURE_MASK = 0xFFFFFF00
 MOUSE_INTERRUPTS = (
@@ -1661,7 +1666,11 @@ def on_physical_input(callback) -> InputListeners:
     """Call callback(is_escape[, is_client_input]) for physical key presses, mouse clicks, taps and scrolling."""
 
     def key_filter(message: int, data) -> bool:
-        if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
+        if (
+            message in (WM_KEYDOWN, WM_SYSKEYDOWN)
+            and not data.flags & LLKHF_INJECTED
+            and data.vkCode not in QUIET_KEYS
+        ):
             is_escape = data.vkCode == 0x1B
             if is_escape and not listeners.escape_stops:
                 if not any(

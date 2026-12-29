@@ -18,6 +18,7 @@ type taskComputerSetup struct {
 }
 
 type settingsTasksViewState struct {
+	Documents      bool                        `json:"documents,omitempty"`
 	Setup          *taskComputerSetup          `json:"setup,omitempty"`
 	Chrome         bool                        `json:"chrome,omitempty"` // for sites that need the user's account
 	Shortcuts      featureShortcutsViewState   `json:"shortcuts"`

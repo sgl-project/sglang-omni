@@ -84,6 +84,7 @@ type taskItem struct {
 	resumeStarted      time.Time  // first words of this turn are a generated resume request
 	resumeTurn         int        // one-based index in turns of the original request, zero for a new task turn
 	waitingDraft       *waitingTaskDraft
+	arrival            uint64          // resolve results finishing in the same clock tick
 	unseen             bool            // a result or failure the panel hasn't shown yet
 	sleeping           <-chan struct{} // closes after idle cleanup releases this run
 	// run is nil for a task of an earlier run of Voxt, until it is said
@@ -117,9 +118,10 @@ type tasksState struct {
 	tasks         tasksModel
 	tasksUI       tasksLocalUI
 	panel         taskPanel // tasks_panel.go
-	// findHarness and newTaskRun replace internal/harness in tests.
-	findHarness func() (string, error)
-	newTaskRun  func(harness.Config) taskRun
+	// Only a Windows desktop SDK restricts a task to documents in its folder.
+	documentTasks bool
+	findHarness   func() (string, error)
+	newTaskRun    func(harness.Config) taskRun
 }
 
 // taskSelection is the text a draft takes along: selected in App, which
@@ -525,7 +527,8 @@ func (a *app) tasksPageModel(now time.Time) tasksViewState {
 	translator := i18n.CurrentTranslator()
 	f := a.prefs.Features
 	input := tasksViewStateInput{
-		PermissionHint: !f.TaskComputer || !a.computerSetup.Access,
+		Documents:      a.documentTasks,
+		PermissionHint: !a.documentTasks && (!f.TaskComputer || !a.computerSetup.Access),
 		Query:          a.tasksUI.query, Limit: a.tasksUI.shown, Sent: a.tasksUI.sent, InPanel: a.panel.overList(),
 		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, SGLive: a.tasks.sglive, Setup: a.tasks.setup,
 		Sending: a.tasks.sending, Problem: a.tasks.problem, Now: now,

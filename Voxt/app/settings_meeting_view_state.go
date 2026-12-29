@@ -32,6 +32,9 @@ type settingsMeetingViewState struct {
 	Speakers featureSelectViewState `json:"speakers"`
 	// SpeakerModel is the model that takes, while it is not installed.
 	SpeakerModel *meetingSpeakerModelViewState `json:"speaker_model,omitempty"`
+	// VoiceMatching is absent when the final pass cannot use CAM++.
+	// Its value belongs to this process only, never to synced preferences.
+	VoiceMatching *bool `json:"voice_matching,omitempty"`
 	// Spoken is the language the speech model listens for.
 	Spoken featureSelectViewState `json:"spoken"`
 }
@@ -116,9 +119,8 @@ func (state *settingsMeetingViewState) buildMeetingSpeakers(translator *i18n.Tra
 	state.buildMeetingSpeakersOn(runtime.GOOS, translator, meeting, status)
 }
 
-// buildMeetingSpeakersOn is buildMeetingSpeakers on goos: Windows cannot
-// label speakers as they speak (liveSpeakersOn), so it offers Off and
-// After, and settings brought from a Mac that label them live show Off.
+// The visible choices use a shared setting. Download details describe
+// the model shipped for this operating system.
 func (state *settingsMeetingViewState) buildMeetingSpeakersOn(goos string, translator *i18n.Translator, meeting settings.Meeting, status map[string]models.Status) {
 	labels := []string{translator.X("speakers", "Off"), translator.T("As they speak"), translator.T("After")}
 	live := liveSpeakersOn(goos)
@@ -132,7 +134,7 @@ func (state *settingsMeetingViewState) buildMeetingSpeakersOn(goos string, trans
 	case meeting.Speakers:
 		state.Speakers.Value, note = labels[2], i18n.PlatformFor(translator, "2.1 GB, on this Mac. Chinese or English only", "2.1 GB, on this PC. Chinese or English only")
 	case meeting.LiveSpeakers && live:
-		state.Speakers.Value, note = labels[1], translator.T("199 MB, on this Mac. Up to eight voices")
+		state.Speakers.Value, note = labels[1], i18n.PlatformFor(translator, "199 MB, on this Mac. Up to eight voices", "106 MB, on this PC. Up to eight voices")
 	default:
 		return
 	}

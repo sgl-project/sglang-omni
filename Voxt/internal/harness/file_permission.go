@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
 )
 
 // FilePermission is scoped to a single operation and exact path. It never
@@ -86,13 +88,13 @@ func (ask Ask) Document(home string) (file FilePermission, create bool) {
 	}
 	// A missing leaf is fine for write. Never follow a link or accept an
 	// inaccessible parent, a device, or an executable.
-	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	parent, err := foldersnap.ResolvePath(filepath.Dir(path))
 	if err != nil || parent != filepath.Dir(path) {
 		return
 	}
 	info, err := os.Lstat(path)
 	create = errors.Is(err, fs.ErrNotExist) && step.Tool == "write"
-	if !create && (err != nil || !info.Mode().IsRegular() || !singleLink(info) || !ownedByMe(info) || info.Mode().Perm()&0111 != 0) {
+	if !create && (err != nil || !info.Mode().IsRegular() || !ownedDocument(path, info) || info.Mode().Perm()&0111 != 0) {
 		return FilePermission{}, false
 	}
 	return FilePermission{step.Tool, path}, create

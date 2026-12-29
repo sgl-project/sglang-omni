@@ -216,11 +216,13 @@ func TestModelsPageSystemDictation(t *testing.T) {
 	a.dictation.SetHelper(fs) // as helperChanged does for a helper with speech.*
 	a.navigate(modelsPath)
 	frames(tt)
+	scrollSettingsToText(tt, "System dictation")
 	if !has(tt, "System dictation") || !has(tt, "Built into macOS") {
 		t.Fatalf("no dictation row: %q", tt.Texts())
 	}
 	seedModels(t, a, models.ASRFast, models.VADSilero)
 	a.dictation.SetHelper(fs) // seedModels made the services anew
+	scrollSettingsToText(tt, "System dictation")
 	if m, _ := a.featureModel(local.ASR, hotkey.Transcribe); m.ID != models.ASRFast || !has(tt, "System dictation") {
 		t.Errorf("after a download: transcribe uses %s, controls %q, %q", m.ID, tt.AccessLabels(), tt.Texts())
 	}

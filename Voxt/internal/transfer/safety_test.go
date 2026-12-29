@@ -130,16 +130,19 @@ func TestModelProjectionAndShortcuts(t *testing.T) {
 	o := Options{Platform: "windows", Sections: doc.Sections, Available: map[string]string{
 		"transcribe/asr.asr.qwen3-6bit": "asr.accurate", "asr.asr.fast": "asr.fast", "translate/llm.deepseek": "deepseek"}}
 	p := previewed(t, before, doc, o)
-	if p.Count(Skip) != 2 || option(p.After, "features.transcribe.asr") != `"asr.accurate"` ||
-		option(p.After, "features.translate.llm") != `"deepseek"` || option(p.After, "features.rewrite.llm") != "" || option(p.After, "features.meeting.asr") != "" {
+	if p.Count(Skip) != 1 || option(p.After, "features.transcribe.asr") != `"asr.accurate"` ||
+		option(p.After, "features.translate.llm") != `"deepseek"` || option(p.After, "features.rewrite.llm") != "" || option(p.After, "features.meeting.asr") != `"asr.fast"` {
 		t.Fatal("model availability", p.Changes)
 	}
-	for _, key := range []string{"Command+V", "Option+F4", "Option+Tab", "Fn", "Control+X", "Command+Control+P"} {
+	for _, key := range []string{"Command+V", "Option+F4", "Option+Tab", "Fn", "Control+X", "Command+Control+P", "Command+Y", "RightControl+Y", "Control+F4", "Command+Space", "Shift+Option+Tab", "Option+Command+ForwardDelete", "LeftOption+RightCommand+ForwardDelete", "Option+Command+Delete"} {
 		if _, ok := converted(key, "macos", "windows"); ok {
 			t.Errorf("unsafe shortcut %s", key)
 		}
 	}
 	if k, ok := converted("RightOption", "macos", "windows"); !ok || k != "RightOption" {
+		t.Fatal(k)
+	}
+	if k, ok := converted("Command+Shift+F11", "macos", "windows"); !ok || k != "Control+Shift+F11" {
 		t.Fatal(k)
 	}
 	if k, ok := converted("Command+J", "macos", "windows"); !ok || k != "Control+J" {
@@ -270,5 +273,28 @@ func checkDirectoryAlias(t *testing.T, alias, cloud string) {
 	}
 	if _, err := checkedFolder(filepath.Join(cloud, DBName), alias); !errors.Is(err, ErrFolder) {
 		t.Fatal("aliased sync folder", err)
+	}
+}
+
+func TestTransferNativeSpeech(t *testing.T) {
+	before := mustRead(t, sampleDB(t))
+	fresh := before.Clone()
+	set(t, &fresh, "features.meeting.asr", "asr.moss")
+	doc := exported(t, fresh, Source{Platform: "macos", Sections: []string{Models}})
+	for _, tc := range []struct {
+		platform, target string
+		accepted         bool
+	}{
+		{"windows", "asr.moss", true}, {"windows", "asr.xasr", true},
+		{"windows", "asr.qwen3-6bit", true}, {"windows", "asr.whisper-turbo", true},
+		{"windows", "asr.whisper-small", true}, {"windows", "asr.whisper-large", true},
+		{"windows", "asr.future", false}, {"windows", "asr.moss.draft", false},
+		{"windows", "", false}, {"macos", "asr.whisper-small", true},
+	} {
+		o := Options{Platform: tc.platform, Sections: doc.Sections, Available: map[string]string{"meeting/asr.asr.moss": tc.target}}
+		p := previewed(t, before, doc, o)
+		if got := option(p.After, "features.meeting.asr"); (got == `"`+tc.target+`"`) != tc.accepted || !tc.accepted && got != "" {
+			t.Errorf("on %s mapping to %q: %q %+v", tc.platform, tc.target, got, p.Changes)
+		}
 	}
 }

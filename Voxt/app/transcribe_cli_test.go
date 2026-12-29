@@ -122,8 +122,8 @@ func TestTranscribeCLIFailures(t *testing.T) {
 }
 
 func TestDecodeAudioReadsWAVAndRefusesText(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("afconvert is macOS's")
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		t.Skip("requires system media codecs")
 	}
 	dir := t.TempDir()
 	in := filepath.Join(dir, "a.wav")

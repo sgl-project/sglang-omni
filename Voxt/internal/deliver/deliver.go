@@ -35,6 +35,7 @@ package deliver
 import (
 	"context"
 	"errors"
+	"runtime"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -260,6 +261,13 @@ func insert(ctx context.Context, io TextIO, r Request) Result {
 	if res.Reason != ReasonNone {
 		return res
 	}
+	// A Windows UIA process and offsets alone cannot identify a browser
+	// field. Check() may probe editability before the selection is known,
+	// but neither an automatic nor a manual paste may guess a destination.
+	if runtime.GOOS == "windows" && r.Replace && (r.Over == nil || r.Over.Length <= 0 || r.Over.Field == "") {
+		res.Reason = ReasonSelectionChanged
+		return res
+	}
 	if r.Stop != nil && r.Stop.Err() != nil {
 		return failed(res, r.Stop.Err())
 	}
@@ -269,6 +277,9 @@ func insert(ctx context.Context, io TextIO, r Request) Result {
 	press := r.Press
 	if res.Moved(r.Target) {
 		press = nil // the start app's auto key, not this app's
+	}
+	if r.Replace && !r.TargetOnly && r.Over != nil && r.Over.Field != "" {
+		r.TaskField = r.Over.Field
 	}
 	p, err := io.Paste(ctx, proto.PasteParams{
 		Text: r.Text, KeepClipboard: r.KeepClipboard, RestoreDelayMS: r.RestoreDelayMS,

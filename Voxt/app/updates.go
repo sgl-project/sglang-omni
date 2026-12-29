@@ -30,6 +30,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/edition"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -112,6 +113,7 @@ type updateState struct {
 	bundleUpdated bool
 	updUI         updatesLocalUI
 	releaseState  // updates_github.go
+	projectWatch  projectActivityWatch
 }
 
 // The update's card: its ID, and the link of its action, which restarts
@@ -194,6 +196,8 @@ func (a *app) updatesSettingsModel(now time.Time) updatesViewState {
 		Available: a.upd != nil, Known: a.updKnown, Prefs: a.updPrefs,
 		BundleUpdated: a.bundleUpdated, Beta: beta, RunningVersion: a.version, Now: now,
 	})
+	state.Preview = edition.Preview
+	state.Activity = a.projectWatch.view(i18n.CurrentTranslator(), now)
 	a.updUI.autoCheck, a.updUI.autoInstall, a.updUI.beta = state.AutoCheck, state.AutoInstall, state.Beta
 	return state
 }

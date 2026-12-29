@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/privatefile"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
@@ -82,8 +84,8 @@ func TestStorageLibraryExportImport(t *testing.T) {
 		if bytes.Contains(raw, []byte("keys:portable")) != withKeys || bytes.Contains(raw, []byte("example-")) != withKeys {
 			t.Fatalf("wrong export contents with keys selected = %t", withKeys)
 		}
-		if info, err := os.Stat(file); err != nil || info.Mode().Perm()&0077 != 0 {
-			t.Fatal("library is not private")
+		if err := privatefile.Check(file); err != nil {
+			t.Fatalf("library access: %v", err)
 		}
 	}
 	file = filepath.Join(filepath.Dir(plain), "WithKeys.voxtlibrary")
@@ -105,7 +107,7 @@ func TestStorageLibraryExportImport(t *testing.T) {
 	if relaunched {
 		t.Fatal("restarted before the question")
 	}
-	click(t, tt, "Add missing API keys to this Mac’s Keychain")
+	click(t, tt, i18n.Platform("Add missing API keys to this Mac’s Keychain", "Add missing API keys to this PC’s Credential Manager"))
 	click(t, tt, "Choose file…")
 	if !relaunched {
 		t.Fatalf("did not restart to import; toasts %q", b.toasts)

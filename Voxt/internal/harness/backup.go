@@ -43,7 +43,7 @@ func openVersions(home, id string, create bool) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0022 != 0 || !ownedByMe(info) {
+	if !info.IsDir() || !safeVersionHome(home, info) {
 		return nil, os.ErrPermission
 	}
 	base, err := os.OpenRoot(home)
@@ -61,7 +61,7 @@ func openVersions(home, id string, create bool) (*os.Root, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		if !info.IsDir() || !safeVersionDir(base, name, info) {
 			return nil, os.ErrPermission
 		}
 	}
@@ -174,7 +174,7 @@ func (s *Session) saveVersion(src *os.File) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Size() > 256<<20 {
+	if !info.Mode().IsRegular() || info.Size() > 256<<20 || !backupSource(src, info) {
 		return fmt.Errorf("expected a regular file of at most 256 MiB")
 	}
 	dir, err := os.OpenRoot(s.cfg.Dir)

@@ -58,8 +58,12 @@ func updateSettingsSection(c *ui.Context, state updatesViewState, version string
 		})
 	})
 	if state.CheckOnly && state.Known && state.Enabled {
-		caption(c, i18n.T("Voxt does not install updates itself: install a new version from its disk image, or with brew upgrade --cask voxt."))
+		caption(c, i18n.Platform("Voxt does not install updates itself: install a new version from its disk image, or with brew upgrade --cask voxt.", "Voxt checks for Windows installers on GitHub. You choose when to install."))
 	}
+	if state.Preview {
+		caption(c, i18n.T("Local preview with its own library and credentials. Quit the other Voxt before using global shortcuts."))
+	}
+	projectActivitySection(c, state.Activity, actions)
 }
 
 // releaseDialog is Check for Updates…'s dialog: checking, then the new
@@ -87,7 +91,12 @@ func releaseDialog(c *ui.Context, state releaseViewState, actions releaseActions
 				}
 				markdown.View(c, state.Notes, &local.relMD)
 			}
-			caption(c, i18n.T("Download gets it from GitHub. With Homebrew, run brew upgrade --cask voxt instead."))
+			if state.SHA256 != "" {
+				caption(c, i18n.T("Check the Windows installer’s SHA-256 before opening it."))
+				ui.Text(c.Key("release-digest"), state.SHA256).Font("monospace").FontSize(px(t, fsCaption)).Selectable()
+			} else {
+				caption(c, i18n.Platform("Download gets it from GitHub. With Homebrew, run brew upgrade --cask voxt instead.", "Download gets the Windows installer from GitHub."))
+			}
 		}
 	}, func() {
 		ui.Spacer(c)

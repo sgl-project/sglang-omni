@@ -172,11 +172,11 @@ func sgliveProblem(translator *i18n.Translator, reason harness.Reason) string {
 	case reasonSGLiveScreen:
 		return translator.T("SGLive could not read or use the screen.")
 	case reasonSGLiveUnseen:
-		return translator.T("SGLive did not start, because Voxt may not record the screen. Allow Voxt in System Settings → Privacy & Security → Screen & System Audio Recording, then try again. If that does not help, quit and reopen Voxt.")
+		return i18n.PlatformFor(translator, "SGLive did not start, because Voxt may not record the screen. Allow Voxt in System Settings → Privacy & Security → Screen & System Audio Recording, then try again. If that does not help, quit and reopen Voxt.", "SGLive could not capture this screen. Check Windows privacy settings and try again.")
 	case reasonSGLiveMoved:
 		return translator.T("Another app or a system dialog is in front, so SGLive did nothing. Go back to the app where you spoke, then try again.")
 	case reasonSGLivePrompt:
-		return translator.T("macOS is asking you something in a system dialog, which only you may answer, so SGLive stopped. Answer it, then try again.")
+		return i18n.PlatformFor(translator, "macOS is asking you something in a system dialog, which only you may answer, so SGLive stopped. Answer it, then try again.", "Windows is waiting for you to respond to a system dialog. Answer it, then try SGLive again.")
 	}
 	return translator.T("SGLive could not do this request.")
 }

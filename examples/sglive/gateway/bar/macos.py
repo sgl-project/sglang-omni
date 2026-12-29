@@ -32,7 +32,9 @@ from gateway.bar.state import (
     GLASS_OPACITY,
     INPUT_LINES,
     INPUT_WIDTH,
+    LIMIT_NOTICE_SECONDS,
     MAX_TEXT_CHARACTERS,
+    text_limit_message,
     READY,
     TEXT_SIZE,
     BarView,
@@ -76,7 +78,6 @@ CLOSE_SIZE = bar_points(18)
 CLOSE_OVERHANG = bar_points(7)
 ACTION_RIGHT_INSET = CLOSE_SIZE - CLOSE_OVERHANG
 DRAG_THRESHOLD_POINTS = 4
-LIMIT_NOTICE_SECONDS = 4.0
 Frame = tuple[tuple[float, float], tuple[float, float]]
 
 
@@ -1210,11 +1211,7 @@ def main() -> None:
             brief_color = CAPSULE_INK
         place_status()
         if limit_notice_until:
-            limit_notice = (
-                f"输入不能超过 {MAX_TEXT_CHARACTERS} 字"
-                if chinese
-                else f"Max {MAX_TEXT_CHARACTERS:,} characters"
-            )
+            limit_notice = text_limit_message(chinese)
             style_button(status_button, limit_notice, None, brief_font, brief_color)
             status_button.setToolTip_(limit_notice)
             status_button.setAccessibilityLabel_(limit_notice)

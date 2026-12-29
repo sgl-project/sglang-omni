@@ -327,7 +327,6 @@
   "Choose": "选择",
   "Task folder": "任务文件夹",
   "Choose the task folder": "选择任务文件夹",
-  "That folder holds your whole home folder. Choose another one.": "这个文件夹包含了整个个人文件夹，请换一个",
   "Where tasks work and put their files.": "任务在这里做事，文件也放在这里",
   "This build does not support the Neural Engine. Meetings use the speech model.": "此版本不支持神经网络引擎，会议将使用语音识别模型",
   "Could not load the Neural Engine model (%s). Meetings use the speech model.": "无法加载神经网络引擎模型（%s），会议将使用语音识别模型",
@@ -632,5 +631,17 @@
   "Each session keeps its own card and conversation. The session row on the card, the Rewrite card included, switches sessions, adds one with +, deletes the current one with × and renames one on a double-click; the tray lists them too. Keep a history, in History and storage, keeps sessions and their titles after a restart.": "每个会话有独立的卡片和对话。在卡片的会话行里可以切换会话，用 + 新建，用 × 删除当前会话，双击改名，托盘里也能找到。打开“历史与存储”里的“保存历史”后，重启仍会保留。",
   "Keep each card’s conversation in the tray and taskbar": "在托盘和任务栏里保留每张卡片的对话",
   "After the meeting is more accurate, and the summary comes about a minute later. Both run on this PC": "会后区分更准确，但总结大约晚一分钟。两种都在这台电脑上运行",
-  "2.1 GB, on this PC. Chinese or English only": "2.1 GB，在这台电脑上运行。只支持中文或英文"
+  "2.1 GB, on this PC. Chinese or English only": "2.1 GB，在这台电脑上运行。只支持中文或英文",
+  "106 MB, on this PC. Up to eight voices": "106 MB，在这台电脑上运行。最多区分八个人的声音",
+  "Match voices within each meeting": "在同一场会议内比对声纹",
+  "Uses a local CAM++ model for the final pass. Enable only with permission. Resets when Voxt quits.": "会后使用本地 CAM++ 模型比对。请在获得许可后开启。退出 Voxt 后自动关闭。",
+  "Use Right Alt with one hand. If your keyboard uses AltGr for typing, choose another shortcut.": "右 Alt 可单手操作。如果键盘需要用 AltGr 输入字符，请换用其他快捷键。",
+  "Use Right Win if your keyboard has one and you need Right Alt for typing.": "如果键盘有右 Win 键，且你需要用右 Alt 输入字符，可以选择右 Win",
+  "Windows cannot detect the fn key. Choose another shortcut.": "Windows 无法检测 fn 键。请选择其他快捷键。",
+  "Press the mouse wheel to transcribe. Assign new shortcuts for actions that use fn.": "按下鼠标滚轮即可转录。请为用到 fn 的操作重新设置快捷键。",
+  "Keep the sign-ins you make in the task browser in separate Chrome profiles on this PC, one for each site. Each task still asks for access. Turning this off stops reuse without deleting saved data.": "把你在任务浏览器中登录的状态保留在这台电脑上，每个网站使用一个独立的 Chrome 配置。每次任务仍需授权。关闭后停止复用，已保存的数据不会删除。",
+  "This data goes to a server on this PC.": "这些数据会发送给这台电脑上的服务器",
+  "No LLM service is ready that SGLive can use. Add one with an API key and an https address, or a server on this PC. ChatGPT sign-in does not work here.": "没有 SGLive 可用的 LLM 服务。请添加配有 API Key 和 https 地址的服务，或这台电脑上的服务器。此处不支持 ChatGPT 登录。",
+  "Check in Windows Settings": "请在 Windows 设置中查看",
+  "Only files in the task folder are available. Commands, browsers and app control are off.": "只能读写任务文件夹内的文件。无法执行命令、浏览网页或操作其他应用。"
 }

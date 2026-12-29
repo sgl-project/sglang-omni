@@ -7,21 +7,26 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
 )
 
 // The SDK plugin and Voxt's own backup reader must agree. Keep these
 // independent of the task directory and the user's write approval setting.
 func privatePaths() ([]string, error) {
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		return nil, nil
 	}
 	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) || filepath.Clean(home) == "/" {
+	if err != nil || !filepath.IsAbs(home) || filepath.Clean(home) == filepath.Dir(home) {
 		return nil, errors.New("cannot determine the task user's home")
 	}
-	home, err = filepath.EvalSymlinks(home)
+	home, err = foldersnap.ResolvePath(home)
 	if err != nil {
 		return nil, err
+	}
+	if runtime.GOOS == "windows" {
+		return windowsPrivatePaths(home)
 	}
 	paths := []string{
 		".ssh", ".gnupg", ".aws", ".kube", ".config/gh", ".config/gcloud", ".netrc", ".git-credentials",
@@ -41,9 +46,36 @@ func privatePaths() ([]string, error) {
 	return paths, nil
 }
 
+// Include the actual profile locations for redirected Windows profiles.
+// Do not deny the whole LocalAppData tree, which includes staged files.
+func windowsPrivatePaths(home string) ([]string, error) {
+	var paths []string
+	for _, name := range []string{".ssh", ".gnupg", ".aws", ".kube", ".azure", ".dsh", ".codex", ".config", ".netrc", ".git-credentials", ".npmrc", "NTUSER.DAT"} {
+		paths = append(paths, filepath.Join(home, name))
+	}
+	for _, base := range []string{os.Getenv("LOCALAPPDATA"), os.Getenv("APPDATA"), filepath.Join(home, "AppData", "Local"), filepath.Join(home, "AppData", "Roaming")} {
+		if !filepath.IsAbs(base) || filepath.Dir(base) == base {
+			return nil, errors.New("cannot determine application data directory")
+		}
+		for _, name := range []string{
+			"Voxt", "VoxtNew", "VoxtPreview", "VoxtPreviewFamily", "ActNow", "DeepSeek Harness",
+			"Google", "Microsoft", "Mozilla", "Opera Software", "BraveSoftware", "Chromium", "Vivaldi", "Arc",
+			"Packages", "1Password", "Bitwarden", "gh", "gcloud", "GitHub CLI",
+		} {
+			paths = append(paths, filepath.Join(base, name))
+		}
+	}
+	for _, name := range []string{"SystemRoot", "ProgramData", "ProgramFiles", "ProgramFiles(x86)"} {
+		if base := os.Getenv(name); filepath.IsAbs(base) {
+			paths = append(paths, base)
+		}
+	}
+	return paths, nil
+}
+
 // macOS also exposes home directories under its writable data volume.
 func macDataPath(path string) string {
-	path = strings.ToLower(path) + "/"
+	path = strings.ToLower(filepath.ToSlash(path)) + "/"
 	if strings.HasPrefix(path, "/system/volumes/data/") {
 		return strings.TrimPrefix(path, "/system/volumes/data")
 	}
@@ -57,7 +89,7 @@ func checkBackupPath(path string, folder bool) error {
 	if err != nil || len(paths) == 0 {
 		return err
 	}
-	actual, err := filepath.EvalSymlinks(path)
+	actual, err := foldersnap.ResolvePath(path)
 	if err != nil {
 		return err
 	}
@@ -71,10 +103,16 @@ func checkBackupPath(path string, folder bool) error {
 	return nil
 }
 
-func writePrivatePaths(dir string) error {
+func writePrivatePaths(dir, taskHome string) error {
 	paths, err := privatePaths()
 	if err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		paths = append(paths, dir)
+		if taskHome != "" {
+			paths = append(paths, taskHome)
+		}
 	}
 	data, err := json.Marshal(paths)
 	if err != nil {

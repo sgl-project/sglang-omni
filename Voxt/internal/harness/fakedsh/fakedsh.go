@@ -66,9 +66,12 @@ func Run() {
 	}
 	a := &agent{}
 	patch, _ := os.ReadFile(os.Args[len(os.Args)-1])
-	if found := regexp.MustCompile(`socket: ([^\s,}]+)`).FindSubmatch(patch); found != nil {
-		if l, err := net.Listen("unix", string(found[1])); err == nil {
-			go a.serve(l)
+	if found := regexp.MustCompile("socket: (.+), home: ").FindSubmatch(patch); found != nil {
+		var socket string
+		if json.Unmarshal(found[1], &socket) == nil {
+			if l, err := net.Listen("unix", socket); err == nil {
+				go a.serve(l)
+			}
 		}
 	}
 	lines := bufio.NewScanner(os.Stdin)

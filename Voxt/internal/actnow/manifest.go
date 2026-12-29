@@ -12,15 +12,16 @@ import (
 
 	"github.com/hehehai/actnowkit/registry"
 	"github.com/hehehai/actnowkit/shortcuts"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/edition"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 // Links are the deep links of VoxtNew's pages other apps open ("Open
 // VoxtNew settings" in a shortcut conflict).
 var Links = map[string]string{
-	registry.LinkShortcuts: "voxtnew://settings/shortcuts",
-	registry.LinkModels:    "voxtnew://models",
-	registry.LinkNetwork:   "voxtnew://models/network",
+	registry.LinkShortcuts: edition.Scheme + "://settings/shortcuts",
+	registry.LinkModels:    edition.Scheme + "://models",
+	registry.LinkNetwork:   edition.Scheme + "://models/network",
 }
 
 // Capabilities are VoxtNew's (spec §6.2): the family's model library,
@@ -113,8 +114,8 @@ func (f *Family) Manifest(prefs settings.Settings) registry.Manifest {
 		team = registry.TeamID()
 	}
 	return registry.Manifest{
-		App: AppID, BundleID: f.bundleID, Name: "Voxt", Version: f.version,
-		Path: path, TeamID: team, URLScheme: "voxtnew",
+		App: AppID, BundleID: f.bundleID, Name: edition.Name, Version: f.version,
+		Path: path, TeamID: team, URLScheme: edition.Scheme,
 		Links: Links, Capabilities: Capabilities,
 		Models:    &registry.ModelsInfo{Root: f.Hub()},
 		Shortcuts: Shortcuts(prefs),

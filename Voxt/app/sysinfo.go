@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
@@ -20,6 +21,38 @@ type sysInfo struct {
 	Memory int64  // bytes
 	Cores  int
 	Arch   string // "arm64"
+	// GPUs are the graphics cards. Only Windows reads them.
+	GPUs []gpuInfo
+}
+
+// gpuInfo is one graphics card.
+type gpuInfo struct {
+	Name   string // "NVIDIA GeForce RTX 3050"
+	Driver string // Windows' version of the driver, "32.0.16.1742"
+	Memory int64  // the card's own, in bytes; 0 when its driver writes no 64-bit size
+}
+
+// String is, for example, "NVIDIA GeForce RTX 3050 · 8 GB · driver 617.42".
+func (g gpuInfo) String() string {
+	s := g.Name
+	if g.Memory > 0 {
+		s += fmt.Sprintf(" · %d GB", wholeGB(g.Memory))
+	}
+	if g.Driver != "" {
+		s += " · driver " + g.driverVersion()
+	}
+	return s
+}
+
+// driverVersion is the version the card's maker shows. NVIDIA's is the last
+// five digits of Windows': 32.0.16.1742 is 617.42 in nvidia-smi.
+func (g gpuInfo) driverVersion() string {
+	var major, minor, branch, build int
+	if n, _ := fmt.Sscanf(g.Driver, "%d.%d.%d.%d", &major, &minor, &branch, &build); n < 4 || !strings.HasPrefix(g.Name, "NVIDIA") {
+		return g.Driver
+	}
+	version := branch%10*10000 + build
+	return fmt.Sprintf("%d.%02d", version/100, version%100)
 }
 
 // readSysInfo asks the system (it runs commands: not on the UI thread).
@@ -77,7 +110,9 @@ var readSysInfo = func() sysInfo {
 }
 
 // MemoryGB is the memory in whole GB (as Apple sells it).
-func (s sysInfo) MemoryGB() int { return int((s.Memory + (1 << 29)) >> 30) }
+func (s sysInfo) MemoryGB() int { return wholeGB(s.Memory) }
+
+func wholeGB(bytes int64) int { return int((bytes + (1 << 29)) >> 30) }
 
 // loadSysInfo reads the machine once (in the background).
 func (a *app) loadSysInfo() {

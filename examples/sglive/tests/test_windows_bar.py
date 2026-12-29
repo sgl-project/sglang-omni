@@ -32,6 +32,7 @@ from gateway.bar.state import (
     CARD_HEIGHT,
     CIRCLE,
     GAP,
+    MAX_TEXT_CHARACTERS,
     Bar,
     BarProcess,
     BarView,
@@ -154,8 +155,8 @@ class FakeWindows:
         self.output = io.StringIO()
         self.buffers: list[ctypes.Array[ctypes.c_char]] = []
         self.user.GetWindowLongW.side_effect = lambda window, index: (
-            self.window(window) or self
-        ).style
+            (self.window(window) or self).style
+        )
         self.user.SetWindowLongW.side_effect = self.set_style
         self.user.SystemParametersInfoW.side_effect = self.set_work_area
         self.user.GetWindowDisplayAffinity.side_effect = lambda window, affinity: (
@@ -395,6 +396,98 @@ def test_the_text_field_sends_once_and_gives_the_keyboard_back(
     bar.user.SetForegroundWindow.assert_called_with(500)
     # Text that was not sent is there the next time.
     assert entry.delete.called is (expected["type"] != "bar_command")
+
+
+@pytest.mark.parametrize(
+    "chinese,notice",
+    [(True, "输入不能超过 10000 字"), (False, "Max 10,000 characters")],
+)
+def test_windows_limit_expires_and_restores_the_latest_status(
+    monkeypatch: pytest.MonkeyPatch, chinese: bool, notice: str
+) -> None:
+    pytest.importorskip("tkinter")
+    bar = FakeWindows(monkeypatch)
+    now = 10.0
+    monkeypatch.setattr(bar.module, "time", SimpleNamespace(monotonic=lambda: now))
+    painted = Mock(wraps=bar.module.draw_base)
+    monkeypatch.setattr(bar.module, "draw_base", painted)
+
+    def script() -> None:
+        nonlocal now
+        view = replace(READY, chinese=chinese, brief="old")
+        bar.show(view)
+        bar.field.limit(True)
+        bar.field.changed()
+        assert painted.call_args.args[0].brief == notice
+        bar.show(replace(view, brief="new"))
+        assert painted.call_args.args[0].brief == notice
+        now += bar.module.LIMIT_NOTICE_SECONDS
+        bar.polls.pop()()
+        assert painted.call_args.args[0].brief == "new"
+        bar.field.limit(True)
+        bar.show(replace(view, confirming=True, brief="confirmation"))
+        assert painted.call_args.args[0].brief == "confirmation"
+
+    bar.run(script)
+
+
+@pytest.mark.parametrize("key", ["submit", "escape"])
+@pytest.mark.parametrize("composing,candidates", [(6, 0), (0, 1), (0, 0)])
+def test_text_field_lets_the_ime_finish_first(
+    monkeypatch: pytest.MonkeyPatch, key: str, composing: int, candidates: int
+) -> None:
+    pytest.importorskip("tkinter")
+    bar = FakeWindows(monkeypatch, has_field=True)
+    imm = MagicMock()
+    monkeypatch.setattr(ctypes.windll, "imm32", imm, raising=False)
+    imm.ImmGetContext.return_value = 202
+    imm.ImmGetCompositionStringW.return_value = composing
+    imm.ImmGetCandidateListCountW.side_effect = lambda _, ptr: setattr(
+        ptr._obj, "value", candidates
+    )
+    field = SimpleNamespace(
+        entry=SimpleNamespace(winfo_id=lambda: 101), close=Mock(), stop=Mock()
+    )
+    assert getattr(bar.module.TextField, key)(field, None) == "break"
+    imm.ImmReleaseContext.assert_called_once_with(101, 202)
+    if composing or candidates:
+        imm.ImmNotifyIME.assert_called_once_with(
+            202, 0x15, 1 if key == "submit" else 4, 0
+        )
+        field.close.assert_not_called()
+        field.stop.assert_not_called()
+    elif key == "submit":
+        field.close.assert_called_once_with(submit=True)
+    else:
+        field.stop.assert_called_once_with()
+
+
+@pytest.mark.parametrize("question", [None, 12])
+@pytest.mark.parametrize("size", [MAX_TEXT_CHARACTERS, MAX_TEXT_CHARACTERS + 1])
+def test_long_commands_and_answers_preserve_the_draft(
+    monkeypatch: pytest.MonkeyPatch, question: int | None, size: int
+) -> None:
+    pytest.importorskip("tkinter")
+    bar = FakeWindows(monkeypatch, has_field=True)
+    field = SimpleNamespace(
+        is_open=True,
+        entry=MagicMock(),
+        handle=100,
+        return_to=10,
+        text=lambda: "周" * size,
+        window=MagicMock(),
+        limit=Mock(),
+        changed=Mock(),
+        question_id=question,
+    )
+    bar.module.TextField.close(field, submit=True)
+    over = size > MAX_TEXT_CHARACTERS
+    field.limit.assert_called_once_with(over)
+    assert field.entry.delete.called is not over
+    if over:
+        assert bar.sent() == [{"type": "bar_command", "command": "cancel_compose"}]
+    else:
+        assert len(bar.sent()[0]["text"]) == size
 
 
 def test_leaving_the_text_field_for_another_window_keeps_that_window_in_front(
@@ -656,3 +749,31 @@ def test_real_hidden_picture_window_stays_excluded_and_draws_on_windows(
     finally:
         panel.close()
         root.destroy()
+
+
+@pytest.mark.parametrize(
+    "font,face",
+    [("serif", "simsun.ttc"), ("system", "msyh.ttc"), ("mono", "simsun.ttc")],
+)
+def test_windows_reads_voxt_bar_preferences(
+    monkeypatch: pytest.MonkeyPatch, font: str, face: str
+) -> None:
+    bar = FakeWindows(monkeypatch)
+    chosen = Mock(return_value=FONTS.body)
+    monkeypatch.setattr(bar.module, "load_font", chosen)
+    monkeypatch.setattr(
+        sys, "argv", ["bar", "--controls", "--bar-font", font, "--large-bar"]
+    )
+
+    def check() -> None:
+        bar.show(READY)
+        files, pixels = chosen.call_args.args
+        assert files[0] == face
+        assert pixels == round(bar.module.TEXT_SIZE * 1.25)
+        # Draw and hit-test with the same scale, including the enlarged controls.
+        bar.sent()
+        for event in ("<ButtonPress-1>", "<ButtonRelease-1>"):
+            bar.mouse(event, (BUTTON_LEFT + 5) * 1.25, LINE * 1.25)
+        assert bar.sent()
+
+    bar.run(check)

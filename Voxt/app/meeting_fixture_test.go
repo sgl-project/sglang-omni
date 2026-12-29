@@ -9,6 +9,8 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,6 +34,9 @@ func TestMeetingViewStateGolden(t *testing.T) {
 		i18n.SetLocale(previousLocale)
 		time.Local = previousZone
 	})
+	if runtime.GOOS == "windows" && os.Getenv("VOXTNEW_UPDATE_GOLDEN") == "1" {
+		t.Fatal("keep the shared macOS fixtures intact and review testdata/platform/windows-*.json instead")
+	}
 	scenarios := meetingFixtureScenarios()
 	names := map[string]bool{}
 	for _, scenario := range scenarios {
@@ -42,6 +47,10 @@ func TestMeetingViewStateGolden(t *testing.T) {
 	}
 	for _, locale := range i18n.Supported() {
 		i18n.SetLocale(locale)
+		var rules windowsExpectations
+		if runtime.GOOS == "windows" {
+			rules = readWindowsExpectations(t, locale)
+		}
 		for _, scenario := range scenarios {
 			t.Run(locale+"/"+scenario.name, func(t *testing.T) {
 				for index := 1; index < len(scenario.page.List); index++ {
@@ -89,7 +98,14 @@ func TestMeetingViewStateGolden(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !bytes.Equal(fixturePlatformText(data), fixturePlatformText(want)) {
+				if runtime.GOOS == "windows" {
+					// Apply the platform mapping to the reference only. The
+					// actual window must already contain native Windows labels.
+					want = fixturePlatformText(rules.apply(t, scenario.name, want))
+					if !reflect.DeepEqual(platformObject(t, data), platformObject(t, want)) {
+						t.Fatalf("Windows fixture differs at %s/%s\n--- want\n%s\n--- got\n%s", locale, scenario.name, want, data)
+					}
+				} else if !bytes.Equal(data, want) {
 					t.Fatalf("fixture differs; regenerate with VOXTNEW_UPDATE_GOLDEN=1 go test -run '^TestMeetingViewStateGolden$' ./app\n--- want\n%s\n--- got\n%s", want, data)
 				}
 			})
@@ -162,7 +178,7 @@ func buildMeetingFixture(t *testing.T, scenario meetingFixtureScenario, locale s
 			}}
 		}
 		if scenario.onboardingHint {
-			input.Hint = translator.T("That was the %s shortcut. This step tests %s (%s).", onboardingKindTitle(translator, store.KindTranslate), onboardingKindTitle(translator, store.KindTranscribe), "Right ⌥")
+			input.Hint = translator.T("That was the %s shortcut. This step tests %s (%s).", onboardingKindTitle(translator, store.KindTranslate), onboardingKindTitle(translator, store.KindTranscribe), uitext.HotkeyTextFor(i18n.NewTranslator("en"), "RightOption"))
 		}
 		if problem := input.Session.Problem; problem != nil && problem.Code == session.ProblemSpeechWait {
 			problem.Err = errors.New(translator.T("The speech model is still downloading (%d%%).", 33))

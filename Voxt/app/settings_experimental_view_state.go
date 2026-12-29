@@ -26,7 +26,7 @@ type sgliveSettingsViewState struct {
 // buildSGLiveSettingsViewState leaves both permissions unknown. The gateway
 // needs them and does not report them, and Voxt's own say nothing about it.
 func buildSGLiveSettingsViewState(translator *i18n.Translator) *sgliveSettingsViewState {
-	row := permissionRowViewState{Status: translator.T("Check in System Settings"), Tip: translator.T("Voxt cannot read the permissions of another app"), Open: true}
+	row := permissionRowViewState{Status: i18n.PlatformFor(translator, "Check in System Settings", "Check in Windows Settings"), Tip: translator.T("Voxt cannot read the permissions of another app"), Open: true}
 	state := &sgliveSettingsViewState{ScreenRecording: row, Accessibility: row}
 	state.ScreenRecording.SettingsURL = privacyScreenCapture
 	state.Accessibility.SettingsURL = privacyAccessibility

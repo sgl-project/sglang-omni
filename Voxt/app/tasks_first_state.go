@@ -59,9 +59,9 @@ type taskExample struct{ Text, Change string }
 func taskExampleList(translator *i18n.Translator) []taskExample {
 	return []taskExample{
 		{translator.T("Look up this week's weather in Beijing"), translator.T("Beijing")},
-		{translator.T("How much free disk space does this Mac have?"), ""},
+		{i18n.PlatformFor(translator, "How much free disk space does this Mac have?", "How much free disk space does this PC have?"), ""},
 		{translator.T("Write a packing list for a three-day trip and save it as a file"), translator.T("three-day trip")},
-		{translator.T("Which five apps in my Applications folder take the most space?"), ""},
+		{i18n.PlatformFor(translator, "Which five apps in my Applications folder take the most space?", "Which five installed apps take the most space on this PC?"), ""},
 	}
 }
 
@@ -69,7 +69,7 @@ func taskExampleList(translator *i18n.Translator) []taskExample {
 // the draft, in runes: the words to change, else the caret at the end.
 func taskExampleSelection(translator *i18n.Translator, text string) (int, int) {
 	n := len([]rune(text))
-	for _, e := range taskExampleList(translator) {
+	for _, e := range append(taskExampleList(translator), documentExamples(translator)...) {
 		if e.Text != text || e.Change == "" {
 			continue
 		}
@@ -89,6 +89,9 @@ func taskModelHint(translator *i18n.Translator) string {
 // them; none when it can go. The floating draft shows the same lines.
 func taskBlocks(translator *i18n.Translator, input tasksViewStateInput) []taskFixViewState {
 	if input.Missing || input.Setup.busy {
+		if input.Documents {
+			return []taskFixViewState{documentSetupBlock(translator, input.Setup)}
+		}
 		return []taskFixViewState{taskSetupBlock(translator, input.Setup)}
 	}
 	if input.ModelProblem != nil {
@@ -112,6 +115,9 @@ func taskBlocks(translator *i18n.Translator, input tasksViewStateInput) []taskFi
 		notice := translator.T("Vocode can read files and use the web. What they read goes to this model.\nVocode can change files in task and temporary folders and may write documents in your home folder without asking. Review Vocode permissions in Settings.")
 		if input.Ask {
 			notice = translator.T("Vocode can read files and use the web. What they read goes to this model.\nVocode can edit or delete files in the task and temporary folders without asking. Other changes need your approval.")
+		}
+		if input.Documents {
+			notice = documentTaskNotice(translator)
 		}
 		blocks = append(blocks, taskFixViewState{Model: destination, Address: input.Address, Text: notice,
 			Button: translator.T("Got it"), Action: taskFixTold, Progress: -1})
@@ -174,7 +180,7 @@ func taskSetupBlock(translator *i18n.Translator, setup taskSetup) taskFixViewSta
 	case setup.err == errSetupDisk:
 		return taskFixViewState{Text: translator.T("DeepSeek Harness needs about %d MB of free disk.", harness.InstallSpace>>20), Button: translator.T("Free up space"), Action: taskFixStorage, Warn: true, Progress: -1}
 	case errors.Is(setup.err, harness.ErrUnsupported):
-		return taskFixViewState{Text: translator.T("DeepSeek Harness does not run on this Mac."), Warn: true, Progress: -1}
+		return taskFixViewState{Text: i18n.PlatformFor(translator, "DeepSeek Harness does not run on this Mac.", "DeepSeek Harness requires Windows x64."), Warn: true, Progress: -1}
 	case setup.err != nil:
 		return taskFixViewState{Text: translator.T("Could not set up DeepSeek Harness."), Button: retry, Action: action, Warn: true, Detail: setup.err.Error(), Progress: -1}
 	}

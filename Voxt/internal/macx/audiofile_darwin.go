@@ -15,6 +15,8 @@ import (
 	"github.com/ebitengine/purego"
 )
 
+type audioRef = uintptr
+
 func encodeAAC(ctx context.Context, wav, out string) error {
 	msg, err := exec.CommandContext(ctx, "/usr/bin/afconvert", "-f", "m4af", "-d", "aac", "-s", "1", wav, out).CombinedOutput()
 	if err != nil {

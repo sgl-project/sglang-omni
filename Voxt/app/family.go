@@ -17,6 +17,7 @@ import (
 	"context"
 	"log"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sync/atomic"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/hehehai/actnowkit/registry"
 	"github.com/hehehai/actnowkit/shortcuts"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/actnow"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/edition"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -40,6 +42,10 @@ type familyState struct {
 	famStarted   bool
 	famReading   atomic.Bool // a re-read on activation runs
 	famReadAt    time.Time
+}
+
+func previewFamilyRoot(root string) string {
+	return filepath.Join(root, "VoxtPreviewFamily", "ActNow")
 }
 
 // familyConfig is how VoxtNew joins the family: tests put the family
@@ -64,7 +70,7 @@ func (a *app) openFamily() {
 // names the folder. It runs before the window opens, so it only links
 // from libraries on the same disk. A folder the user chose stays.
 func gatherModels(ctx context.Context, fam *actnow.Family, m *models.Manager, prefs settings.Settings) error {
-	if root, _ := fam.Shared().Get(actnow.KeyModelsRoot); root != "" || fam.ReadOnly() || !prefs.Family.Follows(actnow.KeyModelsRoot) {
+	if root, _ := fam.Shared().Get(actnow.KeyModelsRoot); edition.Preview || root != "" || fam.ReadOnly() || !prefs.Family.Follows(actnow.KeyModelsRoot) {
 		return nil
 	}
 	sameDisk := func(root string) bool { return models.SameVolume(root, m.Hub()) } // links only: no copy holds the start
@@ -83,7 +89,7 @@ func (a *app) startFamily() {
 	prefs := a.prefs
 	a.async(func() {
 		ctx := context.Background()
-		if !fam.ReadOnly() {
+		if !edition.Preview && !fam.ReadOnly() {
 			// The library moved (spec v1.0.9): bring the models over from
 			// the Hugging Face caches first, once.
 			n, bytes, err := m.Import(ctx, fam.ReadBackup())

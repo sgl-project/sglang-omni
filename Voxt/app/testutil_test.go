@@ -366,13 +366,14 @@ func shellWithFakeBin(shell, dir string, args ...string) *exec.Cmd {
 	if len(volume) >= 2 && volume[1] == ':' {
 		path = "/" + strings.ToLower(volume[:1]) + strings.TrimPrefix(path, volume)
 	}
-	if len(args) > 0 && args[0] == "-c" {
-		cmd := exec.Command(shell, "-c", "PATH="+path+":$PATH; bash -s")
+	prefix := "PATH='" + strings.ReplaceAll(path, "'", "'\\''") + "':$PATH; "
+	if len(args) > 1 && args[0] == "-c" {
+		cmd := exec.Command(shell, "-c", prefix+"bash -s")
 		cmd.Stdin = strings.NewReader(args[1])
 		cmd.Env = os.Environ()
 		return cmd
 	}
-	command := "PATH=" + path + ":$PATH; "
+	command := prefix
 	for i, arg := range args {
 		if i > 0 {
 			command += " "
@@ -395,9 +396,6 @@ var windowsHotkeyExpectation = strings.NewReplacer(
 	"Optional for a server on this Mac. Saved in this Mac's Keychain.", "Optional for a server on this PC. Saved in this PC's Credential Manager.",
 	"Saved in this Mac's Keychain.", "Saved in this PC's Credential Manager.",
 	"The sign-in is kept only in this Mac's Keychain. Signing out deletes it.", "The sign-in is kept only in this PC's Credential Manager. Signing out deletes it.",
-	"this Mac's", "this PC's",
-	"this Mac", "this PC",
-	"这台 Mac", "这台电脑",
 	"Right ⌥ ⇧", "Right Alt Shift",
 	"⌃ Right ⌥", "Ctrl Right Alt",
 	"⇧ Right ⌘", "Shift Right Win",
@@ -406,7 +404,16 @@ var windowsHotkeyExpectation = strings.NewReplacer(
 	"⌥ 右 ⌘", "Alt 右 Win",
 	"⌃ 右 ⌥", "Ctrl 右 Alt",
 	"⌃⌥Space", "Ctrl Alt Space",
+	"⌃⌥S", "Ctrl Alt S",
 	"⌃⌥V", "Ctrl Alt V",
+	"⌃⌥J", "Ctrl Alt J",
+	"Check in System Settings", "Check in Windows Settings",
+	"Open System Settings", "Open Windows Settings",
+	"请在系统设置中查看", "请在 Windows 设置中查看",
+	"打开系统设置", "打开 Windows 设置",
+	"⌃⌥M", "Ctrl Alt M",
+	"Used by macOS", "Used by Windows",
+	"Add ⌃, ⌥, ⇧ or ⌘", "Add Ctrl, Alt, Shift or Win",
 	"⌃⌘V", "Ctrl Win V",
 	"⌃⇧⌘K", "Ctrl Shift Win K",
 	"⌃⇧Return", "Ctrl Shift Return",
@@ -432,11 +439,11 @@ var windowsHotkeyExpectation = strings.NewReplacer(
 	"⌃⌥K", "Ctrl Alt K",
 	"⌃⌥A", "Ctrl Alt A",
 	"⌃⌥4", "Ctrl Alt 4",
+	"Built into macOS", "Built into Windows",
+	"macOS 自带", "Windows 自带",
+	"The languages of macOS dictation that this Mac recognises on device (System Settings → Keyboard → Dictation)", "Languages supported by the offline speech recognition packs installed on this PC",
+	"这台 Mac 可在本机识别的 macOS 听写语言（系统设置 → 键盘 → 听写）", "这台电脑已安装的离线语音识别包支持的语言",
 	"macOS 已把这组按键用于", "Windows 已把这组按键用于",
-	`testdata\\`, "testdata/",
-	`\\data`, `/data`,
-	`\\models`, `/models`,
-	`\\recordings`, `/recordings`,
 	"⌘Space", "Win Space",
 	"macOS uses these keys", "Windows uses these keys",
 	"macOS asks for the microphone", "Windows asks for the microphone",
@@ -479,12 +486,31 @@ var windowsHotkeyExpectation = strings.NewReplacer(
 	"already on this Mac", "already on this PC",
 	"this Mac's network settings", "this PC's network settings",
 	"this Mac's Keychain.", "this PC's Credential Manager.",
-	"this Mac", "this PC",
 	"the Keychain.", "the Credential Manager.",
+	// strings.Replacer takes the first match. Keep these broad prefixes last.
+	"this Mac's", "this PC's",
+	"this Mac", "this PC",
+	"这台 Mac", "这台电脑",
 )
 
 func platformText(text string) string {
 	if runtime.GOOS == "windows" {
+		// Match only whole controls. A fixture's keys like "hideDock"
+		// and paths containing Dock are independent of the display label.
+		switch text {
+		case "Menu bar":
+			return "Tray"
+		case "Dock":
+			return "Taskbar"
+		case "dock":
+			return "taskbar"
+		case "程序坞":
+			return "任务栏"
+		case "菜单栏":
+			return "托盘"
+		case "Spotlight":
+			return "switching the input language"
+		}
 		// The replacer makes one pass, so the space a zh-Hans "Mac" left
 		// behind (这台 Mac 上 → 这台电脑 上) is cleaned in a second one;
 		// no real zh-Hans text has a space after 电脑.

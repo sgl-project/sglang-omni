@@ -455,6 +455,9 @@
   "Needs an LLM service": "需要先设置一个 LLM 服务",
   "%s. %s": "%s。%s",
   "Kept on the Meetings page": "保存在会议页",
+  "Kept on the Notes page": "保存在笔记页",
+  "Speech model: %s": "语音识别模型：%s",
+  "LLM: %s": "LLM：%s",
   "Needs a speech model": "需要语音识别模型",
   "Shown in a card": "显示在卡片里",
   "Import from a file": "从文件导入",
@@ -583,5 +586,8 @@
   "one of its Win key shortcuts": "Win 键快捷键",
   "Already on this PC": "已在这台电脑上",
   "Type the keys, as in Ctrl+Alt+Space.": "请输入按键，例如 Ctrl+Alt+Space",
-  "Unknown key. Type the modifiers first, then one key, as in RightAlt, Ctrl+Alt+Space or Ctrl+F5.": "有无法识别的按键。先输入修饰键，再输入一个键，例如 RightAlt、Ctrl+Alt+Space 或 Ctrl+F5。"
+  "Unknown key. Type the modifiers first, then one key, as in RightAlt, Ctrl+Alt+Space or Ctrl+F5.": "有无法识别的按键。先输入修饰键，再输入一个键，例如 RightAlt、Ctrl+Alt+Space 或 Ctrl+F5。",
+  "Languages supported by the offline speech recognition packs installed on this PC": "这台电脑已安装的离线语音识别包支持的语言",
+  "That folder holds your whole home folder. Choose another one.": "这个文件夹包含了整个个人文件夹，请换一个",
+  "Open Windows Settings": "打开 Windows 设置"
 }

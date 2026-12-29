@@ -24,6 +24,7 @@ NOTICE_CHARACTERS = 300
 # Note (Jiaxin Deng): the readers of the screen cut a name at these lengths, even inside a word.
 NAME_LIMITS = (40, 60, 100)
 MAX_TEXT_CHARACTERS = 10_000
+LIMIT_NOTICE_SECONDS = 4.0
 # Events the gateway may have waiting for the bar, and how long the bar gets to leave by itself.
 QUEUED_LINES = 256
 EXIT_SECONDS = 2.0
@@ -577,6 +578,14 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
     ) + description
 
 
+def text_limit_message(chinese: bool) -> str:
+    return (
+        f"输入不能超过 {MAX_TEXT_CHARACTERS} 字"
+        if chinese
+        else f"Max {MAX_TEXT_CHARACTERS:,} characters"
+    )
+
+
 def feedback_label(status: str, chinese: bool) -> str:
     return {
         "no_effect": "屏幕未发生变化" if chinese else "No visible change",
@@ -1095,8 +1104,11 @@ class Bar:
             self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
             label = feedback_label(str(event.get("status")), chinese)
             self.tell_asked(label + ("：" if chinese else ": "))
+            # Note (Jiaxin Deng): the gateway writes these reasons in English only, most of them for the model.
             self.status = (
-                f"{label} · {event['message']}" if event.get("message") else label
+                f"{label} · {event['message']}"
+                if event.get("message") and not chinese
+                else label
             )
             if self.is_looking:
                 self.tell_step(self.finished_steps, self.status)

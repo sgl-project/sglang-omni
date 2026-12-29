@@ -139,7 +139,11 @@ func TestSGLiveNeedsPermissions(t *testing.T) {
 	b.gateway.Allow(t, allowed(true, true, false))
 	b.openSGLive(true)
 	b.pump("the end of the start", func() bool { return b.sgliveNow().Phase == sgliveClosed && b.sgliveNow().Problem != "" })
-	if view := b.sgliveNow(); view.Missing != proto.PermissionInputMonitoring || !strings.Contains(view.Problem, "does not have the permission “Input Monitoring”") {
+	wording := "does not have the permission “Input Monitoring”"
+	if runtime.GOOS == "windows" {
+		wording = "could not start without “Input Monitoring”"
+	}
+	if view := b.sgliveNow(); view.Missing != proto.PermissionInputMonitoring || !strings.Contains(view.Problem, wording) {
 		t.Errorf("%+v", view)
 	}
 	if n := b.notice; n == nil || n.text != "SGLive needs the permission “Input Monitoring”." {

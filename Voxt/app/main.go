@@ -27,6 +27,7 @@ import (
 	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/announce"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/edition"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/updates"
 )
@@ -128,6 +129,7 @@ func main() {
 	a.muteJournal = outputJournal(home, cacheDir) // mute_link.go
 	a.connectShell(logDir)                        // shell.go
 	a.connectHelper()                             // helperlink.go
+	a.connectTaskRuntime()
 	if endpoint := os.Getenv(sgliveEnv); endpoint != "" {
 		a.useSGLive(endpoint) // tasks_sglive.go
 		if os.Getenv(sgliveSpeakEnv) == "1" {
@@ -142,11 +144,11 @@ func main() {
 	// (updates_github.go); a development build has no updater: no Check
 	// for Updates…, and About says so.
 	v := mygo.App.Version()
-	switch updates.BuildBackend(mygo.Updater.HasFeed(), checksReleases(runtime.GOOS, mygo.IsDev(), v)) {
+	switch updates.BuildBackend(!edition.Preview && mygo.Updater.HasFeed(), checksReleases(runtime.GOOS, mygo.IsDev() || edition.Preview, v)) {
 	case updates.FeedUpdates:
 		a.upd = pluginUpdates{}
 	case updates.GitHubUpdates:
-		r := newReleaseUpdates(a.settings, releasesURL, v, a.checkReleasesNow)
+		r := newReleaseUpdates(runtime.GOOS, a.settings, releasesURL, v, a.checkReleasesNow)
 		r.bgCheck = func() { a.post(a.checkReleasesBackground) }
 		a.upd = r
 	}
@@ -202,7 +204,7 @@ func main() {
 // lock) and keeps its data, logs and cache in the VoxtNew folders that
 // MyGo named after the app before 2.0.0, where testers' libraries are.
 func nameApp() error {
-	mygo.App.SetName("VoxtNew")
+	mygo.App.SetName(edition.Profile)
 	for _, p := range []mygo.PathName{mygo.PathUserData, mygo.PathLogs, mygo.PathCache} {
 		dir, err := mygo.App.Path(p)
 		if err != nil {
@@ -210,6 +212,15 @@ func nameApp() error {
 		}
 		mygo.App.SetPath(p, dir)
 	}
-	mygo.App.SetName("Voxt")
+	mygo.App.SetName(edition.Name)
+	if edition.Preview {
+		// Give the preview its own family registry, settings, claims, and
+		// model library, even if the daily app uses a custom ACTNOW path.
+		root, err := os.UserConfigDir()
+		if err != nil {
+			return err
+		}
+		return os.Setenv("ACTNOW_FAMILY_DIR", previewFamilyRoot(root))
+	}
 	return nil
 }

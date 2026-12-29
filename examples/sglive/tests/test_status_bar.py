@@ -271,6 +271,19 @@ def test_current_action_starts_then_reports_an_actual_outcome() -> None:
     assert result.phase is Phase.FAILED
 
 
+def test_the_chinese_bar_leaves_out_the_english_reason() -> None:
+    bar = Bar(chinese=True)
+    bar.apply({"type": "task", "text": "点发送", "route": "look"})
+    no_effect = bar.apply(
+        {
+            "type": "action_feedback",
+            "status": "no_effect",
+            "message": "The screen did not visibly change.",
+        }
+    )
+    assert no_effect.status == "屏幕未发生变化"
+
+
 @pytest.mark.parametrize(
     "status, expected",
     [("succeeded", "✓ open TextEdit"), ("uncertain", "Result unclear: open TextEdit")],
@@ -1037,7 +1050,11 @@ def test_a_browser_with_a_window_of_its_own_gets_the_bar_and_takes_it_along(
                 bar_control.BAR_MODULE,
                 "--bar-theme",
                 "dark",
-                *(["--bar-font", "serif"] if sys.platform == "darwin" else []),
+                *(
+                    ["--bar-font", "serif"]
+                    if sys.platform in {"darwin", "win32"}
+                    else []
+                ),
                 "--controls",
                 *(["--cursor"] if sys.platform == "darwin" else []),
             ],

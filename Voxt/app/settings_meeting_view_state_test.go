@@ -85,7 +85,7 @@ func TestMeetingSpeakersChoice(t *testing.T) {
 		{"after", after, moss(models.Status{Installed: true}), "After", ""},
 		{"after, no model", after, nil, "After", i18n.Platform("2.1 GB, on this Mac. Chinese or English only", "2.1 GB, on this PC. Chinese or English only")},
 		{"live", live, small(models.Status{Installed: true}), "As they speak", ""},
-		{"live, no model", live, nil, "As they speak", "199 MB, on this Mac. Up to eight voices"},
+		{"live, no model", live, nil, "As they speak", i18n.Platform("199 MB, on this Mac. Up to eight voices", "106 MB, on this PC. Up to eight voices")},
 		{"downloading", live, small(models.Status{Downloading: true, Done: 42, Total: 100}), "As they speak", "Downloading speaker model… 42%"},
 		{"failed", live, small(models.Status{Err: errors.New("offline")}), "As they speak", "The speaker model did not download"},
 	} {
@@ -113,10 +113,7 @@ func TestMeetingSpeechModelWaitsForTheMeeting(t *testing.T) {
 	}
 }
 
-// TestMeetingSpeakersOnWindows: Windows cannot run the live speaker
-// model (Core ML, through a Swift program), so it does not offer As they
-// speak, a live choice brought from a Mac shows Off with no download, and
-// a meeting never asks for live labels.
+// Live settings survive a round trip between Mac and Windows.
 func TestMeetingSpeakersOnWindows(t *testing.T) {
 	translator := i18n.NewTranslator("en")
 	installed := map[string]models.Status{models.SpeakerDiarization: {Installed: true}}
@@ -129,24 +126,24 @@ func TestMeetingSpeakersOnWindows(t *testing.T) {
 	}
 	var windows, mac settingsMeetingViewState
 	windows.buildMeetingSpeakersOn("windows", translator, settings.Meeting{LiveSpeakers: true}, nil)
-	if got := values(windows); !slices.Equal(got, []string{speakersOff, speakersAfter}) {
+	if got := values(windows); !slices.Equal(got, []string{speakersOff, speakersLive, speakersAfter}) {
 		t.Errorf("windows offers %q", got)
 	}
-	if windows.Speakers.Value != "Off" || windows.SpeakerModel != nil {
+	if windows.Speakers.Value != "As they speak" || windows.SpeakerModel == nil {
 		t.Errorf("windows live from a Mac: %q, %+v", windows.Speakers.Value, windows.SpeakerModel)
 	}
 	mac.buildMeetingSpeakersOn("darwin", translator, settings.Meeting{LiveSpeakers: true}, installed)
 	if got := values(mac); !slices.Equal(got, []string{speakersOff, speakersLive, speakersAfter}) || mac.Speakers.Value != "As they speak" {
 		t.Errorf("macOS offers %q, shows %q", got, mac.Speakers.Value)
 	}
-	if liveSpeakersOn("windows") || !liveSpeakersOn("darwin") {
-		t.Error("live speakers: windows on or macOS off")
+	if !liveSpeakersOn("windows") || !liveSpeakersOn("darwin") {
+		t.Error("missing live speakers on a supported desktop")
 	}
 	if runtime.GOOS == "windows" {
 		a, _, _ := newTestApp(t)
 		a.updateSettings(func(s *settings.Settings) { s.Features.Meeting.LiveSpeakers = true })
 		if a.meetingSpeakerReady() {
-			t.Error("the live speaker model is ready on windows")
+			t.Error("live speaker model claimed to be ready before download")
 		}
 	}
 }

@@ -22,7 +22,7 @@ func TestTaskPanelLongInstruction(t *testing.T) {
 	}
 	r.change(item, func(s *harness.Snapshot) {
 		s.State = harness.Asking
-		s.Asks = []harness.Ask{{ID: "1", Step: harness.Step{ID: "step", Tool: "write", Input: `{"file_path":"` + r.a.homeDir + `/report.txt","content":"Ready"}`}}}
+		s.Asks = []harness.Ask{{ID: "1", Step: harness.Step{ID: "step", Tool: "write", Input: taskWriteExample(t, r.a.homeDir, "report.txt", "Ready")}}}
 	})
 	frames(r.tt)
 	check("It wants to write report.txt", "Needs your OK · 0:00", "Allow once")
@@ -33,7 +33,7 @@ func TestTaskPanelLongInstruction(t *testing.T) {
 	}
 	// A second request can arrive without any intervening change of status.
 	r.change(item, func(s *harness.Snapshot) {
-		s.Asks = []harness.Ask{{ID: "2", Step: harness.Step{ID: "next", Tool: "write", Input: `{"file_path":"` + r.a.homeDir + `/notes.txt","content":"Next"}`}}}
+		s.Asks = []harness.Ask{{ID: "2", Step: harness.Step{ID: "next", Tool: "write", Input: taskWriteExample(t, r.a.homeDir, "notes.txt", "Next")}}}
 	})
 	frames(r.tt)
 	check("It wants to write notes.txt", "Needs your OK · 0:00", "Allow once")

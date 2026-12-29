@@ -156,6 +156,30 @@ def test_whisper_fp16_variant_server_transcribes(repo: str) -> None:
         server.stop()
 
 
+@pytest.mark.parametrize("repo", [WHISPER_LARGE_V3_REPO, WHISPER_SMALL_REPO])
+def test_whisper_detects_each_requests_language(repo: str) -> None:
+    server = ModelServer("whisper_server", "whisper", repo)
+    try:
+        for name, expected in [("0152_zh_short", "zh"), ("0006_en_short", "en")]:
+            fields = {
+                "stream": "true",
+                "include_generation_metadata": "true",
+                "max_new_tokens": "128",
+            }
+            status, body = server.post_form(fields, clip(name))
+            assert status == 200
+            result, end = sse_events(body)
+            assert end == "[DONE]"
+            assert result["generation_metadata"]["language"] == expected
+            assert result["generation_metadata"]["finish_reason"] == "stop"
+            assert result["text"].strip()
+            status, body = server.post_form({"language": expected}, clip(name))
+            assert status == 200
+            assert result["text"] == json.loads(body)["text"]
+    finally:
+        server.stop()
+
+
 def test_whisper_uses_the_published_distil_draft() -> None:
     draft = Path(DATA_ROOT) / "models" / WHISPER_DRAFT_REPO.replace("/", "_")
     server = ModelServer(
@@ -258,8 +282,7 @@ def test_whisper_language_with_a_truncated_utf8_sequence_is_unknown(
         body,
         {"Content-Type": f"multipart/form-data; boundary={boundary}"},
     )
-    # Note (khazic): an unknown language sends no language token, as Swift does; the
-    # truncated sequence must not be read past.
+    # An unknown language requests detection. Do not read past a truncated value.
     assert status == 200
     assert "text" in json.loads(response)
     assert whisper_server.request("GET", "/health")[0] == 200

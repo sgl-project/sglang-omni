@@ -63,7 +63,7 @@
   #taskState[data-state="completed"] { color: #a7e7c5; }
   #taskState[data-state="failed"], #taskState[data-state="stuck"] { color: #ffb5a7; }
   #task { font-size: 15px; margin: 6px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
-  #taskResult { margin-top: 8px; color: #cedced; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+  #taskResult { margin-top: 8px; color: #cedced; font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
   #activity { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
   #activity > li { padding: 9px 0; border-bottom: 1px solid #37404b; display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 5px 8px; }
   #activity > li:last-child { border-bottom: none; padding-bottom: 0; }
@@ -82,7 +82,7 @@
   #metrics { border-collapse: collapse; font-size: 11px; width: 100%; margin-top: 8px; }
   td { padding: 4px; border-bottom: 1px solid #303943; overflow-wrap: anywhere; }
   #log { font: 11px/1.5 ui-monospace, monospace; max-height: 250px; overflow: auto; color: #b2bdcc; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 10px; }
-  #captions { font-size: 12px; margin-top: 10px; line-height: 1.55; display: grid; gap: 8px; }
+  #captions { font-size: 12px; margin-top: 10px; line-height: 1.55; white-space: pre-wrap; display: grid; gap: 8px; }
   .you { color: #aad8ff; } .front { color: #b7e6c9; } .err { color: #ffb2ab; }
   [hidden] { display: none !important; }
   @media (max-width: 820px) { body { height: auto; min-height: 100vh; display: flex; flex-direction: column; } .preview-header { flex-wrap: wrap; } #main { padding: 12px; } #side { border-left: none; border-top: 1px solid #2d353f; padding: 14px; overflow: visible; } }

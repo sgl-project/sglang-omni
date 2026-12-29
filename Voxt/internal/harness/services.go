@@ -54,6 +54,9 @@ func processTable() ([]byte, error) {
 // identify its supervisor (e.g. bash) in the same private command session.
 // Never extend ownership to a session that predates our first request.
 func (p *process) scan(owned map[int]bool) (children, error) {
+	if p.job != nil {
+		return p.job.children()
+	}
 	out, err := processTable()
 	if err != nil {
 		return nil, fmt.Errorf("check task services: %w", err)
@@ -205,6 +208,13 @@ func (p *process) stopMatching(by time.Time, owned map[int]bool, selectTree func
 					continue
 				}
 				sig = syscall.SIGKILL
+			}
+			if p.job != nil {
+				if err := p.job.stop(pid, c); err != nil {
+					return false, fmt.Errorf("stop task service: %w", err)
+				}
+				sent[pid] = c
+				continue
 			}
 			if sid, err := sessionID(pid); err != nil || sid != c.session {
 				continue // exited or changed ownership since the scan

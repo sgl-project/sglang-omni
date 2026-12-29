@@ -443,7 +443,7 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 	case harness.ReasonBackup:
 		return again(translator.T("Could not back up the task folder. Check the backup limits in Settings › Vocode. The request was not sent."))
 	case harness.ReasonInstall:
-		return fix(translator.T("DeepSeek Harness is not on this Mac yet."), translator.T("Install"), taskFixSetup)
+		return fix(i18n.PlatformFor(translator, "DeepSeek Harness is not on this Mac yet.", "DeepSeek Harness is not installed on this PC yet."), translator.T("Install"), taskFixSetup)
 	case harness.ReasonKey:
 		return fix(translator.T("DeepSeek did not accept the API key."), translator.T("Check the key"), taskFixKey)
 	case harness.ReasonBalance:

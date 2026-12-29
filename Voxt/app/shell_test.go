@@ -1,9 +1,12 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -636,6 +639,13 @@ func TestAboutAndBundle(t *testing.T) {
 	if !strings.Contains(d, "Helper: 0.1.0 (ready)") || !strings.Contains(d, "Helper protocol: 1") {
 		t.Errorf("diagnostics:\n%s", d)
 	}
+	a.sys = &sysInfo{GPUs: []gpuInfo{
+		{Name: "Intel(R) UHD Graphics 770", Driver: "31.0.101.5592"}, // shares the PC's memory
+		{Name: "NVIDIA GeForce RTX 3050", Driver: "32.0.16.1742", Memory: 8 << 30},
+	}}
+	if d := a.diagnosticsText(); !strings.Contains(d, "GPU: Intel(R) UHD Graphics 770 · driver 31.0.101.5592\nGPU: NVIDIA GeForce RTX 3050 · 8 GB · driver 617.42\n") {
+		t.Errorf("the graphics cards in the diagnostics:\n%s", d)
+	}
 	bundleDir = t.TempDir()
 	t.Cleanup(func() { bundleDir = "" })
 	a.navigate("/settings/general")
@@ -646,6 +656,44 @@ func TestAboutAndBundle(t *testing.T) {
 	}
 	if u := a.bugReportURL(); !strings.HasPrefix(u, issuesURL+"?") || !strings.Contains(u, "Diagnostics") {
 		t.Errorf("bug url %s", u)
+	}
+}
+
+// TestSaveDiagnosticsNamesTheMachine: Save diagnostics is in Settings →
+// General, so what it saves names the machine without a visit to About,
+// also when it is clicked before anything was read.
+func TestSaveDiagnosticsNamesTheMachine(t *testing.T) {
+	read := readSysInfo
+	bundleDir = t.TempDir()
+	t.Cleanup(func() { readSysInfo, bundleDir = read, "" })
+	readSysInfo = func() sysInfo {
+		return sysInfo{OS: "Windows 11", GPUs: []gpuInfo{{Name: "NVIDIA GeForce RTX 3050"}}}
+	}
+	a, _, _ := newTestApp(t)
+	var posts []func() // what background work hands back, held until after the click
+	a.postQueue = func(fn func()) { posts = append(posts, fn) }
+	a.navigate("/settings/general")
+	a.saveBundle()
+	for len(posts) > 0 {
+		fn := posts[0]
+		posts = posts[1:]
+		fn()
+	}
+	files, _ := filepath.Glob(filepath.Join(bundleDir, "*.zip"))
+	if len(files) != 1 {
+		t.Fatalf("bundle: %v", files)
+	}
+	z, err := zip.OpenReader(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	d, err := fs.ReadFile(z, "diagnostics.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(d), "System: Windows 11\n") || !strings.Contains(string(d), "GPU: NVIDIA GeForce RTX 3050\n") {
+		t.Errorf("diagnostics:\n%s", d)
 	}
 }
 

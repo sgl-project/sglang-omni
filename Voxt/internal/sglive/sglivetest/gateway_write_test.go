@@ -1,7 +1,6 @@
 package sglivetest
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -27,8 +26,9 @@ func TestGatewayWriteIsAtomic(t *testing.T) {
 			return
 		default:
 		}
-		data, err := os.ReadFile(path)
+		data, err := readProbeFile(path)
 		if err != nil {
+			<-done
 			t.Fatal(err)
 		}
 		if len(data) != len(payload) && len(data) != len(`{"accessibility": true, "screen_recording": true, "input_monitoring": true}`) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
@@ -24,6 +25,13 @@ func (a *app) openSpeaker(ctx context.Context, dir string) (speaker.Stream, erro
 		return nil, err
 	}
 	binary := filepath.Clean(filepath.Join(filepath.Dir(exe), "..", "Resources", "speaker", "voxtnew-speaker"))
+	if runtime.GOOS == "windows" {
+		bin, err := omniLocate()
+		if err != nil {
+			return nil, err
+		}
+		binary = filepath.Join(filepath.Dir(bin), "voxtnew-speaker.exe")
+	}
 	model := speakerrt.Model{Binary: binary, Dir: dir, Memory: procMemory, MaxMemory: 768 << 20}
 	if rt := a.famRuntime(); rt != nil {
 		// Reserve measured CPU inference memory with headroom, not the

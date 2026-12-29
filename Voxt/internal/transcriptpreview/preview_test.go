@@ -133,7 +133,11 @@ func TestPageSanitizesTranscriptInBrowser(t *testing.T) {
 	// ./...) took up to 24 s on the CI runner, and past 30 s once.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	// Isolate headless Chrome from the signed-in profile and system
+	// keychain. The fixture requires only its own local HTML.
 	command := exec.CommandContext(ctx, browser, "--headless", "--disable-gpu", "--no-first-run",
+		"--disable-background-networking", "--disable-component-update", "--disable-sync",
+		"--disable-extensions", "--password-store=basic", "--use-mock-keychain",
 		"--no-default-browser-check", "--user-data-dir="+filepath.Join(dir, "profile"),
 		"--dump-dom", (&url.URL{Scheme: "file", Path: path}).String())
 	dom, err := command.Output()

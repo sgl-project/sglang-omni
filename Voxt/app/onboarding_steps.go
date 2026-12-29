@@ -138,7 +138,7 @@ func onboardingPermissionRows(c *ui.Context, state onboardingPermissionsViewStat
 				}
 			}
 			if permission.CanOpen {
-				if ghostIconButton(c.Key(key+"-open"), icons.SquareArrowRightUp, i18n.T("Open System Settings")).Label(i18n.T("Open System Settings")).Clicked() {
+				if ghostIconButton(c.Key(key+"-open"), icons.SquareArrowRightUp, i18n.Platform("Open System Settings", "Open Windows Settings")).Label(i18n.Platform("Open System Settings", "Open Windows Settings")).Clicked() {
 					actions.onboardingOpenPrivacy(privacyURL)
 				}
 			}

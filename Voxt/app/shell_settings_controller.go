@@ -238,6 +238,9 @@ func (a *app) openSettings(sub string) {
 // settingsShown runs when the settings dialog goes to a section: sections
 // that read something when they show start it here.
 func (a *app) settingsShown(sub string) {
+	if sub != "/about" {
+		a.showProjectActivity(false)
+	}
 	switch sub {
 	case "/tasks":
 		a.checkTaskComputer(false)

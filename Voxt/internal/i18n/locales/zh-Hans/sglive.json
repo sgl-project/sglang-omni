@@ -27,5 +27,8 @@
   "Say what you want done. The bar shows what SGLive does.": "说出需要完成的任务，悬浮条会显示 SGLive 的当前操作",
   "Click the microphone on the bar to speak, or type there.": "点击悬浮条上的麦克风即可说话，也可以在悬浮条中输入文字",
   "Opening it turns the microphone on. Speak at once, or type in the bar.": "打开后麦克风自动开启，可以直接说话，也可以在悬浮条中输入文字",
-  "SGLive is open\u0004Open": "已打开"
+  "SGLive is open\u0004Open": "已打开",
+  "SGLive did not start, because Voxt could not read the model's key from Credential Manager.": "SGLive 未启动，因为 Voxt 无法从凭据管理器读取模型的 API Key",
+  "SGLive could not start without “%s”. Check Windows privacy settings and try again.": "SGLive 缺少“%s”权限，无法启动。请检查 Windows 隐私设置后重试。",
+  "SGLive is waiting for “%s”. Check Windows privacy settings to continue.": "SGLive 正在等待“%s”权限。请检查 Windows 隐私设置后继续。"
 }

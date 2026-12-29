@@ -69,7 +69,7 @@ func sglivePageProblem(c *ui.Context, state *sglivePageViewState, actions sglive
 		switch {
 		case sglivePageWaits(state): // the main button leads there
 		case state.PermissionURL != "":
-			if ui.Button(c.Key("permission"), i18n.T("Open System Settings")).Clicked() {
+			if ui.Button(c.Key("permission"), i18n.Platform("Open System Settings", "Open Windows Settings")).Clicked() {
 				actions.openPrivacy(c.Services(), state.PermissionURL)
 			}
 		case state.Fix != nil:
@@ -90,7 +90,7 @@ func sglivePageButton(c *ui.Context, state *sglivePageViewState, actions sgliveP
 	name, label, act := "open", i18n.T("Open SGLive"), actions.openSGLiveToSpeak
 	switch {
 	case sglivePageWaits(state):
-		name, label, act = "permission", i18n.T("Open System Settings"), func() { actions.openPrivacy(c.Services(), state.PermissionURL) }
+		name, label, act = "permission", i18n.Platform("Open System Settings", "Open Windows Settings"), func() { actions.openPrivacy(c.Services(), state.PermissionURL) }
 	case state.CanClose:
 		name, label, act = "close", i18n.T("Close SGLive"), actions.closeSGLive
 	case state.First != nil:

@@ -34,9 +34,14 @@ type taskFolderScan struct {
 
 func scanTaskFolder(dir string) *taskFolderScan {
 	before := &taskFolderScan{path: filepath.Clean(dir)}
-	if path, err := filepath.EvalSymlinks(dir); err == nil {
+	if path, err := foldersnap.ResolvePath(dir); err == nil {
 		before.path = path
-		before.root, _ = os.Stat(path)
+		// os.Stat on Windows can resolve a directory ID lazily, after a
+		// replacement. File.Stat captures the ID while this handle is open.
+		if root, err := os.Open(path); err == nil {
+			before.root, _ = root.Stat()
+			root.Close()
+		}
 		if before.root != nil && before.root.IsDir() {
 			before.files, _ = foldersnap.Look(path, taskFilesMost)
 		}
@@ -237,7 +242,7 @@ func taskFinderOnly(root string, files []foldersnap.Change) map[string]bool {
 			continue
 		}
 		full := filepath.Join(root, filepath.FromSlash(path))
-		resolved, err := filepath.EvalSymlinks(full)
+		resolved, err := foldersnap.ResolvePath(full)
 		info, statErr := os.Lstat(full)
 		if err != nil || statErr != nil || resolved != full || !taskOpenable(path, info) {
 			hidden[path] = true
@@ -247,7 +252,8 @@ func taskFinderOnly(root string, files []foldersnap.Change) map[string]bool {
 }
 
 func taskOpenable(path string, info os.FileInfo) bool {
-	return info.Mode().IsRegular() && info.Mode().Perm()&0111 == 0 && !strings.EqualFold(filepath.Ext(path), ".command")
+	return info.Mode().IsRegular() && info.Mode().Perm()&0111 == 0 &&
+		!strings.EqualFold(filepath.Ext(path), ".command") && taskDocumentPath(path)
 }
 
 var openTaskDocument = mygo.Shell.OpenPath
@@ -276,8 +282,8 @@ func (a *app) openTaskFile(id, path string) {
 	dir := item.dir
 	a.async(func() {
 		full := filepath.Join(dir, filepath.FromSlash(path))
-		root, rootErr := filepath.EvalSymlinks(dir)
-		resolved, err := filepath.EvalSymlinks(full)
+		root, rootErr := foldersnap.ResolvePath(dir)
+		resolved, err := foldersnap.ResolvePath(full)
 		info, statErr := os.Lstat(full)
 		a.post(func() {
 			if a.task(id) != item {

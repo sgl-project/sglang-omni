@@ -107,13 +107,19 @@ func checkParents(root *os.Root, name string, create bool) error {
 
 func fingerprint(root *os.Root, name string) (fs.FileInfo, [32]byte, error) {
 	var sum [32]byte
+	// On Windows opening a leaf can follow a reparse point. Inspect
+	// the entry itself, then verify the opened handle before reading.
+	leaf, err := root.Lstat(name)
+	if err != nil || !leaf.Mode().IsRegular() {
+		return nil, sum, ErrChanged
+	}
 	f, err := root.OpenFile(name, readFile, 0)
 	if err != nil {
 		return nil, sum, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 256<<20 || !singleLink(info) {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 256<<20 || !os.SameFile(leaf, info) || !singleLink(f, info) {
 		return nil, sum, ErrChanged
 	}
 	h := sha256.New()

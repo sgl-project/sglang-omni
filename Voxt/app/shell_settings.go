@@ -165,6 +165,11 @@ func settingsPage(c *ui.Context, state settingsDialogViewState, actions settings
 		})
 		// The section's name matching shows it whole; else its rows that match.
 		query := f.search
+		// The General section's navigation keywords also include tray,
+		// taskbar and login. Those words should narrow the page to a row.
+		if id == "general" {
+			sectionEn = "General"
+		}
 		if settingsTextMatches(query, title, sectionEn) {
 			query = ""
 		}
@@ -301,7 +306,7 @@ func settingsSectionNote(id string) string {
 	case labTasks:
 		return i18n.Platform("Speak a task, and it works in a folder on your Mac", "Speak a task, and it works in a folder on your PC")
 	case "sglive":
-		return i18n.T("Control this Mac with your voice")
+		return i18n.Platform("Control this Mac with your voice", "Control this PC with your voice")
 	case "how-it-works":
 		return i18n.T("Each feature: one model hears, one model polishes")
 	case "app-enhancement":

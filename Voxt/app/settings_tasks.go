@@ -36,6 +36,21 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 			actions.setTaskBackup(local.taskBackup)
 		}
 	})
+	if state.Documents {
+		settingRowNote(c, "tasks-documents", i18n.T("Task permissions"), state.PermissionNote, func() {})
+	} else {
+		taskDesktopOptions(c, state, actions)
+	}
+	capsule := i18n.T("Show floating task capsule")
+	settingRowTip(c, "tasks-capsule-row", capsule, i18n.T("Keep a small status window visible when the task card is collapsed. Shortcuts and approval requests still work when this is off."), func() {
+		local.taskCapsule = state.Capsule
+		if toggle(c.Key("tasks-capsule"), &local.taskCapsule).Label(capsule).Changed() {
+			actions.setTaskCapsule(local.taskCapsule)
+		}
+	})
+}
+
+func taskDesktopOptions(c *ui.Context, state settingsTasksViewState, actions settingsTasksActions) {
 	title := i18n.T("Task permissions")
 	settingRowNoteTip(c, "tasks-permission-row", title, i18n.T("Applies next turn to text documents in your home folder. Reading outside the task folder needs separate approval."), state.PermissionNote, func() {
 		mode := state.Permission
@@ -66,7 +81,7 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 		taskAccountRow(c, state, actions)
 		if !state.Chrome {
 			remember := i18n.T("Remember sign-ins")
-			settingRowNote(c, "tasks-remember-mail", remember, i18n.T("Keep the sign-ins you make in the task browser in separate Chrome profiles on this Mac, one for each site. Each task still asks for access. Turning this off stops reuse without deleting saved data."), func() {
+			settingRowNote(c, "tasks-remember-mail", remember, i18n.Platform("Keep the sign-ins you make in the task browser in separate Chrome profiles on this Mac, one for each site. Each task still asks for access. Turning this off stops reuse without deleting saved data.", "Keep the sign-ins you make in the task browser in separate Chrome profiles on this PC, one for each site. Each task still asks for access. Turning this off stops reuse without deleting saved data."), func() {
 				if ui.Switch(c.Key("remember-mail"), &state.RememberMail).Label(remember).Disabled(state.Busy).Changed() && !state.Busy {
 					actions.setTaskRememberMail(state.RememberMail)
 				}
@@ -74,13 +89,6 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 		}
 		taskPermissionRows(c, state.Setup, actions)
 	}
-	capsule := i18n.T("Show floating task capsule")
-	settingRowTip(c, "tasks-capsule-row", capsule, i18n.T("Keep a small status window visible when the task card is collapsed. Shortcuts and approval requests still work when this is off."), func() {
-		local.taskCapsule = state.Capsule
-		if toggle(c.Key("tasks-capsule"), &local.taskCapsule).Label(capsule).Changed() {
-			actions.setTaskCapsule(local.taskCapsule)
-		}
-	})
 }
 
 // taskAccountRow chooses the browser for sites that need the user's account.

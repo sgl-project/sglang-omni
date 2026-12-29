@@ -343,10 +343,18 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
   }
 
   const std::string reason = stop.Wait();
-  // Note (Jiaxin Deng): cancel and exit at once; civetweb's own stop waits out
-  // its 2 s poll quantum, and the owner has no use for the open responses.
+  // When the parent goes away, do not wait for open HTTP responses. A
+  // supervised Windows stop must let CivetWeb workers exit before the CUDA
+  // DLLs detach. Other platforms keep their immediate shutdown path.
   service->CancelAll();
   if (reason == "shutdown") {
+#ifdef _WIN32
+    mg_stop(context);
+    if (mg_exit_library() == 0) {
+      std::cerr << "CivetWeb cleanup failed" << std::endl;
+      std::_Exit(1);
+    }
+#endif
     Emit({{"event", "stopped"}});
   } else {
   }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -139,7 +140,7 @@ func checkSettingsFixtureValues(t *testing.T, locale string, fixtures map[string
 		"settings-permissions-state-granted": "", "settings-permissions-system-audio-granted": proto.PermGranted,
 		"settings-permissions-system-audio-denied": proto.PermDenied, "settings-permissions-system-audio-asked": systemAudioAsked,
 	} {
-		if audio := requireSettingsDialogFixture(t, locale, fixtures, name).Permissions.SystemAudio; audio != systemAudioPermission(translator, found, false) {
+		if audio := requireSettingsDialogFixture(t, locale, fixtures, name).Permissions.SystemAudio; audio != systemAudioPermissionOn("darwin", translator, found, false) {
 			t.Errorf("%s/%s: system audio %+v, want it as found %q", locale, name, audio, found)
 		}
 	}
@@ -243,7 +244,11 @@ func checkSettingsAppearanceFixtures(t *testing.T, locale string, fixtures map[s
 func checkSettingsShortcutFixtures(t *testing.T, locale string, fixtures map[string]meetingFixtureState) {
 	t.Helper()
 	translator := i18n.NewTranslator(locale)
-	variant := requireSettingsDialogFixture(t, locale, fixtures, "settings-shortcuts-duplicate-problem-strict-fn-no-accessibility").Shortcuts
+	const scenario = "settings-shortcuts-duplicate-problem-strict-fn-no-accessibility"
+	variant := requireSettingsDialogFixture(t, locale, fixtures, scenario).Shortcuts
+	if runtime.GOOS == "windows" {
+		variant = windowsShortcutFixture(t, locale, scenario).Settings.Shortcuts
+	}
 	if !variant.StrictShortcuts || variant.AccessibilityInstalled {
 		t.Errorf("%s: shortcut variant has strict=%t and accessibility=%t", locale, variant.StrictShortcuts, variant.AccessibilityInstalled)
 	}
@@ -260,10 +265,14 @@ func checkSettingsShortcutFixtures(t *testing.T, locale string, fixtures map[str
 				"%s has the same keys and trigger, so only one of them works.", uitext.FeatureTitleFor(translator, problem.Feature)))
 		}
 	}
-	assertSettingsFixtureSet(t, locale+" shortcut problem codes", map[string]bool{
+	wantCodes := map[string]bool{
 		hotkey.ProblemInvalid: true, hotkey.ProblemDuplicate: true, hotkey.ProblemConflict: true,
 		hotkey.ProblemSystem: true, hotkey.ProblemBareKey: true,
-	}, problemCodes)
+	}
+	if runtime.GOOS == "windows" {
+		wantCodes[hotkey.ProblemNoFn] = true
+	}
+	assertSettingsFixtureSet(t, locale+" shortcut problem codes", wantCodes, problemCodes)
 	fnRows := 0
 	for _, row := range variant.Rows {
 		id := hotkey.ID(row.Feature, row.Index)

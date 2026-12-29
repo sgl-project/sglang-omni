@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -33,6 +32,10 @@ func TestMain(m *testing.M) {
 }
 
 func fakeServe(mode string) {
+	if mode == "silent" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	}
 	out := bufio.NewWriter(os.Stdout)
 	say := func(v map[string]any) {
 		b, _ := json.Marshal(v)
@@ -207,13 +210,8 @@ func TestOpenWaitsForTheModels(t *testing.T) {
 }
 
 func TestOpenGivesUpWithItsContext(t *testing.T) {
-	e, _ := fake(t, "late")
-	// Reads its input, never says ready. Plain /bin/cat would take "serve"
-	// as a file name and exit, so Open could fail on the broken pipe instead.
-	e.Bin = filepath.Join(t.TempDir(), "silent")
-	if err := os.WriteFile(e.Bin, []byte("#!/bin/sh\nexec cat >/dev/null\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	// The fake consumes input but never reports ready on any OS.
+	e, _ := fake(t, "silent")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := e.Open(ctx, asr.StreamRequest{}); !errors.Is(err, context.Canceled) {

@@ -30,7 +30,7 @@ class BarControl:
     def start_bar(self) -> None:
         args = [sys.executable, *interpreter_options(), "-m", BAR_MODULE]
         args += ["--bar-theme", settings.bar_theme]
-        if sys.platform == "darwin":
+        if sys.platform in {"darwin", "win32"}:
             args += ["--bar-font", settings.bar_font]
             if settings.large_bar:
                 args.append("--large-bar")

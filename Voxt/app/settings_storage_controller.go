@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo"
 	fammodels "github.com/hehehai/actnowkit/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/edition"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/recordings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -200,9 +201,9 @@ func outside(data string, dirs ...string) func(rel string) bool {
 func (a *app) startMove(dir string) {
 	from := a.dataDir()
 	to := dir
-	if filepath.Base(dir) != "VoxtNew" {
+	if filepath.Base(dir) != edition.Profile {
 		if ents, err := os.ReadDir(dir); err != nil || len(ents) > 0 {
-			to = filepath.Join(dir, "VoxtNew")
+			to = filepath.Join(dir, edition.Profile)
 		}
 	}
 	if !a.canChangeLibrary(to) {

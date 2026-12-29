@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/omni"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 )
 
@@ -395,11 +396,13 @@ func (b *builder) option(i, prev Item, c *Change) string {
 		if mapped == "" {
 			mapped = b.opt.Available[ns+"."+requested]
 		}
-		// A Qwen Python worker can use the 1.7B weights only. The desktop
-		// resolver checks installed features. An offline override cannot
-		// enable an incompatible local Windows speech model either.
-		if platform(b.opt.Platform) == "windows" && ns == "asr" && strings.HasPrefix(mapped, "asr.") && mapped != "asr.accurate" {
-			return stop(c, Skip, "model-not-ready")
+		// The CLI can supply explicit mappings without a live model manager.
+		// Reject unknown local IDs, auxiliary weights and unsupported servers.
+		if ns == "asr" && strings.HasPrefix(mapped, "asr.") {
+			spec, known := omni.Lookup(mapped)
+			if !known || spec.ASR == nil || !spec.RunsOn(platform(b.opt.Platform)) {
+				return stop(c, Skip, "model-not-ready")
+			}
 		}
 		if requested == "" || !modelID.MatchString(mapped) {
 			return stop(c, Skip, "model-not-ready")

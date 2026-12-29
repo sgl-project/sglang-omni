@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/omni"
@@ -48,7 +50,16 @@ func TestKeepLoadedRow(t *testing.T) {
 	if !hasExact(tt, "Keep speech models loaded") || !hasExact(tt, "Automatic") {
 		t.Fatalf("no row: %q", tt.Texts())
 	}
-	chooseOption(t, tt, "Keep speech models loaded", "Until Voxt quits")
+	if runtime.GOOS == "windows" {
+		// The last option can fall below the fold at Windows font metrics.
+		clickControl(t, tt, "Keep speech models loaded")
+		tt.Key(0, ui.KeyEnd)
+		frames(tt)
+		tt.Key(0, ui.KeyEnter)
+		frames(tt)
+	} else {
+		chooseOption(t, tt, "Keep speech models loaded", "Until Voxt quits")
+	}
 	if got := a.settings.Get().Models.KeepLoaded; got != settings.KeepUntilQuit {
 		t.Errorf("saved %q", got)
 	}

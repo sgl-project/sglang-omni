@@ -7,12 +7,8 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-// tasksRunHere reports whether Vocode can run a task on this computer:
-// DeepSeek Harness runs only on Macs with Apple silicon, and an SGLive
-// gateway named by VOXTNEW_SGLIVE (the experiment) runs them anywhere.
-// Elsewhere, Windows included, Vocode is not offered (#6048: it was listed
-// and on, and its install ended with "does not run on this Mac"). Tests
-// replace it.
+// The signed desktop SDK supports Apple silicon and Windows x64. A
+// separately configured SGLive task gateway can also run on other hosts.
 var tasksRunHere = func() bool { return harness.Runs() || os.Getenv(sgliveEnv) != "" }
 
 // resolveTasks turns Vocode off in the app's live settings where it cannot

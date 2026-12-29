@@ -1,4 +1,4 @@
-// Package speakerrt supervises the local Core ML speaker process. It never
+// Package speakerrt supervises the local Core ML or ONNX speaker process. It never
 // shares an inference queue with transcription or the capture helper.
 package speakerrt
 
@@ -54,6 +54,7 @@ type response struct {
 
 func (m Model) Open(ctx context.Context) (speaker.Stream, error) {
 	cmd := exec.CommandContext(ctx, m.Binary, "--model", m.Dir)
+	configureSpeaker(cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -42,9 +43,13 @@ var (
 func TestInsert(t *testing.T) {
 	textArea := proto.FocusResult{PID: 812, Role: "AXTextArea", Editable: true}
 	elsewhere := proto.FocusResult{PID: 530, App: &textEdit, Role: "AXTextArea", Editable: true}
-	selected := proto.FocusResult{PID: 812, Role: "AXTextArea", Editable: true, Selection: &proto.TextRange{Location: 4, Length: 5}}
+	selected := proto.FocusResult{PID: 812, Role: "AXTextArea", Editable: true, Selection: &proto.TextRange{Location: 4, Length: 5, Field: "field-1"}}
 	caret := proto.FocusResult{PID: 812, Role: "AXTextArea", Editable: true, Selection: &proto.TextRange{Location: 9}}
 	posted := proto.PasteResult{Posted: true, Restored: true}
+	unboundAllowed, unboundPastes, unboundReason := true, 1, ReasonNone
+	if runtime.GOOS == "windows" {
+		unboundAllowed, unboundPastes, unboundReason = false, 0, ReasonSelectionChanged
+	}
 	for _, tc := range []struct {
 		name     string
 		req      Request
@@ -74,11 +79,12 @@ func TestInsert(t *testing.T) {
 		{name: "a button, the user chose", req: Request{Text: "hi", Target: slack, AnyEditable: true}, io: fakeIO{focus: []proto.FocusResult{{PID: 812, Role: "AXButton"}}, paste: posted}, inserted: true, pastes: 1},
 		{name: "a web area may be an editor", req: Request{Text: "hi", Target: slack}, io: fakeIO{focus: []proto.FocusResult{{PID: 812, Role: "AXWebArea"}}, paste: posted}, inserted: true, pastes: 1},
 		{name: "a selection needs an editable element", req: Request{Text: "hi", Target: slack, Replace: true}, io: fakeIO{focus: []proto.FocusResult{{PID: 812, Role: "AXWebArea"}}}, reason: ReasonNotEditable},
-		{name: "an editable selection", req: Request{Text: "hi", Target: slack, Replace: true}, io: fakeIO{focus: []proto.FocusResult{textArea}, paste: posted}, inserted: true, pastes: 1},
-		{name: "the selection still there", req: Request{Text: "hi", Target: slack, Replace: true, Over: &proto.TextRange{Location: 4, Length: 5}}, io: fakeIO{focus: []proto.FocusResult{selected}, paste: posted}, inserted: true, pastes: 1},
-		{name: "the selection gone", req: Request{Text: "hi", Target: slack, Replace: true, Over: &proto.TextRange{Location: 4, Length: 5}}, io: fakeIO{focus: []proto.FocusResult{caret}}, reason: ReasonSelectionChanged},
+		{name: "an editable selection", req: Request{Text: "hi", Target: slack, Replace: true, Over: selected.Selection}, io: fakeIO{focus: []proto.FocusResult{selected}, paste: posted}, inserted: true, pastes: 1},
+		{name: "the selection still there", req: Request{Text: "hi", Target: slack, Replace: true, Over: &proto.TextRange{Location: 4, Length: 5, Field: "field-1"}}, io: fakeIO{focus: []proto.FocusResult{selected}, paste: posted}, inserted: true, pastes: 1},
+		{name: "the selection gone", req: Request{Text: "hi", Target: slack, Replace: true, Over: &proto.TextRange{Location: 4, Length: 5, Field: "field-1"}}, io: fakeIO{focus: []proto.FocusResult{caret}}, reason: ReasonSelectionChanged},
 		{name: "another selection", req: Request{Text: "hi", Target: slack, Replace: true, Over: &proto.TextRange{Location: 0, Length: 5}}, io: fakeIO{focus: []proto.FocusResult{selected}}, reason: ReasonSelectionChanged},
-		{name: "where it was unknown: trusted", req: Request{Text: "hi", Target: slack, Replace: true}, io: fakeIO{focus: []proto.FocusResult{caret}, paste: posted}, inserted: true, pastes: 1},
+		{name: "when the original range is unavailable", req: Request{Text: "hi", Target: slack, Replace: true}, io: fakeIO{focus: []proto.FocusResult{caret}, paste: posted},
+			inserted: unboundAllowed, pastes: unboundPastes, reason: unboundReason},
 		{name: "a selection, another app in front", req: Request{Text: "hi", Target: slack, Replace: true}, io: fakeIO{focus: []proto.FocusResult{elsewhere}}, reason: ReasonNotFront},
 		{name: "a selection, start app unknown", req: Request{Text: "hi", Replace: true}, io: fakeIO{focus: []proto.FocusResult{elsewhere}}, reason: ReasonNoTarget},
 		{name: "AX could not tell", req: Request{Text: "hi", Target: slack}, io: fakeIO{focus: []proto.FocusResult{{PID: 812, Error: "-25212"}}, paste: posted}, inserted: true, pastes: 1},
@@ -95,8 +101,8 @@ func TestInsert(t *testing.T) {
 		// FB10: the shortcut pressed in VoxtNew's own window, a feature's rules being edited.
 		{name: "started in VoxtNew: into its own text field", req: Request{Text: "hi", Target: voxt, Self: 77, Activate: func(int) bool { return true }},
 			io: fakeIO{focus: []proto.FocusResult{{PID: 77, App: &voxt, Role: "AXTextArea", Editable: true}}, paste: posted}, inserted: true, pastes: 1, to: 77},
-		{name: "started in VoxtNew, a selection in its own field", req: Request{Text: "hi", Target: voxt, Self: 77, Replace: true},
-			io: fakeIO{focus: []proto.FocusResult{{PID: 77, App: &voxt, Role: "AXTextArea", Editable: true}}, paste: posted}, inserted: true, pastes: 1, to: 77},
+		{name: "started in VoxtNew, a selection in its own field", req: Request{Text: "hi", Target: voxt, Self: 77, Replace: true, Over: selected.Selection},
+			io: fakeIO{focus: []proto.FocusResult{{PID: 77, App: &voxt, Role: "AXTextArea", Editable: true, Selection: selected.Selection}}, paste: posted}, inserted: true, pastes: 1, to: 77},
 		{name: "started in VoxtNew, its focus on a button", req: Request{Text: "hi", Target: voxt, Self: 77},
 			io: fakeIO{focus: []proto.FocusResult{{PID: 77, App: &voxt, Role: "AXButton"}}}, reason: ReasonNotEditable},
 		{name: "started in VoxtNew, no benefit of the doubt there", req: Request{Text: "hi", Target: voxt, Self: 77, AnyEditable: true},
@@ -291,6 +297,23 @@ func TestInsertSaysItPastes(t *testing.T) {
 		Insert(context.Background(), io, Request{Text: "x", Target: slack, Pasting: func() { said = len(io.pasted) == 0 }})
 		if said != tc.says {
 			t.Errorf("%+v: said %v", tc.focus, said)
+		}
+	}
+}
+
+func TestReplaceBindsTheOriginalField(t *testing.T) {
+	start := proto.TextRange{Location: 0, Length: 4, Field: "first"}
+	for _, token := range []string{"first", "second", ""} {
+		current := start
+		current.Field = token
+		io := &fakeIO{focus: []proto.FocusResult{{PID: slack.PID, Editable: true, Selection: &current}}, paste: proto.PasteResult{Posted: true}}
+		got := Insert(t.Context(), io, Request{Text: "edit", Target: slack, Replace: true, Over: &start})
+		if token == start.Field {
+			if !got.Inserted || len(io.pasted) != 1 || io.pasted[0].TaskField != token {
+				t.Fatalf("matching control lost its binding: %+v, %+v", got, io.pasted)
+			}
+		} else if got.Reason != ReasonSelectionChanged || len(io.pasted) != 0 {
+			t.Fatalf("inserted in a different field with equal offsets: %+v", got)
 		}
 	}
 }

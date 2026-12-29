@@ -76,6 +76,18 @@ if(VOXT_CPU_ASR_BUILD_SERVER)
     PATH_SUFFIXES lib bin
     NO_DEFAULT_PATH)
 
+  if(WIN32)
+    add_executable(voxtnew-speaker src/voxt_speaker.cpp)
+    target_include_directories(voxtnew-speaker PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/include" "${VOXT_ORT_INCLUDE_DIR}")
+    target_compile_definitions(voxtnew-speaker PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_compile_options(voxtnew-speaker PRIVATE
+      $<$<CXX_COMPILER_ID:MSVC>:/utf-8;/W3;/O2>)
+    if(MINGW)
+      target_link_options(voxtnew-speaker PRIVATE -municode -static-libgcc -static-libstdc++)
+    endif()
+  endif()
+
   add_executable(cpu_asr_server src/cpu_asr_server.cpp)
   target_include_directories(cpu_asr_server PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -113,6 +125,10 @@ if(VOXT_CPU_ASR_BUILD_SERVER)
 endif()
 
 enable_testing()
+
+add_executable(test_nemotron_cache tests/test_nemotron_cache.cpp)
+target_include_directories(test_nemotron_cache PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+add_test(NAME nemotron_cache COMMAND test_nemotron_cache)
 
 add_executable(test_postprocess tests/test_postprocess.cpp)
 target_include_directories(test_postprocess PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")

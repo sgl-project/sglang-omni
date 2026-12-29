@@ -4,11 +4,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap/snaptest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
 // folderOf writes files (name to text) into the tasks folder of a.
@@ -38,6 +41,9 @@ func filesOf(item *taskItem) string {
 
 func saveTestVersion(t *testing.T, a *app, item *taskItem) string {
 	t.Helper()
+	if err := harness.PrepareHome(a.taskHome()); err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(a.taskHome(), "Versions", item.snap.ID)
 	version := filepath.Join(dir, "first", "report.txt")
 	if err := os.MkdirAll(filepath.Dir(version), 0700); err != nil {
@@ -99,10 +105,19 @@ func TestTasksFiles(t *testing.T) {
 		t.Fatal(copied)
 	}
 	openMenu(t, tt, "old-name.txt")
-	choose(t, tt, "Show in Finder")
+	choose(t, tt, i18n.Platform("Show in Finder", "Show in File Explorer"))
 	a.openTaskFile(item.id, "../elsewhere.txt")
 	a.openTaskFile(item.id, "old-name.txt")
-	if err := os.Chmod(filepath.Join(dir, "edit.txt"), 0755); err != nil {
+	if runtime.GOOS == "windows" {
+		// Windows has no executable bit. A file replaced by a directory
+		// must be revealed rather than launched at click time.
+		if err := os.Rename(filepath.Join(dir, "edit.txt"), filepath.Join(dir, "moved.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, "edit.txt"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.Chmod(filepath.Join(dir, "edit.txt"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	a.openTaskFile(item.id, "edit.txt")
@@ -212,7 +227,7 @@ func TestTasksConcurrentFiles(t *testing.T) {
 			switch kind {
 			case "alias":
 				link := filepath.Join(t.TempDir(), "work")
-				if err := os.Symlink(dir, link); err != nil {
+				if err := snaptest.LinkDir(dir, link); err != nil {
 					t.Fatal(err)
 				}
 				a.prefs.Features.TaskDir = link
@@ -280,7 +295,7 @@ func TestTaskFolderIdentityChanged(t *testing.T) {
 			root := t.TempDir()
 			selected := filepath.Join(root, "selected")
 			if kind == "alias retargeted" {
-				must(os.Symlink(t.TempDir(), selected))
+				must(snaptest.LinkDir(t.TempDir(), selected))
 			} else {
 				must(os.Mkdir(selected, 0700))
 			}
@@ -292,7 +307,7 @@ func TestTaskFolderIdentityChanged(t *testing.T) {
 			change(a, item, func(s *harness.Snapshot) { s.Steps = []harness.Step{{Tool: "read", Done: true}} })
 			must(os.Rename(selected, filepath.Join(root, "old")))
 			if kind == "alias retargeted" {
-				must(os.Symlink(t.TempDir(), selected))
+				must(snaptest.LinkDir(t.TempDir(), selected))
 			} else {
 				must(os.Mkdir(selected, 0700))
 			}
@@ -312,7 +327,7 @@ func TestTaskFolderAliasChanges(t *testing.T) {
 	a, tt, _ := newTasksApp(t)
 	dir := t.TempDir()
 	link := filepath.Join(t.TempDir(), "work")
-	if err := os.Symlink(dir, link); err != nil {
+	if err := snaptest.LinkDir(dir, link); err != nil {
 		t.Fatal(err)
 	}
 	a.prefs.Features.TaskDir = link
@@ -339,7 +354,7 @@ func TestTaskProgramsFinderOnly(t *testing.T) {
 		t.Fatal("task program is runnable")
 	}
 	for _, name := range []string{"binary", "script", "job.command"} {
-		if got := openMenu(t, tt, name); !slices.Equal(got, []string{"Show in Finder", "-", "Copy path", "Copy file name"}) {
+		if got := openMenu(t, tt, name); !slices.Equal(got, []string{i18n.Platform("Show in Finder", "Show in File Explorer"), "-", "Copy path", "Copy file name"}) {
 			t.Errorf("%s menu %q", name, got)
 		}
 	}

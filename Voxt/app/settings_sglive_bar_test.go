@@ -315,7 +315,7 @@ func TestSGLiveConsents(t *testing.T) {
 	agreed(true, true)
 	a.setSGLiveModel("ollama gemma3")
 	agreed(false, true)
-	if state := a.sgliveSettingsModel(); state.Hearing != nil || !strings.Contains(state.Screen.Text, "a server on this Mac") {
+	if state := a.sgliveSettingsModel(); state.Hearing != nil || !strings.Contains(state.Screen.Text, platformText("a server on this Mac")) {
 		t.Fatalf("a model and a recognizer on this Mac: %+v", state)
 	}
 }
@@ -383,7 +383,7 @@ func TestSGLiveShortcutSetting(t *testing.T) {
 	a, tt, _, _ := newSGLiveApp(t)
 	press := func(from string, mods ui.Modifiers, key ui.Key) {
 		t.Helper()
-		if err := tt.ClickControl("SGLive " + from); err != nil {
+		if err := tt.ClickControl("SGLive " + platformText(from)); err != nil {
 			t.Fatal(err)
 		}
 		frames(tt)
@@ -419,7 +419,7 @@ func TestSGLiveShortcutSetting(t *testing.T) {
 		t.Fatalf("two features have the same keys: %+v", sgliveSaved(a).Shortcut)
 	}
 	byHand("Command+Space")
-	if problems := a.sgliveSettingsModel().Problems; len(problems) != 1 || !has(tt, problems[0]) || !strings.Contains(problems[0], "Spotlight") {
+	if problems := a.sgliveSettingsModel().Problems; len(problems) != 1 || !has(tt, problems[0]) || !strings.Contains(problems[0], platformText("Spotlight")) {
 		t.Fatalf("the problem is not shown: %q", problems)
 	}
 	if a.setSGLiveOn(false); listed() {
