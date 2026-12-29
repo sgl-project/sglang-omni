@@ -2,7 +2,9 @@
 """The Flash talker side of Sophon-Realtime: what is queued as the reply streams, when a reply may end, and a reply with nothing to say."""
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -14,6 +16,8 @@ from sglang_omni.models.qwen3_tts.model_runner import Qwen3TTSModelRunner
 from sglang_omni.models.qwen3_tts.streaming_vocoder import (
     Qwen3TTSStreamingVocoderScheduler,
 )
+from sglang_omni.models.sophon_realtime.config import SophonRealtimeSpeechPipelineConfig
+from sglang_omni.models.sophon_realtime.routing import TALKER
 from sglang_omni.models.sophon_realtime.talker import (
     FRAMES_PER_TEXT_TOKEN,
     IM_END,
@@ -25,12 +29,24 @@ from sglang_omni.models.sophon_realtime.talker import (
 from sglang_omni.models.sophon_realtime.talker_runner import (
     SophonFlashTalkerModelRunner,
 )
-from sglang_omni.models.sophon_realtime.talker_stages import SophonTalkerScheduler
+from sglang_omni.models.sophon_realtime.talker_stages import (
+    SophonFlashTalkerEngineBuilder,
+    SophonTalkerScheduler,
+    create_sophon_flash_talker_executor,
+)
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.proto.request import OmniRequest, StagePayload
 
 CODEC_EOS = 7
 CODEC_VOCABULARY = 16
+
+
+def test_flash_talker_receives_the_vocoder_placement(tmp_path: Path) -> None:
+    config = SophonRealtimeSpeechPipelineConfig(model_path=str(tmp_path))
+    with patch.object(SophonFlashTalkerEngineBuilder, "build", autospec=True) as build:
+        create_sophon_flash_talker_executor(**config.stage_factory_kwargs(TALKER))
+    builder = build.call_args.args[0]
+    assert builder.shares_vocoder_process
 
 
 class MergingTokenizer:
