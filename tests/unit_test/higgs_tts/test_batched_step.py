@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Parity + CG-capture tests for batched_step.
 
-Sampling parity uses ``top_k=1`` to force greedy choices; stochastic
+Sampling parity uses top_k=1 to force greedy choices; stochastic
 multinomial parity is not asserted because per-row and batched modes draw
 in different orders. State-machine parity is exact.
 """
@@ -23,14 +23,14 @@ from sglang_omni.models.higgs_tts.utils import EOC_ID
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 # top_k=1 forces greedy (only argmax stays finite after the filter), matching
-# sglang's normalization of ``SamplingParams(temperature=0)`` to ``top_k=1``.
+# sglang's normalization of SamplingParams(temperature=0) to top_k=1.
 GREEDY_TOP_K = 1
 N = 8
 V = 1026
 
 
 def peaky_logits(target_codes_BN: torch.Tensor) -> torch.Tensor:
-    """Build logits whose argmax along ``V`` equals ``target_codes_BN``."""
+    """Build logits whose argmax along V equals target_codes_BN."""
     B, N_ = target_codes_BN.shape
     logits = torch.full((B, N_, V), -10.0, device=target_codes_BN.device)
     logits.scatter_(-1, target_codes_BN.unsqueeze(-1), 10.0)
@@ -42,7 +42,7 @@ def run_per_row(
     pool: HiggsBatchedSamplerState,
     row_indices: torch.Tensor,
 ) -> torch.Tensor:
-    """Per-row :func:`step` over each row; returns same ``[B, N]`` as batched."""
+    """Per-row step over each row; returns same [B, N] as batched."""
     B = logits_BNV.shape[0]
     codes_out = torch.empty((B, N), dtype=torch.long, device=logits_BNV.device)
     for b in range(B):
@@ -328,8 +328,8 @@ def test_batched_matches_per_row_mixed_phases():
 @pytest.mark.accelerator
 def test_batched_step_mixed_top_k_per_row_filter():
     """Regression: eager path must accept heterogeneous top_k per row.
-    Row 0 uses ``K_MAX`` (no-op filter, mirrors ``top_k=None``); row 1
-    uses ``top_k=5``. Row 0 logits have 10 strong cols, row 1 has 5;
+    Row 0 uses K_MAX (no-op filter, mirrors top_k=None); row 1
+    uses top_k=5. Row 0 logits have 10 strong cols, row 1 has 5;
     each row's samples must land in its own strong-set.
     """
     if not torch.cuda.is_available():

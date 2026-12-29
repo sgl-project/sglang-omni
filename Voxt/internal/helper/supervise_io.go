@@ -72,8 +72,11 @@ func (p *proc) handleLine(line []byte, at time.Time) {
 	switch m.Kind() {
 	case proto.KindResponse:
 		p.mu.Lock()
-		c := p.pending[m.ID]
-		delete(p.pending, m.ID)
+		var c *call
+		if p.failReason == "" { // else its jobs fail as it exits, also one that it ends on the way out
+			c = p.pending[m.ID]
+			delete(p.pending, m.ID)
+		}
 		p.mu.Unlock()
 		if c != nil {
 			c.resp, c.answered = m, at
@@ -160,7 +163,7 @@ func (p *proc) running() []string {
 	return ids
 }
 
-// killFor kills the process for a reason of the supervisor's; exited
+// killFor ends the process for a reason of the supervisor's; exited
 // reports it (and restarts it unless noRestart).
 func (p *proc) killFor(reason FailReason, msg string, noRestart bool) {
 	p.mu.Lock()
@@ -168,7 +171,24 @@ func (p *proc) killFor(reason FailReason, msg string, noRestart bool) {
 		p.failReason, p.failErr, p.noRestart = reason, msg, noRestart
 	}
 	p.mu.Unlock()
-	p.kill()
+	go p.end(endGrace)
+}
+
+// endGrace is how long a helper that is restarted has to exit by itself.
+const endGrace = time.Second
+
+// end closes the helper's input, at which it exits, and kills it if it does
+// not within grace. It returns once the process is gone.
+//
+// Note (Jiaxin Deng): only a helper that exits by itself lets go of a mouse button that it holds.
+func (p *proc) end(grace time.Duration) {
+	_ = p.stdin.Close() // closed already: it is exiting
+	select {
+	case <-p.exited:
+	case <-time.After(grace):
+		p.kill()
+		<-p.exited
+	}
 }
 
 func (p *proc) kill() {

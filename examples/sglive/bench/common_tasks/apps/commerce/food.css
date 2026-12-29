@@ -1,0 +1,31 @@
+:root { --accent: #c2410c; --soft: #fdeee5; }
+header { padding: 18px 40px; background: #fff; border-bottom: 1px solid var(--line); }
+header .inner { width: 1200px; margin: 0 auto; }
+header h1 { margin: 0; font-size: 25px; }
+header .row { color: var(--muted); }
+main { width: 1200px; margin: 20px auto 60px; }
+.order { display: grid; grid-template-columns: 150px 1fr 320px; gap: 24px; align-items: start; }
+nav { position: sticky; top: 20px; }
+nav button { display: block; width: 100%; margin-bottom: 4px; border-color: transparent; background: none; text-align: left; }
+.dishes { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 26px; }
+.dish { display: grid; grid-template-columns: 1fr 92px; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; text-align: left; white-space: normal; align-items: start; }
+.dish:hover { border-color: var(--accent); }
+.dish .picture { width: 92px; height: 92px; }
+.dish b, .dish small { display: block; }
+.dish small { margin: 2px 0 6px; }
+#bag { position: sticky; top: 20px; }
+.item { padding: 12px 0; border-top: 1px solid var(--line); }
+.item:first-of-type { border-top: 0; }
+.item small { display: block; margin-bottom: 6px; }
+.item .row { gap: 14px; }
+.overlay { position: fixed; inset: 0; z-index: 9; display: grid; place-items: center; background: rgba(16, 24, 40, .5); }
+.dialog { width: 560px; max-height: 760px; overflow: auto; padding: 22px 26px; border-radius: 14px; background: #fff; }
+.dialog h2 { margin: 0; font-size: 21px; }
+.dialog .close { width: 40px; padding: 4px 0; border: 0; font-size: 22px; }
+.group { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.group .choices { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; }
+.group .option { padding: 5px 0; }
+.dialog .spread.end { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.two { display: grid; grid-template-columns: 1fr 360px; gap: 24px; align-items: start; }
+.tips button { min-width: 88px; }
+.hours { display: grid; grid-template-columns: 180px 1fr; gap: 8px; }

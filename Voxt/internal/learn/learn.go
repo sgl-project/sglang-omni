@@ -1,9 +1,7 @@
-// Package learn proposes dictionary terms from what the user does with
-// Voxt's text. It never adds a term by itself: it puts suggestions in the
-// Book, which the Dictionary page shows; the user accepts or dismisses
-// them.
+// Package learn proposes dictionary terms from history and corrections.
+// With explicit opt-in, close spelling corrections can also become aliases.
 //
-// Imports: compose, core, deliver, dict, helper/proto, llm, local, store.
+// Imports: compose, core, deliver, dict, helper/proto, lang, llm, local, store.
 package learn
 
 import (

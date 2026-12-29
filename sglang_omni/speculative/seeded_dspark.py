@@ -40,12 +40,9 @@ from sglang.srt.utils import DynamicGradMode
 
 from sglang_omni.platforms import current_platform
 from sglang_omni.sampling.speculative_noise import (
-    ACCEPTANCE_NOISE_SEED_SALT,
     DRAFT_NOISE_SEED_SALT,
-    LARGEST_FLOAT32_BELOW_ONE,
-    RESIDUAL_NOISE_SEED_SALT,
     seeded_exponential_noise,
-    seeded_uniform_noise,
+    seeded_verify_noise,
 )
 from sglang_omni.speculative.dspark_sampling import (
     compiled_sample_draft_block,
@@ -202,21 +199,11 @@ class SeededVerifyExecutor(TargetVerifyExecutor):
             )
         else:
             pass
-        uniforms = (
-            seeded_uniform_noise(
-                seeds,
-                positions,
-                salt=ACCEPTANCE_NOISE_SEED_SALT,
-                column_count=self.gamma,
-            )
-            .float()
-            .clamp_max(LARGEST_FLOAT32_BELOW_ONE)
-        )
-        noise = seeded_exponential_noise(
+        uniforms, noise = seeded_verify_noise(
             seeds,
             positions,
-            salt=RESIDUAL_NOISE_SEED_SALT,
-            column_count=probabilities.shape[-1],
+            draft_count=self.gamma,
+            vocab_size=probabilities.shape[-1],
         )
         temperatures = torch.where(
             draft_block.greedy_mask, 0.0, draft_block.temperatures
@@ -315,8 +302,8 @@ class SeededDSparkWorker(DSparkWorkerV2):
             self.seeded_proposer.attach_draft_sampler(
                 self._draft_sampler
             )  # noqa: leading-underscore  # upstream spelling
-            self.seeded_proposer.deferred_commit = (
-                self._proposer.deferred_commit
+            self.seeded_proposer.deferred_draft_kv = (
+                self._proposer.deferred_draft_kv
             )  # noqa: leading-underscore  # upstream spelling
         else:
             pass

@@ -28,6 +28,7 @@ class RequestInfo:
     terminal_stages: set[str] | None = None
     # Note (Junnan Li): A session's close and its persistent read bypass admission and hold no in-flight slot.
     counts_toward_admission: bool = True
+    replica_bindings: dict[str, int] = field(default_factory=dict)
     result: object = None
     error: str | None = None
 
@@ -39,6 +40,8 @@ class OmniRequest:
     inputs: object
     params: dict[str, object] = field(default_factory=dict)
     metadata: dict[str, object] = field(default_factory=dict)
+    # Replicas chosen before submit, for requests that must share them; None lets the coordinator choose.
+    replica_bindings: dict[str, int] | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -46,6 +49,7 @@ class OmniRequest:
             "inputs": self.inputs,
             "params": self.params,
             "metadata": self.metadata,
+            "replica_bindings": self.replica_bindings,
         }
 
     @classmethod
@@ -54,6 +58,7 @@ class OmniRequest:
             inputs=data.get("inputs"),
             params=data.get("params", {}),
             metadata=data.get("metadata", {}),
+            replica_bindings=data.get("replica_bindings"),
         )
 
 

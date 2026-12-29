@@ -1,6 +1,7 @@
 package omni
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -106,6 +107,30 @@ func (a *ASR) WithPieces(p Pieces) *ASR {
 	return &c
 }
 
+// tuned is a with the user's pieces policy (asr.PieceTuning's After, Min,
+// Max and PauseMin; zero keeps the model's, and a range upside down the
+// model's range).
+func (a *ASR) tuned(p asr.PieceTuning) *ASR {
+	if p == (asr.PieceTuning{}) {
+		return a
+	}
+	c := a.WithPieces(Pieces{After: p.After, Min: p.Min, Max: p.Max})
+	if t := c.spec.ASR; t.PieceMin >= t.PieceMax {
+		t.PieceMin, t.PieceMax = a.spec.ASR.PieceMin, a.spec.ASR.PieceMax
+	}
+	if p.PauseMin > 0 {
+		c.spec.ASR.PauseMin = p.PauseMin
+	}
+	return c
+}
+
+// Pieces is the policy a live session longer than PiecesAfter is cut
+// with, p applied as a stream's PieceTuning is (asr.PieceCutter).
+func (a *ASR) Pieces(p asr.PieceTuning) (asr.Pieces, bool) {
+	t := a.tuned(p).spec.ASR
+	return asr.Pieces{Min: t.PieceMin, Max: t.PieceMax, PauseMin: t.PauseMin, Window: t.CutWindow}, t.PiecesAfter > 0
+}
+
 // VAD is the voice activity model that comes with it, nil for none.
 func (a *ASR) VAD() vad.Model {
 	if a.vad == nil {
@@ -121,6 +146,19 @@ func (a *ASR) Spec() Spec { return a.spec.clone() }
 // the model loads while the user speaks).
 func (a *ASR) Warm() { a.rt.Warm(a.spec, a.dir, a.draft) }
 
+// Load is Warm that waits, and says why the model does not load. Another model that
+// took its place meanwhile is no failure.
+func (a *ASR) Load(ctx context.Context) error {
+	s, err := a.rt.serverFor(a.spec, a.dir, a.draft)
+	if err != nil {
+		return err
+	}
+	if err := s.load(ctx); err != nil && !s.isRetired() {
+		return err
+	}
+	return nil
+}
+
 // Hold keeps this model's server loaded until release (meeting capture).
 func (a *ASR) Hold(ctx context.Context) (func(), error) {
 	return a.rt.Hold(ctx, HoldTarget{Spec: a.spec, Dir: a.dir, Draft: a.draft})
@@ -131,26 +169,27 @@ func (a *ASR) Hold(ctx context.Context) (func(), error) {
 // prompt.
 func (a *ASR) Caps() asr.Caps {
 	context := a.spec.ASR.ContextTerms > 0
-	return asr.Caps{Stream: true, File: true, Prompt: context, Hints: context}
+	return asr.Caps{Stream: true, File: true, Prompt: context, Hints: context, Start: a.rt.cfg.StartTimeout}
 }
 
-// withoutSpeechOnly returns a shallow copy with Whisper's SpeechOnly gate
-// turned off when the caller explicitly disabled voice activity gating.
-// MOSS keeps its built-in SpeechOnly gate regardless, matching main.
-func (a *ASR) withoutSpeechOnly() *ASR {
-	if a.spec.Kind != kindWhisper || !a.spec.ASR.SpeechOnly {
-		return a
-	}
+// keepingSilence is a copy for a caller that explicitly disabled voice
+// activity gating (KeepSilence): Whisper's SpeechOnly and Qwen3-ASR's
+// SkipSpeechFree are off. MOSS keeps its built-in SpeechOnly gate
+// regardless, matching main.
+func (a *ASR) keepingSilence() *ASR {
 	c := *a
 	c.spec = a.spec.clone()
-	c.spec.ASR.SpeechOnly = false
+	c.spec.ASR.SkipSpeechFree = false
+	if a.spec.Kind == kindWhisper {
+		c.spec.ASR.SpeechOnly = false
+	}
 	return &c
 }
 
 // Transcribe is a Final over a whole recording.
 func (a *ASR) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Result, error) {
 	if req.KeepSilence {
-		a = a.withoutSpeechOnly()
+		a = a.keepingSilence()
 	}
 	pcm, err := filePCM(req)
 	if err != nil {
@@ -194,9 +233,6 @@ func (a *ASR) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, err
 	if err != nil {
 		return asr.Result{}, err
 	}
-	if r.length {
-		return asr.Result{}, &asr.Error{Kind: asr.KindServer, Provider: Provider, Detail: "speaker diarization reached the token limit", Retryable: true}
-	}
 	// The tags are in the segments' times and speakers; a text the server
 	// could not split into segments still carries them.
 	res := asr.Result{Text: stripTags(r.text), Lang: r.language, Duration: asr.Duration(pcm, sampleRate), Model: a.spec.ID, Latency: time.Since(start)}
@@ -205,6 +241,16 @@ func (a *ASR) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, err
 			Start: time.Duration(seg.Start * float64(time.Second)), End: time.Duration(seg.End * float64(time.Second)),
 			Speaker: seg.Speaker, Text: stripTags(seg.Text),
 		})
+	}
+	if res.Text == "" {
+		// Timestamps and speaker labels alone, up to the budget or until the
+		// server stops the loop: MOSS counts them over sound that is not
+		// speech (a notification chime in an otherwise silent track).
+		// Nothing was said, at any length of piece.
+		return asr.Result{Duration: res.Duration, Model: res.Model, Latency: res.Latency}, nil
+	}
+	if r.length { // with what it wrote before the budget ended it
+		return res, &asr.Error{Kind: asr.KindServer, Provider: Provider, Code: asr.CodeTokenLimit, Detail: "speaker diarization reached the token limit", Retryable: true}
 	}
 	return res, nil
 }
@@ -242,14 +288,17 @@ func (a *ASR) finalBias(b bias) bias {
 	return b
 }
 
-// final transcribes quiet-cut chunks in order, with a shared token budget
-// for Qwen3-ASR and one budget per Whisper window. The first detected
-// language, when available, is passed to subsequent requests. known is of
-// the recording's start: the chunks after the first have no part of it.
+// final transcribes quiet-cut chunks in order, each with the token budget
+// of its own audio, and each Whisper window with MaxTokens. One budget for
+// all the chunks ran out in a long recording, and the rest of it was left
+// out without an error. Every chunk gets the hint language; without one
+// Qwen3-ASR detects each chunk's own (a detected language as its next hint
+// makes it translate speech in another language, wall 179), and Whisper
+// keeps the first detected one (pinsDetected). It returns the hint, else
+// the first detected language. known is of the recording's start: the
+// chunks after the first have no part of it.
 func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, b bias, known prior) (string, string, error) {
 	t := a.spec.ASR
-	budget := t.tokenBudget(asr.Duration(pcm, sampleRate))
-	shared := t.TokensPerSecond > 0 // else each request has the whole budget
 	batchWhisper := a.spec.Kind == kindWhisper && a.draft == ""
 	chunks := t.splitChunks(pcm)
 	if a.spec.Kind == kindWhisper {
@@ -270,24 +319,24 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 	if len(chunks) > 1 {
 		known.text = "" // the text is of all the chunks: none of them is all of it
 		known.guessAutoLanguage = false
+		known.heard = false
 	}
 	var parts []string
+	firstDetected := ""
 	for len(chunks) > 0 {
-		if shared && budget <= 0 {
-			break
-		}
 		if batchWhisper {
 			batchPCM, chunkWindows := packWhisperChunks(chunks)
 			if len(chunkWindows) > 1 {
-				req := finalRequest{pcm: batchPCM, language: language, maxTokens: budget}
+				req := finalRequest{pcm: batchPCM, language: language, maxTokens: t.MaxTokens}
 				texts, detected, err := a.transcribeWhisperBatch(ctx, l, req, chunkWindows)
 				if err != nil {
 					return "", "", err
 				}
 				if texts != nil {
 					parts = append(parts, texts...)
-					if language == "" {
-						language = detected
+					firstDetected = cmp.Or(firstDetected, detected)
+					if a.pinsDetected() {
+						language = cmp.Or(language, detected)
 					}
 					chunks = chunks[len(chunkWindows):]
 					continue
@@ -301,6 +350,9 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 		chunks = chunks[1:]
 		start := known
 		known = prior{}
+		if t.SkipSpeechFree && !start.heard && a.speechFree(ctx, c.pcm) {
+			continue
+		}
 		requestID := nextOfflineRequestID()
 		chunkPCM := c.pcm
 		if !speechFiltered {
@@ -310,22 +362,28 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 				continue
 			}
 		}
-		req := finalRequest{pcm: chunkPCM, language: language, context: b.context, maxTokens: budget, layout: t.AudioLayout, known: start}
+		req := finalRequest{pcm: chunkPCM, language: language, context: a.contextFor(b.context, chunkPCM),
+			maxTokens: t.tokenBudget(asr.Duration(chunkPCM, sampleRate)), layout: t.AudioLayout, known: start,
+			preview: start.early, independentChunks: a.wantsPlainText()}
 		r, err := transcribeTimed(ctx, l, req, a.rt.cfg.StallTimeout, requestID)
 		if err != nil {
 			return "", "", err
 		}
 		r.text = a.trimEcho(ctx, l, req, a.plainText(r.text), r.length, b.terms)
-		if shared {
-			budget -= r.tokens
-		}
-		if language == "" {
-			language = r.language
+		firstDetected = cmp.Or(firstDetected, r.language)
+		if a.pinsDetected() {
+			language = cmp.Or(language, r.language)
 		}
 		parts = append(parts, r.text)
 	}
-	return joinParts(parts), language, nil
+	return joinParts(parts), cmp.Or(language, firstDetected), nil
 }
+
+// pinsDetected: without a hint, the first detected language is the hint of
+// the recording's later requests. Not for Qwen3-ASR, which translates
+// speech in another language into a hint (wall 179); Whisper keeps the
+// pin, which steadies its per-window detection.
+func (a *ASR) pinsDetected() bool { return a.spec.Kind != kindQwen3ASR }
 
 // filterSpeechChunks runs Silero speech gating on each chunk before Whisper
 // batching packs them, dropping non-speech chunks and compacting long pauses.
@@ -377,7 +435,7 @@ func (a *ASR) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, erro
 		return nil, &asr.Error{Kind: asr.KindAudio, Provider: Provider, Detail: fmt.Sprintf("audio must be 16 kHz, not %d Hz", req.SampleRate)}
 	}
 	if req.KeepSilence {
-		a = a.withoutSpeechOnly()
+		a = a.keepingSilence()
 	}
 	if a.spec.ASR.SpeechOnly && a.vad != nil {
 		// Start Silero in parallel with the ASR server so live gating does not

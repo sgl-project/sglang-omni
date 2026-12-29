@@ -218,7 +218,7 @@ GPU-free unit tests covering each rule already stated above:
 For end-to-end quality, run the shared TTS benchmark:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts --help
+python -m benchmarks run --help
 ```
 
 Report WER/CER, sample count, throughput, and `rtf_mean`. If the model trails

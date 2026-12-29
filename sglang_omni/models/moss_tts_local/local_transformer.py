@@ -122,11 +122,11 @@ class MossTTSLocalBlock(nn.Module):
 
 
 class MossTTSLocalTransformer(nn.Module):
-    """Batched incremental decoder over <= ``max_positions`` local positions.
+    """Batched incremental decoder over <= max_positions local positions.
 
-    Submodule names (``h.{i}.ln_1 / attn.c_attn / attn.c_proj / ln_2 /
-    mlp.fc_in / mlp.fc_out`` and ``ln_f``) mirror the checkpoint layout under
-    the ``local_transformer.`` prefix so weights load without remapping.
+    Submodule names (h.{i}.ln_1 / attn.c_attn / attn.c_proj / ln_2 /
+    mlp.fc_in / mlp.fc_out and ln_f) mirror the checkpoint layout under
+    the local_transformer. prefix so weights load without remapping.
     """
 
     def __init__(

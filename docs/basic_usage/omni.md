@@ -15,7 +15,8 @@ Install SGLang-Omni using the [installation guide](../get_started/installation.m
 | [Qwen3-Omni](../cookbook/qwen3_omni.md) | Text, image, audio, video | Text, or text and speech | Text-only mode or the full speech pipeline; realtime sessions |
 | [Ming-Omni](../cookbook/ming_omni.md) | Text, image, audio, video | Text, or text and speech | 44.1 kHz speech; thinker and talker stages |
 | [Ming-3.0-audio](../cookbook/ming3_audio.md) | Audio, with optional text | Text, or text and speech | Transcription, audio question answering, and speech synthesis |
-| [MiniCPM-o](../cookbook/minicpm_o.md) | Text, image, audio, video | Text, or text and speech | Chat here; live full-duplex calls use `/v1/realtime` |
+| [MiniCPM-o 4.5](../cookbook/minicpm_o_4_5.md) | Text, image, audio, video | Text, or text and speech | Chat here; live full-duplex calls use `/v1/realtime` |
+| [MiniCPM-o 5.5](../cookbook/minicpm_o_5_5.md) | Text, image, audio, video | Text, or text and speech | 35B-A3B hybrid backbone; chat, speech, and full-duplex Agent (FC) modes |
 
 ## General Usage
 
@@ -290,7 +291,7 @@ Start the model with its realtime deployment configuration and connect to `/v1/r
 
 - [Qwen3-Omni standard speech pipeline](../cookbook/qwen3_omni.md#realtime-speech-with-server-side-turn-detection): turn-based conversation events and server-side turn detection.
 - [Qwen3-Omni persistent session profile](../cookbook/qwen3_omni.md#qwen3-omni-persistent-session-stages): the shared session protocol with persistent KV state.
-- [MiniCPM-o](../cookbook/minicpm_o.md): model-specific full-duplex setup and the shared session protocol.
+- [MiniCPM-o 4.5](../cookbook/minicpm_o_4_5.md#full-duplex): model-specific full-duplex setup and the shared session protocol. [MiniCPM-o 5.5](../cookbook/minicpm_o_5_5.md) adds the Omni Agent (FC) protocol.
 
 Where supported, audio arrives as base64 PCM16 in `input_audio_buffer.append`; client commits or server-side turn detection delimit turns. Native full-duplex deployments have their own turn controls. Setting `stream: true` on a chat request creates an SSE response, not a realtime session.
 
@@ -367,6 +368,7 @@ Fields accepted by `/v1/chat/completions`. Model support and defaults vary; the 
 | `top_k` | int | model default | Top-k sampling |
 | `min_p` | float | model default | Minimum-token probability |
 | `repetition_penalty` | float | model default | Repetition penalty |
+| `presence_penalty` | float | `0` | Range `[-2, 2]`; subtracted once from every token the answer has already used. Served on Qwen3-Omni, MiniCPM-o and Ming-3.0-audio-flash. Under a draft it needs a runner that owns the verify penalty, which means CUDA, and on Qwen3-Omni an EAGLE3 tree of `speculative_eagle_topk 1`. A draft that does not own it, and a MiniCPM-o compact DSpark verify, answer a non-zero value with 400 instead of ignoring it, and these models have no plain fallback. Another model's chat stage ignores the field |
 | `stop` | string or list | `null` | Stop sequences |
 | `seed` | int | `null` | Random seed for reproducibility |
 | `stream` | bool | `false` | Stream results as Server-Sent Events |

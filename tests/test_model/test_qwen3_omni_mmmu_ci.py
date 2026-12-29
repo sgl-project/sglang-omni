@@ -11,14 +11,15 @@ Author:
 
 from __future__ import annotations
 
-import asyncio
+import json
 import sys
 from pathlib import Path
 
 import pytest
 
+from benchmarks.benchmarker.options import RunOptions
+from benchmarks.benchmarker.run import run
 from benchmarks.dataset.prepare import DATASETS
-from benchmarks.eval.benchmark_omni_mmmu import MMMUEvalConfig, run_mmmu_eval
 from benchmarks.metrics._format import format_benchmark_dataset_label
 from benchmarks.metrics.mmmu import print_mmmu_accuracy_summary
 from benchmarks.metrics.performance import print_speed_summary
@@ -39,12 +40,16 @@ def test_mmmu_accuracy_and_speed(
     tmp_path: Path,
 ) -> None:
     """Run MMMU eval and assert accuracy and speed meet thresholds."""
-    config = MMMUEvalConfig(
+    options = RunOptions(
+        base_url=f"http://localhost:{omni_ci_server.port}",
         model=omni_ci_model.name,
-        port=omni_ci_server.port,
-        max_concurrency=CONCURRENCY,
-        output_dir=str(tmp_path / "mmmu"),
-        repo_id=DATASETS["mmmu-ci-50"],
+        concurrency=[CONCURRENCY],
+        repeats=1,
+        max_tokens=2048,
+        temperature=0.0,
+        timeout_s=300,
+        output_dir=tmp_path / "mmmu",
+        progress=True,
         # Note (Yifei):
         # Regression guard for issue #299: warmup pre-populates the image
         # encoder cache so the first real batch mixes cached and uncached
@@ -55,17 +60,22 @@ def test_mmmu_accuracy_and_speed(
         omni_ci_server,
         label=f"{omni_ci_model.name} MMMU",
     ) as router_guard:
-        results = asyncio.run(run_mmmu_eval(config))
+        results = run("omni/mmmu-ci-50", options)
 
-    summary = results["summary"]
-    speed = results["speed"]
+    details = results.loads[0].repeats[0].details
+    # note (wilsonzheng0327): the file the CI stage prints and uploads, with the keys it had before.
+    (tmp_path / "mmmu" / "mmmu_results.json").write_text(
+        json.dumps({**details, "per_sample": results.requests}, indent=2)
+    )
+    summary = details["summary"]
+    speed = details["speed"]
     dataset_label = format_benchmark_dataset_label(
         dataset="mmmu-ci-50",
-        repo_id=config.repo_id,
+        repo_id=DATASETS["mmmu-ci-50"],
     )
-    print_mmmu_accuracy_summary(summary, config.model, dataset=dataset_label)
+    print_mmmu_accuracy_summary(summary, options.model, dataset=dataset_label)
     print_speed_summary(
-        speed, config.model, CONCURRENCY, title="MMMU Speed", dataset=dataset_label
+        speed, options.model, CONCURRENCY, title="MMMU Speed", dataset=dataset_label
     )
 
     failed = summary.get("failed", 0)

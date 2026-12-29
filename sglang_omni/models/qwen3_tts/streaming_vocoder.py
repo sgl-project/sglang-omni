@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Literal, Mapping, TypedDict, TypeVar, overload
 import numpy as np
 import torch
 
+from sglang_omni.models.qwen3_omni.payload_types import NO_SPEECH
 from sglang_omni.models.qwen3_tts.codec_state_arena import (
     CodecStateStats,
     Qwen3TTSCodecStateArena,
@@ -33,8 +34,13 @@ from sglang_omni.models.qwen3_tts.incremental_codec_cuda_graph import (
     Qwen3TTSIncrementalCodecCudaGraphRunner,
 )
 from sglang_omni.models.qwen3_tts.payload_types import Qwen3TTSState
+from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
-from sglang_omni.platforms.device_graph import DeviceGraphBackend, ReplayableGraph
+from sglang_omni.platforms.device_graph import (
+    DeviceGraphBackend,
+    ReplayableGraph,
+    freeze_gc_for_capture,
+)
 from sglang_omni.profiler.event_recorder import (
     RequestEventBuffer,
     RequestEventSnapshot,
@@ -89,6 +95,7 @@ QWEN3_TTS_FULL_DECODE_GRAPH_MAX_REQUESTS = 4
 QWEN3_TTS_FULL_DECODE_GRAPH_FRAME_STEP = 16
 # note (ratish): first-chunk widths with tail graphs; longer first chunks use the window graphs.
 QWEN3_TTS_TAIL_GRAPH_FRAMES = (32, 48, 64, 96, 128, 192, 256)
+STREAM_CHUNK_BATCH_MAX = 256
 _CODEC_STATS_LOG_INTERVAL_S = 60.0
 _QWEN3_TTS_INCREMENTAL_CODEC_WARM_GRAPH_BATCH_SIZES = (1, 2, 4, 8)
 _QWEN3_TTS_CODEBOOK_SIZE = 2048
@@ -157,6 +164,7 @@ class Qwen3TTSStreamState:
     code_chunks: list[torch.Tensor] = field(default_factory=list)
     codes_ready: torch.Event | None = None
     pending_codes_ready: torch.Event | None = None
+    pending_first_chunk: torch.Tensor | None = None
     total_frames: int = 0
     pruned_frames: int = 0
     ref_frames: int = 0
@@ -242,8 +250,8 @@ class Qwen3TTSInvalidCodeRows(ValueError):
 class IncrementalDecodePlan:
     """One stream's fresh-frame decode against its arena slot.
 
-    ``generated_frames`` and ``emitted_generated_frames`` keep the meaning they
-    have on ``_Qwen3TTSDecodePlan``, so the shared commit path reads them the
+    generated_frames and emitted_generated_frames keep the meaning they
+    have on _Qwen3TTSDecodePlan, so the shared commit path reads them the
     same way for both plan kinds.
     """
 
@@ -315,8 +323,8 @@ class DecodeSlot:
             -> independent CPU tensors (not pinned)
         CUDA invalid-row mask [B] -> invalid_rows (pinned, fenced by the same event)
 
-    ``busy`` is set from acquisition until the handle that owns the slot
-    releases it. ``broken`` is sticky: the slot is never acquired, grown, or
+    busy is set from acquisition until the handle that owns the slot
+    releases it. broken is sticky: the slot is never acquired, grown, or
     reused again. A slot that is both busy and broken belongs to a decode
     whose CUDA completion could not be proven; it is retained for the rest
     of the process.
@@ -347,10 +355,10 @@ _CONTEXT_FATAL_RETAINED: list[RetainedDecodeResources] = []
 class Qwen3TTSDecodeHandle:
     """Result of one launched decode group.
 
-    A pending handle owns its thread's ``_DecodeSlot`` until ``resolve()``
-    returns or raises. ``resolve()`` is terminal: it waits for the completion
+    A pending handle owns its thread's _DecodeSlot until resolve()
+    returns or raises. resolve() is terminal: it waits for the completion
     event, materializes independent CPU deltas, releases the slot, and raises
-    ``_Qwen3TTSInvalidCodeRows`` for rows that held out-of-range codec ids, so
+    _Qwen3TTSInvalidCodeRows for rows that held out-of-range codec ids, so
     no caller can emit audio decoded from clamped codes. Later calls return
     the cached deltas or raise again without touching the event or slot.
     """
@@ -416,7 +424,7 @@ class Qwen3TTSDecodeHandle:
     def resolve_partial(self) -> tuple[list[torch.Tensor], tuple[int, ...]]:
         """Wait, then return owned deltas together with the invalid rows.
 
-        ``resolve()`` discards every delta when any row held out-of-range codec
+        resolve() discards every delta when any row held out-of-range codec
         ids, because its caller can simply re-run the survivors. A decode that
         advanced per-row incremental state cannot re-run anything, so this
         keeps the good rows' deltas and only names the bad ones, which the
@@ -488,7 +496,7 @@ class Qwen3TTSDecodeHandle:
                     "Qwen3-TTS decode event and stream synchronization both failed; disabling CUDA decode and retaining the in-flight buffers",
                     exc_info=True,
                 )
-                raise event_exc
+                raise event_exc from None
             self.drop_views()
             slot.broken = True
             slot.busy = False
@@ -672,6 +680,8 @@ class Qwen3TTSStreamingVocoderScheduler(
     StreamingVocoderBase[Qwen3TTSStreamState, None]
 ):
     """Decode Qwen3-TTS codec frames on a priority device stream."""
+
+    pump_on_chunk_batch = False
 
     def __init__(
         self,
@@ -942,6 +952,9 @@ class Qwen3TTSStreamingVocoderScheduler(
             enable_stateful_codec_decoder=self.enable_stateful_codec_decoder,
             enable_deterministic_inference=self.deterministic_inference,
         )
+        # The decode workers own every asynchronous decode, so ingesting chunks only queues them.
+        self.can_batch_stream_chunks = self.async_decode
+        self.stream_chunk_batch_max = STREAM_CHUNK_BATCH_MAX
         # note (ratish): a whole-utterance graph runs the conv stack eagerly on every padded
         # frame; the window graphs decode the same frames with the codec's fused kernels.
         self.decodes_whole_requests = bool(
@@ -1338,7 +1351,7 @@ class Qwen3TTSStreamingVocoderScheduler(
     def maybe_log_codec_stats(self) -> None:
         """Log arena usage at most once per interval.
 
-        Note (Qihao Liu): saturation (``active_slots`` nearing ``slots``) is the
+        Note (Qihao Liu): saturation (active_slots nearing slots) is the
         only warning operators get before requests start falling back to the
         left-context decoder.
         """
@@ -1439,10 +1452,36 @@ class Qwen3TTSStreamingVocoderScheduler(
         super().stop()
         self.join_async_workers()
 
+    def warm_up_decode_widths(self) -> None:
+        """Decode every chunk width once. oneDNN builds the convolution kernels of a new width, about 2 s on Arc Pro B60, which would otherwise fall inside a reply. Its cache keeps the last 1024 primitives, so this follows the graph capture of an engine in the same process, which would evict them."""
+        widest_frames = max(
+            self.stream_stride,
+            self.default_initial_chunk_frames,
+            *self.followup_stride_ramp,
+            self.stream_followup_stride,
+        )
+        codec_state = Qwen3TTSIncrementalCodecState()
+        with torch.inference_mode():
+            for frames in range(1, widest_frames + 1):
+                codes = torch.zeros(
+                    (1, self.decoder.config.num_quantizers, frames),
+                    dtype=torch.long,
+                    device=self.device,
+                )
+                self.incremental_decoder.decode(codes, codec_state)
+
     def warm_up_serving_thread(self) -> None:
         # note (Hao Wang): Engine initialization changes Torch's thread-count guard after factory warmup.
         if QTTS_BACKEND == "cutedsl":
             warmup_cutedsl_fallbacks(self.decoder)
+        else:
+            pass
+        if (
+            self.device.type == "xpu"
+            and not self.async_decode
+            and self.incremental_decoder is not None
+        ):
+            self.warm_up_decode_widths()
         else:
             pass
 
@@ -1454,20 +1493,28 @@ class Qwen3TTSStreamingVocoderScheduler(
         self.initial_decode_graphs.capture()
         for holder in self.followup_graph_holders:
             holder.capture()
-        for holder in self.followup_incremental_graph_holders:
-            holder.capture()
-        if self.initial_incremental_decode_graphs is not None:
-            self.initial_incremental_decode_graphs.capture()
-        else:
-            pass
-        if self.initial_window_decode_graphs is not None:
-            self.initial_window_decode_graphs.capture()
-        else:
-            pass
-        if self.initial_tail_decode_graphs is not None:
-            self.initial_tail_decode_graphs.capture()
-        else:
-            pass
+        runners = (
+            *self.followup_incremental_graph_holders,
+            self.initial_incremental_decode_graphs,
+            self.initial_window_decode_graphs,
+            self.initial_tail_decode_graphs,
+        )
+        # note (swsqy): GC can unload a Triton kernel's CUDA module during capture. Share the guard to avoid full collections between runners.
+        has_pending_cuda_capture = current_platform.is_cuda() and any(
+            runner is not None and runner.configured and not runner.capture_complete
+            for runner in runners
+        )
+        collection_guard = (
+            freeze_gc_for_capture()
+            if has_pending_cuda_capture
+            else contextlib.nullcontext()
+        )
+        with collection_guard:
+            for runner in runners:
+                if runner is not None:
+                    runner.capture()
+                else:
+                    pass
         # note (ratish): whole requests step through the window graphs and batch on the initial
         # worker; a server whose windows failed to capture decodes them whole, as before.
         self.decodes_whole_requests = bool(
@@ -1557,6 +1604,7 @@ class Qwen3TTSStreamingVocoderScheduler(
             pass
         metadata: Mapping[str, object] = source
         state.pending_codes_ready = metadata.get("codes_ready_event")
+        state.pending_first_chunk = metadata.get("first_chunk_on_host")
         if "num_quantizers" not in metadata and state.num_quantizers is None:
             raise RuntimeError(
                 f"Qwen3-TTS stream chunk for {request_id!r} is missing num_quantizers"
@@ -1626,7 +1674,7 @@ class Qwen3TTSStreamingVocoderScheduler(
     def validate_chunk(
         self, request_id: str, state: Qwen3TTSStreamState, codes: torch.Tensor
     ) -> torch.Tensor:
-        chunk = codes.detach().to(dtype=torch.long)
+        chunk = codes if codes.dtype == torch.long else codes.to(dtype=torch.long)
         if chunk.ndim == 1:
             chunk = chunk.unsqueeze(0)
         elif chunk.ndim != 2:
@@ -1651,12 +1699,15 @@ class Qwen3TTSStreamingVocoderScheduler(
             )
         else:
             pass
-        if chunk.device.type == "cpu" and (
-            bool((chunk < 0).any()) or bool((chunk >= _QWEN3_TTS_CODEBOOK_SIZE).any())
-        ):
-            raise ValueError(
-                f"Qwen3-TTS stream chunk for {request_id!r} contains codec ids outside [0, {_QWEN3_TTS_CODEBOOK_SIZE})"
-            )
+        if chunk.device.type == "cpu":
+            # note (XXXXRT666): numpy holds the GIL over a frame's few codes; each torch operation would give it to a decode worker and wait for it again, once per frame and stream.
+            codec_ids = chunk.numpy()
+            if codec_ids.min() < 0 or codec_ids.max() >= _QWEN3_TTS_CODEBOOK_SIZE:
+                raise ValueError(
+                    f"Qwen3-TTS stream chunk for {request_id!r} contains codec ids outside [0, {_QWEN3_TTS_CODEBOOK_SIZE})"
+                )
+            else:
+                pass
         else:
             pass
         return chunk
@@ -1676,6 +1727,12 @@ class Qwen3TTSStreamingVocoderScheduler(
             state.pending_ref_frames = 0
         else:
             pass
+        if state.pending_first_chunk is not None and state.pruned_frames == 0:
+            # The talker launched the first chunk as its own GPU tensor; the later ones are on the host.
+            state.code_chunks[0] = state.pending_first_chunk
+        else:
+            pass
+        state.pending_first_chunk = None
         state.code_chunks.append(codes)
         codes_ready = state.pending_codes_ready
         state.pending_codes_ready = None
@@ -1849,8 +1906,8 @@ class Qwen3TTSStreamingVocoderScheduler(
     ) -> IncrementalDecodePlan | None:
         """Plan a fresh-frame decode against the stream's arena slot.
 
-        Returns ``None`` both when there is no work and when no slot could be
-        acquired; the latter also sets ``incremental_codec_fallback`` so the
+        Returns None both when there is no work and when no slot could be
+        acquired; the latter also sets incremental_codec_fallback so the
         caller falls through to the left-context planner.
         """
         available_generated_frames = state.total_frames - state.ref_frames
@@ -2085,6 +2142,16 @@ class Qwen3TTSStreamingVocoderScheduler(
             pass
         return self.device_module.stream(self.decode_stream)
 
+    def join_decoder_inputs(self, decoder_inputs: list[torch.Tensor]) -> torch.Tensor:
+        """Batch the plans' codes, on the GPU as soon as one of them is a first chunk the talker launched there."""
+        if len({codes.device.type for codes in decoder_inputs}) > 1:
+            decoder_inputs = [
+                codes.to(self.device, non_blocking=True) for codes in decoder_inputs
+            ]
+        else:
+            pass
+        return torch.cat(decoder_inputs, dim=0)
+
     def screen_out_of_range_codes(self, decoder_input: torch.Tensor) -> torch.Tensor:
         bad_rows = (
             ((decoder_input < 0) | (decoder_input >= _QWEN3_TTS_CODEBOOK_SIZE))
@@ -2113,7 +2180,7 @@ class Qwen3TTSStreamingVocoderScheduler(
             CPU or pageable CUDA fallback -> return a complete handle
             deterministic multi-plan mode -> resolve each plan before returning
 
-        ``resolve()`` raises ``_Qwen3TTSInvalidCodeRows`` for rows that held
+        resolve() raises _Qwen3TTSInvalidCodeRows for rows that held
         out-of-range codec ids. The CPU and deterministic multi-plan paths
         raise it here instead, before anything is decoded.
         """
@@ -2150,17 +2217,18 @@ class Qwen3TTSStreamingVocoderScheduler(
             and incremental.runner.mode == "tail"
         ):
             width = max(plan.fresh_frames for plan in plans)
-            decoder_input = torch.cat(
+            decoder_input = self.join_decoder_inputs(
                 [
                     torch.nn.functional.pad(
                         plan.decoder_input, (0, width - plan.fresh_frames)
                     )
                     for plan in plans
-                ],
-                dim=0,
+                ]
             )
         else:
-            decoder_input = torch.cat([plan.decoder_input for plan in plans], dim=0)
+            decoder_input = self.join_decoder_inputs(
+                [plan.decoder_input for plan in plans]
+            )
         bad_rows = self.screen_out_of_range_codes(decoder_input)
         with torch.inference_mode():
             if stream is None:
@@ -2439,7 +2507,7 @@ class Qwen3TTSStreamingVocoderScheduler(
                     "Qwen3-TTS decode launch failed and the decode stream could not be synchronized; disabling CUDA decode and retaining the in-flight buffers",
                     exc_info=True,
                 )
-                raise launch_exc
+                raise launch_exc from None
             if pinned:
                 slot.broken = True
                 slot.busy = False
@@ -2480,7 +2548,7 @@ class Qwen3TTSStreamingVocoderScheduler(
     ) -> bool:
         """Grow and acquire the thread's slot before any async work is enqueued.
 
-        Return ``False`` when the slot cannot be used; the launch then falls
+        Return False when the slot cannot be used; the launch then falls
         back to pageable transfers and a synchronous stream wait.
         """
         if slot.broken or self.pinned_staging_disabled:
@@ -2532,7 +2600,7 @@ class Qwen3TTSStreamingVocoderScheduler(
         Example:
             delta lengths [3, 2] -> flat[0:3], flat[3:5]
 
-        The caller records the slot's event afterwards and ``resolve()``
+        The caller records the slot's event afterwards and resolve()
         clones the views before the slot is reused.
         """
         total = sum((int(delta.numel()) for delta in deltas))
@@ -2837,8 +2905,8 @@ class Qwen3TTSStreamingVocoderScheduler(
     ):
         """Plan one decode, preferring the incremental path.
 
-        Returns ``(plan, is_incremental)``; a ``None`` plan means there is no
-        work yet. Must be called under ``state_lock``.
+        Returns (plan, is_incremental); a None plan means there is no
+        work yet. Must be called under state_lock.
 
         Note (Qihao Liu): the flag still says which planner produced the plan,
         so an exhausted arena degrades this request to the left-context planner
@@ -3851,7 +3919,7 @@ class Qwen3TTSStreamingVocoderScheduler(
             pass
 
     def drain_pending_incremental(self, *, keep: int) -> None:
-        """Resolve and commit the oldest in-flight cohorts down to ``keep``."""
+        """Resolve and commit the oldest in-flight cohorts down to keep."""
         pending = self.pending_incremental()
         while len(pending) > keep:
             decoded = self.finish_incremental_group(pending.pop(0))
@@ -3929,6 +3997,17 @@ class Qwen3TTSStreamingVocoderScheduler(
         else:
             pass
 
+    def on_stream_chunk_batch(self, items: list[tuple[str, StreamItem]]) -> None:
+        """Ingest the queued chunks under one lock, then queue the decodes they made due."""
+        super().on_stream_chunk_batch(items)
+        with self.state_lock:
+            for request_id in dict.fromkeys(request_id for request_id, _ in items):
+                state = self.stream_states.get(request_id)
+                if state is None:
+                    pass
+                else:
+                    self.decode_and_emit(request_id, state)
+
     def handle_message(
         self, msg: IncomingMessage, loop: asyncio.AbstractEventLoop
     ) -> None:
@@ -3939,7 +4018,9 @@ class Qwen3TTSStreamingVocoderScheduler(
 
     def handle_stream_done(self, request_id: str) -> None:
         with self.state_lock:
-            if request_id not in self.stream_payloads:
+            if self.is_aborted(request_id):
+                return
+            elif request_id not in self.stream_payloads:
                 if request_id in self.completed_non_streaming_request_ids:
                     return
                 else:
@@ -4004,6 +4085,20 @@ class Qwen3TTSStreamingVocoderScheduler(
         return (await self.vocode_payloads([payload]))[0]
 
     async def vocode_payloads(self, payloads: list[StagePayload]) -> list[StagePayload]:
+        if any(NO_SPEECH in payload.data for payload in payloads):
+            # note (BKtensor): a talker that completed without generating (a reply with nothing to speak) sent no codes; it gets empty audio and the rest of the batch is vocoded.
+            spoken = [payload for payload in payloads if NO_SPEECH not in payload.data]
+            vocoded = iter(await self.vocode_payloads(spoken) if spoken else [])
+            return [
+                (
+                    self.store_no_speech_result(payload)
+                    if NO_SPEECH in payload.data
+                    else next(vocoded)
+                )
+                for payload in payloads
+            ]
+        else:
+            pass
         states = [Qwen3TTSState.from_dict(payload.data) for payload in payloads]
         codes = []
         for state in states:
@@ -4102,6 +4197,17 @@ class Qwen3TTSStreamingVocoderScheduler(
             self.store_vocoder_result(payload, state, wav, sample_rate)
             for payload, state, wav in zip(payloads, states, wavs)
         ]
+
+    def store_no_speech_result(self, payload: StagePayload) -> StagePayload:
+        payload.data = dict(
+            audio_waveform_payload(
+                np.zeros(0, dtype=np.float32),
+                sample_rate=self.sample_rate,
+                modality="audio",
+                source_hint="Qwen3-TTS",
+            )
+        )
+        return payload
 
     def store_vocoder_result(
         self,

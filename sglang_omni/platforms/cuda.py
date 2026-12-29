@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Mapping
+from importlib.util import find_spec
 from typing import TYPE_CHECKING
 
+import torch
+from sglang.kernels.ops.attention.flash_attention_v3 import _is_fa3_supported
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.platforms.cuda import CudaDeviceMixin
 
@@ -25,14 +29,13 @@ else:
 
 logger = logging.getLogger(__name__)
 
+# note (ratish): the FA3 package is absent on some hosts; its presence cannot change while the process lives.
+HAS_FA3_WHEEL = find_spec("sgl_fa3") is not None
+
 
 def is_h20_device() -> bool:
     """True only on NVIDIA H20 (word-boundary match so "H200" isn't caught)."""
     try:
-        import re
-
-        import torch
-
         if not torch.cuda.is_available():
             return False
         else:
@@ -68,6 +71,13 @@ def is_sm100_device() -> bool:
     from sglang.srt.utils import is_sm100_supported
 
     return bool(is_sm100_supported())
+
+
+def is_sm120_device() -> bool:
+    """True on SM120-class Blackwell GPUs (RTX PRO 5000/6000, RTX 5090)."""
+    from sglang.srt.utils import is_sm120_supported
+
+    return bool(is_sm120_supported())
 
 
 def trtllm_nvfp4_non_gated_alignment(*, is_serialized: bool = True) -> int:
@@ -160,8 +170,6 @@ def is_modelopt_nvfp4_serialized(
 
 def model_config_is_bfloat16(model_config: ModelConfig) -> bool:
     """True when the resolved model activation dtype is torch.bfloat16."""
-    import torch
-
     return getattr(model_config, "dtype", None) is torch.bfloat16
 
 
@@ -265,6 +273,10 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
     def enable_codec_decode_graph(self) -> bool:
         return True
 
+    def supports_paged_fa3(self, device: torch.device) -> bool:
+        # note (ratish): the architecture is the process's, not this device's; a host that mixes GPU generations is outside this check.
+        return device.type == "cuda" and HAS_FA3_WHEEL and _is_fa3_supported()
+
     def get_stage_process_env(
         self,
         spec: StageLaunchConfig,
@@ -322,6 +334,11 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
             # note (Anmuliar): symmetric memory needs consistent device ordinals across ranks.
             env_updates.pop("CUDA_VISIBLE_DEVICES")
             env_updates["SGLANG_ONE_VISIBLE_DEVICE_PER_PROCESS"] = "false"
+        elif "SGLANG_OPT_USE_CUSTOM_ALL_REDUCE_V2" not in source_env and (
+            "SGLANG_OPT_USE_CUSTOM_ALL_REDUCE_V2" not in spec.env_defaults
+        ):
+            # note (wilsonzheng0327): the symmetric memory all-reduce cannot rendezvous across ranks that each see one device and falls back to NCCL, which cost ZONOS3-Small a fifth of its greedy chat throughput at TP 2 on H200; the IPC all-reduce works here and matches the NCCL outputs. A value from the shell or the stage configuration stands.
+            env_updates["SGLANG_OPT_USE_CUSTOM_ALL_REDUCE_V2"] = "0"
         else:
             pass
         # note (ratish): NVLS multicast binding is not available on every host,
@@ -466,6 +483,29 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
         fp4_gemm_backend = normalize_quantization(
             getattr(cfg, "fp4_gemm_runner_backend", None)
         )
+        if (
+            effective_quantization in MODELOPT_FP4_QUANTIZATIONS
+            and has_moe
+            and is_sm120_device()
+            and moe_runner_backend in (None, "auto")
+        ):
+            modelopt_quant_dict = resolve_modelopt_quant_dict(model_config, quant_dict)
+            if has_modelopt_w4a4_nvfp4_layers(
+                effective_quantization, modelopt_quant_dict, experts_only=True
+            ):
+                # Work around sgl-project/sglang#48108 (auto skips TRT-LLM weight prep
+                # on SM120); retire once upstream auto routes SM120 NVFP4 MoE cleanly.
+                moe_runner_backend = "marlin"
+                override_server_args(
+                    server_args,
+                    "sglang-omni-sm120-fp4-backend-policy",
+                    moe_runner_backend=moe_runner_backend,
+                )
+            else:
+                pass
+        else:
+            pass
+
         if effective_quantization in MODELOPT_FP4_QUANTIZATIONS and is_sm100_device():
             modelopt_quant_dict = resolve_modelopt_quant_dict(model_config, quant_dict)
             is_serialized_nvfp4 = is_modelopt_nvfp4_serialized(

@@ -6,6 +6,7 @@ import binascii
 import json
 import logging
 import uuid
+from typing import Protocol
 
 from pydantic import ValidationError
 from starlette.status import (
@@ -27,15 +28,18 @@ from sglang_omni.serve.realtime.constants import (
     CLOSE_REASON_SESSION_IDLE_TIMEOUT,
     CLOSE_REASON_SESSION_UPDATE_TIMEOUT,
 )
-from sglang_omni.serve.realtime.control import ControlEvent, Failure
+from sglang_omni.serve.realtime.control import Closed, ControlEvent, Failure
 from sglang_omni.serve.realtime.projection import project_control, project_output
 from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.schema import (
     CLIENT_EVENT,
     MAX_EVENT_ID_LENGTH,
     AudioAppendEvent,
+    ConversationItemCreateEvent,
     ConversationItemTruncateEvent,
+    FunctionCallOutputItem,
     ImageAppendEvent,
+    SayEvent,
     SessionUpdateEvent,
 )
 from sglang_omni.serve.realtime.task_cleanup import cancel_local_tasks
@@ -65,11 +69,18 @@ def reject_nonfinite_number(constant: str) -> float:
     raise ValueError(f"nonfinite JSON number {constant}")
 
 
+class ReleaseSlot(Protocol):
+    def __call__(self) -> None: ...
+
+
 class SharedRealtimeSession:
     def __init__(self, websocket: WebSocket, runtime: SessionRuntime) -> None:
         self.websocket = websocket
         self.runtime = runtime
         self.session_id = runtime.session_id
+        # Called before the terminal session.closed event is sent so an immediate
+        # reconnect can take the slot this session is about to vacate.
+        self.release_slot: ReleaseSlot | None = None
 
     async def run(self) -> None:
         self.runtime.start()
@@ -134,6 +145,13 @@ class SharedRealtimeSession:
                         ),
                     }
                 )
+                del unit
+            else:
+                pass
+            if isinstance(envelope.event, Closed) and self.release_slot is not None:
+                release_slot = self.release_slot
+                self.release_slot = None
+                release_slot()
             else:
                 pass
             self.runtime.output_buffer.before_send(envelope)
@@ -143,6 +161,7 @@ class SharedRealtimeSession:
             else:
                 pass
             self.runtime.output_buffer.sent(envelope)
+            del envelope, server_event
         close_reason = self.runtime.close_reason
         assert close_reason is not None
         if close_reason in (CLOSE_REASON_CLIENT_CLOSED, CLOSE_REASON_DISCONNECT):
@@ -191,7 +210,10 @@ class SharedRealtimeSession:
                     event_id = client_event_id
                 else:
                     pass
-                await self.dispatch(raw_event)
+                try:
+                    await self.dispatch(raw_event)
+                finally:
+                    del raw_event, client_event_id
             except ProtocolError as exc:
                 try:
                     self.runtime.notify(
@@ -210,6 +232,7 @@ class SharedRealtimeSession:
                 )
                 self.runtime.fail(str(exc), code, event_id=event_id)
                 return False
+            del message
         return False
 
     async def dispatch(self, raw_event: object) -> None:
@@ -269,6 +292,16 @@ class SharedRealtimeSession:
             await self.runtime.commit()
         elif isinstance(event, ConversationItemTruncateEvent):
             await self.runtime.truncate(event.item_id, event.audio_end_ms)
+        elif isinstance(event, ConversationItemCreateEvent):
+            if isinstance(event.item, FunctionCallOutputItem):
+                await self.runtime.answer_call(event.item.call_id, event.item.output)
+            else:
+                text = "\n".join(part.text for part in event.item.content)
+                await self.runtime.create_item(
+                    event.item.role, text, wait=False, event_id=event.event_id
+                )
+        elif isinstance(event, SayEvent):
+            await self.runtime.say(event.text)
         elif event.type == "sglang.input_audio.end":
             await self.runtime.end(event.event_id)
         elif event.type == "session.close":

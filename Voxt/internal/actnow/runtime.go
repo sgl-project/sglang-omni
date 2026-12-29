@@ -25,11 +25,11 @@ type Runtime struct {
 
 	// wmu orders the writes: each writes the state of its time, the last
 	// one the latest.
-	wmu     sync.Mutex
-	mu      sync.Mutex
-	loaded  map[string]famruntime.Loaded // by model id
-	pasting bool
-	closed  bool // removed: VoxtNew quits, nothing is written any more
+	wmu    sync.Mutex
+	mu     sync.Mutex
+	loaded map[string]famruntime.Loaded // by model id
+	pastes int
+	closed bool // removed: VoxtNew quits, nothing is written any more
 	// unload lets a runtime go of an idle model on a memory request
 	// (OnUnload), by model id.
 	unload func(id string)
@@ -233,23 +233,21 @@ func (r *Runtime) idle(after time.Duration, keep string) []idleModel {
 	return out
 }
 
-// Paste runs fn, a paste through the clipboard (write it, ⌘V, restore
-// it), after another app's paste ends (at most famruntime.PasteWait), and
-// says so in the file while it runs, so that the other voice-input apps
-// wait for it (spec §11.1).
-func (r *Runtime) Paste(ctx context.Context, fn func() error) error {
+// BeginPaste waits for another app's paste (at most famruntime.PasteWait).
+// Call the returned function once the clipboard is released, which may
+// be after the paste reply. Overlapping restores share the family flag.
+func (r *Runtime) BeginPaste(ctx context.Context) func() {
 	famruntime.WaitPasting(ctx, r.f.dir, r.f.bundleID)
 	r.mu.Lock()
-	r.pasting = true
+	r.pastes++
 	r.mu.Unlock()
 	r.write()
-	defer func() {
+	return func() {
 		r.mu.Lock()
-		r.pasting = false
+		r.pastes--
 		r.mu.Unlock()
 		r.write()
-	}()
-	return fn()
+	}
 }
 
 // write writes the runtime file.
@@ -269,7 +267,7 @@ func (r *Runtime) write() {
 	for _, id := range ids {
 		loaded = append(loaded, r.loaded[id])
 	}
-	file := famruntime.File{BundleID: r.f.bundleID, Loaded: loaded, Pasting: r.pasting}
+	file := famruntime.File{BundleID: r.f.bundleID, Loaded: loaded, Pasting: r.pastes > 0}
 	r.mu.Unlock()
 	file.BudgetBytes = r.Budget()
 	if err := famruntime.Write(r.f.dir, file); err != nil {

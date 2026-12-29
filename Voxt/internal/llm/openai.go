@@ -1,11 +1,13 @@
 package llm
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -37,6 +39,14 @@ func NewOpenAI(p Preset, key string, client *http.Client) *OpenAI {
 }
 
 func (o *OpenAI) Info() BackendInfo { return BackendInfo{ID: o.preset.ID} }
+
+func supportsPredictedOutputs(presetID, baseURL, model string) bool {
+	if strings.ToLower(strings.TrimSpace(presetID)) != "openai" && !strings.Contains(strings.ToLower(baseURL), "api.openai.com") {
+		return false
+	}
+	m := strings.ToLower(strings.TrimSpace(model))
+	return m == "gpt-4.1-mini" || m == "gpt-4.1" || m == "gpt-4.1-nano" || m == "gpt-4o" || m == "gpt-4o-mini"
+}
 
 type oaMessage struct {
 	Role    string `json:"role"`
@@ -72,6 +82,10 @@ func (u *oaUsage) usage() Usage {
 }
 
 func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool) map[string]any {
+	return o.bodyWith(req, model, stream, streamUsage, extra, true)
+}
+
+func (o *OpenAI) bodyWith(req Request, model string, stream, streamUsage, extra, thinking bool) map[string]any {
 	msgs := req.Messages
 	if req.Format == FormatJSON {
 		msgs = withJSONInstruction(msgs, req.Schema, o.preset.JSONMode != JSONSchemaMode || req.Schema == nil)
@@ -89,7 +103,7 @@ func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool
 	}
 	p := o.preset
 	switch t := req.Thinking; {
-	case t != nil && t.Cap && thinksOff(p): // the preset's settings already think less
+	case t != nil && t.Cap && thinksOff(p, model): // the preset's settings already think less
 	case t != nil:
 		p.Generation.Thinking.Mode, p.Generation.Thinking.Effort, p.Generation.Thinking.Budget = t.Mode, t.Effort, t.Budget
 	case req.InputChars > 0 && req.InputChars < p.Generation.ThinkOffUnder:
@@ -143,7 +157,14 @@ func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool
 			b["stream_options"] = map[string]any{"include_usage": true}
 		}
 	}
-	applyGeneration(b, p, model, stream)
+	applyGenerationWith(b, p, model, stream, thinking)
+	capOutput(b, p, model, req, msgs, last)
+	if pred := strings.TrimSpace(req.Prediction); pred != "" && req.Format == FormatText && !o.responsesAPI() && !o.messagesAPI() && supportsPredictedOutputs(o.preset.ID, o.preset.BaseURL, model) {
+		b["prediction"] = map[string]any{"type": "content", "content": pred}
+		// OpenAI Predicted Outputs rejects max_tokens / max_completion_tokens with HTTP 400.
+		delete(b, "max_tokens")
+		delete(b, "max_completion_tokens")
+	}
 	switch {
 	case o.responsesAPI():
 		b = responsesBody(b, o.preset.Generation.ExtraBody)
@@ -201,16 +222,13 @@ func (o *OpenAI) chat(ctx context.Context, req Request) (Response, error) {
 	if o.preset.SignIn && !stream { // that service only streams
 		stream, req.OnDelta = true, func(string) {}
 	}
-	streamUsage, extra, sampling, effort := true, len(o.preset.ExtraBody) > 0, true, true
+	streamUsage, extra, sampling, thinking := true, len(o.preset.ExtraBody) > 0, true, true
 	url := o.preset.BaseURL + o.path()
 	build := func() map[string]any {
-		b := o.body(req, model, stream, streamUsage, extra)
+		b := o.bodyWith(req, model, stream, streamUsage, extra, thinking)
 		if !sampling { // after applyGeneration: its values and Extra Body win over the request's
 			delete(b, "temperature")
 			delete(b, "top_p")
-		}
-		if !effort { // a server without the reasoning_effort field
-			delete(b, "reasoning_effort")
 		}
 		return b
 	}
@@ -219,8 +237,8 @@ func (o *OpenAI) chat(ctx context.Context, req Request) (Response, error) {
 	resp, err := o.send(ctx, url, sent, model, req.Timeout)
 	// Relax parameters a server rejects, once each: stream_options (older
 	// compatible servers; usage then gets estimated), temperature / top_p
-	// (reasoning models that only allow the default) and the preset's
-	// ExtraBody (a model that cannot turn thinking off).
+	// (reasoning models that only allow the default), thinking parameters
+	// and the preset's ExtraBody (a model that cannot turn thinking off).
 relax:
 	for range 3 {
 		var e *Error
@@ -233,8 +251,12 @@ relax:
 			streamUsage = false
 		case (sent["temperature"] != nil || sent["top_p"] != nil) && (strings.Contains(detail, "temperature") || strings.Contains(detail, "top_p")):
 			sampling = false
-		case effort && strings.Contains(detail, "reasoning_effort"):
-			effort = false
+		case thinking && hasThinkingField(sent) && mentionsThinking(detail) &&
+			(o.preset.Generation.Thinking.Mode != ThinkDefault || req.Thinking != nil || (extra && hasThinkingField(o.preset.ExtraBody))):
+			thinking = false
+			if extra && hasThinkingField(o.preset.ExtraBody) {
+				extra = false
+			}
 		case extra && o.mentionsExtra(detail):
 			extra = false
 		case req.Images != nil && !req.ImagesRequired: // a model that takes no images
@@ -251,7 +273,9 @@ relax:
 	defer resp.Body.Close()
 	var out Response
 	if stream {
-		out, err = o.readStream(ctx, resp.Body, req.OnDelta, req.Timeout)
+		n, _ := sent["n"].(int)
+		jsonN, _ := sent["n"].(float64) // Extra Body numbers decode as float64.
+		out, err = o.readStream(ctx, resp.Body, req.OnDelta, req.Timeout, n > 1 || jsonN > 1)
 	} else {
 		out, err = o.readOne(ctx, resp.Body, req.Timeout)
 	}
@@ -262,6 +286,7 @@ relax:
 		out.Model = model
 	}
 	out.Provider = o.preset.ID
+	out.Effort = sentEffort(sent)
 	out.Latency = time.Since(start)
 	out.ImagesDropped = imagesDropped
 	if out.FinishReason == FinishFilter && out.Text == "" {
@@ -346,12 +371,14 @@ func (o *OpenAI) mentionsExtra(detail string) bool {
 }
 
 type oaChoice struct {
+	Index   int `json:"index"`
 	Message *struct {
 		Content *string `json:"content"`
 		Refusal *string `json:"refusal"`
 	} `json:"message"`
 	Delta *struct {
 		Content *string `json:"content"`
+		Refusal *string `json:"refusal"`
 	} `json:"delta"`
 	FinishReason *string `json:"finish_reason"`
 }
@@ -381,8 +408,7 @@ func (o *OpenAI) readOne(ctx context.Context, body io.Reader, timeout time.Durat
 		return Response{}, e
 	}
 	if len(r.Error) > 0 && string(r.Error) != "null" {
-		// Some servers answer 200 with an error body.
-		return Response{}, HTTPError(o.preset.ID, r.Model, 500, errorDetail(o.hide(raw)), 0)
+		return Response{}, o.chatFailure(r)
 	}
 	if len(r.Choices) == 0 || r.Choices[0].Message == nil {
 		return Response{}, newErr(CodeBadResponse, "provider", o.preset.ID, "detail", "no choices")
@@ -401,18 +427,37 @@ func (o *OpenAI) readOne(ctx context.Context, body io.Reader, timeout time.Durat
 	return out, nil
 }
 
-func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(string), timeout time.Duration) (Response, error) {
+func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(string), timeout time.Duration, multipleChoices bool) (Response, error) {
 	switch {
 	case o.responsesAPI():
 		return o.readResponseStream(ctx, body, onDelta, timeout)
 	case o.messagesAPI():
 		return o.readMessagesStream(ctx, body, onDelta, timeout)
 	}
+	// A stream request can get a plain JSON error instead of SSE.
+	reader := bufio.NewReader(body)
+	for {
+		first, err := reader.Peek(1)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return Response{}, ctxErr(ctx, o.preset.ID, err, timeout)
+		}
+		if first[0] == '{' {
+			return o.readOne(ctx, reader, timeout)
+		}
+		if !strings.ContainsRune(" \t\r\n", rune(first[0])) {
+			break
+		}
+		_, _ = reader.Discard(1) // Peek already buffered this byte.
+	}
 	var out Response
 	var text strings.Builder
 	var perr error
 	done := false
-	err := readSSE(body, func(data string) bool {
+	refused := false
+	err := readSSE(reader, func(data string) bool {
 		if data == "[DONE]" {
 			done = true
 			return false
@@ -425,7 +470,7 @@ func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(st
 			return false
 		}
 		if len(r.Error) > 0 && string(r.Error) != "null" {
-			perr = HTTPError(o.preset.ID, r.Model, 500, errorDetail(o.hide([]byte(data))), 0)
+			perr = o.chatFailure(r)
 			return false
 		}
 		if r.Model != "" {
@@ -435,6 +480,12 @@ func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(st
 			out.Usage = r.Usage.usage()
 		}
 		for _, c := range r.Choices {
+			if multipleChoices && c.Index != 0 {
+				continue
+			}
+			if c.Delta != nil && c.Delta.Refusal != nil && *c.Delta.Refusal != "" {
+				refused = true
+			}
 			if c.Delta != nil && c.Delta.Content != nil && *c.Delta.Content != "" {
 				text.WriteString(*c.Delta.Content)
 				onDelta(*c.Delta.Content)
@@ -461,5 +512,66 @@ func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(st
 		return Response{}, e
 	}
 	out.Text = text.String()
+	if out.Text == "" && refused {
+		out.FinishReason = FinishFilter
+	}
 	return out, nil
 }
+
+// capOutput sets the request's output limit: one token for a warm-up,
+// else Generation.OutputPerInput times the input's tokens when that is
+// below the limit already set.
+func capOutput(b map[string]any, p Preset, model string, req Request, msgs []Message, last int) {
+	f := p.MaxTokensField
+	if f == "" {
+		f = "max_tokens"
+	}
+	if req.warmUp {
+		b[f] = 1
+		return
+	}
+	r := p.Generation.OutputPerInput
+	if r <= 0 || last < 0 || req.Skill != SkillTranscribeEnhance && req.Skill != SkillTranslateText || thinks(p, model, req) {
+		return // a rewrite's answer outgrows its instruction; thinking counts in the output
+	}
+	limit := max(minOutputTokens, int(math.Ceil(r*float64(EstimateTokens(msgs[last].Content)))))
+	if cur, ok := b[f].(int); !ok || limit < cur {
+		b[f] = limit
+	}
+}
+
+// thinks says whether req's model thinks before it answers: the request's
+// Thinking where it applies, else the service's.
+func thinks(p Preset, model string, req Request) bool {
+	t := p.Generation.Thinking
+	if req.Thinking != nil && !(req.Thinking.Cap && thinksOff(p, model)) {
+		t = *req.Thinking
+	}
+	switch t.Mode {
+	case ThinkOn, ThinkBudget:
+		return true
+	case ThinkEffort:
+		return t.Effort != "none" && t.Effort != "minimal"
+	case ThinkDefault:
+		if p.ID == "gemini" {
+			e := GeminiThinking(model).MinEffort
+			return e != "" && e != "none" && e != "minimal"
+		}
+	}
+	return false
+}
+
+// Prefill sends req for one output token when the service's warm-up is
+// on (Generation.WarmUp): the service reads the prompt into its cache, and
+// a chat starting the same way reads it from there. Off, it sends nothing.
+func (o *OpenAI) Prefill(ctx context.Context, req Request) error {
+	if !o.preset.Generation.WarmUp {
+		return nil
+	}
+	req.warmUp, req.OnDelta = true, nil
+	_, err := o.Chat(ctx, req)
+	return err
+}
+
+// CanPrefill: whether Prefill sends anything (llm.PrefillCapability).
+func (o *OpenAI) CanPrefill() bool { return o.preset.Generation.WarmUp }

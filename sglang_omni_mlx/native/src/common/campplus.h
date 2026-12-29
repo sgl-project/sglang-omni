@@ -4,7 +4,9 @@
 #pragma once
 
 #include <array>
+#include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/layers.h"
@@ -16,6 +18,10 @@ namespace omni_common {
 inline constexpr std::array<int, 3> kCamPlusBlockLayerCounts = {12, 24, 16};
 // Their weights' prefix: blocks.<block>.layers.<layer>.
 std::string CamPlusLayerPrefix(int block, int layer);
+
+WeightMap SpeakerCamPlusWeights(std::string_view onnx);
+WeightMap MingCamPlusWeights(const std::filesystem::path &source,
+                             bool safetensors);
 
 class CamPlusEncoder {
 public:

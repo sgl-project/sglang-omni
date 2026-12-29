@@ -14,7 +14,7 @@ from benchmarks.metrics._format import (
     print_speed_metric_line,
 )
 
-# Mirrors ``_CER_ABOVE_50_FRACTION``; drives the ``*_50_*`` metric keys.
+# Mirrors _CER_ABOVE_50_FRACTION; drives the *_50_* metric keys.
 _WER_ABOVE_50_FRACTION = 0.5
 
 

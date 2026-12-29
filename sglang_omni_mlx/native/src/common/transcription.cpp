@@ -74,9 +74,7 @@ TranscriptionResult TranscribeEachWindow(
         window_max_new_tokens);
     texts.push_back(result.text);
     combined.generated_token_count += result.generated_token_count;
-    combined.verify_round_count += result.verify_round_count;
-    combined.proposed_draft_token_count += result.proposed_draft_token_count;
-    combined.accepted_draft_token_count += result.accepted_draft_token_count;
+    combined.draft_statistics += result.draft_statistics;
     if (result.finish_reason == FinishReason::kLength) {
       combined.finish_reason = FinishReason::kLength;
     } else {

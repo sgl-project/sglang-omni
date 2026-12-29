@@ -128,7 +128,11 @@ class TalkerSlotState:
         self.min_new_tokens[rows] = min_new_tokens.to(device)
         self.penalties[rows] = penalties.to(device)
         self.boundary_eos[rows] = boundary_eos.to(device)
-        if sampling_info.sampling_seed is None:
+        # note (ratish): with rows_with_seed set the batch builder filled the seeds from raw user seeds and per-process fillers; the talker's own are masked and equal across ranks.
+        if (
+            sampling_info.sampling_seed is None
+            or sampling_info.rows_with_seed is not None
+        ):
             self.seeds[rows] = seeds.to(device)
         else:
             # note (0xtoward): deterministic inference has already seeded every row.
@@ -208,7 +212,6 @@ class TalkerSampleGraphs:
         state: TalkerSlotState,
         sampler: Sampler,
         batch_sizes: list[int],
-        logits_dtype: torch.dtype,
         backend: DeviceGraphBackend,
     ) -> None:
         self.state = state
@@ -216,8 +219,9 @@ class TalkerSampleGraphs:
         self.batch_sizes = sorted(set(batch_sizes))
         largest_batch_size = self.batch_sizes[-1]
         device = state.seeds.device
+        # note (ratish): fp32, the dtype every draw of the talker samples in.
         self.logits = torch.zeros(
-            largest_batch_size, state.vocab, dtype=logits_dtype, device=device
+            largest_batch_size, state.vocab, dtype=torch.float32, device=device
         )
         self.rows = torch.full(
             (largest_batch_size,), state.spare, dtype=torch.long, device=device
@@ -305,7 +309,6 @@ class TalkerSampleGraphs:
 class MiniCPMOTalkerModelRunner(ModelRunner):
     """Prefill codec conditions and apply a frequency penalty over recent tokens."""
 
-    speculative_ignores_request_seed = True
     supports_speculative_async_decode = True
 
     slot_state: TalkerSlotState | None = None
@@ -348,7 +351,6 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
                 self.slot_state,
                 self.tp_worker.model_runner.sampler,
                 [int(batch_size) for batch_size in decode_graphs.capture_bs],
-                self.model.head_code.weight.dtype,
                 backend,
             )
         except Exception:
@@ -477,7 +479,6 @@ class MiniCPMOTalkerModelRunner(ModelRunner):
             sched_req.data.req.sampling_params.sampling_seed is not None
             for sched_req in requests
         ):
-            self.validate_seeded_sampling_supported(sampling_info)
             sampling_info.sampling_seed = self.slot_state.seeds[rows]
         else:
             pass
