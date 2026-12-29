@@ -75,6 +75,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- **Chosen built-in microphone while macOS default input is Bluetooth** (#5406): selecting a non-default microphone (such as the Mac's built-in mic) while a Bluetooth headset was the macOS default input could stall twice on the audio engine watchdog and fall back to silent Bluetooth audio. Voxt now reads the chosen input directly through a Core Audio IOProc first, falling back to the bound engine only if direct capture is unavailable or delivers no audio.
 - **System audio at Bluetooth HFP rates** (#6691): system tracks and system-audio dictation now use the aggregate device's actual nominal rate, including changes to or from HFP during a recording. Before, a tap that advertised 48 kHz while delivering 16 kHz could capture one third of the duration and produce no system segments.
 - **A new task can be tried again** when DeepSeek Harness ended, or was not ready, before it took the first request. Every retry failed with “session not found”.
 - **Tasks about a Chrome extension’s code can run commands**: “In the Chrome extension, add a button” was taken as a request to browse, so the task could not run the tests.
@@ -103,6 +104,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The personal dictionary has its place back on the Dictionary page**: Words and Personal dictionary are one switch at the top, there with an empty dictionary too, with the search beside it and a line on what each is for. Lab calls it Personal dictionary as well, not Your instructions, and its Dictionary row says which of the two is in use instead of Off or None.
 - **Slow local Qwen3-ASR on an M1 Pro** (#5425): the result took 3 to 4 seconds after you stopped, and hardly any words showed as you spoke. The small task that keeps the GPU at full speed while you record was holding recognition up; it now pauses while the speech model works.
 - **Diagnostics on Windows**: Settings → About and Copy diagnostics now show the Windows version and build, the processor and the installed memory. They were blank or 0 GB.
+- **Long meetings**. The Mac helper now releases temporary JSON objects after each request instead of keeping them until it quits.
 - **Quitting waits for every local speech server to stop**: the quit did not wait for a speech server you had switched away from or unloaded during a dictation or a meeting, nor for one being stopped as idle. Such a server normally exits by itself once Voxt has gone, but one that hung while stopping could keep running, with its GPU memory. Quit now stops these servers too and waits for them, ending one that does not stop.
 - **A missing speech model is not replaced by a remote service**: when a feature names an on-device speech model that is not installed (deleted, not downloaded yet, or one this computer cannot run), Voxt says the model is missing, in Transcribe, Translate, Rewrite, meetings and `Voxt transcribe`. It used to send the audio to a remote speech service set up for something else, and Home showed that service as ready.
 - **The helper’s version on Windows**: Copy diagnostics shows the helper’s version, the same as Voxt’s, instead of “dev”.
@@ -212,6 +214,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **指令里只有一节词典**：各功能的提示词把个人词典和词语放在同一节“词典”里，两者都没用上时，全文里没有这一节。发给模型时两者也排在一起，在应用规则之前。
 
 #### 修复
+- **系统默认输入为蓝牙耳机时使用指定内建麦克风**（#5406）：在 macOS 系统默认输入为蓝牙耳机时手动指定内建等非默认麦克风，音频引擎可能连续两次无回调并回退到静音的蓝牙音频。现在 Voxt 会优先通过 Core Audio IOProc 直接采集所选输入，仅在无法直接采集或无回调时回退到绑定的音频引擎。
 - **蓝牙 HFP 下的系统音频采样率**（#6691）：系统音轨和系统音频听写现在按聚合设备的实际标称采样率处理，录音中切入或切出 HFP 时也会跟随。以前，tap 报告 48000 Hz、实际提供 16000 Hz 时，采集时长可能只有实际的三分之一，系统轨道没有识别片段。
 - **新任务可以重试了**：DeepSeek Harness 在收到第一句话之前就退出或没准备好时，之前每次重试都会报“session not found”。
 - **改 Chrome 扩展代码的任务可以运行命令了**：“在 Chrome 扩展里加一个按钮”以前会被当成上网任务，结果无法运行测试。
@@ -239,6 +242,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **个人词典回到词典页的固定位置**：页面顶部可以在“词条”和“个人词典”之间切换，词典是空的时候也在，搜索框就在旁边，并说明两者各管什么。Lab 里也叫“个人词典”，不再叫“你的指令”；“词典”一行会写明正在用哪一个，不再只显示“关”或“无”。
 - **M1 Pro 上本地 Qwen3-ASR 很慢**（#5425）：松键后要等 3 到 4 秒才出结果，说话时的实时文字也几乎不出现。原因是 Voxt 为保持 GPU 高速而加的任务挡住了识别，现在识别时会暂停它。
 - **Windows 上的诊断信息**：“设置 → 诊断与关于”和“复制诊断信息”现在会显示 Windows 版本、处理器和已安装的内存，之前是空的或 0 GB。
+- **长时间会议**。Mac 辅助进程现在会在每次处理完请求后释放临时 JSON 对象，无需等到进程退出。
 - **退出时会等所有本机语音识别服务停下**：在转录或会议进行中切换或卸载的语音识别模型的服务，以及正在因空闲而停止的服务，退出时不会等它们。这些服务通常会在 Voxt 退出后自行结束，但停止时卡住的服务可能一直运行并占着显存。现在退出也会停掉并等待它们，停不下来的会被强制结束。
 - **缺少的语音识别模型不会被远程服务顶替**：某个功能指定的本机语音识别模型没有安装（已删除、还没下载，或这台电脑跑不了）时，转录、翻译、改写、会议和 `Voxt transcribe` 都会提示缺少这个模型，不再把音频发给为别的用途设置的远程语音识别服务；首页也不再把那个服务显示为就绪。
 - **Windows 上辅助进程的版本**：“复制诊断信息”现在显示辅助进程的版本（与 Voxt 相同），不再是“dev”。

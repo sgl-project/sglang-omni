@@ -396,6 +396,10 @@ async def run_once(
             return_when=asyncio.FIRST_COMPLETED,
         )
         ended = time.perf_counter()
+        events = [(at, event) for at, event in client.events if at <= ended]
+        samples = {
+            name: list(values) for name, values in server.gateway.samples.items()
+        }
         if connection.done():
             error = f"the gateway closed the connection: {connection.exception()!r}"
         elif not talk.done():
@@ -405,10 +409,6 @@ async def run_once(
         elif talk.exception():
             raise talk.exception()
         talk.cancel()
-        events = [(at, event) for at, event in client.events if at <= ended]
-        samples = {
-            name: list(values) for name, values in server.gateway.samples.items()
-        }
         env.events = [event for _, event in events]
         for event in env.events:
             # Only what was answered to the last words counts.
@@ -532,7 +532,7 @@ def measured(
     questions = client.questions
     return {
         "ending": last.get("status") or last["type"],
-        "first_action_ms": requests[0]["first_action_ms"],
+        "first_action_ms": milliseconds(start, acted[0]) if acted else None,
         "requests": requests,
         "gaps_ms": gaps_ms,
         "total_ms": milliseconds(start, last_at),

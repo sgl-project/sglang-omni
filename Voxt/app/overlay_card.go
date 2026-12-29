@@ -72,7 +72,7 @@ func newSessionOverlayPreviewRequest(context *ui.Context, sessionID string, card
 	background := voiceFaceFill(context.Theme(), 1)
 	return sessionOverlayPreviewRequest{
 		key: sessionCardPreviewKey(sessionID, card, blockIndex), text: text,
-		textColor: textColor, link: context.Theme().Accent, background: background,
+		textColor: textColor, link: tok(context.Theme()).AccentInk, background: background,
 		blockIndex: blockIndex, streaming: block.Live, dark: context.Theme().Dark, bodyHeight: bodyHeight,
 	}
 }
