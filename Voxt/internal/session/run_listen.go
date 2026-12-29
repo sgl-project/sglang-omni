@@ -325,7 +325,7 @@ func (r *run) listen() (string, bool) {
 		case <-endPause:
 			clearEndPause()
 			r.logf("info", "the end word was said last: stopping the recording")
-			r.stopRecording()
+			r.stopRecordingWithEndWord(true)
 		case <-stopCh:
 			select {
 			case update := <-heard:
@@ -564,7 +564,10 @@ func (r *run) listen() (string, bool) {
 		r.logf("warning", "going on with the text the live session had: %v", err)
 		res = asr.Result{Text: salvaged}
 	}
-	raw, _ := withoutEndWord(strings.TrimSpace(r.inScript(res.Text, res.Lang)), word)
+	raw, matchedEndWord := withoutEndWord(strings.TrimSpace(r.inScript(res.Text, res.Lang)), word)
+	// A speculative partial alone (or text salvaged after an ASR error) must
+	// not turn into permission to press a key in the target app.
+	r.endWordConfirmed = r.stoppedByEndWord && matchedEndWord && err == nil
 	r.logf("info", "recognised %s in %v", r.logText(raw), asrTime.Round(time.Millisecond))
 	r.m.update(r, func(s *Snapshot) { s.Raw, s.Timings.ASR = raw, asrTime })
 	if raw == "" && r.quietOK() {

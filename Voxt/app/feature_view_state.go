@@ -229,17 +229,19 @@ func selectValue(value string, state featureSelectViewState) string {
 var endWordPresets = []string{"over", "end", "完毕", "好了"}
 
 type featureEndWordViewState struct {
-	Value      string                   `json:"value"`
-	Current    string                   `json:"current"`
-	Custom     bool                     `json:"custom"`
-	CustomText string                   `json:"custom_text"`
-	Options    []featureOptionViewState `json:"options"`
+	Value       string                   `json:"value"`
+	Current     string                   `json:"current"`
+	Custom      bool                     `json:"custom"`
+	CustomText  string                   `json:"custom_text"`
+	AutoKeyOnly bool                     `json:"auto_key_only,omitempty"`
+	Options     []featureOptionViewState `json:"options"`
 }
 
 type featureEndWordStateInput struct {
-	Current   string
-	Streaming bool
-	Local     *endWordEdit
+	Current     string
+	AutoKeyOnly bool
+	Streaming   bool
+	Local       *endWordEdit
 }
 
 func buildFeatureEndWordViewState(translator *i18n.Translator, input featureEndWordStateInput) *featureEndWordViewState {
@@ -247,7 +249,7 @@ func buildFeatureEndWordViewState(translator *i18n.Translator, input featureEndW
 		return nil
 	}
 	off, custom := translator.T("Off"), translator.T("Custom…")
-	state := &featureEndWordViewState{Current: input.Current, Value: off}
+	state := &featureEndWordViewState{Current: input.Current, Value: off, AutoKeyOnly: input.AutoKeyOnly}
 	for _, word := range slices.Concat([]string{""}, endWordPresets) {
 		label := word
 		if word == "" {

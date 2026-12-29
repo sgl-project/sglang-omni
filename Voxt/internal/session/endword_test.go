@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -211,6 +212,46 @@ func TestEndWordRetry(t *testing.T) {
 			out, err := h.m.Retry(context.Background(), RetryRequest{Entry: e})
 			if err != nil || out.RawText != c.raw || out.Result != c.raw {
 				t.Fatalf("entry raw %q, result %q, %v; want %q", out.RawText, out.Result, err, c.raw)
+			}
+		})
+	}
+}
+
+// Explicitly speaking the configured stop word is the optional gate on the
+// existing app rule, not a new action or a new keyboard permission.
+func TestEndWordAutoKeyOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		only           bool
+		partial, final string
+		stops, press   bool
+	}{
+		{"confirmed spoken send", true, "hello, 发送", "hello, 发送。", true, true},
+		{"manual stop", true, "hello", "hello", false, false},
+		{"final alone does not authorize", true, "hello", "hello, 发送", false, false},
+		{"partial withdrawn in final", true, "hello, 发送", "hello again", true, false},
+		{"ordinary mention", true, "不要发送", "不要发送", false, false},
+		{"legacy manual auto key", false, "hello", "hello", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, &fakeStreamer{final: tc.final, partials: []string{tc.partial}}, nil, func(c *Config, s *settings.Settings) {
+				s.Features.EndWord = "发送"
+				s.Features.EndWordAutoKeyOnly = tc.only
+				c.EndWordPause = 30 * time.Millisecond
+				c.Scene = &SceneConfig{Rules: func() (appctx.Rules, bool) { return sceneRules(), true }}
+			})
+			id := h.start()
+			if !tc.stops {
+				h.speak(id, 200)
+			}
+			end := h.rec.wait(t)
+			if end.State != Done || !end.Inserted {
+				t.Fatalf("end %+v", end)
+			}
+			h.text.mu.Lock()
+			defer h.text.mu.Unlock()
+			if len(h.text.presses) != 1 || (len(h.text.presses[0]) != 0) != tc.press {
+				t.Errorf("presses=%+v want press=%v", h.text.presses, tc.press)
 			}
 		})
 	}

@@ -21,4 +21,5 @@ type featureActions interface {
 	selectFeatureTarget(code string)
 	addFeatureTargetVariable()
 	setFeatureEndWord(word string)
+	setFeatureEndWordAutoKeyOnly(on bool)
 }

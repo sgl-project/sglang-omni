@@ -51,6 +51,13 @@ func trEndWordRow(c *ui.Context, state *featureEndWordViewState, actions feature
 				}
 			}
 		})
+		settingRow(c, "tr-endword-autokey", i18n.T("Press the app key only after the stop word"),
+			i18n.T("Manual stop inserts text without pressing the app rule’s key. Set Return in an app rule to send."), func() {
+				on := state.AutoKeyOnly
+				if toggle(c.Key("tr-endword-autokey-switch"), &on).Label(i18n.T("Press the app key only after the stop word")).Changed() {
+					actions.setFeatureEndWordAutoKeyOnly(on)
+				}
+			})
 		if !local.custom {
 			return
 		}
