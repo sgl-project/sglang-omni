@@ -2200,6 +2200,7 @@ def test_a_launched_prefill_streams_what_needs_no_host_read(
     scheduler._sched_idled = False  # noqa: leading-underscore  # production name
     scheduler.processed_tokens_counter = 0
     bind_step_launch(scheduler)
+    skip_sampling_launch_state(scheduler)
     batch = launchable_batch(
         reqs=[
             SimpleNamespace(
