@@ -51,6 +51,27 @@ func TestLivePolishRedoesWhatWasSaidBefore(t *testing.T) {
 	}
 }
 
+// TestLivePolishRedoKeepsTheSpace: the cleaned sentence goes back to the
+// model with a space after it, whatever it ends with, but not in Chinese.
+func TestLivePolishRedoKeepsTheSpace(t *testing.T) {
+	for _, c := range []struct{ said, cleaned, rest string }{
+		{`She said "go."`, "She said “go.”", " Then we left."},
+		{"我们周二见。", "我们周二见。", "然后回家。"},
+	} {
+		model := &fakeLLM{text: c.cleaned}
+		r := newEarlyUnitRun(t, model, nil)
+		r.hearLive(c.said + strings.TrimRight(c.rest, ".。"))
+		waitLive(t, r, c.said)
+		if _, err := liveCleanUp(r, c.said+c.rest); err != nil {
+			t.Fatal(err)
+		}
+		reqs := model.requests()
+		if got := inputOf(reqs[len(reqs)-1]); got != c.cleaned+c.rest {
+			t.Errorf("after Stop the model was asked with %q, want %q", got, c.cleaned+c.rest)
+		}
+	}
+}
+
 // note (luojiaxuan): TestLivePolishRedoesAcrossABlock: right after a block
 // was committed, the cleaned sentences asked again with the text left at
 // Stop are the block's last two, the rest of the block the context.

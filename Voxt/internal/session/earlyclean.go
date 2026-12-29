@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -448,7 +449,7 @@ func (e *earlyClean) completedCompatible(text string, deadline time.Time) (clean
 			e.mu.Unlock()
 			return cleanupOutput{}, time.Time{}, false
 		}
-		parts = append(parts, segment.parts...)
+		parts = follow(parts, segment.sep, segment.parts...)
 		answers = append(answers, segment.answers...)
 		if segment.completedAt.After(completedAt) {
 			completedAt = segment.completedAt
@@ -510,7 +511,7 @@ func (e *earlyClean) drain(text string) (parts []compose.Part, answers []string,
 			break
 		}
 		covered += segment.sep + segment.replaced
-		parts = append(parts, segment.parts...)
+		parts = follow(parts, segment.sep, segment.parts...)
 		answers = append(answers, segment.answers...)
 		if segment.completedAt.After(completedAt) {
 			completedAt = segment.completedAt
@@ -523,7 +524,18 @@ func (e *earlyClean) drain(text string) (parts []compose.Part, answers []string,
 	if covered == "" {
 		return nil, nil, "", nil, time.Time{}, false
 	}
-	return parts, answers, text[len(covered):], e.failed, completedAt, true
+	tail = text[len(covered):]
+	parts = follow(parts, tail[:len(tail)-len(strings.TrimLeftFunc(tail, unicode.IsSpace))])
+	return parts, answers, tail, e.failed, completedAt, true
+}
+
+// follow is parts, then next, with the white space that the text has
+// between the two (sep).
+func follow(parts []compose.Part, sep string, next ...compose.Part) []compose.Part {
+	if len(parts) > 0 {
+		parts[len(parts)-1].After = sep
+	}
+	return append(parts, next...)
 }
 
 // PieceTuning is the user's pieces policy (Settings → Experimental) as the

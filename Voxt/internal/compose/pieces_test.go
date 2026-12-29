@@ -91,6 +91,7 @@ func TestWords(t *testing.T) {
 		"服务用 Kubernetes 部署 2 个":   8,
 		"1,234 items":             3,
 		"สวัสดี":                  6,
+		"안녕하세요 여러분":               8,
 		"…!!! ":                   0,
 	} {
 		if got := words(text); got != want {
@@ -176,8 +177,8 @@ func TestBuildParts(t *testing.T) {
 	}
 }
 
-// TestJoinParts: answers joined with the input's breaks, a space after
-// Latin script, nothing after Chinese; empty answers skipped.
+// TestJoinParts: answers joined with the input's breaks and spaces, a space
+// after Latin script, nothing next to Chinese; empty answers skipped.
 func TestJoinParts(t *testing.T) {
 	parts := []Part{{Piece: Piece{After: " "}}, {Piece: Piece{After: ""}}, {Piece: Piece{After: "\n\n"}}, {}}
 	for _, c := range []struct {
@@ -186,12 +187,48 @@ func TestJoinParts(t *testing.T) {
 	}{
 		{[]string{"我们开会。", "Let's go.", "好的。", "Bye."}, "我们开会。Let's go. 好的。\n\nBye."},
 		{[]string{"One.", "", "Two."}, "One. Two."},
+		{[]string{"“Let's go.”", "Then home."}, "“Let's go.” Then home."},
+		{[]string{"他说：“走吧。”", "然后回家。"}, "他说：“走吧。”然后回家。"},
+		{[]string{"他说：“没问题。”", "OK，那就这样。"}, "他说：“没问题。”OK，那就这样。"},
+		{[]string{"我想想……", "OK，那就这样。"}, "我想想……OK，那就这样。"},
+		{[]string{"またね", "さようなら"}, "またねさようなら"},
+		{[]string{"हम घर गए।", "然后回家。"}, "हम घर गए।然后回家。"},
+		{[]string{"新しいサーバー", "API も新しい"}, "新しいサーバーAPI も新しい"},
 		{[]string{"- a\n- b", "Then."}, "- a\n- b\nThen."},
 		{[]string{" 开会。 "}, "开会。"},
 		{nil, ""},
 	} {
 		if got := JoinParts(parts, c.answers); got != c.want {
 			t.Errorf("%q: %q, want %q", c.answers, got, c.want)
+		}
+	}
+}
+
+// TestLongSpeechKeepsItsSpaces: a long text cleaned in parts has the space
+// between two parts that the input has there, in every script that writes one.
+func TestLongSpeechKeepsItsSpaces(t *testing.T) {
+	for name, sentence := range map[string]string{
+		"Arabic":                       "هل التقينا يوم الثلاثاء وتحدثنا عن خطة العام المقبل؟ ",
+		"English, with quotes":         "“We met on Tuesday.” ",
+		"Hindi":                        "हम मंगलवार को मिले और अगले साल की योजना पर बात की। ",
+		"Korean, without punctuation":  "화요일에 만나서 내년 계획에 대해 이야기했어요 ",
+		"Russian, without punctuation": "мы встретились во вторник и обсудили план на следующий год ",
+		"Thai":                         "เราพบกันวันอังคาร และคุยเรื่องแผนปีหน้า ",
+		"Thai, without spaces":         "เราพบกันวันอังคารและคุยเรื่องแผนปีหน้า",
+		"Chinese":                      "我们周二见了面，聊了聊明年的计划。",
+		"Japanese":                     "火曜日に会って、来年の計画について話しました。",
+	} {
+		text := strings.TrimSpace(strings.Repeat(sentence, 80))
+		parts, err := BuildParts(Input{Task: Transcribe, Text: text})
+		if err != nil || len(parts) < 2 {
+			t.Fatalf("%s: %d parts, %v", name, len(parts), err)
+		}
+		var answers []string
+		for _, p := range parts {
+			answers = append(answers, p.Text)
+		}
+		if got := JoinParts(parts, answers); got != text {
+			t.Errorf("%s: %d spaces of %d are left", name, strings.Count(got, " "), strings.Count(text, " "))
 		}
 	}
 }

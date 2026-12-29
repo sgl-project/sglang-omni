@@ -53,7 +53,13 @@ func words(text string) int {
 // unspaced reports a rune of a script written without spaces, or
 // full-width punctuation.
 func unspaced(r rune) bool {
-	return isCJK(r) || unicode.In(r, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar) ||
+	return fullWidth(r) || unicode.In(r, unicode.Hangul, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
+}
+
+// fullWidth reports a Chinese or Japanese character or punctuation mark: no
+// space goes next to it, not even between sentences.
+func fullWidth(r rune) bool {
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana) ||
 		(r >= 0x3000 && r <= 0x303F) || (r >= 0xFF00 && r <= 0xFFEF)
 }
 
@@ -114,8 +120,7 @@ func buildParts(in Input, growing bool) ([]Part, error) {
 // JoinParts joins the answers of parts, in order (fewer answers than
 // parts: those so far). Empty answers are skipped. Between two answers
 // goes the input's line or paragraph break, else a line break when one
-// of them has lines of its own, a space after an answer that ends in
-// Latin script, or nothing (Chinese).
+// of them has lines of its own, else a space or nothing (Space).
 func JoinParts(parts []Part, answers []string) string {
 	var b strings.Builder
 	prev, after := "", ""
@@ -125,14 +130,13 @@ func JoinParts(parts []Part, answers []string) string {
 			continue
 		}
 		if prev != "" {
-			last, _ := utf8.DecodeLastRuneInString(prev)
 			switch {
 			case strings.Contains(after, "\n\n"):
 				b.WriteString("\n\n")
 			case strings.Contains(after, "\n") || strings.Contains(prev, "\n") || strings.Contains(a, "\n"):
 				b.WriteString("\n")
-			case last < utf8.RuneSelf:
-				b.WriteString(" ")
+			default:
+				b.WriteString(Space(prev, a, strings.Contains(after, " ")))
 			}
 		}
 		b.WriteString(a)
@@ -142,6 +146,20 @@ func JoinParts(parts []Part, answers []string) string {
 		}
 	}
 	return b.String()
+}
+
+// Space is what goes between two cleaned texts on one line: a space after
+// Latin script, nothing next to Chinese or Japanese, and between others a
+// space where the input has one (spaced). A closing quote, an ellipsis or a
+// dash is in the script of the text before it, and so are ー and ・.
+func Space(prev, next string, spaced bool) string {
+	last, _ := utf8.DecodeLastRuneInString(prev)
+	said, _ := utf8.DecodeLastRuneInString(strings.TrimRight(prev, "”’…—ー・"))
+	first, _ := utf8.DecodeRuneInString(next)
+	if last < utf8.RuneSelf || spaced && !fullWidth(said) && !fullWidth(first) {
+		return " "
+	}
+	return ""
 }
 
 // boundaries split a text, strongest first: after a sentence (its
