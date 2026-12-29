@@ -180,6 +180,7 @@ const TEXTS = {
     answerReceived: "回答已收到",
     questionEnded: "问题已结束，输入已保留，请编辑后重新发送",
     questionChanged: "问题已更新，输入已保留，请检查问题并编辑后发送",
+    dictationNotHeard: "未能识别上一句，输入已保留，请检查后重新发送",
     errorOccurred: "出现错误",
     sessionEndedReload: "会话已结束 · 刷新页面可重新连接",
     waitingForConfirmation: "等待你的确认",
@@ -307,6 +308,7 @@ const TEXTS = {
     answerReceived: "Answer received",
     questionEnded: "The question is closed. Your text is kept: edit it and send it again.",
     questionChanged: "The question has changed. Your text is kept: check the question, then edit and send it.",
+    dictationNotHeard: "Could not recognize the last sentence. Your text is kept. Check it and send again.",
     errorOccurred: "Something went wrong",
     sessionEndedReload: "Session ended · Reload the page to reconnect",
     waitingForConfirmation: "Waiting for your confirmation",
@@ -391,6 +393,7 @@ const ttsSources = new Set();
 let activeSpeechId = 0, stoppedSpeechId = 0;
 let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
 let hasSpeechText = false;
+let pendingDictation = null;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
 let confirmationId = null, draftTarget = null;
@@ -724,6 +727,7 @@ function stopPlayback() {
   playKind = "";
 }
 function stopAll() {
+  pendingDictation = null;
   clearSubtitle();
   subtitlesBlocked = true;
   cancelPendingPointerMotion();
@@ -805,6 +809,7 @@ function closeMic() {
   }
 }
 function releaseMic(message) {
+  pendingDictation = null;
   micRequest++;
   micOpening = false;
   closeMic();
@@ -851,6 +856,24 @@ ws.onopen = () => {
 ws.onmessage = (message) => {
   if (ended) return;
   const e = JSON.parse(message.data);
+  const notHeard = e.type === "error" || e.type === "ignored";
+  const keptDraft = notHeard && pendingDictation?.submitted;
+  if (pendingDictation) {
+    const { heard, submitted } = pendingDictation;
+    if (notHeard || e.new_speech || ["speech_started", "task", "stopped", "session_state", "ready"].includes(e.type)
+        || (e.type === "assistant_message" && e.kind === "question") || (e.type === "mic_state" && !e.active)) {
+      pendingDictation = null;
+    } else if (e.type === "user_text" && !e.partial) {
+      // Only a final speech caption belongs to this sentence. Typed replacements and spoken Stop have no caption ID.
+      if (e.caption_id == null) pendingDictation = null;
+      else pendingDictation.heard = true;
+    } else if (e.type === "dictation" || (heard && e.type === "done" && e.dictation)) {
+      pendingDictation = null;
+      const completed = e.type === "dictation" ? !e.on : e.status === "completed";
+      if (heard && completed && submitted && submitted === $("text").value.trim()
+          && connected() && pendingQuestionId === null && draftTarget === inputTarget()) sendText(submitted);
+    }
+  }
   if (e.type === "ready") browserSession = e.screen === "browser";
   if (e.type === "session_state") {
     if (e.connected) updateAgentPoint(e.px);
@@ -951,7 +974,12 @@ ws.onmessage = (message) => {
     showText($("heard"), () => "…");
     showText($("voiceState"), listeningLabel);
   }
-  if (e.type === "speech_stopped" && pendingSpeech && !hasSpeechText) showText($("voiceState"), () => texts.phases.recognizing);
+  if (e.type === "speech_stopped" && pendingSpeech) {
+    if (!hasSpeechText) showText($("voiceState"), () => texts.phases.recognizing);
+    if (browserSession && dictating && !e.discarded && pendingQuestionId === null) {
+      pendingDictation = { heard: false, submitted: null };
+    }
+  }
   if (e.type === "user_text") {
     if (pendingSpeech) hasSpeechText = Boolean(e.text);
     showText($("heard"), () => e.text || "—");
@@ -1103,6 +1131,7 @@ ws.onmessage = (message) => {
     pendingSpeech = false;
   }
   if (e.type === "front_ready") showText($("status"), () => texts.voiceModelReady);
+  if (keptDraft) showText($("voiceState"), () => texts.dictationNotHeard);
 };
 
 $("stop").onclick = stopAll;
@@ -1111,7 +1140,13 @@ function inputTarget() {
   if ($("confirm").style.display === "block") return `confirm:${confirmationId}`;
   return pendingQuestionId === null ? "command" : `question:${pendingQuestionId}`;
 }
+function sendText(text) {
+  send(pendingQuestionId === null ? { type: "text", text } : { type: "question_response", id: pendingQuestionId, text });
+  $("text").value = "";
+  draftTarget = null;
+}
 $("text").oninput = () => {
+  if (pendingDictation) pendingDictation.submitted = null;
   draftTarget = $("text").value.trim() ? inputTarget() : null;
 };
 $("textform").onsubmit = (e) => {
@@ -1122,11 +1157,11 @@ $("textform").onsubmit = (e) => {
   if (draftTarget !== null && draftTarget !== target) {
     showText($("voiceState"), () => target === "command" ? texts.questionEnded : texts.questionChanged);
     return;
+  } else if (pendingDictation && pendingQuestionId === null) {
+    pendingDictation.submitted = text;
   } else {
-    send(pendingQuestionId === null ? { type: "text", text } : { type: "question_response", id: pendingQuestionId, text });
+    sendText(text);
   }
-  $("text").value = "";
-  draftTarget = null;
 };
 $("end").onclick = () => {
   stopAll();

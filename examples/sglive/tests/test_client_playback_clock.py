@@ -1518,6 +1518,94 @@ console.log(JSON.stringify([first, rows()]));
             ],
         )
 
+    def test_submitted_text_waits_for_the_end_of_a_dictated_sentence(self) -> None:
+        """Submitting during recognition used to cancel the spoken end of dictation and type the command."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const field = getElement("text");
+const edit = text => { field.value = text; field.oninput(); };
+const submit = () => getElement("textform").onsubmit({ preventDefault() {} });
+const pending = () => {
+  emit({ type: "speech_started" });
+  emit({ type: "speech_stopped" });
+  edit("向左");
+  submit();
+  submit();
+  assert.equal(field.value, "向左");
+  assert.equal(sent.length, 0);
+};
+emit({ type: "ready", screen: "browser" });
+emit({ type: "speech_started" });
+emit({ type: "speech_stopped" });
+edit("全选");
+submit();
+assert.deepEqual(sent.splice(0), [{ type: "text", text: "全选" }]);
+emit({ type: "dictation", on: true });
+emit({ type: "speech_started" });
+edit("正文");
+submit();
+assert.deepEqual(sent.splice(0), [{ type: "text", text: "正文" }]);
+pending();
+emit({ type: "done", dictation: true, status: "completed" });
+assert.equal(sent.length, 0);
+emit({ type: "user_text", partial: false, text: "今天开会", caption_id: 1 });
+assert.equal(sent.length, 0);
+emit({ type: "done", dictation: true, status: "completed" });
+assert.deepEqual(sent.splice(0), [{ type: "text", text: "向左" }]);
+assert.equal(field.value, "");
+pending();
+emit({ type: "user_text", partial: false, text: "结束听写", caption_id: 2 });
+assert.equal(sent.length, 0);
+emit({ type: "dictation", on: false });
+assert.deepEqual(sent.splice(0), [{ type: "text", text: "向左" }]);
+edit("全选");
+submit();
+assert.deepEqual(sent.splice(0), [{ type: "text", text: "全选" }]);
+console.log(JSON.stringify({ passed: true }));
+"""
+            ),
+            {"passed": True},
+        )
+
+    def test_a_cancelled_dictation_submit_keeps_the_draft(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const field = getElement("text");
+const edit = text => { field.value = text; field.oninput(); };
+emit({ type: "ready", screen: "browser" });
+for (const reason of ["error", "ignored", "edit", "unsent", "stop", "voice", "session", "speech", "disconnect"]) {
+  emit({ type: "dictation", on: true });
+  emit({ type: "speech_started" });
+  emit({ type: "speech_stopped" });
+  edit("保留");
+  if (reason !== "unsent") getElement("textform").onsubmit({ preventDefault() {} });
+  if (reason === "edit") { edit("修改"); edit("保留"); }
+  if (reason === "stop") getElement("stop").onclick();
+  if (reason === "session") emit({ type: "session_state", connected: false });
+  if (reason === "speech") emit({ type: "speech_started" });
+  if (reason === "disconnect") activeWs.close();
+  if (reason === "error" || reason === "ignored") {
+    emit({ type: reason, reason: "no_speech", terminal: true });
+    assert.match(getElement("voiceState").textContent, /保留/);
+  }
+  if (reason === "voice") emit({ type: "user_text", text: "停", partial: false });
+  else emit({ type: "user_text", text: "结束听写", partial: false, caption_id: 3 });
+  emit({ type: "dictation", on: false });
+  assert.equal(field.value, "保留", reason);
+  assert.equal(sent.filter(e => e.type === "text").length, 0, reason);
+}
+console.log(JSON.stringify({ passed: true }));
+"""
+            ),
+            {"passed": True},
+        )
+
     def test_dictation_returns_to_listening_without_losing_new_speech(self) -> None:
         self.assertEqual(
             self.run_client_harness(
