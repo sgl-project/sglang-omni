@@ -1114,9 +1114,7 @@ class DesktopKeyboard:
             self.check_guard()
             after_window, after_runtime_id = await self.check_focus()
             if (before_window and after_window != before_window) or (
-                before_runtime_id
-                and after_runtime_id
-                and after_runtime_id != before_runtime_id
+                before_runtime_id and after_runtime_id != before_runtime_id
             ):
                 raise PlaywrightError("Text focus changed before paste")
             elif user32.GetClipboardSequenceNumber() != owned_sequence:

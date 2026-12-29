@@ -3133,6 +3133,61 @@ def test_windows_type_falls_back_when_uia_raises(
 
     asyncio.run(kb.type("probe"))
     assert swap.call_count == 2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+@pytest.mark.parametrize("second_kind", ["raises", "empty_runtime_id"])
+def test_windows_type_aborts_when_second_focus_read_loses_runtime_id(
+    monkeypatch: pytest.MonkeyPatch,
+    second_kind: str,
+) -> None:
+    """If a verified runtime ID disappears on recheck, paste is skipped instead of falling open."""
+    first_target = {
+        "control_type": uia.UIA.UIA_EditControlTypeId,
+        "enabled": True,
+        "password": False,
+        "has_value": True,
+        "read_only": False,
+        "has_text_edit": False,
+        "runtime_id": (42, 1),
+    }
+    second_target: Exception | dict[str, object] = (
+        OSError("UIA unavailable")
+        if second_kind == "raises"
+        else {**first_target, "runtime_id": ()}
+    )
+    fake_uia = Mock(
+        THREAD=None,
+        focused_target=Mock(side_effect=[first_target, second_target]),
+        accepts_text=uia.accepts_text,
+    )
+    monkeypatch.setitem(sys.modules, "gateway.desktop.uia", fake_uia)
+    monkeypatch.setattr(gateway.desktop, "uia", fake_uia, raising=False)
+
+    swap = Mock(side_effect=["original", None])
+    press = Mock()
+
+    async def fake_press(combo: str) -> None:
+        press(combo)
+
+    monkeypatch.setattr(windows_desktop, "swap_clipboard", swap)
+    monkeypatch.setattr(windows_desktop.user32, "GetForegroundWindow", lambda: 100)
+    monkeypatch.setattr(
+        windows_desktop.user32, "GetClipboardSequenceNumber", lambda: 88
+    )
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", Mock)
+
+    kb = windows_desktop.DesktopKeyboard()
+    monkeypatch.setattr(kb, "press", fake_press)
+
+    with pytest.raises(PlaywrightError, match="Text focus changed before paste"):
+        asyncio.run(kb.type("probe"))
+
+    press.assert_not_called()
+    assert swap.call_args_list == [
+        call("probe", exclude_from_history=True),
+        call("original", expected_sequence=88),
+    ]
     press.assert_called_once_with("control+v")
 
 
