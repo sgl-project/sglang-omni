@@ -74,6 +74,18 @@ class OutputEvent:
     terminal_reason: str = ""
 
 
+class ResponseFailure(RuntimeError):
+    """A failed response terminal reported by the endpoint."""
+
+    def __init__(self, response_id: str, status: str, reason: str | None) -> None:
+        self.response_id = response_id
+        self.status = status
+        self.reason = reason
+        super().__init__(
+            f"response {response_id} failed: status={status}, reason={reason}"
+        )
+
+
 @dataclass(frozen=True, kw_only=True)
 class EndpointSettings:
     endpoint_url: str
@@ -244,9 +256,12 @@ class RealtimeEndpoint:
             response = event["response"]
             status = response.get("status")
             reason = (response.get("status_details") or {}).get("reason")
-            if self.endpoint_settings.profile_name != "cascade" and (
-                status == "failed"
-                or (status == "incomplete" and reason not in CUT_SHORT_REASONS)
+            if status == "failed" and self.endpoint_settings.profile_name == "cascade":
+                raise ResponseFailure(response.get("id", response_id), status, reason)
+            if status == "failed" or (
+                self.endpoint_settings.profile_name != "cascade"
+                and status == "incomplete"
+                and reason not in CUT_SHORT_REASONS
             ):
                 raise RuntimeError(f"response failed: {response}")
             else:
