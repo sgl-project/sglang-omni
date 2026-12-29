@@ -354,9 +354,11 @@ int main(int argc, char **argv) {
     // note (Jiaxuan Huang): on a Mac short of memory macOS swaps the weights
     // out within seconds of a request, and the next one waits for them. They
     // stay in memory until the process ends, which Voxt does when it is idle.
-    mlx::core::set_wired_limit(
-        std::get<size_t>(mlx::core::device_info(mlx::core::Device::gpu)
-                             .at("max_recommended_working_set_size")));
+    // The buffers loading left in the cache go first, or they would take up
+    // part of a limit that has room for the weights only.
+    mlx::core::synchronize();
+    mlx::core::clear_cache();
+    mlx::core::set_wired_limit(mlx::core::get_active_memory());
 #endif
     return model;
   };
