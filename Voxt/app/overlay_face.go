@@ -37,17 +37,18 @@ func faceStyle(c *ui.Context, e ui.Element, radius, alpha float32) ui.Element {
 	if c.Preferences().ReduceTransparency {
 		alpha = 1
 	}
-	k := tok(c.Theme())
-	face := overlaySurface(e.Fill(), k, radius, alpha)
-	if c.Vibrancy() && k.Bg == ui.Hex("#000000") {
-		// The native HUD's ordinary dark vibrancy is gray, not pure black.
-		// Back the translucent face with black, as the Settings preview does,
-		// instead of letting that gray through the card's 20% translucency.
-		face = face.Background(ui.Hex("#000000")).Draw(func(p *ui.Painter, r ui.Rect) {
-			p.Fill(r, popAt(k, alpha), radius)
-		})
+	return overlaySurface(e.Fill(), tok(c.Theme()), radius, alpha).Background(faceFill(c, alpha))
+}
+
+// faceFill is the face's fill at opacity alpha. The native window's dark
+// vibrancy is gray, so pure black shows black through the face instead, as
+// the Settings preview does.
+func faceFill(c *ui.Context, alpha float32) ui.Color {
+	fill := voiceFaceFill(c.Theme(), alpha)
+	if black := ui.Hex("#000000"); c.Vibrancy() && tok(c.Theme()).Bg == black {
+		return fill.Over(black)
 	}
-	return face
+	return fill
 }
 
 // Fade the top highlight into the original fill before the transcript starts.
@@ -63,7 +64,6 @@ func sessionFace(c *ui.Context, e ui.Element, radius, alpha float32, height int,
 	if c.Preferences().ReduceTransparency || alpha >= 1 {
 		return face
 	}
-	tint := voiceFaceFill(c.Theme(), 1)
 	// Fade only the top 18 points, including on tall result cards.
 	fade := min(float32(.06), 1-alpha, max(0, alpha-.5))
 	end := float32(18) / float32(max(18, height))
@@ -71,7 +71,7 @@ func sessionFace(c *ui.Context, e ui.Element, radius, alpha float32, height int,
 	if c.Theme().Dark {
 		rim = .32
 	}
-	face = face.LinearGradient(ui.LinearGradient{Angle: 180, From: tint.Alpha(alpha - fade), To: tint.Alpha(alpha), End: end})
+	face = face.LinearGradient(ui.LinearGradient{Angle: 180, From: faceFill(c, alpha-fade), To: faceFill(c, alpha), End: end})
 	return face.BorderLinearGradient(ui.LinearGradient{Angle: 165, From: ui.RGBA(255, 255, 255, rim), To: ui.RGBA(255, 255, 255, .06)})
 }
 
