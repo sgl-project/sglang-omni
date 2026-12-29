@@ -11,8 +11,8 @@ import pytest
 from scripts.docs_review import agent
 from scripts.docs_review.transport import ToolCall, ToolCallFunction, ToolChatTurn
 from scripts.memory_update import __main__ as cli
-from scripts.memory_update import collect
 from scripts.memory_update.check import check_changes
+from scripts.memory_update.collect import Collected
 from scripts.memory_update.memory_file import MemoryFormatError, make_rule, parse_memory
 from scripts.memory_update.models import Comment, Evidence, ProposedChange, PullRequest
 
@@ -35,10 +35,9 @@ def pull_request(number: int, author: str = "ann", **changes) -> PullRequest:
         "title": "[Docs] x",
         "author": author,
         "merged_at": "2026-12-01T00:00:00Z",
-        "uses_memory": False,
         "changed_paths": ("docs/a.md",),
-        "documentation_diff": "=== docs/a.md\n-old line of the page\n+new line of the page",
-        "comments": (Comment(author=f"r{number}", is_maintainer=False, body=QUOTE),),
+        "diff": "=== docs/a.md\n-old line of the page\n+new line of the page",
+        "comments": (Comment(author=f"r{number}", path="docs/a.md", body=QUOTE),),
     }
     return PullRequest(**{**values, **changes})
 
@@ -101,16 +100,6 @@ def test_memory_format_errors():
         parse_memory("1. **A.** x\n\n2. **A.** y\n")
 
 
-def test_add_needs_three_pull_requests_and_two_people():
-    assert problem(add()) is None
-    assert "3 pull requests" in problem(add(evidence=(comment(1), comment(2))))
-    same = tuple(
-        pull_request(n, comments=(Comment(author="r", is_maintainer=True, body=QUOTE),))
-        for n in (1, 2, 3)
-    )
-    assert "2 people" in problem(add(), prs=same)
-
-
 def test_quotes_must_come_from_the_named_pull_request():
     invented = tuple(comment(n, "nobody ever wrote this") for n in (1, 2, 3))
     assert "no evidence quote" in problem(add(evidence=invented))
@@ -120,43 +109,10 @@ def test_quotes_must_come_from_the_named_pull_request():
     assert "no evidence quote" in problem(add(evidence=removed))
 
 
-def test_a_diff_written_with_the_memory_does_not_support_a_rule():
-    evidence = (diff(1), diff(2), diff(3))
-    authors = {1: "ann", 2: "bob", 3: "cy"}
-    prs = tuple(pull_request(n, a) for n, a in authors.items())
-    assert problem(add(evidence=evidence), prs=prs) is None
-    tainted = tuple(pull_request(n, a, uses_memory=n == 3) for n, a in authors.items())
-    assert problem(add(evidence=evidence), prs=tainted) is not None
-    assert (
-        problem(
-            add(), prs=tuple(p.model_copy(update={"uses_memory": True}) for p in PRS)
-        )
-        is None
-    )
-
-
 def test_at_most_three_rules_are_added():
     changes = tuple(add(f"Rule {n} text") for n in range(5))
     checked = check_changes(changes, parse_memory(MEMORY), PRS)
     assert [c.rejected_because is None for c in checked] == [True] * 3 + [False] * 2
-
-
-def test_delete_reasons():
-    assert problem(delete("new_convention", comment(1))) is not None
-    assert "maintainer" in problem(delete("convention_changed", comment(1)))
-    said = pull_request(
-        1, comments=(Comment(author="m", is_maintainer=True, body=QUOTE),)
-    )
-    assert problem(delete("convention_changed", comment(1)), prs=(said,)) is None
-    assert "check or CI" in problem(delete("covered_by_tool", diff(1)))
-    tool = pull_request(1, changed_paths=("scripts/check_links.py",))
-    assert problem(delete("covered_by_tool", comment(1)), prs=(tool,)) is None
-    assert "comparison" in problem(delete("agent_already_catches"))
-    assert (
-        problem(delete("agent_already_catches"), ablated=frozenset({"first-rule"}))
-        is None
-    )
-    assert "unknown rule" in problem(delete("convention_changed", rule_id="nope"))
 
 
 @pytest.mark.parametrize(
@@ -183,6 +139,11 @@ def test_two_changes_cannot_touch_one_rule():
     )
     checked = check_changes(both, parse_memory(MEMORY), PRS, frozenset({"first-rule"}))
     assert [c.rejected_because is None for c in checked] == [True, False, True, False]
+
+
+def fake_collect(repository, since, until, included, excluded) -> Collected:
+    kept = tuple(pull_request(n) for n in (1, 2, 3) if n not in excluded)
+    return Collected(kept, 9, 4, 3 - len(kept))
 
 
 class FakeSender:
@@ -220,8 +181,7 @@ def run_cli(tmp_path: Path, monkeypatch):
     def run(changes: list[dict], *extra: str):
         sender = FakeSender(changes)
         monkeypatch.setattr(cli, "HttpChatSender", lambda settings: sender)
-        monkeypatch.setattr(cli, "find_merged", lambda *_: [1, 2, 3])
-        monkeypatch.setattr(cli, "fetch", lambda _, number: pull_request(number))
+        monkeypatch.setattr(cli, "collect", fake_collect)
         code = cli.main(
             [
                 "--since",
@@ -303,51 +263,6 @@ def test_the_review_agent_does_not_read_the_trace():
     assert {path.name for path in agent.PROMPT_PATHS} == {"skill.md", "memory.md"}
 
 
-def test_fetch_keeps_people_and_documentation_only(monkeypatch):
-    user = {"login": "ann", "type": "User"}
-    replies = {
-        "pulls/7": {
-            "merged_at": "2026-12-01T00:00:00Z",
-            "title": "[Docs] t",
-            "user": user,
-            "body": "ran check_cookbook_refactor.py",
-        },
-        "files": [
-            [
-                {"filename": "docs/a.md", "patch": "+x"},
-                {"filename": "a.py", "patch": "+y"},
-            ]
-        ],
-        "reviews": [[{"user": user, "author_association": "MEMBER", "body": "good"}]],
-        "pulls/7/comments": [
-            [{"user": {"login": "x[bot]", "type": "Bot"}, "body": "noise"}]
-        ],
-        "issues/7/comments": [[{"user": {"login": "github-actions"}, "body": "noise"}]],
-    }
-
-    def fake(arguments):
-        path = arguments[-1].split("?")[0]
-        key = next(
-            k for k in sorted(replies, key=len, reverse=True) if path.endswith(k)
-        )
-        return json.dumps(replies[key])
-
-    monkeypatch.setattr(collect, "run_gh", fake)
-    pr = collect.fetch("o/r", 7)
-    assert pr.uses_memory and pr.changed_paths == ("docs/a.md", "a.py")
-    assert "+x" in pr.documentation_diff and "+y" not in pr.documentation_diff
-    assert [(c.author, c.is_maintainer) for c in pr.comments] == [("ann", True)]
-
-
-def test_find_merged_keeps_bracketed_docs_titles(monkeypatch):
-    found = [
-        {"number": 2, "title": "[CI] Docs publish"},
-        {"number": 1, "title": "[Docs] a"},
-    ]
-    monkeypatch.setattr(collect, "run_gh", lambda _: json.dumps(found))
-    assert collect.find_merged("o/r", "2026-11-25", "2026-12-28") == [1]
-
-
 def test_the_trace_cannot_be_written_inside_the_repository(capsys):
     inside = str(cli.ROOT / "trace.jsonl")
     with pytest.raises(SystemExit):
@@ -364,14 +279,25 @@ def test_the_default_period_is_the_last_30_days():
     assert str(arguments.since) == "2026-11-28"
 
 
-@pytest.mark.parametrize(
-    ("title", "marked"),
-    [("[Docs] Refactor the X cookbook (D8/D11)", True), ("[Docs] Fix a link", False)],
-)
-def test_cookbook_refactors_count_as_written_with_the_memory(
-    monkeypatch, title, marked
-):
-    pr = {"merged_at": "x", "title": title, "user": {"login": "ann"}, "body": None}
-    monkeypatch.setattr(collect, "run_gh", lambda _: json.dumps(pr))
-    monkeypatch.setattr(collect, "get_all", lambda _: [])
-    assert collect.fetch("o/r", 7).uses_memory is marked
+def test_add_needs_comments_from_two_maintainers_on_two_pull_requests():
+    needs = "2 maintainers on 2 pull requests"
+    assert problem(add(evidence=(comment(1), comment(2)))) is None
+    assert needs in problem(add(evidence=(comment(1),)))
+    assert needs in problem(add(evidence=(diff(1), diff(2), diff(3))))
+    assert needs in problem(add(evidence=(comment(1), diff(2), diff(3))))
+    same = (Comment(author="r", path=None, body=QUOTE),)
+    prs = tuple(pull_request(n, comments=same) for n in (1, 2, 3))
+    assert needs in problem(add(), prs=prs)
+
+
+def test_delete_reasons():
+    assert problem(delete("new_convention", comment(1))) is not None
+    assert "maintainer" in problem(delete("convention_changed", diff(1)))
+    assert problem(delete("convention_changed", comment(1))) is None
+    assert "check or CI" in problem(delete("covered_by_tool", diff(1)))
+    tool = pull_request(1, changed_paths=("scripts/check_links.py",))
+    assert problem(delete("covered_by_tool", diff(1)), prs=(tool,)) is None
+    assert "comparison" in problem(delete("agent_already_catches"))
+    ablated = frozenset({"first-rule"})
+    assert problem(delete("agent_already_catches"), ablated=ablated) is None
+    assert "unknown rule" in problem(delete("convention_changed", rule_id="nope"))

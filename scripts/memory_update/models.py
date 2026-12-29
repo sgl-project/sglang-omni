@@ -19,8 +19,10 @@ class Frozen(BaseModel):
 
 
 class Comment(Frozen):
+    """Written by a maintainer who is not the author of the pull request."""
+
     author: str
-    is_maintainer: bool
+    path: str | None
     body: str
 
 
@@ -29,10 +31,8 @@ class PullRequest(Frozen):
     title: str
     author: str
     merged_at: str
-    uses_memory: bool
-    """Written with a skill that reads the memory, so its diff cannot support a rule."""
     changed_paths: tuple[str, ...]
-    documentation_diff: str
+    diff: str
     comments: tuple[Comment, ...]
 
 

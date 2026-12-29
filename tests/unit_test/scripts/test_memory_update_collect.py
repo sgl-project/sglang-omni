@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for choosing pull requests and comments. GitHub is faked."""
+
+from __future__ import annotations
+
+import subprocess
+from datetime import date
+
+import pytest
+
+from scripts.memory_update import collect
+
+DAY = date(2026, 12, 1)
+
+
+def said(login: str, body: str = "text", **changes) -> dict:
+    values = {
+        "author": {"login": login, "__typename": "User"},
+        "authorAssociation": "MEMBER",
+        "body": body,
+    }
+    return {**values, **changes}
+
+
+def node(number: int = 1, **changes) -> dict:
+    values = {
+        "number": number,
+        "title": "t",
+        "mergedAt": "2026-12-01T00:00:00Z",
+        "author": {"login": "ann"},
+        "files": {"totalCount": 2, "nodes": [{"path": "docs/a.md"}, {"path": "a.py"}]},
+        "comments": {"nodes": [said("bob", "general")]},
+        "reviews": {"nodes": [said("bob", "")]},
+        "reviewThreads": {
+            "nodes": [
+                {"path": "docs/a.md", "comments": {"nodes": [said("bob", "on docs")]}},
+                {"path": "a.py", "comments": {"nodes": [said("bob", "on code")]}},
+            ]
+        },
+    }
+    return {**values, **changes}
+
+
+@pytest.fixture
+def github(monkeypatch):
+    def use(*nodes: dict, files: tuple[str, ...] = ("docs/a.md", "a.py")):
+        found = [{"filename": name, "patch": f"+{name}"} for name in files]
+        monkeypatch.setattr(collect, "merged_on", lambda *_: list(nodes))
+        monkeypatch.setattr(collect, "read_files", lambda *_: found)
+        by_number = {n["number"]: n for n in nodes}
+        monkeypatch.setattr(
+            collect,
+            "query",
+            lambda _, **v: {"repository": {"pullRequest": by_number[v["number"]]}},
+        )
+
+    return use
+
+
+def run(included=(), excluded=()) -> collect.Collected:
+    return collect.collect("o/r", DAY, DAY, list(included), set(excluded))
+
+
+@pytest.mark.parametrize(
+    ("comment", "kept"),
+    [
+        (said("bob"), True),
+        (said("ann"), False),
+        (said("bob", authorAssociation="CONTRIBUTOR"), False),
+        (said("github-actions"), False),
+        (said("x", author={"login": "x", "__typename": "Bot"}), False),
+        (said("x", author=None), False),
+        (said("bob", " "), False),
+    ],
+)
+def test_only_comments_by_another_maintainer_count(github, comment, kept):
+    thread = {"path": "docs/a.md", "comments": {"nodes": [comment]}}
+    github(node(reviewThreads={"nodes": [thread]}))
+    assert len(run().pull_requests) == int(kept)
+
+
+def test_a_mixed_pull_request_keeps_comments_on_documentation_lines_only(github):
+    github(node())
+    (pr,) = run().pull_requests
+    assert [(c.author, c.path, c.body) for c in pr.comments] == [
+        ("bob", "docs/a.md", "on docs")
+    ]
+    assert "+docs/a.md" in pr.diff and "+a.py" not in pr.diff
+
+
+def test_a_documentation_only_pull_request_keeps_general_comments(github):
+    github(node(), files=("docs/a.md",))
+    (pr,) = run().pull_requests
+    assert "general" in [c.body for c in pr.comments]
+
+
+def test_excluded_and_unrelated_pull_requests_are_left_out(github):
+    code = {"totalCount": 1, "nodes": [{"path": "README.md"}]}
+    github(node(1), node(2), node(3, files=code))
+    found = run(excluded=[2])
+    assert [pr.number for pr in found.pull_requests] == [1]
+    assert (found.merged_count, found.documentation_count) == (3, 2)
+    assert found.excluded_count == 1
+
+
+def test_an_included_pull_request_keeps_all_files_but_must_be_merged(github):
+    github(node(1))
+    (pr,) = run(included=[1]).pull_requests
+    assert "+a.py" in pr.diff and "on code" in [c.body for c in pr.comments]
+    github(node(1, mergedAt=None))
+    with pytest.raises(collect.CollectError, match="not merged"):
+        run(included=[1])
+
+
+def test_every_result_page_is_read(monkeypatch):
+    def page(number: int, following: bool) -> dict:
+        info = {"hasNextPage": following, "endCursor": "next"}
+        return {"search": {"issueCount": 2, "pageInfo": info, "nodes": [node(number)]}}
+
+    pages = {None: page(1, True), "next": page(2, False)}
+    monkeypatch.setattr(collect, "query", lambda _, **v: pages[v.get("after")])
+    assert [n["number"] for n in collect.merged_on("o/r", DAY)] == [1, 2]
+
+
+def test_gh_is_retried_and_its_failure_reported(monkeypatch):
+    replies = [(1, "", "busy"), (0, "ok", "")]
+
+    def fake(command, **_):
+        code, out, error = replies.pop(0)
+        return subprocess.CompletedProcess(command, code, out, error)
+
+    monkeypatch.setattr(collect.subprocess, "run", fake)
+    assert collect.run_gh(["api"], attempts=2) == "ok"
+    replies.append((1, "", "down"))
+    with pytest.raises(collect.CollectError, match="down"):
+        collect.run_gh(["api"])

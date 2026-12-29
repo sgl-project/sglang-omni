@@ -20,7 +20,8 @@ from scripts.memory_update.models import ProposedChanges, PullRequest
 
 PROMPT_PATH = Path(__file__).with_name("prompt.md")
 TOOL_NAME = "submit_changes"
-MAX_DIFF_CHARACTERS = 6000
+MAX_DIFF_CHARACTERS = 3000
+MAX_LISTED_PATHS = 30
 MAX_COMMENT_CHARACTERS = 8000
 MAX_INPUT_CHARACTERS = 500_000
 
@@ -70,17 +71,13 @@ def clip(text: str, limit: int) -> str:
 
 def render_pull_request(pr: PullRequest) -> str:
     comments = "\n---\n".join(
-        f"{c.author}{' (maintainer)' if c.is_maintainer else ''}: {c.body}"
-        for c in pr.comments
-    )
-    note = (
-        " [written with the memory: its diff is not evidence]" if pr.uses_memory else ""
+        f"{c.author} on {c.path or 'the pull request'}: {c.body}" for c in pr.comments
     )
     return (
-        f"## PR #{pr.number} by {pr.author}: {pr.title}{note}\n"
-        f"Changed files: {', '.join(pr.changed_paths[:30])}\n"
-        f"### Comments\n{clip(comments, MAX_COMMENT_CHARACTERS) or '(none)'}\n"
-        f"### Documentation diff\n{clip(pr.documentation_diff, MAX_DIFF_CHARACTERS)}\n"
+        f"## PR #{pr.number} by {pr.author}: {pr.title}\n"
+        f"Changed files: {', '.join(pr.changed_paths[:MAX_LISTED_PATHS])}\n"
+        f"### Maintainer comments\n{clip(comments, MAX_COMMENT_CHARACTERS)}\n"
+        f"### Diff\n{clip(pr.diff, MAX_DIFF_CHARACTERS)}\n"
     )
 
 

@@ -14,8 +14,8 @@ from scripts.memory_update.models import (
 )
 
 MAX_ADDED_RULES = 3
-MIN_PULL_REQUESTS = 3
-MIN_PEOPLE = 2
+MIN_PULL_REQUESTS = 2
+MIN_MAINTAINERS = 2
 MIN_QUOTE_CHARACTERS = 12
 MAX_TITLE_CHARACTERS = 120
 MAX_BODY_CHARACTERS = 800
@@ -32,42 +32,22 @@ def squash(text: str) -> str:
     return " ".join(text.split())
 
 
-def matching_comments(item: Evidence, pull_request: PullRequest) -> list:
+def commenters(item: Evidence, pull_request: PullRequest) -> set[str]:
     quote = squash(item.quote)
-    return [c for c in pull_request.comments if quote in squash(c.body)]
+    return {c.author for c in pull_request.comments if quote in squash(c.body)}
 
 
 def is_verified(item: Evidence, pull_requests: dict[int, PullRequest]) -> bool:
-    """The quote must appear in the named PR. Diffs written from the memory do not count."""
+    """The quote must appear in the named pull request."""
     pull_request = pull_requests.get(item.pull_request)
     if pull_request is None or len(squash(item.quote)) < MIN_QUOTE_CHARACTERS:
         return False
     if item.kind == "comment":
-        return bool(matching_comments(item, pull_request))
-    return not pull_request.uses_memory and any(
-        squash(item.quote) in squash(line[1:])
-        for line in pull_request.documentation_diff.splitlines()
-        if line.startswith("+")
-    )
-
-
-def people(evidence: tuple[Evidence, ...], prs: dict[int, PullRequest]) -> set[str]:
-    commenters = {
-        comment.author
-        for item in evidence
-        if item.kind == "comment"
-        for comment in matching_comments(item, prs[item.pull_request])
-    }
-    authors = {prs[e.pull_request].author for e in evidence if e.kind == "diff"}
-    return commenters | authors
-
-
-def has_maintainer(evidence: tuple[Evidence, ...], prs: dict[int, PullRequest]) -> bool:
+        return bool(commenters(item, pull_request))
     return any(
-        comment.is_maintainer
-        for item in evidence
-        if item.kind == "comment"
-        for comment in matching_comments(item, prs[item.pull_request])
+        squash(item.quote) in squash(line[1:])
+        for line in pull_request.diff.splitlines()
+        if line.startswith("+")
     )
 
 
@@ -77,27 +57,27 @@ def evidence_problem(
     prs: dict[int, PullRequest],
     ablated_rules: frozenset[str],
 ) -> str | None:
+    """Only maintainer comments support a rule; a diff may follow the memory itself."""
     if change.reason == "agent_already_catches":
         known = change.rule_id in ablated_rules
         return None if known else "no with/without comparison for this rule"
     if not evidence:
         return "no evidence quote was found in the collected pull requests"
-    numbers = {item.pull_request for item in evidence}
     if change.reason == "covered_by_tool":
-        paths = [path for number in numbers for path in prs[number].changed_paths]
+        cited = {item.pull_request for item in evidence}
+        paths = [path for number in cited for path in prs[number].changed_paths]
         is_tool = any(path.startswith(TOOL_PATHS) for path in paths)
         return None if is_tool else "no cited pull request changes a check or CI file"
-    enough = (
-        len(numbers) >= MIN_PULL_REQUESTS and len(people(evidence, prs)) >= MIN_PEOPLE
-    )
+    comments = [item for item in evidence if item.kind == "comment"]
     if change.reason == "convention_changed":
-        ok = enough or has_maintainer(evidence, prs)
-        return (
-            None
-            if ok
-            else "needs a maintainer comment, or 3 pull requests from 2 people"
-        )
-    return None if enough else "needs 3 pull requests and 2 people"
+        return None if comments else "needs a maintainer comment"
+    numbers = {item.pull_request for item in comments}
+    people = {
+        name for item in comments for name in commenters(item, prs[item.pull_request])
+    }
+    if len(numbers) >= MIN_PULL_REQUESTS and len(people) >= MIN_MAINTAINERS:
+        return None
+    return "needs comments from 2 maintainers on 2 pull requests"
 
 
 def shape_problem(change: ProposedChange, memory: Memory) -> str | None:

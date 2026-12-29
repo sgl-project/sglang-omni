@@ -11,8 +11,9 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from scripts.memory_update.collect import Collected
 from scripts.memory_update.memory_file import Memory, make_rule
-from scripts.memory_update.models import CheckedChange, PullRequest
+from scripts.memory_update.models import CheckedChange
 
 
 @dataclass(frozen=True)
@@ -69,8 +70,7 @@ def apply_change(memory: Memory, checked: CheckedChange) -> tuple[Memory, dict]:
 
 def trace_lines(
     run: RunInfo,
-    pull_requests: tuple[PullRequest, ...],
-    excluded: tuple[int, ...],
+    collected: Collected,
     changes: list[dict],
     before: str,
     after: str,
@@ -79,9 +79,10 @@ def trace_lines(
     summary = {
         "event": "run",
         **asdict(run),
-        "pull_requests": [pr.number for pr in pull_requests],
-        "written_with_memory": [pr.number for pr in pull_requests if pr.uses_memory],
-        "excluded_count": len(excluded),
+        "pull_requests": [pr.number for pr in collected.pull_requests],
+        "merged_count": collected.merged_count,
+        "documentation_count": collected.documentation_count,
+        "excluded_count": collected.excluded_count,
         "applied": sum(change["status"] == "applied" for change in changes),
         "rejected": sum(change["status"] == "rejected" for change in changes),
         "memory_sha256_before": sha256(before),

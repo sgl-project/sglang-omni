@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Read merged documentation pull requests with the GitHub CLI. Read-only."""
+"""Read what maintainers said about documentation in merged pull requests. Read-only."""
 
 from __future__ import annotations
 
 import json
-import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import PurePosixPath
 
 from scripts.docs_review.collect import DOCUMENTATION_SUFFIXES
@@ -13,101 +15,192 @@ from scripts.memory_update.models import Comment, PullRequest
 
 MAINTAINERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 BOTS = {"github-actions", "copilot-pull-request-reviewer", "copilot"}
-# The Cookbook skill reads the memory. Its checker and name show in some descriptions, and D8/D11
-# is the refactor batch it was written for. A match may be wrong; that only drops a diff as evidence.
-MEMORY_USER_MARKS = re.compile(
-    r"check_cookbook_refactor|sglang-omni-cookbook|\bD8/D11\b"
-)
-SEARCH_LIMIT = 500
 GH_TIMEOUT_SECONDS = 120
+GH_ATTEMPTS = 3
+PARALLEL_REQUESTS = 6
+SEARCH_RESULT_LIMIT = 1000
+
+SAID = "author{login __typename} authorAssociation body"
+PULL_REQUEST_FIELDS = f"""
+number title mergedAt author{{login}}
+files(first:100){{totalCount nodes{{path}}}}
+comments(first:50){{nodes{{{SAID}}}}}
+reviews(first:50){{nodes{{{SAID}}}}}
+reviewThreads(first:50){{nodes{{path comments(first:10){{nodes{{{SAID}}}}}}}}}
+"""
+SEARCH_QUERY = f"""query($search:String!,$after:String){{
+search(query:$search,type:ISSUE,first:25,after:$after){{
+issueCount pageInfo{{hasNextPage endCursor}}
+nodes{{... on PullRequest{{{PULL_REQUEST_FIELDS}}}}}}}}}"""
+ONE_QUERY = f"""query($owner:String!,$name:String!,$number:Int!){{
+repository(owner:$owner,name:$name){{pullRequest(number:$number){{{PULL_REQUEST_FIELDS}}}}}}}"""
 
 
 class CollectError(RuntimeError):
     """GitHub could not be read."""
 
 
-def run_gh(arguments: list[str]) -> str:
-    try:
-        result = subprocess.run(
-            ["gh", *arguments],
-            capture_output=True,
-            text=True,
-            timeout=GH_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise CollectError(f"gh could not run: {error}") from error
-    if result.returncode != 0:
-        raise CollectError(f"gh {arguments[0]} failed: {result.stderr.strip()[:300]}")
-    return result.stdout
+@dataclass(frozen=True)
+class Collected:
+    pull_requests: tuple[PullRequest, ...]
+    """Merged pull requests in which a maintainer commented on documentation."""
+    merged_count: int
+    documentation_count: int
+    excluded_count: int
 
 
-def get_all(path: str) -> list[dict]:
-    pages = json.loads(run_gh(["api", "--paginate", "--slurp", path]))
-    return [item for page in pages for item in page]
+def run_gh(arguments: list[str], attempts: int = 1) -> str:
+    failure = ""
+    for _ in range(attempts):
+        try:
+            result = subprocess.run(
+                ["gh", *arguments],
+                capture_output=True,
+                text=True,
+                timeout=GH_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            failure = f"gh could not run: {error}"
+            continue
+        if result.returncode == 0:
+            return result.stdout
+        failure = f"gh {arguments[0]} failed: {result.stderr.strip()[:300]}"
+    raise CollectError(failure)
 
 
-def find_merged(repository: str, since: str, until: str) -> list[int]:
-    """Numbers of PRs titled [Docs] and merged from since through until, both included."""
-    query = f'merged:{since}..{until} "[Docs]" in:title'
-    found = json.loads(
-        run_gh(
-            ["pr", "list", "-R", repository, "--state", "merged", "--search", query]
-            + ["--limit", str(SEARCH_LIMIT), "--json", "number,title"]
-        )
-    )
-    if len(found) >= SEARCH_LIMIT:
-        raise CollectError("too many pull requests; use a shorter period")
-    # GitHub search ignores the brackets, so "docs" anywhere in a title matches.
-    return sorted(pr["number"] for pr in found if "[docs]" in pr["title"].lower())
+def query(text: str, **variables: str | int) -> dict:
+    fields = [
+        part
+        for name, value in variables.items()
+        for part in ("-F" if isinstance(value, int) else "-f", f"{name}={value}")
+    ]
+    reply = run_gh(["api", "graphql", "-f", f"query={text}", *fields], GH_ATTEMPTS)
+    return json.loads(reply)["data"]
+
+
+def merged_on(repository: str, day: date) -> list[dict]:
+    search = f"repo:{repository} is:pr is:merged merged:{day}"
+    nodes: list[dict] = []
+    after: dict[str, str] = {}
+    while True:
+        page = query(SEARCH_QUERY, search=search, **after)["search"]
+        if page["issueCount"] > SEARCH_RESULT_LIMIT:
+            raise CollectError(f"too many pull requests merged on {day}")
+        nodes = [*nodes, *page["nodes"]]
+        if not page["pageInfo"]["hasNextPage"]:
+            return nodes
+        after = {"after": page["pageInfo"]["endCursor"]}
+
+
+def read_files(repository: str, number: int) -> list[dict]:
+    path = f"repos/{repository}/pulls/{number}/files?per_page=100"
+    pages = json.loads(run_gh(["api", "--paginate", "--slurp", path], GH_ATTEMPTS))
+    return [file for page in pages for file in page]
 
 
 def is_documentation(path: str) -> bool:
-    return PurePosixPath(path).suffix in DOCUMENTATION_SUFFIXES
-
-
-def is_bot(user: dict) -> bool:
-    login = user["login"].lower()
-    return user.get("type") == "Bot" or login.removesuffix("[bot]") in BOTS
-
-
-def make_comments(items: list[dict]) -> tuple[Comment, ...]:
-    return tuple(
-        Comment(
-            author=item["user"]["login"],
-            is_maintainer=item.get("author_association") in MAINTAINERS,
-            body=item["body"],
-        )
-        for item in items
-        if item.get("user") and item.get("body") and not is_bot(item["user"])
+    return (
+        path.startswith("docs/")
+        and PurePosixPath(path).suffix in DOCUMENTATION_SUFFIXES
     )
 
 
-def fetch(repository: str, number: int) -> PullRequest:
-    root = f"repos/{repository}"
-    pr = json.loads(run_gh(["api", f"{root}/pulls/{number}"]))
-    if not pr["merged_at"]:
-        raise CollectError(f"#{number} is not merged")
-    files = get_all(f"{root}/pulls/{number}/files?per_page=100")
-    comments = [
-        *get_all(f"{root}/pulls/{number}/reviews?per_page=100"),
-        *get_all(f"{root}/pulls/{number}/comments?per_page=100"),
-        *get_all(f"{root}/issues/{number}/comments?per_page=100"),
+def login(item: dict) -> str:
+    return (item["author"] or {}).get("login", "")
+
+
+def is_reviewer(item: dict, pull_request: dict) -> bool:
+    """A maintainer, not a bot, and not the author of the pull request."""
+    name = login(item)
+    return (
+        name not in ("", login(pull_request))
+        and name.lower().removesuffix("[bot]") not in BOTS
+        and item["author"].get("__typename") != "Bot"
+        and item["authorAssociation"] in MAINTAINERS
+    )
+
+
+def documentation_comments(node: dict, every_comment: bool) -> tuple[Comment, ...]:
+    """Reviewer comments on documentation lines, and general ones when every_comment is set."""
+    inline = [
+        (thread["path"], item)
+        for thread in node["reviewThreads"]["nodes"]
+        if every_comment or is_documentation(thread["path"])
+        for item in thread["comments"]["nodes"]
     ]
+    general = [
+        (None, item) for item in [*node["reviews"]["nodes"], *node["comments"]["nodes"]]
+    ]
+    return tuple(
+        Comment(author=login(item), path=path, body=item["body"])
+        for path, item in [*inline, *(general if every_comment else [])]
+        if item["body"].strip() and is_reviewer(item, node)
+    )
+
+
+def make_pull_request(repository: str, node: dict, every_file: bool) -> PullRequest:
+    files = read_files(repository, node["number"])
+    paths = tuple(file["filename"] for file in files)
+    only_documentation = all(is_documentation(path) for path in paths)
     diff = "\n".join(
         f"=== {file['filename']}\n{file.get('patch', '')}"
         for file in files
-        if is_documentation(file["filename"])
+        if every_file or is_documentation(file["filename"])
     )
     return PullRequest(
-        number=number,
-        title=pr["title"],
-        author=pr["user"]["login"],
-        merged_at=pr["merged_at"],
-        uses_memory=bool(
-            MEMORY_USER_MARKS.search(f"{pr['title']}\n{pr['body'] or ''}")
-        ),
-        changed_paths=tuple(file["filename"] for file in files),
-        documentation_diff=diff,
-        comments=make_comments(comments),
+        number=node["number"],
+        title=node["title"],
+        author=login(node),
+        merged_at=node["mergedAt"],
+        changed_paths=paths,
+        diff=diff,
+        comments=documentation_comments(node, every_file or only_documentation),
+    )
+
+
+def may_change_documentation(node: dict) -> bool:
+    """True also when GitHub cut the file list, so the full list is read later."""
+    files = node["files"]
+    cut = files["totalCount"] > len(files["nodes"])
+    return cut or any(is_documentation(file["path"]) for file in files["nodes"])
+
+
+def fetch_one(repository: str, number: int) -> PullRequest:
+    owner, name = repository.split("/")
+    found = query(ONE_QUERY, owner=owner, name=name, number=number)
+    node = found["repository"]["pullRequest"]
+    if not node["mergedAt"]:
+        raise CollectError(f"#{number} is not merged")
+    return make_pull_request(repository, node, every_file=True)
+
+
+def collect(
+    repository: str,
+    since: date,
+    until: date,
+    included: list[int],
+    excluded: set[int],
+) -> Collected:
+    days = [since + timedelta(days=n) for n in range((until - since).days + 1)]
+    with ThreadPoolExecutor(PARALLEL_REQUESTS) as pool:
+        by_day = list(pool.map(lambda day: merged_on(repository, day), days))
+        merged = {node["number"]: node for nodes in by_day for node in nodes}
+        candidates = [n for n in merged.values() if may_change_documentation(n)]
+        allowed = [n for n in candidates if n["number"] not in excluded]
+        commented = [
+            n
+            for n in allowed
+            if n["number"] not in included and documentation_comments(n, True)
+        ]
+        read = list(
+            pool.map(lambda n: make_pull_request(repository, n, False), commented)
+        )
+        extra = list(pool.map(lambda n: fetch_one(repository, n), included))
+    useful = [pr for pr in read if pr.comments]
+    return Collected(
+        pull_requests=tuple(sorted([*useful, *extra], key=lambda pr: pr.number)),
+        merged_count=len(merged),
+        documentation_count=len(candidates),
+        excluded_count=len(candidates) - len(allowed),
     )

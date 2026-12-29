@@ -14,9 +14,9 @@ from pydantic import ValidationError
 from scripts.docs_review.models import ModelSettings
 from scripts.docs_review.transport import ChatSender, HttpChatSender, ReviewerError
 from scripts.memory_update.check import check_changes
-from scripts.memory_update.collect import CollectError, fetch, find_merged
+from scripts.memory_update.collect import CollectError, collect
 from scripts.memory_update.memory_file import Memory, MemoryFormatError, parse_memory
-from scripts.memory_update.models import CheckedChange, PullRequest
+from scripts.memory_update.models import CheckedChange
 from scripts.memory_update.propose import PROMPT_PATH, propose, render_input
 from scripts.memory_update.publish import PublishError, check_ready, publish
 from scripts.memory_update.trace import (
@@ -28,7 +28,7 @@ from scripts.memory_update.trace import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-# Runs overlap on purpose: a convention may need several weeks to reach 3 pull requests.
+# Runs overlap on purpose: a convention may need several weeks to come up twice.
 DEFAULT_DAYS = 30
 MEMORY_PATH = ROOT / "scripts" / "docs_review" / "memory.md"
 
@@ -69,18 +69,6 @@ def read_list(path: Path | None, item_type: type) -> list:
     return values
 
 
-def collect(
-    arguments: argparse.Namespace, excluded: set[int]
-) -> tuple[tuple[PullRequest, ...], tuple[int, ...]]:
-    found = find_merged(
-        arguments.repository, str(arguments.since), str(arguments.until)
-    )
-    numbers = sorted({*found, *arguments.include_pr})
-    kept = [number for number in numbers if number not in excluded]
-    pull_requests = tuple(fetch(arguments.repository, number) for number in kept)
-    return pull_requests, tuple(n for n in numbers if n in excluded)
-
-
 def apply_all(
     memory: Memory, checked: tuple[CheckedChange, ...], until: str
 ) -> tuple[Memory, list[dict]]:
@@ -98,9 +86,16 @@ def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettin
     memory = parse_memory(before)
     excluded = set(read_list(arguments.exclude_file, int))
     ablated = frozenset(read_list(arguments.ablation_file, str))
-    pull_requests, skipped = collect(arguments, excluded)
+    collected = collect(
+        arguments.repository,
+        arguments.since,
+        arguments.until,
+        arguments.include_pr,
+        excluded,
+    )
+    pull_requests = collected.pull_requests
     if not pull_requests:
-        raise CollectError("no pull requests to learn from in this period")
+        raise CollectError("no maintainer commented on documentation in this period")
     proposals = propose(sender, render_input(memory, pull_requests))
     checked = check_changes(proposals.changes, memory, pull_requests, ablated)
     updated, changes = apply_all(memory, checked, str(arguments.until))
@@ -115,7 +110,7 @@ def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettin
         prs_merged_from=str(arguments.since),
         prs_merged_until=str(arguments.until),
     )
-    lines = trace_lines(run, pull_requests, skipped, changes, before, after)
+    lines = trace_lines(run, collected, changes, before, after)
     append_trace(arguments.trace_path, lines)
     if applied:
         arguments.memory_path.write_text(after, encoding="utf-8")

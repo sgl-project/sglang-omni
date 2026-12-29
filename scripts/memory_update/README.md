@@ -1,6 +1,7 @@
 # Memory update
 
-Proposes changes to `scripts/docs_review/memory.md` from recently merged `[Docs]` pull requests.
+Proposes changes to `scripts/docs_review/memory.md` from what maintainers said about
+documentation in recently merged pull requests.
 A model proposes, code checks the evidence, and a person merges.
 
 ```bash
@@ -28,14 +29,17 @@ environment:
 
 ## What is accepted
 
-- **Add**: evidence from 3 pull requests and 2 people. At most 3 per run.
-- **Modify**: a maintainer's comment, or 3 pull requests from 2 people.
+- **Add**: comments from 2 maintainers on 2 pull requests. At most 3 per run.
+- **Modify**: a maintainer's comment.
 - **Delete**: the convention changed, a merged check covers it (`--include-pr` adds that pull request),
   or the agent finds the problem without it. The last needs an ablation run, whose rule ids are given
   with `--ablation-file`.
 
-Each quote must exist in the pull request it names. The diff of a pull request written with the
-Cookbook skill is not evidence, because that skill reads this memory. `--exclude-file` leaves out
+Only merged pull requests that change `docs/` are read, and only comments by maintainers other than
+the author. In a pull request that also changes code, only comments on documentation lines count. A
+diff cannot support a rule alone, because its author may have followed this memory.
+
+Each quote must exist in the pull request it names. `--exclude-file` leaves out
 benchmark pull requests.
 
 `--trace-path` receives every proposal, applied or rejected, with its evidence, model and period. It
