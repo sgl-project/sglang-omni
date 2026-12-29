@@ -11979,3 +11979,35 @@ def test_stream_invalidates_discontinuous_frames_but_not_idle(monkeypatch):
     assert output.latest is None
     assert output.latest_idle_at is None
     assert output.status_counts == {"idle": 1, "blank": 1, "suspended": 1, "stopped": 1}
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS desktop input")
+def test_a_slow_address_bar_focus_is_reread(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cmd+L can take a moment before Chrome exposes the editable address bar."""
+    page, target, events = quartz_page
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    focus = Mock(side_effect=["web", "text"] + ["text"] * 20)
+    monkeypatch.setattr(ax, "focus", focus)
+    monkeypatch.setattr(ax, "is_text_field", lambda element: element == "text")
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyAttributeValue",
+        lambda element, name, out: (
+            0,
+            "AXTextField" if name == "AXRole" and element == "text" else "AXWebArea",
+        ),
+    )
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementIsAttributeSettable",
+        lambda element, name, out: (0, element == "text"),
+    )
+    paste = MagicMock()
+    monkeypatch.setattr(ax, "Paste", paste)
+    asyncio.run(page.type_text(target, "hello", check_input=lambda: None))
+    assert focus.call_count >= 2
+    paste.assert_called_once_with("hello")
