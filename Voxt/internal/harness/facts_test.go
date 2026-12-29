@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net"
-	"os"
-	"path/filepath"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,32 +42,26 @@ type factsSession struct {
 func newFactsSession(t *testing.T, cfg Config) *factsSession {
 	f := &factsSession{t: t, s: New(cfg)}
 	f.s.snap.State = Working
-	dir, err := os.MkdirTemp("", "voxt") // a socket's path is short
-	if err != nil {
-		t.Fatal(err)
-	}
-	l, err := net.Listen("unix", filepath.Join(dir, "s"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = l.Close(), os.RemoveAll(dir) })
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			var m map[string]any
-			_ = json.NewDecoder(c).Decode(&m)
-			f.mu.Lock()
-			f.heard = append(f.heard, m)
-			_ = json.NewEncoder(c).Encode(map[string]bool{"ok": m["method"] != f.refuse})
-			f.mu.Unlock()
-			_ = c.Close()
-		}
-	}()
-	f.s.p = &process{conn: newConn(&f.out), dir: dir}
+	f.startPlugin()
 	return f
+}
+
+func (f *factsSession) respond(c io.ReadWriter, nonce string) {
+	var m map[string]any
+	if json.NewDecoder(c).Decode(&m) != nil {
+		return
+	}
+	if nonce != "" {
+		if m["nonce"] != nonce {
+			_ = json.NewEncoder(c).Encode(map[string]bool{"ok": false})
+			return
+		}
+		delete(m, "nonce")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.heard = append(f.heard, m)
+	_ = json.NewEncoder(c).Encode(map[string]bool{"ok": m["method"] != f.refuse})
 }
 
 func (f *factsSession) ask(session, call, tool, input, reason string) {
