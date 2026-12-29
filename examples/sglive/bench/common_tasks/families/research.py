@@ -108,15 +108,16 @@ async def mark_as_read_too(env: Env) -> None:
 
 async def check_peak_day(env: Env) -> tuple[bool, str]:
     views = [view["name"] for view in (await env.state())["views"]]
+    text = close_up(env.answer)
     day = re.search(
         r"(?:(?<!\d)0?7[月/-]|七月)(?:18(?!\d)|十八)|(?<![\d月二/-])(?:18|十八)[日号]",
-        close_up(env.answer),
+        text,
     )
-    ok = (
-        views == ["全年总览"]
-        and bool(day)
-        and mentions(env.answer, "17.3", "17.3kwh", "十七点三")
+    numbers = re.findall(r"[零〇一二两三四五六七八九十百千万亿点]+", text)
+    amount = mentions(env.answer, "17.3", "17.3kwh") or any(
+        number.rstrip("零〇") in {"十七点三", "一十七点三"} for number in numbers
     )
+    ok = views == ["全年总览"] and bool(day) and amount
     return ok, f"views={views} answer={env.answer[:100]!r}"
 
 
