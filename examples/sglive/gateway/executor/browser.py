@@ -16,6 +16,7 @@ import httpx
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
     ANNOTATE_JS,
+    ANY_OPEN_SELECT_JS,
     AREA_PLACES_JS,
     CLICKED_CONTROL_JS,
     INNERMOST_JS,
@@ -377,24 +378,19 @@ async def fill_time_field(
 
 async def find_open_select(page: Page) -> ElementHandle | None:
     """Return an open native select in any frame or open shadow root, if any."""
-    script = (
-        "()=>{const find=root=>{const found=root.querySelector('select:is(:open)');"
-        "if(found)return found;for(const element of root.querySelectorAll('*')){"
-        "if(element.shadowRoot){const nested=find(element.shadowRoot);if(nested)return nested}}"
-        "return null};return find(document)}"
-    )
     try:
         async with asyncio.timeout(1):
             for frame in page.frames:
                 try:
-                    handle = await frame.evaluate_handle(script)
+                    handle = await frame.evaluate_handle(ANY_OPEN_SELECT_JS)
                 except PlaywrightError:
                     continue
                 element = handle.as_element()
                 if element is not None:
                     return element
                 else:
-                    await handle.dispose()
+                    with suppress(PlaywrightError):
+                        await handle.dispose()
     except TimeoutError:
         return None
     return None

@@ -377,6 +377,12 @@ OPEN_SELECT_JS = (
     "e=>{for(let root=e?.getRootNode()||document;root;root=root.host?.getRootNode()){"
     "const field=root.querySelector('select:is(:open)');if(field||root===document)return field}}"
 )
+ANY_OPEN_SELECT_JS = (
+    "()=>{const find=root=>{const found=root.querySelector('select:is(:open)');"
+    "if(found)return found;for(const element of root.querySelectorAll('*')){"
+    "if(element.shadowRoot){const nested=find(element.shadowRoot);if(nested)return nested}}"
+    "return null};return find(document)}"
+)
 # The document and where all such areas under a point are. The page may have moved if the first one is not among them later.
 # Note (Jiaxin Deng): whiteboards change the address and add a layer with each stroke, so neither means that the page moved.
 AREA_PLACES_JS = (

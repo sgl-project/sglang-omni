@@ -753,7 +753,6 @@ def test_escape_dismisses_open_select_in_shadow_root_or_iframe(
         opening = "click 156 150 Month"
 
     async def check(page, runner, answer, texts) -> None:
-        assert await page.title() == ""
         if case == "iframe":
             frame = page.frames[1]
             assert await frame.evaluate("window.escs") == 0
@@ -761,10 +760,12 @@ def test_escape_dismisses_open_select_in_shadow_root_or_iframe(
         else:
             assert await page.evaluate("window.escs") == 0
             assert not await page.evaluate("window.month.matches(':is(:open)')")
+        await runner.execute({"action": "enter"})
+        assert await page.title() == ""
 
     run_script(
         monkeypatch,
-        [opening, "key Escape", "key Enter", "done"],
+        [opening, "key Escape", "done"],
         check,
         page_html,
     )
@@ -775,7 +776,7 @@ def test_modified_escape_is_not_rewritten_to_tab_when_select_is_open(
 ) -> None:
     """Only a bare Escape dismisses an open select; Shift+Escape must still reach the page."""
     page_html = (
-        "<script>window.seen=[];document.onkeydown=e=>window.seen.push([e.key,e.shiftKey])</script>"
+        "<script>window.seen=[];document.onkeyup=e=>window.seen.push([e.key,e.shiftKey])</script>"
         '<select id=month style="position:absolute;left:100px;top:100px;width:200px;height:40px">'
         "<option>January<option>July</select>"
     )
