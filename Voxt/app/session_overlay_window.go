@@ -321,7 +321,7 @@ func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
 	frame := a.voiceFrame(a.ov.area, width, height)
 	if r := a.ov.resize; r.edges != 0 && r.key == (answerCardWindow{a}).sizeKey() {
 		a.ov.resultLeft.ok = false
-		return a.ov.resize.resizedFrame(frame) // on the screen once let go
+		return a.ov.resize.scaledResize(frame, a.prefs.Appearance.Scale) // on the screen once let go
 	}
 	if mode != ovAnswer || a.prefs.Overlay.LiveLines {
 		a.ov.resultLeft.ok = false

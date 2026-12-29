@@ -54,6 +54,9 @@ func (a *app) holdCard(bounds mygo.Rectangle, frame, area *mygo.Rectangle) bool 
 	*area = ovTestArea
 	if a.overlayNative() {
 		*area = a.screenArea(mygo.Screen.DisplayMatching(bounds))
+		// Only the origin comes from the native move. The stored dimensions
+		// are already in card units, unlike the window server's bounds.
+		bounds.Width, bounds.Height = frame.Width, frame.Height
 	}
 	a.holdVoice(bounds, from, *area)
 	frame.X, frame.Y = bounds.X, bounds.Y

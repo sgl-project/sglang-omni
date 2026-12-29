@@ -154,7 +154,110 @@ func TestScaledPreviewUsesNativeMetricsAndCardHeights(t *testing.T) {
 	}
 }
 
-var scaleGeometryScales = []float64{0.9, 1, 1.25}
+var scaleGeometryScales = []float64{0.9, 1, 1.1, 1.25}
+
+func TestScaledVoiceDefaultPlacement(t *testing.T) {
+	saved := ovTestArea
+	t.Cleanup(func() { ovTestArea = saved })
+	for _, scale := range scaleGeometryScales {
+		for _, side := range []string{"top", "bottom"} {
+			t.Run(fmt.Sprintf("%.2f/%s", scale, side), func(t *testing.T) {
+				a := &app{prefs: settings.Defaults()}
+				a.prefs.Appearance.Scale = scale
+				a.prefs.Overlay.Position = side
+				a.prefs.Overlay.Margin = 64
+				a.panel.open = true
+				for _, area := range []mygo.Rectangle{{Width: 1536, Height: 912}, {X: -1379, Y: -193, Width: 1379, Height: 927}} {
+					ovTestArea, a.box.area, a.panel.win.area = area, area, area
+					pad := int(math.Round(layout.Pad * scale))
+					for name, logical := range map[string]mygo.Rectangle{
+						"answer": a.voiceFrame(area, 601, 327), "rewrite": a.boxFrame(), "task": a.panelFrame(),
+					} {
+						f := scaledCardFrame(logical, scale)
+						distance := f.Y + pad - area.Y
+						if side == "bottom" {
+							distance = area.Y + area.Height - f.Y - f.Height + pad
+						}
+						if abs(2*(f.X-area.X)+f.Width-area.Width) > 1 || distance != 64 {
+							t.Errorf("%s in %+v: %+v, margin %d", name, area, f, distance)
+						}
+					}
+					a.panel.result = taskResultNotice{rows: []taskResultRow{{id: "synthetic"}}}
+					a.drawTaskResults()
+					f := scaledCardFrame(a.panel.result.frame, scale)
+					if area.X+area.Width-f.X-f.Width+pad != 16 || f.Y+pad-area.Y != 16 {
+						t.Errorf("result stack %+v in %+v", f, area)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestScaledVoiceDragAndResize(t *testing.T) {
+	for _, scale := range scaleGeometryScales {
+		t.Run(fmt.Sprintf("%.2f", scale), func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			a.updateSettings(func(s *settings.Settings) { s.Appearance.Scale = scale })
+			area := mygo.Rectangle{X: -1541, Y: -255, Width: 1541, Height: 1050}
+			for _, y := range []int{area.Y + 83, area.Y + 634} {
+				f := a.voiceFrame(area, 425, 215)
+				f.X, f.Y = area.X+208, y
+				a.holdVoice(f, area, area)
+				if got := a.voiceFrame(area, 425, 215); got != f {
+					t.Errorf("drag moved from %+v to %+v", f, got)
+				}
+				a.releaseVoice()
+				if got := a.voiceFrame(area, 425, 215); got != f {
+					t.Errorf("release moved from %+v to %+v", f, got)
+				}
+				r := cardResize{from: f, edges: cardEdgeLeft | cardEdgeTop}
+				resized := r.scaledResize(a.voiceFrame(area, 504, 256), scale)
+				old, next := scaledCardFrame(f, scale), scaledCardFrame(resized, scale)
+				if old.X+old.Width != next.X+next.Width || old.Y+old.Height != next.Y+next.Height {
+					t.Errorf("opposite edge moved from %+v to %+v", old, next)
+				}
+				a.keepVoicePlace(resized, area, !a.voiceOpensDown(area), false)
+				if got := a.voiceFrame(area, 504, 256); got != resized {
+					t.Errorf("resize release moved from %+v to %+v", resized, got)
+				}
+			}
+		})
+	}
+}
+
+func TestScaledTaskAndRewriteAcrossDisplays(t *testing.T) {
+	for _, scale := range scaleGeometryScales {
+		t.Run(fmt.Sprintf("%.2f", scale), func(t *testing.T) {
+			a := &app{prefs: settings.Defaults()}
+			a.prefs.Appearance.Scale = scale
+			a.prefs.Features.SessionsOn, a.prefs.Features.TasksOn = true, true
+			a.panel.open, a.box.open = true, true
+			large := settings.CardFrame{W: 1460, H: 860}
+			a.prefs.Features.CardFrames = map[string]settings.CardFrame{"task": large, hotkey.Rewrite: large}
+			big := mygo.Rectangle{X: 1379, Width: 2560, Height: 1400}
+			small := mygo.Rectangle{X: -1093, Y: -180, Width: 1093, Height: 582}
+			var original mygo.Rectangle
+			for _, area := range []mygo.Rectangle{big, small, big} {
+				a.panel.win.area, a.box.area = area, area
+				task, rewrite := a.panelFrame(), a.boxFrame()
+				if task != rewrite {
+					t.Errorf("task %+v and rewrite %+v differ", task, rewrite)
+				}
+				f := scaledCardFrame(task, scale)
+				pad := int(math.Round(layout.Pad * scale))
+				if f.X+pad < area.X || f.Y+pad < area.Y || f.X+f.Width-pad > area.X+area.Width || f.Y+f.Height-pad > area.Y+area.Height {
+					t.Errorf("restored card %+v outside %+v", f, area)
+				}
+				if area == big && original.Width == 0 {
+					original = task
+				} else if area == big && task != original {
+					t.Errorf("return changed from %+v to %+v", original, task)
+				}
+			}
+		})
+	}
+}
 
 // scaleGeometryCard isolates the shared native resize path without creating
 // platform windows. Its frame is in card units, as every real floatingCard's is.

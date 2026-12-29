@@ -372,7 +372,7 @@ func (a *app) panelFocused(on bool) {
 func (a *app) panelHovered(on bool) {
 	if pw := &a.panel.win; !on && pw.w != nil && pw.shown {
 		// note (Xinhao Tan): the UI marks hover only when the pointer moves, so a face that changed or a window that resized under a still pointer reads as left.
-		p, face := overlayCursor(), pw.frame
+		p, face := overlayCursor(), a.voiceAnchorFrame(pw.frame)
 		on = p.X >= face.X+layout.Pad && p.X < face.X+face.Width-layout.Pad && p.Y >= face.Y+layout.Pad && p.Y < face.Y+face.Height-layout.Pad
 	}
 	if on == a.panel.hover {

@@ -42,16 +42,21 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 			previewCard = &sessionCardViewState{Kind: kind, SizeStep: a.prefs.Features.CardSize(kind), Frame: frame}
 		}
 	}
+	area := overlayLayoutArea(a.ov.area, a.prefs.Appearance.Scale)
+	liveWidth := a.ov.live.w
+	if area.Width > 0 {
+		liveWidth = min(liveWidth, area.Width)
+	}
 	model := sessionOverlayLayoutFor(state, sessionOverlayLayoutInput{
 		Measure:  a.measure,
-		WorkArea: overlayLayoutArea(a.ov.area, a.prefs.Appearance.Scale),
+		WorkArea: area,
 		Overlay: sessionOverlayLayoutStyle{
 			Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin,
 			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines, HideLiveText: overlay.HideLiveText, Dark: overlay.Dark, Black: a.prefs.Appearance.Theme == settings.ThemeBlack,
 			ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font),
 		},
 		Memory: sessionOverlayLayoutMemory{
-			LiveID: a.ov.live.id, LiveWidth: a.ov.live.w, LiveHeight: a.ov.live.h, LiveFaceW: a.ov.live.faceW, StreamHeight: a.ov.stream.h,
+			LiveID: a.ov.live.id, LiveWidth: liveWidth, LiveHeight: a.ov.live.h, LiveFaceW: a.ov.live.faceW, StreamHeight: a.ov.stream.h,
 		},
 		Measured:       a.ov.textW,
 		PreviewHeights: a.sessionOverlayPreviewHeights(state),
@@ -60,6 +65,11 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 		StablePreview:  usesRecordingPreview(a.sess),
 		PreviewCard:    previewCard,
 	})
+	if area.Width > 0 && area.Height > 0 && a.prefs.Appearance.Scale > 1 {
+		// Even a fixed size or an earlier preview may exceed a smaller display.
+		model.CardScrolls = model.CardScrolls || model.Height > area.Height
+		model.Width, model.Height = fitSessionFace(model.Width, model.Height, area)
+	}
 	a.ov.live = liveFace{id: model.LiveID, w: model.LiveWidth, h: model.LiveHeight, faceW: model.LiveFaceW}
 	a.ov.stream.h = model.StreamHeight
 	a.ov.layout = model

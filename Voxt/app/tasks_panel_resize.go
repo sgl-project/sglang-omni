@@ -100,6 +100,10 @@ func (a *app) dragTaskPanelAt(dx, dy float32, nearest func(mygo.Point) mygo.Disp
 		// A wide card can still overlap the old display when the pointer crosses.
 		pw.area = a.screenArea(nearest(cursor))
 	}
+	// The saved size can fit the old display but not the new one. Keep the
+	// actual origin under the pointer and clamp using the destination size.
+	w, h := a.panelFace()
+	frame.Width, frame.Height = w+2*layout.Pad, h+2*layout.Pad
 	frame = a.onScreen(frame, pw.area)
 	if frame.X == pw.frame.X && frame.Y == pw.frame.Y {
 		return
