@@ -20,6 +20,7 @@ import (
 	"github.com/hehehai/actnowkit/family"
 	fammodels "github.com/hehehai/actnowkit/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/actnow"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/edition"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
@@ -109,11 +110,21 @@ func TestModelsInOnePlace(t *testing.T) {
 	if err := gatherModels(ctx, a.fam, a.models, a.prefs); err != nil {
 		t.Fatal(err)
 	}
-	if root, _ := a.fam.Shared().Get(actnow.KeyModelsRoot); !fammodels.SameHub(root, a.models.Hub()) {
-		t.Errorf("models.root = %q, not %s", root, a.models.Hub())
-	}
-	if models.Installed(a.models.Hub(), vad) == "" {
-		t.Error("AudioSmith's model did not come over")
+	if edition.Preview {
+		// The preview must neither publish its own hub nor adopt another app's files.
+		if root, _ := a.fam.Shared().Get(actnow.KeyModelsRoot); root != "" {
+			t.Errorf("preview published a shared models folder %q", root)
+		}
+		if models.Installed(a.models.Hub(), vad) != "" || models.Installed(old.Hub, vad) == "" {
+			t.Error("preview should leave AudioSmith's model only in its original library")
+		}
+	} else {
+		if root, _ := a.fam.Shared().Get(actnow.KeyModelsRoot); !fammodels.SameHub(root, a.models.Hub()) {
+			t.Errorf("models.root = %q, not %s", root, a.models.Hub())
+		}
+		if models.Installed(a.models.Hub(), vad) == "" {
+			t.Error("AudioSmith's model did not come over")
+		}
 	}
 	chosen := t.TempDir()
 	if err := a.fam.Set(ctx, a.prefs, actnow.KeyModelsRoot, chosen); err != nil {
