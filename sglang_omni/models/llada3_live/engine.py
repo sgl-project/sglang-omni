@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Build the Thinker stage of LLaDA3.0-Live realtime sessions."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+
+from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.server_args import ServerArgs
+from torch import nn
+
+from sglang_omni.admission import REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
+from sglang_omni.model_runner.model_worker import ModelWorker
+from sglang_omni.models.llada3_live.config import CONTEXT_LENGTH
+from sglang_omni.models.llada3_live.duplex_live.llada_live_frontend import (
+    LLaDA3LiveAdapter,
+    LLaDA3LiveEngine,
+    LLaDA3LiveRunner,
+)
+from sglang_omni.models.llada3_live.duplex_live.llada_live_model import (
+    register_llada_live_backbone,
+)
+from sglang_omni.scheduling.bootstrap import InfrastructureOptions
+from sglang_omni.scheduling.engine_factory import GenerationDefaults, TtsEngineBuilder
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
+
+THINKER_SUBDIRECTORY = "thinker"
+
+
+class LLaDA3LiveThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
+    model_name = "LLaDA3.0-Live"
+    model_arch_override = "BailingMoeV3ForCausalLM"
+    context_length = CONTEXT_LENGTH
+
+    def __init__(
+        self, *, max_sessions: int, tp_rank: int, nccl_port: int | None
+    ) -> None:
+        self.max_sessions = max_sessions
+        self.tp_rank = tp_rank
+        self.nccl_port = nccl_port
+        self.engine: LLaDA3LiveEngine
+
+    def resolve_checkpoint(self, model_path: str) -> str:
+        return str(Path(super().resolve_checkpoint(model_path)) / THINKER_SUBDIRECTORY)
+
+    def pre_infra_setup(self, checkpoint_dir: str) -> None:
+        register_llada_live_backbone()
+
+    def infra_kwargs(self) -> InfrastructureOptions:
+        return {
+            "tp_rank": self.tp_rank,
+            "nccl_port": self.nccl_port,
+            "weight_prefix": "thinker.language_model.",
+            "enable_prefill_input_embeds": True,
+        }
+
+    def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
+        return {
+            "attention_backend": "triton",
+            "chunked_prefill_size": 512,
+            "cuda_graph_bs": [1, 2, 4, 8],
+            "disable_cuda_graph": False,
+            "disable_overlap_schedule": True,
+            "disable_priority_preemption": True,
+            "disable_radix_cache": True,
+            "dtype": dtype,
+            "enable_priority_scheduling": True,
+            "enable_streaming_session": True,
+            "enable_torch_compile": False,
+            "max_prefill_tokens": 1024,
+            "max_running_requests": (
+                self.max_sessions + REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
+            ),
+            "max_total_tokens": self.max_sessions * CONTEXT_LENGTH,
+            "moe_runner_backend": "triton",
+            "prefill_decode_interval": 2,
+            "schedule_low_priority_values_first": True,
+            "trust_remote_code": False,
+        }
+
+    def setup_model(
+        self,
+        *,
+        model_worker: ModelWorker,
+        checkpoint_dir: str,
+        device: str,
+        gpu_id: int,
+        server_args: ServerArgs,
+    ) -> None:
+        self.engine = LLaDA3LiveEngine(checkpoint_dir, device)
+        self.engine.bind(
+            model_worker.model_config.vocab_size,
+            resolved_view(server_args).chunked_prefill_size,
+        )
+
+    def make_adapters(self, model: nn.Module) -> tuple[None, None]:
+        return None, None
+
+    def make_model_runner(
+        self, model_worker: ModelWorker, output_proc: SGLangOutputProcessor
+    ) -> LLaDA3LiveRunner:
+        return LLaDA3LiveRunner(model_worker, output_proc, self.engine)
+
+    def extra_scheduler_kwargs(self) -> dict[str, LLaDA3LiveAdapter]:
+        return {"session_adapter": self.engine.adapter}
+
+
+def create_thinker_executor(
+    model_path: str,
+    *,
+    max_sessions: int,
+    device: str | None = None,
+    gpu_id: int | None = None,
+    tp_rank: int = 0,
+    nccl_port: int | None = None,
+    dtype: str = "bfloat16",
+    server_args_overrides: Mapping[str, object] | None = None,
+    total_gpu_memory_fraction: float | None = None,
+) -> OmniScheduler[SGLangARRequestData]:
+    builder = LLaDA3LiveThinkerBuilder(
+        max_sessions=max_sessions, tp_rank=tp_rank, nccl_port=nccl_port
+    )
+    return builder.build(
+        model_path,
+        device=device,
+        gpu_id=gpu_id,
+        dtype=dtype,
+        server_args_overrides=server_args_overrides,
+        total_gpu_memory_fraction=total_gpu_memory_fraction,
+    )

@@ -290,6 +290,9 @@ def try_resolve_arch_from_raw_config(
         and {"stlm_llm", "stlm_ckpt", "cosyvoice3", "mapper"} <= components.keys()
     ):
         return "IndexEchoS2ST"
+    elif raw.get("model_name") == "LLaDA3.0-Live" and "component_paths" in raw:
+        # note (Junnan Li): the release keeps its Thinker, Talker and router in subdirectories; the root config only names them.
+        return "LLaDA3LiveForConditionalGeneration"
     elif mt and mt in _CONFIG_MODEL_TYPE_TO_ARCH:
         return _CONFIG_MODEL_TYPE_TO_ARCH[mt]
     else:
