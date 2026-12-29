@@ -7,15 +7,13 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
+// What a task may do with documents. The Session decides about other steps.
 // One taskItem owns this state from the start of a turn until it rests.
 // Keep refusals even if the file check was still in flight.
 type taskPermissions struct {
-	mode            string
-	browser         string
-	page            string
-	browserAnswered string
-	grants          map[documentGrant]bool
-	denied          map[string]bool
+	mode   string
+	grants map[documentGrant]bool
+	denied map[string]bool
 }
 
 // Explicitly distinguish a grant for a file from one for its immediate
@@ -77,65 +75,17 @@ func (a *app) allowTaskFile(id, ask string, folder bool) {
 	a.panelAnswered()
 }
 
-// The browser plugin serializes actions. Never carry a read grant through
-// a handoff, a different origin, or an ambiguous set of pending actions.
-func (item *taskItem) checkBrowserRead() {
-	p := &item.permissions
-	s := item.snap
-	if s.State != harness.Asking || item.run == nil || item.sglive {
-		return
+// allowTaskMore allows the step ask, and others like it for as long as its card says.
+func (a *app) allowTaskMore(id, ask string) {
+	if item := a.task(id); item != nil && item.run != nil && item.needsTaskReply(ask) && item.run.AllowMore(ask) == nil {
+		a.panelAnswered()
 	}
-	if len(s.Asks) != 1 {
-		p.browser, p.page = "", ""
-		return
-	}
-	ask := s.Asks[0]
-	if ask.Step.Tool != "voxt_browser" {
-		return
-	}
-	if p.browserAnswered == ask.ID {
-		return
-	}
-	if p.page != "" {
-		if ask.BrowserOrigin == "" || stepArgs(ask.Step).URL != p.page {
-			p.page = ""
-			return
-		}
-		if item.run.Allow(ask.ID, true) == nil {
-			p.browserAnswered = ask.ID
-		}
-		return
-	}
-	if ask.BrowserOrigin == "" || ask.BrowserOrigin != p.browser {
-		p.browser, p.page = "", ""
-		return
-	}
-	if item.run.Allow(ask.ID, true) == nil {
-		p.browserAnswered = ask.ID
-	}
-}
-
-func (a *app) allowTaskReads(id, ask string) {
-	item := a.task(id)
-	if item == nil || item.run == nil || item.sglive || item.snap.State != harness.Asking || len(item.snap.Asks) != 1 {
-		return
-	}
-	pending := item.snap.Asks[0]
-	if pending.ID != ask || pending.Step.Tool != "voxt_browser" || (pending.BrowserOrigin == "" && pending.BrowserPage == "") || item.permissions.browserAnswered == ask || item.run.Allow(ask, true) != nil {
-		return
-	}
-	item.permissions.browser, item.permissions.page = pending.BrowserOrigin, pending.BrowserPage
-	item.permissions.browserAnswered = ask
-	a.panelAnswered()
 }
 
 // replyTask answers the request ask of task id, once. An error is a
 // request gone, which its snapshot tells.
 func (a *app) replyTask(id, ask string, allow bool) {
 	if item := a.task(id); item != nil && item.run != nil && (!allow || item.needsTaskReply(ask)) && item.run.Allow(ask, allow) == nil {
-		if !allow {
-			item.permissions.browser, item.permissions.page = "", ""
-		}
 		if check := item.pathChecks[ask]; check != nil {
 			check.answered = true
 			if !allow {

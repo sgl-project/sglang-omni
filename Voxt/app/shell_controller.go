@@ -34,11 +34,9 @@ type shellState struct {
 	// nav is the sidebar's choice; navShown the router path it was last
 	// synced from (see syncNav).
 	nav, navShown string
-	lastSettings  string // settings section shown last
 	// The settings dialog (0.3): open, and the router of its sections
 	// ("/general"), which navigate drives from "/settings/…" paths.
 	settingsOpen bool
-	settingsJump bool                      // a page opened it at a section: the top bar has the way back
 	pageAt       string                    // the page pageShown last ran for
 	scrolls      map[string]*uiScrollState // pageScrolls
 	setRouter    *uiRouter
@@ -89,13 +87,12 @@ type shellState struct {
 
 func newShellState() shellState {
 	return shellState{
-		router:       newShellRouter("/home", true),
-		pageAt:       "/home",
-		scrolls:      map[string]*uiScrollState{},
-		setRouter:    newShellRouter("/general", false),
-		lastSettings: "general",
-		logsHeight:   220,
-		prefs:        settings.Defaults(),
+		router:     newShellRouter("/home", true),
+		pageAt:     "/home",
+		scrolls:    map[string]*uiScrollState{},
+		setRouter:  newShellRouter("/general", false),
+		logsHeight: 220,
+		prefs:      settings.Defaults(),
 	}
 }
 
@@ -107,6 +104,7 @@ func (a *app) openShell(lib *library) {
 	a.bus = lib.bus
 	a.settings = lib.settings
 	a.prefs = lib.settings.Get()
+	resolveTasks(&a.prefs)           // tasks_platform.go
 	hotkey.Settle(&a.prefs.Features) // saved with the next change
 	a.prefs.Overlay.Dark = settings.OverlayDark(a.prefs, a.systemDark)
 	notes, err := notify.Open(context.Background(), lib.store.Documents(), a.bus)
@@ -178,25 +176,19 @@ func (a *app) closeShell() {
 }
 
 // navigate goes to a router path ("/transcribe"); it does nothing when that
-// page shows already. "/settings/general" opens the settings at
-// that section, in place of the page, and "/settings" at the section shown last;
-// any other path closes it.
+// page shows already. "/settings/general" opens that section in the content
+// area, "/settings" opens the directory, and any other path closes Settings.
 func (a *app) navigate(path string) {
-	jump := path != "/settings" && path != "/settings/"
 	if to, ok := movedPaths[path]; ok {
 		path = to
 	}
-	if path == "/settings" || path == "/settings/" {
-		path = "/settings/" + a.lastSettings
+	if path == "/settings/" {
+		path = settingsPath
 	}
 	if !a.prefs.Features.TasksOn && (path == tasksPath || path == tasksSettingsPath) || path == sglivePath && a.pageHidden(path) {
 		path = "/home"
 	}
 	if rest, ok := strings.CutPrefix(path, "/settings/"); ok && rest != "" {
-		a.lastSettings, _, _ = strings.Cut(rest, "/")
-		if !a.settingsOpen {
-			a.settingsJump = jump
-		}
 		a.openSettings("/" + rest)
 		return
 	}
@@ -209,14 +201,11 @@ func (a *app) navigate(path string) {
 	a.pageShown(path) // pages.go
 }
 
-// headerBack is the way back in the top bar and the name of the page it goes to, nil on the sidebar's own pages. Settings has one when a page opened it at a section.
+// headerBack is the way back in the top bar and the name of the page it goes to, nil on the sidebar's own pages. Settings' sidebar owns the only way back.
 func (a *app) headerBack() (title string, back func()) {
 	path := a.router.Path()
 	if a.settingsOpen {
-		if !a.settingsJump {
-			return "", nil
-		}
-		return a.pageName(path), func() { a.settingsOpen = false }
+		return "", nil
 	}
 	if topLevel(path) || !a.router.CanGoBack() {
 		return "", nil
@@ -318,6 +307,7 @@ func (a *app) shellModel(now time.Time) *shellViewState {
 	model := &a.shellViewModel
 	*model = shellViewState{
 		Theme: a.prefs.Appearance.Theme, Scale: a.prefs.Appearance.Scale,
+		ReadingFont:   settings.ResolveFont(a.prefs.Appearance.Font),
 		AccentPalette: a.prefs.Appearance.Palette,
 		Transparent:   a.prefs.Appearance.Theme == settings.ThemeTransparent,
 		Still:         a.win == nil || a.prefs.Appearance.ReduceMotion,
@@ -368,27 +358,20 @@ func (a *app) view(c *uiContext) {
 	now := a.now()
 	model := a.shellModel(now)
 	model.Opening = a.openingModel(c.Preferences().ReduceMotion) // opening_controller.go
-	headerNav.title, headerNav.back = a.headerBack()
-	defer func() { headerNav.title, headerNav.back = "", nil }()
 	settings := a.settingsDialogModel(now)
+	headerNav.title, headerNav.back = a.headerBack()
+	if a.settingsOpen {
+		headerNav.title = i18n.T("Settings")
+		headerNav.back = func() { a.navigate(settingsPath) }
+	}
+	defer func() { headerNav.title, headerNav.back = "", nil }()
 	shellView(c, model, a, a.shellLocal(), func() {
-		if !settings.Open {
+		if !a.settingsOpen {
 			a.storageState.clearTransferPassword()
 			a.pages(c)
 			return
 		}
-		local := settingsDialogLocalUI{
-			Open: &a.settingsOpen, Router: a.setRouter, Form: &a.settingsForm,
-			HistoryAccess: &a.histAccessUI, Storage: &a.storageState.settingsStorageLocalUI,
-			Updates: &a.updUI, Models: &a.modelsLocalUI,
-			Remote:  remoteLocalUI{dialog: &a.provDlg.providerDialogLocalUI},
-			Feature: a.fui, Meeting: a.meetingUI,
-			Lab: &a.lab.ui, AppRules: &a.aeUI,
-		}
-		if a.lab.test != nil {
-			local.Test = &a.lab.test.llmDebugUI
-		}
-		settingsPage(c, settings, a, local)
+		settingsPage(c, settings, a, a.settingsDialogLocal())
 	}, func() {
 		if settings.Open {
 			settingsSheets(c, settings, a.labSheetModel(), a, &a.lab.ui, &a.aeUI, a) // shell_settings.go

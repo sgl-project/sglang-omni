@@ -1,6 +1,6 @@
 package main
 
-// The instructions a feature's section shows as layers: what the AI service
+// The instructions a feature's section shows as layers: what the LLM service
 // is sent, in the order compose and meeting build it.
 
 import (
@@ -129,10 +129,8 @@ func buildLabLayers(translator *i18n.Translator, input labLayersInput) []labLaye
 func labDictionaryLayer(translator *i18n.Translator, prefs settings.Settings, terms []store.Term) labLayerViewState {
 	layer := labLayerViewState{ID: layerWords, Title: translator.T("Dictionary"), Text: strings.TrimSpace(session.PromptDictionary(prefs))}
 	var names []string
-	for _, term := range terms {
-		if term.Enabled {
-			names = append(names, term.Term)
-		}
+	for _, term := range enabledDictionaryTerms(prefs, terms) {
+		names = append(names, term.Term)
 	}
 	sent := len(enabledTerms(prefs, terms)) > 0
 	layer.OnlyPersonal = !sent && layer.Text != ""

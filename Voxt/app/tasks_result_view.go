@@ -19,7 +19,7 @@ type taskResultScroll = ui.ScrollState
 
 type taskResultRow struct {
 	id, title, detail string
-	failed            bool
+	failed, empty     bool
 }
 
 type taskResultActions interface {
@@ -35,8 +35,7 @@ func taskResultsContent(rows func() []taskResultRow, scroll *ui.ScrollState, act
 }
 
 func taskResultsView(c *ui.Context, rows []taskResultRow, actions taskResultActions, style meetingOverlayFaceStyle, scroll *ui.ScrollState) {
-	theme := overlayTheme(style.palette, style.dark)
-	theme.Scrollbar = ui.Transparent
+	theme := sessionCardTheme(style.palette, style.cardTint, style.dark, false, true)
 	c.SetTheme(theme)
 	defer c.Root().Background(ui.Transparent)
 	if len(rows) == 0 {
@@ -127,6 +126,9 @@ func (e resultEdge) ink(y float32) float32 {
 func taskResultButton(c *ui.Context, row taskResultRow, alpha float32, edge resultEdge) ui.Element {
 	k := tok(c.Theme())
 	status, icon, color := i18n.T("Task completed"), icons.CheckCircle, k.Success
+	if row.empty {
+		status, icon, color = i18n.T("No final reply"), icons.ChatRoundLine, k.Text2
+	}
 	if row.failed {
 		status, icon, color = i18n.T("Task failed"), icons.DangerCircle, k.Danger
 	}

@@ -1291,6 +1291,8 @@ With a second free XPU, `--tts_engine.gpu 1 --vocoder.gpu 1` gives the talker an
 
 One card serves one conversation at a time in real time; the remaining 0.6 s falls in the first second of a reply, while the first three chunks arrive. For concurrent conversations use two cards. The vocoder decodes eagerly, as for Qwen3-TTS on XPU: with `--vocoder.factory.async_decode true` its graphs capture, but the first reply never completes.
 
+Sophon-Realtime v2 (29B) needs five cards; its launch and measurements are in the [v2 cookbook](../cookbook/sophon_realtime_v2.md#intel-xpu).
+
 ### Nemotron VoiceChat (speech-to-speech, two XPUs)
 
 Follow the [Nemotron VoiceChat prerequisites](../cookbook/nemotron_voicechat.md#prerequisites)
@@ -1598,7 +1600,7 @@ ran the card out of memory. For text output only, serve with `--text-only` and
 The talker's sampling graph does not capture on XPU: startup logs
 `MiniCPM-o talker sampling graph capture failed; sampling eagerly` with a
 `UR_RESULT_ERROR_UNSUPPORTED_FEATURE` traceback, and the talker then samples eagerly. See
-the [MiniCPM-o cookbook](../cookbook/minicpm_o.md) for chat with speech output, image and
+the [MiniCPM-o 4.5 cookbook](../cookbook/minicpm_o_4_5.md) for chat with speech output, image and
 audio input, and voice cloning.
 
 **Expected result:** Play `out.wav` to hear the input text.

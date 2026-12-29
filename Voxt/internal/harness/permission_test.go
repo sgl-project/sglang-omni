@@ -73,74 +73,46 @@ func TestComputerConsentBoundToCall(t *testing.T) {
 	}
 }
 
-func TestTaskBrowserRequiresExplicitApproval(t *testing.T) {
+// The words a plugin of an earlier version used say nothing any more.
+func TestTaskBrowserNeedsFacts(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
-		var out bytes.Buffer
-		p := &process{conn: newConn(&out)}
-		s := New(Config{Computer: enabled, ID: "main", Approve: false})
-		s.snap.State = Working
-		s.used("main", "browser", "voxt_browser", `{"action":"click","label":"Send"}`, true)
-		for _, reason := range []string{"voxt-action", "voxt-browser-action"} {
-			out.Reset()
-			s.askPermission(p, incoming{ID: json.RawMessage("1"), Params: json.RawMessage(`{"sessionId":"main","callId":"browser","toolName":"voxt_browser","reason":"` + reason + `"}`)})
-			if enabled && reason == "voxt-browser-action" {
-				if len(s.snap.Asks) != 1 || out.Len() != 0 {
-					t.Fatal("browser skipped approval")
-				}
-			} else if len(s.snap.Asks) != 0 || !strings.Contains(out.String(), "rejected") {
-				t.Fatal("unexpected approval")
+		for reason, asks := range map[string]int{
+			"voxt-action": 0, "voxt-browser-action": 0, "voxt-browser-read:https://example.org": 0,
+			openFacts("https://example.org", false): 1,
+		} {
+			f := newFactsSession(t, Config{Computer: enabled, ID: "main"})
+			f.ask("main", "one", "voxt_browser", `{"action":"open","url":"https://example.org/"}`, reason)
+			if !enabled {
+				asks = 0
+			}
+			if len(f.s.snap.Asks) != asks || strings.Contains(f.out.String(), "rejected") == (asks == 1) {
+				t.Errorf("%s with %t: %+v %s", reason, enabled, f.s.snap.Asks, f.out.String())
 			}
 		}
 	}
 }
 
-func TestRequestedBrowserOpen(t *testing.T) {
-	const link = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+func TestMailReadNeedsPluginAndMainCall(t *testing.T) {
+	const read = `{"app":"com.apple.mail","action":"read"}`
 	for _, tc := range []struct {
-		label, words, action, raw string
-		auto                      bool
+		session, input, reason string
+		grant                  bool
 	}{
-		{"loopback", "打开 https://127.0.0.1:8443", "open", "https://127.0.0.1:8443", false},
-		{"private", "打开 https://test.local", "open", "https://test.local", false},
-		{"sensitive", "打开 https://example.org/?token=demo", "open", "https://example.org/?token=demo", false},
-		{"fragment", "打开 https://example.org/#demo", "open", "https://example.org/#demo", false},
-		{"video", "请打开 " + link + "，播放视频", "open", link, true},
-		{"no space", "打开" + link, "open", link, true},
-		{"english", "Open " + link, "open", link, true},
-		{"negated", "不要打开 " + link, "open", link, false},
-		{"quoted", "把 " + link + " 写进邮件", "open", link, false},
-		{"unknown", "播放视频", "open", link, false},
-		{"prefix", "打开 " + link + "&list=other", "open", link, false},
-		{"different", "打开 " + link, "open", link + "&list=other", false},
-		{"nested", "打开 https://example.org/?next=" + link, "open", link, false},
-		{"read", "打开 " + link, "read", link, false},
-		{"fill", "打开 " + link, "fill", link, false},
-		{"submit", "打开 " + link, "click", link, false},
-		{"credentials", "打开 https://user@example.org", "open", "https://user@example.org", false},
-		{"insecure", "打开 http://example.org", "open", "http://example.org", false},
+		{"main", read, "voxt-mail-read", true},
+		{"main", read, "voxt-action", false},
+		{"child", read, "voxt-mail-read", false},
+		{"main", `{"app":"com.apple.mail","action":"invoke"}`, "voxt-mail-read", false},
+		{"main", `{"app":"com.apple.Safari","action":"read"}`, "voxt-mail-read", false},
 	} {
-		t.Run(tc.label, func(t *testing.T) {
-			var out bytes.Buffer
-			p := &process{conn: newConn(&out)}
-			s := New(Config{Computer: true, ID: "main"})
-			s.snap.State = Working
-			s.snap.Words = []string{link, tc.words}
-			input, _ := json.Marshal(map[string]string{"action": tc.action, "url": tc.raw})
-			s.used("main", "browser", "voxt_browser", string(input), true)
-			s.askPermission(p, incoming{ID: json.RawMessage("1"), Params: json.RawMessage(`{"sessionId":"main","callId":"browser","toolName":"voxt_browser","reason":"voxt-browser-action"}`)})
-			if tc.auto {
-				if len(s.snap.Asks) != 0 || !strings.Contains(out.String(), "allowed-once") {
-					t.Fatalf("not opened: %s %+v", out.String(), s.snap.Asks)
-				}
-				out.Reset()
-				s.used("main", "again", "voxt_browser", string(input), true)
-				s.askPermission(p, incoming{ID: json.RawMessage("2"), Params: json.RawMessage(`{"sessionId":"main","callId":"again","toolName":"voxt_browser","reason":"voxt-browser-action"}`)})
-				if len(s.snap.Asks) != 1 || out.Len() != 0 {
-					t.Fatal("repeated navigation skipped approval")
-				}
-			} else if len(s.snap.Asks) != 1 || out.Len() != 0 {
-				t.Fatalf("expected confirmation: %s", out.String())
+		f := newFactsSession(t, Config{Computer: true, ID: "main"})
+		f.ask(tc.session, "one", "voxt_computer", tc.input, tc.reason)
+		s, out := f.s, &f.out
+		if tc.reason == "voxt-mail-read" && !tc.grant {
+			if len(s.snap.Asks) != 0 || !strings.Contains(out.String(), "rejected") {
+				t.Fatalf("accepted %+v", tc)
 			}
-		})
+		} else if len(s.snap.Asks) != 1 || s.snap.Asks[0].MailRead != tc.grant {
+			t.Fatalf("%+v: %+v", tc, s.snap.Asks)
+		}
 	}
 }

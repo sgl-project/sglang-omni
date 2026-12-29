@@ -129,7 +129,7 @@ def test_image_plan_follows_official_slice_order(
     first = torch.cat([torch.full((64, 4), float(i)) for i in (1, 2, 3)])
     second = torch.full((64, 4), 4.0)
     audio = torch.full((10, 4), 9.0)
-    plan = state.build_step_plan(audio, (first, second))
+    plan = state.build_step_plan(audio, (first, second), ((64, 64, 64), (64,)))
     prefix = state.prefix_token_ids if chunk_index == 1 else []
     offset = len(prefix)
     # note (Junnan Li): Overview, its two slices, then the second frame's overview.
@@ -180,13 +180,17 @@ def test_prepare_images_and_batch_encoder_preserve_frame_order(
 
     first_image = state.prepare_image(decode_frame(encoded_image("PNG")), 4)
     second_image = state.prepare_image(decode_frame(encoded_image("JPEG")), 4)
-    image_embeds = state.encode_images((first_image, second_image))
+    image_embeds, slice_tokens = state.encode_images((first_image, second_image))
+    assert slice_tokens == ((64, 64, 64), (64,))
 
     assert state.processor.process_image.call_count == 2
     for process_image_call in state.processor.process_image.call_args_list:
         assert len(process_image_call.args) == 1
         assert len(process_image_call.args[0]) == 1
-        assert process_image_call.kwargs == {"max_slice_nums": 4}
+        assert process_image_call.kwargs == {
+            "max_slice_nums": 4,
+            "downsample_mode": "16x",
+        }
     state.image_encoder.assert_called_once()
     encoder_call = state.image_encoder.call_args
     assert encoder_call is not None
@@ -204,10 +208,39 @@ def test_prepare_images_and_batch_encoder_preserve_frame_order(
     torch.testing.assert_close(image_embeds[1], all_image_embeds[3 * IMAGE_TOKENS :])
 
 
+class LegacyProcessor:
+    """An o4.5 processor whose process_image takes neither downsample_mode nor extra keywords."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def process_image(
+        self,
+        images: list[Image.Image] | None = None,
+        do_pad: bool = True,
+        max_slice_nums: int = 1,
+        return_tensors: str = "pt",
+    ) -> dict[str, object]:
+        self.calls.append(
+            {
+                "images": images,
+                "do_pad": do_pad,
+                "max_slice_nums": max_slice_nums,
+                "return_tensors": return_tensors,
+            }
+        )
+        return {
+            "pixel_values": [[torch.zeros((3, 2, 3))]],
+            "tgt_sizes": [torch.tensor([[1, 1]], dtype=torch.int32)],
+            "source_image_visual_tokens": [[64]],
+            "patch_visual_tokens": [[64]],
+        }
+
+
 def test_encode_images_empty_skips_image_encoder(
     state: MiniCPMOPerceptionState,
 ) -> None:
-    assert state.encode_images(()) == ()
+    assert state.encode_images(()) == ((), ())
     state.image_encoder.assert_not_called()
 
 
@@ -217,6 +250,7 @@ def test_encode_images_rejects_output_row_mismatch(
     prepared_image = PreparedImageFeatures(
         pixel_values=[torch.zeros((3, 2, 3))],
         tgt_sizes=torch.tensor([[1, 1]], dtype=torch.int32),
+        slice_tokens=(IMAGE_TOKENS,),
     )
     state.image_encoder.return_value = {
         "image_embeds": torch.zeros((IMAGE_TOKENS - 1, 4))
@@ -671,6 +705,39 @@ def test_warm_up_keeps_no_session_state() -> None:
     hooks.warm_up(2)
     assert hooks.states == {}
     assert list(hooks.reference_embeds_cache) == [hash_bytes(hooks.reference_audio)]
+
+
+def test_fc_open_uses_the_system_role_prefix() -> None:
+    encoded: list[str] = []
+
+    class Tokenizer:
+        unk_token_id = 0
+
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            encoded.append(text)
+            return [100 + len(encoded)]
+
+        def convert_tokens_to_ids(self, token: str) -> int:
+            return {"<|audio_start|>": 7, "<|audio_end|>": 8}.get(token, 0)
+
+    state = MiniCPMOPerceptionState.open(
+        tokenizer=Tokenizer(),
+        processor=Mock(),
+        audio_encoder=Mock(),
+        prompt="",
+        reference_embeds=torch.zeros(2, 4),
+        image_encoder=Mock(),
+        max_slice_nums=1,
+        stack_frames=1,
+        mel_filter_bank=Mock(),
+        post_audio_prompt="task",
+        fc_mode=True,
+    )
+    # note (MayDomine): The reference FC prefill puts the optional prefix text
+    # after the "system" role header before the reference audio.
+    assert encoded == ["<|im_start|>system\n", "task<|im_end|>"]
+    assert state.prefix_token_ids == [101, 7, 0, 0, 8, 102]
+    assert state.prefix_schema == [("token", 2), ("audio", 2), ("token", 2)]
 
 
 def test_flush_reencodes_reference_without_discarding_open_session_embeddings() -> None:

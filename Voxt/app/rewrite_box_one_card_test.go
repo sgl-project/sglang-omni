@@ -56,6 +56,19 @@ func TestRewriteBoxIsTheOnlyCard(t *testing.T) {
 	}
 }
 
+// TestRewriteInputCardHasNoRecordingBar: the open input card is the only
+// overlay while its session reads, records, recognizes, and composes.
+func TestRewriteInputCardHasNoRecordingBar(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.box = rewriteBox{open: true, shown: true, session: "r1"}
+	for _, state := range []session.State{session.Reading, session.Recording, session.Recognizing, session.Composing} {
+		snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: state, Card: true, Raw: "make it shorter"})
+		if mode := a.overlayModeNow(); mode != ovHidden && !a.boxHoldsCard(mode) {
+			t.Fatalf("%s: input card is open, overlay mode = %s", state, mode)
+		}
+	}
+}
+
 // TestRewriteBoxResendKeepsTheCard: sending again after a failure keeps
 // the input card on screen (the pill is hidden for its session, so
 // hiding the card left nothing).
@@ -301,6 +314,17 @@ func TestRewriteTypingDuringFollowUpSurvivesItsEnd(t *testing.T) {
 				return a.sess.ID != first && a.sess.ID == a.boxSessionID() && a.sess.State.Live()
 			})
 			a.boxActions().textChanged("typed while waiting")
+			tt := hudTester(a.boxView, boxWinW, boxWinH)
+			tt.SetFocused(true)
+			frames(tt)
+			tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, boxPNG(t)))))
+			seq := a.boxSeq
+			tt.Command("paste")
+			frames(tt)
+			if a.boxSeq != seq || !tt.HasText("Wait for the reply to finish before adding an image.") {
+				t.Fatalf("image paste during reply: sequence %d -> %d, subtitle %q", seq, a.boxSeq, a.boxSubtitle())
+			}
+
 			if cancelled {
 				a.boxEscape()
 			}
