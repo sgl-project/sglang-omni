@@ -10,6 +10,7 @@ titlesonly: true
 
 ../ellsa2.md
 ../irodori_tts.md
+../kokoro.md
 ../miburi.md
 ../sglive.md
 ```
