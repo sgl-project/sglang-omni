@@ -6187,6 +6187,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 result = self.run_batch(batch)
                 if result is not _FAILED_BATCH_RESULT:
                     self.process_batch_result(batch, result)
+                    del result
                 else:
                     pass
             else:
@@ -6710,6 +6711,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     result = self.run_batch(batch)
                     if result is not _FAILED_BATCH_RESULT:
                         self.process_batch_result(batch, result)
+                        del result
                     else:
                         pass
                 else:
