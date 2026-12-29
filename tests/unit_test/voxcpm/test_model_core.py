@@ -13,7 +13,10 @@ from torch import nn
 
 from sglang_omni.models.voxcpm_common import core, model
 from sglang_omni.models.voxcpm_common.audio_vae import AudioVAE, AudioVAEV2
-from sglang_omni.models.voxcpm_common.audio_vae_arena import AudioVAEStateArena
+from sglang_omni.models.voxcpm_common.audio_vae_arena import (
+    AudioVAEGraphRunner,
+    AudioVAEStateArena,
+)
 from sglang_omni.models.voxcpm_common.core import (
     CausalMiniCPMAttention,
     MiniCPMLongRoPE,
@@ -22,6 +25,8 @@ from sglang_omni.models.voxcpm_common.core import (
 )
 from sglang_omni.models.voxcpm_common.state_pool import VoxCPMRequestStatePool
 from sglang_omni.models.voxcpm_common.weights import load_voxcpm_weights
+from sglang_omni.platforms import current_platform
+from tests.unit_test.fixtures.accelerator import require_device_streams
 
 
 def cpu_kv_pool() -> MHATokenToKVPool:
@@ -371,10 +376,7 @@ def test_fractional_diffusion_parameters_match_scalar_rounding() -> None:
 @pytest.mark.accelerator
 def test_fractional_guidance_survives_graph_replay() -> None:
     """Graph input buffers rounded per-request guidance and temperature to BF16."""
-    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
-        pytest.skip("CUDA BF16 is required for diffusion graph replay")
-    else:
-        pass
+    device = require_device_streams()
     synthesis = core.VoxCPMCore.__new__(core.VoxCPMCore)
     nn.Module.__init__(synthesis)
     synthesis.hidden_size = 4
@@ -382,7 +384,7 @@ def test_fractional_guidance_survives_graph_replay() -> None:
     synthesis.feat_dim = 2
     synthesis.version = "v1"
     synthesis.state_pool = VoxCPMRequestStatePool(
-        2, 4, 2, 2, device=torch.device("cuda"), dtype=torch.bfloat16
+        2, 4, 2, 2, device=device, dtype=torch.bfloat16
     )
     synthesis.lm_to_dit_proj = nn.Identity()
     synthesis.res_to_dit_proj = nn.Identity()
@@ -393,7 +395,7 @@ def test_fractional_guidance_survives_graph_replay() -> None:
     synthesis.enc_to_lm_proj = nn.Identity()
     velocity = torch.tensor(
         [[[0.75, 1.25], [1.5, 0.375]], [[0, 0], [0, 0]]],
-        device="cuda",
+        device=device,
         dtype=torch.bfloat16,
     )
     synthesis.feat_decoder = core.UnifiedCFM(
@@ -407,15 +409,15 @@ def test_fractional_guidance_survives_graph_replay() -> None:
     synthesis.init_diffusion_graphs([2])
     noise = torch.tensor(
         [[[0.1, 0.2], [0.3, 0.4]], [[0, 0], [0, 0]]],
-        device="cuda",
+        device=device,
         dtype=torch.bfloat16,
     )
     hidden_states = noise.new_zeros(2, 8)
     hidden_states[1, 1] = 1
     for order in ([0, 1], [1, 0]):
-        rows = torch.tensor(order, device="cuda")
-        temperature = torch.tensor([0.7, 1.0], device="cuda")[rows]
-        guidance = torch.tensor([0.0, 1.3], device="cuda")[rows]
+        rows = torch.tensor(order, device=device)
+        temperature = torch.tensor([0.7, 1.0], device=device)[rows]
+        guidance = torch.tensor([0.0, 1.3], device=device)[rows]
         actual = synthesis.generate_batch_graphed(
             hidden_states[rows],
             rows,
@@ -433,9 +435,9 @@ def test_fractional_guidance_survives_graph_replay() -> None:
     assert retained_feedback.count_nonzero() > 0
     synthesis.generate_batch_graphed(
         hidden_states[:1],
-        torch.tensor([0], device="cuda"),
-        temperature=torch.ones(1, device="cuda"),
-        cfg_value=torch.zeros(1, device="cuda"),
+        torch.tensor([0], device=device),
+        temperature=torch.ones(1, device=device),
+        cfg_value=torch.zeros(1, device=device),
         z_noise=torch.zeros_like(noise[:1]),
     )
     assert pool.latents[0].count_nonzero() == 0
@@ -455,6 +457,66 @@ def test_fractional_guidance_survives_graph_replay() -> None:
     assert pool.latents[0].count_nonzero() == 0
     assert torch.equal(pool.feedback[1], retained_feedback)
     assert pool.stop_flag[:2].tolist() == [0, 1]
+
+
+@pytest.mark.accelerator
+def test_audio_vae_graph_replay_matches_eager_decode() -> None:
+    device = require_device_streams()
+    backend = current_platform.get_device_graph_backend(device)
+    assert backend is not None
+    torch.manual_seed(17)
+    vae = (
+        AudioVAEV2(
+            config={
+                "encoder_dim": 16,
+                "encoder_rates": [2],
+                "latent_dim": 4,
+                "decoder_dim": 32,
+                "decoder_rates": [2, 2],
+                "sr_bin_boundaries": [20000, 40000],
+                "cond_type": "scale_bias_init",
+                "sample_rate": 16000,
+                "out_sample_rate": 48000,
+            }
+        )
+        .to(device)
+        .eval()
+    )
+    vae.optimize_for_inference(cast_decoder_bf16=True)
+    latents = torch.randn(3, 4, 6, device=device)
+    slots = torch.tensor([0, 1, 2], device=device)
+    eager_arena = AudioVAEStateArena(vae, slot_count=4)
+    with torch.inference_mode():
+        expected = [
+            eager_arena.decode_step(latents[:, :, start : start + 2], slots)
+            .reshape(3, -1)
+            .float()
+            .clamp(-1.0, 1.0)
+            .mul(32767.0)
+            .to(torch.int16)
+            for start in range(0, 6, 2)
+        ]
+    with torch.no_grad():
+        runner = AudioVAEGraphRunner(
+            AudioVAEStateArena(vae, slot_count=4),
+            batch_sizes=[1, 4],
+            latent_dim=4,
+            patch_size=2,
+            audio_sample_count=2 * int(vae.decoder_chunk_size),
+            backend=backend,
+        )
+    entry = runner.entry_for(3)
+    for start, samples in zip(range(0, 6, 2), expected, strict=True):
+        entry.latents_bct.zero_()
+        entry.latents_bct[:3].copy_(latents[:, :, start : start + 2])
+        entry.slot_indices.fill_(runner.arena.spare_slot)
+        entry.slot_indices[:3].copy_(slots)
+        runner.stream.wait_stream(runner.device_module.current_stream(device))
+        with runner.device_module.stream(runner.stream):
+            entry.graph.replay()
+        runner.stream.synchronize()
+        assert torch.equal(entry.pcm16_samples[:3], samples)
+    assert expected[-1].count_nonzero() > 0
 
 
 def test_diffusion_projects_contiguous_hidden_and_feedback() -> None:

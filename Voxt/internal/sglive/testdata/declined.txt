@@ -1,10 +1,12 @@
+< {"type": "ready", "screen": "browser"}
 > {"pid":1,"type":"hello"}
-> {"text":"send the form","type":"text"}
-< {"type": "user_text", "text": "send the form", "partial": false}
-< {"type": "phase", "phase": "routing"}
-< {"type": "task", "text": "send the form", "route": "look"}
-< {"type": "phase", "phase": "observing"}
-< {"type": "action_started", "action_id": 1, "step": 0, "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}, "px": [294.40000000000003, 576.0], "px_end": null, "desktop_point": null, "desktop_end_point": null}
-< {"type": "confirm_request", "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}, "id": 1, "desktop": false}
+> {"id":"r1","text":"send the form","type":"text"}
+< {"request": "r1", "type": "user_text", "text": "send the form", "partial": false}
+< {"request": "r1", "type": "phase", "phase": "routing"}
+< {"request": "r1", "type": "task", "text": "send the form", "route": "look"}
+< {"request": "r1", "type": "phase", "phase": "observing"}
+< {"request": "r1", "type": "action_started", "action_id": 1, "step": 0, "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}, "px": [294.40000000000003, 576.0], "px_end": null, "desktop_point": null, "desktop_end_point": null}
+< {"request": "r1", "type": "confirm_request", "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}, "id": 1, "desktop": false}
 > {"id":1,"ok":false,"type":"confirm"}
-< {"type": "declined", "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}}
+< {"request": "r1", "type": "declined", "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}}
+< {"type": "ended", "request": "r1"}

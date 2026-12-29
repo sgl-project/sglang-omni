@@ -173,8 +173,7 @@ func (s *supervisor) Restart() error {
 	s.mu.Unlock()
 	if p != nil {
 		p.intentional.Store(true)
-		p.kill()
-		<-p.exited
+		p.end(endGrace)
 	}
 	s.spawn(false)
 	return nil
@@ -203,13 +202,7 @@ func (s *supervisor) Stop() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		p.call(ctx, "", proto.MethodShutdown, nil, nil, &Trace{Start: time.Now()})
 		cancel()
-		p.stdin.Close()
-		select {
-		case <-p.exited:
-		case <-time.After(3 * time.Second):
-			p.kill()
-			<-p.exited
-		}
+		p.end(3 * time.Second)
 	}
 	s.publish(st)
 }

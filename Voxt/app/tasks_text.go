@@ -29,10 +29,13 @@ func taskText(s string) string { return taskFileLink.ReplaceAllString(s, "$1$2")
 // taskAnswerViewState is an answer in its parts: what it gives to use
 // (Give), which Insert and Copy take, and the words before and after it.
 type taskAnswerViewState struct {
-	Lead string `json:"lead"`
-	Give string `json:"give"`
-	Code bool   `json:"code"` // Give is code
-	Rest string `json:"rest"`
+	inline *taskInlineReply
+	dev    *developerResult
+	Result *taskResult `json:"result,omitempty"`
+	Lead   string      `json:"lead"`
+	Give   string      `json:"give"`
+	Code   bool        `json:"code"` // Give is code
+	Rest   string      `json:"rest"`
 }
 
 // taskAnswer takes an answer apart. It gives the code of its first fence,
@@ -57,7 +60,9 @@ func taskAnswer(s string) taskAnswerViewState {
 		}
 	}
 	if fences == 0 || open {
-		return taskAnswerViewState{Give: strings.TrimSpace(taskText(s))}
+		text := strings.TrimSpace(taskText(s))
+		result := parseTaskResult(text)
+		return taskAnswerViewState{Give: text, Result: result, inline: taskInlineParts(text, result)}
 	}
 	words := func(lines []string) string { return strings.TrimSpace(taskText(strings.Join(lines, "\n"))) }
 	return taskAnswerViewState{Lead: words(lead), Give: strings.Join(give, "\n"), Code: true, Rest: words(rest)}
@@ -85,6 +90,16 @@ func taskStepText(translator *i18n.Translator, step harness.Step, dir, home stri
 	}
 	named := detail != "" && !strings.HasPrefix(detail, "{") // not the whole input for want of a main argument
 	switch {
+	case step.Account != "":
+		return translator.T("Using your sign-in at %s", plainText(step.Account))
+	case step.Tool == "voxt_browser":
+		return translator.T("Uses the task browser")
+	case step.Tool == "voxt_computer":
+		return translator.T("Interacts with a Mac app")
+	case step.ListsPlugins():
+		return translator.T("Checks the plugin list")
+	case step.Tool == "plugin_manager":
+		return translator.T("Uses the plugin manager")
 	case step.Tool == "subagent" || step.Tool == "subagent_fork":
 		if named {
 			return translator.T("Starts a helper: %s", detail)

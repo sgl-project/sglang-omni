@@ -1,0 +1,20 @@
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; background: #f4f5f7; color: #1f2430; }
+header { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 24px; background: #fff; border-bottom: 1px solid #e2e5ea; }
+header b { font-size: 19px; }
+header .quiet { color: #667085; }
+header .end { margin-left: auto; display: flex; gap: 10px; }
+button { font: inherit; white-space: nowrap; padding: 8px 18px; border: 1px solid #c9ced8; border-radius: 8px; background: #fff; color: #1f2430; cursor: pointer; }
+button.main { border-color: #2f6fed; background: #2f6fed; color: #fff; }
+button.warn { border-color: #e5b4b4; color: #c02b2b; }
+button[aria-pressed=true] { border-color: #2f6fed; background: #e7efff; color: #1d4fc0; }
+button:disabled { opacity: .45; cursor: default; }
+input, select, textarea { width: 100%; padding: 8px 12px; font: inherit; color: inherit; border: 1px solid #c9ced8; border-radius: 8px; background: #fff; }
+.field { display: block; margin-bottom: 12px; }
+.field span { display: block; margin-bottom: 3px; font-size: 14px; color: #475067; }
+.veil { position: fixed; inset: 0; display: grid; place-items: center; background: rgb(20 26 40 / 45%); z-index: 20; }
+.dialog { width: 480px; padding: 22px 26px; border-radius: 14px; background: #fff; box-shadow: 0 18px 50px rgb(0 0 0 / 25%); }
+.dialog h2 { margin: 0 0 14px; font-size: 19px; }
+.dialog .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 6px; }
+canvas { display: block; touch-action: none; user-select: none; }
+[hidden] { display: none !important; }

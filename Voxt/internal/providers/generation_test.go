@@ -1,7 +1,10 @@
 package providers
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -20,7 +23,21 @@ func TestCapabilities(t *testing.T) {
 	}{
 		{"openai", "", []string{"", "effort"}, effortsOpenAI, func(c GenCaps) bool { return c.Verbosity && c.Logprobs && c.ResponseFormat && !c.TopK }},
 		{"custom", "", []string{"", "effort"}, effortsCustom, func(c GenCaps) bool { return c.Verbosity && slices.Contains(c.Efforts, "max") }},
+		{"custom-2", "", []string{"", "effort"}, effortsCustom, func(c GenCaps) bool { return c.Verbosity && slices.Contains(c.Efforts, "max") }},
+		{"xai", "", []string{"", "effort"}, effortsOpenAI, func(c GenCaps) bool { return c.Penalties && c.Logprobs && c.ResponseFormat }},
 		{"anthropic", "", []string{"", "budget"}, nil, func(c GenCaps) bool { return c.TopK && !c.ResponseFormat }},
+		{"gemini", "", []string{"", "effort"}, []string{"minimal", "low", "medium", "high"}, func(c GenCaps) bool { return c.TopK && c.ResponseFormat }},
+		{"gemini", "gemini-3.5-flash-lite", []string{"", "effort"}, []string{"minimal", "low", "medium", "high"}, nil},
+		{"gemini", "gemini-helium", []string{"", "effort"}, []string{"minimal", "low", "medium", "high", "xhigh"}, nil},
+		{"gemini", "gemini-3.8-flash", []string{"", "effort"}, []string{"low", "medium", "high"}, nil},
+		{"gemini", "gemini-4-neon", []string{"", "effort"}, []string{"low", "medium", "high", "xhigh"}, nil},
+		{"gemini", "gemini-4-hydrogen", []string{"", "effort"}, []string{"low", "medium", "high", "xhigh"}, nil},
+		{"gemini", "gemini-4-carbon", []string{"", "effort"}, []string{"low", "medium", "high"}, nil},
+		{"gemini", "gemini-3.1-pro-preview", []string{"", "effort"}, []string{"low", "medium", "high"}, nil},
+		{"gemini", "gemini-2.5-flash-lite", []string{"", "off", "effort", "budget"}, []string{"low", "medium", "high"}, nil},
+		{"gemini", "gemini-2.5-pro", []string{"", "effort", "budget"}, []string{"low", "medium", "high"}, nil},
+		{"gemini", "gemini-2.0-flash", nil, nil, nil},
+		{"gemini", "gemini-5-preview", []string{"", "effort"}, []string{"minimal", "low", "medium", "high", "xhigh"}, nil},
 		{"ollama", "", []string{"", "off", "on", "effort"}, []string{"low", "medium", "high"}, func(c GenCaps) bool {
 			return c.KeepAlive && c.JSONSchema && c.MinP && c.Seed && c.Penalties
 		}},
@@ -111,5 +128,152 @@ func TestAPIFormat(t *testing.T) {
 	raw, _ := json.Marshal(old)
 	if strings.Contains(string(raw), "apiFormat") {
 		t.Errorf("the default is written: %s", raw)
+	}
+}
+
+// TestCapabilitiesMatchRequestMapping: every non-default thinking mode that
+// Capabilities exposes for a preset emits a thinking field on the wire
+// (except StepFun's ThinkOff, which is the UI's sole placeholder when no
+// effort applies).
+func TestCapabilitiesMatchRequestMapping(t *testing.T) {
+	type target struct {
+		id, model string
+	}
+	var targets []target
+	for _, p := range llm.Presets() {
+		if p.SignIn {
+			continue
+		}
+		model := p.DefaultModel
+		if model == "" {
+			model = "test-model"
+		}
+		targets = append(targets, target{p.ID, model})
+	}
+	targets = append(targets,
+		target{"custom-2", "test-model"},
+		target{"stepfun", "step-3.5-flash-2603"},
+	)
+
+	var lastBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastBody = nil
+		_ = json.NewDecoder(r.Body).Decode(&lastBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	hasThinking := func(b map[string]any) bool {
+		for _, k := range []string{"reasoning_effort", "reasoning", "thinking", "enable_thinking", "thinking_budget"} {
+			if b[k] != nil {
+				return true
+			}
+		}
+		if eb, _ := b["extra_body"].(map[string]any); eb != nil {
+			if g, _ := eb["google"].(map[string]any); g != nil && g["thinking_config"] != nil {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, tc := range targets {
+		caps := Capabilities(tc.id, tc.model)
+		for _, mode := range caps.ThinkModes {
+			if mode == llm.ThinkDefault || (tc.id == "stepfun" && mode == llm.ThinkOff) {
+				continue
+			}
+			gen := settings.Generation{Thinking: mode}
+			if mode == llm.ThinkEffort {
+				gen.ThinkingEffort = caps.Efforts[0]
+			}
+			if mode == llm.ThinkBudget {
+				gen.ThinkingBudget = 1024
+			}
+			p, err := Config(settings.Provider{
+				ID: tc.id, Endpoint: srv.URL + "/v1", Model: tc.model, Generation: gen,
+			}).Resolve()
+			if err != nil {
+				t.Fatalf("%s (%s) mode=%s resolve: %v", tc.id, tc.model, mode, err)
+			}
+			_, err = llm.NewOpenAI(p, "test-key", srv.Client()).Chat(t.Context(), llm.Request{
+				Messages: []llm.Message{{Role: llm.User, Content: "hi"}},
+			})
+			if err != nil {
+				t.Fatalf("%s (%s) mode=%s chat: %v", tc.id, tc.model, mode, err)
+			}
+			if !hasThinking(lastBody) {
+				t.Errorf("%s (%s) exposes ThinkMode %q in Capabilities, but request body had no thinking field: %v",
+					tc.id, tc.model, mode, lastBody)
+			}
+		}
+	}
+}
+
+// TestGeminiThinkingEffort (#6107): every thinking mode and effort that
+// Capabilities exposes for a Gemini model sends the matching wire parameter
+// without combining mutually exclusive reasoning_effort and thinking_config.
+func TestGeminiThinkingEffort(t *testing.T) {
+	pr, ok := llm.LookupPreset("gemini")
+	if !ok {
+		t.Fatal("missing gemini preset")
+	}
+	models := append([]string{""}, pr.Models...)
+	models = append(models, "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-2.0-flash", "gemini-5-preview")
+
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = nil
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	send := func(model string, g settings.Generation) map[string]any {
+		t.Helper()
+		b, err := NewLLM(settings.Provider{ID: "gemini", Endpoint: srv.URL + "/v1", Model: model, Generation: g}, "k", srv.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Chat(context.Background(), llm.Request{Messages: []llm.Message{{Role: llm.User, Content: "hi"}}}); err != nil {
+			t.Fatalf("model %q %+v: %v", model, g, err)
+		}
+		return got
+	}
+
+	for _, model := range models {
+		caps := Capabilities("gemini", model)
+		minEffort := llm.GeminiThinking(model).MinEffort
+		body := send(model, settings.Generation{})
+		if minEffort == "" {
+			if body["reasoning_effort"] != nil {
+				t.Errorf("model %q default sent reasoning_effort=%v", model, body["reasoning_effort"])
+			}
+		} else if body["reasoning_effort"] != minEffort {
+			t.Errorf("model %q default reasoning_effort=%v, want %q", model, body["reasoning_effort"], minEffort)
+		}
+		for _, mode := range caps.ThinkModes {
+			switch mode {
+			case llm.ThinkOff:
+				body := send(model, settings.Generation{Thinking: llm.ThinkOff})
+				if body["reasoning_effort"] != minEffort || body["extra_body"] != nil {
+					t.Errorf("model %q off: %v", model, body)
+				}
+			case llm.ThinkEffort:
+				for _, effort := range caps.Efforts {
+					body := send(model, settings.Generation{Thinking: llm.ThinkEffort, ThinkingEffort: effort})
+					if body["reasoning_effort"] != effort || body["extra_body"] != nil {
+						t.Errorf("model %q effort %q: %v", model, effort, body)
+					}
+				}
+			case llm.ThinkBudget:
+				body := send(model, settings.Generation{Thinking: llm.ThinkBudget, ThinkingBudget: 1024})
+				if body["reasoning_effort"] != nil || body["extra_body"] == nil {
+					t.Errorf("model %q budget: %v", model, body)
+				}
+			}
+		}
 	}
 }

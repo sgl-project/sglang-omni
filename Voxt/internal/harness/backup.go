@@ -70,22 +70,30 @@ func openVersions(home, id string, create bool) (*os.Root, error) {
 
 const readOriginal = readNoFollow
 
+func approvalPath(step Step) (string, error) {
+	var arg struct {
+		Path string `json:"file_path"`
+	}
+	if err := json.Unmarshal([]byte(step.Input), &arg); err != nil {
+		return "", err
+	}
+	if strings.ContainsRune(arg.Path, 0) || !filepath.IsAbs(arg.Path) || filepath.Clean(arg.Path) != arg.Path {
+		return "", fmt.Errorf("expected an absolute file path")
+	}
+	return arg.Path, nil
+}
+
 // The host can read an outside file only after the user approves its exact
 // path. A request from the plugin alone never grants such access.
 func (s *Session) backupApproved(step Step) error {
 	if step.Tool != "edit" && step.Tool != "write" {
 		return nil
 	}
-	var arg struct {
-		Path string `json:"file_path"`
-	}
-	if err := json.Unmarshal([]byte(step.Input), &arg); err != nil {
+	path, err := approvalPath(step)
+	if err != nil {
 		return err
 	}
-	if !filepath.IsAbs(arg.Path) || filepath.Clean(arg.Path) != arg.Path {
-		return fmt.Errorf("expected an absolute file path")
-	}
-	src, err := s.cfg.openOriginal(arg.Path)
+	src, err := s.cfg.openOriginal(path)
 	if errors.Is(err, os.ErrNotExist) && step.Tool == "write" {
 		return nil
 	}
@@ -94,7 +102,7 @@ func (s *Session) backupApproved(step Step) error {
 	}
 	defer src.Close()
 	if s.p.versions {
-		if rel, err := filepath.Rel(s.cfg.Dir, arg.Path); err == nil && filepath.IsLocal(rel) {
+		if rel, err := filepath.Rel(s.cfg.Dir, path); err == nil && filepath.IsLocal(rel) {
 			return nil // the write-intent hook will save it
 		}
 	}
@@ -159,6 +167,9 @@ func (s *Session) backupLocal(path string) error {
 }
 
 func (s *Session) saveVersion(src *os.File) error {
+	if err := checkBackupPath(src.Name(), false); err != nil {
+		return err
+	}
 	info, err := src.Stat()
 	if err != nil {
 		return err

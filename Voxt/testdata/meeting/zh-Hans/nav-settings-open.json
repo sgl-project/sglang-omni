@@ -2,124 +2,141 @@
   "name": "nav-settings-open",
   "kind": "shell-nav",
   "shell_nav": {
+    "footer": [
+      {
+        "path": "/settings",
+        "title": "设置",
+        "keys": "⌘,",
+        "selected": false
+      }
+    ],
     "groups": [
       {
         "id": "",
         "pages": [
           {
-            "path": "/home",
-            "title": "首页",
-            "keys": "⌘1",
-            "selected": false
-          },
-          {
-            "path": "/history",
-            "title": "历史",
-            "keys": "⌘2",
+            "path": "/dictionary",
+            "title": "上一步",
             "selected": false
           }
         ]
       },
       {
-        "id": "Features",
+        "id": "settings-general",
+        "pages": [
+          {
+            "path": "/settings/general",
+            "title": "通用",
+            "selected": true
+          },
+          {
+            "path": "/settings/shortcuts",
+            "title": "快捷键",
+            "selected": false
+          },
+          {
+            "path": "/settings/languages",
+            "title": "语言",
+            "selected": false
+          },
+          {
+            "path": "/settings/appearance",
+            "title": "外观",
+            "selected": false
+          }
+        ]
+      },
+      {
+        "id": "settings-transcribe",
         "title": "功能",
         "pages": [
           {
-            "path": "/transcribe",
+            "path": "/settings/transcribe",
             "title": "转录",
-            "keys": "⌘3",
             "selected": false
           },
           {
-            "path": "/translate",
+            "path": "/settings/translate",
             "title": "翻译",
-            "keys": "⌘4",
             "selected": false
           },
           {
-            "path": "/rewrite",
+            "path": "/settings/rewrite",
             "title": "改写",
-            "keys": "⌘5",
             "selected": false
           },
           {
-            "path": "/notes",
-            "title": "笔记",
-            "selected": false
-          },
-          {
-            "path": "/meetings",
+            "path": "/settings/meetings",
             "title": "会议",
             "selected": false
+          }
+        ]
+      },
+      {
+        "id": "settings-how-it-works",
+        "title": "ASR 与 LLM",
+        "pages": [
+          {
+            "path": "/settings/how-it-works",
+            "title": "工作原理",
+            "selected": false
           },
           {
-            "path": "/app-enhancement",
-            "title": "应用增强",
-            "keys": "⌘6",
+            "path": "/settings/audio",
+            "title": "麦克风与声音",
+            "selected": false
+          },
+          {
+            "path": "/settings/models",
+            "title": "模型",
+            "selected": false
+          },
+          {
+            "path": "/settings/app-enhancement",
+            "title": "应用规则",
+            "selected": false
+          },
+          {
+            "path": "/settings/experiments",
+            "title": "实验",
             "selected": false
           }
         ]
       },
       {
-        "id": "Resources",
-        "title": "资源",
+        "id": "settings-privacy",
+        "title": "你的数据",
         "pages": [
           {
-            "path": "/dictionary",
-            "title": "词典",
+            "path": "/settings/privacy",
+            "title": "隐私",
             "selected": false
           },
           {
-            "path": "/snippets",
-            "title": "片段",
+            "path": "/settings/storage",
+            "title": "历史与存储",
             "selected": false
           }
         ]
       },
       {
-        "id": "System",
-        "title": "系统",
+        "id": "settings-permissions",
+        "title": "这台 Mac",
         "pages": [
           {
-            "path": "/logs",
-            "title": "日志",
+            "path": "/settings/permissions",
+            "title": "权限",
             "selected": false
           },
           {
-            "path": "/settings",
-            "title": "设置",
+            "path": "/settings/about",
+            "title": "诊断与关于",
             "selected": false
           }
         ]
       }
     ],
     "current": "/dictionary",
-    "shortcut_pages": [
-      {
-        "path": "/home",
-        "num": 1
-      },
-      {
-        "path": "/history",
-        "num": 2
-      },
-      {
-        "path": "/transcribe",
-        "num": 3
-      },
-      {
-        "path": "/translate",
-        "num": 4
-      },
-      {
-        "path": "/rewrite",
-        "num": 5
-      },
-      {
-        "path": "/app-enhancement",
-        "num": 6
-      }
-    ],
     "settings": {
       "path": "/settings",
       "title": "设置",

@@ -9,9 +9,13 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from bench.memory_replay import ClippedTail
 from gateway import server
-from gateway.executor import Executor, Tabs
-from gateway.memory import FOLD_EVENTS, EventKind, SessionMemory
-from gateway.server import Gateway
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session import gateway as session_gateway
+from gateway.session import routing
+from gateway.session.gateway import Gateway
+from gateway.session.memory import FOLD_EVENTS, EventKind, SessionMemory
+from patching import patch_all
 
 RAW_LINE = {
     EventKind.INSTRUCTION: 'User: "{}"',
@@ -71,18 +75,40 @@ def random_history(seed: int, requests: int) -> History:
 
 @pytest.mark.parametrize("seed", range(5))
 def test_recent_events_read_exactly_as_the_plain_log_did(seed: int) -> None:
-    """The newest 16 events keep the wording the router prompt was written against, at every length of history."""
+    """The router keeps the newest events and recent user instructions at every history length."""
     history = random_history(seed, requests=12)
     for length in range(len(history) + 1):
         memory = replay(history[:length], budget_characters=100_000)
         lines = memory.lines()
         expected_tail = raw_lines(history[:length])[-16:]
-        # The router reads exactly what the 16-line log tail gave it.
-        assert memory.recent_lines() == expected_tail
+        # The router keeps earlier user instructions in addition to the log tail.
+        recent = memory.recent_lines()
+        assert recent[-16:] == expected_tail
+        earlier = [
+            line
+            for line in memory.lines()
+            if line.startswith(('User: "', "User dictated"))
+            and line not in expected_tail
+        ][-3:]
+        assert recent[:-16] == earlier
         if length <= 16:
             assert lines == expected_tail
         else:
             assert lines[-16:] == expected_tail
+
+
+def test_recent_lines_reserves_space_for_earlier_user_instructions() -> None:
+    """The router must still know Numbers is a spreadsheet after many steps."""
+    memory = SessionMemory(recent_events=4, budget_characters=100_000)
+    memory.record(EventKind.INSTRUCTION, "open Numbers and make an expense sheet")
+    memory.record(EventKind.INSTRUCTION, "enter the date in column A")
+    for index in range(10):
+        memory.record(EventKind.ACTION, f"click {index}")
+    recent = memory.recent_lines()
+    assert 'User: "open Numbers and make an expense sheet"' in recent
+    assert 'User: "enter the date in column A"' in recent
+    assert recent[-4:] == [f"  you: click {index}" for index in range(6, 10)]
+    assert 'User: "open Numbers and make an expense sheet"' in memory.lines()
 
 
 def test_reset_forgets_folded_and_recent_history() -> None:
@@ -168,6 +194,120 @@ def test_an_older_request_folds_to_its_instruction_and_outcome(
     ]
     lines = replay(request_events + newer_task, budget_characters=100_000).lines()
     assert lines[: len(folded_lines) + 1] == [*folded_lines, 'User: "newest request"']
+
+
+def test_clarification_straddles_a_fold_without_losing_or_repeating_the_question() -> (
+    None
+):
+    """The ninth event folds while the tenth is still in the router's window."""
+    history: History = [
+        (EventKind.INSTRUCTION, "Prepare a report"),
+        *[(EventKind.ACTION, "scroll") for _ in range(7)],
+        (EventKind.QUESTION, "Which day?"),
+        (EventKind.REPLY, "Friday"),
+        (EventKind.DIALOGUE, "Assistant: Checking"),
+        (EventKind.QUESTION, "Which city?"),
+        (EventKind.REPLY, "Paris"),
+        (EventKind.RESULT, "Ready"),
+        (EventKind.INSTRUCTION, "Fill the form"),
+        *[(EventKind.ACTION, "click") for _ in range(10)],
+    ]
+    memory = replay(history)
+    question = "  conversation: Question: Which day?"
+    reply = "  conversation: User reply: Friday"
+    assert reply in memory.recent_lines()
+    expected_tail = [kind.value.format(text) for kind, text in history][-16:]
+    assert memory.recent_lines()[-16:] == expected_tail
+    assert memory.lines().count(question) == memory.lines().count(reply) == 1
+    for _ in range(FOLD_EVENTS + 1):
+        memory.record(EventKind.ACTION, "click")
+    assert memory.lines()[:7] == [
+        'User: "Prepare a report"',
+        question,
+        reply,
+        "  conversation: Question: Which city?",
+        "  conversation: User reply: Paris",
+        "  you: 7 actions, done Ready",
+        'User: "Fill the form"',
+    ]
+    assert memory.recent_lines() == [
+        'User: "Prepare a report"',
+        'User: "Fill the form"',
+        *["  you: click"] * 16,
+    ]
+    memory.reset()
+    assert memory.lines() == []
+
+
+def test_an_unanswered_question_cannot_take_a_reply_from_a_later_request() -> None:
+    memory = replay(
+        [
+            (EventKind.INSTRUCTION, "Prepare the report"),
+            (EventKind.QUESTION, "Which day?"),
+            (EventKind.INTERRUPTION, "voice"),
+            (EventKind.INSTRUCTION, "Book a table"),
+            (EventKind.QUESTION, "Which city?"),
+            (EventKind.DIALOGUE, "Assistant speech interrupted"),
+            (EventKind.REPLY, "Paris"),
+            *[(EventKind.ACTION, "scroll") for _ in range(30)],
+        ]
+    )
+    assert memory.lines()[:5] == [
+        'User: "Prepare the report"',
+        "  (interrupted: voice)",
+        'User: "Book a table"',
+        "  conversation: Question: Which city?",
+        "  conversation: User reply: Paris",
+    ]
+
+
+def test_budget_drops_a_clarification_as_a_pair_before_its_instruction() -> None:
+    """A reply without the report or its question could be mistaken for a new preference."""
+    history: History = [
+        (EventKind.INSTRUCTION, "Report"),
+        (EventKind.QUESTION, "Which day?"),
+        (EventKind.REPLY, "Friday"),
+        (EventKind.INTERRUPTION, "voice"),
+        (EventKind.INSTRUCTION, "Other"),
+        (EventKind.ACTION, "click"),
+    ]
+    memory = replay(history, budget_characters=110)
+    assert memory.lines() == [
+        'User: "Report"',
+        "  (interrupted: voice)",
+        'User: "Other"',
+        "  you: click",
+    ]
+
+
+@pytest.mark.parametrize(
+    "question,reply", [("Q" * 2000, "Friday"), ("Which day?", "A" * 2000)]
+)
+def test_an_oversized_clarification_keeps_the_instruction(
+    question: str, reply: str
+) -> None:
+    """Neither half of a clarification makes sense without the other."""
+    memory = replay(
+        [
+            (EventKind.INSTRUCTION, "Report"),
+            (EventKind.QUESTION, question),
+            (EventKind.REPLY, reply),
+        ],
+        budget_characters=2000,
+    )
+    assert memory.lines() == ['User: "Report"']
+
+
+def test_clarification_does_not_outlive_an_oversized_request() -> None:
+    memory = replay(
+        [
+            (EventKind.INSTRUCTION, "x" * 2000),
+            (EventKind.QUESTION, "Which day?"),
+            (EventKind.REPLY, "Friday"),
+        ],
+        budget_characters=2000,
+    )
+    assert memory.lines() == []
 
 
 def test_a_folded_instruction_keeps_its_full_text() -> None:
@@ -371,8 +511,8 @@ def test_the_memory_is_cleared_when_the_last_client_disconnects(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The browser session outlives its clients: what one visitor said must not reach the prompts of the next."""
-    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
-    monkeypatch.setattr(server, "FRONT_WS", "")
+    monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
+    patch_all(monkeypatch, "session", "FRONT_WS", "")
 
     async def run() -> tuple[list[str], list[str]]:
         gateway = Gateway()
@@ -395,35 +535,51 @@ def test_the_memory_is_cleared_when_the_last_client_disconnects(
     assert after_the_last == []
 
 
-def test_the_executor_reads_the_session_memory_and_the_router_its_newest_events(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    "later_requests, interrupted", [(7, False), (8, False), (12, False), (8, True)]
+)
+def test_the_router_can_see_the_earlier_request_it_may_leave_out(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    later_requests: int,
+    interrupted: bool,
 ) -> None:
-    """A request older than the recent events reaches the executor; the routing call, which every request waits for, stays as small as before."""
+    """Eight finished requests push the email out of the last 16 events while it still fits in the session."""
     route = AsyncMock(return_value={"action": "look"})
     execute = AsyncMock(return_value=None)
-    monkeypatch.setattr(server, "route_request", route)
+    monkeypatch.setattr(routing, "route_request", route)
     monkeypatch.setattr(Executor, "run", execute)
-    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
+    monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
 
-    async def run() -> Gateway:
+    async def run() -> tuple[Gateway, list[str]]:
         gateway = Gateway()
-        gateway.tabs = Tabs([Mock()])
+        gateway.tabs = Tabs([Mock(title=AsyncMock(return_value=""))])
         gateway.memory.record(EventKind.INSTRUCTION, "my email is ada@example.com")
-        for step in range(30):
-            gateway.memory.record(EventKind.ACTION, f"click {step} 0 Field")
+        gateway.memory.record(EventKind.RESULT, "Remembered.")
+        for number in range(later_requests):
+            gateway.memory.record(EventKind.INSTRUCTION, f"open tab {number + 1}")
+            gateway.memory.record(EventKind.RESULT, "Opened.")
+        if interrupted:
+            gateway.memory.record(EventKind.INSTRUCTION, "read the page")
+            gateway.memory.record(EventKind.INTERRUPTION, "stopped")
+        session = gateway.memory.lines()
         gateway.start_text("fill the signup form", 0)
         await gateway.pending
         await gateway.http.aclose()
-        return gateway
+        return gateway, session
 
-    gateway = asyncio.run(run())
-    earlier_request = 'User: "my email is ada@example.com"'
-    assert route.await_args.args[4] == [
-        f"  you: click {step} 0 Field" for step in range(14, 30)
-    ]
+    gateway, session = asyncio.run(run())
+    assert session[0] == 'User: "my email is ada@example.com"'
+    if interrupted:
+        earlier = [line for line in session[:-16] if line.startswith('User: "')]
+        assert route.await_args.args[4] == [*earlier[-3:], *session[-16:]]
+    else:
+        assert route.await_args.args[4] == session
     session_context = execute.await_args.args[0].split("Session so far:\n")[1]
-    assert session_context.startswith(earlier_request)
+    assert session_context.startswith("\n".join(session))
     assert gateway.memory.lines()[-1] == 'User: "fill the signup form"'
-    assert gateway.samples["context_characters"] == [
-        len("\n".join(gateway.memory.lines()[:-1]))
-    ]
+    # After a stop even the speculative step gets the earlier requests.
+    characters = len("\n".join(session))
+    assert gateway.samples["context_characters"] == (
+        [characters] if interrupted else [0, characters]
+    )

@@ -165,7 +165,10 @@ func styleButton(c *context, b *node, primary bool) {
 		b.segment = true
 	}
 	b.Background(base).TextColor(fg)
-	if border.A > 0 {
+	if t.ButtonEdge.A > 0 && base.A > 0 {
+		// The border's room stays: a button is as tall with either look.
+		b.Padding(t.Space(1.5)+1, t.Space(3.5)+1).InsetShadow(0, 0.5, 0, 0, t.ButtonEdge).Shadow(0, 0.5, 1, 0, t.ButtonShadow)
+	} else if border.A > 0 {
 		b.Border(1, border)
 	}
 	b.styleFn = func(b *node) {
@@ -622,7 +625,12 @@ func corePopover(c *context, anchor *node, open *bool, fn func()) *node {
 // stylePanel gives the panel of a popup the theme's look.
 func stylePanel(c *context, panel *node) {
 	t := c.theme
-	panel.Margin(t.Space(1), 0, 0, 0).Padding(t.Space(1)).Radius(t.Radius+2).Background(t.Background).Border(1, t.Border)
+	panel.Margin(t.Space(1), 0, 0, 0).Padding(t.Space(1)).Radius(t.Radius + 2)
+	if t.Panel.A > 0 {
+		panel.Background(t.Panel).Border(0.5, t.PanelBorder).Shadow(0, 12, 36, 0, t.PanelShadow)
+		return
+	}
+	panel.Background(t.Background).Border(1, t.Border)
 	panel.Shadow(0, 6, 20, 0, RGBA(0, 0, 0, 0.18))
 }
 
@@ -632,10 +640,10 @@ func coreSelect(c *context, selected *string, options []string) *node {
 	sel := coreSelectBase(c, selected)
 	b := sel.Trigger
 	styleButton(c, b, false)
-	b.Justify(SpaceBetween).MinWidth(t.Space(35))
+	b.Justify(SpaceBetween).MinWidth(t.Space(35)).Padding(t.Space(1.5), t.Space(2.4), t.Space(1.5), t.Space(4))
 	b.Children(func() {
 		coreText(c, *selected).SingleLine()
-		chevron(c)
+		selectArrows(c)
 	})
 	sel.Popup(func(panel *node) {
 		stylePanel(c, panel)
@@ -651,6 +659,8 @@ func coreSelect(c *context, selected *string, options []string) *node {
 				for _, opt := range options {
 					item := sel.Item(opt).Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius)
 					switch {
+					case item.Highlighted() && t.Highlight.A > 0:
+						item.Background(t.Highlight)
 					case item.Highlighted():
 						item.Background(t.Accent).TextColor(t.AccentText)
 					case opt == *selected:
@@ -662,6 +672,18 @@ func coreSelect(c *context, selected *string, options []string) *node {
 		})
 	})
 	return b
+}
+
+// selectArrows draws a drop-down's arrows, up and down on the accent, as macOS does.
+func selectArrows(c *context) {
+	t := c.theme
+	coreBox(c).Size(t.Space(5.6), t.Space(6.4)).Radius(t.Space(1.6)).Background(t.Accent).Shrink(0).Draw(func(p *Painter, r Rect) {
+		var path Path
+		x, w := r.X+r.W/2, r.W*0.2
+		path.MoveTo(x-w, r.Y+r.H*0.41).LineTo(x, r.Y+r.H*0.25).LineTo(x+w, r.Y+r.H*0.41)
+		path.MoveTo(x-w, r.Y+r.H*0.59).LineTo(x, r.Y+r.H*0.75).LineTo(x+w, r.Y+r.H*0.59)
+		p.StrokePath(&path, t.Space(0.5), t.AccentText)
+	})
 }
 
 // chevron draws the arrow of a button opening something below it.

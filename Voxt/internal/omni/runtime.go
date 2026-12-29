@@ -26,9 +26,11 @@ const EnvRuntime = "VOXTNEW_OMNI_RUNTIME"
 // ServerBinary is the server's path in a runtime directory.
 const ServerBinary = "bin/qwen3_asr_server"
 
+// CPUBinary is the pure-CPU server's path in a runtime directory.
+const CPUBinary = "bin/cpu_asr_server"
+
 // Timeouts and limits of a Runtime (Config's zero values).
 const (
-	DefaultStartTimeout = 180 * time.Second // Voxt's: a cold first load compiles Metal kernels
 	DefaultIdleTimeout  = 10 * time.Minute
 	DefaultStallTimeout = 15 * time.Second
 	shutdownGrace       = 5 * time.Second
@@ -93,7 +95,7 @@ func Locate(exe string) (string, error) {
 		if p, ok := try(env); ok {
 			return p, nil
 		}
-		return "", fmt.Errorf("omni: %s=%s has no %s", EnvRuntime, env, ServerBinary)
+		return "", fmt.Errorf("omni: %s=%s has no %s or %s", EnvRuntime, env, ServerBinary, CPUBinary)
 	}
 	if exe != "" {
 		dir := filepath.Dir(exe)
@@ -109,14 +111,32 @@ func Locate(exe string) (string, error) {
 
 // runtimeBinary is the server binary in a runtime directory: with the
 // .exe Windows gives it, without it for the bundles and unpacked trees
-// that keep the plain name.
+// that keep the plain name. It prefers qwen3_asr_server and falls back
+// to cpu_asr_server for pure-CPU distributions.
 func runtimeBinary(dir string) (string, error) {
-	plain := filepath.Join(dir, ServerBinary)
-	fi, err := os.Stat(plain)
-	if runtime.GOOS != "windows" || (err == nil && fi.Mode().IsRegular()) {
-		return plain, err
+	if p, ok := resolveBinary(dir, ServerBinary); ok {
+		return p, nil
 	}
-	return filepath.Join(dir, ServerBinary+".exe"), nil
+	if p, ok := resolveBinary(dir, CPUBinary); ok {
+		return p, nil
+	}
+	plain := filepath.Join(dir, ServerBinary)
+	_, err := os.Stat(plain)
+	return plain, err
+}
+
+func resolveBinary(dir, rel string) (string, bool) {
+	plain := filepath.Join(dir, rel)
+	if fi, err := os.Stat(plain); err == nil && fi.Mode().IsRegular() {
+		return plain, true
+	}
+	if runtime.GOOS == "windows" {
+		win := plain + ".exe"
+		if fi, err := os.Stat(win); err == nil && fi.Mode().IsRegular() {
+			return win, true
+		}
+	}
+	return "", false
 }
 
 // Runtime supervises the servers: one per model, one speech model at a
@@ -134,6 +154,9 @@ type Runtime struct {
 	// draining are speech models' servers retired by a switch or an
 	// Unload, until they stopped: the next speech model starts after them.
 	draining []*server
+	// retiring are the servers a switch or an Unload retired, of any
+	// kind, until they stopped: Close stops them with the others.
+	retiring []*server
 	closed   bool
 
 	cacheLimitOnce  sync.Once
@@ -262,7 +285,10 @@ func (rt *Runtime) Close() {
 	rt.mu.Lock()
 	rt.closed = true
 	rt.draining = nil
-	all := make([]*server, 0, len(rt.servers))
+	// A retired server still in use (a dictation's Final, a meeting's
+	// Hold) is off the map but runs until its last lease ends.
+	all := append(make([]*server, 0, len(rt.servers)+len(rt.retiring)), rt.retiring...)
+	rt.retiring = nil
 	for k, s := range rt.servers {
 		all = append(all, s)
 		delete(rt.servers, k)
@@ -313,6 +339,15 @@ func (rt *Runtime) drain(retired []*server) {
 		}
 	}
 	rt.draining = kept
+	var retiring []*server
+	for _, o := range append(rt.retiring, retired...) {
+		select {
+		case <-o.stopped:
+		default:
+			retiring = append(retiring, o)
+		}
+	}
+	rt.retiring = retiring
 }
 
 // Running lists the ids of the models whose servers run now (for the
@@ -374,15 +409,13 @@ func (rt *Runtime) Warm(spec Spec, dir, draft string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), rt.cfg.StartTimeout+time.Second)
 		defer cancel()
-		l, err := s.acquire(ctx)
+		err := s.load(ctx)
 		if errors.Is(err, errRetired) {
 			rt.logf("info", "stopped warming %s: %v", spec.ID, err)
 			return
 		}
 		if err != nil {
 			rt.logf("warning", "warming %s: %v", spec.ID, err)
-			return
 		}
-		l.release()
 	}()
 }

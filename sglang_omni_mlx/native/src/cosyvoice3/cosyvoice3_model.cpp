@@ -1047,7 +1047,10 @@ public:
       return mx::astype(mx::argmax(row), mx::int32);
     } else {
     }
-    const mx::array scaled = mx::divide(row, mx::array(options_.temperature));
+    // Note (XXXXRT666): centered, as a low temperature gives the scores a
+    // shared offset that rounds the Gumbel noise away.
+    const mx::array scores = mx::divide(row, mx::array(options_.temperature));
+    const mx::array scaled = mx::subtract(scores, mx::max(scores));
     // Note (Jiaxin Deng): top-k and top-p both cut the sorted probabilities
     // of the whole row, as the CUDA sampler does.
     const mx::array order = mx::argsort(mx::negative(scaled));
@@ -1268,11 +1271,10 @@ DecodeWithDraft(const CosyVoice3DSparkDraft &draft, PlainDecoding &plain,
       mx::eval({proposal->first, verified.accepted, verified.tokens});
       const int32_t *proposed = proposal->first.data<int32_t>();
       const bool *accepted = verified.accepted.data<bool>();
-      while (accepted_count < proposal_count && accepted[accepted_count]) {
+      while (!finished && accepted_count < proposal_count &&
+             accepted[accepted_count]) {
+        commit(proposed[accepted_count]);
         ++accepted_count;
-      }
-      for (int i = 0; i < accepted_count && !finished; ++i) {
-        commit(proposed[i]);
       }
       if (!finished) {
         anchor_id = verified.tokens.data<int32_t>()[accepted_count];

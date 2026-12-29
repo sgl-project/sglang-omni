@@ -29,6 +29,22 @@ final class MicWatchTests: XCTestCase {
     }
 }
 
+final class PresentingTests: XCTestCase {
+    func testAWindowFillsItsScreen() {
+        let screens = [CGRect(x: 0, y: 0, width: 1512, height: 982), CGRect(x: 1512, y: 0, width: 1920, height: 1080)]
+        XCTAssertTrue(fillsScreen(CGRect(x: 1512, y: 0, width: 1920, height: 1080), screens: screens))
+        XCTAssertFalse(fillsScreen(CGRect(x: 0, y: 33, width: 1512, height: 949), screens: screens), "a window under the menu bar")
+    }
+
+    func testSoundIsAChange() {
+        let w = MicWatch()
+        w.set(true, at: MicUsers(playing: []))
+        let video = MicUsers(playing: [App(pid: 9, bundleId: "com.google.Chrome.helper", name: nil)])
+        XCTAssertEqual(w.changed(video), video)
+        XCTAssertNil(w.changed(video))
+    }
+}
+
 final class MicHostTests: XCTestCase {
     /// A KERN_PROCARGS2 buffer as Zoom's meeting process has it.
     func testServedPIDFromTheArguments() {

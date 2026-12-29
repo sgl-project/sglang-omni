@@ -98,13 +98,13 @@ func newLinesPill(c *ui.Context, o *logListView, lines []logLineViewState) {
 	// pointer through to the lines beside it.
 	ui.Row(c).Absolute().Top(px(t, 8)).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
 		b := ui.ButtonBase(c.Key("logs-new-lines")).Padding(px(t, 4), px(t, 10)).Gap(px(t, 4)).AlignItems(ui.Center).
-			Radius(px(t, 12)).Background(k.Ink).Label(label).Tooltip(i18n.T("Show the newest lines"))
+			Radius(px(t, 12)).Background(k.Accent).Label(label).Tooltip(i18n.T("Show the newest lines"))
 		if b.Hovered() {
-			b.Background(k.InkHover)
+			b.Background(k.AccentHover)
 		}
 		b.Children(func() {
-			ui.Icon(c, icons.AltArrowUp.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.OnInk)
-			ui.Text(c, label).FontSize(px(t, fsMicro)).FontWeight(600).TextColor(k.OnInk).SingleLine()
+			ui.Icon(c, icons.AltArrowUp.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.OnAccent)
+			ui.Text(c, label).FontSize(px(t, fsMicro)).FontWeight(600).TextColor(k.OnAccent).SingleLine()
 		})
 		if b.Clicked() {
 			o.list.ScrollTo(0, ui.Start)

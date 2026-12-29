@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"testing"
 	"time"
 
@@ -10,16 +9,15 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
 
-// TestWaveformGlides: while it moves, the recording pill's waveform draws
-// the bars it is given at the time of the frame it paints (the levels
-// played out, overlayWave) rather than the snapshot's own, and asks for a
-// frame at every refresh; a recording's levels reach the player with their
-// count.
+// TestWaveformGlides: the recording pill's thin line (it took the
+// waveform's place) sways while nothing is heard yet, asking for a frame
+// at every refresh, and asks for none without motion; a recording's levels reach the player with
+// their count (the Ask card's waveform still draws them).
 func TestWaveformGlides(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	now := time.Now()
 	a.prefs.Overlay.LiveLines = false
-	recording := session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now}
+	recording := session.Snapshot{State: session.Recording, StartedAt: now}
 	snap(a, recording)
 	var animation sessionOverlayAnimation
 	tt := hudTester(func(context *ui.Context) {
@@ -28,30 +26,16 @@ func TestWaveformGlides(t *testing.T) {
 			sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui}, animation,
 			a.postSessionOverlayMeasurements, func() { a.ov.reveal = false })
 	}, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
-	draw := func(levels []float64, gliding func(time.Time) layout.Wave) []byte {
-		recording.Levels, recording.LevelCount = levels, len(levels)
-		snap(a, recording)
-		animation = sessionOverlayAnimation{Motion: true, Phase: 1, Wave: gliding}
-		tt.Frame()
-		return bytes.Clone(tt.Image().Pix)
-	}
-	flat := draw(nil, nil)
+	tt.Frame()
 	if tt.FramePending() {
-		t.Error("the stepping waveform asked for a frame at every refresh")
+		t.Error("the still line asked for a frame at every refresh")
 	}
-	own := draw(wave(), nil)
-	bars := layout.WaveBars(wave())
-	var asked time.Time
-	glide := draw(nil, func(at time.Time) layout.Wave { asked = at; return bars })
+	animation = sessionOverlayAnimation{Motion: true, Phase: 1}
+	tt.Frame()
 	if !tt.FramePending() {
-		t.Error("the gliding waveform did not ask for the next refresh's frame")
+		t.Error("the moving line did not ask for the next refresh's frame")
 	}
-	if bytes.Equal(glide, flat) || !bytes.Equal(glide, own) {
-		t.Error("the pill did not draw the bars it was given")
-	}
-	if !asked.Equal(tt.Now()) {
-		t.Errorf("the bars were asked for at %v, not at the frame's time %v", asked, tt.Now())
-	}
+	bars := layout.WaveBars(wave())
 
 	// The levels reach the player as they come: played out, it shows them.
 	recording.Levels, recording.LevelCount = wave(), 400

@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lessons</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  :root { --accent: #1f7a5c; }
+  .shell { display: grid; grid-template-columns: 824px 1fr; gap: 24px; padding: 20px 24px; }
+  .left { position: sticky; top: 76px; align-self: start; }
+  #screen { position: relative; height: 440px; border-radius: 12px 12px 0 0; background: linear-gradient(150deg, #2c5a4a, #12241e); color: #fff; overflow: hidden; cursor: pointer; }
+  #screen .number { position: absolute; top: 28px; left: 32px; opacity: .75; }
+  #screen .title { position: absolute; top: 56px; left: 32px; font-size: 30px; font-weight: 600; }
+  #big { position: absolute; top: 180px; left: 372px; width: 80px; height: 80px; border-radius: 50%; background: #0009; font-size: 32px; line-height: 80px; text-align: center; }
+  #captions { position: absolute; bottom: 22px; left: 0; right: 0; text-align: center; white-space: pre-line; line-height: 1.35; }
+  #captions span { padding: 2px 10px; background: #000b; box-decoration-break: clone; }
+  .controls { padding: 10px 16px 12px; border-radius: 0 0 12px 12px; background: #16201c; color: #fff; }
+  #seek { display: block; width: 100%; }
+  .buttons { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+  .buttons button { min-width: 42px; height: 36px; padding: 0 8px; border: 0; border-radius: 8px; background: none; }
+  .buttons button[aria-pressed=true] { background: #1f7a5c; }
+  .buttons svg { display: block; margin: auto; fill: currentColor; }
+  #volume { width: 180px; }
+  #clock { margin: 0 auto 0 12px; }
+  #menu { position: absolute; right: 14px; bottom: 12px; width: 288px; padding: 8px; border-radius: 12px; background: #1b2521f5; border: 1px solid #ffffff30; cursor: default; }
+  #menu button { display: flex; justify-content: space-between; width: 100%; padding: 8px 14px; border: 0; border-radius: 8px; background: none; text-align: left; }
+  #menu button.back { font-weight: 600; border-bottom: 1px solid #ffffff30; border-radius: 0; }
+  #menu span { opacity: .75; }
+  .below { margin-top: 16px; }
+  #parts { display: flex; gap: 10px; margin-top: 10px; }
+  #parts button { flex: 1; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; text-align: left; }
+  #parts button.on { border-color: var(--accent); }
+  #parts small { display: block; color: var(--accent); }
+  .auto { display: flex; align-items: center; justify-content: space-between; height: 44px; }
+  #list button { display: flex; align-items: center; gap: 14px; width: 100%; height: 66px; margin-bottom: 6px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: #fff; text-align: left; white-space: normal; line-height: 1.3; }
+  #list button.on { border-color: var(--accent); background: #e6f3ee; font-weight: 600; }
+  #list small { color: var(--soft); font-weight: 400; }
+  #list small:last-child { margin-left: auto; }
+</style>
+</head>
+<body>
+<header class="bar"><b id="course"></b></header>
+<div class="shell">
+  <div class="left">
+    <div id="screen">
+      <div class="number"></div><div class="title"></div><div id="big">▶</div><div id="captions"><span></span></div>
+      <div id="menu"></div>
+    </div>
+    <div class="controls">
+      <input type="range" id="seek" min="0" step="5">
+      <div class="buttons">
+        <button id="previous"><svg width="20" height="20" viewBox="0 0 20 20"><path d="M3 3h3v14H3zM17 3v14L7 10z"/></svg></button>
+        <button id="play"><svg width="20" height="20" viewBox="0 0 20 20"><path></path></svg></button>
+        <button id="next"><svg width="20" height="20" viewBox="0 0 20 20"><path d="M14 3h3v14h-3zM3 3v14l10-7z"/></svg></button>
+        <button id="mute"><svg width="22" height="20" viewBox="0 0 22 20"><path></path></svg></button>
+        <input type="range" id="volume" min="0" max="100" step="5"><output id="loudness"></output>
+        <span id="clock"></span>
+        <button id="cc">CC</button>
+        <button id="gear"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.6 7.6 0 0 0 1.7-1l2.4 1 2-3.4zM13 15.2a3.2 3.2 0 1 1 0-6.4 3.2 3.2 0 0 1 0 6.4z"/></svg></button>
+      </div>
+    </div>
+    <div class="below"><h2 id="name"></h2><div id="parts"></div></div>
+  </div>
+  <div>
+    <h2 data-say="Lessons|课程目录"></h2>
+    <label class="auto"><span data-say="Play the next one automatically|自动播放下一节"></span><input type="checkbox" role="switch" id="autoplay"></label>
+    <div id="list"></div>
+  </div>
+</div>
+<script src="ui.js"></script>
+<script>
+const LESSONS = {
+  en: [
+    ["Getting to know your soil", 780], ["Tools worth buying", 615], ["Starting seeds indoors", 1120], ["Building a raised bed", 1385],
+    ["When to water", 720], ["Tomatoes from seed to table", 1650], ["Herbs on a windowsill", 540], ["Feeding without chemicals", 905],
+    ["Keeping slugs away", 660], ["Pruning roses", 1010], ["Compost in ninety days", 1240],
+    ["Saving your own seeds", 835], ["Putting the garden to bed", 970],
+  ],
+  zh: [
+    ["认识厨房里的刀", 720], ["怎么挑新鲜的鱼", 840], ["红烧肉慢炖版", 1560], ["清炒时蔬", 480],
+    ["番茄炒蛋", 540], ["家常豆腐", 780], ["可乐鸡翅", 900], ["一锅好米饭", 660],
+    ["酱油炒饭", 720], ["粒粒分明的蛋炒饭", 960], ["手擀面", 1380], ["葱油拌面", 600], ["白菜猪肉饺子", 1740],
+  ],
+}[LANGUAGE];
+const PARTS = [
+  ["Welcome|开场", 0], ["What you need|准备食材", .1], ["Step by step|下锅翻炒", .3], ["Common mistakes|常见错误", .7], ["Recap|小结", .9],
+];
+const LINES = {
+  English: "Give the roots a good soak before you plant.", Spanish: "Moja bien las raíces antes de plantar.",
+  中文: "先把食材准备好，再开火。", 英文: "Have everything ready before you turn on the heat.",
+};
+LINES["English and Spanish"] = `${LINES.English}\n${LINES.Spanish}`;
+LINES.中英双语 = `${LINES.中文}\n${LINES.英文}`;
+const MENU = {
+  speed: ["Playback speed|播放速度", ["0.5x|0.5 倍", "0.75x|0.75 倍", "Normal|正常", "1.25x|1.25 倍", "1.5x|1.5 倍", "2x|2 倍"]],
+  captions: ["Captions|字幕", ["Off|关闭", "English|中文", "Spanish|英文", "English and Spanish|中英双语"]],
+  captionSize: ["Caption size|字幕大小", ["Small|小", "Medium|中", "Large|大", "Extra large|特大"]],
+  quality: ["Picture quality|清晰度", ["Auto|自动", "1080p", "720p", "480p"]],
+};
+const OFF = say("Off|关闭");
+const SIZES = {[say("Small|小")]: 15, [say("Medium|中")]: 19, [say("Large|大")]: 25, [say("Extra large|特大")]: 32};
+const PLAY = "M4 2v16l13-8z", PAUSE = "M4 2h4v16H4zM12 2h4v16h-4z";
+const LOUD = "M2 7h4l5-4v14l-5-4H2zM14 6a5 5 0 0 1 0 8zM16 3a9 9 0 0 1 0 14l-1-1a8 8 0 0 0 0-12z";
+const MUTED = "M2 7h4l5-4v14l-5-4H2zM14 7l1-1 6 7-1 1zM20 6l1 1-6 7-1-1z";
+// Note (Jiaxin Deng): the time stands still while playing; a page that moves by itself is never the same twice.
+const state = {
+  lesson: 3, time: 250, playing: false, volume: 70, muted: false, autoplay: true,
+  speed: say("Normal|正常"), captions: OFF, captionSize: say("Medium|中"), quality: say("Auto|自动"),
+};
+const start = {...state};
+let menu = "";
+
+function appState() {
+  return {changed: differences(start, state), menu};
+}
+
+const clock = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+const length = () => LESSONS[state.lesson - 1][1];
+const partStart = share => Math.round(length() * share / 5) * 5;
+
+function set(changes) {
+  Object.assign(state, changes);
+  draw();
+}
+
+function go(lesson) {
+  if (lesson >= 1 && lesson <= LESSONS.length) set({lesson, time: 0, playing: true});
+}
+
+function openMenu(level) {
+  menu = level;
+  drawMenu();
+}
+
+function drawMenu() {
+  const line = (left, right, act, className = "") => {
+    const button = make("button", {className}, left, make("span", {textContent: right}));
+    button.onclick = act;
+    return button;
+  };
+  find("menu").hidden = !menu;
+  if (menu === "top") {
+    find("menu").replaceChildren(...Object.entries(MENU).map(([key, [title]]) => line(say(title), `${state[key]} ›`, () => openMenu(key))));
+  } else if (menu) {
+    const [title, choices] = MENU[menu];
+    find("menu").replaceChildren(line(`‹ ${say(title)}`, "", () => openMenu("top"), "back"), ...choices.map(say).map(choice =>
+      line(choice, choice === state[menu] ? "✓" : "", () => { const key = menu; menu = "top"; set({[key]: choice}); })));
+  }
+}
+
+function drawTime() {
+  find("seek").value = state.time;
+  find("clock").textContent = `${clock(state.time)} / ${clock(length())}`;
+  const now = PARTS.findLastIndex(([, share]) => partStart(share) <= state.time);
+  [...find("parts").children].forEach((part, i) => part.classList.toggle("on", i === now));
+}
+
+function draw() {
+  const [title] = LESSONS[state.lesson - 1];
+  const number = LANGUAGE === "zh" ? `第 ${state.lesson} 节` : `Lesson ${state.lesson}`;
+  document.querySelector(".number").textContent = `${number} · ${state.playing ? say("Playing|正在播放") : say("Paused|已暂停")}`;
+  document.querySelector(".title").textContent = find("name").textContent = title;
+  find("big").hidden = state.playing;
+  find("play").querySelector("path").setAttribute("d", state.playing ? PAUSE : PLAY);
+  find("play").ariaLabel = state.playing ? say("Pause|暂停") : say("Play|播放");
+  find("mute").querySelector("path").setAttribute("d", state.muted ? MUTED : LOUD);
+  find("volume").value = state.volume;
+  find("loudness").textContent = `${state.volume}%`;
+  find("cc").ariaPressed = state.captions !== OFF;
+  find("captions").hidden = state.captions === OFF;
+  find("captions").firstChild.textContent = LINES[state.captions] || "";
+  find("captions").style.fontSize = `${SIZES[state.captionSize]}px`;
+  find("autoplay").checked = state.autoplay;
+  find("seek").max = length();
+  find("parts").replaceChildren(...PARTS.map(([name, share]) =>
+    make("button", {onclick: () => set({time: partStart(share)})}, say(name), make("small", {textContent: clock(partStart(share))}))));
+  find("list").replaceChildren(...LESSONS.map(([name, seconds], i) => make("button", {
+    className: i + 1 === state.lesson ? "on" : "", onclick: () => go(i + 1),
+  }, make("small", {textContent: i + 1}), name, make("small", {textContent: clock(seconds)}))));
+  drawTime();
+  drawMenu();
+}
+
+find("previous").onclick = () => go(state.lesson - 1);
+find("next").onclick = () => go(state.lesson + 1);
+find("play").onclick = () => set({playing: !state.playing});
+// Note (Jiaxin Deng): people close the menu by clicking the picture, and do not mean to start or stop the video then.
+find("screen").onclick = () => menu ? openMenu("") : set({playing: !state.playing});
+// Note (Jiaxin Deng): a choice redraws the menu, and its click would then count as one on the picture behind.
+find("menu").onclick = event => event.stopPropagation();
+find("mute").onclick = () => set({muted: !state.muted});
+find("cc").onclick = () => set({captions: state.captions === OFF ? say("English|中文") : OFF});
+find("gear").onclick = () => openMenu(menu ? "" : "top");
+addEventListener("keydown", event => { if (event.key === "Escape") openMenu(""); });
+find("autoplay").onchange = () => set({autoplay: find("autoplay").checked});
+find("seek").oninput = () => { state.time = +find("seek").value; drawTime(); };
+find("volume").oninput = () => { state.volume = +find("volume").value; find("loudness").textContent = `${state.volume}%`; };
+
+openPage("Garden Basics|家常菜课堂");
+find("course").textContent = document.title;
+const LABELS = {
+  previous: "Previous lesson|上一节", next: "Next lesson|下一节", seek: "Position|播放进度", mute: "Mute|静音", volume: "Volume|音量",
+  cc: "Captions|字幕", gear: "Player settings|播放设置",
+};
+for (const [id, label] of Object.entries(LABELS)) find(id).ariaLabel = say(label);
+draw();
+</script>
+</body>
+</html>

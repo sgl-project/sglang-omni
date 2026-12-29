@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
@@ -33,30 +32,63 @@ func taskModelOf(p settings.Provider) (settings.TaskModel, bool) {
 	return settings.TaskModel{Provider: p.ID, BaseURL: pr.BaseURL, Model: pr.DefaultModel}, true
 }
 
+func officialTaskFlash(m settings.TaskModel) bool {
+	official, _ := llm.LookupPreset(taskKeyProvider)
+	return m.Provider == taskKeyProvider && m.BaseURL == official.BaseURL && (m.Model == "deepseek-flash" || m.Model == "deepseek-v4-flash")
+}
+
 func taskModelLabel(m settings.TaskModel) string {
-	if m.Provider == "" {
-		return "DeepSeek · " + harness.TaskModel
+	if m.Provider == "" || officialTaskFlash(m) {
+		return "DeepSeek"
 	}
-	name := setupName(local.LLM, settings.Provider{ID: m.Provider, Model: m.Model})
-	if m.Provider == taskKeyProvider && m.Model == harness.TaskModel {
+	name := setupName(local.LLM, settings.Provider{ID: m.Provider, Model: m.Model, Endpoint: m.BaseURL})
+	if m.Provider == taskKeyProvider {
 		// The built-in route and the saved setup can share a name.
-		return i18n.T("%s · Configured", name)
+		return i18n.T("%s (configured)", name)
 	}
 	return name
 }
 
 const addTaskModel = "add-model"
 
+// taskModelDisplayLabel is taskModelLabel with the endpoint host appended
+// when two ready models share the same display name.
+func (a *app) taskModelDisplayLabel(m settings.TaskModel) string {
+	label := taskModelLabel(m)
+	if m.Provider == "" {
+		return label
+	}
+	count := 0
+	for _, p := range providers.Ready(a.prefs, func(id string) bool { return a.hasKey(local.LLM, id) }) {
+		if other, ok := taskModelOf(p); ok && taskModelLabel(other) == label {
+			count++
+		}
+	}
+	if count > 1 && llm.IsCustom(m.Provider) {
+		if host := customServiceEndpointHost(settings.Provider{ID: m.Provider, Endpoint: m.BaseURL}); host != "" {
+			return label + " @ " + host
+		}
+	}
+	return label
+}
+
 func (a *app) taskModelOptions(firstRun bool) []settingsLanguageViewState {
 	label := taskModelLabel(settings.TaskModel{})
 	if firstRun {
-		label = i18n.T("DeepSeek · Add API key…")
+		label = i18n.T("DeepSeek, add API key…")
 	}
 	options := []settingsLanguageViewState{{Label: label}}
 	ready := providers.Ready(a.prefs, func(id string) bool { return a.hasKey(local.LLM, id) })
 	for _, p := range ready {
 		if m, ok := taskModelOf(p); ok {
-			options = append(options, settingsLanguageViewState{Code: p.ID, Label: taskModelLabel(m)})
+			// Keep the selected binding while showing just one official Flash entry.
+			if officialTaskFlash(m) && !firstRun {
+				if a.prefs.Features.TaskModel == m {
+					options[0].Code = p.ID
+				}
+				continue
+			}
+			options = append(options, settingsLanguageViewState{Code: p.ID, Label: a.taskModelDisplayLabel(m)})
 		}
 	}
 	return options
@@ -109,9 +141,12 @@ func (a *app) taskModelInput(in *tasksViewStateInput) {
 	in.ModelProblem = a.taskModelProblem(a.task(in.To))
 	if m := a.prefs.Features.TaskModel; m.Provider != "" {
 		in.Model, in.Address = m.Model, m.BaseURL
+		if officialTaskFlash(m) {
+			in.Model = "deepseek-flash"
+		}
 	}
 	if in.To == "" && !in.Missing && in.ModelProblem == nil && !a.tasksBusy() {
-		in.ModelLabel = taskModelLabel(a.prefs.Features.TaskModel)
+		in.ModelLabel = a.taskModelDisplayLabel(a.prefs.Features.TaskModel)
 		in.Models = append(a.taskModelOptions(in.NoKey && in.Model == ""), settingsLanguageViewState{Code: addTaskModel, Label: i18n.T("Add another model…")})
 	}
 }
@@ -133,14 +168,14 @@ func (a *app) taskModelProblem(item *taskItem) *taskFixViewState {
 		if available, ok := a.selectableTaskModel(item.model.Provider); !ok || available != item.model {
 			return &taskFixViewState{Text: i18n.T("The original model is no longer available. Start a new task instead."), Warn: true, Progress: -1}
 		}
-		message = i18n.T("To continue this task, switch back to %s in Settings → Tasks.", taskModelLabel(item.model))
+		message = i18n.T("To continue this task, switch back to %s in Settings › General.", taskModelLabel(item.model))
 		if item.model.BaseURL != "" {
 			message += " " + item.model.BaseURL
 		}
 	case model.Provider != "":
 		p, exists := providers.Setup(a.prefs, model.Provider)
 		if current, ok := taskModelOf(p); !exists || !ok || current != model {
-			message = i18n.T("The selected model or address changed. Choose a model again in Settings → Tasks.")
+			message = i18n.T("The selected model or address changed. Choose a model again in Settings › General.")
 		}
 	default:
 		// The official route shares llm.deepseek with Language models.
@@ -149,7 +184,7 @@ func (a *app) taskModelProblem(item *taskItem) *taskFixViewState {
 			pr, err := providers.Config(p).Resolve()
 			official, _ := llm.LookupPreset(taskKeyProvider)
 			if err != nil || pr.BaseURL != official.BaseURL {
-				message = i18n.T("DeepSeek uses a custom address. Choose that model in Settings → Tasks or restore the official address in Language models.")
+				message = i18n.T("DeepSeek uses a custom address. Choose that model in Settings › General or restore the official address in Models.")
 			}
 		}
 	}
