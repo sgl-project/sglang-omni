@@ -28,6 +28,10 @@ from sglang_omni.models.nemotron_transcribe.sglang_model import (
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
+from sglang_omni.scheduling.stage_kv_budget import (
+    consume_stage_kv_cache_bytes,
+    stage_kv_cache_budget,
+)
 
 CONTEXT_LENGTH = 4096
 EXPERTS = 16
@@ -118,6 +122,47 @@ def reference_routed_output(
                 moe.experts.w2_weight[expert].float() @ activations
             )
     return outputs
+
+
+@pytest.mark.parametrize(
+    ("platform", "overrides", "expected_tokens"),
+    [
+        (CPUOmniPlatform(), {"max_running_requests": 64}, 64 * CONTEXT_LENGTH),
+        (CPUOmniPlatform(), {"max_running_requests": 3}, 3 * CONTEXT_LENGTH),
+        (
+            CPUOmniPlatform(),
+            {"max_running_requests": 64, "max_total_tokens": 1024},
+            1024,
+        ),
+        (CUDAOmniPlatform(), {"max_running_requests": 64}, None),
+        (XPUOmniPlatform(), {"max_running_requests": 64}, None),
+    ],
+    ids=["cpu-default", "cpu-fewer-requests", "cpu-token-budget", "cuda", "xpu"],
+)
+def test_cpu_kv_pool_holds_a_full_context_per_running_request(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: CPUOmniPlatform | CUDAOmniPlatform | XPUOmniPlatform,
+    overrides: dict[str, object],
+    expected_tokens: int | None,
+) -> None:
+    monkeypatch.setattr(engine_builder, "current_platform", platform)
+
+    make_builder().adjust_overrides(overrides)
+
+    assert overrides.get("max_total_tokens") == expected_tokens
+
+
+def test_cpu_kv_pool_cap_yields_to_a_byte_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(engine_builder, "current_platform", CPUOmniPlatform())
+    overrides: dict[str, object] = {"max_running_requests": 64}
+
+    with stage_kv_cache_budget("asr", 2 * 1024**3):
+        make_builder().adjust_overrides(overrides)
+        consume_stage_kv_cache_bytes()
+
+    assert overrides == {"max_running_requests": 64}
 
 
 @pytest.mark.parametrize(

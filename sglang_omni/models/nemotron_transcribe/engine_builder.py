@@ -66,6 +66,7 @@ from sglang_omni.scheduling.engine_factory import (
 )
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
 if current_platform.is_cpu():
     from sglang_omni.kernels.cpu_mamba2 import CPUMamba2Backend
@@ -223,6 +224,17 @@ class NemotronTranscribeEngineBuilder(AsrEngineBuilder[NemotronTranscribeRequest
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         algorithm = overrides.get("speculative_algorithm")
         if algorithm is None:
+            if (
+                current_platform.is_cpu()
+                and overrides.get("max_total_tokens") is None
+                and peek_stage_kv_cache_bytes() is None
+            ):
+                # The CPU KV pool is otherwise sized from host RAM.
+                overrides["max_total_tokens"] = (
+                    overrides["max_running_requests"] * self.context_length
+                )
+            else:
+                pass
             return
         elif not isinstance(algorithm, str) or algorithm.upper() not in MTP_ALGORITHMS:
             raise ValueError(
