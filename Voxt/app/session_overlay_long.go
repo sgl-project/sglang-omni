@@ -36,9 +36,12 @@ func longResult(text, font string) bool {
 
 // longResults remembers what the card's texts measured, by font and text.
 type longResults struct {
-	long   map[[2]string]bool
-	id     string // the card that is long
-	source struct {
+	long    map[[2]string]bool
+	id      string // the card that is long
+	rev     uint64 // the session revision last laid out
+	writing bool   // that revision was being written
+	result  string // the written card whose result keeps its size at rev
+	source  struct {
 		text, font string
 		lines      int
 	}
@@ -59,10 +62,19 @@ func (l *longResults) is(text, font string) bool {
 
 // syncLongResult says whether card's result is long, and what a long
 // translation was made from. A card being written, and a conversation,
-// stay long once they are.
+// stay long once they are. The result of a written card keeps that size too.
 func (a *app) syncLongResult(card *sessionCardViewState, input sessionCardProjectionInput) {
 	font, l := settings.ResolveFont(a.prefs.Appearance.Font), &a.ov.long
-	long := (sessionCardGrowing(card) || card.Conversation) && l.id != "" && l.id == card.ID
+	growing := sessionCardGrowing(card) || card.Conversation
+	if input.Snapshot.Rev != l.rev {
+		l.result = ""
+		if l.writing && !growing && l.id != "" && l.id == card.ID {
+			l.result = card.ID // the result arrives: do not resize the card under the reader
+		}
+		l.rev, l.writing = input.Snapshot.Rev, growing
+	}
+	long := growing && l.id != "" && l.id == card.ID
+	long = long || l.result != "" && l.result == card.ID
 	if !card.Failed && !card.Empty {
 		for index := 0; index < sessionCardBlockCount(card) && !long; index++ {
 			block := sessionCardBlockAt(card, index)

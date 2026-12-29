@@ -41,7 +41,7 @@ func taskModelLabel(m settings.TaskModel) string {
 	if m.Provider == "" || officialTaskFlash(m) {
 		return "DeepSeek"
 	}
-	name := setupName(local.LLM, settings.Provider{ID: m.Provider, Model: m.Model})
+	name := setupName(local.LLM, settings.Provider{ID: m.Provider, Model: m.Model, Endpoint: m.BaseURL})
 	if m.Provider == taskKeyProvider {
 		// The built-in route and the saved setup can share a name.
 		return i18n.T("%s (configured)", name)
@@ -50,6 +50,27 @@ func taskModelLabel(m settings.TaskModel) string {
 }
 
 const addTaskModel = "add-model"
+
+// taskModelDisplayLabel is taskModelLabel with the endpoint host appended
+// when two ready models share the same display name.
+func (a *app) taskModelDisplayLabel(m settings.TaskModel) string {
+	label := taskModelLabel(m)
+	if m.Provider == "" {
+		return label
+	}
+	count := 0
+	for _, p := range providers.Ready(a.prefs, func(id string) bool { return a.hasKey(local.LLM, id) }) {
+		if other, ok := taskModelOf(p); ok && taskModelLabel(other) == label {
+			count++
+		}
+	}
+	if count > 1 && llm.IsCustom(m.Provider) {
+		if host := customServiceEndpointHost(settings.Provider{ID: m.Provider, Endpoint: m.BaseURL}); host != "" {
+			return label + " @ " + host
+		}
+	}
+	return label
+}
 
 func (a *app) taskModelOptions(firstRun bool) []settingsLanguageViewState {
 	label := taskModelLabel(settings.TaskModel{})
@@ -67,7 +88,7 @@ func (a *app) taskModelOptions(firstRun bool) []settingsLanguageViewState {
 				}
 				continue
 			}
-			options = append(options, settingsLanguageViewState{Code: p.ID, Label: taskModelLabel(m)})
+			options = append(options, settingsLanguageViewState{Code: p.ID, Label: a.taskModelDisplayLabel(m)})
 		}
 	}
 	return options
@@ -125,7 +146,7 @@ func (a *app) taskModelInput(in *tasksViewStateInput) {
 		}
 	}
 	if in.To == "" && !in.Missing && in.ModelProblem == nil && !a.tasksBusy() {
-		in.ModelLabel = taskModelLabel(a.prefs.Features.TaskModel)
+		in.ModelLabel = a.taskModelDisplayLabel(a.prefs.Features.TaskModel)
 		in.Models = append(a.taskModelOptions(in.NoKey && in.Model == ""), settingsLanguageViewState{Code: addTaskModel, Label: i18n.T("Add another model…")})
 	}
 }
@@ -163,7 +184,7 @@ func (a *app) taskModelProblem(item *taskItem) *taskFixViewState {
 			pr, err := providers.Config(p).Resolve()
 			official, _ := llm.LookupPreset(taskKeyProvider)
 			if err != nil || pr.BaseURL != official.BaseURL {
-				message = i18n.T("DeepSeek uses a custom address. Choose that model in Settings › General or restore the official address in AI and speech.")
+				message = i18n.T("DeepSeek uses a custom address. Choose that model in Settings › General or restore the official address in Models.")
 			}
 		}
 	}

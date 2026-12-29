@@ -1,6 +1,6 @@
 package main
 
-// The instructions of a feature's Polish step, a row for each layer, and
+// The instructions of a feature's polish, a row for each layer, and
 // their test on the user's own text.
 
 import (
@@ -12,8 +12,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 )
 
-// labInstructions are what the AI service is told, in the order it is sent.
-// flash is the row to light up for a moment, 0 to 1.
+// labInstructions are what the LLM service is told, in the order it is sent.
 func labInstructions(c *ui.Context, state *labTestViewState, form *llmDebugUI, local *labLocalUI, trailing func(), open func(id string)) {
 	t := c.Theme()
 	k := tok(t)
@@ -34,11 +33,7 @@ func labInstructions(c *ui.Context, state *labTestViewState, form *llmDebugUI, l
 			groupCard(c.Key("lab-layer-card")).Children(func() {
 				for i := range state.Layers {
 					layer := &state.Layers[i]
-					if local.flash == layer.ID {
-						defer func() { local.flash = "" }()
-						c.AnimationFrame() // it fades from the next frame on
-					}
-					labLayer(c, i+1, layer, local.flash == layer.ID, func() { open(layer.ID) }, func() {
+					labLayer(c, i+1, layer, func() { open(layer.ID) }, func() {
 						if form.skipped == nil {
 							form.skipped = map[string]bool{}
 						}
@@ -47,7 +42,11 @@ func labInstructions(c *ui.Context, state *labTestViewState, form *llmDebugUI, l
 				}
 			})
 		})
-		groupNote(c, i18n.T("Sent to the AI in this order, every time. Open one to read or change it."))
+		note := i18n.T("Sent to the LLM in this order, every time. Open one to read or change it.")
+		if state.OnlyInApps {
+			note = i18n.T("LLM polish is off. These are sent, in this order, only in the apps whose rule turns it on.")
+		}
+		groupNote(c, note)
 		if !local.full {
 			return
 		}
@@ -56,6 +55,9 @@ func labInstructions(c *ui.Context, state *labTestViewState, form *llmDebugUI, l
 		full.Children(func() {
 			for i := range state.Layers {
 				layer := &state.Layers[i]
+				if layer.Unsent {
+					continue
+				}
 				block := ui.Column(c.Key(layer.ID)).Gap(px(t, 3))
 				if layer.Skipped {
 					block.Opacity(.4)
@@ -69,7 +71,7 @@ func labInstructions(c *ui.Context, state *labTestViewState, form *llmDebugUI, l
 	})
 }
 
-func labLayer(c *ui.Context, n int, layer *labLayerViewState, flash bool, open, skip func()) {
+func labLayer(c *ui.Context, n int, layer *labLayerViewState, open, skip func()) {
 	t := c.Theme()
 	k := tok(t)
 	row := ui.Row(c.Key("layer-" + layer.ID)).AlignItems(ui.Center).Shrink(0)
@@ -77,12 +79,8 @@ func labLayer(c *ui.Context, n int, layer *labLayerViewState, flash bool, open, 
 		row.BorderWidth(hairline, 0, 0, 0).BorderColor(k.Ink(.08))
 	}
 	hovered := row.Hovered()
-	row.Transition(ui.ElementTransition{Duration: 800 * time.Millisecond, Colors: true})
-	switch {
-	case flash:
-		row.Background(labColor(t).Alpha(.18))
-	case hovered:
-		row.Background(k.Ink(.035)).Transition(ui.ElementTransition{})
+	if hovered {
+		row.Background(k.Ink(.035))
 	}
 	if layer.Skipped {
 		row.Opacity(.4)
@@ -102,7 +100,7 @@ func labLayer(c *ui.Context, n int, layer *labLayerViewState, flash bool, open, 
 			ui.Text(c, strconv.Itoa(n)).FontSize(px(t, fsMicro)).TextColor(k.Text3).Width(px(t, 14)).Shrink(0)
 			ui.Text(c, layer.Title).FontWeight(500).SingleLine().Shrink(0)
 			if layer.Locked {
-				ui.Icon(c, icons.LineLock.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Ink(.34)).Shrink(0)
+				ui.Icon(c, icons.ShieldCheck.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Ink(.34)).Shrink(0)
 			}
 			ui.Spacer(c)
 			truncText(c, layer.Value).FontSize(px(t, fsCaption)).TextColor(k.Ink(.55))
@@ -110,13 +108,13 @@ func labLayer(c *ui.Context, n int, layer *labLayerViewState, flash bool, open, 
 			next := ui.Box(c).Size(px(t, chevron), px(t, chevron)).Shrink(0)
 			if !layer.Fixed {
 				next.Children(func() {
-					ui.Icon(c, icons.LineForward.Linear).Size(px(t, chevron), px(t, chevron)).TextColor(k.Ink(.45))
+					ui.Icon(c, icons.AltArrowRight.Linear).Size(px(t, chevron), px(t, chevron)).TextColor(k.Ink(.45))
 				})
 			}
 		})
-		icon, tip := icons.LineEye, i18n.T("Leave out when testing")
+		icon, tip := icons.Eye, i18n.T("Leave out when testing")
 		if layer.Skipped {
-			icon, tip = icons.LineEyeOff, i18n.T("Include when testing")
+			icon, tip = icons.EyeClosed, i18n.T("Include when testing")
 		}
 		eye := iconButtonSized(c.Key("eye"), icon, tip, eyeSize, 13).Label(i18n.T("Include %s when testing", layer.Title)).Checked(!layer.Skipped).
 			Absolute().Right(px(t, 10+chevron+10)).Top(px(t, (38-eyeSize)/2))
@@ -145,7 +143,7 @@ func labTest(c *ui.Context, state *labTestViewState, form *llmDebugUI, setUp, ru
 			groupCard(c.Key("lab-test-card")).Padding(px(t, sp3), px(t, 14)).Gap(px(t, 10)).Children(func() {
 				if len(state.Models) == 0 {
 					ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, i18n.T("Testing needs an AI service")).TextColor(k.Text2).Grow(1).MinWidth(0)
+						ui.Text(c, i18n.T("Testing needs an LLM service")).TextColor(k.Text2).Grow(1).MinWidth(0)
 						if ui.Button(c.Key("lab-test-setup"), i18n.T("Set up…")).Clicked() {
 							setUp()
 						}
@@ -158,7 +156,7 @@ func labTest(c *ui.Context, state *labTestViewState, form *llmDebugUI, setUp, ru
 					}
 					input := ui.TextInput(c.Key("lab-test-input"), &form.input).Label(state.InputLabel).Placeholder(state.InputLabel).
 						Font("monospace").FontSize(px(t, fsMono)).Height(px(t, 24)).PaddingY(0).Grow(1).Basis(0).MinWidth(px(t, 120))
-					popupMenu(c.Key("lab-test-model"), form.model, i18n.T("AI service"), state.Models, &form.model)
+					popupMenu(c.Key("lab-test-model"), form.model, i18n.T("LLM service"), state.Models, &form.model)
 					if (primaryButton(c.Key("lab-test-run"), i18n.T("Run")).Disabled(!state.CanRun).Clicked() || input.Submitted()) && state.CanRun {
 						run()
 					}

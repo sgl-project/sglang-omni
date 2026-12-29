@@ -63,6 +63,9 @@ func TestTasksUndoConfirmation(t *testing.T) {
 			t.Fatalf("%s: %q, %v", name, data, err)
 		}
 	}
+	// The file report can push the undo link under the pinned editor.
+	tt.Scroll(150, 215, 0, 5000)
+	frames(tt)
 	click(t, tt, "Undo file changes…")
 	click(t, tt, "Changed · \"a.txt\"")
 	click(t, tt, "Cancel")
@@ -77,6 +80,9 @@ func TestTasksUndoConfirmation(t *testing.T) {
 	}
 	next := item.undo.files[0]
 	folderOf(t, a, map[string]string{"unrelated": "mine again"})
+	// The file report can push the undo link under the pinned editor.
+	tt.Scroll(150, 215, 0, 5000)
+	frames(tt)
 	click(t, tt, "Undo file changes…")
 	// The first undo added a recovery link. Scroll the remaining choice into view.
 	tt.Scroll(150, 215, 0, 250)

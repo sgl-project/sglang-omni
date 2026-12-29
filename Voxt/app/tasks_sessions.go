@@ -17,6 +17,7 @@ func (a *app) taskSessionChips(panel bool) []sessionChipViewState {
 	if len(chips) == 0 || !a.prefs.Features.TasksOn {
 		return chips
 	}
+	chips[0].CanNewTask = true
 	if panel {
 		for i := range chips {
 			chips[i].Current, chips[i].Renaming = false, false
@@ -25,22 +26,21 @@ func (a *app) taskSessionChips(panel bool) []sessionChipViewState {
 	add := func(id, title, tone string, custom bool) {
 		// Negative scroll markers never enter the persisted session list.
 		chip := sessionChipViewState{ID: -len(chips), Task: true, TaskID: id, Tone: tone, Current: panel && a.panel.current == id}
-		if panel && custom {
-			// The panel already ellipsizes to the available width.
-			chip.Title = title
-		} else {
-			chip.Title = cutTitle(oneLine(plainText(title)), sessionShortMax)
+		limit := sessionShortMax
+		if custom {
+			limit = sessionTitleMax
 		}
+		chip.Title = cutTitle(oneLine(plainText(title)), limit)
 		if chip.Title != title {
 			chip.Full = title
 		}
 		chips = append(chips, chip)
 	}
 	for _, item := range a.panelTasks() {
-		_, tone := taskStatus(i18n.CurrentTranslator(), item.snap)
+		_, tone := taskStatus(i18n.CurrentTranslator(), item.visibleSnapshot())
 		add(item.id, item.title(), tone, item.name != "")
 	}
-	if a.panel.draft && a.tasks.to == "" {
+	if a.tasks.newDraft != nil || a.panel.draft && a.tasks.to == "" {
 		add("", i18n.T("New task"), "", false)
 	}
 	return chips
@@ -87,6 +87,10 @@ func (a *app) panelShowTask(id string) {
 		return
 	}
 	if id == "" {
+		if a.tasks.newDraft != nil {
+			a.newPanelTask()
+			return
+		}
 		if !p.draft || a.tasks.to != "" {
 			return
 		}
@@ -144,6 +148,11 @@ func (a *app) closeTaskTab(id string) {
 				if p.current == id {
 					return
 				}
+			} else if a.tasks.newDraft != nil {
+				a.newPanelTask()
+				if p.current == id {
+					return
+				}
 			} else {
 				if !a.parkTaskDraft() {
 					return
@@ -180,4 +189,28 @@ func (a *app) dismissTaskCapsule() {
 		p.keyed, p.hover, p.selected, p.fromList = false, false, false, false
 		a.overlaySync()
 	})
+}
+
+func (a *app) newTaskSession() {
+	if !a.prefs.Features.TasksOn || a.tasks.sending || a.sess.State.Live() || a.answer.inserting || a.renaming {
+		return
+	}
+	a.newPanelTask()
+	a.overlaySync()
+}
+
+func (a *app) newRewriteSession() {
+	if a.tasks.sending || a.sess.State.Live() || a.answer.inserting || a.renaming {
+		return
+	}
+	target := a.front
+	if a.answer.open {
+		target = a.answer.target
+	}
+	old := a.slot
+	a.newSession()
+	if a.slot != old && !a.box.open {
+		a.boxIn(target)
+		a.overlaySync()
+	}
 }

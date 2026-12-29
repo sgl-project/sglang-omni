@@ -40,6 +40,7 @@ from sglang_omni.scheduling.engine_factory import (
     SchedulerExtras,
 )
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.scheduling.types import DeferredAdmission
 from sglang_omni.speculative.dflash_draft import (
     dflash_speculative_reserve_tokens,
@@ -220,9 +221,21 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
         return defaults
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        """Cap the host-RAM-sized CPU KV pool at a full context per running request and validate the draft."""
         has_context_length_override = "context_length" in overrides
         if has_context_length_override:
             self.context_length = int(overrides.pop("context_length"))
+        else:
+            pass
+
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = (
+                overrides["max_running_requests"] * self.context_length
+            )
         else:
             pass
 

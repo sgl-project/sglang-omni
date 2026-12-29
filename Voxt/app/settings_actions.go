@@ -18,15 +18,17 @@ type settingsAppearanceActions interface {
 	setInterfaceScale(scale float64)
 	setFont(font string)
 	setReduceMotion(on bool)
+	setSidebarVisible(path string, show bool)
 	setNotesOn(on bool)
 	setMeetingsOn(on bool)
+	setFeatureOn(id string, on bool)
+	setTasksFeatureOn(on bool)
+	setSGLiveOn(on bool)
 	setPaletteColor(color string) // "#0d9384"
 }
 
 type settingsPrivacyActions interface {
 	historyAccessActions
-	setSendWindow(on bool)
-	setSendClipboardImage(on bool)
 	setKeepHistory(on bool)
 	setKeepAudio(on bool)
 	setHistoryKeep(days int)
@@ -35,6 +37,7 @@ type settingsPrivacyActions interface {
 }
 
 type settingsMeetingActions interface {
+	keyActions
 	setMeetingHideFromSharing(hideFromSharing bool)
 	setMeetingDetect(detect bool)
 	setMeetingAutoStart(auto bool)
@@ -83,10 +86,18 @@ type settingsShortcutsActions interface {
 }
 
 type settingsTasksActions interface {
+	keyActions
 	setTaskModel(id string)
 	chooseTasksFolder()
+	setTaskExtension(on bool)
+	setTaskRememberMail(on bool)
+	setTaskComputer(on bool)
+	showTaskComputerHelper()
+	checkTaskComputer(bool)
+	openPrivacy(services permissionServices, url string)
+	setTaskPermission(mode string)
+	revokeTaskPermissions()
 	setTaskCapsule(on bool)
-	setTaskAsk(on bool)
 	setTaskBackup(on bool)
 	showTaskBackups(versions bool)
 }
@@ -97,6 +108,10 @@ type settingsSGLiveActions interface {
 	navigate(path string)
 	setSGLiveOn(on bool)
 	setSGLiveModel(code string)
+	setSGLiveSteps(steps int)
+	setSGLiveApproveAll(on bool)
+	setSGLiveLargeBar(on bool)
+	setSGLivePolish(on bool)
 	retryPictureCheck()
 	allowSGLiveScreen()
 	allowSGLiveHearing()

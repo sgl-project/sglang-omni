@@ -6,6 +6,7 @@ package main
 // tray_test.go).
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -76,7 +77,7 @@ func TestOverlayStyleSettings(t *testing.T) {
 func TestShortcutsSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/shortcuts")
-	for _, s := range []string{"Transcribe", "Translate", "Ask", "Paste the last result", "Right ⌥ ⇧", "⌃⌥V"} {
+	for _, s := range []string{"Transcribe", "Translate", "Rewrite", "Paste the last result", "Right ⌥ ⇧", "⌃⌥V"} {
 		if !has(tt, s) {
 			t.Errorf("no %q: %q", s, firstTexts(tt))
 		}
@@ -95,7 +96,7 @@ func TestShortcutsSettings(t *testing.T) {
 }
 
 // TestReturnFinishesSetting: that Return finishes a recording has no switch in
-// the window; Lab lists one turned off in the settings file, and puts it back.
+// the window; How it works lists one turned off in the settings file, and puts it back.
 func TestReturnFinishesSetting(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	if !a.settings.Get().Features.ReturnFinishes {
@@ -107,7 +108,7 @@ func TestReturnFinishesSetting(t *testing.T) {
 		t.Fatalf("the retired switch shows: %q", firstTexts(tt))
 	}
 	tt.SetSize(windowWidth, 1600)
-	a.navigate("/lab")
+	a.navigate("/settings/how-it-works")
 	a.lab.ui.changes = true
 	clickControl(t, tt, "Put back: Return finishes recording: Off")
 	if !a.settings.Get().Features.ReturnFinishes {
@@ -115,7 +116,7 @@ func TestReturnFinishesSetting(t *testing.T) {
 	}
 }
 
-// TestStrictShortcutsSetting: Strict shortcuts is in the settings file only; Lab lists it once on, and puts it back.
+// TestStrictShortcutsSetting: Strict shortcuts is in the settings file only; How it works lists it once on, and puts it back.
 func TestStrictShortcutsSetting(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.updateSettings(func(s *settings.Settings) { s.Features.StrictShortcuts = true })
@@ -124,7 +125,7 @@ func TestStrictShortcutsSetting(t *testing.T) {
 		t.Fatalf("the retired switch shows: %q", firstTexts(tt))
 	}
 	tt.SetSize(windowWidth, 1600)
-	a.navigate("/lab")
+	a.navigate("/settings/how-it-works")
 	a.lab.ui.changes = true
 	clickControl(t, tt, "Put back: Strict shortcuts: On")
 	if a.settings.Get().Features.StrictShortcuts {
@@ -146,7 +147,7 @@ func TestShortcutPreset(t *testing.T) {
 		t.Errorf("no control named Shortcut set: %q", tt.AccessLabels())
 	}
 	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Rewrite.Hotkeys = []settings.Hotkey{{Keys: "RightCommand", Trigger: settings.TriggerTap}}
+		s.Features.Rewrite.Hotkeys = []settings.Hotkey{{Keys: "F7", Trigger: settings.TriggerTap}}
 	})
 	if settings.PresetOf(a.settings.Get().Features) != "" {
 		t.Fatal("one changed shortcut: preset should be custom")
@@ -159,13 +160,17 @@ func TestShortcutPreset(t *testing.T) {
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyEnter)
 	frames(tt)
+	// The second preset: fn's on macOS, Command's on Windows, which
+	// never reports fn.
+	second := settings.PresetsOn(runtime.GOOS)[1]
+	want := map[string][2]string{settings.PresetFn: {"Fn", "Fn+Shift"}, settings.PresetCommand: {"RightCommand", "RightCommand+Shift"}}[second]
 	f := a.settings.Get().Features
-	if f.Transcribe.Hotkeys[0].Keys != "Fn" || f.Translate.Hotkeys[0].Keys != "Fn+Shift" ||
-		f.PasteLast.Keys != "Control+Command+V" || f.Rewrite.Hotkeys[0].Keys != "RightCommand" {
-		t.Fatalf("fn: %+v", f)
+	if f.Transcribe.Hotkeys[0].Keys != want[0] || f.Translate.Hotkeys[0].Keys != want[1] ||
+		f.PasteLast.Keys != "Control+Command+V" || f.Rewrite.Hotkeys[0].Keys != "F7" {
+		t.Fatalf("%s: %+v", second, f)
 	}
 	if settings.PresetOf(f) != "" {
-		t.Fatalf("fn with your rewrite: preset %q", settings.PresetOf(f))
+		t.Fatalf("%s with your rewrite: preset %q", second, settings.PresetOf(f))
 	}
 	if !hasExact(tt, "Custom") {
 		t.Errorf("still custom after fn on other slots: %q", tt.Texts())
@@ -340,14 +345,14 @@ func TestShortcutsOmitSessions(t *testing.T) {
 	}
 }
 
-// TestExperimentalSessionsSettings: Lab → Experiments has the session
+// TestExperimentalSessionsSettings: Settings → Experiments has the session
 // switch (#4005), off by default; Next session's keys are in the settings
 // file only.
 func TestExperimentalSessionsSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	a.navigate(labExperimentsPath)
+	a.navigate("/settings/experiments")
 	frames(tt)
-	if !has(tt, "Keep each card’s conversation in the menu bar and Dock") {
+	if !has(tt, i18n.Platform("Keep each card’s conversation in the menu bar and Dock", "Keep each card’s conversation in the tray and taskbar")) {
 		t.Errorf("no feature description: %q", firstTexts(tt))
 	}
 	if a.settings.Get().Features.SessionsOn {

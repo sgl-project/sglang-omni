@@ -38,7 +38,6 @@ type shellState struct {
 	// The settings dialog (0.3): open, and the router of its sections
 	// ("/general"), which navigate drives from "/settings/…" paths.
 	settingsOpen bool
-	settingsJump bool                      // a page opened it at a section: the top bar has the way back
 	pageAt       string                    // the page pageShown last ran for
 	scrolls      map[string]*uiScrollState // pageScrolls
 	setRouter    *uiRouter
@@ -107,6 +106,7 @@ func (a *app) openShell(lib *library) {
 	a.bus = lib.bus
 	a.settings = lib.settings
 	a.prefs = lib.settings.Get()
+	resolveTasks(&a.prefs)           // tasks_platform.go
 	hotkey.Settle(&a.prefs.Features) // saved with the next change
 	a.prefs.Overlay.Dark = settings.OverlayDark(a.prefs, a.systemDark)
 	notes, err := notify.Open(context.Background(), lib.store.Documents(), a.bus)
@@ -182,22 +182,17 @@ func (a *app) closeShell() {
 // that section, in place of the page, and "/settings" at the section shown last;
 // any other path closes it.
 func (a *app) navigate(path string) {
-	a.fromSettings = settingsReturn{}
-	jump := path != "/settings" && path != "/settings/"
 	if to, ok := movedPaths[path]; ok {
 		path = to
 	}
 	if path == "/settings" || path == "/settings/" {
 		path = "/settings/" + a.lastSettings
 	}
-	if !a.prefs.Features.TasksOn && (path == tasksPath || path == labTasksPath) || path == sglivePath && a.pageHidden(path) {
+	if !a.prefs.Features.TasksOn && (path == tasksPath || path == tasksSettingsPath) || path == sglivePath && a.pageHidden(path) {
 		path = "/home"
 	}
 	if rest, ok := strings.CutPrefix(path, "/settings/"); ok && rest != "" {
 		a.lastSettings, _, _ = strings.Cut(rest, "/")
-		if !a.settingsOpen {
-			a.settingsJump = jump
-		}
 		a.openSettings("/" + rest)
 		return
 	}
@@ -210,20 +205,11 @@ func (a *app) navigate(path string) {
 	a.pageShown(path) // pages.go
 }
 
-// headerBack is the way back in the top bar and the name of the page it goes to, nil on the sidebar's own pages. Settings has one when a page opened it at a section.
+// headerBack is the way back in the top bar and the name of the page it goes to, nil on the sidebar's own pages. Settings' sidebar owns the only way back.
 func (a *app) headerBack() (title string, back func()) {
 	path := a.router.Path()
 	if a.settingsOpen {
-		if !a.settingsJump {
-			return "", nil
-		}
-		return a.pageName(path), func() { a.settingsOpen = false }
-	}
-	if back := a.fromSettings; back.at == path && back.path != "" {
-		return i18n.T("Settings"), func() {
-			a.navigate(back.path)
-			a.settingsJump = false
-		}
+		return "", nil
 	}
 	if topLevel(path) || !a.router.CanGoBack() {
 		return "", nil
@@ -299,6 +285,7 @@ func (a *app) openWindow() {
 		opts.AutoHideMenuBar = true
 	}
 	a.win = mygo.NewWindow(opts)
+	a.win.OnFocus(func() { a.post(a.resumeTaskPermissions) })
 	a.life = a.win
 	a.maybeOnboard()        // onboarding.go: the setup guide, on the first start
 	a.offerLegacy()         // legacy_import.go: the previous Voxt's data, for who set up without the guide's card
@@ -324,6 +311,7 @@ func (a *app) shellModel(now time.Time) *shellViewState {
 	model := &a.shellViewModel
 	*model = shellViewState{
 		Theme: a.prefs.Appearance.Theme, Scale: a.prefs.Appearance.Scale,
+		ReadingFont:   settings.ResolveFont(a.prefs.Appearance.Font),
 		AccentPalette: a.prefs.Appearance.Palette,
 		Transparent:   a.prefs.Appearance.Theme == settings.ThemeTransparent,
 		Still:         a.win == nil || a.prefs.Appearance.ReduceMotion,
@@ -376,21 +364,30 @@ func (a *app) view(c *uiContext) {
 	model.Opening = a.openingModel(c.Preferences().ReduceMotion) // opening_controller.go
 	headerNav.title, headerNav.back = a.headerBack()
 	defer func() { headerNav.title, headerNav.back = "", nil }()
+	settings := a.settingsDialogModel(now)
 	shellView(c, model, a, a.shellLocal(), func() {
-		settings := a.settingsDialogModel(now)
 		if !settings.Open {
 			a.storageState.clearTransferPassword()
 			a.pages(c)
 			return
 		}
-		settingsPage(c, settings, a, settingsDialogLocalUI{
+		local := settingsDialogLocalUI{
 			Open: &a.settingsOpen, Router: a.setRouter, Form: &a.settingsForm,
 			HistoryAccess: &a.histAccessUI, Storage: &a.storageState.settingsStorageLocalUI,
 			Updates: &a.updUI, Models: &a.modelsLocalUI,
 			Remote:  remoteLocalUI{dialog: &a.provDlg.providerDialogLocalUI},
 			Feature: a.fui, Meeting: a.meetingUI,
-		})
+			Lab: &a.lab.ui, AppRules: &a.aeUI,
+		}
+		if a.lab.test != nil {
+			local.Test = &a.lab.test.llmDebugUI
+		}
+		settingsPage(c, settings, a, local)
 	}, func() {
+		if settings.Open {
+			settingsSheets(c, settings, a.labSheetModel(), a, &a.lab.ui, &a.aeUI, a) // shell_settings.go
+			a.flushIcons()
+		}
 		// The Speech and Language models sections' dialogs, over Settings.
 		models := a.modelsPageModel()
 		modelDeleteDialogs(c, &models.Delete, a, &a.modelsLocalUI)              // models_delete.go

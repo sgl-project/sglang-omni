@@ -66,21 +66,36 @@ func TestCleanWhen(t *testing.T) {
 	}
 }
 
-func TestTaskApprovalDefaultAndOptOut(t *testing.T) {
-	s, err := Migrate([]byte(`{"features":{"tasksOn":false}}`))
-	if err != nil || !s.Features.TaskAsk || s.Features.TasksOn || s.Features.TaskTold {
-		t.Fatalf("missing approval preference: %v, %v", s.Features, err)
+func TestTaskPermissionMigration(t *testing.T) {
+	for _, doc := range []string{`{}`, `{"features":{"taskAsk":false}}`, `{"features":{"taskAsk":true}}`, `{"features":{"taskPermission":"unknown"}}`} {
+		s, err := Migrate([]byte(doc))
+		if err != nil || s.Features.TaskPermission != TaskAutomatic || !s.Features.TasksOn || s.Features.TaskTold {
+			t.Fatalf("%s: %+v %v", doc, s.Features, err)
+		}
 	}
-	if s, err := Migrate([]byte(`{"features":{}}`)); err != nil || !s.Features.TasksOn {
-		t.Fatalf("a document from before Tasks were on: %v, %v", s.Features.TasksOn, err)
+	for _, mode := range []string{TaskAutomatic, TaskCritical, TaskAll} {
+		s := Defaults()
+		s.Features.TaskPermission = mode
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Migrate(b)
+		if err != nil || got.Features.TaskPermission != mode {
+			t.Fatalf("%s: %v", mode, err)
+		}
 	}
-	s.Features.TaskAsk = false
+}
+
+func TestExplicitTaskOptOut(t *testing.T) {
+	s := Defaults()
+	s.Features.TasksOn = false
 	b, err := json.Marshal(s)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := Migrate(b)
-	if err != nil || got.Features.TaskAsk || got.Features.TasksOn {
+	if err != nil || got.Features.TasksOn {
 		t.Fatalf("explicit opt-out lost: %v", err)
 	}
 }

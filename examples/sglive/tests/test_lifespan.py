@@ -94,7 +94,9 @@ def stub_desktop(
         "Foundation": Mock(
             NSLocale=Mock(preferredLanguages=Mock(return_value=["en-US"]))
         ),
-        "DesktopPage": maybe_fail(stage == "desktop_page", "page", Mock()),
+        "DesktopPage": maybe_fail(
+            stage == "desktop_page", "page", Mock(stop_capture=AsyncMock())
+        ),
         "InputMonitor": maybe_fail(stage == "input_monitor", "mon", listeners[0]),
         "on_physical_input": maybe_fail(stage == "physical_input", "hook", listeners),
     }
@@ -113,7 +115,7 @@ def stub_playwright(
     headed: bool = False,
     profile: bool = False,
 ) -> None:
-    pages = [AsyncMock(), AsyncMock()]
+    pages = [AsyncMock(on=Mock()), AsyncMock(on=Mock())]
     if fail == "goto_second_tab":
         pages[1].goto = AsyncMock(side_effect=RuntimeError("goto"))
 
@@ -373,6 +375,29 @@ def test_desktop_normal_shutdown_preserves_order(
             ]
         assert order == expected
         assert gw.bar is None and gw.tabs is None and gw.http.is_closed
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("profile", [False, True])
+@pytest.mark.parametrize("headed", [False, True])
+def test_only_a_visible_browser_is_drawn_at_the_scale_of_its_screenshots(
+    monkeypatch: pytest.MonkeyPatch, headed: bool, profile: bool
+) -> None:
+    async def run() -> None:
+        order: list[str] = []
+        setup_gateway(monkeypatch, order)
+        stub_playwright(monkeypatch, order, headed=headed, profile=profile)
+        async with server.lifespan(server.app):
+            driver = await server.async_playwright().start()
+        launch = (
+            driver.chromium.launch_persistent_context
+            if profile
+            else driver.chromium.launch
+        )
+        launch.assert_awaited_once()
+        arguments = launch.await_args.kwargs["args"]
+        assert ("--force-device-scale-factor=1" in arguments) is headed
 
     asyncio.run(run())
 
