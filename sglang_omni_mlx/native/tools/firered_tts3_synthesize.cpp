@@ -172,7 +172,7 @@ int main(int argc, char **argv) {
       options.max_patches = cfg.default_max_patches;
     } else {
     }
-    const firered_tts3::TextSamplingOptions default_sampling =
+    const omni_common::SamplerConfig default_sampling =
         firered_tts3::DefaultTextSampling(options.task_type);
     if (!text_temperature_overridden) {
       options.text_sampling.temperature = default_sampling.temperature;
@@ -200,9 +200,8 @@ int main(int argc, char **argv) {
       const std::string bytes((std::istreambuf_iterator<char>(file)),
                               std::istreambuf_iterator<char>());
       const std::optional<double> max_seconds =
-          firered_tts3::IsEdit(options.task_type)
-              ? std::optional<double>(20.0)
-              : std::nullopt;
+          firered_tts3::IsEdit(options.task_type) ? std::optional<double>(20.0)
+                                                  : std::nullopt;
       reference = model.EncodeReferenceWav(bytes, max_seconds);
       reference_seconds = SecondsSince(ref_started);
     } else {

@@ -18,6 +18,7 @@
 #include "common/generation.h"
 #include "common/layers.h"
 #include "common/qwen3_decoder.h"
+#include "common/sampling.h"
 #include "common/tokenizer.h"
 #include "firered_tts3/firered_tts3_dit.h"
 #include "firered_tts3/firered_tts3_redae.h"
@@ -54,15 +55,9 @@ struct FireRedTTS3Config {
   static FireRedTTS3Config FromJson(const nlohmann::json &config);
 };
 
-struct TextSamplingOptions {
-  float temperature = 0.0f;
-  float top_p = 1.0f;
-  int top_k = 0;
-};
-
-// Returns the reference text-phase sampling defaults (VoiceDesign: 0.7 / 0.8 /
-// 20; all other tasks greedy).
-TextSamplingOptions DefaultTextSampling(TaskType task_type);
+// The text phase's sampling when a request sets none: 0.7 / 0.8 / 20 for
+// VoiceDesign, greedy for other tasks.
+omni_common::SamplerConfig DefaultTextSampling(TaskType task_type);
 
 struct GenerationOptions {
   TaskType task_type = TaskType::kTts;
@@ -78,7 +73,7 @@ struct GenerationOptions {
   int max_patches = 400;
   int max_text_tokens = 200;
   std::optional<uint64_t> seed = std::nullopt;
-  TextSamplingOptions text_sampling;
+  omni_common::SamplerConfig text_sampling;
   // When true, uses (1, 2, 4) patch ramp for incremental RedAE decoding.
   bool stream_ramp = true;
 };

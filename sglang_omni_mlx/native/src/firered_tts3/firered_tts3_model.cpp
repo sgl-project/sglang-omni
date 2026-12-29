@@ -128,80 +128,8 @@ mx::array ReplacePads(const std::vector<int> &token_ids,
       std::find(token_ids.begin(), token_ids.end(), pad_token_id) -
       token_ids.begin());
   return mx::slice_update(
-      token_embeddings,
-      mx::astype(patch_embeddings, token_embeddings.dtype()), {0, start, 0},
-      {1, start + patch_count, token_embeddings.shape(2)});
-}
-
-int SampleTextToken(const mx::array &last_logits,
-                    const TextSamplingOptions &options, std::mt19937_64 &rng) {
-  if (options.temperature <= 0.0f) {
-    const mx::array id = mx::argmax(last_logits, -1);
-    mx::eval(id);
-    return static_cast<int>(id.item<uint32_t>());
-  } else {
-  }
-  const mx::array neg_inf =
-      mx::array(-std::numeric_limits<float>::infinity(), mx::float32);
-  mx::array logits = mx::reshape(mx::astype(last_logits, mx::float32),
-                                 {1, static_cast<int>(last_logits.size())});
-  if (options.temperature != 1.0f) {
-    logits = mx::multiply(logits, mx::array(1.0f / options.temperature));
-  } else {
-  }
-  const int vocab = logits.shape(1);
-  if (options.top_k > 0 && options.top_k < vocab) {
-    const int kth = vocab - options.top_k;
-    const mx::array threshold =
-        mx::slice(mx::partition(logits, kth, -1), {0, kth}, {1, kth + 1});
-    logits = mx::where(mx::less(logits, threshold), neg_inf, logits);
-  } else {
-  }
-  if (options.top_p > 0.0f && options.top_p < 1.0f) {
-    const mx::array log_probs =
-        mx::subtract(logits, mx::logsumexp(logits, -1, true));
-    const mx::array sorted_ids = mx::argsort(log_probs, -1);
-    const mx::array cumulative =
-        mx::cumsum(mx::take_along_axis(mx::exp(log_probs), sorted_ids, -1), -1);
-    const mx::array inverse_ids = mx::put_along_axis(
-        mx::zeros_like(sorted_ids), sorted_ids,
-        mx::reshape(mx::arange(vocab, sorted_ids.dtype()), {1, vocab}), -1);
-    const mx::array kept = mx::logical_or(
-        mx::greater(mx::take_along_axis(cumulative, inverse_ids, -1),
-                    mx::array(1.0f - options.top_p)),
-        mx::equal(log_probs, mx::max(log_probs, -1, true)));
-    logits = mx::where(kept, logits, neg_inf);
-  } else {
-  }
-  const mx::array probs =
-      mx::exp(mx::subtract(logits, mx::logsumexp(logits, -1, true)));
-  mx::eval(probs);
-  const float *p = probs.data<float>();
-  std::uniform_real_distribution<double> uniform(0.0, 1.0);
-  double draw = uniform(rng);
-  int chosen = vocab - 1;
-  for (int i = 0; i < vocab; ++i) {
-    draw -= static_cast<double>(p[i]);
-    if (draw <= 0.0) {
-      chosen = i;
-      break;
-    } else {
-    }
-  }
-  return chosen;
-}
-
-mx::array DrawStandardNormal(std::mt19937_64 &rng, const mx::Shape &shape) {
-  size_t count = 1;
-  for (int dim : shape) {
-    count *= static_cast<size_t>(dim);
-  }
-  std::normal_distribution<float> dist(0.0f, 1.0f);
-  std::vector<float> values(count);
-  for (float &v : values) {
-    v = dist(rng);
-  }
-  return mx::array(values.data(), shape, mx::float32);
+      token_embeddings, mx::astype(patch_embeddings, token_embeddings.dtype()),
+      {0, start, 0}, {1, start + patch_count, token_embeddings.shape(2)});
 }
 
 std::vector<float> ArrayToVector(const mx::array &waveform) {
@@ -405,11 +333,11 @@ bool IsEdit(TaskType task_type) {
          task_type == TaskType::kAcousticEdit;
 }
 
-TextSamplingOptions DefaultTextSampling(TaskType task_type) {
+omni_common::SamplerConfig DefaultTextSampling(TaskType task_type) {
   if (task_type == TaskType::kVoiceDesign) {
-    return TextSamplingOptions{0.7f, 0.8f, 20};
+    return {.temperature = 0.7f, .top_k = 20, .top_p = 0.8f};
   } else {
-    return TextSamplingOptions{0.0f, 1.0f, 0};
+    return {};
   }
 }
 
@@ -458,8 +386,7 @@ void ValidateOptions(Variant variant, const GenerationOptions &options,
     throw std::invalid_argument(
         "n_timesteps, max_patches and max_text_tokens must be positive and "
         "min_patches must be non-negative");
-  } else if (variant == Variant::kBase &&
-             options.task_type != TaskType::kTts) {
+  } else if (variant == Variant::kBase && options.task_type != TaskType::kTts) {
     throw std::invalid_argument(
         "FireRedTTS3-Base supports only task_type=Base");
   } else if (variant == Variant::kBase &&
@@ -783,9 +710,8 @@ FireRedTTS3Model::PreparedPrompt FireRedTTS3Model::BuildPrompt(
           ? reference->latents.shape(1) / config_.side_path.patch_size
           : 0;
   const auto embed = [&](const std::vector<int> &token_ids) {
-    return backbone_.EmbedTokens(
-        mx::array(token_ids.data(), {1, static_cast<int>(token_ids.size())},
-                  mx::int32));
+    return backbone_.EmbedTokens(mx::array(
+        token_ids.data(), {1, static_cast<int>(token_ids.size())}, mx::int32));
   };
 
   if (config_.variant == Variant::kBase) {
@@ -853,9 +779,8 @@ FireRedTTS3Model::PreparedPrompt FireRedTTS3Model::BuildPrompt(
                         continues_reference ? reference_patches : 0,
                         options.task_type == TaskType::kVoiceDesign ||
                             options.task_type == TaskType::kSemanticEdit,
-                        continues_reference
-                            ? std::optional(reference->latents)
-                            : std::nullopt,
+                        continues_reference ? std::optional(reference->latents)
+                                            : std::nullopt,
                         std::nullopt};
 }
 
@@ -880,10 +805,7 @@ SynthesisResult FireRedTTS3Model::Synthesize(
 
   check_active();
   const PreparedPrompt prompt = BuildPrompt(options, reference);
-  const uint64_t seed =
-      options.seed.has_value() ? *options.seed : std::random_device{}();
-  std::mt19937_64 text_rng(seed);
-  std::mt19937_64 flow_rng(seed ^ 0x9e3779b97f4a7c15ULL);
+  mx::random::KeySequence keys(options.seed.value_or(std::random_device()()));
 
   std::vector<omni_common::KVCache> caches = backbone_.NewCaches();
   mx::array raw_hidden =
@@ -912,9 +834,12 @@ SynthesisResult FireRedTTS3Model::Synthesize(
     std::vector<int> generated_text_ids;
     for (int step = 0; step < options.max_text_tokens; ++step) {
       check_active();
-      const mx::array logits = backbone_.LastLogits(raw_hidden);
-      const int sampled =
-          SampleTextToken(logits, options.text_sampling, text_rng);
+      const mx::array logits =
+          mx::expand_dims(backbone_.LastLogits(raw_hidden), 0);
+      mx::array token = omni_common::SampleToken(
+          logits, options.text_sampling,
+          mx::random::gumbel(logits.shape(), mx::float32, keys.next()));
+      const int sampled = token.item<int32_t>();
       feed_token(sampled);
       if (sampled == instruct_tokens_->text_end) {
         break;
@@ -992,8 +917,8 @@ SynthesisResult FireRedTTS3Model::Synthesize(
                               latent_history, {0, lat_total - history_len, 0},
                               {1, lat_total, redae_dim}))
                         : std::nullopt;
-    const mx::array noise =
-        DrawStandardNormal(flow_rng, {1, patch_size, redae_dim});
+    const mx::array noise = mx::random::normal({1, patch_size, redae_dim},
+                                               mx::float32, keys.next());
     const mx::array patch = dit_.SamplePatch(
         history_tail, noise, dit_conditioning, schedule, options.inference_cfg);
 

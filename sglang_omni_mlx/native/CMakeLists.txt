@@ -112,6 +112,7 @@ add_library(common STATIC
   src/common/qwen3_decoder.cpp
   src/common/realtime_connection.cpp
   src/common/reference_audio.cpp
+  src/common/sampling.cpp
   src/common/sanm_encoder.cpp
   src/common/text.cpp
   src/common/tokenizer.cpp

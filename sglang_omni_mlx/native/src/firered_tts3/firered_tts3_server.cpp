@@ -250,7 +250,7 @@ ParsedSpeechRequest ParseRequest(const Json &body,
   } else {
   }
 
-  const firered_tts3::TextSamplingOptions default_sampling =
+  const omni_common::SamplerConfig default_sampling =
       firered_tts3::DefaultTextSampling(request.options.task_type);
   request.options.text_sampling.temperature =
       NumberField(body, "temperature", default_sampling.temperature, 0.0, 5.0,
