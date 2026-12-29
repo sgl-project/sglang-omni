@@ -135,6 +135,36 @@ REACTION_S = 0.6
 WHEEL_WAIT_MS = 300
 # Note (Jiaxin Deng): macOS springs a page back after a scroll past its end, for about 0.3 s, and scrollY does not show it.
 EDGE_BOUNCE_S = 0.35 if sys.platform == "darwin" else 0
+# A snapping list can keep moving after the first painted frame. A two-card carousel took up to 351 ms more.
+SNAP_WAIT_MS = 400
+SCROLL_FRAME_JS = """()=>{
+  const watch=new AbortController(), options={capture:true,signal:watch.signal};
+  let moving, edge, path, resolve;
+  const finish=()=>{clearTimeout(timer);watch.abort();resolve?.(edge)};
+  let timer=setTimeout(finish,1000);
+  document.addEventListener("wheel",e=>path=e.composedPath(),{...options,once:true,passive:true});
+  document.addEventListener("scroll",({target})=>{
+    if(moving||!path?.includes(target))return;
+    const element=target===document?document.scrollingElement:target;
+    if(element&&getComputedStyle(element).scrollSnapType!=="none")moving=target;
+  },options);
+  document.addEventListener("scrollend",({target})=>{
+    if(target!==moving)return;
+    moving=null;
+    if(edge!==undefined)finish();
+  },options);
+  const wait=([bounce,limit])=>new Promise(done=>{
+    resolve=done;
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      const last=document.documentElement.scrollHeight-innerHeight;
+      edge=last>1&&(scrollY<=0||scrollY>=last-1);
+      if(!moving||(edge&&bounce))return finish();
+      clearTimeout(timer);
+      timer=setTimeout(finish,limit);
+    }));
+  });
+  return {wait,finish};
+}"""
 # Whether the wheel would step the focused field: Chromium does that to a number field under the pointer and leaves the page where it is.
 TAKES_WHEEL_JS = "e=>e.matches('input[type=number]:hover:read-write')"
 # Makes it read-only, which the wheel leaves alone, and listens for the wheel in its window.
@@ -1520,12 +1550,7 @@ class BrowserActions:
                 if not all(0 <= action[axis] <= 1000 for axis in ("x", "y")):
                     raise PlaywrightError("Scroll outside the captured display")
                 self.page.mouse.move(*self.pixel(action))
-            async with self.number_field_held():
-                await self.page.mouse.wheel(0, action["dy"])
-            if not DESKTOP:
-                await self.wait_for_frame()
-            else:
-                pass
+            await self.scroll_and_wait_for_frame(action["dy"])
         elif kind == "key":
             self.page_step = await press_shortcut(self.page, action["key"])
         elif kind == "hold":
@@ -1551,19 +1576,36 @@ class BrowserActions:
             raise ValueError(f"unknown action {kind}")
         self.acted_at_s = time.perf_counter()
 
-    async def wait_for_frame(self) -> None:
-        # Note (Jiaxin Deng): Chromium returns from a scroll before it draws the page there, and a screenshot taken then
-        # is shifted or blank. The second callback comes after a drawn frame.
+    async def scroll_and_wait_for_frame(self, dy: int) -> None:
+        frame = None
         try:
-            at_edge = await self.answered(
-                self.page.evaluate(
-                    "()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>{"
-                    "const last=document.documentElement.scrollHeight-innerHeight;"
-                    "r(last>1&&(scrollY<=0||scrollY>=last-1))})))"
+            async with self.number_field_held():
+                # Chromium can deliver the wheel before mouse.wheel returns.
+                frame = None if DESKTOP else await self.held(SCROLL_FRAME_JS)
+                await self.page.mouse.wheel(0, dy)
+            if frame is None:
+                return
+            else:
+                pass
+            # Note (Jiaxin Deng): Chromium returns from a scroll before it draws the page there, and a screenshot taken then
+            # is shifted or blank. The second callback comes after a drawn frame.
+            try:
+                at_edge = await self.answered(
+                    frame.evaluate(
+                        "(frame, options) => frame.wait(options)",
+                        [bool(EDGE_BOUNCE_S), SNAP_WAIT_MS],
+                    )
                 )
-            )
-        except PlaywrightError:
-            return
+            except PlaywrightError:
+                return
+        except (asyncio.CancelledError, PlaywrightError):
+            if frame is not None:
+                asyncio.gather(
+                    frame.evaluate("frame => frame.finish()"), return_exceptions=True
+                )
+            else:
+                pass
+            raise
         if at_edge:
             await asyncio.sleep(EDGE_BOUNCE_S)
         else:
