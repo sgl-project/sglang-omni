@@ -1839,6 +1839,10 @@ emit({ type: "mic_state", active: false, pending: false });
 assert.equal(getElement("voiceState").textContent, "已暂停监听");
 assert.equal(getElement("heard").textContent, "—");
 assert.equal(vm.runInNewContext("pendingSpeech", sandbox), false);
+emit({ type: "mic_state", active: false, pending: true });
+assert.equal(getElement("voiceState").textContent, "已暂停监听");
+emit({ type: "mic_state", active: true, pending: false });
+assert.equal(getElement("voiceState").textContent, "等待指令");
 
 emit({ type: "task", text: "Existing task", route: "look" });
 emit({ type: "speech_started" });
@@ -1849,6 +1853,7 @@ assert.equal(getElement("task").textContent, "Existing task");
 assert.equal(vm.runInNewContext("taskActive", sandbox), true);
 emit({ type: "user_text", text: "Committed request", partial: false });
 emit({ type: "task", text: "Committed request", route: "look" });
+emit({ type: "mic_state", active: true, pending: false });
 assert.equal(getElement("voiceState").textContent, "指令已接收");
 assert.equal(getElement("task").textContent, "Committed request");
 assert.equal(vm.runInNewContext("taskActive", sandbox), true);

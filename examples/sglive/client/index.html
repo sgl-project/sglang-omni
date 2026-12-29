@@ -622,6 +622,9 @@ function completedLabel() {
 function listeningLabel() {
   return taskActive ? texts.listeningActionsOnHold : texts.listening;
 }
+function pausedListeningLabel() {
+  return texts.listeningPaused;
+}
 function finishTask(state, label, result = () => "", keepSpeech = false) {
   clearSubtitle();
   subtitlesBlocked = true;
@@ -874,8 +877,10 @@ ws.onmessage = (message) => {
     if (nativeControls) showDesktopMicState(e);
     if (!e.active && !e.pending && pendingSpeech) {
       pendingSpeech = false;
-      showText($("voiceState"), () => texts.listeningPaused);
+      showText($("voiceState"), pausedListeningLabel);
       if ($("heard").textContent === "…") showText($("heard"), () => "—");
+    } else if (e.active && !e.pending && $("voiceState").shownText === pausedListeningLabel) {
+      showText($("voiceState"), () => texts.waitingForCommand);
     }
   }
   if (e.type === "mic_control") {
