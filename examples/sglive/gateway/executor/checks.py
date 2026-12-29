@@ -249,8 +249,8 @@ class PageChecks:
             return
         if centre:
             action.update(
-                x=round(centre[0] / self.image_size[0] * 1000),
-                y=round(centre[1] / self.image_size[1] * 1000),
+                x=round(centre[0] * self.browser_zoom / self.image_size[0] * 1000),
+                y=round(centre[1] * self.browser_zoom / self.image_size[1] * 1000),
             )
         else:
             pass
@@ -706,6 +706,8 @@ class PageChecks:
             return "X Y"
         else:
             _, x, y = position
+            x *= self.browser_zoom
+            y *= self.browser_zoom
             if self.pixel_coordinates:
                 return f"{round(x)} {round(y)}"
             else:
@@ -1225,6 +1227,7 @@ class PageChecks:
         check_controls compares reachable controls even if only the background was moving when the page woke.
         check_context also checks for a strong, substantive change elsewhere using the dispatch screenshot.
         """
+        zoom = self.browser_zoom
         points = [self.pixel(action)] if "x" in action else []
         if action["action"] == "drag":
             points.append(self.pixel({"x": action["to_x"], "y": action["to_y"]}))
@@ -1243,7 +1246,10 @@ class PageChecks:
                 fresh = await (
                     self.page.screenshot(target=target) if MACOS else self.screenshot()
                 )
-                changed = any(changed_under(shot, fresh, p, box_px) for p in points)
+                changed = any(
+                    changed_under(shot, fresh, (x * zoom, y * zoom), box_px)
+                    for x, y in points
+                )
                 strong = spatial = context_changed = False
                 if check_context:
                     before, after = ScreenSample(shot), ScreenSample(fresh)
@@ -1267,7 +1273,12 @@ class PageChecks:
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
                 target_moved = place is False or (changed and not (again and place))
-                moved = target_moved or spatial or context_changed
+                moved = (
+                    self.browser_zoom != zoom
+                    or target_moved
+                    or spatial
+                    or context_changed
+                )
             if self.may_act.is_set():
                 if dispatch_screenshots is not None and fresh is not None and not moved:
                     dispatch_screenshots.append(fresh)
@@ -1278,6 +1289,10 @@ class PageChecks:
             await self.may_act.wait()
 
     def pixel(self, action: dict) -> tuple[float, float]:
+        x, y = self.image_pixel(action)
+        return x / self.browser_zoom, y / self.browser_zoom
+
+    def image_pixel(self, action: dict) -> tuple[float, float]:
         width, height = self.image_size
         x, y = action["x"], action["y"]
         # The grid includes its bottom-right corner. DOM coordinates stop before width and height.
