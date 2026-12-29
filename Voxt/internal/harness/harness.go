@@ -209,7 +209,7 @@ type Ask struct {
 	// What the plugin saw of the step, checked against its arguments.
 	Op      string      `json:"-"` // "open", "read", "click", "fill", "sign_in", "mail_send" or "app"
 	Origin  string      `json:"-"`
-	Account string      `json:"-"` // the browser profile: "" is signed out, "once:..." is not kept, else the ID of a SavedSite
+	Account string      `json:"-"` // the browser profile: "" is signed out, "once:..." a sign-in in Voxt's window, "chrome:..." the user's Chrome
 	Control string      `json:"-"` // the label of the control as the page shows it
 	Stage   string      `json:"-"` // of a sign-in: "ask", "done" once the window is open, "again" if it was not done yet
 	Mail    *MailReview `json:"-"`

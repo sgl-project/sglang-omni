@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -39,22 +39,20 @@ async function site(t) {
         return spawn(file, [...new Set(['--headless=new', '--use-mock-keychain', '--password-store=basic', '--ignore-certificate-errors',
             '--host-resolver-rules=MAP *.example 127.0.0.1:' + port, ...args])], options);
     });
-    const turn = { remembered: new Set() };
+    const turn = {};
     let tool, call = 0;
     const labels = { site: 'Site', active: 'Active', paused: 'Paused', outside: 'Outside' };
     state.close = registerBrowser({
         effect() {}, tools: { register(it) { tool = it; } },
-        async waterfall(_, method, { reason, callId }) {
+        async waterfall(_, method, { reason }) {
             const facts = JSON.parse(reason.slice('voxt-facts:'.length));
             state.cards.push(facts);
-            return await state.answer?.(facts, () => turn.remembered.add('root ' + callId)) === false ? 'rejected' : 'allowed-once';
+            return await state.answer?.(facts) === false ? 'rejected' : 'allowed-once';
         },
     }, x => x, x => x, launch, labels, turn);
     state.turn = turn;
     state.run = (action, url, more) => tool.execute({ action, url, description: 'test', ...more },
         { agent: { id: 'root', session: { header: {} } }, callId: String(++call), signal: AbortSignal.timeout(30000) });
-    // What Voxt writes once the step has ended well.
-    state.save = (name, id, hosts) => writeFileSync(join(state.folder, name, 'voxt-site.json'), JSON.stringify({ id, hosts }));
     state.folder = join(home, 'Library/Application Support/Voxt/TaskBrowser');
     state.names = () => readdirSync(state.folder).sort();
     t.after(async () => {
@@ -70,28 +68,14 @@ async function site(t) {
 const real = { skip: process.env.VOXT_TEST_CHROME !== '1', timeout: 90000 };
 const url = 'https://app.example/';
 
-test('one sign-in serves later tasks without a window, until the site ends it', real, async t => {
+test('the page of a sign-in is read without its window, and what it does still asks', real, async t => {
     const s = await site(t);
-    s.answer = ({ stage }, remember) => {
-        if (stage === 'ask') remember();
+    s.answer = ({ stage }) => {
         if (stage === 'done') { s.signed = true; return new Promise(resolve => setTimeout(resolve, 500)); }
     };
     assert.match(await s.run('sign_in', url), /The user signed in\. Read https:\/\/app\.example\/ /);
-    const [ask, done] = s.cards, id = done.account;
-    assert.equal(ask.account, 'once:' + id);
-    assert.match(id, /^[\w-]{36}$/);
-    assert.match(await s.run('read', url), /3 unread/);
-    s.save('app.example', id, ['app.example']);
-    await s.close();
-    assert.deepEqual(s.windows, [true]);
-
-    // The next task.
-    s.requests.length = s.cards.length = 0;
-    const page = JSON.parse(await s.run('open', url));
+    const { account } = s.cards[0], page = JSON.parse(await s.run('read', url));
     assert.match(page.text, /3 unread/);
-    assert.deepEqual(s.windows, [true, false]);
-    assert.deepEqual(s.requests, ['app.example/ lasting=two session=one'], 'both kinds of cookie are there, and no old tab loads');
-    assert.deepEqual(s.cards.map(({ op, account }) => [op, account]), [['open', id], ['read', id]]);
     // Only a control that is recognised is seen to be harmless.
     const sure = {};
     for (const [element, , label] of page.controls) {
@@ -100,45 +84,18 @@ test('one sign-in serves later tasks without a window, until the site ends it', 
         await s.run('read', url);
     }
     assert.deepEqual(sure, { 'Archive now': false, 'Do it': false, Other: true, 'Ana: Plan': false, Notes: true, 'Delete all': false });
-
-    // Without a window the user still answers before something goes out.
     const sent = s.requests.length;
     s.answer = ({ control }) => !control?.acts;
     await assert.rejects(s.run('click', url, { label: 'Delete all', changes: 'no' }), /declined/);
-    assert.deepEqual([s.cards.at(-1).control.acts, s.cards.at(-1).account], [true, id]);
+    assert.deepEqual([s.cards.at(-1).control.acts, s.cards.at(-1).account], [true, account]);
     assert.ok(!s.requests.slice(sent).some((request) => request.includes('/sent')), 'sent without the user');
-    s.answer = undefined;
-
-    // Another site gets another browser, without the account.
-    s.requests.length = s.cards.length = 0;
-    await s.run('open', 'https://news.example/').catch(() => {});
-    assert.equal(s.requests[0], 'news.example/ ');
-    assert.equal(s.cards[0].account, '');
-    await s.close();
-
-    // The site ended the session: the window comes back, on the same profile.
-    s.valid = s.signed = false;
-    assert.match(await s.run('open', url), /asks to sign in/);
-    s.answer = ({ stage }) => {
-        if (stage !== 'done') return;
-        s.valid = s.signed = true;
-        return new Promise(resolve => setTimeout(resolve, 500));
-    };
-    assert.match(await s.run('sign_in', url), /The user signed in/);
-    assert.equal(s.windows.at(-1), true);
-    assert.equal(s.cards.at(-1).account, id);
-    await s.close();
-    assert.deepEqual(s.names(), ['app.example', 'app.example.lock']);
 });
 
-test('a sign-in that is cancelled or fails leaves nothing, and one for now is not kept', real, async t => {
+test('a sign-in leaves nothing on this Mac, also if it is cancelled or fails', real, async t => {
     const s = await site(t);
     for (const stage of ['ask', 'done', 'again']) {
         s.turn.stopped = false;
-        s.answer = (facts, remember) => {
-            if (facts.stage === 'ask') remember();
-            return facts.stage !== stage;
-        };
+        s.answer = facts => facts.stage !== stage;
         await assert.rejects(s.run('sign_in', url), /declined/);
         assert.deepEqual(existsSync(s.folder) ? s.names() : [], [], stage);
     }

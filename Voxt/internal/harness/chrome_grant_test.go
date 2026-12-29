@@ -134,7 +134,7 @@ func TestOwnChromeUsesVoxtCard(t *testing.T) {
 
 // A site that the user names opens and reads in their Chrome without a card.
 // The first click there asks for the site, and so does an address that the
-// task made up or a sign-in that Voxt saved.
+// task made up or one where the user signed in in Voxt's window.
 func TestOwnChromeOpensANamedSite(t *testing.T) {
 	host := startChromeHost(t)
 	f := atWork(t)
@@ -151,7 +151,7 @@ func TestOwnChromeOpensANamedSite(t *testing.T) {
 	for call, step := range map[string][2]string{
 		"2": {`{"action":"click","url":"https://a.example.org/x","element":"3","label":"Next","changes":"no"}`, inChrome(clickFacts(siteA, "", ""), "one")},
 		"3": {input, inChrome(openFacts(siteA, false), "one")},
-		"4": {input, strings.Replace(openFacts(siteA, true), `"account":""`, `"account":"some-saved-id"`, 1)},
+		"4": {input, strings.Replace(openFacts(siteA, true), `"account":""`, `"account":"once:one"`, 1)},
 		"5": {`{"action":"open","url":"` + siteB + `/x"}`, inChrome(openFacts(siteB, true), "one")},
 	} {
 		f.ask("main", call, "voxt_browser", step[0], step[1])
@@ -188,7 +188,7 @@ func TestChromeThatTakesNoGrant(t *testing.T) {
 
 // Only in the user's own Chrome does a sign-in need no window of its own.
 func TestSignInOpensOnlyInOwnChrome(t *testing.T) {
-	for account, want := range map[string]bool{"": false, "once:some-new-id": false, "some-saved-id": false, "chrome:one": true} {
+	for account, want := range map[string]bool{"": false, "once:some-new-id": false, "chrome:one": true} {
 		a := Ask{Matched: true, Step: Step{Tool: "voxt_browser", Input: `{"action":"sign_in","url":"https://a.example.org/x"}`}}
 		if got := a.takeFacts(strings.Replace(openFacts(siteA, true), `"account":""`, `"account":"`+account+`"`, 1)); got != want {
 			t.Errorf("%q: %v", account, got)
@@ -203,7 +203,7 @@ func TestAskToSignInInOwnChrome(t *testing.T) {
 		want                   bool
 	}{
 		{"open", "chrome:one", "ask", true}, {"sign_in", "chrome:one", "ask", true}, {"open", "chrome:one", "done", true}, {"sign_in", "chrome:one", "done", true},
-		{"open", "chrome:one", "again", false}, {"read", "chrome:one", "ask", false}, {"open", "some-saved-id", "ask", false}, {"open", "", "ask", false},
+		{"open", "chrome:one", "again", false}, {"read", "chrome:one", "ask", false}, {"open", "once:one", "ask", false}, {"open", "", "ask", false},
 	} {
 		a := Ask{Matched: true, Step: Step{Tool: "voxt_browser", Input: `{"action":"` + tc.action + `","url":"https://a.example.org/x?q=1"}`}}
 		if got := a.takeFacts(signInFacts(siteA, tc.account, tc.stage)); got != tc.want || got && !a.Facts.Line {

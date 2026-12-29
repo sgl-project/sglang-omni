@@ -238,7 +238,6 @@ func (s *Session) take(e event) {
 				}
 			}
 		})
-		s.endSignIn(completed)
 		s.endGrant(completed)
 		if !replay && completed.ID != "" && s.repeatedRead(completed, string(data.Message.Content)) {
 			s.mu.Lock()

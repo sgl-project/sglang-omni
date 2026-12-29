@@ -90,7 +90,7 @@ type settingsTasksActions interface {
 	setTaskModel(id string)
 	chooseTasksFolder()
 	setTaskAccount(chrome bool)
-	forgetTaskSignIn(name string)
+	setTaskRememberMail(on bool)
 	setTaskComputer(on bool)
 	showTaskComputerHelper()
 	checkTaskComputer(bool)

@@ -37,7 +37,8 @@ type Features struct {
 	// when it was off, turns on.
 	TasksOn bool `json:"tasksOn"`
 	// TaskComputer exposes the optional tool, without granting app access.
-	TaskComputer bool `json:"taskComputer,omitempty"`
+	TaskComputer     bool `json:"taskComputer,omitempty"`
+	TaskRememberMail bool `json:"taskRememberMail,omitempty"`
 	// TaskAccount is the browser for sites that need the user's account:
 	// TaskAccountChrome, or a browser of Voxt's for anything else.
 	TaskAccount string `json:"taskAccount,omitempty"`

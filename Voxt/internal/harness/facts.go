@@ -115,7 +115,7 @@ func (a *Ask) takeFacts(reason string) bool {
 	a.Op, a.Origin, a.Account, a.Control, a.Stage = f.Op, f.Origin, f.Account, f.Control.Label, f.Stage
 	a.Facts = trust.Facts{
 		Verified: a.Matched, Place: trust.Place{Key: site, Account: f.Account}, Whole: public,
-		// A sign-in that Voxt saved asks once in each task, also for a site that the user names.
+		// Where the user signed in in Voxt's own window it asks once, also for a site that they name.
 		Reads: (f.Op == "open" || f.Op == "read") && (f.Account == "" || chrome), Clear: true, Known: f.Known,
 	}
 	step := []string{f.Op, site, f.Account, u.String()}

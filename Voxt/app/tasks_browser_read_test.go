@@ -100,10 +100,11 @@ func TestTaskAccountOptIn(t *testing.T) {
 	if a.tasksSettingsModel().Chrome {
 		t.Fatal("the user's own Chrome must be opt-in")
 	}
+	a.setTaskRememberMail(true)
 	a.setTaskAccount(true)
 	var cfg harness.Config
-	configureTaskBrowser(&cfg, true, a.prefs.Features.TaskAccount)
-	if !a.tasksSettingsModel().Chrome || cfg.Account != "chrome" {
+	configureTaskBrowser(&cfg, true, a.prefs.Features.TaskRememberMail, a.prefs.Features.TaskAccount)
+	if !a.tasksSettingsModel().Chrome || !a.tasksSettingsModel().RememberMail || cfg.Account != "chrome" || cfg.BrowserLabels["rememberMail"] != "true" {
 		t.Fatalf("the choice does not reach the task: %+v", cfg)
 	}
 	a.setTaskAccount(false)

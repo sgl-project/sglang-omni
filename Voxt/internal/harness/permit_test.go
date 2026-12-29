@@ -3,6 +3,8 @@ package harness
 import (
 	"strings"
 	"testing"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/trust"
 )
 
 const (
@@ -320,4 +322,49 @@ func TestTaskControlRefusalLastsOneTurn(t *testing.T) {
 			t.Fatalf("%s: refusal crossed turns", tc.tool)
 		}
 	}
+}
+
+const signedIn = "once:0b7c9a52"
+
+func TestStepTellsWhoseSignInItUses(t *testing.T) {
+	f := atWork(t)
+	f.ask("main", "a", "voxt_browser", `{"action":"open","url":"https://a.example.org/x"}`, withAccount(openFacts(siteA, true), signedIn))
+	f.answer(false, false)
+	if step := f.s.Snapshot().Steps[0]; step.Account != "a.example.org" || !step.Denied {
+		t.Fatalf("%+v", step)
+	}
+}
+
+// Where the user signed in they allow the site for the task. What sends, and what
+// Voxt does not recognise, still asks.
+func TestSignedInSiteStillAsksBeforeSending(t *testing.T) {
+	f := atWork(t)
+	const open = `{"action":"open","url":"https://a.example.org/x"}`
+	f.ask("main", "1", "voxt_browser", open, withAccount(openFacts(siteA, true), signedIn))
+	f.answer(true, true)
+	click := func(call, control string) []Ask {
+		f.ask("main", call, "voxt_browser", `{"action":"click","url":"https://a.example.org/x","element":"3"}`, clickFacts(siteA, signedIn, control))
+		return f.s.Snapshot().Asks
+	}
+	if asks := click("2", `,"sure":true`); len(asks) != 0 {
+		t.Fatalf("%+v", asks)
+	}
+	for call, control := range map[string]string{"3": `,"sure":true,"acts":true`, "4": `,"sure":true,"submits":true`, "5": ""} {
+		if asks := click(call, control); len(asks) != 1 || asks[0].Verdict.Offer {
+			t.Fatalf("%s: %+v", control, asks)
+		}
+		f.answer(true, false)
+	}
+	f.s.trust.Begin("")
+	if f.ask("main", "6", "voxt_browser", open, withAccount(openFacts(siteA, true), signedIn)); len(f.s.Snapshot().Asks) != 0 {
+		t.Fatal("a follow-up asked again for the signed-in site")
+	}
+	f.s.trust = trust.New()
+	if f.ask("main", "7", "voxt_browser", open, withAccount(openFacts(siteA, true), signedIn)); len(f.s.Snapshot().Asks) != 1 {
+		t.Fatal("the choice for the signed-in site outlived the task")
+	}
+}
+
+func withAccount(facts, account string) string {
+	return strings.Replace(facts, `"account":""`, `"account":"`+account+`"`, 1)
 }

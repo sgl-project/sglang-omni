@@ -1,21 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { approval, callKey } from './approval.mjs';
+import { approval } from './approval.mjs';
 import { actingAddress, actingLabel, acts, loginURL, showingAddress, signInData } from './browser-page.mjs';
 import { pause, pipeDriver, wait } from './browser-pipe.mjs';
 import { createKnown } from './known.mjs';
 import { extensionDriver } from './browser-extension.mjs';
-import { savedSite, startChrome } from './browser-profile.mjs';
+import { startChrome } from './browser-profile.mjs';
 
 export { wait };
 
 const uncertainSend = 'Delivery unconfirmed. Do not send again through any tool. Check Sent and ask the user if unclear.';
 
-// site is the sign-in that the browser has: { id, hosts }, and name if its profile is kept. None is signed out.
+// site is the sign-in that the browser has: { id, hosts }. None is signed out.
 export async function launch(visible = false, labels, site) {
     if (visible && !(labels?.active && labels.paused && labels.outside && labels.site))
         throw Error('Missing task browser labels');
-    const { child, profile } = await startChrome(visible, site);
-    return Object.assign(taskBrowser(pipeDriver(child, profile.release, visible ? labels : undefined), visible, site?.hosts), { keep: profile.keep });
+    const { child, profile } = await startChrome(visible, labels?.rememberMail === 'true' && site ? 'https://' + site.hosts[0] : undefined);
+    return taskBrowser(pipeDriver(child, profile.release, visible ? labels : undefined), visible, site?.hosts);
 }
 
 const signInHere = (url) => 'It asks to sign in. If the task needs an account there, use sign_in with ' + url.origin + url.pathname + ' . Otherwise tell the user.';
@@ -311,8 +311,6 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
     // site is the sign-in that the browser has, none if it is signed out. slot is the one that the step is about.
     const task = {}, chrome = new Map();
     let slot = task;
-    // The saved sign-ins that a sign_in named in this turn.
-    const named = new Set();
     // The sites for which this turn could not reach the user's Chrome. No other browser opens them instead.
     const missed = new Set();
     const known = turn.known ??= createKnown();
@@ -327,7 +325,6 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
     const close = () => {
         lifetime.abort(Error('Task browser closed'));
         lifetime = new AbortController();
-        named.clear();
         missed.clear();
         return Promise.all([...new Set([task, slot, ...chrome.values()])].map(dispose));
     };
@@ -381,7 +378,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                 if (args.action === 'sign_in') {
                     if (args.part !== undefined) throw Error('Only a page read has parts');
                     if (url.protocol !== 'https:' || url.port || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(url.hostname)) throw Error('Sign-in needs the HTTPS address of a site');
-                    // It opens with what an earlier sign-in saved.
+                    // It opens with what an earlier sign-in kept.
                     if (url.search || actingAddress(url))
                         throw Error('Sign in at a plain address that only shows something, such as ' + url.origin + '/');
                     // In their own Chrome the user is signed in already, or does it there.
@@ -433,7 +430,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         const now = await slot.browser?.where?.(signal);
                         return { ...now, origin: /^https?:/.test(now?.href) ? new URL(now.href).origin : '' };
                     };
-                    // The sign-in for this address: that of the open browser, or a saved one.
+                    // The sign-in of the open browser.
                     let target = slot.site;
                     if (own) {
                         if (!slot.browser) {
@@ -445,12 +442,9 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             slot.browser = taskBrowser(driver, false, target.hosts, true);
                             check();
                         }
-                    } else if (['open', 'sign_in'].includes(args.action) && !(slot.site && slot.browser.holds?.(url) && (args.action === 'open' || slot.site.name))) {
-                        target = await savedSite(url);
-                        check();
-                        // Another page would lose what the user signed in to only for now.
-                        if (args.action === 'open' && slot.site?.id.startsWith('once:')) throw Error(slot.browser.elsewhere());
                     }
+                    // Another page would lose what the user signed in to only for now.
+                    else if (args.action === 'open' && target && !slot.browser.holds(url)) throw Error(slot.browser.elsewhere());
                     const account = target?.id ?? '';
                     // known: the step gives away nothing that the task composed.
                     const about = (op, safe) => ({ op, origin: url.origin, account, known: safe });
@@ -485,16 +479,9 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         }
                     }
                     if (args.action === 'sign_in') {
-                        if (target?.name && target.id !== slot.site?.id && !named.has(target.id)) {
-                            named.add(target.id);
-                            return 'The user saved a sign-in for this site on this Mac. Open ' + url.href + ' to use it. If that page still asks to sign in, use sign_in again.';
-                        }
-                        // The id of a profile that is not kept says so. It becomes the plain id if the user wants it kept.
-                        const id = randomUUID();
-                        let next = target ?? { id: 'once:' + id, hosts: [url.hostname] };
+                        const next = { id: 'once:' + randomUUID(), hosts: [url.hostname] };
                         await approve({ op: 'sign_in', origin: url.origin, account: next.id, stage: 'ask' });
                         check();
-                        if (!next.name && turn.remembered?.has(callKey(exec.agent.id, exec.callId))) next = { id, name: url.hostname, hosts: [url.hostname] };
                         // Do not let the model repeat a failed sign-in or keep
                         // asking to resume. Only the host can start another turn.
                         turn.stopped = true;
@@ -518,7 +505,6 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             if (!ready) throw Error('The page still asks to sign in. Stop and tell the user.');
                             turn.stopped = false;
                             known.add(url);
-                            slot.browser.keep?.();
                             await wentTo(next.id);
                             return ready;
                         } catch (error) {
@@ -588,14 +574,10 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         control: { acts: false, submits: false, secret: false, harmless: false, sure: false, ...control, ...(send ? { acts: true } : {}), element: args.element, label: args.label },
                     });
                     check();
-                    if (slot.browser && target?.id !== slot.site?.id) await dispose();
                     if (own) chrome.set(url.origin, slot);
                     if (!slot.browser) {
                         turn.stopped = true; // do not repeat a failed launch
-                        await start(false, target).catch((error) => {
-                            turn.stopped = !error.busy; // another task has this sign-in, and other pages still work
-                            throw error;
-                        });
+                        await start(false);
                         turn.stopped = false;
                     }
                     const was = { version: now.version, control: review ? undefined : control, plain };

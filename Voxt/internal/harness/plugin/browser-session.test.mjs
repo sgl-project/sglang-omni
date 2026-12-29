@@ -836,16 +836,15 @@ test('any site can ask the user to sign in, and an account on another site needs
 });
 
 test('a second sign-in on a site has an identity of its own', async () => {
-    const turn = { remembered: new Set() }, first = fixture(true), again = fixture(true), app = 'https://app.example/', accounts = [];
+    const turn = {}, first = fixture(true), again = fixture(true), app = 'https://app.example/', accounts = [];
     let now = first;
     const tool = toolFor({ facts: ({ op, account }) => op === 'sign_in' && accounts.push(account), get browser() { return now.browser; }, approve: s => now.approve?.(s) }, turn);
     first.quits = true;
     await tool.run({ action: 'sign_in', url: app });
     now = again;
-    again.approve = ({ reason }) => { if (reason.startsWith('sign_in ask')) turn.remembered.add('undefined test'); };
     await tool.run({ action: 'sign_in', url: app });
     assert.notEqual(accounts[2], accounts[0]);
-    assert.equal(accounts[2], 'once:' + accounts[3], 'Voxt knows the sign-in it was asked to keep');
+    assert.equal(accounts[2], accounts[3]);
     assert.equal(turn.known.only('https://other.example '), false, 'where it ended can tell something');
     tool.end();
 });
@@ -954,42 +953,29 @@ test('reading an unchanged page again waits for it, and an open is never repeate
     assert.equal(opens(), 2);
 });
 
-test('a saved sign-in opens without a window, and only its own site with its own content is known', async t => {
-    const folder = join(process.env.HOME, 'Library/Application Support/Voxt/TaskBrowser/mail.example');
-    mkdirSync(folder, { recursive: true, mode: 0o700 });
-    t.after(() => rmSync(folder, { recursive: true }));
-    writeFileSync(join(folder, 'voxt-site.json'), '{"id":"saved-id","hosts":["mail.example","mail2.example"]}');
-    const turn = {}, s = fixture(false, ['mail.example', 'mail2.example']), tool = toolFor(s, turn), cards = [];
+test('after a sign-in only its own site with its own content is known', async () => {
+    const turn = {}, s = fixture(true, ['mail.example']), tool = toolFor(s, turn), cards = [];
     s.facts = facts => cards.push(facts);
-    assert.match(await tool.run({ action: 'sign_in', url: origin + '/' }), /saved a sign-in.*Open https:\/\/mail\.example\/ /);
-    assert.deepEqual(tool.reasons, [], 'nothing to ask');
+    await tool.run({ action: 'sign_in', url: origin + '/' });
+    const { account } = cards[0], only = one => turn.known.only(one);
+    assert.match(account, /^once:/);
     const field = Object.assign(node('input', { 'aria-label': 'Search' }), { type: 'text', value: '' });
     const letter = node('a', { href: 'https://evil.example/?a=1' }, 'Offer'), own = node('a', { href: '/mail/2' }, 'Second');
-    s.document.querySelectorAll = selector => selector === 'video' ? [] : [field, letter, own];
+    s.document.querySelectorAll = selector => ['video', 'input[type=password]'].includes(selector) ? [] : [field, letter, own];
     const page = JSON.parse(await tool.run({ action: 'open', url }));
-    assert.deepEqual([s.launched.visible, s.launched.site.id, s.launched.site.name], [false, 'saved-id', 'mail.example']);
     assert.deepEqual(page.links, [['Second', '/mail/2']], 'a letter can lead anywhere');
-    assert.deepEqual([cards[0].account, cards[0].known], ['saved-id', false]);
     const last = async args => { await tool.run(args).catch(() => {}); return cards.at(-1); };
     // The private content came from this account alone.
-    const fill = { action: 'fill', url, element: '1', value: 'words of the letter' };
-    const filled = await last(fill);
-    assert.deepEqual([filled.op, filled.known, filled.control.sure], ['fill', true, true]);
+    const filled = await last({ action: 'fill', url, element: '1', value: 'words of the letter' });
+    assert.deepEqual([filled.op, filled.account, filled.known, filled.control.sure], ['fill', account, true, true]);
     const asked = async url => { const n = cards.length; await tool.run({ action: 'open', url }).catch(() => {}); return cards[n]; };
     assert.equal((await asked(origin + '/mail/2')).known, true, 'the page listed it');
     assert.equal((await asked(origin + '/mail/?q=made+up')).known, true, 'a search on a page that was read');
     assert.equal((await asked(origin + '/mail/?to=made+up')).known, false);
     assert.equal((await asked(origin + '/new?q=made+up')).known, false, 'no page it read');
-    assert.deepEqual([(await asked('https://mail2.example/')).account, s.calls.includes('Browser.close')], ['saved-id', false], 'the same profile');
-    // The address that a page with the account moved to counts as read, before the model gets it.
-    const next = fixture(false, ['mail.example', 'mail2.example']), told = {}, again = toolFor(next, told);
-    next.redirect = 'https://mail2.example/users/ana';
-    assert.match(await again.run({ action: 'open', url }), /users\/ana/);
-    assert.deepEqual(['https://mail2.example saved-id', url].map(told.known.only), [true, false]);
-    s.quits = true;
-    const away = await asked('https://news.example/?q=words');
-    assert.deepEqual([away.account, away.known], ['', false]);
-    assert.ok(s.calls.includes('Browser.close'), 'another site never sees the account');
+    assert.equal(only(origin + ' ' + account), true);
+    await assert.rejects(tool.run({ action: 'open', url: 'https://news.example/' }), /only opens pages of/);
+    tool.end();
 });
 
 test('after private reading elsewhere, what the model wrote is not said to be harmless', async () => {

@@ -173,7 +173,6 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		signIns := loadSignIns()
 		_, chromeErr := chromebridge.Account()
 		bin, err := a.harnessBinary()
 		var status harness.ComputerAccess
@@ -184,7 +183,7 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 			if !a.computerSetup.Checking || a.computerSetup.serial != serial {
 				return
 			}
-			a.computerSetup = taskComputerSetup{serial: serial, Failed: err != nil, Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording, SignIns: signIns, Chrome: chromeErr == nil}
+			a.computerSetup = taskComputerSetup{serial: serial, Failed: err != nil, Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording, Chrome: chromeErr == nil}
 			if !interactive || a.shownPath() != tasksSettingsPath {
 				return
 			}
@@ -221,6 +220,14 @@ func (a *app) setTaskAccount(chrome bool) {
 	if chrome {
 		a.checkTaskComputer(false)
 	}
+	a.closeIdleTaskRuns()
+}
+
+func (a *app) setTaskRememberMail(on bool) {
+	if a.tasksBusy() || a.prefs.Features.TaskRememberMail == on {
+		return
+	}
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskRememberMail = on })
 	a.closeIdleTaskRuns()
 }
 

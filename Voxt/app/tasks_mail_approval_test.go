@@ -22,7 +22,7 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 		}
 	}
 	show()
-	if !r.has("Sign in to app.example.org") || !r.has("Sign in and remember on this Mac") || !r.has("You can forget it in the settings.") || r.has("Send this email?") {
+	if !r.has("Sign in to app.example.org") || !r.has("If “Remember sign-ins” is on, Voxt saves the sign-in on this Mac.") || r.has("Send this email?") {
 		t.Fatal(r.tt.Texts())
 	}
 	click(t, r.tt, "Sign in")
