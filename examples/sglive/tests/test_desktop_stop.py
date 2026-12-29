@@ -401,6 +401,59 @@ def test_long_speech_without_punctuation(
     asyncio.run(asyncio.wait_for(scenario(), 5))
 
 
+@pytest.mark.parametrize("draft", [False, True])
+def test_a_second_phrase_can_correct_an_update_before_the_look(
+    monkeypatch: pytest.MonkeyPatch, draft: bool
+) -> None:
+    monkeypatch.setattr(browser, "DRAFT_STEPS", draft)
+
+    async def scenario() -> None:
+        desktop = Desktop()
+        router = AsyncMock()
+        session = listening_task(monkeypatch, desktop, "Lunch is ready.", router)
+        agent = session.executor
+        assert agent is not None
+        deciding = asyncio.Event()
+        prompts: list[str] = []
+        permission = agent.may_act.wait
+
+        async def wait_for_words() -> bool:
+            deciding.set()
+            return await permission()
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            deciding.set()
+            if "Saturday instead" in text:
+                yield 'retain ["Saturday instead"]\ndone Left open\n'
+            else:
+                yield "retain none\nclick 200 300 Friday\n"
+
+        monkeypatch.setattr(agent.may_act, "wait", wait_for_words)
+        monkeypatch.setattr(agent, "deltas", reply)
+        async with session.http:
+            await speak(session)
+            assert session.pending is not None
+            await session.pending
+            monkeypatch.setattr(
+                session, "transcribe", AsyncMock(return_value="Saturday instead.")
+            )
+            await session.on_mic(LOUD)
+            running = asyncio.create_task(agent.run(session.task_words[0]))
+            await deciding.wait()
+            await end_speech(session)
+            assert session.pending is not None
+            await session.pending
+            assert await running == "Left open"
+        assert len(prompts) == 1 and "Lunch is ready." in prompts[0]
+        assert desktop.injected == []
+        router.assert_not_awaited()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
 def test_one_chunk_stop_holds_an_inflight_click(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

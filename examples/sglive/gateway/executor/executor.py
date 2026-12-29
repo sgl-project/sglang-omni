@@ -479,6 +479,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             else:
                 pass
 
+        async def include_speech(update: TaskSpeech) -> bool:
+            # Note (Zihao Wang): the phrase holding the press can correct words the model has not seen yet.
+            if update.pending and update.waiting_for_words and not update.revised:
+                await self.may_act.wait()
+                if self.stopped.is_set():
+                    return False
+                else:
+                    pass
+            else:
+                pass
+            self.speech_context = update.observe()
+            return True
+
         async def complete(
             answer: str, drafted: bool | None = None, *, ignored: bool = False
         ) -> bool:
@@ -610,8 +623,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 else:
                     pass
                 # Note (Zihao Wang): a draft and its claim must include the same speech, even if more arrives as the page settles.
-                if speech is not None and self.prefill is not None:
-                    self.speech_context = speech.observe()
+                if (
+                    speech is not None
+                    and self.prefill is not None
+                    and not await include_speech(speech)
+                ):
+                    return None
                 else:
                     pass
                 screen_history = (
@@ -1349,8 +1366,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if self.first_prefill and step != 0:
                     self.first_prefill.close()
                     self.first_prefill = None
-                if speech is not None and self.prefill is None:
-                    self.speech_context = speech.observe()
+                if (
+                    speech is not None
+                    and self.prefill is None
+                    and not await include_speech(speech)
+                ):
+                    return None
                 else:
                     pass
                 prefilled = (
