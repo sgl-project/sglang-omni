@@ -59,7 +59,12 @@ func protectedSettings(ctx context.Context, current, incoming string) ([]byte, e
 	if err != nil || !incomingSettings && !have {
 		return nil, err
 	}
-	src.Providers = dst.Providers
+	// A Mac with no configured services has no local key whose address needs
+	// protecting: the imported services and feature selections are the setup.
+	fresh := len(dst.Providers.LLM) == 0 && len(dst.Providers.ASR) == 0
+	if !fresh {
+		src.Providers = dst.Providers
+	}
 	src.Network = dst.Network
 	src.Privacy = dst.Privacy
 	src.Audio = dst.Audio
@@ -88,7 +93,9 @@ func protectedSettings(ctx context.Context, current, incoming string) ([]byte, e
 		&src.Features.Rewrite.Feature:    dst.Features.Rewrite.Feature,
 		&src.Features.Meeting.Feature:    dst.Features.Meeting.Feature,
 	} {
-		a.ASR, a.LLM = b.ASR, b.LLM
+		if !fresh {
+			a.ASR, a.LLM = b.ASR, b.LLM
+		}
 	}
 	return json.Marshal(src)
 }
