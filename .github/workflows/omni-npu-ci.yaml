@@ -235,6 +235,8 @@ jobs:
       OMNI_RUN_NPU_TESTS: '1'
       OMP_NUM_THREADS: '8'
       HF_HUB_OFFLINE: '1'
+      HF_MODULES_CACHE: /tmp/hf_modules
+      HF_DATASETS_CACHE: /tmp/hf_datasets
       OMNI_NPU_TTS_MODEL: /root/.cache/modelscope/hub/models/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
       OMNI_NPU_TTS_CONFIG: *tts_config
       OMNI_NPU_TTS_OUTPUT: ${{ github.workspace }}/npu-ci-results/tts
@@ -259,6 +261,7 @@ jobs:
         run: |
           mkdir -p npu-ci-results
           printf '%s\n' "$NPU_CI_IMAGE" > npu-ci-results/image.txt
+          git config --global --add safe.directory "$PWD"
           git rev-parse HEAD > npu-ci-results/source-sha.txt
           git status --short > npu-ci-results/source-status.txt
           source "${ASCEND_HOME_PATH:-/usr/local/Ascend/ascend-toolkit}/set_env.sh"

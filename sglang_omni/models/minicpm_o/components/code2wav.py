@@ -25,6 +25,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     Token2Wav,
 )
 from sglang_omni.models.weight_loader import resolve_dtype, resolve_model_path
+from sglang_omni.platforms import current_platform
 from sglang_omni.preprocessing.cache_key import hash_bytes, reference_path_cache_key
 from sglang_omni.scheduling.stage_cache import StageCacheStats, register_stage_cache
 from sglang_omni.utils.channels_last_conv import is_channels_last_conv_device
@@ -39,6 +40,47 @@ SAMPLES_PER_CODEC_TOKEN = OUTPUT_SAMPLE_RATE // CODEC_TOKEN_RATE
 FLOW_WARMUP_TOKENS = 32
 # note (0xtoward): dense Flow attention memory grows with rows x (reference + codec tokens)^2; a full batch of 16 rows up to 512 tokens stays one call.
 FLOW_BATCH_TOKEN_SQUARE_BUDGET = 16 * 512 * 512
+
+
+HIFT_WEIGHTS_FILE = "hift.pt"
+CAUSAL_VOCODER_HIFT_WEIGHTS_FILE = "hift_original.pt"
+DEFAULT_REFERENCE_AUDIO_NAMES = ("HT_ref_audio.wav", "ref_audio_en.wav")
+
+
+def resolve_token2wav_assets(model_directory: str) -> tuple[str, str]:
+    """Return the checkpoint's vocoder asset directory and the non-causal HiFT weights file to load."""
+    assets_root = os.path.join(model_directory, "assets")
+    token2wav_directory = os.path.join(assets_root, "token2wav")
+    if os.path.isdir(token2wav_directory):
+        return token2wav_directory, HIFT_WEIGHTS_FILE
+    else:
+        pass
+    causal_directory = os.path.join(assets_root, "token2wav_causal_vocoder")
+    if os.path.isdir(causal_directory):
+        # note (MayDomine): the causal bundle keeps the non-causal generator the HiFT path loads as hift_original.pt.
+        if os.path.isfile(
+            os.path.join(causal_directory, CAUSAL_VOCODER_HIFT_WEIGHTS_FILE)
+        ):
+            return causal_directory, CAUSAL_VOCODER_HIFT_WEIGHTS_FILE
+        else:
+            return causal_directory, HIFT_WEIGHTS_FILE
+    else:
+        raise FileNotFoundError(
+            f"token2wav assets not found at {token2wav_directory} or "
+            f"{causal_directory}; copy the checkpoint's assets/token2wav "
+            "directory next to the weights"
+        )
+
+
+def default_reference_audio(model_directory: str) -> str | None:
+    """Return the checkpoint's default speaker reference audio file, if it ships one."""
+    for file_name in DEFAULT_REFERENCE_AUDIO_NAMES:
+        candidate = os.path.join(model_directory, "assets", file_name)
+        if os.path.isfile(candidate):
+            return candidate
+        else:
+            pass
+    return None
 
 
 class MiniCPMOCode2Wav(nn.Module):
@@ -89,14 +131,7 @@ class MiniCPMOCode2Wav(nn.Module):
         )
 
         model_dir = str(resolve_model_path(model_path))
-        asset_dir = os.path.join(model_dir, "assets", "token2wav")
-        if not os.path.isdir(asset_dir):
-            raise FileNotFoundError(
-                f"token2wav assets not found at {asset_dir}; copy the "
-                "checkpoint's assets/token2wav directory next to the weights"
-            )
-        else:
-            pass
+        asset_dir, hift_weights_file = resolve_token2wav_assets(model_dir)
         if dtype is None:
             torch_dtype = torch.float32
         elif isinstance(dtype, torch.dtype):
@@ -115,6 +150,7 @@ class MiniCPMOCode2Wav(nn.Module):
                 device=resolved_device,
                 dtype=torch_dtype,
                 n_timesteps=n_timesteps,
+                hift_weights_file=hift_weights_file,
             )
         self.token2wav.flow.decoder.estimator.enable_variable_length = (
             enable_flow_variable_length
@@ -138,14 +174,13 @@ class MiniCPMOCode2Wav(nn.Module):
         with self.device_context:
             device_module = torch.get_device_module(self.token2wav.device)
             self.decode_stream: torch.Stream = device_module.Stream(
-                priority=decode_stream_priority,
+                priority=current_platform.get_stream_priority(decode_stream_priority),
             )
             # note (zhaochenyang20): weights are published on the load stream.
             self.decode_stream.wait_stream(device_module.current_stream())
 
         if prompt_wav is None:
-            default_wav = os.path.join(model_dir, "assets", "HT_ref_audio.wav")
-            prompt_wav = default_wav if os.path.isfile(default_wav) else None
+            prompt_wav = default_reference_audio(model_dir)
         else:
             pass
         self.default_prompt_wav = prompt_wav

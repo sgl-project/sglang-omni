@@ -14,6 +14,10 @@ from sglang_omni.platforms.interface import JointRopeInplaceKernel, OmniPlatform
 logger = logging.getLogger(__name__)
 
 XPU_JOINT_ROTARY_DIMENSIONS = (64, 80, 96, 128, 256, 512)
+XPU_DEFAULT_STREAM_PRIORITY = 0
+# Measured on Arc Pro B60 with oneMKL DFT 2026.1.0: FFTs up to 16 points capture at any
+# batch; larger ones can fail capture with UR error 44.
+XPU_GRAPH_CAPTURED_FFT_MAX_POINTS = 16
 
 if TYPE_CHECKING:
     from sglang.srt.configs.model_config import ModelConfig
@@ -111,8 +115,8 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
 
         return Backend.FULL
 
-    def supports_graph_captured_fft(self) -> bool:
-        return False
+    def supports_graph_captured_fft(self, n_fft: int | None = None) -> bool:
+        return n_fft is not None and n_fft <= XPU_GRAPH_CAPTURED_FFT_MAX_POINTS
 
     def supports_graph_captured_gdn_extend(self) -> bool:
         # Level Zero loses the device in chunk_gated_delta_rule_fwd_h on Drama 3's
@@ -122,6 +126,14 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
     def supports_graph_captured_host_read(self) -> bool:
         # Note (siju): a host read inside a capture raises on XPU, which is what
         # the Mimi encoder's mask helper does.
+        return False
+
+    def get_stream_priority(self, requested_priority: int) -> int:
+        # oneDNN ops segfault on a priority -1 stream and raise on a priority 1 stream.
+        return XPU_DEFAULT_STREAM_PRIORITY
+
+    def supports_graph_replay_after_memory_remap(self) -> bool:
+        # Note (siju): Level Zero faults appending a graph whose pages were remapped.
         return False
 
     def apply_model_worker_backend_policy(

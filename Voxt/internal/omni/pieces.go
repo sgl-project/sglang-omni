@@ -3,6 +3,7 @@ package omni
 import (
 	"cmp"
 	"context"
+	"math"
 	"slices"
 	"time"
 
@@ -47,6 +48,10 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 	pc := s.pc
 	defer close(pc.exited)
 	looked := 0 // the audio's length at the last look for a pause
+	prefillAt := math.MaxInt
+	if s.a.spec.Kind == kindMoss {
+		prefillAt = (mossWindowBytes + windowSettleBytes) / 2
+	}
 	var lookedPolicy uint64
 	for {
 		select {
@@ -66,6 +71,9 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 		if finished || ended || planningContext.Err() != nil {
 			return
 		}
+		if total < samplesOf(t.PiecesAfter) && total >= prefillAt {
+			prefillAt = s.prefillWindow(planningContext, pending)
+		}
 		if total < samplesOf(t.PiecesAfter) || total-from < samplesOf(t.PieceSeconds) || total-looked < sampleRate {
 			continue
 		}
@@ -74,6 +82,10 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 		if !ok {
 			continue
 		}
+		piece := pending[:cut*2]
+		// Asked before the piece is claimed: Stop waits for a claimed piece,
+		// and ends the planning.
+		speechFree := t.SkipSpeechFree && s.a.speechFree(planningContext, piece)
 		s.mu.Lock()
 		var activePieceDone chan struct{}
 		if s.finished || s.ended || planningContext.Err() != nil {
@@ -86,6 +98,7 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 			activePieceDone = make(chan struct{})
 			pc.claimed = true
 			pc.activePieceDone = activePieceDone
+			s.dropPauseFinal() // it began before the piece
 		}
 		// Qwen3-ASR's live session decodes the piece with what it holds of
 		// the audio, as it does the Final, and its Final then starts after it.
@@ -100,12 +113,19 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 			}
 		}
 		s.mu.Unlock()
-		piece := pending[:cut*2]
 		end := (start + cut*2) / 2
 		begin := time.Now()
 		var r finalResult
 		var err error
-		if sessionPiece {
+		if speechFree {
+			if sessionPiece {
+				// The session moves its Final's start to a piece's end when it
+				// decodes the piece: one token of it, whose text is not kept.
+				req := finalRequest{pcm: piece, language: language, context: b.context, maxTokens: 1,
+					layout: t.AudioLayout, known: prior{session: s.session}, pieceEnd: end}
+				_, err = transcribe(s.ctx, s.l, req, s.a.rt.cfg.StallTimeout)
+			}
+		} else if sessionPiece {
 			req := finalRequest{pcm: piece, language: language, context: b.context,
 				maxTokens: t.tokenBudget(asr.Duration(piece, sampleRate)), layout: t.AudioLayout, known: known, pieceEnd: end}
 			r, err = transcribe(s.ctx, s.l, req, s.a.rt.cfg.StallTimeout)
@@ -113,8 +133,9 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 				r.text = s.a.trimEcho(s.ctx, s.l, req, s.a.plainText(r.text), r.length, b.terms)
 			}
 		} else if sent, ok := s.a.speechOnly(s.ctx, piece); ok {
-			req := finalRequest{pcm: padPiece(sent, &t), language: language, context: b.context,
-				maxTokens: t.tokenBudget(asr.Duration(sent, sampleRate)), layout: t.AudioLayout}
+			padded := padPiece(sent, &t)
+			req := finalRequest{pcm: padded, language: language, context: s.a.contextFor(b.context, padded),
+				maxTokens: t.tokenBudget(asr.Duration(sent, sampleRate)), layout: t.AudioLayout, independentChunks: s.a.wantsPlainText()}
 			r, err = transcribe(s.ctx, s.l, req, s.a.rt.cfg.StallTimeout)
 			if err == nil {
 				r.text = s.a.trimEcho(s.ctx, s.l, req, s.a.plainText(r.text), r.length, b.terms)
@@ -164,6 +185,43 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 		s.a.rt.logf("info", "%s: piece %d of the recording, %v of audio from %v, in %v", s.a.spec.ID, n,
 			asr.Duration(piece, sampleRate).Round(10*time.Millisecond), (time.Duration(from) * time.Second / sampleRate).Round(10*time.Millisecond), took.Round(time.Millisecond))
 	}
+}
+
+// mossWindowBytes is the audio MOSS encodes at once, 30 s: what comes later
+// changes nothing in a whole window, nor in the prompt up to its end.
+const mossWindowBytes = 30 * sampleRate * 2
+
+// windowSettleBytes is the speech after a window that makes the window final:
+// the end of the audio so far is kept as a recording's end (vad.Params.TailMS),
+// and a pause there is not yet known to be long.
+const windowSettleBytes = sampleRate / 2 * 2
+
+// prefillWindow has the server encode and prefill the first window of the
+// speech in audio, the recording so far, while the user still speaks: about
+// 0.55 s of an M4 Air's GPU that the Final then does not take after Stop. The
+// Final sends all of its audio, and the server compares: with any other first
+// window it starts from the beginning. It returns the audio's length in samples
+// to try again at, while there is not enough speech.
+func (s *live) prefillWindow(planningContext context.Context, audio []byte) int {
+	speech, _ := s.a.speechOnly(planningContext, audio)
+	if missing := mossWindowBytes + windowSettleBytes - len(speech); missing > 0 {
+		return (len(audio) + missing) / 2
+	}
+	if planningContext.Err() != nil {
+		return math.MaxInt
+	}
+	begin := time.Now()
+	// A server without prefill_only writes the one token.
+	req := finalRequest{pcm: speech[:mossWindowBytes], context: s.bias.context, maxTokens: 1, prefillOnly: true}
+	// Not planningContext: a request that Stop finds running is work the Final
+	// waits for in the server's queue, and needs.
+	if _, err := transcribe(s.ctx, s.l, req, s.a.rt.cfg.StallTimeout); err == nil {
+		s.a.rt.logf("info", "%s: the first window of the recording, at %v of audio, in %v", s.a.spec.ID,
+			asr.Duration(audio, sampleRate).Round(10*time.Millisecond), time.Since(begin).Round(time.Millisecond))
+	} else if s.ctx.Err() == nil {
+		s.a.rt.logf("warning", "%s: the first window of the recording waits for Stop: %v", s.a.spec.ID, err)
+	}
+	return math.MaxInt
 }
 
 // earlyPieces is Qwen3-ASR's policy when the session works on the pieces

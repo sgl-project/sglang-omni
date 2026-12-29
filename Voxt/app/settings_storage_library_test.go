@@ -34,7 +34,9 @@ func TestStorageLibraryExportImport(t *testing.T) {
 	relaunched := false
 	appRelaunch = func() { relaunched = true }
 	defer func() { chooseExportFile, chooseLibraryFile, appRelaunch = oldSave, oldOpen, oldRelaunch }()
+	tt.SetSize(windowWidth, 2400)
 	a.navigate("/settings/storage")
+	clickControl(t, tt, "Library")
 	frames(tt)
 
 	click(t, tt, "Export…")
@@ -83,7 +85,9 @@ func TestStorageLibraryExportImport(t *testing.T) {
 		s.Providers.LLM = []settings.Provider{{ID: "openai", Endpoint: "https://example.org/v1"}}
 		s.Providers.ASR = []settings.Provider{{ID: "openai"}}
 	})
+	tt.SetSize(windowWidth, 2400)
 	b.navigate("/settings/storage")
+	clickControl(t, tt, "Library")
 	frames(tt)
 	click(t, tt, "Import…")
 	frames(tt)

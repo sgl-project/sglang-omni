@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Minesweeper (local test page)</title>
+<style>
+  body { font: 18px system-ui; margin: 24px auto; width: max-content; }
+  #board { display: grid; grid-template-columns: 32px repeat(9, 52px); grid-auto-rows: 52px; grid-template-rows: 28px; }
+  #board span { display: grid; place-items: center; }
+  #board button { font: bold 26px system-ui; padding: 0; border: 4px outset #eee; background: #c0c0c0; }
+  #board button.open { border: 1px solid #999; background: #e8e8e8; }
+  .n1 { color: #0000ff; } .n2 { color: #008000; } .n3 { color: #d00000; } .n4 { color: #000080; } .n5 { color: #800000; }
+  #status { margin-left: 32px; }
+</style>
+<div id="board"></div>
+<p id="status"></p>
+<script>
+  const board = document.getElementById("board");
+  const cells = new Map();
+  // Every click since start(), for the test runner: what was hit, what was visible before it, and how far off centre it was.
+  let mines = new Set(), clicks = [], outcome = "";
+
+  const label = (text) => { const span = document.createElement("span"); span.textContent = text; board.append(span); };
+  label("");
+  for (const column of "ABCDEFGHI") label(column);
+  for (let row = 1; row <= 9; row++) {
+    label(row);
+    for (const column of "ABCDEFGHI") {
+      const button = document.createElement("button");
+      // note (Jiaxuan Huang): the gateway moves a click onto a control whose name it recognizes; names this short never match, so a miss stays a miss.
+      button.ariaLabel = column + row;
+      cells.set(column + row, button);
+      board.append(button);
+    }
+  }
+
+  const neighbors = (name) => [...cells.keys()].filter((other) => other !== name
+    && Math.abs(other.charCodeAt(0) - name.charCodeAt(0)) <= 1 && Math.abs(other[1] - name[1]) <= 1);
+  const count = (name) => neighbors(name).filter((other) => mines.has(other)).length;
+  const visible = () => Object.fromEntries([...cells].filter(([, button]) => button.className).map(([name]) => [name, count(name)]));
+
+  function show() {
+    const opened = Object.keys(visible()).length;
+    if (!outcome && opened === cells.size - mines.size) outcome = "won";
+    const state = { won: "You won, every safe cell is open", lost: "You hit a mine, game over" }[outcome] || "Playing";
+    document.getElementById("status").textContent = `${state}. Mines: ${mines.size}. Open: ${opened} of ${cells.size - mines.size} safe cells.`;
+  }
+
+  function start(names) {
+    mines = new Set(names);
+    clicks = [];
+    outcome = "";
+    for (const button of cells.values()) { button.className = ""; button.textContent = ""; }
+    show();
+  }
+
+  function open(name) {
+    const queue = [name];
+    while (queue.length) {
+      const next = queue.pop(), button = cells.get(next);
+      if (button.className) continue;
+      button.className = "open n" + count(next);
+      button.textContent = count(next) || "";
+      if (!count(next)) queue.push(...neighbors(next));
+    }
+  }
+
+  document.addEventListener("click", (event) => {
+    if (outcome) return;
+    const name = event.target.ariaLabel || "";
+    const box = event.target.getBoundingClientRect();
+    const offset = Math.hypot(event.clientX - box.x - box.width / 2, event.clientY - box.y - box.height / 2);
+    clicks.push({ cell: name, visible: visible(), offset_px: offset, at: Date.now() / 1000 });
+    if (!name) return;
+    if (mines.has(name)) { outcome = "lost"; cells.get(name).textContent = "💣"; }
+    else open(name);
+    show();
+  });
+  start([]);
+</script>
+</html>

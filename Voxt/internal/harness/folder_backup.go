@@ -23,6 +23,9 @@ import (
 // the task folder so removing that folder does not remove the backup.
 func (s *Session) saveFolder(dest string) error {
 	dir := s.cfg.Dir
+	if err := checkBackupPath(dir, true); err != nil {
+		return err
+	}
 	stopped := func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -58,7 +61,7 @@ func (s *Session) saveFolder(dest string) error {
 	}
 	defer os.Remove(out.Name())
 	// A sleeping Mac can leave even an active writer untouched for days.
-	if err := syscall.Flock(int(out.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := tryLock(out); err != nil {
 		return errors.Join(err, out.Close())
 	}
 	folder, err := source.Stat(".")
@@ -118,16 +121,15 @@ func removePartialBackup(path string, before time.Time) error {
 	if err != nil || info.Mode() != 0600 || !info.ModTime().Before(before) || info.Size() < 4 {
 		return err
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || st.Nlink != 1 || int(st.Uid) != os.Geteuid() {
+	if !singleLink(info) || !ownedByMe(info) {
 		return nil
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(path, readNoFollow, 0)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := tryLock(f); err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil
 		}
@@ -263,7 +265,7 @@ func archiveFolder(root *os.Root, archive *zip.Writer, stopped func() bool) erro
 		if !info.Mode().IsRegular() || info.Size() > remaining {
 			return errors.New("task folder contains special files, or exceeds 256 MiB")
 		}
-		src, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		src, err := root.OpenFile(path, readNoFollow, 0)
 		if err != nil {
 			return err
 		}

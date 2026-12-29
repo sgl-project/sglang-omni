@@ -5,7 +5,6 @@ package main
 // with Open in Voxt and Close, and the tabs of several tasks.
 
 import (
-	"math"
 	"strings"
 	"time"
 
@@ -20,8 +19,14 @@ type taskPanelActions interface {
 	sessionRowActions
 	tasksActions // the page's: both show the same cards
 	panelFold()
-	newPanelTask()
 	reopenTaskPanel()
+	toggleTaskPanelAfterFrame()
+	closeTaskTab(id string)
+	dismissTaskCapsule()
+	nameTask(id, name string)
+	newPanelTask()
+	dragTaskPanel(dx, dy float32)
+	endTaskPanelDrag() bool
 	panelOpenMain()
 	panelHovered(on bool)
 	measureTaskCapsule(w, h float32)
@@ -34,23 +39,28 @@ type taskPanelActions interface {
 type taskPanelLook struct {
 	Palette string
 	Dark    bool // the dark face, or the light one
+	Black   bool // settings.Appearance.Theme == black
 	Radius  float32
 	Alpha   float32
 	Motion  bool
 }
 
-func taskPanelContent(state func() taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, look func() taskPanelLook) mygo.Content {
+func taskPanelContent(state func() (taskPanelViewState, bool), actions taskPanelActions, local *tasksLocalUI, look func() taskPanelLook) mygo.Content {
 	return hudContent(func(c *ui.Context) {
-		s := state()
-		taskPanelView(c, &s, actions, local, look())
+		if s, active := state(); active {
+			taskPanelView(c, &s, actions, local, look())
+		}
 	})
 }
 
 func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, look taskPanelLook) {
-	c.SetTheme(overlayTheme(look.Palette, look.Dark))
+	c.SetTheme(sessionCardTheme(look.Palette, look.Dark, look.Black, true))
 	defer c.Root().Background(ui.Transparent)
 	if !look.Motion {
 		c.DisableAnimations()
+	}
+	if !state.Open || state.Card == nil || local.renameTaskID != state.Card.ID {
+		local.renameTaskID = ""
 	}
 	if state.Ticking {
 		c.After(time.Second) // the times
@@ -58,19 +68,53 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 	k := tok(c.Theme())
 	// note (Xinhao Tan): as wide as the widest face, not the window, or a capsule measures no wider than the window it is drawn in.
 	ui.Column(c).Width(float32(max(panelCardW, state.Width)) + 2*layout.Pad).FillHeight().Padding(layout.Pad).AlignItems(ui.Start).Children(func() {
+		// MyGo sends each press to the innermost interactive element. Tabs
+		// share the background drag, while editors and selectable text keep theirs.
+		held := false
+		handle := func(e ui.Element) bool {
+			if dx, dy, down := e.Dragged(); down {
+				held = true
+				actions.dragTaskPanel(dx, dy)
+			}
+			return e.Clicked() && !actions.endTaskPanelDrag()
+		}
 		var face ui.Element
 		if !state.Open {
-			face = panelCapsule(c, &state.Capsule, k, look)
-			if face.Clicked() {
-				actions.reopenTaskPanel()
+			// The tab strip is gone. Reveal the current tab once when it returns.
+			local.sessions.sessionShown = 0
+			face = panelCapsule(c, &state.Capsule, k, look, func() {
+				if state.Ticking || state.Draft.Sending {
+					return
+				}
+				closeButton := ui.ButtonBase(c.Key("dismiss-capsule")).Margin(0, -3, 0, 3).Size(22, 22).Shrink(0).Radius(11).Center().Label(i18n.T("Close")).Tooltip(i18n.T("Close"))
+				if closeButton.Hovered() {
+					closeButton.Background(ovInk(c, 0.10))
+				}
+				closeButton.Children(func() { ui.Icon(c, icons.Close.Linear).Size(13, 13).TextColor(tok(c.Theme()).Text2) })
+				if handle(closeButton) {
+					actions.dismissTaskCapsule()
+				}
+			})
+			if handle(face) {
+				actions.toggleTaskPanelAfterFrame()
 			}
 		} else {
-			face = overlaySurface(ui.Column(c.Key("panel-face")).Shrink(0), k, look.Radius, look.Alpha).Size(float32(state.Width), float32(state.Height)).
+			face = voiceFace(c, ui.Column(c.Key("panel-face")).Shrink(0), look.Radius, look.Alpha).Size(float32(state.Width), float32(state.Height)).
 				Padding(0, 18, 14, 18).Gap(10)
+			if len(state.Sessions) > 0 {
+				face.Padding(layout.CardPadTop-layout.Border, layout.CardPadX-layout.Border, layout.CardPadY-layout.Border).Gap(8)
+			}
 			face.Children(func() {
-				panelCard(c, state, actions, local, k)
-				cardResizeEdges(c, actions.resizeTaskCard, actions.endTaskResize, &local.resizing)
+				panelCard(c, state, actions, local, k, handle)
+				cardResizeEdges(c, cardEdgesAll, actions.resizeTaskCard, actions.endTaskResize, &local.resizing)
 			})
+		}
+		if state.Open {
+			handle(face)
+		}
+		if !held {
+			local.renamePress = ""
+			actions.endTaskPanelDrag()
 		}
 		actions.panelHovered(face.Hovered())
 		if b := face.Bounds(); !state.Open && b.W > 0 {
@@ -79,96 +123,72 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 	})
 }
 
-// panelCapsule is the folded panel: a ring of the plan, or a dot of the
-// tone, and the line.
-func panelCapsule(c *ui.Context, capsule *taskPanelCapsule, k *tokens, look taskPanelLook) ui.Element {
-	color := toneColor(k, capsule.Tone)
-	face := overlaySurface(ui.ButtonBase(c.Key("panel-capsule")).Shrink(0), k, panelCapsuleH/2, look.Alpha).Height(panelCapsuleH).Label(capsule.Text)
-	// The overlay's notice, as it looks (overlay_face.go): its padding,
-	// icon slot and text; it stays and changes as the tasks go.
-	face.Padding(0, layout.PillPadX-layout.Border).MaxWidth(panelCapsuleW).DragWindow()
-	if capsule.Tone == toneNeed {
-		face.Border(1, k.Accent.Alpha(0.7))
-	}
-	face.Children(func() {
-		ui.Row(c).Gap(layout.Gap).AlignItems(ui.Center).Height(panelCapsuleH).Children(func() {
-			ui.Box(c).Size(layout.IconSlot, panelCapsuleH).Shrink(0).Center().Children(func() {
-				if capsule.Tone == toneWork {
-					panelRing(c, capsule.Fraction, color, look.Motion)
-				} else {
-					toneMark(c, k, capsule.Tone, layout.IconSize)
-				}
-			})
-			ui.Text(c, capsule.Text).FontSize(layout.NoticeSize).TextColor(k.Text).SingleLine().Ellipsis("…").MinWidth(0)
-			switch {
-			case capsule.Hint != "" && capsule.Tone == toneNeed:
-				// The one capsule the user must see at once: its key in the accent.
-				ui.Text(c, capsule.Hint).FontSize(11).FontWeight(600).TextColor(ui.RGB(255, 255, 255)).Padding(1, 6).Radius(5).Background(k.Accent).SingleLine().Shrink(0)
-			case capsule.Hint != "":
-				ui.Text(c, capsule.Hint).FontSize(11).TextColor(k.Text2).Padding(1, 6).Radius(5).Background(ovInk(c, 0.1)).SingleLine().Shrink(0)
-			}
-		})
-	})
-	return face
-}
-
-// panelRing is a task's ring: the part of its plan done, and a turning
-// arc while there is no plan.
-func panelRing(c *ui.Context, fraction float32, color ui.Color, motion bool) {
-	ui.Box(c.Key("ring")).Size(14, 14).Shrink(0).Draw(func(p *ui.Painter, r ui.Rect) {
-		cx, cy, radius := r.X+r.W/2, r.Y+r.H/2, r.W/2-1.5
-		p.StrokePath(new(ui.Path).Circle(cx, cy, radius), 2, color.Alpha(0.25))
-		from, to := float32(0), fraction
-		if fraction <= 0 {
-			turn := float32(0)
-			if motion {
-				turn = float32(math.Mod(float64(p.Now().UnixMilli())/1200, 1))
-				p.AnimationFrame()
-			}
-			from, to = turn, turn+0.28
-		}
-		if to > 1 {
-			p.StrokePath(new(ui.Path).Circle(cx, cy, radius).Trim(from, 1), 2, color)
-			p.StrokePath(new(ui.Path).Circle(cx, cy, radius).Trim(0, to-1), 2, color)
-			return
-		}
-		p.StrokePath(new(ui.Path).Circle(cx, cy, radius).Trim(from, to), 2, color)
-	})
-}
-
-// taskPanelAt is what brings the panel to the turn of now: another task,
-// another state of it, or another place (now) where that turn begins.
-type taskPanelAt struct {
-	task, tone string
-	now        float32
-}
-
 // panelCard is the open panel: its head, the tabs, and the draft of a new
 // task or a task's card, whose middle scrolls when it is long.
-func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, k *tokens) {
+func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, k *tokens, handle func(ui.Element) bool) {
 	recording := state.Draft.Voice != nil && (state.Draft.Voice.Recording || state.Draft.Recognizing)
-	ui.Row(c.Key("head")).DragWindow().Height(48).Margin(0, -6, 0, 0).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Icon(c, icons.VoxtTranscribe.Linear).Size(24, 24).TextColor(ovInk(c, 0.94)).Label(i18n.T("Task")).Shrink(0)
-		panelTabs(c, state, actions, local, k, recording)
-		if cardIconButton(c.Key("open-main"), i18n.T("Open in Voxt"), i18n.T("Open in Voxt"), icons.SquareArrowRightUp, !recording) {
-			actions.panelOpenMain()
-		}
-		if cardIconButton(c.Key("close"), i18n.T("Close"), "", icons.Close, true) {
-			actions.panelFold()
-		}
-	})
-	ui.Box(c).Height(1).Margin(-10, -18, 2, -18).Background(ovCardRule(c)).Shrink(0)
+	editing := local.renameTaskID != ""
+	choosing := local.sessions.sessionAddOpen || local.sessionMoreOpen
+	if len(state.Sessions) > 0 {
+		ui.Row(c.Key("head")).Height(layout.CardHeadH).Shrink(0).Gap(layout.CardHeadGap).AlignItems(ui.Center).Children(func() {
+			voiceModeTile(c, tasksIcon, i18n.T("Task"))
+			cardTitle(c, "Voxt").SingleLine()
+			ui.Box(c).Grow(1).MinWidth(0)
+			more := boxMenuButton(c, "task-more", i18n.T("More"), icons.MenuDots)
+			if recording {
+				local.sessionMoreOpen = false
+			} else if more.Clicked() {
+				local.sessionMoreOpen = !local.sessionMoreOpen
+			}
+			ui.Popover(c, more, &local.sessionMoreOpen, func() {
+				ui.Column(c).MinWidth(180).Children(func() {
+					if menuRow(c.Key("open-main"), i18n.T("Open in Voxt"), "", false, false) {
+						local.sessionMoreOpen = false
+						actions.panelOpenMain()
+					}
+					if canClearSessions(state.Sessions) && menuRow(c.Key("clear-sessions"), i18n.T("Clear all sessions…"), "", false, true) {
+						local.sessionMoreOpen = false
+						actions.askClearSessions()
+					}
+				})
+			})
+			if voiceIconButton(c.Key("close"), i18n.T("Close"), withKeys(i18n.T("Close"), "Esc"), icons.Close, true) {
+				actions.toggleTaskPanelAfterFrame()
+			}
+		})
+		sessionRow(c, state.Sessions, 0, actions, &local.sessions, &taskStrip{actions, local, handle, recording, state.Draft.Sending})
+	} else {
+		ui.Row(c.Key("head")).Height(48).Margin(0, -6, 0, 0).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Icon(c, tasksIcon.Linear).Size(24, 24).TextColor(ovInk(c, 0.88)).Label(i18n.T("Task")).Shrink(0)
+			panelTabs(c, state, actions, local, k, recording, handle)
+			if cardIconButton(c.Key("open-main"), i18n.T("Open in Voxt"), i18n.T("Open in Voxt"), icons.SquareArrowRightUp, !recording) {
+				actions.panelOpenMain()
+			}
+			if cardIconButton(c.Key("close"), i18n.T("Close"), "", icons.Close, true) {
+				actions.toggleTaskPanelAfterFrame()
+			}
+		})
+		ui.Box(c).Height(1).Margin(-10, -18, 2, -18).Background(ovCardRule(c)).Shrink(0)
+
+	}
 	task := state.Card
 	// On a request for a permission Esc is its "Don't allow".
 	asks := task != nil && !state.Drafting && len(task.Asks) > 0 && len(task.Asks[0].Questions) == 0
-	if state.Focused && !asks && c.Shortcut(0, ui.KeyEscape) {
-		actions.panelFold()
+	if !editing && state.Focused && !recording && !state.Draft.Sending && c.Shortcut(ui.Cmd, ui.KeyW) {
+		if task == nil {
+			actions.closeTaskTab("")
+		} else if !task.Running {
+			actions.closeTaskTab(task.ID)
+		}
+	}
+	if !choosing && !editing && state.Focused && !asks && c.Shortcut(0, ui.KeyEscape) {
+		actions.toggleTaskPanelAfterFrame()
 	}
 	if task == nil {
 		draft := state.Draft
 		ui.Row(c.Key("new-task-context")).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Icon(c, icons.FolderOpen.Linear).Size(14, 14).TextColor(ovText2(c)).Shrink(0)
-			truncText(c, draft.Folder).FontSize(12).TextColor(ovText2(c)).Selectable()
+			ui.Icon(c, icons.FolderOpen.Linear).Size(14, 14).TextColor(tok(c.Theme()).Text2).Shrink(0)
+			truncText(c, draft.Folder).FontSize(12).TextColor(tok(c.Theme()).Text2).Selectable()
 			infoTip(c.Key("info"), i18n.T("macOS may show Voxt’s name when it blocks a task from reading another app’s data.")).Shrink(0)
 		})
 		draft.Folder = ""
@@ -182,8 +202,11 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	var tools func()
 	if inline && task.Give != "" {
 		tools = func() {
-			if task.CanInsert && cardIconButton(c.Key("insert"), i18n.T("Insert"), i18n.T("Insert"), icons.Pen, true) {
+			if task.CanInsert && cardIconButton(c.Key("insert"), i18n.T("Insert"), i18n.T("Insert"), icons.Import, true) {
 				actions.insertTaskAnswer(task.ID)
+			}
+			if task.Result != nil && task.Result.Mail != nil {
+				return // The draft already has a copy button for each field.
 			}
 			label, icon := i18n.T("Copy"), icons.Copy
 			if local.copied == task.ID {
@@ -200,33 +223,45 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	body.Children(func() {
 		content := ui.Column(c.Key("panel-content")).Gap(taskCardGap)
 		content.Children(func() {
-			// The turn of now is in sight as it begins, asks and ends, for
-			// Insert to take what the user sees; from there they scroll.
-			uiTitle := panelRequest(c, task.Title, k)
-			now := taskTurns(c, task)
+			request := panelRequest(c, task.Title, k).Bounds().H + taskCardGap
+			now := taskTurns(c, task, actions)
 			if len(task.Turns) > 0 {
-				now += uiTitle.Bounds().H + taskCardGap
+				now += request
+				request = 0
 			}
-			at := taskPanelAt{task.ID, task.Tone, now}
+			for _, said := range task.Words {
+				request += panelRequest(c, said, k).Bounds().H + taskCardGap
+			}
+			// Keep short instructions in context. Scroll past long ones so
+			// approval details and the answer remain above the fixed footer.
+			at := taskPanelAt{task: task.ID, tone: task.Tone, now: now}
+			if len(task.Asks) > 0 {
+				at.ask = task.Asks[0].ID
+			}
+			if request > body.Bounds().H/2 {
+				at.now += request
+			}
 			if at != local.panelAt {
 				local.panelAt, local.panelScroll.Y = at, at.now
 				c.Invalidate()
 			}
-			for _, said := range task.Words {
-				panelRequest(c, said, k)
-			}
-			taskCardBody(c, task, actions, local, state.Focused && !state.Drafting, state.Question, tools)
+			taskCardBody(c, task, actions, local, !editing && state.Focused && !state.Drafting, state.Question, tools)
 		})
 	})
 	if inline {
 		taskServicesBlock(c, task, actions)
-		ui.Box(c).Height(1).Background(ovCardRule(c)).Shrink(0)
+		panelDraftDivider(c, local, body.Bounds().H)
 		taskDraftField(c, &state.Draft, i18n.T("Say or type it"), actions, local, func() {
 			taskFollowUpControls(c, &state.Draft, actions, local.draft)
+			d := &state.Draft
+			if task.CanContinue && task.Tone == toneStop && !task.HasDraft && !d.Sending && !d.Recognizing &&
+				(d.Voice == nil || !d.Voice.Recording) && local.draft == "" && cardPrimary(c.Key("resume"), i18n.T("Resume task"), true) {
+				actions.continueTask(task.ID)
+			}
 		})
 		return
 	}
-	taskCardFoot(c, task, &state.Draft, actions, local, state.Focused && !state.Drafting)
+	taskCardFoot(c, task, &state.Draft, actions, local, !editing && state.Focused && !state.Drafting)
 }
 
 // taskDraftField is the one draft, wherever it shows: the words, what
@@ -251,9 +286,14 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 	ready := draft.Ready && strings.TrimSpace(local.draft) != ""
 	var field ui.Element
 	if draft.Voice != nil {
-		field = ui.TextAreaBase(c.Key("draft"), &local.draft).FontSize(17).TextColor(ovCardText(c)).Lines(2, 3)
+		field = ui.TextAreaBase(c.Key("draft"), &local.draft).FontSize(layout.CardTextSize).TextColor(ovCardText(c)).Lines(2, 3)
 		if draft.To == "" {
 			field.Grow(1).MinHeight(0)
+		} else {
+			local.panelDraftMeasured = field.Bounds().H
+			if local.panelDraftHeight > 0 {
+				field.Height(local.panelDraftHeight).MinHeight(26).Shrink(0)
+			}
 		}
 	} else {
 		field = ui.TextArea(c.Key("draft"), &local.draft).Lines(2, 8)
@@ -318,11 +358,18 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 			actions.stopTask(draft.To)
 		}
 	})
+	// The buttons work on the draft too: a press on Send must not release the task.
+	focused, was := field.Focused() || foot.FocusWithin(), ui.Local(field, "focused", func() bool { return false })
+	if *was && !focused && !draft.Sending {
+		actions.leaveTaskDraft()
+	}
+	*was = focused
 }
 
 func taskStopButton(c *ui.Context) bool {
 	button := ui.ButtonBase(c).Size(layout.CardBtn, layout.CardBtn).Radius(layout.CardBtn / 2).Center().Shrink(0).
-		Label(i18n.T("Stop")).Tooltip(i18n.T("Stop task") + " (⌘.)")
+		Label(i18n.T("Stop"))
+	tooltip(c, button, withKeys(i18n.T("Stop task"), commandKey(".")))
 	fill := c.Theme().Accent
 	if button.Hovered() {
 		fill = c.Theme().AccentHover
@@ -333,10 +380,7 @@ func taskStopButton(c *ui.Context) bool {
 }
 
 func taskSendButton(c *ui.Context, draft *taskDraftViewState, ready bool) bool {
-	if draft.Voice != nil {
-		return cardPrimary(c.Key("send"), i18n.T("Send"), i18n.T("Send (Enter)"), ready)
-	}
-	return primaryButton(c.Key("send"), i18n.T("Send")).Disabled(!ready).Clicked()
+	return cardPrimary(c.Key("send"), i18n.T("Send"), ready)
 }
 
 // Stop only ends recording. The user reviews the draft before sending.
@@ -348,9 +392,9 @@ func taskFollowUpControls(c *ui.Context, draft *taskDraftViewState, actions task
 			label := i18n.T("Stop recording")
 			tip := label
 			if draft.ReturnFinishes {
-				tip += " ↵"
+				tip = withKeys(tip, "↵")
 			}
-			stop := ui.ButtonBase(c.Key("stop-recording")).Size(layout.CardBtn, layout.CardBtn).Center().Shrink(0).Label(label).Tooltip(tip)
+			stop := tooltip(c, ui.ButtonBase(c.Key("stop-recording")).Size(layout.CardBtn, layout.CardBtn).Center().Shrink(0).Label(label), tip)
 			if stop.Children(func() {
 				ui.Icon(c, icons.Stop.Bold).Size(layout.CardBtnIcon, layout.CardBtnIcon).TextColor(c.Theme().Accent)
 			}).Clicked() {
@@ -388,90 +432,40 @@ func taskFollowUpControls(c *ui.Context, draft *taskDraftViewState, actions task
 }
 
 func panelRequest(c *ui.Context, text string, k *tokens) ui.Element {
-	return ui.Box(c).AlignSelf(ui.End).MaxWidthPercent(94).Padding(7, 12).Radius(12).Background(k.Accent.Alpha(0.13)).Children(func() {
-		ui.Text(c, text).FontSize(15).TextColor(k.Text).Selectable()
+	return ui.Box(c).AlignSelf(ui.End).MaxWidthPercent(94).Padding(7, 12).Radius(12).Background(k.AccentSoft).Children(func() {
+		ui.Text(c, text).FontSize(layout.BubbleTextSize).FontWeight(500).TextColor(k.Text).Selectable()
 	})
 }
 
-// The same session order and shortcuts as Rewrite, in the panel's title bar.
-func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, k *tokens, locked bool) {
-	ui.ScrollHorizontal(c.Key("tabs")).Height(48).Shrink(1).MinWidth(0).Label(i18n.T("Sessions")).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			tab := func(id int, title, tip, label string, current bool, tone string) bool {
-				button := ui.ButtonBase(c.Key(id)).Height(48).Padding(0, 6).Center().Shrink(0).Label(label).Checked(current).Tooltip(tip).Disabled(locked && !current)
-				if current && local.sessions.sessionShown != id {
-					local.sessions.sessionShown = id
-					button.ScrollIntoView()
-				}
-				button.Children(func() {
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-						if tone == toneNeed || tone == toneFail {
-							toneMark(c, k, tone, 12)
-						}
-						name := ui.Text(c, title).FontSize(13).SingleLine().Ellipsis("…").MaxWidth(130).TextColor(ovText2(c))
-						if current {
-							name.FontWeight(600).TextColor(ovInk(c, 0.94))
-						}
-					})
-					if current {
-						ui.Box(c).Absolute().Left(5).Right(5).Bottom(0).Height(2).Radius(1).Background(k.Accent)
-					}
-				})
-				return !current && button.Clicked()
-			}
-			for i, chip := range state.Sessions {
-				title := chip.Title
-				if title == "" {
-					title = i18n.T("New session")
-				}
-				tip := chip.Full
-				if tip == "" {
-					tip = title
-				}
-				if tab(chip.ID, title, tip, i18n.T("Session %d", i+1), chip.Current, chip.Tone) {
-					if chip.Task {
-						actions.switchTaskSession(chip.TaskID)
-					} else {
-						actions.switchSession(chip.ID)
-					}
-				}
-			}
-			if len(state.Sessions) == 0 {
-				for i, t := range state.Tabs {
-					if tab(i+1, t.Text, t.Text, t.Text, t.Current, t.Tone) {
-						actions.panelShowTask(t.ID)
-					}
-				}
-				if state.Card == nil || len(state.Tabs) == 0 {
-					title := i18n.T("New task")
-					if state.Card != nil {
-						title = i18n.T("Task")
-					}
-					tab(-1, title, title, title, true, "")
-				}
-			}
-		})
-	})
-	if state.Card != nil {
-		if cardIconButton(c.Key("new"), i18n.T("New task"), i18n.T("New task"), icons.Add, !locked && !state.Draft.Sending) {
-			actions.newPanelTask()
-		}
-	} else if len(state.Sessions) > 0 && cardIconButton(c.Key("new-session"), i18n.T("New session"), i18n.T("New session"), icons.Add, !locked && !state.Draft.Sending) {
-		actions.newSession()
+// Keep the rule thin and let the surrounding gap take the drag.
+func panelDraftDivider(c *ui.Context, local *tasksLocalUI, replyHeight float32) {
+	edge := ui.Box(c.Key("draft-divider")).Height(13).Margin(-6, 0, -6, 0).Shrink(0).Center().
+		Cursor(ui.CursorResizeNS).Role(ui.RoleSplitter).Label(i18n.T("Resize follow-up input"))
+	_, dy, held := edge.Dragged()
+	ink := ovCardRule(c)
+	if held || edge.Hovered() {
+		ink = c.Theme().Accent
 	}
-	ui.Spacer(c)
-	if len(state.Sessions) > 0 || !state.Focused || locked || state.Drafting {
+	edge.Children(func() { ui.Box(c).Height(1).FillWidth().Background(ink) })
+	h := local.panelDraftHeight
+	if h == 0 {
+		h = local.panelDraftMeasured
+	}
+	if h <= 0 {
 		return
 	}
-	for i, tab := range state.Tabs {
-		if !tab.Current {
-			continue
-		}
-		if i > 0 && c.Shortcut(0, ui.KeyLeft) {
-			actions.panelShowTask(state.Tabs[i-1].ID)
-		}
-		if i+1 < len(state.Tabs) && c.Shortcut(0, ui.KeyRight) {
-			actions.panelShowTask(state.Tabs[i+1].ID)
-		}
+	// Leave part of the reply visible even after the window shrinks.
+	limit := max(float32(26), h+replyHeight-72)
+	next := local.panelDraftHeight
+	if held && dy != 0 {
+		next = max(float32(26), h-dy)
+	}
+	if edge.DoubleClicked() {
+		next = 0
+	}
+	next = min(next, limit)
+	if next != local.panelDraftHeight {
+		local.panelDraftHeight = next
+		c.Invalidate()
 	}
 }

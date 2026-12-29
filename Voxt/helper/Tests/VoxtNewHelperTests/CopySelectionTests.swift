@@ -24,6 +24,7 @@ final class CopySelectionTests: XCTestCase {
         /// What the app puts on the clipboard for the posted ⌘C; nil: it
         /// copied nothing.
         var copyText: String?
+        var postedKey: UInt16?
         var postedWithFlags: CGEventFlags?
         var nowAtPost: Double?
         var readCalls = 0
@@ -39,7 +40,9 @@ final class CopySelectionTests: XCTestCase {
                 snapshot: { (self.items, self.changes) },
                 changeCount: { self.changes },
                 heldFlags: { self.flags },
-                postCopy: {
+                copyKey: { 34 }, // C with Dvorak
+                postCopy: { key in
+                    self.postedKey = key
                     self.postedWithFlags = self.flags
                     self.nowAtPost = self.now
                     // As the apps in the reports: a ⌘C posted with a
@@ -76,7 +79,7 @@ final class CopySelectionTests: XCTestCase {
         world.heldFlags = { [] }
         world.now = { clock.now }
         world.sleep = { ns in clock.now += Double(ns) / 1_000_000 }
-        world.postCopy = { onMainSync(postCopy) }
+        world.postCopy = { _ in onMainSync(postCopy) }
         return world
     }
 
@@ -183,6 +186,7 @@ final class CopySelectionTests: XCTestCase {
         }
         let r = await TextIO.copySelection(timeoutMs: 50, modifierWaitMs: 800, world: f.world())
         XCTAssertEqual(f.postedWithFlags, [], "posted while Control was still held")
+        XCTAssertEqual(f.postedKey, 34, "the key that the layout in use has for C")
         XCTAssertEqual(r.note, "copy: changed", "no held= once the keys lifted")
         XCTAssertEqual(r.text, "selected text")
     }
@@ -200,6 +204,18 @@ final class CopySelectionTests: XCTestCase {
         XCTAssertEqual(r.note, "copy: skipped held=control")
         XCTAssertEqual(f.now, 100, "the wait is modifierWaitMs, no more")
         XCTAssertEqual(f.readCalls, 0, "the clipboard is never touched")
+    }
+
+    /// A modifier that goes down while the key of C is looked up blocks
+    /// the ⌘C as one still held does (#3835).
+    func testCopySkippedWhenModifierGoesDownDuringLookUp() async {
+        let f = Fake()
+        f.flags = []
+        var world = f.world()
+        world.copyKey = { f.flags = .maskControl; return 8 }
+        let r = await TextIO.copySelection(timeoutMs: 50, modifierWaitMs: 0, world: world)
+        XCTAssertNil(f.postedWithFlags, "no contaminated keystroke")
+        XCTAssertEqual(r.note, "copy: skipped held=control")
     }
 
     /// VX-141: the app writes the copied selection in two steps, the text

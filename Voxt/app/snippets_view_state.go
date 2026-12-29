@@ -46,7 +46,7 @@ type snippetRowViewState struct {
 // its text could be.
 type snippetExampleViewState struct {
 	Trigger string `json:"trigger"`
-	Hint    string `json:"hint"`
+	Text    string `json:"text"`
 }
 
 func buildSnippetsViewState(translator *i18n.Translator, list snippet.List, loaded bool, err, query string, order snippetOrder) snippetsViewState {
@@ -71,9 +71,8 @@ func buildSnippetsViewState(translator *i18n.Translator, list snippet.List, load
 	if loaded && state.Total == 0 {
 		state.Examples = []snippetExampleViewState{
 			{translator.T("my work email"), "name@company.com"},
-			{translator.T("my office address"), translator.T("1 Market St, San Francisco, CA 94105")},
-			{translator.T("my personal meeting link"), "https://zoom.us/j/1234567890"},
-			{translator.T("organize thoughts prompt"), translator.T("Turn these scattered thoughts into a clear, tidy version without adding anything.")},
+			{translator.T("my office address"), translator.T("1 Market St, San Francisco")},
+			{translator.T("my meeting link"), "zoom.us/j/1234567890"},
 		}
 	}
 	return state

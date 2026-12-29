@@ -1,0 +1,38 @@
+# Strict Ruff rules enforced on pull request and merge_group added/modified lines
+# by scripts/check_diff_style.py. This lets new code follow coding-style.md
+# without maintaining per-file baseline JSON snapshots for legacy debt.
+target-version = "py311"
+
+[lint]
+exclude = ["**/vendor/**"]
+external = ["OMNI"]
+select = [
+    "F821",     # Undefined names (catches unimported quoted annotations)
+    "PLC0415",  # Import at module scope, not inside functions or methods
+    "T201",     # Use module logger instead of print() in library code
+    "TID251",   # Banned typing constructs (see banned-api table below)
+    "TID252",   # Use full package paths instead of relative imports
+    "UP035",    # Import modern collections.abc / typing equivalents
+    "UP037",    # Do not quote annotations unnecessarily
+]
+
+[lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[lint.flake8-tidy-imports.banned-api]
+"typing.TYPE_CHECKING".msg = "Do not use TYPE_CHECKING; import at module level and break cycles cleanly. See coding-style.md."
+"typing_extensions.TYPE_CHECKING".msg = "Do not use TYPE_CHECKING; import at module level and break cycles cleanly. See coding-style.md."
+"typing.Any".msg = "Use a concrete type or object at untrusted boundaries instead of Any. See coding-style.md."
+"typing.Callable".msg = "Define a Protocol with named parameters instead of Callable. See coding-style.md."
+"collections.abc.Callable".msg = "Define a Protocol with named parameters instead of Callable. See coding-style.md."
+"typing.TypeVar".msg = "Avoid TypeVar in shared signatures; use concrete types or Protocols. See coding-style.md."
+"typing.Generic".msg = "Avoid Generic; use concrete types or dataclasses. See coding-style.md."
+"typing.ParamSpec".msg = "Define a Protocol with named parameters instead of ParamSpec. See coding-style.md."
+"typing_extensions.ParamSpec".msg = "Define a Protocol with named parameters instead of ParamSpec. See coding-style.md."
+"typing.TypeVarTuple".msg = "Avoid TypeVarTuple; use concrete types. See coding-style.md."
+"typing_extensions.TypeVarTuple".msg = "Avoid TypeVarTuple; use concrete types. See coding-style.md."
+
+[lint.per-file-ignores]
+"**/cli/**" = ["T201"]
+"**/__main__.py" = ["T201"]
+"**/__init__.py" = ["TID252"]

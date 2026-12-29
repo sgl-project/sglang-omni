@@ -6,7 +6,7 @@ SGLang-Omni serves live voice conversations on `/v1/realtime` with three interac
 
 | Strategy | How the conversation works | Reference system | GPUs | Launch | Benchmark `ENGINE` | CI label |
 | --- | --- | --- | --- | --- | --- | --- |
-| Native full duplex | One model listens and speaks at the same time and decides itself when to talk | MiniCPM-o 4.5; also PersonaPlex, Nemotron VoiceChat, and Haru | 1 (4 for Haru-122B) | [MiniCPM-o](#native-full-duplex-minicpm-o), [Haru](#native-full-duplex-haru) | `minicpmo` (default) | `run-native-duplex` |
+| Native full duplex | One model listens and speaks at the same time and decides itself when to talk | MiniCPM-o 4.5; also PersonaPlex, Moshi, Nemotron VoiceChat, Haru, and AmphionLive-1.0 | 1 (4 for Haru-122B) | [MiniCPM-o](#native-full-duplex-minicpm-o), [PersonaPlex / Moshi](#native-full-duplex-personaplex), [Haru](#native-full-duplex-haru), [AmphionLive-1.0](#native-full-duplex-amphionlive) | `minicpmo` (default) | `run-native-duplex` |
 | Turn-based | ATD detects turns, the Thinker answers from audio, and S2-Pro speaks | Fish Realtime1-Mini | 2 H200 | [Fish Realtime1-Mini](#turn-based-fish-realtime1-mini) | — | — |
 | Turn-based | One omni model answers each user turn; the server's VAD ends the turn, and speaking over a reply interrupts it | Qwen3-Omni-30B-A3B-Instruct | 2 H100 or 1 H200 | [Qwen3-Omni](#turn-based-qwen3-omni) | `qwen3-omni` | `run-turn-based-duplex` |
 | Cascaded | Separate ASR, LLM and TTS services, composed by the server with VAD, conversation history, turn taking and interruption | Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS-12Hz-1.7B-Base | 1 or 2, by profile | [Streaming cascade](#streaming-cascade) | `cascade` | `run-cascaded-duplex` |
@@ -22,9 +22,10 @@ Then add what the strategy needs:
 | Strategy | Extra packages | Checkpoints |
 | --- | --- | --- |
 | Native: MiniCPM-o | `uv pip install onnx einops` (the `minicpm-o` extra) | `hf download openbmb/MiniCPM-o-4_5` |
-| Native: PersonaPlex | `pyloudnorm`, only for recorded voice prompts | `hf download nvidia/personaplex-7b-v1` (gated: accept the license and `hf auth login` first) |
+| Native: PersonaPlex / Moshi | `pyloudnorm`, only for PersonaPlex recorded voice prompts | `hf download nvidia/personaplex-7b-v1` (gated) or `hf download kyutai/moshiko-pytorch-bf16` / `kyutai/moshika-pytorch-bf16` (open) |
 | Native: Nemotron VoiceChat | None | `hf download nvidia/NVIDIA-NemotronLabs-VoiceChat-11B` (the tokenizer comes from `nvidia/NVIDIA-Nemotron-Nano-9B-v2`; see [Nemotron VoiceChat](../cookbook/nemotron_voicechat.md)) |
 | Native: Haru | `haru-speech==0.1.1` (the `haru` extra) | `hf download higurashi-ai/Haru-4B` or `hf download higurashi-ai/Haru-122B-A10B-Preview` (see [Haru](../cookbook/haru.md)) |
+| Native: AmphionLive-1.0 | None | `hf download AmphionLive/AmphionLive-1.0-9B` (or `4B`, `1.7B`) and `AmphionLive/AmphionLive-1.0-Talker`, exported with `scripts/export_amphionlive.py` (see [AmphionLive-1.0](../cookbook/amphionlive.md)) |
 | Turn-based: Fish Realtime1-Mini | S2-Pro codec dependencies | [Fish Audio Realtime1-Mini](../cookbook/fishaudio_realtime1_mini.md) |
 | Turn-based: Qwen3-Omni | None | `hf download Qwen/Qwen3-Omni-30B-A3B-Instruct` |
 | Cascaded | `uv pip install websockets httpx`, the dependencies of [Qwen3-ASR](../cookbook/qwen3_asr.md) and [Qwen3-TTS](../cookbook/qwen3_tts.md), and a separate venv for the {ref}`forced-alignment worker <the-forced-alignment-worker>` | The profile's models; see [Streaming Cascade](#streaming-cascade) |
@@ -85,6 +86,7 @@ sgl-omni config resolve --model-path openbmb/MiniCPM-o-4_5 --variant session
 | `vision` | `MiniCPMODuplexVision` in the same file | Camera-frame limits per unit (1 s of audio); `--vision.<field>` changes one, such as `--vision.max_frames_per_unit 2`. `--vision.stack_frames_limit` caps the high-refresh `stack_frames` a session may ask for (default 5, the most frames per second the checkpoint was tuned on); 1 turns high refresh off |
 | `window.sliding_window_mode` | `basic` | The checkpoint's `DuplexWindowConfig` mode: `basic` drops the oldest units of a long conversation; `off` keeps every unit and closes the session when its history fills |
 | `window.basic_window_high_tokens` / `window.basic_window_low_tokens` | 8000 / 6000 | History length that starts a drop, and the length the drop goes down to |
+| `window.cut_strategy` | `kv_only` | How a hybrid thinker rebuilds its history when the window cuts units or a reply rewinds: `kv_only` moves the full-attention KV rows in place and leaves the linear-attention state as the checkpoint does; `replay` releases the session and re-prefills the retained history |
 
 While the server starts, the speech stage records the voice decoder as CUDA graphs for up to 8 conversations decoded together, or `max_sessions` if lower; the graphs hold GPU memory and add to startup time, and a voice whose reference audio is longer than the default voice's is decoded without them. `speech.enable_chunk_cuda_graph: false` turns them off.
 
@@ -93,6 +95,8 @@ The two `torch.compile` switches can be enabled together. The compiled DiT block
 Speech settings also accept dotted CLI flags, such as `--speech.dtype float16 --speech.n_timesteps 10`. Stage settings use `--speech.factory.<field>` or `--speech.process`. The automatic thinker KV budget follows `thinker.engine.dtype` and `thinker.engine.kv_cache_dtype`; block-quantized KV caches require an explicit `thinker.engine.kv_cache_bytes` budget.
 
 A session holds at most 8192 tokens of history, which is the model's trained context length. With the default `basic` window, once the history passes `basic_window_high_tokens` the server drops the oldest one-second units until at most `basic_window_low_tokens` tokens remain, and it drops units early when the next unit would not fit; the system prompt and the reference audio always stay. With `--window.sliding_window_mode off`, the server sends `context_exhausted` and closes the session when the history fills. A cut moves the retained KV in place, so the window needs the default bf16 or an fp8 KV cache; with an FP4 KV recipe or an HND KV layout, the server refuses to start unless the window is off.
+
+On a hybrid linear-attention backbone, `window.cut_strategy: kv_only` (the default) drops the cut units from the full-attention KV rows only, re-encodes the retained keys at their new positions, and keeps the linear-attention recurrent and convolution state; the next unit extends the session without re-prefilling, and the linear-attention state still carries the dropped tokens, matching the checkpoint's window cut. `window.cut_strategy: replay` releases the session's KV and linear-attention state and re-prefills every retained token on the next unit, which is exact for the recurrent state but repeats a retained-history prefill after each cut. Dense backbones always cut their KV in place and ignore this setting.
 
 The voice of one spoken turn keeps up to 4096 tokens of talker history, about two minutes of speech. A longer turn restarts that history from its newest speech, up to half of it, instead of failing the session.
 
@@ -132,7 +136,7 @@ python -m sglang_omni.cli serve \
 | `--mimi_encode.factory.max_concurrency` | 1 | Conversations whose audio Mimi encodes at the same time |
 | `--preprocessing.factory.voice_prompt_cache_bytes` | 512 MiB | Memory for the voice prompts loaded so far |
 
-Every 80 ms of input has to pass Mimi encode, the LM and Mimi decode within 80 ms, or the conversation falls behind; concurrent conversations share that budget, and the LM decodes synchronously. The first conversation after the server starts waits several seconds while the LM runs its first steps. A conversation holds at most the LM context, 8192 positions or about 10.8 minutes (`--lm.engine.context_length` changes it); the unit that would pass it ends the session with `context_exhausted`.
+Every 80 ms of input has to pass Mimi encode, the LM and Mimi decode within 80 ms, or the conversation falls behind; concurrent conversations share that budget, and the LM decodes synchronously. On [Intel CPU](../cookbook/personaplex.md#intel-cpu), units of a conversation overlap across these stages, so each stage has 80 ms of its own, and a unit's `sglang.unit.done` confirms that its input was read and can arrive before its audio. The first conversation after the server starts waits several seconds while the LM runs its first steps. A conversation holds at most the LM context, 8192 positions or about 10.8 minutes (`--lm.engine.context_length` changes it); the unit that would pass it ends the session with `context_exhausted`.
 
 The full-duplex server is ready when this returns JSON containing `"native_full_duplex":true`, `"native_unit_ms":80` and the packaged voices under `voices`:
 
@@ -149,7 +153,7 @@ The protocol follows the {ref}`MiniCPM-o steps <full-duplex-protocol>`, with the
 | Voice | `sglang.voice` | One of the `voices` in the capabilities |
 | Sampling | `sglang.sampling` | The fields listed under `sampling` above; unset fields keep the deployment defaults |
 
-The whole session is one response: `response.created` arrives with the first output, each unit brings 80 ms of agent audio (160 ms for the first), and `response.done` follows the end of the input. The transcript is the words the model speaks, streamed word piece by word piece. `response.cancel` and `conversation.item.truncate` are answered with `not_supported`, and the capabilities grant neither `supports_cancel` nor `supports_truncate`: a client can only mute its own playback, and the model keeps talking. The session variant only accepts `/v1/realtime` requests; use the default pipeline for `/generate` and chat completions.
+The whole session is one response: `response.created` arrives with the first output, each unit brings 80 ms of agent audio (160 ms for the first), and `response.done` follows the end of the input. The open [Kyutai Moshi](../cookbook/moshi.md) checkpoints serve on the same variant without a voice or role prompt; their first unit returns no audio. The transcript is the words the model speaks, streamed word piece by word piece. `response.cancel` and `conversation.item.truncate` are answered with `not_supported`, and the capabilities grant neither `supports_cancel` nor `supports_truncate`: a client can only mute its own playback, and the model keeps talking. The session variant only accepts `/v1/realtime` requests; use the default pipeline for `/generate` and chat completions.
 
 ### Native Full Duplex with Motion: MIBURI
 
@@ -203,7 +207,7 @@ Before it reports ready, the server runs one silent conversation, so the first r
 |---|---|---|
 | `max_sessions` | 1 | Conversations at the same time. Further connections get HTTP 503. Each conversation keeps its own perception, thinker, talker and codec state, and the thinker and talker reserve KV for `max_sessions + 1` conversations |
 
-Every 80 ms of input has to pass perception, the thinker, the talker and the codec within 80 ms, or the conversation falls behind; concurrent conversations share that budget, and perception and the codec handle one conversation at a time. A conversation holds at most 6144 positions in the thinker and in the talker, about eight minutes; the unit that would pass it ends the session with `context_exhausted`.
+Every 80 ms of input has to pass perception, the thinker, the talker and the codec within 80 ms, or the conversation falls behind; concurrent conversations share that budget, and perception and the codec handle one conversation at a time. On [Intel CPU](../cookbook/nemotron_voicechat.md#intel-cpu), units of a conversation overlap across the stages, so each stage has 80 ms of its own, and a unit's `sglang.unit.done` confirms that its input was read and can arrive before its audio. A conversation holds at most 6144 positions in the thinker and in the talker, about eight minutes; the unit that would pass it ends the session with `context_exhausted`.
 
 The full-duplex server is ready when this returns JSON containing `"native_full_duplex":true` and `"native_unit_ms":80`:
 
@@ -237,6 +241,24 @@ The server warms up `max_sessions` sessions before reporting ready. The WebSocke
 Set a character prompt in `session.instructions` and upload a reference voice as a base64 PCM16 WAV in `session.sglang.reference_audio`. `session.sglang.sampling` accepts `temperature`, `top_k`, `top_p`, `guidance_scale`, `seed`, `speak_first`, `eop_bias`, and `dry`. With `speak_first` enabled, the server sends the initial audio frame after `session.updated`.
 
 `response.cancel` ends the current response. The next input frame continues the same model session and starts a new response.
+
+### Native Full Duplex: AmphionLive
+
+[AmphionLive-1.0](https://github.com/AmphionTeam/AmphionLive) (`9B`, `4B`, and `1.7B`) serves native 80 ms full-duplex conversations on `/v1/realtime` with five stages in three processes: `perception`, `thinker` with `frame_out`, and `talker` with `vocoder`. The [AmphionLive-1.0 cookbook](../cookbook/amphionlive.md) covers exporting a bundle from the published Hugging Face repositories, options, and benchmarks.
+
+```bash
+python scripts/export_amphionlive.py \
+  --thinker AmphionLive/AmphionLive-1.0-9B \
+  --output /path/to/exported-amphionlive-9b
+
+sgl-omni serve \
+  --config examples/configs/amphionlive_9b.yaml \
+  --model-path /path/to/exported-amphionlive-9b \
+  --enable-realtime \
+  --port 8080
+```
+
+The WebSocket at `/v1/realtime` accepts 16 kHz mono PCM16 in 80 ms (1,280-sample) units and streams 48 kHz mono PCM16 speech with text deltas and `sglang.unit.done` receipts. Ending input pads any trailing partial unit with silence. Clients can set `session.instructions` and select a packaged `session.sglang.voice` in `session.update`. If the bundle has no packaged voices, `/v1/realtime/capabilities` omits `voices`. Set `session.sglang.reference_audio` to `{"media_type":"audio/wav","data":"<base64>"}`. Use a PCM16 WAV of 1.5–12 seconds with RMS ≥ 0.005 after conversion to 16 kHz mono.
 
 ### Turn-Based: Fish Realtime1-Mini
 
@@ -331,6 +353,7 @@ The cascade composes independent speech recognition, language model and speech s
 | Profile | Recognizer | Language model | Speech | GPUs | Start beforehand |
 | --- | --- | --- | --- | --- | --- |
 | `qwen3-asr-qwen3-tts-base-clone` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the profile directory, with Smart Turn v3.2 turn detection | 1 | Alignment worker on 8010 |
+| `qwen3-asr-qwen3-tts-base-clone-xpu` | As `qwen3-asr-qwen3-tts-base-clone` | As `qwen3-asr-qwen3-tts-base-clone` | As `qwen3-asr-qwen3-tts-base-clone` | 3 Intel XPUs of 24 GB, one service per card ([XPU guide](../other_platforms/installation_xpu.md#streaming-cascade-turn-based-voice-agent-three-xpus)) | Alignment worker on 8010, on the CPU |
 | `qwen3-asr-qwen3-tts-base-clone-motion` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the `qwen3-asr-qwen3-tts-base-clone` directory, with ELLSA 2 body and face motion (`motion`, stage `ellsa2_motion`) | 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool` (benchmark and CI) | Qwen3-ASR-1.7B on 8002 | Inkling-2-Mini with DSpark on 8003, from {ref}`a venv of its own <inkling-2-mini-the-default-chat-model>`, its reasoning kept out of the speech, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu` (voice demo) | As above | As above | As above | 1: every model on GPU 0, {ref}`the speech models started before the language model <inkling-2-mini-on-one-gpu>` | Alignment worker on 8010 |
@@ -353,7 +376,7 @@ The cascade composes independent speech recognition, language model and speech s
 
 The coordinator has three reply presentation commands: `yield_output` pauses delivery for one exact reply turn, `resume_output` releases that same held turn, and `interrupt` fences that turn's remaining presentation. These commands control delivery; `interrupt` alone does not cancel model work.
 
-Tentative recovery is an internal session-open opt-in named `tentative_barge_in`, disabled by default and not exposed through the Realtime API. It requires one Dialog reply owner, one VAD or fused semantic boundary source, one utterance-based OpenAI transcription node, reliable boundary-to-ASR and boundary-to-Dialog routes, an ASR-to-Dialog transcript route, and at least one published paced audio source reached by Dialog's canonical interrupt edges. Diverted recovery events, unsupported published formats, avatar or plugin output, and streaming-transcription profiles are ineligible. Sessions using manual turn detection or unsupported graphs keep their existing interruption behavior. When enabled, `turn_detection` is admission-only; component updates must retain the admitted Dialog, transcript source, and single conversation-transcript producer.
+Tentative recovery is an explicit session-open opt-in named `tentative_barge_in`, disabled by default. A deployment advertises `supports_tentative_barge_in`; the effective admission is reported in `session.updated.session.sglang.granted.tentative_barge_in` and may be false when that session's settings make recovery ineligible. It requires one Dialog reply owner, one VAD or fused semantic boundary source, one utterance-based OpenAI transcription node, reliable boundary-to-ASR and boundary-to-Dialog routes, an ASR-to-Dialog transcript route, and at least one published paced audio source reached by Dialog's canonical interrupt edges. Diverted recovery events, unsupported published formats, avatar or plugin output, and streaming-transcription profiles are ineligible. Sessions using manual turn detection or unsupported graphs keep their existing interruption behavior. When enabled, `turn_detection` is admission-only; component updates must retain the admitted Dialog, transcript source, and single conversation-transcript producer.
 
 For an enabled session, `speech.started` yields the active reply before ordinary graph routing. Speech stops and partial transcripts make no presentation decision. A successful final resolves all speech IDs associated with its ASR utterance atomically; the held reply resumes after every pending ID in that input group resolves, if no newer confirmed input requires interruption. A failed or missing final is an error and never means an empty transcript. A successful nonempty final fences the exact older reply's presentation immediately, even while the group is incomplete. The transcript still reaches Dialog, which decides semantic interruption and emits the canonical ordered `interrupt` that cancels LLM/TTS work. That path also reports delivered audio so Dialog can keep only the heard portion in conversation history.
 
@@ -446,7 +469,7 @@ Have one conversation yourself before others use the demo. Ask a question, then 
 
 **Inkling-2-Mini, the default chat model**
 
-`qwen3-asr-inkling-2-mini-vivian-tts-tool`, the cascade that the benchmark and CI run, is `qwen3-asr-qwen3.8-27b-vivian-tts-tool` with Inkling-2-Mini as its `chat` service. SGLang 1.0.0, the release that sglang-omni pins, has no Inkling-2-Mini model code, so Inkling-2-Mini with DSpark speculative decoding runs from commit `48177212585eeaabca4db7e434c00a9c8a7ae604`, the merge commit of [sgl-project/sglang#51926](https://github.com/sgl-project/sglang/pull/51926), with torch 2.14.1, FlashInfer 0.7.4 and sglang-kernel 0.4.11. That commit runs from a venv of its own, so SGLang 1.0.0 keeps serving every other model. Build the venv once on the GPU host; it is `INKLING_VENV`, by default `.venv-inkling` in the repository. The install builds SGLang without its Rust extensions, which need a Rust toolchain and which Inkling's chat service does not use, checks the versions, the Inkling-2-Mini model and the parser methods that `chat_service` overrides, then looks for a compatible FlashInfer sampling AOT provider and uses FlashInfer's minimal installer when one is missing. It loads the sampling module during installation, falling back to JIT compilation when a compatible AOT artifact is unavailable, so the first DSpark draft verification does not need to compile the sampling kernels.
+`qwen3-asr-inkling-2-mini-vivian-tts-tool`, the cascade that the benchmark and CI run, is `qwen3-asr-qwen3.8-27b-vivian-tts-tool` with Inkling-2-Mini as its `chat` service. SGLang 1.0.0, the release that sglang-omni pins, has no Inkling-2-Mini model code, so Inkling-2-Mini with DSpark speculative decoding runs from commit `48177212585eeaabca4db7e434c00a9c8a7ae604`, the merge commit of [sgl-project/sglang#51926](https://github.com/sgl-project/sglang/pull/51926), with torch 2.14.1, FlashInfer 0.7.4 and sglang-kernel 0.4.11. That commit runs from a venv of its own, so SGLang 1.0.0 keeps serving every other model. Build the venv once on the GPU host; it is `INKLING_VENV`, by default `.venv-inkling` in the repository. The install builds SGLang without its Rust extensions, which need a Rust toolchain and which Inkling's chat service does not use, checks the versions, the Inkling-2-Mini model and the parser methods that `chat_service` overrides, then looks for a compatible FlashInfer sampling AOT provider and uses FlashInfer's minimal installer when one is missing. It loads the sampling module during installation, falling back to JIT compilation when a compatible AOT artifact is unavailable, so the first DSpark draft verification does not need to compile the sampling kernels. Repeated installs return early when the pinned SGLang environment already exists and a compatible sampling AOT module can be loaded without JIT compilation.
 
 ```bash
 examples/streaming_cascade/inkling_chat_service.sh install
@@ -541,7 +564,7 @@ Measured before these profiles set `pause_duration_ms`, on two H100s one job ran
 
 ### Priority output control
 
-`GET /v1/realtime/capabilities` advertises `supports_priority_output_control`. It is available only for a reply-owned audio graph without plugin output. The setting is admission-only, defaults to off, and sends no extension events unless the first `session.update` opts in:
+`GET /v1/realtime/capabilities` advertises `supports_priority_output_control` and `supports_tentative_barge_in`. The same support flags appear in `session.created.session.sglang`, where `granted` remains null. Priority playback control is available only for a reply-owned audio graph without plugin output. Its `priority_output_control` setting is admission-only, defaults to off, and sends no extension events unless the first `session.update` opts in. It can be enabled without tentative recovery:
 
 ```json
 {"type":"session.update","event_id":"cfg-1","session":{"output_modalities":["text","audio"],"sglang":{"priority_output_control":true}}}
@@ -555,7 +578,13 @@ Before using the extension, verify that `session.updated.session.sglang.priority
 | `sglang.output.resume` | Continue that same response from its retained playback position. |
 | `sglang.output.stop` | Discard the response's remaining queued PCM and reject later stale PCM for it. |
 
-These server events do not replace `response.done`. They cannot recall bytes already sent or interrupt a websocket send already in progress. Speech-start, speech-stop and input-transcription events may overtake held reply output; the retained reply keeps its original order, and chunk metadata continues to describe emission order rather than a globally reordered sequence. Input EOS releases an unresolved hold so the graph can drain. A confirmed interrupt still drops the interrupted reply's queued presentation. A canonical `response.done` with `status: cancelled` ends that response's local hold even if no playback STOP arrived, and session close ends all local holds. `response.cancel` interrupts the reply owner's currently open response when its ordered control is processed. Clients should not send `sglang.output.*` events, and the browser demo does not enable or implement this extension.
+Tentative recovery is a separate opt-in. Request `tentative_barge_in: true` only with priority control and granted audio output. The browser demo requests both settings only when audio is selected, the page feature switch is enabled, both deployment support flags are true, and turn detection is not explicitly null. A priority-only session still handles the server's playback events. A recovery request can be downgraded at session open; clients must use the effective value in `granted.tentative_barge_in`, not the deployment support flag.
+
+The server registers `response.created` with the output buffer before it forwards a pending pause, resume, or stop for that response. A pre-announcement control is emitted immediately after `response.created` and before any response audio can escape. Clients should keep PCM under its response ID, accept matching PCM that arrives during a pause, and resume at the exact retained sample position. Pause must freeze sample consumption, including the worklet's unconsumed output buffer. This guarantees silence at the Worklet render output while paused; it does not measure or guarantee silence at the speakers, because audio already handed to the device may still be buffered. A matching stop discards that response's local tail and rejects late PCM or stale controls; it never implies `response.cancel`.
+
+Normal `response.done` completes server generation but does not discard audio the client has already buffered. Server-generated audio can be delivered over the WebSocket and retained as client PCM before the Worklet renders it. A matching stop can discard that retained tail after the response is done. Playback controls cannot retract audio that has already been rendered or handed off to the audio device. Stop is destructive; pause is reversible. These events do not replace `response.done`, recall bytes already sent, or interrupt a WebSocket send already in progress. Speech-start, speech-stop and input-transcription events may overtake held reply output; the retained reply keeps its original order, and chunk metadata continues to describe emission order rather than a globally reordered sequence. Input EOS releases an unresolved hold so the graph can drain. A canonical `response.done` with `status: cancelled` ends that response's local hold even if no playback STOP arrived, and session close ends all local holds. `response.cancel` interrupts the reply owner's currently open response when its ordered control is processed. Once the server retires that reply, subsequent speech does not automatically issue playback controls for its remaining client-buffered tail. Clients should not send `sglang.output.*` events.
+
+Before `response.created`, unresolved holds and stops are retained and forwarded after response registration, before its audio can escape. A hold resolved before registration is coalesced away; clients do not need to receive an obsolete RESUME. Audio already handed to the physical device may remain audible after a Worklet pause or stop.
 
 ## Connect a Client
 
@@ -649,7 +678,7 @@ Suppose a client streams a recording that asks “Name three planets.” The rec
 
 ## Full-Duplex-Bench runbook
 
-This page runs [Full-Duplex-Bench](https://github.com/DanielLin94144/Full-Duplex-Bench) (FDB) v1.0 and v1.5 against any of the three strategies served by SGLang-Omni: MiniCPM-o 4.5 by default, or Qwen3-Omni or the cascade with `ENGINE` (see {ref}`Choosing the system under test <choosing-the-system-under-test>`). Every step is a subcommand of `python -m benchmarks.duplex.fdb`; the code is in `benchmarks/duplex/fdb/`.
+This page runs [Full-Duplex-Bench](https://github.com/DanielLin94144/Full-Duplex-Bench) (FDB) v1.0 and v1.5 against any of the three strategies served by SGLang-Omni: MiniCPM-o 4.5 by default, or Qwen3-Omni or the cascade with `ENGINE` (see {ref}`Choosing the system under test <choosing-the-system-under-test>`). Every step is a subcommand of `python -m benchmarks.duplex.fdb`; the code is in `benchmarks/duplex/fdb/`. The tool-calling Omni Agent (FC) benchmark is a separate runbook: see [Full-Duplex-Bench v3](full_duplex_bench_v3.md).
 
 ### What is measured
 
@@ -1829,7 +1858,7 @@ The realtime endpoint takes no per-node options. A `/v1/session` client sets the
 
 `avatar` in the open frame's `params` sets the Session's avatar, with the fields and limits of `sglang.avatar`, and its `image` `data` as bytes or base64 text. The talking-avatar stage refuses at open a field that its port does not list under `avatar_settings`. The server sends the picture to the nodes only with the open; every later operation of the Session carries its other params without it, and an `avatar` in a later `configure` changes nothing.
 
-`nodes` maps a node name to options. An entry without `kind`, or with the node's current kind, changes only the listed options; an entry with another kind replaces the node with a new one built from that entry alone, so it must list that kind's required options. The new node takes over the conversation state of the old one. A `configure` reaches only the nodes that read `input` or `input:session`; a node that reads neither, such as `aligner` in the profiles, takes options only from the open frame. A node in the middle of a reply is replaced once the reply ends, and every node the `configure` reaches answers with a `configured` control naming its kind.
+`nodes` maps a node name to options, and a client may set only the options that the node's component lists in `session_fields`: the language, voice and sampling options such as `tts.voice`, `tts.language`, `llm.temperature` and `llm.max_tokens`. Any other key is refused with `a session cannot set [...] of node ...`, the update naming what the node does take; this includes `kind`, so a client cannot replace a node, and options such as the synthesizer's `styles`, addresses, credentials and files, which stay with the server's profile. A `configure` reaches only the nodes that read `input` or `input:session`; a node that reads neither, such as `aligner` in the profiles, takes options only from the open frame. A changed node is rebuilt and takes over the conversation state of the old one once its reply ends; a component that takes its options in place, such as the Sophon-Realtime policy, takes them at once. Every node the `configure` reaches answers with a `configured` control naming its kind.
 
 What needs a restart and what does not:
 
@@ -2480,7 +2509,7 @@ A node declares either a component `kind`, with its options beside it, or a `sta
 
 A kind is a config class with a default `kind`, a constructor and the formats it consumes and produces, registered through `COMPONENTS.register` in `sglang_omni.models.streaming_cascade.components`; `opens_turns` marks the kind that numbers turns, `ends_turns` the one whose `turn.done` ends a reply, and `optional` the consumed formats a configuration may leave unconnected. `running_transcript` is the kind that turns the one running text of a Nemotron 3.5 ASR stage served as a node of the same Session into utterance transcripts, cut at `speech.stopped` or at a commit plus `tail_ms`.
 
-A `configure` control reaches every node reading `input`. Its standard fields reach every node with the matching option, `instructions` as `system_prompt` and `sampling` as `temperature`, `max_tokens`; `nodes: {name: {...}}` changes one node's options, and a different `kind` replaces its component, which adopts the previous one's state. Names and inputs cannot change; a node is not replaced while it is speaking, the change waits for the reply to end. Each node answers with `configured {"nodes": {name: kind}}` on its `session` output.
+A `configure` control reaches every node reading `input`. Its standard fields reach every node with the matching option, `instructions` as `system_prompt` and `sampling` as `temperature`, `max_tokens`; `nodes: {name: {...}}` changes one node's options, only those its component lists in `session_fields`: the language, voice and sampling options such as `tts.language`, `llm.temperature` and `llm.max_tokens`. Addresses, credentials, files and the `kind` stay with the server's profile, and the update fails naming the options it refused. Names and inputs cannot change. A changed node is rebuilt and adopts the previous instance's state: an update that reaches it while the user is speaking is refused, and one that reaches it during a reply waits for the reply to end. A component that takes its options in place, such as the Sophon-Realtime policy, takes them at once, also while the user speaks. Each node answers with `configured {"nodes": {name: kind}}` on its `session` output.
 
 An EOS append ends the input readers in graph order, after their upstream input readers finish. Its confirmation waits for pending routed input and published reply turns to drain. Background component failures fail the output read without waiting for another append.
 

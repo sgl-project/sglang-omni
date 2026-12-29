@@ -82,6 +82,11 @@ def register_translations(app: FastAPI) -> None:
                 f"{TRANSLATIONS_ENDPOINT}.",
                 param="keyterms",
             )
+        elif form.return_word_timestamps:
+            return invalid_request(
+                "return_word_timestamps requires beam search on /v1/audio/transcriptions.",
+                param="return_word_timestamps",
+            )
         elif (form.beam_width or 1) > 1:
             return invalid_request(
                 f"beam_width > 1 is served on /v1/audio/transcriptions only, not on "
