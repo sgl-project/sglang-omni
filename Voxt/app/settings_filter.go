@@ -26,15 +26,20 @@ var settingsFind struct {
 	reveal bool
 }
 
-// settingsSearchIndexing builds another section for global results: matches
-// are collected, but their controls stay hidden and do not join Find's count.
+// settingsSearchResult is a row shown as a global result. text is the
+// description or value to show when the title itself has no visible match.
+type settingsSearchResult struct {
+	title, text string
+}
+
+// settingsSearchIndexing builds another section invisibly for global results:
+// its controls stay hidden while the matching rows are collected.
 var (
 	settingsSearchIndexing     bool
-	settingsSearchIndexResults []string
+	settingsSearchIndexResults []settingsSearchResult
 )
 
-// settingsName is a row's or heading's name, the matches of Find in
-// settings marked.
+// settingsName is a row's, heading's or value's text, with Find's matches marked.
 func settingsName(c *ui.Context, name string) ui.Element {
 	if settingsSearchIndexing {
 		return ui.Text(c, name)
@@ -64,7 +69,11 @@ func settingsSearchShows(parts ...string) bool {
 	}
 	if settingsSearchQuery != "" {
 		if settingsSearchIndexing {
-			settingsSearchIndexResults = append(settingsSearchIndexResults, parts[0])
+			result := settingsSearchResult{title: parts[0]}
+			if len(findFolded(parts[0], settingsSearchQuery)) == 0 {
+				result.text = strings.TrimSpace(strings.Join(parts[1:], " "))
+			}
+			settingsSearchIndexResults = append(settingsSearchIndexResults, result)
 		} else {
 			settingsSearchHits++
 		}
@@ -83,6 +92,7 @@ func settingsGlobalSearchResults(c *ui.Context, state settingsDialogViewState, a
 		return
 	}
 	current := strings.TrimPrefix(state.Path, "/")
+	findQuery := settingsFind.query
 	for _, section := range state.Sections {
 		if section.ID == current {
 			continue
@@ -97,19 +107,26 @@ func settingsGlobalSearchResults(c *ui.Context, state settingsDialogViewState, a
 		results := settingsSearchIndexResults
 		settingsSearchIndexResults = nil
 		settingsSearchQuery = savedQuery
+		settingsSearchIndexing = false
+		settingsFind.query = query
 		if len(results) != 0 {
 			id := section.ID
 			settingGroup(c, section.Title, func() {
-				for i, title := range results {
-					navRowMark(c, "settings-search-result-"+id+"-"+strconv.Itoa(i), title, "", "", nil, func() {
+				for i, result := range results {
+					navRowMark(c, "settings-search-result-"+id+"-"+strconv.Itoa(i), result.title, result.text, "", nil, func() {
 						local.Form.find.cur, local.Form.find.step = 0, 1
 						actions.navigate("/settings/" + id)
 					})
 				}
 			})
 		}
-		settingsSearchIndexing = false
 	}
+	settingsFind.query = findQuery
+}
+
+// settingsCaption is a row's description in the settings search.
+func settingsCaption(c *ui.Context, text string) ui.Element {
+	return settingsName(c, text).FontSize(px(c.Theme(), fsCaption)).TextColor(tok(c.Theme()).Text2).LineHeight(1.4)
 }
 
 // settingsTextMatches reports whether every word of query is in parts, or
