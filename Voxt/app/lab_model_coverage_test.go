@@ -6,8 +6,6 @@ import (
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -56,18 +54,39 @@ func TestLabSGLiveShowsAnUnconfiguredModel(t *testing.T) {
 	}
 }
 
-func TestLabSGLiveUsesTheApplyToSelection(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	models := readyLocal()
-	models.MoreLLM = []local.Model{{Kind: local.LLM, ID: "custom", Name: "Chosen gateway model"}}
-	a.local = models
-	a.updateSettings(func(s *settings.Settings) {
-		providers.Put(s, settings.Provider{ID: "custom", Endpoint: "https://models.example/v1", Model: "gpt-test"})
-		s.Features.SGLive.Model = settings.TaskModel{Provider: "custom", BaseURL: "https://models.example/v1", Model: "gpt-test"}
-	})
-	a.keyMasks[providers.Account(local.LLM, "custom")] = "masked"
-	if got := a.sgliveLabModel(); got != "Chosen gateway model" {
-		t.Fatalf("SGLive Lab model = %q, want the Apply to selection", got)
+func TestLabSGLiveShowsTheSelectedModel(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		model settings.TaskModel
+		want  string
+		note  string
+	}{
+		{
+			name: "preset", model: fixtureClaude, want: "Anthropic · claude-opus-5-5",
+			note: "Speech model: Not set up. LLM: Anthropic · claude-opus-5-5",
+		},
+		{
+			name: "custom", model: settings.TaskModel{Provider: "custom", BaseURL: "https://models.example/v1", Model: "gpt-test"},
+			want: "Custom (OpenAI-compatible) · gpt-test",
+			note: "Speech model: Not set up. LLM: Custom (OpenAI-compatible) · gpt-test",
+		},
+		{
+			name: "no selection", model: settings.TaskModel{}, want: "",
+			note: "Speech model: Not set up. LLM: Not set up",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			a.updateSettings(func(s *settings.Settings) { s.Features.SGLive.Model = test.model })
+			lab := a.labModel()
+			feature := lab.Features[viewFeatureIndex(*lab, labSGLive)]
+			if feature.Models.LLM != test.want {
+				t.Errorf("SGLive Lab model = %q, want %q", feature.Models.LLM, test.want)
+			}
+			if feature.Note != test.note {
+				t.Errorf("SGLive note = %q, want %q", feature.Note, test.note)
+			}
+		})
 	}
 }
 

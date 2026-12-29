@@ -458,7 +458,6 @@
   "Kept on the Notes page": "保存在笔记页",
   "Speech model: %s": "语音识别模型：%s",
   "LLM: %s": "LLM：%s",
-  "Used by %s": "用于%s",
   "Needs a speech model": "需要语音识别模型",
   "Shown in a card": "显示在卡片里",
   "Import from a file": "从文件导入",

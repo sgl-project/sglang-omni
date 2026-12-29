@@ -61,6 +61,7 @@
   "Unavailable: %s": "不可用：%s",
   "Until Voxt quits": "直到退出 Voxt",
   "Use it": "使用",
+  "Used by %s": "用于%s",
   "User name (optional)": "用户名（可选）",
   "Uses speculative decoding: a small draft model (%s) proposes several words at a time, and the speech model checks them. It needs the draft downloaded.": "使用推测解码：小的草稿模型（%s）先猜出几个词，再由语音识别模型校验，速度更快。需要先下载草稿模型。",
   "Faster first word, uses memory": "出字更快，但占用内存",

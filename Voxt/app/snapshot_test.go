@@ -188,6 +188,11 @@ func snapshotsMain(t *testing.T, out string) {
 				save("settings-overlay-preview")
 			}
 		}
+		// SGLive names the selected preset's model, not its provider.
+		a.updateSettings(func(s *settings.Settings) { s.Features.SGLive.Model = fixtureClaude })
+		a.navigate("/settings/how-it-works")
+		save("settings-how-it-works-sglive-preset")
+
 		a.settingsOpen = false
 
 		// The shell's overlays.

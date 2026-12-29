@@ -44,15 +44,11 @@ func (a *app) labModel() *labViewState {
 // sgliveLabModel uses the Apply to dialog's selection of SGLive's gateway
 // model. SGLive has no Automatic choice: its recognizer is Transcribe's.
 func (a *app) sgliveLabModel() string {
-	id := a.prefs.Features.SGLive.Model.Provider
-	if id == "" {
+	model := a.prefs.Features.SGLive.Model
+	if model.Provider == "" {
 		return ""
 	}
-	input := modelAssignmentStateInput{
-		Kind: local.LLM, Installed: a.installed(local.LLM), Settings: a.prefs,
-		Unready: map[string]string{id: a.unreadyModelText(local.LLM, id)},
-	}
-	return assignmentCurrentLabel(i18n.CurrentTranslator(), input, hotkey.SGLive)
+	return pictureModelLabel(model)
 }
 
 func (a *app) revertLabChange(id string) {

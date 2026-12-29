@@ -202,8 +202,6 @@ func buildLabFeature(translator *i18n.Translator, input labViewStateInput, featu
 		result = translator.T("Kept on the Meetings page")
 	case settings.HideNotes:
 		result = translator.T("Kept on the Notes page")
-	case hotkey.SGLive:
-		result = translator.T("Used by %s", "SGLive")
 	}
 	if prefs.Features.ShowsCard(feature) {
 		result = translator.T("Shown in a card")
@@ -225,7 +223,9 @@ func buildLabFeature(translator *i18n.Translator, input labViewStateInput, featu
 		notes = []string{
 			translator.T("Speech model: %s", cmp.Or(model.ASR, translator.T("Not set up"))),
 			translator.T("LLM: %s", cmp.Or(llm, translator.T("Not set up"))),
-			result,
+		}
+		if feature == labNotes {
+			notes = append(notes, result)
 		}
 	} else if len(notes) == 0 {
 		uses := model.LLM

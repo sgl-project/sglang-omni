@@ -467,7 +467,7 @@
             "asr": "",
             "llm": ""
           },
-          "note": "Speech model: Not set up. LLM: Not set up. Used by SGLive"
+          "note": "Speech model: Not set up. LLM: Not set up"
         }
       ],
       "hears": [
