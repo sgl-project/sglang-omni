@@ -154,9 +154,10 @@ SCROLL_FRAME_JS = """()=>{
     resolve=done;
     requestAnimationFrame(()=>requestAnimationFrame(()=>{
       const last=document.documentElement.scrollHeight-innerHeight;
-      // A passive handler can move a carousel or an overflow-hidden list while the wheel still bounces the page.
+      // At a vertical limit a passive carousel can still move sideways while the page bounces.
       const inner=scroller&&scroller!==document&&(wheel.defaultPrevented||
-        (scroller.scrollWidth<=scroller.clientWidth&&getComputedStyle(scroller).overflowY!=="hidden"));
+        (["auto","scroll"].includes(getComputedStyle(scroller).overflowY)&&
+          (wheel.deltaY<0?scroller.scrollTop>0:scroller.scrollTop+scroller.clientHeight<scroller.scrollHeight)));
       edge=!inner&&last>1&&(scrollY<=0||scrollY>=last-1);
       if(!moving||(edge&&bounce))return finish();
       clearTimeout(timer);
