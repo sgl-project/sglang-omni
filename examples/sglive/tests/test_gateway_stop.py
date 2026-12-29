@@ -6,7 +6,7 @@ import unittest
 from array import array
 from collections.abc import AsyncIterator
 from typing import Literal
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
@@ -174,7 +174,8 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(pending.cancelled())
 
         gateway.clients.add(AsyncMock())
-        gateway.tabs.pages.append(AsyncMock())
+        self.page.is_closed = Mock(return_value=False)
+        gateway.tabs.pages.append(AsyncMock(is_closed=Mock(return_value=False)))
         gateway.start_text("切换到第二个标签页", 0.0)
         await gateway.pending
         self.assertEqual(gateway.tabs.index, 1)

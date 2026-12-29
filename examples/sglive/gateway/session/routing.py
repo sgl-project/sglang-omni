@@ -1725,6 +1725,11 @@ class Routing:
                         from_text=from_text,
                     )
                     return
+                if route["action"] == "switch_tab" and known == route and not is_busy:
+                    # Note (XXXXRT666): Resolve the user's number after the utterance ends. A model's number belongs to the tabs it saw.
+                    self.tabs.follow()
+                else:
+                    pass
                 if route["action"] == "switch_tab" and not (
                     1 <= route["index"] <= len(self.tabs.pages)
                 ):
