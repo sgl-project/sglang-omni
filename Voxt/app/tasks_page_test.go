@@ -34,6 +34,7 @@ type fakeTask struct {
 	said    []fakeWords
 	sayErr  error
 	resume  harness.ResumeFrom
+	holds   bool
 
 	services         []harness.Service
 	stopErr, listErr error

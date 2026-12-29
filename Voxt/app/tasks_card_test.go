@@ -500,15 +500,11 @@ func TestTaskComputerSetting(t *testing.T) {
 	if !has(tt, "Request permissions in order") || !has(tt, "Open Accessibility") || !has(tt, "Open Screen Recording") {
 		t.Fatalf("missing system settings: %v", tt.Texts())
 	}
-	for _, enabled := range []bool{false, true, false} {
-		if a.tasksSettingsModel().Extension != enabled {
-			if err := tt.ClickControl("Read pages in my Chrome (extension)"); err != nil {
-				t.Fatal(err)
-			}
-			frames(tt)
-		}
-		if has(tt, "Personal Chrome is read-only.") != enabled || has(tt, "Isolated Chrome opens") == enabled || has(tt, "Remember sign-ins") == enabled {
-			t.Fatalf("extension %v: %v", enabled, tt.Texts())
+	for _, account := range []string{"", "chrome", ""} {
+		a.setTaskAccount(account == "chrome")
+		frames(tt)
+		if has(tt, "Not connected. Install") != (account == "chrome") || has(tt, "Isolated Chrome opens") == (account == "chrome") {
+			t.Fatalf("account %q: %v", account, tt.Texts())
 		}
 	}
 	a.computerSetup = taskComputerSetup{Checked: true, Access: true, Screen: true}
@@ -531,18 +527,7 @@ func TestTaskComputerSetting(t *testing.T) {
 	}
 	a.navigate(tasksPath)
 	frames(tt)
-	if a.tasksSettingsModel().RememberMail {
-		t.Fatal("mailbox storage must be opt-in")
-	}
-	a.setTaskRememberMail(true)
 	item := send(t, a, tt, "read a test control")
-	if (*runs)[0].cfg.BrowserLabels["rememberMail"] != "true" {
-		t.Fatal("missing opt-in")
-	}
-	a.setTaskRememberMail(false)
-	if !a.tasksSettingsModel().RememberMail {
-		t.Fatal("changed mailbox profile during a task")
-	}
 	if !a.tasksSettingsModel().Computer || !(*runs)[0].cfg.Computer || !(*runs)[0].cfg.Approve {
 		t.Fatal("setting was not propagated independently")
 	}

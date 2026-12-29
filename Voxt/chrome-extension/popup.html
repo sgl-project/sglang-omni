@@ -11,20 +11,11 @@
     <p id="status" role="status"></p>
     <p id="setup"><span data-i18n="extensionId"></span> <code id="extensionId"></code></p>
     <section id="task" hidden>
-      <strong id="host"></strong>
-      <bdi id="url" dir="ltr"></bdi>
-      <p data-i18n="warning"></p>
-      <p id="sitePrompt" data-i18n="sitePrompt" hidden></p>
-      <div class="controls">
-        <button id="approve" data-i18n="allow"></button>
-        <button id="pause"></button>
-        <button id="stop" data-i18n="stop"></button>
-      </div>
+      <div id="sites"></div>
+      <div class="controls"><button id="stop" data-i18n="stop"></button></div>
     </section>
     <p id="error" role="alert" hidden></p>
-    <h2 data-i18n="sites"></h2>
     <p data-i18n="scope"></p>
-    <div id="grants"></div>
   </main>
   <script type="module" src="popup.mjs"></script>
 </body>
