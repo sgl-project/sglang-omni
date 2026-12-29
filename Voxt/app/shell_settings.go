@@ -227,7 +227,7 @@ func settingsScroll(c *ui.Context, state settingsDialogViewState, actions settin
 }
 
 // settingsCatalogPage is Settings (⌘,): a grouped directory in the content
-// area. Feature pages are deliberately not repeated in this directory.
+// area. Other feature pages are deliberately not repeated in this directory.
 func settingsCatalogPage(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
 	topBar(c, i18n.T("Settings"), "", nil)
 	t := c.Theme()
@@ -262,8 +262,8 @@ func settingsCatalogPage(c *ui.Context, state settingsDialogViewState, actions s
 	})
 }
 
-// settingsGroups are the groups in the Settings directory. Feature pages
-// have their own top-level destinations, so they are not repeated here.
+// settingsGroups are the groups in the Settings directory. SGLive and Vocode
+// stay here while off; the other feature pages have top-level destinations.
 func settingsGroups() []struct {
 	title string
 	ids   []string
@@ -273,6 +273,7 @@ func settingsGroups() []struct {
 		ids   []string
 	}{
 		{"", []string{"general", "shortcuts", "languages", "appearance"}},
+		{i18n.T("Features"), []string{labTasks, "sglive"}},
 		{i18n.T("ASR and LLM"), []string{"how-it-works", "audio", "models", "app-enhancement", "experiments"}},
 		{i18n.T("Your data"), []string{"privacy", "storage"}},
 		{i18n.Platform("This Mac", "This PC"), []string{"permissions", "about"}},

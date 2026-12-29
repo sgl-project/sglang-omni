@@ -190,7 +190,7 @@ func TestFeaturePagesDoNotUseSettingsChrome(t *testing.T) {
 	}
 	for _, group := range settingsGroups() {
 		for _, id := range group.ids {
-			if slices.Contains([]string{"transcribe", "translate", "rewrite", "meetings", labTasks, "sglive"}, id) {
+			if slices.Contains([]string{"transcribe", "translate", "rewrite", "meetings"}, id) {
 				t.Errorf("feature section %q is repeated in the Settings directory", id)
 			}
 		}
@@ -240,5 +240,58 @@ func TestSettingsDirectoryAndFeatureDeepLinks(t *testing.T) {
 		if got := a.shownPath(); got != want {
 			t.Errorf("deep link %q opened %q, want %q", link, got, want)
 		}
+	}
+}
+
+// TestSGLiveOffStillHasSettingsEntry keeps SGLive discoverable when its
+// primary sidebar item is off, without changing that sidebar.
+func TestSGLiveOffStillHasSettingsEntry(t *testing.T) {
+	testOffFeatureSettingsEntry(t, "SGLive", sglivePath, func(s *settings.Settings) { s.Features.SGLive.On = false })
+}
+
+// TestVocodeOffStillHasSettingsEntry keeps Vocode discoverable and openable
+// in Settings while its primary sidebar item is off.
+func TestVocodeOffStillHasSettingsEntry(t *testing.T) {
+	testOffFeatureSettingsEntry(t, "Vocode", tasksPath, func(s *settings.Settings) { s.Features.TasksOn = false })
+}
+
+func sidebarLayoutWithoutPath(layout sidebarInvariantLayout, path string) sidebarInvariantLayout {
+	remove := func(page sidebarInvariantItem) bool { return page.Path == path }
+	for i := range layout.Groups {
+		layout.Groups[i].Pages = slices.DeleteFunc(layout.Groups[i].Pages, remove)
+	}
+	layout.Footer = slices.DeleteFunc(layout.Footer, remove)
+	return layout
+}
+
+func testOffFeatureSettingsEntry(t *testing.T, title, featurePath string, disable func(*settings.Settings)) {
+	a, _, tt := newTestApp(t)
+	shipSGLive(t)
+	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn, s.Features.SGLive.On = true, true })
+	a.navigate("/home")
+	frames(tt)
+	on := sidebarInvariantLayoutOf(a.navModel())
+
+	a.updateSettings(disable)
+	settingsEntry := settingsPath + "/" + strings.TrimPrefix(featurePath, "/")
+	a.navigate(settingsPath)
+	frames(tt)
+	off := sidebarInvariantLayoutOf(a.navModel())
+	if want := sidebarLayoutWithoutPath(on, featurePath); !reflect.DeepEqual(off, want) {
+		t.Errorf("turning off %s changed more than its sidebar item:\n got: %+v\nwant: %+v", title, off, want)
+	}
+	if !tt.HasText(title) {
+		t.Fatalf("%s is off and Settings has no entry: %q", title, tt.Texts())
+	}
+	clickControl(t, tt, title)
+	frames(tt)
+	if a.shownPath() != settingsEntry {
+		t.Fatalf("the Settings %s entry opened %s, want %s", title, a.shownPath(), settingsEntry)
+	}
+	if got := sidebarInvariantLayoutOf(a.navModel()); !reflect.DeepEqual(got, off) {
+		t.Errorf("opening Settings %s changed the primary sidebar:\n got: %+v\nwant: %+v", title, got, off)
+	}
+	if selected := sidebarInvariantSelected(a.navModel()); !slices.Equal(selected, []string{settingsPath}) {
+		t.Errorf("selection at %s = %v, want only Settings", a.shownPath(), selected)
 	}
 }

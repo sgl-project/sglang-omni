@@ -10,10 +10,14 @@ import (
 // settingsSectionCatalogEntry is a section of the settings dialog.
 type settingsSectionCatalogEntry struct{ id, title, en string }
 
-// settingsSections are the sections, without the hidden features' and those this Voxt does not contain.
+// settingsSections are the sections without the other hidden features and
+// those this Voxt does not contain. Vocode stays to reopen it while off.
 func settingsSections(features settings.Features) []settingsSectionCatalogEntry {
 	sections := buildSettingsSections(i18n.CurrentTranslator())
 	return slices.DeleteFunc(sections, func(s settingsSectionCatalogEntry) bool {
+		if s.id == labTasks {
+			return false
+		}
 		return features.IsHidden(s.id) || s.id == "sglive" && !sgliveShipped()
 	})
 }
