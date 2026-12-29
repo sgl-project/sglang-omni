@@ -153,7 +153,9 @@ class HaruModelRunner(ModelRunner):
         graphs = {}
         # Note (BBuf): The synchronous scheduler replays one batch at a time. Use exact sizes so a different GEMM shape cannot change the feedback latents.
         hidden = torch.zeros(
-            (max_sessions, model.config.lm.hidden_size), device=device, dtype=model.dtype
+            (max_sessions, model.config.lm.hidden_size),
+            device=device,
+            dtype=model.dtype,
         )
         noise = torch.zeros(
             (max_sessions, model.config.latent_dim), device=device, dtype=model.dtype

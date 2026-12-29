@@ -272,9 +272,8 @@ def test_text_draws_preserve_each_conversations_generator(
         pytest.skip("needs CUDA")
     else:
         pass
-    from sglang_omni.models.haru.sampling import sample_token
-
     from sglang_omni.models.haru.config import HaruSampling
+    from sglang_omni.models.haru.sampling import sample_token
 
     samplings = [
         HaruSampling(temperature=0.0 if mode == "greedy" else 0.7) for _ in range(4)

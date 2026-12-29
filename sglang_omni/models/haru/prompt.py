@@ -13,7 +13,6 @@ from sglang_omni.models.haru.codec import VibeVoiceCodec
 from sglang_omni.models.haru.model_config import HaruConfig
 from sglang_omni.scheduling.stage_cache import StageOutputCache
 
-
 SILENCE_FRAMES = 16
 
 

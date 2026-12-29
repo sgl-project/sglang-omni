@@ -121,7 +121,8 @@ def test_disabled_oversized_and_evicted_references_are_encoded_again(
 def test_failed_decode_is_not_retained(codec: VibeVoiceCodec) -> None:
     cache = StageOutputCache(max_bytes=1024)
     with patch(
-        "sglang_omni.models.haru.prompt.decode_voice_reference", side_effect=ValueError("bad WAV")
+        "sglang_omni.models.haru.prompt.decode_voice_reference",
+        side_effect=ValueError("bad WAV"),
     ):
         with pytest.raises(ValueError, match="bad WAV"):
             cached_prompt(codec, b"bad", torch.Generator(), cache)
