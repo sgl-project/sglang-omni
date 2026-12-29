@@ -2,7 +2,7 @@
 
 [NVIDIA-NemotronLabs-VoiceChat-11B](https://huggingface.co/nvidia/NVIDIA-NemotronLabs-VoiceChat-11B) is an 11B end-to-end full-duplex speech-to-speech model. It is frame-locked at 12.5 Hz: every 80 ms of caller audio advances a Fast Conformer perception encoder, a Nemotron-H thinker that emits one text token and one function token per frame, an EAR-TTS talker that turns each text token into 31 RVQ codes, and an RVQ-VAE codec that renders the codes to 22.05 kHz audio. The model decides when to speak; there is no external VAD.
 
-SGLang-Omni supports offline recordings and live duplex conversations over `/v1/realtime`. This page covers offline use, the session server and its rules, tool calling and the limits. The session protocol is in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat).
+SGLang-Omni supports offline recordings and live duplex conversations over `/v1/realtime`. The offline example runs the pipeline in-process without a server; live conversations need a server with the `session` variant or the tool-calling configuration. The session protocol is in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat).
 
 ## Prerequisites
 
@@ -20,13 +20,7 @@ hf download nvidia/NVIDIA-Nemotron-Nano-9B-v2 config.json tokenizer.json tokeniz
 
 If they are missing and the Hub is unreachable, start-up fails when it loads them.
 
-The four stages share one GPU. Measured on one H200 (143.8 GB) with the offline example, the offline pipeline peaks at about 129 GB: the talker engine reserves `mem_fraction_static=0.35` (about 47 GB, most of it KV pool) and the thinker takes what remains (about 73 GB, 17.7 GB of it bf16 weights). Lower `--talker.engine.mem_fraction_static` if the GPU is smaller or shared; the perception encoder and codec need only a few GB each.
-
-The `session` variant accepts one connection by default. Set `--max_sessions` to change the limit. The thinker and talker each get `max_sessions + 1` request slots. The extra slot lets the engine retain session KV while it processes a request.
-
-The thinker defaults to `mem_fraction_static=0.40` and the talker to `0.25`. Each engine sets its own KV budget. With its default fraction and neither `kv_cache_bytes` nor `max_total_tokens` set, the engine requests `(max_sessions + 1) × 6144` positions. An explicit `max_total_tokens` overrides that budget. Changing the fraction without setting a token limit leaves the stage default of 16,384 positions, below the formula for two or more sessions. Actual capacity depends on available memory.
-
-The hybrid Nemotron-H thinker rejects `kv_cache_bytes`. To set a byte budget for the talker, clear its memory fraction and leave `max_total_tokens` unset. The talker still defaults to a token cap of 16,384.
+By default on a GPU, the four stages share one device. Measured on one H200 (143.8 GB), the offline pipeline peaks at about 129 GB: the talker engine reserves `mem_fraction_static=0.35` (about 47 GB, most of it KV pool) and the thinker takes what remains (about 73 GB, 17.7 GB of it bf16 weights). Lower `--talker.engine.mem_fraction_static` if the GPU is smaller or shared; the perception encoder and codec need only a few GB each. On CPU, the engines have no default memory fraction; see [Intel CPU](#intel-cpu).
 
 ## Server configuration
 
@@ -54,11 +48,15 @@ python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080
 
 Once the terminal prints `Running on`, open <http://localhost:8080> and click **Start talking**. The [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat) describes an additional readiness check on `/v1/realtime/capabilities`, the settings and the protocol.
 
-On CUDA and Intel XPU, the `session` variant enables decode graphs for both the thinker and the talker by default. The following two paragraphs describe the offline pipeline.
+On CUDA and Intel XPU, the `session` variant enables decode graphs for both the thinker and the talker by default.
 
-The offline talker enables decode graphs by default on CUDA and Intel XPU. The offline thinker decodes eagerly by default. On one H100 with the offline pipeline, the talker graph cuts end-to-end latency 1.66–1.76x on 8–44 s inputs and keeps the reply text identical. The reply audio stays within run-to-run variation but is not bit-identical to eager decode after about 7 s: past that context length the graph's attention reduces in a different order, and the code sampler breaks near-ties differently. Set `--talker.engine.disable_cuda_graph true` to decode the talker eagerly.
+### Session capacity and KV budgets
 
-`--thinker.engine.disable_cuda_graph false` captures the thinker as well, roughly halving its decode step and the time to first text. Greedy reply text can then change where two candidate tokens tie in bf16 (7 of 44 test clips), so it is off by default.
+The `session` variant accepts one connection by default. Set `--max_sessions` to change the limit. The thinker and talker each get `max_sessions + 1` request slots. The extra slot lets the engine retain session KV while it processes a request.
+
+On every device except CPU, such as CUDA and Intel XPU, the thinker defaults to `mem_fraction_static=0.40` and the talker to `0.25`. On CPU, both fractions are unset; see [Intel CPU](#intel-cpu). Each engine sets its own KV budget. With its default fraction and neither `kv_cache_bytes` nor `max_total_tokens` set, the engine requests `(max_sessions + 1) × 6144` positions. An explicit `max_total_tokens` overrides that budget. Changing the fraction without setting a token limit leaves the stage default of 16,384 positions, below the formula for two or more sessions. Actual capacity depends on available memory.
+
+Both engines accept `max_total_tokens`. The hybrid Nemotron-H thinker refuses `kv_cache_bytes` at startup on every device. The talker accepts a byte budget instead of `max_total_tokens`, but not both. Off CPU, a talker byte budget also needs its default memory fraction cleared, for example `--talker.engine.mem_fraction_static none --talker.engine.kv_cache_bytes 8GiB`. The talker still defaults to a token cap of 16,384. With a byte budget it keeps that cap, which is below the formula for two or more sessions.
 
 ## Running the offline example
 
@@ -77,6 +75,10 @@ Two input conventions matter:
 - Leave trailing silence after the caller's last words. The model answers only while it hears silence, so a clip that ends immediately after the question yields a short or empty reply.
 
 The reply text is the thinker's spoken tokens only; frames where the model is listening carry a marker token and are dropped from the text.
+
+The offline talker enables decode graphs by default on CUDA and Intel XPU. The offline thinker decodes eagerly by default. On one H100 with the offline pipeline, the talker graph cuts end-to-end latency 1.66–1.76x on 8–44 s inputs and keeps the reply text identical. The reply audio stays within run-to-run variation but is not bit-identical to eager decode after about 7 s: past that context length the graph's attention reduces in a different order, and the code sampler breaks near-ties differently. Set `--talker.engine.disable_cuda_graph true` to decode the talker eagerly.
+
+`--thinker.engine.disable_cuda_graph false` captures the thinker as well, roughly halving its decode step and the time to first text. Greedy reply text can then change where two candidate tokens tie in bf16 (7 of 44 test clips), so it is off by default. On CPU, both engines run without graphs.
 
 For Intel GPUs, follow the [Nemotron VoiceChat XPU recipe](../other_platforms/installation_xpu.md#nemotron-voicechat-speech-to-speech-two-xpus). For Intel CPUs, see [Intel CPU](#intel-cpu).
 
@@ -133,7 +135,7 @@ Each stage runs in its own process with a quarter of a NUMA node's cores as Open
 
 Only `tp_size=1` is supported, on every device.
 
-The KV pools hold `max_running_requests` contexts of 6144 tokens rather than a share of host memory. An explicit `--talker.engine.max_total_tokens` or `--talker.engine.kv_cache_bytes` takes precedence, and the same flags work for `thinker`.
+The KV pools hold `max_running_requests` contexts of 6144 tokens rather than a share of host memory. An explicit `--talker.engine.max_total_tokens` or `--talker.engine.kv_cache_bytes` takes precedence. For the thinker, use `--thinker.engine.max_total_tokens`: the hybrid thinker refuses `kv_cache_bytes` on CPU as well. See [Session capacity and KV budgets](#session-capacity-and-kv-budgets).
 
 Measured on an Intel Xeon 6980P (2 sockets, 256 cores) with PyTorch 2.14.0+cpu and SGLang 1.0.0, on an otherwise idle host. Offline values cover three runs each of `interruptions.wav` (30 s) and `turn_taking.wav` (41 s):
 
@@ -159,7 +161,7 @@ The `session` variant serves live conversations on `/v1/realtime`. Its rules bey
 - At the `max_sessions` connection limit (1 by default), the server rejects further WebSocket upgrades with HTTP 503 even if `/health` returns HTTP 200.
 - A conversation that fills its 6144 positions ends with `context_exhausted`; see [Known limitations](#known-limitations).
 
-VoiceChat also serves live full-duplex voice sessions on `/v1/realtime` with its `session` variant. Launching, settings and the protocol are in [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat).
+For launch flags, settings and the full protocol, see the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat).
 
 ## Offline request parameters
 
