@@ -330,7 +330,8 @@ final class CaptureRun: @unchecked Sendable {
     }
 
     /// Builds and starts an engine on uid (nil: the default input), or reads
-    /// it directly: a held input, or any input right after one was let go.
+    /// it directly: a held input, any input right after one was let go, or
+    /// one that startsDirectly.
     /// directNext: a direct read was just stopped by a change of input.
     private func startEngine(uid: String?, directNext: Bool = false) throws {
         guard !isEnded else {
@@ -361,9 +362,10 @@ final class CaptureRun: @unchecked Sendable {
             return try startEngine(uid: uid)
         }
         guard !isEnded else { return }
-        if leaving {
+        if leaving || startsDirectly(input: transport(device), output: defaultOutput().flatMap { transport($0.id) },
+                                     restarting: lock.withLock { restarts > 0 }) {
             if startDirect(device, onDefault: uid == nil, bind: bind, held: false) { return }
-            log("capture: input \(device) cannot be read directly after a change: recording through an engine")
+            log("capture: input \(device) cannot be read directly: recording through an engine")
         }
         let reused = warm?.take(device: device, bound: bind)
         let engine = reused ?? AVAudioEngine()
@@ -412,11 +414,11 @@ final class CaptureRun: @unchecked Sendable {
     }
 
     /// Records device through an IOProc of its own: a held input (held,
-    /// InputHold), or one taken over right after an input was let go. False
-    /// when it cannot be read that way, and an engine records.
+    /// InputHold), or another that startEngine reads directly. False when it
+    /// cannot be read that way, and an engine records.
     private func startDirect(_ device: AudioObjectID, onDefault: Bool, bind: Bool, held: Bool) -> Bool {
-        // A held input must run at InputHold.minimumRate (the hold keeps it there); a recording that
-        // takes an input over after a change needs only a rate the resampler converts from.
+        // A held input must run at InputHold.minimumRate (the hold keeps it there); any other needs
+        // only a rate the resampler converts from.
         guard let dt = DirectInputTap(deviceID: device, followsDefault: onDefault, minimumRate: held ? InputHold.minimumRate : 8000, changed: { [weak self] tap in
             self?.directConfigurationChanged(tap)
         }), let res = MonoResampler(inputRate: dt.format.sampleRate, rate: rate) else { return false }

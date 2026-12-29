@@ -15,6 +15,15 @@ final class ChosenInputBindingTests: XCTestCase {
         XCTAssertTrue(bindsChosenInput(73, defaultInput: 0), "no default input: bind the chosen one")
     }
 
+    func testInputBesideABluetoothOutputStartsDirectly() {
+        for input in ["builtin", "usb"] {
+            XCTAssertTrue(startsDirectly(input: input, output: "bluetooth", restarting: false))
+            XCTAssertFalse(startsDirectly(input: input, output: "bluetooth", restarting: true), "the watchdog moves on to an engine")
+            XCTAssertFalse(startsDirectly(input: input, output: "builtin", restarting: false))
+        }
+        XCTAssertFalse(startsDirectly(input: "bluetooth", output: "bluetooth", restarting: false))
+    }
+
     func testDirectInputRechecksTheCurrentRouteAndRate() {
         func needsRestart(_ defaultInput: UInt32?, rate: Double = 48000) -> Bool {
             directInputNeedsRestart(device: 73, defaultInput: defaultInput, initialRate: 48000, currentRate: rate)
