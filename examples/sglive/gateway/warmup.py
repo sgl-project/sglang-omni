@@ -146,7 +146,13 @@ async def warm_up(gateway, asr_url: str, vocabulary: str) -> None:
     try:
         while not all(task.done() for task in warming.values()) and not (
             # Note (Jiaxin Deng): listening ahead sends requests while the user is still talking.
-            (gateway.listen_ahead and gateway.speech)
+            (
+                gateway.speech
+                and (
+                    gateway.listen_ahead
+                    or (gateway.hearing and gateway.hearing.listen_mode == "prefill")
+                )
+            )
             or any(task and not task.done() for task in (gateway.pending, gateway.task))
         ):
             await asyncio.wait(warming.values(), timeout=YIELD_CHECK_S)

@@ -80,7 +80,7 @@ from gateway.executor.options import (
     VIEWPORT,
     dump,
 )
-from gateway.executor.prefill import FramePrefill
+from gateway.executor.prefill import DraftReply, FramePrefill
 from gateway.executor.prompts import (
     CHECK_DONE,
     NO_LIST_NOTE,
@@ -88,7 +88,7 @@ from gateway.executor.prompts import (
     OUT_OF_STEPS,
     UNSEEN_DONE,
 )
-from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
+from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body, request_key
 from gateway.executor.screen import (
     SCROLL_WAIT_S,
     SMALL_CHANGE_REPEATS,
@@ -194,6 +194,9 @@ class Ignored:
 IGNORED = Ignored()
 
 
+NATIVE_LISTEN_BUDGET = 4
+
+
 @dataclass
 class ScreenPrefill(FramePrefill):
     """Prefills the screen and the head of the request's text while the user is still saying the request."""
@@ -205,6 +208,76 @@ class ScreenPrefill(FramePrefill):
     # Note (Jiaxin Deng): the claim uses the head as last sent, not step 0's own: a superseded task adds a session line
     # in between, and the step then still shares what comes before that line.
     head: str = ""
+
+    admissions: int = 0
+    failed: bool = False
+    attempted: set[bytes] = field(default_factory=set)
+    busy_seen: set[bytes] = field(default_factory=set)
+
+    async def native_bodies(self, shot: bytes) -> list[dict]:
+        """Build the shared prefix with the same request builder as step zero."""
+        body = await self.camera.step_request(self.head, [], shot, controls=[])
+        content = body["messages"][-1]["content"]
+        text = content[-1]["text"]
+        prefix = REQUEST + self.head
+        if not text.startswith(prefix):
+            return []
+        return [
+            {
+                **body,
+                "messages": [
+                    *body["messages"][:-1],
+                    {
+                        **body["messages"][-1],
+                        "content": [
+                            *content[:-1],
+                            {"type": "text", "text": prefix + ending},
+                        ],
+                    },
+                ],
+            }
+            for ending in ("", "-")
+        ]
+
+    async def warm_native(self, body: dict, eligible: Callable[[], bool]) -> bool:
+        key = request_key(body)
+        if (
+            self.failed
+            or self.admissions >= NATIVE_LISTEN_BUDGET
+            or key in self.attempted
+            or not eligible()
+        ):
+            return False
+        self.admissions += 1
+        try:
+            busy = await self.load_busy(0.2, no_retry=True, strict=True)
+        except (httpx.HTTPError, TimeoutError):
+            self.failed = True
+            return False
+        if not eligible():
+            return False
+        if busy is None:
+            self.failed = True
+            return False
+        if busy:
+            if key in self.busy_seen:
+                self.attempted.add(key)
+            self.busy_seen.add(key)
+            return key not in self.attempted
+        self.attempted.add(key)
+        reply = DraftReply()
+        await self.send(
+            key,
+            body,
+            reply,
+            False,
+            origin="listen_prefill",
+            admitted=True,
+            eligible=eligible,
+        )
+        if reply.error or not reply.is_sent or reply.outcome != "completed":
+            self.failed = True
+        return False
 
     async def bodies(self, shot: bytes, task: str = "") -> list[dict]:
         # Note (Jiaxin Deng): with the help step 0 gets on this page; words that ask to hold come too late for a prefill.

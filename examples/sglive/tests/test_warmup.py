@@ -1056,3 +1056,33 @@ def test_late_connect_does_not_miss_model_ready_during_handshake(
             await asyncio.wait_for(client_task, timeout=2)
 
     asyncio.run(run())
+
+
+def test_warmup_yields_to_native_listen_prefill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.listen_ahead = None
+        started, stopped = asyncio.Event(), asyncio.Event()
+
+        async def models(*args):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        monkeypatch.setattr(warmup, "warm_models", models)
+        monkeypatch.setattr(warmup, "warm_speech", models)
+        try:
+            warming = asyncio.create_task(warmup.warm_up(gateway, LOCAL, ""))
+            await started.wait()
+            gateway.speech = [b"speech"]
+            gateway.hearing = Mock(listen_mode="prefill")
+            await warming
+            assert stopped.is_set()
+        finally:
+            await gateway.http.aclose()
+
+    asyncio.run(run())

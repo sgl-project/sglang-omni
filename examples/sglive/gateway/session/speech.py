@@ -18,10 +18,11 @@ from typing import Literal
 import httpx
 from gateway.config import settings
 from gateway.executor.checks import CAREFUL_WAIT_S, SpeechCheck
-from gateway.executor.executor import Executor, ScreenPrefill
+from gateway.executor.executor import NATIVE_LISTEN_BUDGET, Executor, ScreenPrefill
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import is_own_server, model_call, start_turn
 from gateway.model_profiles import model_profile
+from gateway.router import is_dictating
 from gateway.session.failures import unheard_sentence
 from gateway.session.options import (
     ASR_MODEL,
@@ -152,6 +153,41 @@ class Heard:
     is_talk: bool = False
     # Its words were not read or judged, so nobody knows whether they were a stop.
     is_lost: bool = False
+    # Native prefill belongs to the whole utterance, including any carried parts.
+    listen_mode: Literal["none", "prefill", "ahead"] = "none"
+    listen_screen: ScreenPrefill | None = None
+    listen_job: asyncio.Task | None = None
+    listen_lease: tuple | None = None
+    listen_cutoff: bool = False
+
+    def cutoff_listen(self) -> None:
+        self.listen_cutoff = True
+        if self.listen_job:
+            self.listen_job.cancel()
+            self.listen_job = None
+        if self.listen_screen:
+            self.listen_screen.close()
+            self.listen_screen = None
+
+    def release_listen(self) -> None:
+        self.cutoff_listen()
+        lease, self.listen_lease = self.listen_lease, None
+        if lease:
+            page, generation = lease
+            asyncio.create_task(page.stop_capture(generation))
+
+    def take_listen_capture(self, page) -> int | None:
+        lease = self.listen_lease
+        if (
+            not lease
+            or lease[0] is not page
+            or page.screen_stream.generation != lease[1]
+        ):
+            return None
+        self.cutoff_listen()
+        self.listen_lease = None
+        return lease[1]
+
     # Someone who did not ask for the task said it, so nothing in it counts.
     is_other_voice: bool = False
 
@@ -201,12 +237,15 @@ class Speech:
         "stop" and let it go on their own ignore.
         """
         for part in self.heard:
+            part.release_listen()
             part.drop_ahead()
         self.heard.clear()
 
     def drop_speech(self) -> None:
         """Forget an utterance that is cut off."""
         self.first_words.reset()
+        if self.speech and self.hearing:
+            self.hearing.release_listen()
         # Note (Jiaxin Deng): only of words still being said that no job reads. The job of a part awaits this
         # transcript, and without it would end with no verdict on words that may be a stop.
         if (
@@ -312,6 +351,8 @@ class Speech:
                 self.paused_change = self.locked_task() is not None
             else:
                 pass
+            if self.routed and self.routed.job is self.pending:
+                self.routed.release_listen()
             self.pending.cancel()
             self.pending = None
             self.pending_text = None
@@ -348,6 +389,17 @@ class Speech:
             )
         )
         heard.job, heard.is_talk, heard.is_lost = self.pending, False, False
+
+        def release_finished(job: asyncio.Task) -> None:
+            if heard.job is job and not (
+                job.cancelled()
+                and self.hearing is heard
+                and self.speech
+                and not final.is_set()
+            ):
+                heard.release_listen()
+
+        self.pending.add_done_callback(release_finished)
         heard.transcript = None
         self.routed = heard
         asyncio.get_running_loop().call_later(
@@ -381,6 +433,12 @@ class Speech:
     def end_part(self, since: float, is_heard: bool, *, is_cut: bool = False) -> None:
         """The speech so far is over. The job begun in its last pause may take effect; without one it waits for its turn."""
         part, speech, self.speech = self.hearing, self.speech, []
+        if part:
+            part.cutoff_listen()
+            if not is_heard and not (
+                self.early is not None and self.early is self.pending and not is_cut
+            ):
+                part.release_listen()
         self.preroll.clear()
         has_job = self.early is not None and self.early is self.pending
         if has_job and is_cut:
@@ -656,19 +714,64 @@ class Speech:
         self.paused_change = False
         self.release()
 
-    def open_screen(self) -> None:
-        if (
-            LISTEN_PREFILL
+    def native_listen_idle(self) -> bool:
+        return bool(
+            MACOS
             and self.listen_prefill
             and STYLE == "line"
-            and (not DESKTOP or MACOS)
+            and not self.microphone_held
+            and not self.dictating
+            and not self.hooks.hears_user
+            and not (self.front_delegate_ready and self.front is not None)
+            and not (self.task and not self.task.done())
+            and not (self.pending and not self.pending.done())
+            and not self.heard
+            and not self.waiting
+            and not (self.offer and self.offer[1] > time.monotonic())
+            and not (self.running_stop and not self.running_stop.finished.is_set())
+            and not self.pending_change
+            and not self.held_change
+            and not self.judging
+            and not self.composing
+            and not (self.deferred_delegate and not self.deferred_delegate.done())
+            and not (self.pending_confirm and not self.pending_confirm.done())
+            and self.pending_question is None
+            and self.consumed_speech_reason is None
+        )
+
+    def native_listen_eligible(self, part: Heard) -> bool:
+        return not part.listen_cutoff and self.native_listen_idle()
+
+    def open_native_listen(self, part: Heard) -> bool:
+        if not self.native_listen_eligible(part):
+            return False
+        camera = self.make_executor(True, self.on_executor_event)
+        screen = ScreenPrefill(
+            camera.base_url,
+            self.http,
+            camera.emit,
+            camera.key_variable,
+            camera=camera,
+            native_listen=True,
+        )
+        part.listen_mode = "prefill"
+        part.listen_screen = screen
+        part.listen_lease = (camera.page, camera.page.screen_stream.generation)
+        return True
+
+    def open_screen(self) -> None:
+        if (
+            not MACOS
+            and LISTEN_PREFILL
+            and self.listen_prefill
+            and STYLE == "line"
+            and not DESKTOP
             and not model_profile(VISION_MODEL).anthropic_api
             and is_own_server(VISION_URL)
             and not self.dictating
             and not self.pending_confirm
             and not self.pending_question
         ):
-            # Note (Jiaxin Deng): the same capture as step 0's, since only a frame equal to the byte is reused.
             camera = self.make_executor(True, self.on_executor_event)
             self.screen = ScreenPrefill(
                 camera.base_url,
@@ -678,11 +781,6 @@ class Speech:
                 camera=camera,
                 warmed=deque(maxlen=LISTEN_PREFILL_SENDS),
             )
-            if MACOS:
-                self.screen_capture_lease = (
-                    camera.page,
-                    camera.page.screen_stream.generation,
-                )
 
     def pause_screen(self) -> None:
         if self.screen_task:
@@ -694,11 +792,54 @@ class Speech:
         if self.screen:
             self.screen.close()
             self.screen = None
-        if self.screen_capture_lease is not None:
-            page, generation = self.screen_capture_lease
-            self.screen_capture_lease = None
-            if self.task is None or self.task.done():
-                asyncio.create_task(page.stop_capture(generation))
+
+    async def prefill_native(self, part: Heard, screen: ScreenPrefill) -> None:
+        previous = None
+        bodies = []
+        try:
+            while self.speech and self.clients and self.native_listen_eligible(part):
+                if screen.admissions >= NATIVE_LISTEN_BUDGET or screen.failed:
+                    return
+                if not part.listen_lease:
+                    return
+                page, generation = part.listen_lease
+                if page.screen_stream.generation != generation:
+                    return
+                target = page.foreground()
+                sample = await page.capture_sample(target, time.monotonic() + 2)
+                if page.screen_stream.generation != generation:
+                    return
+                page.check(target)
+                if previous is None or not sample.same_image(previous):
+                    previous = sample
+                    screen.camera.image_size = target.image_size
+                    typed, current = self.typed_target, self.input_target
+                    same_window = (
+                        typed is not None
+                        and current is not None
+                        and (typed.pid, typed.window) == (current.pid, current.window)
+                    )
+                    alone = self.may_stand_alone(part.listen_mode) and not (
+                        same_window and is_dictating(self.memory.recent_lines())
+                    )
+                    screen.head = self.look_head([] if alone else None)
+                    bodies = await screen.native_bodies(sample.data)
+                for body in bodies:
+                    if not self.speech or not self.native_listen_eligible(part):
+                        return
+                    busy = await screen.warm_native(
+                        body,
+                        lambda: bool(self.speech)
+                        and page.screen_stream.generation == generation
+                        and self.native_listen_eligible(part),
+                    )
+                    if screen.admissions >= NATIVE_LISTEN_BUDGET or screen.failed:
+                        return
+                    if busy:
+                        break
+                await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)
+        except (PlaywrightError, TimeoutError, httpx.HTTPError):
+            return
 
     async def prefill_screen(self, screen: ScreenPrefill) -> None:
         """Keeps the current screen prefilled until the utterance ends, one request at a time."""
@@ -906,6 +1047,12 @@ class Speech:
             pass
         if self.microphone_held:
             return
+        if (
+            self.hooks.hears_user
+            and self.hearing
+            and self.hearing.listen_mode == "prefill"
+        ):
+            self.hearing.cutoff_listen()
         seconds = len(pcm) / 2 / MIC_RATE
         rms = level(pcm)
         self.quiet_s = 0.0 if rms >= VAD_RMS else self.quiet_s + seconds
@@ -989,6 +1136,7 @@ class Speech:
                 pass
             starting = not self.speech
             if starting:
+                native_idle = self.native_listen_idle() if MACOS else False
                 start_turn(self.broadcast, None)
                 self.tts_barge_in_speech_seconds = 0.0
                 self.is_tts_interrupted_by_voice = False
@@ -1016,6 +1164,7 @@ class Speech:
                     self.speech_offer = self.offer
                 else:
                     pass
+                previous_heard = self.hearing
                 self.hearing = Heard(
                     progress=self.current_progress(),
                     confirmation_id=self.confirmation_id,
@@ -1028,7 +1177,28 @@ class Speech:
                 )
                 self.early = None
                 self.close_screen()
-                self.open_screen()
+                if MACOS:
+                    continued = before or (previous_heard if lead else None)
+                    if continued:
+                        self.hearing.listen_mode = continued.listen_mode
+                        self.hearing.listen_cutoff = continued.listen_cutoff
+                        continued.release_listen()
+                    elif native_idle:
+                        if self.listen_ahead:
+                            self.listen_ahead.reset()
+                        if self.partials:
+                            self.partials.reset()
+                        if not self.open_native_listen(self.hearing):
+                            self.hearing.listen_mode = (
+                                "ahead" if self.listen_ahead else "none"
+                            )
+                    else:
+                        self.hearing.listen_mode = (
+                            "ahead" if self.listen_ahead else "none"
+                        )
+                else:
+                    self.open_screen()
+                    self.hearing.listen_mode = "ahead" if self.listen_ahead else "none"
                 # Note (Jiaxin Deng): a word starts quieter than its loudest part; without the chunks just before it,
                 # "停" lost its t and was heard as "赢".
                 leading_audio = self.held_audio or list(self.preroll)
@@ -1038,6 +1208,12 @@ class Speech:
                 self.start_connecting()
             elif self.pending and (self.early is self.pending or self.hooks.hears_user):
                 # The user kept talking: what was computed from the partial utterance is discarded.
+                if (
+                    self.routed
+                    and self.routed.job is self.pending
+                    and self.routed is not self.hearing
+                ):
+                    self.routed.release_listen()
                 self.pending.cancel()
                 self.pending = None
             else:
@@ -1049,13 +1225,23 @@ class Speech:
                 pass
             self.speech.append(pcm)
             self.speech_generation += 1
+            if (
+                self.hearing
+                and self.hearing.listen_screen
+                and not self.hearing.listen_job
+            ):
+                part = self.hearing
+                if self.native_listen_eligible(part):
+                    part.listen_job = asyncio.create_task(
+                        self.prefill_native(part, part.listen_screen)
+                    )
             if self.screen and not self.screen_task:
                 self.screen_task = asyncio.create_task(self.prefill_screen(self.screen))
             self.silence_s = 0.0
             self.last_speech_end = None
             self.notify_speech_change()
-            if self.partials:
-                if starting:
+            if self.partials and (not MACOS or self.hearing.listen_mode == "ahead"):
+                if starting and not (MACOS and (before or lead)):
                     self.listen_ahead.start_utterance()
                 self.partials.feed(self.speech, len(self.speech) * seconds)
             else:
@@ -1117,6 +1303,8 @@ class Speech:
                 or bool(self.task and not self.task.done())
                 or self.consumed_speech_reason is not None
             )
+            if self.silence_s >= VAD_EARLY_S and self.hearing.listen_mode == "prefill":
+                self.hearing.cutoff_listen()
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
             if self.hooks.hears_user:
                 # The front heard the words itself: no transcript and no routing.
@@ -1158,6 +1346,7 @@ class Speech:
                 pass
             if self.silence_s >= VAD_SILENCE_S:
                 self.last_speech_end = time.perf_counter() - self.silence_s
+                self.hearing.cutoff_listen()
                 part = self.hearing
                 self.end_part(
                     self.last_speech_end,

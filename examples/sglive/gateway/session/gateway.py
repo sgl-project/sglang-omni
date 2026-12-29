@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import WebSocket
@@ -19,7 +20,13 @@ from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor.executor import Executor, ScreenPrefill
 from gateway.executor.options import DESKTOP, DUMP_DIR, MACOS, STYLE
-from gateway.executor.requests import DIRECT_LOOPBACK, LOG_PREFIX, is_own_server
+from gateway.executor.prefill import supports_listen_prefill
+from gateway.executor.requests import (
+    DIRECT_LOOPBACK,
+    LOG_PREFIX,
+    LOOPBACK_HOSTS,
+    is_own_server,
+)
 from gateway.model_profiles import model_profile
 from gateway.session.bar_control import BarControl
 from gateway.session.failures import ending_sentence, stopped_at
@@ -95,12 +102,6 @@ MEMORY_RECENT_EVENTS = 16
 WAITING_REQUESTS = 5
 
 
-def native_listen_policy(prefill: bool, ahead: bool, url: str) -> tuple[bool, bool]:
-    """Choose one native Listen optimization for the endpoint."""
-    prefill = prefill and is_own_server(url)
-    return prefill, ahead and not prefill
-
-
 # The order in which models_ready names the local models.
 MODEL_ORDER = ("router", "executor", "asr")
 MEMORY_BUDGET_CHARACTERS = 2000
@@ -127,6 +128,8 @@ class ModelClient(httpx.AsyncClient):
         )
 
     async def send(self, request: httpx.Request, **options: bool) -> httpx.Response:
+        if request.extensions.get("no_retry"):
+            return await super().send(request, **options)
         for pause_s in RETRY_PAUSES_S:
             try:
                 response = await super().send(request, **options)
@@ -231,7 +234,6 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.heard: collections.deque[Heard] = collections.deque()
         self.screen: ScreenPrefill | None = None
         self.screen_task: asyncio.Task | None = None
-        self.screen_capture_lease = None
         self.input_target = self.input_focus = None
         # Where the request being routed and the last dictated sentence are typed.
         self.request_target = self.typed_target = None
@@ -340,23 +342,42 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             "model_request_ms": [],
             "model_first_text_ms": [],
         }
-        # Endpoint eligibility is a heuristic. Prefer prefix warming on native
-        # sessions so partial ASR cannot interrupt it or duplicate model work.
-        if MACOS:
-            supported = (
-                STYLE == "line" and not model_profile(VISION_MODEL).anthropic_api
-            )
-            self.listen_prefill, ahead = (
-                native_listen_policy(LISTEN_PREFILL, LISTEN_AHEAD, VISION_URL)
-                if supported
-                else (False, False)
-            )
-        else:
-            self.listen_prefill, ahead = LISTEN_PREFILL, LISTEN_AHEAD
+        self.listen_prefill = False if MACOS else LISTEN_PREFILL
+        ahead = LISTEN_AHEAD and (
+            not MACOS
+            or (STYLE == "line" and not model_profile(VISION_MODEL).anthropic_api)
+        )
         self.listen_ahead = ListenAhead(self) if ahead else None
         self.partials = AsrPartials(self, self.listen_ahead) if ahead else None
         self.first_words = FirstWords(self)
         self.speakers = Speakers()
+
+    def listen_prefill_requested(self) -> bool:
+        if "listen_prefill" in settings.model_fields_set:
+            return settings.listen_prefill == "on" or (
+                settings.listen_prefill == "auto"
+                and urlsplit(VISION_URL).hostname in LOOPBACK_HOSTS
+            )
+        return LISTEN_PREFILL and is_own_server(VISION_URL)
+
+    def listen_prefill_eligible(self) -> bool:
+        return (
+            MACOS
+            and STYLE == "line"
+            and not model_profile(VISION_MODEL).anthropic_api
+            and self.listen_prefill_requested()
+        )
+
+    async def discover_listen_prefill(self) -> None:
+        if self.listen_prefill_eligible():
+            key = (
+                "VISION_API_KEY"
+                if VISION_URL != settings.executor_base_url
+                else "EXECUTOR_API_KEY"
+            )
+            self.listen_prefill = await supports_listen_prefill(
+                self.http, VISION_URL, key
+            )
 
     def build_tts(self) -> SpeechSynthesizer | None:
         if not TTS_BASE_URL:
