@@ -225,11 +225,6 @@ func (s *realtimeStream) Send(pcm []byte) error {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	s.mu.Lock()
-	s.uncommittedPCM += len(pcm24)
-	s.totalSentPCM += len(pcm24)
-	s.mu.Unlock()
-	// Count before Write: the server can commit the append before Write returns.
 	ctx, cancel := context.WithTimeout(s.writeBaseCtx(), 5*time.Second)
 	defer cancel()
 	if err := s.conn.Write(ctx, websocket.MessageText, payload); err != nil {
@@ -238,6 +233,10 @@ func (s *realtimeStream) Send(pcm []byte) error {
 		}
 		return asr.HideKey(&asr.Error{Kind: asr.KindNetwork, Provider: ID, Retryable: true, Detail: "realtime send", Err: err}, s.key)
 	}
+	s.mu.Lock()
+	s.uncommittedPCM += len(pcm24)
+	s.totalSentPCM += len(pcm24)
+	s.mu.Unlock()
 	return nil
 }
 
