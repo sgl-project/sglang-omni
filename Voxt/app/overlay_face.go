@@ -50,19 +50,10 @@ func sessionFace(c *ui.Context, e ui.Element, radius, alpha float32, height int,
 	if kind != "transcribe" {
 		return face
 	}
-	if c.Preferences().ReduceTransparency {
-		alpha = 1
-	}
-	// The dark popover colour is green. Keep the glass neutral without
-	// changing the user's accent or the pure black theme.
-	tint := voiceFaceFill(c.Theme(), 1)
-	if c.Theme().Dark && c.Theme().Background != ui.Hex("#000000") {
-		tint = ui.Hex("#202020")
-		face = face.Background(tint.Alpha(alpha))
-	}
-	if alpha >= 1 {
+	if c.Preferences().ReduceTransparency || alpha >= 1 {
 		return face
 	}
+	tint := voiceFaceFill(c.Theme(), 1)
 	// Fade only the top 18 points, including on tall result cards.
 	fade := min(float32(.06), 1-alpha, max(0, alpha-.5))
 	end := float32(18) / float32(max(18, height))

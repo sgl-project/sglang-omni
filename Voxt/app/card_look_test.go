@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -43,12 +44,12 @@ func setCardLookPreferences(tt *ui.Tester, reduceTransparency bool) {
 	tt.SetPreferences(ui.Preferences{ReduceTransparency: reduceTransparency})
 }
 
-func cardLookPixel(want ui.Color) uint32 {
+func cardLookPixel(want ui.Color) color.RGBA {
 	// The tester paints straight-alpha colours over a transparent root.
 	r := uint8(float32(want.R)*float32(want.A)/255 + 0.5)
 	g := uint8(float32(want.G)*float32(want.A)/255 + 0.5)
 	b := uint8(float32(want.B)*float32(want.A)/255 + 0.5)
-	return uint32(r)<<24 | uint32(g)<<16 | uint32(b)<<8 | uint32(want.A)
+	return color.RGBA{R: r, G: g, B: b, A: want.A}
 }
 
 func assertCardLookPixel(t *testing.T, img *image.RGBA, look cardLook, alpha float32, where string) {
@@ -62,14 +63,8 @@ func assertCardLookPixel(t *testing.T, img *image.RGBA, look cardLook, alpha flo
 	}
 	got := img.RGBAAt(img.Bounds().Dx()/2, y)
 	fill := voiceFaceFill(overlayThemeMode("", look.dark, look.black), alpha)
-	if where == string(store.KindTranscribe) && look.dark && !look.black {
-		fill = ui.Hex("#202020").Alpha(alpha)
-	}
-	want := cardLookPixel(fill)
-	r, g, b, a := got.RGBA()
-	packed := uint32(uint8(r>>8))<<24 | uint32(uint8(g>>8))<<16 | uint32(uint8(b>>8))<<8 | uint32(uint8(a>>8))
-	if packed != want {
-		t.Errorf("%s: face fill %08x, want %08x (the shared overlay material at alpha %.2f)", where, packed, want, alpha)
+	if want := cardLookPixel(fill); got != want {
+		t.Errorf("%s: face fill %v, want %v (the shared overlay material at alpha %.2f)", where, got, want, alpha)
 	}
 }
 
@@ -157,8 +152,8 @@ func TestTranscriptionFrost(t *testing.T) {
 							// premultiplied RGB, so only the backdrop contribution is missing.
 							y := layout.Pad + layout.LivePadY + layout.RowH + layout.LiveGap + layout.LineH/2
 							px := img.RGBAAt(img.Bounds().Dx()*2/3, y)
-							if px.A != fill.A || px.R != px.G || px.G != px.B {
-								t.Errorf("%v: expected neutral body at alpha %d, got %v", stage, fill.A, px)
+							if want := cardLookPixel(fill); px != want {
+								t.Errorf("%v: expected shared body fill %v, got %v", stage, want, px)
 							}
 							ink := tok(theme).Ink(ovLiveAlpha)
 							for _, wall := range []uint8{0, 255} {
