@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -174,6 +175,36 @@ func TestKeyRecorderHelper(t *testing.T) {
 	frames(tt)
 	if got := strings.Join(calls, " "); got != "pause record record resume" || noteKeys(a) != "RightOption+Space" {
 		t.Errorf("calls %q, saved %q", got, noteKeys(a))
+	}
+}
+
+// Recording fn alone used to leave a custom shortcut without the Globe warning.
+func TestCustomFnShortcut(t *testing.T) {
+	a, tt, _ := shortcutsTester(t)
+	clickControl(t, tt, platformText("Transcribe Right ⌥"))
+	a.pressKeys("Fn", true)
+	frames(tt)
+	if keys := a.settings.Get().Features.Transcribe.Hotkeys[0].Keys; keys != "Fn" || a.keyRec.ID != "" {
+		t.Fatalf("saved %q, recorder %+v", keys, a.keyRec)
+	}
+	if runtime.GOOS == "windows" {
+		if !has(tt, "Windows does not report the fn key") || has(tt, "Globe") {
+			t.Errorf("Windows fn warning: %q", tt.Texts())
+		}
+		return
+	}
+	for _, path := range []string{"/settings/shortcuts", "/settings/transcribe"} {
+		a.navigate(path)
+		frames(tt)
+		if !tt.HasText("fn (Globe) may switch input sources. Try Right ⌥ or ⌃⌥K.") {
+			t.Errorf("%s: missing fn warning or alternatives: %q", path, tt.Texts())
+		}
+	}
+	readyModels(a)
+	allowAll(a)
+	a.navigate("/home")
+	if hasSuffix(tt, " to go") {
+		t.Errorf("custom fn left setup incomplete: %q", tt.Texts())
 	}
 }
 

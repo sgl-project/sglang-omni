@@ -51,7 +51,14 @@ type Problem struct {
 	OtherIndex int
 	// System is the system shortcut it takes (SystemSpotlight…).
 	System string
-	Err    error
+	// Alternatives are shortcuts not already assigned in Voxt.
+	Alternatives []string
+	Err          error
+}
+
+// RequiresChange distinguishes a conflict from advice about a usable shortcut.
+func (p Problem) RequiresChange() bool {
+	return p.System != SystemGlobe
 }
 
 // System shortcuts Check warns about. The names are macOS's; on Windows
@@ -62,6 +69,7 @@ const (
 	SystemSpotlight    = "spotlight"
 	SystemFinderSearch = "finderSearch"
 	SystemInputSource  = "inputSource"
+	SystemGlobe        = "globe" // The Mac's fn action is configurable, so only warn.
 	SystemAppSwitcher  = "appSwitcher"
 	SystemWindows      = "windowSwitcher"
 	SystemEditing      = "editing" // ⌘C, ⌘V, ⌘X, ⌘Z, ⌘A, ⌘S, ⌘Q, ⌘W, ⌘H, ⌘M; Ctrl+C, Ctrl+V… and Alt+F4 on Windows
@@ -74,6 +82,7 @@ var macChords = func() map[string]string {
 		"Option+Command+Space": SystemFinderSearch,
 		"Control+Space":        SystemInputSource,
 		"Control+Option+Space": SystemInputSource,
+		"Fn":                   SystemGlobe,
 		"Fn+Space":             SystemInputSource,
 		"Command+Tab":          SystemAppSwitcher,
 		"Command+`":            SystemWindows,
@@ -158,6 +167,17 @@ func NeedsTap(h settings.Hotkey) bool {
 	return h.Trigger == settings.TriggerDouble || h.Trigger == settings.TriggerLong
 }
 
+// globeWarning avoids suggesting a shortcut another Voxt binding already uses.
+func globeWarning(f settings.Features, feature string, index int) Problem {
+	p := Problem{Feature: feature, Index: index, Code: ProblemSystem, System: SystemGlobe}
+	for _, keys := range []string{settings.DefaultTranscribe, "Control+Option+K"} {
+		if chord, err := Parse(keys); err == nil && TakenBy(f, feature, index, chord) == "" {
+			p.Alternatives = append(p.Alternatives, keys)
+		}
+	}
+	return p
+}
+
 // Check lists the problems of the shortcuts in f, in the settings' order
 // (Transcribe, Translate, Rewrite, PasteLast, Note, Task, Meeting, Sessions, Cancel, SGLive, its stop).
 // A clash is reported on the later binding.
@@ -207,11 +227,19 @@ func checkOn(goos string, f settings.Features) []Problem {
 				}
 			}
 			if !clash {
-				if _, fn := c.Mods[proto.ModFn]; fn && goos == "windows" {
+				_, fn := c.Mods[proto.ModFn]
+				sys := systemShortcutOn(goos, c)
+				switch {
+				case fn && goos == "windows":
 					out = append(out, Problem{Feature: feat, Index: i, Code: ProblemNoFn})
-				} else if sys := systemShortcutOn(goos, c); sys != "" {
+				case sys == SystemGlobe:
+					// The fn preset already warns in its picker.
+					if feat != Transcribe || settings.PresetOf(f) != settings.PresetFn {
+						out = append(out, globeWarning(f, feat, i))
+					}
+				case sys != "":
 					out = append(out, Problem{Feature: feat, Index: i, Code: ProblemSystem, System: sys})
-				} else if Refused(c) && feat != CancelID {
+				case Refused(c) && feat != CancelID:
 					// Cancel may be a bare key: it is only taken while a
 					// session records or the answer card shows.
 					out = append(out, Problem{Feature: feat, Index: i, Code: ProblemBareKey})

@@ -135,7 +135,7 @@ func (l *local) shortcuts(value json.RawMessage, from, to string) (bool, string)
 		put(tmp, k, v)
 	}
 	s, err := settings.Migrate(marshal(tmp))
-	if err != nil || len(hotkey.Check(s.Features)) != 0 {
+	if err != nil || slices.ContainsFunc(hotkey.Check(s.Features), hotkey.Problem.RequiresChange) {
 		return false, "shortcut-conflict"
 	}
 	for k, v := range actions {

@@ -139,6 +139,23 @@ func TestShortcutTextExplicitLocale(t *testing.T) {
 	}
 }
 
+// A second shortcut must not suggest the first one or another feature's keys.
+func TestCustomFnAlternatives(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		return // Windows reports ProblemNoFn instead.
+	}
+	f := settings.Defaults().Features
+	f.Transcribe.Hotkeys = append(f.Transcribe.Hotkeys, settings.Hotkey{Keys: "Fn", Trigger: settings.TriggerLong})
+	tr := i18n.NewTranslator("zh-Hans")
+	if got := HotkeyProblemsFor(tr, f, hotkey.Transcribe)[1]; len(got) != 1 || !strings.Contains(got[0], "可以试试 ⌃⌥K") || strings.Contains(got[0], "右 ⌥") {
+		t.Errorf("fn with Right Option taken: %q", got)
+	}
+	f.Note.Keys = "LeftControl+Option+K"
+	if got := HotkeyProblemsFor(tr, f, hotkey.Transcribe)[1]; len(got) != 1 || !strings.Contains(got[0], "不执行任何操作") || strings.Contains(got[0], "可以试试") {
+		t.Errorf("fn with both alternatives taken: %q", got)
+	}
+}
+
 // TestSystemShortcutNamesOnWindows: a refused shortcut on Windows names
 // Windows's feature, never macOS's (#6048: Win+Space was "Spotlight").
 func TestSystemShortcutNamesOnWindows(t *testing.T) {

@@ -128,7 +128,7 @@ func buildHomeShortcutReadiness(translator *i18n.Translator, features settings.F
 	}
 	// A clash is reported on the later binding, and Transcribe's first one wins.
 	for _, problem := range hotkey.Check(features) {
-		if problem.Feature == hotkey.Transcribe && problem.Index == 0 {
+		if problem.Feature == hotkey.Transcribe && problem.Index == 0 && problem.RequiresChange() {
 			state.Kind = "warn"
 			state.Text = translator.T("Transcribe's shortcut %s: %s", uitext.HotkeyTextFor(translator, hotkeys[0].Keys), uitext.HotkeyProblemTextFor(translator, problem))
 			state.Action, state.Fix = translator.T("Open Transcribe"), homeFixTranscribe
