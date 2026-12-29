@@ -507,7 +507,7 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
   }
 
   function lines(range) {
-    const result = [];
+    let result = [];
     for (const r of range.getClientRects()) {
       if (!r.width || !r.height) continue;
       const prev = result.at(-1);
@@ -521,6 +521,23 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
         prev.right = Math.max(prev.right, r.right);
         prev.h = Math.max(prev.h, r.height);
       } else result.push({ left: r.left, right: r.right, y: r.top + r.height / 2, h: r.height });
+    }
+    // Range rectangles include text scrolled out of an overflow container.
+    const common = range.commonAncestorContainer;
+    let parent = common.nodeType === Node.ELEMENT_NODE ? common : common.parentElement;
+    for (; parent && parent !== document.body && result.length; parent = parent.parentElement) {
+      const { overflowX, overflowY, display } = getComputedStyle(parent);
+      if (display === "inline" || display === "contents") continue;
+      if (overflowX === "visible" && overflowY === "visible") continue;
+      const box = parent.getBoundingClientRect();
+      if (overflowY !== "visible") result = result.filter((r) => r.y >= box.top && r.y <= box.bottom);
+      if (overflowX !== "visible") {
+        for (const row of result) {
+          row.left = Math.max(row.left, box.left);
+          row.right = Math.min(row.right, box.right);
+        }
+        result = result.filter((r) => r.left < r.right);
+      }
     }
     return result;
   }
@@ -546,6 +563,7 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
     observer.observe(document.body);
     // Reflow can move a range without resizing the body. The overlay lives outside it.
     mutations = new MutationObserver(schedule);
+    mutations.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
     mutations.observe(document.body, {
       subtree: true,
       childList: true,
@@ -561,6 +579,8 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
 
   function render() {
     frame = 0;
+    // Range coordinates already include the page's CSS zoom.
+    host.style.setProperty("zoom", 1 / document.documentElement.currentCSSZoom, "important");
     const content = document.createDocumentFragment();
     const width = document.documentElement.clientWidth;
     const height = innerHeight;
