@@ -218,6 +218,7 @@ class Questions:
         text: str,
         *,
         publish_text: bool = True,
+        from_text: bool = True,
         request_id: object = None,
         resume_decision: bool | None = None,
     ) -> None:
@@ -331,6 +332,10 @@ class Questions:
                 self.memory.record(EventKind.REPLY, text)
                 pending.set_result(text)
                 self.resume_unheard()
+                if from_text and self.tts is not None:
+                    await self.tts.stop_answered_question(pending)
+                else:
+                    pass
         finally:
             if self.question_replying is pending:
                 self.question_replying = None

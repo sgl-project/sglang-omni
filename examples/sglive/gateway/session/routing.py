@@ -1158,7 +1158,9 @@ class Routing:
                     self.mark_speech_consumed(
                         "Clarification reply was already handled by voice."
                     )
-                await self.answer_question(question_id, text, publish_text=False)
+                await self.answer_question(
+                    question_id, text, publish_text=False, from_text=from_text
+                )
                 return
             elif self.question_replying is pending:
                 return

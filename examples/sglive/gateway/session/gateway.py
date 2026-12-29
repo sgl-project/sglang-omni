@@ -571,6 +571,13 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 await self.tts.speak(
                     speech_text, kind, confirmation=self.pending_confirm
                 )
+            elif kind == "question" and "id" in event and not event.get("resume"):
+                if event["id"] == self.current_question_id():
+                    await self.tts.speak(
+                        speech_text, kind, question=self.pending_question
+                    )
+                else:
+                    pass
             else:
                 await self.tts.speak(speech_text, kind)
 
