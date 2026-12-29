@@ -99,6 +99,23 @@ Each window counts non-wait calls to the executor's `execute` and checkbox `chan
 
 `events` gives milliseconds from speech detection (from the first event if no speech was detected), the event and its detail. The script estimates the page clock offset from the shortest round trip to Chromium. A change within `clock_error_ms` of a boundary makes the affected count `null`. Missing windows are also `null`.
 
+Look for `asr_request` and `asr_returned` in `events`. The first request and the first return split `pending` into `before_first_asr_request`, `waiting_for_first_asr_return` and `after_first_asr_return`. A partial request (`partial_asr`) and a regular request (`asr`) can overlap. An `asr_cancelled` or `asr_raised` event does not count as a return.
+
+A return marks the end of an HTTP call. The speaker can keep talking after a pause, so even a regular request can cover only part of the sentence. Check `user_text` for the transcript and `verdict` for the decision.
+
+Replay the same clip with one delay at a time, then both together. Compare runs with the same `checked_at_onset` and verdict.
+
+```bash
+for asr in 0 300; do
+  for click in 0 250; do
+    PYTHONPATH=. python tests/interrupt_run.py /path/to/stop.wav --after 4 \
+      --asr-delay-ms "$asr" --click-delay-ms "$click"
+  done
+done
+```
+
+Both delays default to zero. `--asr-delay-ms` holds each successful transcription response after the body arrives, including partials. `--click-delay-ms` waits before the executor's final permission check for each click after the page reaches `--after`. A stop during that wait can still prevent the click. The delays affect only this replay. To measure the resulting click intervals without speech, use a silent WAV and compare consecutive `change` events after the trigger.
+
 ### Concurrent browser sessions
 
 Run the same typed click task on independent offline Chromium pages sharing one OpenAI-compatible router and vision endpoint. Start the model server first. From this folder, run
