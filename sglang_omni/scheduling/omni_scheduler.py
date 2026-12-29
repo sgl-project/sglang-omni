@@ -6233,8 +6233,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.last_batch
             )
             if process_last_batch_early:
-                pending_batch, pending_result = self.result_queue.popleft()
-                self.process_batch_result(pending_batch, pending_result)
+                self.process_batch_result(*self.result_queue.popleft())
             else:
                 pass
             # note (Haoling Pu): when the decode set stays under the minimum, the pending prefill is processed before choosing, so its first tokens stream without waiting on a launch.
@@ -6248,8 +6247,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 + len(self.last_batch.reqs)
                 < self.prefill_drain_below_batch_size
             ):
-                pending_batch, pending_result = self.result_queue.popleft()
-                self.process_batch_result(pending_batch, pending_result)
+                self.process_batch_result(*self.result_queue.popleft())
             else:
                 pass
             batch = self.get_next_batch_to_run()
@@ -6275,19 +6273,18 @@ class OmniScheduler(Generic[RequestDataT]):
                 else:
                     self.schedule_stream.wait_stream(self.forward_stream)
                 self.result_queue.append((batch.copy(), result))
+                del result
             else:
                 self._sched_idled = (
                     True  # noqa: leading-underscore  # native scheduler contract
                 )
 
             if has_pending_result:
-                pending_batch, pending_result = self.result_queue.popleft()
-                self.process_batch_result(pending_batch, pending_result)
+                self.process_batch_result(*self.result_queue.popleft())
             else:
                 pass
             if is_synchronous_decode:
-                launched_batch, launched_result = self.result_queue.popleft()
-                self.process_batch_result(launched_batch, launched_result)
+                self.process_batch_result(*self.result_queue.popleft())
             else:
                 pass
             self.last_batch = batch
