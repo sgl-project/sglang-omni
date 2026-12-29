@@ -14,6 +14,7 @@ from pathlib import Path
 from sglang.kernels.ops.mamba.triton_ops import (
     initialize_mamba_selective_state_update_backend,
 )
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.server_args import ServerArgs
@@ -320,6 +321,25 @@ class NemotronTranscribeEngineBuilder(AsrEngineBuilder[NemotronTranscribeRequest
         else:
             pass
         return options
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        if not current_platform.is_cpu():
+            pass
+        elif resolved_view(server_args).dtype in ("float", "float32"):
+            raise ValueError(
+                "Nemotron Transcribe on CPU requires dtype=bfloat16 because SGLang's CPU attention and Mamba kernels have no float32 path."
+            )
+        elif self.tp_size > 1:
+            raise ValueError(
+                f"Nemotron Transcribe on CPU serves one rank; set tp_size 1, not {self.tp_size}."
+            )
+        elif server_args.speculative_algorithm is not None:
+            raise ValueError(
+                "Nemotron Transcribe on CPU cannot verify the MTP draft; leave speculative_algorithm unset."
+            )
+        else:
+            pass
+        super().validate_before_infrastructure(server_args)
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
         if server_args.enable_torch_compile:
