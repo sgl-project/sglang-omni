@@ -14,6 +14,7 @@ from typing import Literal, Protocol
 
 import httpx
 from gateway.bar.state import describe
+from gateway.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +140,10 @@ def speech_text_for_event(event: dict[str, object]) -> tuple[SpeechKind, str] | 
         text = message.strip() if isinstance(message, str) else ""
         # The task can ask for confirmation next. A spoken side answer like "yes" could be heard as consent.
         if event.get("side_answer") or not text or kind not in ("question", "progress"):
+            return None
+        elif kind == "progress" and not (
+            settings.tts_progress or event.get("requested") or event.get("offer")
+        ):
             return None
         else:
             return kind, text

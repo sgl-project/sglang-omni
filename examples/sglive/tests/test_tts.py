@@ -19,10 +19,12 @@ from fastapi import WebSocket
 from gateway import server
 from gateway.bar.state import BarProcess
 from gateway.browser_sender import EVENT_HIGH_WATER, BrowserSender
+from gateway.config import from_command_line
 from gateway.executor.executor import ActionPermission
 from gateway.session import bar_control as bar_control_module
 from gateway.session import gateway as gateway_module
 from gateway.session import speech as speech_module
+from gateway.session import tts as tts_module
 from gateway.session.front import REQUEST_ID
 from gateway.session.memory import EventKind
 from gateway.session.tts import (
@@ -798,6 +800,28 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         )
         await asyncio.wait_for(sending.wait(), timeout=5)
         return resume, pending
+
+    async def test_quiet_progress_keeps_captions_and_requested_speech(self) -> None:
+        """An automatic update must not cut off the status the user just asked for."""
+        quiet = from_command_line(["--no-tts-progress"])
+        self.enterContext(patch.object(tts_module, "settings", quiet))
+        update = {"type": "assistant_message", "kind": "progress", "text": "Checking"}
+        await self.gateway.on_executor_event(update)
+        assert self.events == [update] and self.synthesizer.active_task is None
+
+        self.gateway.pending = asyncio.current_task()
+        await self.gateway.broadcast({**update, "requested": True, "snapshot": True})
+        await self.finish_stream()
+        await self.gateway.on_executor_event({**update, "text": "Comparing"})
+        assert self.events[-1]["text"] == "Comparing"
+        assert not any(event["type"] == "tts_stop" for event in self.events)
+
+        self.gateway.waiting.append("Open the report")
+        await self.gateway.ask_about_waiting()
+        await self.finish_stream()
+        spoken = [json.loads(request.content)["input"] for request in self.requests]
+        assert len(spoken) == 2 and spoken[0] == "Checking"
+        assert "Open the report" in spoken[1]
 
     async def test_slow_progress_cannot_interrupt_a_newer_confirmation(self) -> None:
         resume, pending = await self.delay_progress()

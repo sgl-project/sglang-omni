@@ -138,6 +138,9 @@ class Settings(BaseModel):
         gt=0,
         allow_inf_nan=False,
     )
+    tts_progress: bool = option(
+        True, "voice", "read automatic task progress updates aloud"
+    )
     tts_barge_in: bool = option(True, "voice", "let speech interrupt a spoken reply")
     tts_barge_in_min_seconds: float = option(
         0.0,
