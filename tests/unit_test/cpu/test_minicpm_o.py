@@ -13,16 +13,22 @@ from unittest.mock import MagicMock
 import pytest
 import torch
 
+from sglang_omni.config.schema import PipelineConfig
 from sglang_omni.models.minicpm_o import native_stages, stages
 from sglang_omni.models.minicpm_o.components import code2wav as code2wav_module
 from sglang_omni.models.minicpm_o.components.code2wav import MiniCPMOCode2Wav
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import Token2Wav
-from sglang_omni.models.minicpm_o.config import MiniCPMOSpeechPipelineConfig
+from sglang_omni.models.minicpm_o.config import (
+    MiniCPMOPipelineConfig,
+    MiniCPMOSpeechPipelineConfig,
+)
+from sglang_omni.models.minicpm_o.native_config import MiniCPMODuplexPipelineConfig
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.stage_kv_budget import (
     consume_stage_kv_cache_bytes,
     stage_kv_cache_budget,
 )
+from sglang_omni.utils import cpu as cpu_utils
 
 if os.environ.get("SGLANG_USE_CPU_ENGINE") != "1":
     pytest.skip(
@@ -43,6 +49,44 @@ class EngineFactory(Protocol):
     def __call__(
         self, model_path: str, *, server_args_overrides: dict[str, str]
     ) -> OmniScheduler: ...
+
+
+@pytest.mark.parametrize(
+    ("config_class", "model_stages"),
+    [
+        (MiniCPMOPipelineConfig, {"thinker"}),
+        (MiniCPMOSpeechPipelineConfig, {"thinker", "talker", "code2wav"}),
+        (MiniCPMODuplexPipelineConfig, {"perception", "thinker", "talker", "speech"}),
+    ],
+)
+def test_model_stages_take_a_quarter_of_a_node_as_openmp_threads(
+    config_class: type[PipelineConfig],
+    model_stages: set[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        stages.current_platform, "get_process_thread_budget", lambda: 48
+    )
+    monkeypatch.setattr(cpu_utils, "effective_cpu_count", lambda: 64)
+    config = config_class(model_path="unused")
+    threads = {
+        stage.name: config.resolved_stage_env_defaults(stage.name).get(
+            "OMP_NUM_THREADS"
+        )
+        for stage in config.stages
+    }
+
+    assert {name: value for name, value in threads.items() if value} == dict.fromkeys(
+        model_stages, "12"
+    )
+
+
+def test_threads_written_for_a_process_mate_keep_the_default_away() -> None:
+    config = MiniCPMOSpeechPipelineConfig(model_path="unused")
+    config.stage_named("preprocessing").env["OMP_NUM_THREADS"] = "7"
+
+    assert "OMP_NUM_THREADS" not in config.resolved_stage_env_defaults("thinker")
+    assert "OMP_NUM_THREADS" in config.resolved_stage_env_defaults("talker")
 
 
 @pytest.mark.parametrize(
