@@ -355,6 +355,19 @@ async def client_socket(socket: WebSocket) -> None:
         if not DESKTOP:
             sender = BrowserSender(socket)
             gateway.browser_senders[socket] = sender
+            if gateway.dictating:
+                state = {"type": "dictation", "on": True}
+                if gateway.dictation_turn is not None:
+                    state["dictation_turn"] = gateway.dictation_turn.generation
+                sender.enqueue("dictation", json.dumps(state))
+            if (
+                gateway.task
+                and not gateway.task.done()
+                and gateway.task_event is not None
+            ):
+                sender.enqueue("task", json.dumps(gateway.task_event))
+            else:
+                pass
         if DESKTOP:
             gateway.desktop_ending = False
             gateway.composing = False
@@ -393,15 +406,20 @@ async def client_socket(socket: WebSocket) -> None:
             ):
                 break
             elif message.get("bytes") is not None:
-                await gateway.on_mic(message["bytes"])
+                if socket in gateway.refused_microphones or (
+                    gateway.microphone_page is not None
+                    and gateway.microphone_page is not socket
+                ):
+                    continue
+                else:
+                    await gateway.on_mic(message["bytes"])
             else:
                 event = json.loads(message["text"])
                 received = time.perf_counter()
                 if event["type"] == "mic_state":
-                    if DESKTOP or gateway.changes_microphone(socket, event):
-                        await gateway.receive_mic_state(event)
-                    else:
-                        pass
+                    await gateway.receive_mic_state(
+                        event, page=None if DESKTOP else socket
+                    )
                 elif event["type"] == "stop":
                     await gateway.stop("button", received)
                 elif event["type"] == "confirm" and current_confirmation(
@@ -477,12 +495,13 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.local_pages.remove(socket)
         else:
             pass
-        if (
-            not DESKTOP
-            and gateway.changes_microphone(socket, {"active": False})
-            and gateway.clients
-        ):
-            await gateway.receive_mic_state({"active": False})
+        gateway.refused_microphones.discard(socket)
+        if gateway.microphone_page is socket:
+            gateway.microphone_page = None
+            if gateway.clients:
+                await gateway.receive_mic_state({"active": False})
+            else:
+                pass
         else:
             pass
         if sender is not None:

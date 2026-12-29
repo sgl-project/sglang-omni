@@ -332,7 +332,7 @@ final class CaptureRun: @unchecked Sendable {
     /// Builds and starts an engine on uid (nil: the default input), or reads
     /// it directly: a held input, or any input right after one was let go.
     /// directNext: a direct read was just stopped by a change of input.
-    private func startEngine(uid: String?, directNext: Bool = false) throws {
+    private func startEngine(uid: String?, directNext: Bool = false, allowDirectRoute: Bool = true) throws {
         guard !isEnded else {
             // A configuration change may have kept a hold for this rebuild.
             hold?.release()
@@ -358,12 +358,15 @@ final class CaptureRun: @unchecked Sendable {
             // Release before building any engine: a held AirPods IOProc can stall inputNode.
             // Resolve the input again in case the default changed while the direct open failed.
             hold.release()
-            return try startEngine(uid: uid)
+            return try startEngine(uid: uid, allowDirectRoute: allowDirectRoute)
         }
         guard !isEnded else { return }
         if leaving {
             if startDirect(device, onDefault: uid == nil, bind: bind, held: false) { return }
             log("capture: input \(device) cannot be read directly after a change: recording through an engine")
+        } else if prefersDirectChosenInput(bound: bind, defaultInputTransport: deviceTransport(def), allowDirect: allowDirectRoute) {
+            if startDirect(device, onDefault: false, bind: bind, held: false) { return }
+            log("capture: chosen input \(device) cannot be read directly while default input is bluetooth: recording through an engine")
         }
         let reused = warm?.take(device: device, bound: bind)
         let engine = reused ?? AVAudioEngine()
@@ -405,7 +408,7 @@ final class CaptureRun: @unchecked Sendable {
             input.removeTap(onBus: 0)
             lock.withLock { if self.engine === engine { self.engine = nil } }
             // A kept engine that went stale: a new one (take emptied WarmInput).
-            if reused != nil { return try startEngine(uid: uid) }
+            if reused != nil { return try startEngine(uid: uid, allowDirectRoute: allowDirectRoute) }
             throw RPCError(Code.deviceUnavailable, "\(deviceName(device)) did not start (\((error as NSError).code))")
         }
         armWatchdog(generation: gen)
@@ -592,13 +595,15 @@ final class CaptureRun: @unchecked Sendable {
         }
         // A direct read moved by a change of input hands over to a direct read of the next input;
         // a watchdog restart (no audio) goes to an engine.
-        let directNext = reason == CaptureReason.configurationChange && lock.withLock { directTap != nil }
+        let wasDirect = lock.withLock { directTap != nil }
+        let directNext = reason == CaptureReason.configurationChange && wasDirect
+        let allowDirectRoute = !(silentGeneration != nil && wasDirect)
         stopEngine(keepHold: reason == CaptureReason.configurationChange)
         let gone = !system && preferred.map { findDevice(uid: $0).map(isAlive) != true } ?? false
         var failure: Error?
         for uid in system ? [nil] : restartOrder(devices: params.devices ?? [], current: preferred, gone: gone, toDefault: step == .default) {
             do {
-                try system ? startSystem() : startEngine(uid: uid, directNext: directNext)
+                try system ? startSystem() : startEngine(uid: uid, directNext: directNext, allowDirectRoute: allowDirectRoute)
                 failure = nil
                 break
             } catch {

@@ -54,6 +54,12 @@ ENDINGS = {
         "请查看屏幕，手动完成这一步，或换一种说法。",
         "Look at the screen, then do this step yourself or say it in another way.",
     ),
+    "step_failed": (
+        "同一操作连续三次失败。",
+        "The same step failed three times in a row.",
+        "请查看屏幕，手动完成这一步，或稍后重试。",
+        "Look at the screen, then do this step yourself or try again later.",
+    ),
     "page_silent": (
         "要打开的页面没有响应。",
         "The page to open does not answer.",

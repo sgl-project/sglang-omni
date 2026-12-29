@@ -82,6 +82,26 @@ func TestPolishFailures(t *testing.T) {
 	}
 }
 
+// A partial clean-up lost the spoken correction before SGLive typed it.
+func TestPolishIncompleteRequest(t *testing.T) {
+	ready := LLMReadiness{LLM: &fakeLLM{text: "Write LumaLab,", finish: llm.FinishLength}}
+	manager := New(Config{ResolveLLM: func(context.Context, Kind, settings.Settings) LLMReadiness { return ready }})
+	const words = "Write LumaLab, sorry, I mean LumaLive."
+	if text, err := manager.Polish(t.Context(), words); err == nil {
+		t.Errorf("accepted a truncated answer: %q", text)
+	}
+	ready.Fallback = &fakeLLM{text: "Write LumaLive."}
+	if text, err := manager.Polish(t.Context(), words); err != nil || text != "Write LumaLive." {
+		t.Errorf("fallback after truncation: %q, %v", text, err)
+	}
+	for _, remote := range []bool{false, true} {
+		ready = LLMReadiness{LLM: &fakeLLM{texts: []string{"课程名是 LumaLab。", "<output> </output>"}}, LLMInfo: Model{Remote: remote}}
+		if text, err := manager.Polish(t.Context(), "课程名是 LumaLab。 Sorry, I meant LumaLive."); err == nil {
+			t.Errorf("remote=%t: accepted a request missing a part: %q", remote, text)
+		}
+	}
+}
+
 // TestPolishHidesErrors: a service can quote the words in its error, and none of them
 // reach the log, whichever way the clean-up goes.
 func TestPolishHidesErrors(t *testing.T) {

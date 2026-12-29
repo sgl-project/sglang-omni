@@ -62,12 +62,8 @@ type navViewStateInput struct {
 	Features     settings.Features
 	Current      string // the router's section ("/home")
 	SettingsOpen bool
-	// SettingsSections and SettingsPath describe the settings sidebar while
-	// SettingsOpen. SettingsPath is the settings router's path ("/general").
-	SettingsSections []settingsSectionCatalogEntry
-	SettingsPath     string
-	Notices          int
-	Badges           map[string]string
+	Notices      int
+	Badges       map[string]string
 }
 
 // buildNavViewState decides the sidebar's content in translator's language.
@@ -75,7 +71,7 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 	state := navViewState{
 		Current:          input.Current,
 		Settings:         navPageViewState{Path: settingsPath, Title: pageTitleFor(translator, settingsPath), Keys: "⌘,"},
-		SettingsSelected: input.SettingsOpen,
+		SettingsSelected: input.SettingsOpen || input.Current == settingsPath,
 		NoticesCount:     input.Notices,
 		RailChosen:       input.Appearance.Rail || input.Appearance.RailChosen,
 		Rail:             input.Appearance.Rail,
@@ -85,11 +81,6 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 	}
 	if input.Appearance.Theme == settings.ThemeTransparent {
 		state.Transparency = float32(input.Appearance.WindowTransparency) / 100
-	}
-	if input.SettingsOpen {
-		state.Groups = settingsSidebarGroups(translator, input.SettingsSections, input.SettingsPath, input.Current)
-		state.Footer = append(state.Footer, state.Settings)
-		return state
 	}
 	if input.Notices > 0 {
 		state.NoticesLabel = translator.N(input.Notices, "%d notification", "%d notifications", input.Notices)

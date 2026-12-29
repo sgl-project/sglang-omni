@@ -131,6 +131,9 @@ class BarView:
     is_drawing: bool = False
     # The pointer that the box is beside. Without one it is over the capsule.
     reply_point: tuple[float, float] | None = None
+    annotations_json: str = ""
+    annotate_revision: int = 0
+    annotate_seconds: float = 12.0
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -553,6 +556,16 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
         )
     elif kind == "select":
         description = f"{'选择' if chinese else 'select'} {action.get('option', action.get('value', target))}"
+    elif kind == "annotate":
+        if action.get("kind") == "clear":
+            description = "清除屏幕标注" if chinese else "clear annotations"
+        else:
+            label = str(action.get("note") or action.get("text") or "").strip()
+            if label:
+                snippet = label[:24] + ("…" if len(label) > 24 else "")
+                description = f"标注：{snippet}" if chinese else f"annotate: {snippet}"
+            else:
+                description = "在屏幕上标注" if chinese else "annotate screen"
     else:
         verb = "等待" if chinese and kind == "wait" else kind.replace("_", " ")
         description = f"{verb} {target}".strip()
@@ -696,6 +709,9 @@ class Bar:
         self.outcome = ""
         self.reply_point: tuple[float, float] | None = None
         self.stop_keys = ""
+        self.annotations_json = ""
+        self.annotate_revision = 0
+        self.annotate_seconds = 12.0
 
     def open_box(self) -> None:
         """Called before anything goes into the box: the first thing of a task clears what an earlier one left."""
@@ -943,6 +959,33 @@ class Bar:
             self.tell_step(1, self.status)
         elif kind == "stop_keys":
             self.stop_keys = event["keys"]
+        elif kind == "annotate":
+            items = event.get("items")
+            if isinstance(items, list):
+                if event.get("append") and self.annotations_json:
+                    try:
+                        existing = json.loads(self.annotations_json)
+                    except ValueError:
+                        existing = []
+                    combined = (existing if isinstance(existing, list) else []) + items
+                else:
+                    combined = items
+                self.annotations_json = json.dumps(combined, ensure_ascii=False)
+                raw_seconds = event.get("seconds", 12.0)
+                self.annotate_seconds = (
+                    max(0.0, float(raw_seconds))
+                    if isinstance(raw_seconds, (int, float))
+                    else 12.0
+                )
+                self.annotate_revision += 1
+            else:
+                pass
+        elif kind == "clear_annotations":
+            if self.annotations_json:
+                self.annotations_json = ""
+                self.annotate_revision += 1
+            else:
+                pass
         elif kind == "phase":
             phase = event.get("phase")
             label = {
@@ -1052,8 +1095,11 @@ class Bar:
             self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
             label = feedback_label(str(event.get("status")), chinese)
             self.tell_asked(label + ("：" if chinese else ": "))
+            # Note (Jiaxin Deng): the gateway writes these reasons in English only, most of them for the model.
             self.status = (
-                f"{label} · {event['message']}" if event.get("message") else label
+                f"{label} · {event['message']}"
+                if event.get("message") and not chinese
+                else label
             )
             if self.is_looking:
                 self.tell_step(self.finished_steps, self.status)
@@ -1173,6 +1219,13 @@ class Bar:
             or (kind == "session_state" and not self.connected)
             or (kind in ("error", "ignored") and event.get("terminal"))
         ):
+            if (
+                kind == "stopped" or (kind == "session_state" and not self.connected)
+            ) and self.annotations_json:
+                self.annotations_json = ""
+                self.annotate_revision += 1
+            else:
+                pass
             if self.asked_row and not self.is_asked_done:
                 self.tell_asked("未完成：" if chinese else "Not finished: ")
             else:
@@ -1321,6 +1374,9 @@ class Bar:
             has_acted=self.has_acted,
             is_drawing=self.is_drawing,
             reply_point=self.reply_point,
+            annotations_json=self.annotations_json,
+            annotate_revision=self.annotate_revision,
+            annotate_seconds=self.annotate_seconds,
         )
 
 
