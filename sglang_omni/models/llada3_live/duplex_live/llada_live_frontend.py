@@ -9,7 +9,9 @@ import hashlib
 import json
 import time
 from array import array
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import torch
@@ -295,9 +297,20 @@ class LLaDA3LiveRunner(ModelRunner):
 class LLaDA3LiveEngine(LLaDA3LivePromptMixin):
     """Thinker state shared by the session adapter and the model runner."""
 
-    def __init__(self, model, device):
+    def __init__(self, model, device, system_prompt_date):
         self.device = device
         self.model = Path(model)
+        # A Beijing time on the configured date, or None for the day each call opens.
+        self.system_prompt_time = (
+            datetime(
+                system_prompt_date.year,
+                system_prompt_date.month,
+                system_prompt_date.day,
+                tzinfo=ZoneInfo("Asia/Shanghai"),
+            )
+            if system_prompt_date is not None
+            else None
+        )
         protocol = json.loads((self.model / "duplex_protocol.json").read_text())
         self.ids = protocol["ids"]
         self.names = {

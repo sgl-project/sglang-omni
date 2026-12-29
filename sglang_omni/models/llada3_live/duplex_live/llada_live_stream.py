@@ -84,8 +84,12 @@ class LLaDA3LivePromptMixin:
         self.default_system_text = self.prompt_presets["delegate"]
 
     def prepare_system_prompt(self, value, *, for_call=False):
-        resolve = session_prompt if for_call else resolve_system_prompt
-        prompt = resolve(value, self.default_system_text)
+        if for_call:
+            prompt = session_prompt(
+                value, self.default_system_text, self.system_prompt_time
+            )
+        else:
+            prompt = resolve_system_prompt(value, self.default_system_text)
         ids = self.framing.system_ids(prompt["text"])
         if len(ids) + len(self.chunk) + self.decode_cap > 32768:
             raise ValueError("系统提示词超过模型上下文预算，请缩短后重新开始通话。")

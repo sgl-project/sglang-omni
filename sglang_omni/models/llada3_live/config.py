@@ -2,6 +2,7 @@
 """LLaDA3.0-Live full-duplex pipeline settings."""
 
 from collections.abc import Mapping
+from datetime import date
 from typing import ClassVar
 
 from pydantic import Field
@@ -48,10 +49,15 @@ class LLaDA3LivePipelineConfig(PipelineConfig):
     stages: list[StageConfig] = Field(default_factory=stages)
     # The reference deployment serves eight synchronized calls.
     max_sessions: int = Field(default=8, ge=1)
+    system_prompt_date: date | None = None
+    "The Beijing date each call's system prompt states; unset, the day the call opens."
 
-    def stage_factory_kwargs(self, stage_name: str) -> Mapping[str, int]:
+    def stage_factory_kwargs(self, stage_name: str) -> Mapping[str, object]:
         assert stage_name == THINKER_STAGE
-        return {"max_sessions": self.max_sessions}
+        return {
+            "max_sessions": self.max_sessions,
+            "system_prompt_date": self.system_prompt_date,
+        }
 
 
 EntryClass = LLaDA3LivePipelineConfig

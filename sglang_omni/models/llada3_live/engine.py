@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import date
 from pathlib import Path
 
 from sglang.srt.arg_groups.model_override_base import resolved_view
@@ -36,9 +37,15 @@ class LLaDA3LiveThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
     context_length = CONTEXT_LENGTH
 
     def __init__(
-        self, *, max_sessions: int, tp_rank: int, nccl_port: int | None
+        self,
+        *,
+        max_sessions: int,
+        system_prompt_date: date | None,
+        tp_rank: int,
+        nccl_port: int | None,
     ) -> None:
         self.max_sessions = max_sessions
+        self.system_prompt_date = system_prompt_date
         self.tp_rank = tp_rank
         self.nccl_port = nccl_port
         self.engine: LLaDA3LiveEngine
@@ -90,7 +97,7 @@ class LLaDA3LiveThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
         gpu_id: int,
         server_args: ServerArgs,
     ) -> None:
-        self.engine = LLaDA3LiveEngine(checkpoint_dir, device)
+        self.engine = LLaDA3LiveEngine(checkpoint_dir, device, self.system_prompt_date)
         self.engine.bind(
             model_worker.model_config.vocab_size,
             resolved_view(server_args).chunked_prefill_size,
@@ -112,6 +119,7 @@ def create_thinker_executor(
     model_path: str,
     *,
     max_sessions: int,
+    system_prompt_date: date | None = None,
     device: str | None = None,
     gpu_id: int | None = None,
     tp_rank: int = 0,
@@ -121,7 +129,10 @@ def create_thinker_executor(
     total_gpu_memory_fraction: float | None = None,
 ) -> OmniScheduler[SGLangARRequestData]:
     builder = LLaDA3LiveThinkerBuilder(
-        max_sessions=max_sessions, tp_rank=tp_rank, nccl_port=nccl_port
+        max_sessions=max_sessions,
+        system_prompt_date=system_prompt_date,
+        tp_rank=tp_rank,
+        nccl_port=nccl_port,
     )
     return builder.build(
         model_path,
