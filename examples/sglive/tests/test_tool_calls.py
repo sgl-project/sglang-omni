@@ -1496,6 +1496,42 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.keyboard.insert_text.assert_awaited_once_with("a\nb")
         page.keyboard.press.assert_awaited_with("ArrowLeft")
 
+    async def test_tool_history_follows_parameter_order(self) -> None:
+        """Reordered arguments put the option before its coordinates and the duration before its key in history."""
+        function = {
+            "name": "select",
+            "arguments": '{"option":"自然科学","y":600,"x":"200"}',
+        }
+        call = {"index": 0, "id": "books", "type": "function", "function": function}
+        hold = "<function=hold><parameter=ms>250</parameter><parameter=key>ArrowRight</parameter></function>"
+        for model in ("test", "deepseek-flash"):
+            agent = Executor(
+                "https://example.org/v1",
+                model,
+                Tabs([unfocused_page()]),
+                AsyncMock(),
+                AsyncMock(),
+            )
+            for stream, expected in (
+                (
+                    event({"tool_calls": [call]}, "tool_calls"),
+                    "select 200 600 自然科学",
+                ),
+                (event({"content": hold}, "stop"), "hold ArrowRight 250"),
+            ):
+                transport = httpx.MockTransport(
+                    lambda request: httpx.Response(200, text=stream)
+                )
+                with self.subTest(model=model, expected=expected):
+                    async with httpx.AsyncClient(transport=transport) as client:
+                        lines = [
+                            agent.tool_line(action, assembled)
+                            async for action, assembled in agent.ask_tools_model(
+                                client, "test", "", "image"
+                            )
+                        ]
+                    self.assertEqual(lines, [expected])
+
     async def test_retry_keeps_completed_tool_turns(self) -> None:
         """A rate-limited request displaced an earlier action and left a stale observation in the retry."""
         page = unfocused_page()

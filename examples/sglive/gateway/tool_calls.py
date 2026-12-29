@@ -104,7 +104,12 @@ def validate_tool_call(
         raise ValueError(f"Unexpected or missing arguments for {name}")
     else:
         validated: dict[str, str | int] = {}
-        for key, value in arguments.items():
+        # History lists values positionally, so use the tool's declared parameter order.
+        for key in fields:
+            if key not in arguments:
+                continue
+            else:
+                value = arguments[key]
             if fields[key] == "integer" and type(value) in (int, float, str):
                 validated[key] = parse_tool_integer(name, key, value)
             elif fields[key] == "string" and isinstance(value, str):
