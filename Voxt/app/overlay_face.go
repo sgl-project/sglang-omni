@@ -260,7 +260,7 @@ func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pill
 			if overCancel {
 				right = layout.WorkPadX
 			}
-			ui.Box(c).Absolute().Left(layout.WorkPadX).Right(right).PassThrough().Justify(ui.Center).AlignItems(ui.Center).Children(word)
+			ui.Box(c).Absolute().Left(layout.WorkPadX).Right(right).Top(0).Bottom(0).PassThrough().Justify(ui.Center).AlignItems(ui.Center).Children(word)
 		} else {
 			word()
 		}
