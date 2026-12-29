@@ -35,7 +35,7 @@ type settingsForm struct {
 	search      string
 	searchFocus bool
 	find        finder // Return steps through the matches (find_marks.go)
-	findN       int    // the matches in the names the section showed last
+	findN       int    // the matches the section and its global results showed last
 }
 
 // settingsSectionIcon is a settings section's icon.
@@ -184,15 +184,15 @@ func settingsPage(c *ui.Context, state settingsDialogViewState, actions settings
 					body := ui.Column(c).Gap(px(t, groupGap))
 					body.Children(func() { settingsSection(c, r, state, actions, local) })
 					settingsSearchQuery, settingsFind.query = "", ""
-					if settingsFind.n != f.findN {
-						f.findN = settingsFind.n
-						c.AnimationFrame() // the count over the section shows it
-					}
 					if query != "" && settingsSearchHits == 0 { // its other parts (lists, cards) do not match either
 						body.Invisible().Height(0)
 						caption(c, i18n.T("Nothing in this section matches your search."))
 					}
 					settingsGlobalSearchResults(c, state, actions, local)
+					if settingsFind.n != f.findN {
+						f.findN = settingsFind.n
+						c.AnimationFrame() // the count over the section shows it
+					}
 				})
 			})
 		})

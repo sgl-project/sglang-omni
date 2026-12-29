@@ -20,7 +20,7 @@ func settingText(c *ui.Context, title, tip, note string) ui.Element {
 			}
 		})
 		if note != "" {
-			caption(c, note).LineHeight(1.4).Selectable()
+			settingsCaption(c, note).Selectable()
 		}
 	})
 }
@@ -94,14 +94,14 @@ func sectionTitleTip(c *ui.Context, title, tip string) {
 
 // navRow is a row of a group that leads somewhere: value ("" for none) and a chevron at its right.
 func navRow(c *ui.Context, key, title, note, value string, open func()) {
-	if !settingsSearchShows(title, note) {
-		return
-	}
 	navRowMark(c, key, title, note, value, nil, open)
 }
 
 // navRowMark is navRow with mark, when it is set, after the title.
 func navRowMark(c *ui.Context, key, title, note, value string, mark *ui.Color, open func()) {
+	if !settingsSearchShows(title, note, value) {
+		return
+	}
 	t := c.Theme()
 	k := tok(t)
 	row := inGroup(c, ui.ButtonBase(c.Key(key)).Label(title).Gap(px(t, sp3)).AlignItems(ui.Center).Justify(ui.Start))
@@ -117,11 +117,11 @@ func navRowMark(c *ui.Context, key, title, note, value string, mark *ui.Color, o
 				}
 			})
 			if note != "" {
-				caption(c, note).LineHeight(1.4)
+				settingsCaption(c, note)
 			}
 		})
 		if value != "" {
-			ui.Text(c, value).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0).MaxWidth(px(t, 260))
+			settingsName(c, value).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0).MaxWidth(px(t, 260))
 		}
 		ui.Icon(c, icons.AltArrowRight.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Text3).Shrink(0)
 	})

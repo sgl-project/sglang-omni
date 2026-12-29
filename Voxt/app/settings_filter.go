@@ -26,15 +26,14 @@ var settingsFind struct {
 	reveal bool
 }
 
-// settingsSearchIndexing builds another section for global results: matches
-// are collected, but their controls stay hidden and do not join Find's count.
+// settingsSearchIndexing builds another section invisibly for global results:
+// its controls stay hidden while the matching rows are collected.
 var (
 	settingsSearchIndexing     bool
 	settingsSearchIndexResults []string
 )
 
-// settingsName is a row's or heading's name, the matches of Find in
-// settings marked.
+// settingsName is a row's, heading's or value's text, with Find's matches marked.
 func settingsName(c *ui.Context, name string) ui.Element {
 	if settingsSearchIndexing {
 		return ui.Text(c, name)
@@ -97,6 +96,8 @@ func settingsGlobalSearchResults(c *ui.Context, state settingsDialogViewState, a
 		results := settingsSearchIndexResults
 		settingsSearchIndexResults = nil
 		settingsSearchQuery = savedQuery
+		settingsSearchIndexing = false
+		settingsFind.query = query
 		if len(results) != 0 {
 			id := section.ID
 			settingGroup(c, section.Title, func() {
@@ -108,8 +109,12 @@ func settingsGlobalSearchResults(c *ui.Context, state settingsDialogViewState, a
 				}
 			})
 		}
-		settingsSearchIndexing = false
 	}
+}
+
+// settingsCaption is a row's description in the settings search.
+func settingsCaption(c *ui.Context, text string) ui.Element {
+	return settingsName(c, text).FontSize(px(c.Theme(), fsCaption)).TextColor(tok(c.Theme()).Text2).LineHeight(1.4)
 }
 
 // settingsTextMatches reports whether every word of query is in parts, or
