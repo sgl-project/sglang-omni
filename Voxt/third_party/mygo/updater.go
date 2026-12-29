@@ -352,8 +352,8 @@ func swapBundle(dir, target string) error {
 		_ = os.Rename(old, target)
 		return err
 	}
-	// The running app keeps its open files.
-	_ = os.RemoveAll(old)
+	// The old bundle stays until the next launch (cleanUpdateLeftovers): macOS
+	// refuses the microphone to a running app whose files are gone.
 	return nil
 }
 
@@ -415,13 +415,22 @@ func relaunchNow() {
 	}
 }
 
-// cleanUpdateLeftovers removes what an update could not remove while the
-// previous version ran (Windows keeps running executables).
+// cleanUpdateLeftovers removes what an update left while the previous
+// version ran: its bundle on macOS (swapBundle), its executables elsewhere
+// (Windows keeps running executables).
 func cleanUpdateLeftovers() {
-	if runtime.GOOS == "darwin" || startExe == "" {
+	if startExe == "" {
 		return
 	}
-	olds, _ := filepath.Glob(filepath.Join(filepath.Dir(startExe), ".*.old-*"))
+	pattern := filepath.Join(filepath.Dir(startExe), ".*.old-*")
+	if runtime.GOOS == "darwin" {
+		target, err := installTarget()
+		if err != nil {
+			return
+		}
+		pattern = filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-*")
+	}
+	olds, _ := filepath.Glob(pattern)
 	for _, p := range olds {
 		_ = os.RemoveAll(p)
 	}

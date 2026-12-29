@@ -114,7 +114,7 @@ def unpack_visual_output(visual_out):
     """Unpack visual forward output regardless of return type.
 
     Supports two shapes that appear across transformers versions:
-    - Attribute access (newer):  object with ``pooler_output`` / ``deepstack_features``
+    - Attribute access (newer):  object with pooler_output / deepstack_features
     - Tuple unpacking (older):  (pooler_output, deepstack_features)
     """
     if isinstance(visual_out, tuple):

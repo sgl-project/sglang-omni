@@ -2,8 +2,8 @@
 """Cooperative cancellation for native multimodal_gen generation run by Omni.
 
 Only the native workers that an Omni native generation stage starts can
-find this plugin. Inside ``activation_environment`` the stage writes a
-minimal distribution that declares the ``sglang.multimodal_gen.plugins``
+find this plugin. Inside activation_environment the stage writes a
+minimal distribution that declares the sglang.multimodal_gen.plugins
 entry point into its private handshake directory, puts that directory on
 the import path and names it in ACTIVATION_ENV. Native starts its workers
 with the spawn context, which hands both to each child, so native plugin
@@ -69,7 +69,7 @@ def handshake_path(directory: str, rank: int) -> str:
 
 
 def write_entry_point(directory: str) -> None:
-    """Declare the plugin entry point in a distribution under ``directory``."""
+    """Declare the plugin entry point in a distribution under directory."""
     dist_info = os.path.join(directory, f"{PLUGIN_DIST}-0.dist-info")
     os.mkdir(dist_info)
     with open(os.path.join(dist_info, "METADATA"), "w") as handle:

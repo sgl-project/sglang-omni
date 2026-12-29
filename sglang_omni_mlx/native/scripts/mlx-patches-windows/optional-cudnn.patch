@@ -1,0 +1,104 @@
+diff --git a/mlx/backend/cuda/conv.cpp b/mlx/backend/cuda/conv.cpp
+index 42bd2e833..cd72de477 100644
+--- a/mlx/backend/cuda/conv.cpp
++++ b/mlx/backend/cuda/conv.cpp
+@@ -273,6 +273,22 @@ void Convolution::eval_gpu(const std::vector<array>& inputs, array& out_) {
+   out.set_data(cu::malloc_async(out.nbytes(), encoder));
+   Dtype dtype = out.dtype();
+ 
++  if (!cudnn_available()) {
++    gemm_conv(
++        encoder,
++        in,
++        wt,
++        out,
++        kernel_strides_,
++        padding_lo_,
++        kernel_dilation_,
++        input_dilation_,
++        groups_,
++        flip_,
++        s);
++    return;
++  }
++
+   // Search cache.
+   BytesKey<ConvCacheKey> cache_key;
+   cache_key.pod.device_id = encoder.device().cuda_device();
+diff --git a/mlx/backend/cuda/cudnn_utils.cpp b/mlx/backend/cuda/cudnn_utils.cpp
+index eee33068c..2ae0828bc 100644
+--- a/mlx/backend/cuda/cudnn_utils.cpp
++++ b/mlx/backend/cuda/cudnn_utils.cpp
+@@ -4,6 +4,12 @@
+ #include "mlx/backend/cuda/device.h"
+ #include "mlx/backend/gpu/device_info.h"
+ 
++#if defined(_WIN32)
++#include "mlx/backend/common/utils.h"
++
++#include <filesystem>
++#endif
++
+ namespace mlx::core {
+ 
+ namespace {
+@@ -86,6 +92,30 @@ cudnnHandle_t get_cudnn_handle(cu::Device& device) {
+   return storage.handle;
+ }
+ 
++#if defined(_WIN32)
++namespace cu {
++const char* cudnn_bin_dir();
++} // namespace cu
++#endif
++
++bool cudnn_available() {
++  static bool available = []() {
++    if (!config::get("MLX_CUDA_USE_CUDNN", 1)) {
++      return false;
++    }
++#if defined(_WIN32)
++    namespace fs = std::filesystem;
++    fs::path dir = cu::cudnn_bin_dir()
++        ? fs::path(cu::cudnn_bin_dir())
++        : current_binary_dir() / "../nvidia/cudnn/bin";
++    return fs::exists(dir / fmt::format("cudnn64_{}.dll", CUDNN_MAJOR));
++#else
++    return true;
++#endif
++  }();
++  return available;
++}
++
+ void init_cudnn_handles_cache() {
+   cudnn_handles_cache();
+ }
+diff --git a/mlx/backend/cuda/cudnn_utils.h b/mlx/backend/cuda/cudnn_utils.h
+index 40820e592..8e1aa342c 100644
+--- a/mlx/backend/cuda/cudnn_utils.h
++++ b/mlx/backend/cuda/cudnn_utils.h
+@@ -28,6 +28,10 @@ void check_cudnn_error(const char* name, fe::error_t err);
+ 
+ cudnnHandle_t get_cudnn_handle(cu::Device& device);
+ 
++// Whether cuDNN can be used: MLX_CUDA_USE_CUDNN is not 0 and, on Windows, its
++// DLL is installed. Without it convolution and attention use MLX's kernels.
++bool cudnn_available();
++
+ void init_cudnn_handles_cache();
+ void init_cudnn_conv_cache();
+ void init_cudnn_sdpa_cache();
+diff --git a/mlx/backend/cuda/scaled_dot_product_attention.cpp b/mlx/backend/cuda/scaled_dot_product_attention.cpp
+index 2257609fb..fe323f09f 100644
+--- a/mlx/backend/cuda/scaled_dot_product_attention.cpp
++++ b/mlx/backend/cuda/scaled_dot_product_attention.cpp
+@@ -327,6 +327,9 @@ bool supports_sdpa_cudnn(
+     bool do_causal,
+     Stream s) {
+   bool enabled = config::get("MLX_CUDA_USE_CUDNN_SDPA", 1);
++  if (!enabled || !cudnn_available()) {
++    return false;
++  }
+ 
+   // cuDNN SDPA requires Ampere and later.
+   if (cu::device(s.device).compute_capability_major() < 8) {

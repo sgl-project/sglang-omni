@@ -10,7 +10,7 @@ import re
 import runpy
 from collections.abc import AsyncIterator, Sequence
 
-from sglang.srt.entrypoints.openai import serving_inkling
+from sglang.srt.entrypoints.openai import chat_encoding_adapters, serving_inkling
 from sglang.srt.entrypoints.openai.protocol import (
     ChatCompletionRequest,
     FunctionResponse,
@@ -57,7 +57,7 @@ def json_string_body(text: str) -> str:
 class StreamingQwen3CoderDetector(Qwen3CoderDetector):
     """Qwen3CoderDetector whose streamed calls release a string argument as the model writes it.
 
-    note (Jingwen): SGLang 0.5.23's detector holds a parameter until its closing tag, so the text of a tts_start call reached the cascade in one piece 1.05 s into the completion; released as it is written, its first sentence was complete at 0.59 s. The calls are the same as the detector's for any way the text is cut into pieces, and only streaming changes.
+    note (Jingwen): the parent detector holds a parameter until its closing tag, so the text of a tts_start call reached the cascade in one piece 1.05 s into the completion; released as it is written, its first sentence was complete at 0.59 s. The calls are the same as the detector's for any way the text is cut into pieces, and only streaming changes.
     """
 
     def __init__(self) -> None:
@@ -68,6 +68,8 @@ class StreamingQwen3CoderDetector(Qwen3CoderDetector):
         self.pending = ""
         # The parameters the schema of the function being called declares.
         self.parameters: dict[str, object] = {}
+        # note (ratish): the schema that encloses them, which resolves the references of a string union.
+        self.parameters_schema: dict[str, object] = {}
 
     def parse_streaming_increment(
         self, new_text: str, tools: list[Tool]
@@ -128,8 +130,10 @@ class StreamingQwen3CoderDetector(Qwen3CoderDetector):
             self.json_started = False
             self.current_func_name = text[len(self.tool_call_prefix) : name_end]
             # The three methods with a leading underscore below are the SGLang detector's own.
-            self.parameters = self._get_arguments_config(  # noqa: leading-underscore
-                self.current_func_name, tools
+            self.parameters, self.parameters_schema = (
+                self._get_arguments_config(  # noqa: leading-underscore
+                    self.current_func_name, tools
+                )
             )
             calls.append(
                 ToolCallItem(
@@ -161,7 +165,7 @@ class StreamingQwen3CoderDetector(Qwen3CoderDetector):
             position, tag_length = value_end
             raw = rest[:position].removeprefix("\n").removesuffix("\n")
             value = self._convert_param_value(  # noqa: leading-underscore
-                raw, name, config, self.current_func_name
+                raw, name, config, self.current_func_name, self.parameters_schema
             )
             calls.append(
                 self.arguments(
@@ -190,7 +194,12 @@ class StreamingQwen3CoderDetector(Qwen3CoderDetector):
             return False
 
     def is_string(self, schema: object) -> bool:
-        return self._get_param_type(schema) in STRING_TYPES  # noqa: leading-underscore
+        # note (ratish): a union with a string member also infers as a string, and its value becomes an object or array at the end tag when it decodes as one.
+        if isinstance(schema, dict) and ("anyOf" in schema or "oneOf" in schema):
+            return False
+        else:
+            inferred_type = self._get_param_type(schema)  # noqa: leading-underscore
+            return inferred_type in STRING_TYPES
 
     def consume_string_value(self, text: str, calls: list[ToolCallItem]) -> bool:
         value_end = self.value_end(text)
@@ -490,11 +499,14 @@ async def stream_continued_call(
     created: int,
     continuous_usage_stats: bool = False,
     flush: bool = False,
+    wire: chat_encoding_adapters.ChatWireResponse = (
+        chat_encoding_adapters.OPENAI_CHAT_WIRE
+    ),
 ) -> AsyncIterator[str]:
     """SGLang's streamed tool call parsing, which first reads the call that a continued assistant message opened and left open, so the completion streams as that call's arguments rather than as text; the cascade's openai_chat node sends such a message with required_call_opening."""
     final_message = request.messages[-1]
     opening = ""
-    # Note (wenyao): SGLang 0.5.23 shows the prompt only to response-template parsers, so the qwen3_coder detector gets the opening in front of the first delta instead.
+    # Note (wenyao): only response-template parsers see the prompt, so the qwen3_coder detector gets the opening in front of the first delta instead.
     if (
         index not in parser_dict
         and request.continue_final_message
@@ -516,9 +528,10 @@ async def stream_continued_call(
         content,
         request,
         has_tool_calls,
-        created,
-        continuous_usage_stats,
-        flush,
+        created=created,
+        continuous_usage_stats=continuous_usage_stats,
+        flush=flush,
+        wire=wire,
     ):
         yield chunk
 

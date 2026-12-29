@@ -38,6 +38,13 @@ type Generation struct {
 	// PromptCache marks the system prompt for the service's prompt cache
 	// (the Messages API).
 	PromptCache bool
+	// OutputPerInput caps a request's output at this many times its input
+	// (the last user message, EstimateTokens), at least minOutputTokens;
+	// 0: no cap. A smaller MaxOutputTokens wins.
+	OutputPerInput float64
+	// WarmUp: Prefill sends the prompt for one output token when a
+	// recording starts, so that the service's prompt cache has it.
+	WarmUp bool
 	// ExtraBody is applied to the body last as a JSON merge patch (RFC
 	// 7386): its keys win, an object merges into the body's, null removes.
 	ExtraBody map[string]any
@@ -51,6 +58,43 @@ type Thinking struct {
 	// ExposeReasoning: OpenRouter returns the reasoning, which it
 	// otherwise leaves out.
 	ExposeReasoning bool
+	// Cap: a request's Thinking is only an upper bound. Where the
+	// preset's settings already think less (ThinkOff, an effort below
+	// low, or Voxt's default with an ExtraBody that disables it), the
+	// request keeps them instead of raising thinking to this level.
+	Cap bool
+}
+
+// thinksOff says whether p's own settings turn thinking off or keep it
+// below low. The user's ExtraBody goes into every body last, so where it
+// turns thinking off that holds whatever the mode; the preset's own
+// ExtraBody counts only in Voxt's default mode, which sends it.
+func thinksOff(p Preset) bool {
+	if extraThinksOff(p.Generation.ExtraBody) {
+		return true
+	}
+	switch p.Generation.Thinking.Mode {
+	case ThinkOff:
+		return true
+	case ThinkEffort:
+		e := p.Generation.Thinking.Effort
+		return e == "none" || e == "minimal"
+	case ThinkDefault:
+		return extraThinksOff(p.ExtraBody)
+	}
+	return false
+}
+
+// extraThinksOff says whether an ExtraBody turns thinking off.
+func extraThinksOff(extra map[string]any) bool {
+	if t, _ := extra["thinking"].(map[string]any); t["type"] == "disabled" {
+		return true
+	}
+	if extra["reasoning_effort"] == "none" { // Gemini's
+		return true
+	}
+	on, ok := extra["enable_thinking"].(bool)
+	return ok && !on
 }
 
 // Thinking modes and response formats.
@@ -70,6 +114,10 @@ const (
 // applyGeneration writes p's Generation over the body b of a request to
 // model, as Voxt 1.x wrote its settings for an OpenAI-compatible API.
 func applyGeneration(b map[string]any, p Preset, model string, stream bool) {
+	applyGenerationWith(b, p, model, stream, true)
+}
+
+func applyGenerationWith(b map[string]any, p Preset, model string, stream, thinking bool) {
 	g := p.Generation
 	if g.MaxOutputTokens != nil {
 		f := p.MaxTokensField
@@ -115,7 +163,9 @@ func applyGeneration(b map[string]any, p Preset, model string, stream bool) {
 			b["response_format"] = map[string]any{"type": "json_object"}
 		}
 	}
-	applyThinking(b, p.ID, model, g.Thinking)
+	if thinking {
+		applyThinking(b, p.ID, model, g.Thinking)
+	}
 	if g.Verbosity != "" {
 		b["verbosity"] = g.Verbosity
 	}
@@ -165,6 +215,9 @@ func applyThinking(b map[string]any, id, model string, t Thinking) {
 		if t.Mode == ThinkEffort && t.Effort != "" {
 			b["reasoning_effort"] = t.Effort
 		}
+	}
+	if IsCustom(id) {
+		id = Custom
 	}
 	switch id {
 	case "openai", Custom, "xai":
@@ -225,8 +278,8 @@ func applyThinking(b map[string]any, id, model string, t Thinking) {
 			b["thinking"] = enabled(0)
 		}
 	case "stepfun":
-		// Only step-3.5-flash-2603 takes an effort, low or high.
-		if model == "step-3.5-flash-2603" && (t.Effort == "low" || t.Effort == "high") {
+		// Only step-3.5-flash-2603 takes an effort, low or high; StepFun has no thinking-off parameter.
+		if strings.TrimSpace(strings.ToLower(model)) == "step-3.5-flash-2603" && (t.Effort == "low" || t.Effort == "high") {
 			effort()
 		}
 	case "anthropic":
@@ -251,10 +304,60 @@ func applyThinking(b map[string]any, id, model string, t Thinking) {
 		switch t.Mode {
 		case ThinkOff:
 			b["reasoning_effort"] = "none"
+		case ThinkOn:
+			b["reasoning_effort"] = "medium"
 		case ThinkEffort:
 			effort()
 		}
 	}
+}
+
+// hasThinkingField reports whether request body b carries any thinking or
+// reasoning control field written by a preset ExtraBody or applyThinking.
+func hasThinkingField(b map[string]any) bool {
+	for _, k := range []string{"reasoning_effort", "reasoning", "thinking", "enable_thinking", "thinking_budget"} {
+		if b[k] != nil {
+			return true
+		}
+	}
+	if eb, _ := b["extra_body"].(map[string]any); eb != nil {
+		if g, _ := eb["google"].(map[string]any); g != nil && g["thinking_config"] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// mentionsThinking reports whether a 400 error detail refers to a thinking
+// or reasoning request parameter.
+func mentionsThinking(detail string) bool {
+	return strings.Contains(detail, "thinking") || strings.Contains(detail, "reasoning")
+}
+
+// sentEffort returns the thinking effort actually sent in request body
+// sent: an explicit effort level (top-level or nested under reasoning),
+// "off" when another field disabled thinking, or "" when none was sent.
+func sentEffort(sent map[string]any) string {
+	if e, _ := sent["reasoning_effort"].(string); e != "" {
+		return e
+	}
+	if r, _ := sent["reasoning"].(map[string]any); r != nil {
+		if e, _ := r["effort"].(string); e != "" {
+			return e
+		}
+		if on, ok := r["enabled"].(bool); ok && !on {
+			return ThinkOff
+		}
+	}
+	if t, _ := sent["thinking"].(map[string]any); t != nil {
+		if t["type"] == "disabled" || t["type"] == "between_tools" {
+			return ThinkOff
+		}
+	}
+	if on, ok := sent["enable_thinking"].(bool); ok && !on {
+		return ThinkOff
+	}
+	return ""
 }
 
 // claudeThinkingOff rewrites thinking off (the preset's or ThinkOff) for

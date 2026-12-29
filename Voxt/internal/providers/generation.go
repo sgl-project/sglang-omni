@@ -48,6 +48,9 @@ func Capabilities(id, model string) GenCaps {
 	}
 	c := GenCaps{MaxOutputTokens: true, Temperature: true, TopP: true, Stop: true, ExtraBody: true}
 	var toggle, effort, budget bool
+	if llm.IsCustom(id) {
+		id = llm.Custom // an added custom server's are Custom's
+	}
 	switch id {
 	case "openai", llm.Custom:
 		effort, c.Logprobs, c.ResponseFormat, c.Verbosity = true, true, true, true
@@ -84,8 +87,11 @@ func Capabilities(id, model string) GenCaps {
 			c.Efforts = []string{"low", "high"}
 		}
 		return c
-	case "openrouter", "xai", "moonshot":
+	case "openrouter", "moonshot":
 		effort, budget, c.Penalties, c.Logprobs, c.ResponseFormat = true, true, true, true, true
+		c.Efforts = effortsOpenAI
+	case "xai":
+		effort, c.Penalties, c.Logprobs, c.ResponseFormat = true, true, true, true
 		c.Efforts = effortsOpenAI
 	case "minimax":
 		c.Penalties, c.ResponseFormat = true, true
@@ -114,7 +120,7 @@ func Generation(g settings.Generation) llm.Generation {
 		RepetitionPenalty: g.RepetitionPenalty, Logprobs: g.Logprobs, TopLogprobs: g.TopLogprobs,
 		ResponseFormat: g.ResponseFormat, Verbosity: g.Verbosity, KeepAlive: g.KeepAlive, IncludeUsage: g.IncludeUsage,
 		Thinking: llm.Thinking{Mode: g.Thinking, Effort: g.ThinkingEffort, Budget: g.ThinkingBudget}, ThinkOffUnder: g.ThinkingOffUnder,
-		PromptCache: g.PromptCache,
+		PromptCache: g.PromptCache, OutputPerInput: max(g.OutputCapRatio, 0), WarmUp: g.WarmUp,
 	}
 	out.JSONSchema, _ = jsonObject(g.JSONSchema)
 	out.ExtraBody, _ = jsonObject(g.ExtraBodyJSON)

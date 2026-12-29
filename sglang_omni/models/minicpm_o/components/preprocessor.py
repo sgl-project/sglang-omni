@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import re
 import threading
 from collections.abc import Mapping
@@ -12,7 +13,10 @@ import numpy.typing as npt
 import torch
 from transformers import AutoProcessor, AutoTokenizer, ProcessorMixin
 
-from sglang_omni.models.minicpm_o.components.image_processing import CUDAImageProcessor
+from sglang_omni.models.minicpm_o.components.image_processing import (
+    CUDAImageProcessor,
+    MetadataOnlyImageProcessor,
+)
 from sglang_omni.models.minicpm_o.payload_types import (
     AudioEncoderInputs,
     ImageEncoderInputs,
@@ -25,12 +29,14 @@ from sglang_omni.models.minicpm_o.prompt_frontend import (
     IMAGE_PLACEHOLDER as IMAGE_PLACEHOLDER,
 )
 from sglang_omni.models.minicpm_o.prompt_frontend import (
+    FrameSize,
     RenderedChat,
     first_batch_item,
     has_inline_media,
     messages_with_media_placeholders,
     normalize_message_contents,
     render_ordered_chat,
+    video_frame_sizes,
     video_to_images,
 )
 from sglang_omni.models.minicpm_o.routing import should_generate_audio_output
@@ -52,10 +58,12 @@ from sglang_omni.preprocessing.resource_connector import (
     resource_connector_scope,
 )
 from sglang_omni.preprocessing.video import (
+    check_caller_video_budget,
     compute_video_cache_key,
     ensure_video_list_async,
 )
 from sglang_omni.proto import StagePayload
+from sglang_omni.scheduling.stage_cache import StageOutputCache
 
 TTS_READ_PROMPT_EN = "Please read the following text out loud in English: "
 TTS_READ_PROMPT_ZH = "请用中文朗读以下文本: "
@@ -79,6 +87,46 @@ def is_chinese(text: str) -> bool:
     return bool(re.search(r"[\u4e00-\u9fff]", text))
 
 
+def processor_overrides_from_metadata(
+    metadata: Mapping[str, object], *, downsample_mode: str
+) -> dict[str, object]:
+    """Validate per-request vLLM-style mm_processor_kwargs overrides."""
+    raw_kwargs = metadata.get("mm_processor_kwargs")
+    if raw_kwargs is None:
+        return {}
+    else:
+        pass
+    if not isinstance(raw_kwargs, Mapping):
+        raise ValueError("mm_processor_kwargs must be a mapping")
+    else:
+        pass
+    overrides: dict[str, object] = {}
+    for key, value in raw_kwargs.items():
+        if key == "downsample_mode":
+            if value != downsample_mode:
+                raise ValueError(
+                    f"mm_processor_kwargs downsample_mode {value!r} does not match "
+                    f"the served downsample_mode {downsample_mode!r}"
+                )
+            else:
+                pass
+        elif key == "max_slice_nums":
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(
+                    "mm_processor_kwargs max_slice_nums must be a positive integer"
+                )
+            else:
+                overrides["max_slice_nums"] = value
+        elif key == "use_image_id":
+            if not isinstance(value, bool):
+                raise ValueError("mm_processor_kwargs use_image_id must be a boolean")
+            else:
+                overrides["use_image_id"] = value
+        else:
+            raise ValueError(f"Unsupported mm_processor_kwargs key: {key!r}")
+    return overrides
+
+
 def tts_read_prompt(text: str, language: str | None) -> str:
     if language in (None, "Auto"):
         language = "Chinese" if is_chinese(text) else "English"
@@ -88,6 +136,12 @@ def tts_read_prompt(text: str, language: str | None) -> str:
 
 
 class MiniCPMOPreprocessor:
+    # Shared with the image encoder stage, so a warm request can skip pixel work.
+    image_cache: StageOutputCache[dict[str, torch.Tensor]] | None = None
+    # Partially constructed instances (tests build them without __init__) keep the
+    # checkpoint default.
+    downsample_mode = "16x"
+
     def __init__(
         self,
         model_path: str,
@@ -95,9 +149,18 @@ class MiniCPMOPreprocessor:
         speech_enabled: bool = False,
         device: torch.device = torch.device("cpu"),
         video_decode_threads: int,
+        downsample_mode: str = "16x",
+        image_cache: StageOutputCache[dict[str, torch.Tensor]] | None = None,
     ) -> None:
+        if downsample_mode not in ("16x", "4x"):
+            raise ValueError(
+                f"downsample_mode must be '16x' or '4x', got {downsample_mode!r}"
+            )
+        else:
+            pass
         local_model_directory = str(resolve_model_path(model_path))
         self.video_decode_threads = video_decode_threads
+        self.downsample_mode = downsample_mode
         self.tokenizer = AutoTokenizer.from_pretrained(
             local_model_directory, trust_remote_code=True
         )
@@ -109,6 +172,7 @@ class MiniCPMOPreprocessor:
         )
         self.speech_enabled: bool = speech_enabled
         self.device: torch.device = device
+        self.image_cache = image_cache
 
     def speech_to_text_inputs(
         self, payload: StagePayload, inputs: Mapping[str, object]
@@ -152,6 +216,14 @@ class MiniCPMOPreprocessor:
                     self._processor = processor  # noqa: leading-underscore
                     return processor
 
+    def processor_without_pixels(self) -> ProcessorMixin:
+        """Copy the processor so a cache hit never builds the pixel values."""
+        processor = copy.copy(self.processor)
+        processor.process_image = MetadataOnlyImageProcessor(
+            self.processor.image_processor
+        )
+        return processor
+
     async def __call__(self, payload: StagePayload) -> StagePayload:
         connection = ResourceHTTPConnection()
         resource_connector = MultiModalResourceConnector(connection=connection)
@@ -165,6 +237,9 @@ class MiniCPMOPreprocessor:
         inputs = payload.request.inputs
         params = payload.request.params or {}
         metadata = payload.request.metadata or {}
+        processor_overrides = processor_overrides_from_metadata(
+            metadata, downsample_mode=self.downsample_mode
+        )
         known_tts_text = None
         if metadata.get("task") == "tts":
             known_tts_text = inputs["text"] if isinstance(inputs, Mapping) else inputs
@@ -311,6 +386,7 @@ class MiniCPMOPreprocessor:
                 audio_turn_indices=audio_turn_indices,
                 has_inline_video=has_inline_video,
                 rendered_chat=rendered_chat,
+                processor_overrides=processor_overrides,
             )
         else:
             pass
@@ -325,7 +401,9 @@ class MiniCPMOPreprocessor:
             input_ids = torch.tensor(messages, dtype=torch.long)
         else:
             prompt_text = self.render_chat_template(
-                messages, use_tts_template=self.should_use_tts_template(payload)
+                messages,
+                use_tts_template=self.should_use_tts_template(payload),
+                enable_thinking=bool(params.get("enable_thinking", False)),
             )
             encoded = self.tokenizer(prompt_text, return_tensors="pt")
             input_ids = encoded["input_ids"][0].to(dtype=torch.long)
@@ -372,7 +450,11 @@ class MiniCPMOPreprocessor:
         return payload
 
     def render_chat_template(
-        self, messages: object, *, use_tts_template: bool = False
+        self,
+        messages: object,
+        *,
+        use_tts_template: bool = False,
+        enable_thinking: bool = False,
     ) -> str:
         if isinstance(messages, str):
             return messages
@@ -384,7 +466,7 @@ class MiniCPMOPreprocessor:
             add_generation_prompt=True,
             tokenize=False,
             use_tts_template=use_tts_template,
-            enable_thinking=False,
+            enable_thinking=enable_thinking,
         )
 
     async def preprocess_multimodal(
@@ -400,6 +482,7 @@ class MiniCPMOPreprocessor:
         audio_turn_indices: list[int] | None = None,
         has_inline_video: bool = False,
         rendered_chat: RenderedChat | None = None,
+        processor_overrides: Mapping[str, object] | None = None,
     ) -> StagePayload:
         images = (
             list(rendered_chat.images)
@@ -407,6 +490,11 @@ class MiniCPMOPreprocessor:
             else await ensure_image_list_async(raw_images)
         )
         if raw_videos:
+            check_caller_video_budget(
+                max_frames=video_options.video_max_frames,
+                min_pixels=video_options.video_min_pixels,
+                total_pixels=video_options.video_total_pixels,
+            )
             # note (AkazaAkane): top-level videos without audio retain the existing input policy.
             videos, _, _ = await ensure_video_list_async(
                 raw_videos,
@@ -431,7 +519,61 @@ class MiniCPMOPreprocessor:
             max_pixels=video_options.video_max_pixels,
             total_pixels=video_options.video_total_pixels,
         )
-        video_images = [frame for video in videos for frame in video_to_images(video)]
+        if (images and image_cache_key is None) or (videos and video_cache_key is None):
+            image_cache_key = None
+        else:
+            cache_keys = [
+                cache_key
+                for cache_key in (image_cache_key, video_cache_key)
+                if cache_key
+            ]
+            image_cache_key = "|".join(cache_keys) if cache_keys else None
+        # note (Yuhao Chen): slicing policy changes cached embeddings for identical pixels.
+        processor_video_options = (
+            {"max_slice_nums": 1, "use_image_id": False}
+            if raw_videos or has_inline_video
+            else {}
+        )
+        if processor_overrides:
+            processor_video_options = {
+                **processor_video_options,
+                **processor_overrides,
+            }
+        else:
+            pass
+        if image_cache_key is not None:
+            image_processing_policy = (
+                "video-v1" if raw_videos or has_inline_video else "default-v1"
+            ) + f"|downsample={self.downsample_mode}"
+            if processor_overrides:
+                override_tag = "&".join(
+                    f"{key}={processor_overrides[key]}"
+                    for key in sorted(processor_overrides)
+                )
+                image_processing_policy = (
+                    f"{image_processing_policy}|mm_kwargs={override_tag}"
+                )
+            else:
+                pass
+            image_cache_key = f"{image_cache_key}|policy={image_processing_policy}"
+        else:
+            pass
+        cached_value = (
+            self.image_cache.get(image_cache_key)
+            if self.image_cache is not None and image_cache_key is not None
+            else None
+        )
+        cached_image_output = cached_value if isinstance(cached_value, dict) else None
+        if cached_image_output is not None:
+            video_images = [
+                FrameSize(width=frame_width, height=frame_height)
+                for video in videos
+                for frame_width, frame_height in video_frame_sizes(video)
+            ]
+        else:
+            video_images = [
+                frame for video in videos for frame in video_to_images(video)
+            ]
         images.extend(video_images)
         audios = (
             list(rendered_chat.audios)
@@ -443,24 +585,6 @@ class MiniCPMOPreprocessor:
             audio_cache_key = (
                 f"{audio_cache_key}|parts={audio_turn_indices}|segments=v1"
             )
-        else:
-            pass
-
-        cache_keys = [
-            cache_key for cache_key in (image_cache_key, video_cache_key) if cache_key
-        ]
-        image_cache_key = "|".join(cache_keys) if cache_keys else None
-        # note (Yuhao Chen): slicing policy changes cached embeddings for identical pixels.
-        processor_video_options = (
-            {"max_slice_nums": 1, "use_image_id": False}
-            if raw_videos or has_inline_video
-            else {}
-        )
-        if image_cache_key is not None:
-            image_processing_policy = (
-                "video-v1" if processor_video_options else "default-v1"
-            )
-            image_cache_key = f"{image_cache_key}|policy={image_processing_policy}"
         else:
             pass
 
@@ -477,14 +601,23 @@ class MiniCPMOPreprocessor:
         prompt_text = self.render_chat_template(
             messages,
             use_tts_template=bool(audios) or self.should_use_tts_template(payload),
+            enable_thinking=bool(
+                (payload.request.params or {}).get("enable_thinking", False)
+            ),
         )
 
         # Note (Akazaakane): Independent extraction matches per-segment placeholder rounding.
-        processed = self.processor(
+        processor = (
+            self.processor_without_pixels()
+            if cached_image_output is not None
+            else self.processor
+        )
+        processed = processor(
             prompt_text,
             images=[images] if images else None,
             audios=[audios] if audios else None,
             return_tensors="pt",
+            downsample_mode=self.downsample_mode,
             **processor_video_options,
         )
 
@@ -495,24 +628,31 @@ class MiniCPMOPreprocessor:
         encoder_inputs: dict[str, ImageEncoderInputs | AudioEncoderInputs] = {}
         if images:
             image_bound = first_batch_item(processed["image_bound"])
-            # note (MayDomine): slice order must match the placeholder bound order.
-            pixel_values = [
-                slice_tensor
-                for per_image in processed["pixel_values"][0]
-                for slice_tensor in (
-                    per_image if isinstance(per_image, list) else [per_image]
-                )
-            ]
-            target_image_sizes = first_batch_item(processed["tgt_sizes"])
             modality_inputs["image"] = {
                 "bounds": image_bound,
                 "cache_key": image_cache_key,
             }
-            encoder_inputs["image_encoder"] = {
-                "pixel_values": pixel_values,
-                "tgt_sizes": target_image_sizes,
-                "cache_key": image_cache_key,
-            }
+            if cached_image_output is not None:
+                encoder_inputs["image_encoder"] = {
+                    "_active": True,
+                    "cache_key": image_cache_key,
+                    "cached_result": cached_image_output,
+                }
+            else:
+                # note (MayDomine): slice order must match the placeholder bound order.
+                pixel_values = [
+                    slice_tensor
+                    for per_image in processed["pixel_values"][0]
+                    for slice_tensor in (
+                        per_image if isinstance(per_image, list) else [per_image]
+                    )
+                ]
+                target_image_sizes = first_batch_item(processed["tgt_sizes"])
+                encoder_inputs["image_encoder"] = {
+                    "pixel_values": pixel_values,
+                    "tgt_sizes": target_image_sizes,
+                    "cache_key": image_cache_key,
+                }
         else:
             pass
         if audios:
@@ -554,6 +694,7 @@ class MiniCPMOPreprocessor:
             "video_min_pixels",
             "video_max_pixels",
             "video_total_pixels",
+            "mm_processor_kwargs",
         ):
             payload.request.metadata.pop(metadata_field, None)
         return payload

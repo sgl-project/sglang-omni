@@ -16,7 +16,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeGuard
 
 import torch
-from sglang.srt.managers.schedule_batch import MultimodalDataItem, MultimodalInputFormat
+from sglang.srt.managers.schedule_batch import MultimodalDataItem
+from sglang.srt.multimodal.modality import MultimodalInputFormat
 from transformers.models.whisper.feature_extraction_whisper import (
     WhisperFeatureExtractor,
 )
@@ -165,6 +166,9 @@ class WhisperPreLMEncoderService(
             max_bytes=self._cache_max_bytes,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
             cache_device="cpu",
             pin_memory=self._pin_host_memory,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+            name="pre_lm_audio_embeddings",
+            counter_source=self.stats,
+            can_clear=self.can_clear_cache,
         )
         self.pin_failures = 0
         self.prewarm_s = 0.0

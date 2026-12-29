@@ -44,7 +44,7 @@ PYPROJECT="${REPO_ROOT}/pyproject.toml"
 PYPROJECT_CPU="${REPO_ROOT}/pyproject_cpu.toml"
 
 
-SGLANG_VERIFIED_VERSION="v0.5.23"
+SGLANG_VERIFIED_VERSION="v1.0.0"
 
 [[ -f "${PYPROJECT_CPU}" ]] || { echo "ERROR: ${PYPROJECT_CPU} not found" >&2; exit 1; }
 
@@ -230,12 +230,17 @@ else
   echo "  [warn] sgl-omni not on PATH (check the env's bin dir)"
 fi
 
-# SGLang is installed separately from source for CPU, so report whether it is
-# importable at all.
-if "${PYBIN}" -c "import sglang" >/dev/null 2>&1; then
-  echo "  [ok] sglang is importable"
+# SGLang is installed separately from source for CPU, so report which version
+# is importable, if any.
+SGLANG_INSTALLED_VERSION="$("${PYBIN}" -c "import sglang; print(sglang.__version__)" 2>/dev/null || true)"
+if [[ "v${SGLANG_INSTALLED_VERSION}" == "${SGLANG_VERIFIED_VERSION}" ]]; then
+  echo "  [ok] sglang ${SGLANG_INSTALLED_VERSION} is importable"
 else
-  echo "  [warn] sglang is NOT installed — it is intentionally not a dependency here."
+  if [[ -n "${SGLANG_INSTALLED_VERSION}" ]]; then
+    echo "  [warn] sglang ${SGLANG_INSTALLED_VERSION} is installed; this sglang-omni needs ${SGLANG_VERIFIED_VERSION}."
+  else
+    echo "  [warn] sglang is NOT installed — it is intentionally not a dependency here."
+  fi
   echo "         Build the CPU SGLang from source (${SGLANG_VERIFIED_VERSION}):"
   echo "           git clone https://github.com/sgl-project/sglang && cd sglang"
   echo "           git checkout ${SGLANG_VERIFIED_VERSION}"

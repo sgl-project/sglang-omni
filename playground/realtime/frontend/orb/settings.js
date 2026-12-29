@@ -36,11 +36,19 @@ const SAMPLING_FIELDS = [
 // Note (ruoyu): the cascade maps max_new_tokens_per_unit to the chat completion's max_tokens, so on a turn-based backend it bounds the whole reply, not one unit.
 const TURN_BASED_LABELS = { max_new_tokens_per_unit: "Reply token limit" };
 const INTEGER_FIELDS = new Set(["top_k", "force_listen_count", "max_new_tokens_per_unit", "max_new_tokens", "repetition_window_size", "talker_top_k", "talker_max_new_tokens", "audio_top_k", "seed"]);
+const BOOLEAN_SAMPLING_FIELDS = { strict_unit: "Strict unit", log_prob: "Decision probability", speak_first: "Speak first" };
+const ENUM_SAMPLING_FIELDS = {
+  duplex_protocol: { label: "Duplex protocol", options: ["chat", "fc"] },
+  listen_speak_decision_mode: { label: "Listen/speak decision", options: ["legacy", "binary"] },
+  tts_pad_protocol: { label: "TTS pad protocol", options: ["legacy", "revised"] },
+};
 const TURN_TYPE_LABELS = { server_vad: "Silence ends the turn (server VAD)", semantic_vad: "End-of-turn model (semantic VAD)" };
 const EAGERNESS_LEVELS = ["low", "medium", "high"];
 // Note (ruoyu): the VAD node's own default in sglang_omni/models/vad/node.py. A profile that runs its vad stage with a shorter
 // pause for an end-of-turn model (base-clone: 160 ms) would otherwise cut a bare server_vad pick at every short pause.
 const SERVER_VAD_SILENCE_MS = 800;
+// Note (wenyao): Match MinimumSpeechDurationMs in sglang_omni/audio/segmentation.py.
+const MAX_MIN_SPEECH_MS = 1000;
 
 // Float32 mono samples at 16 kHz -> the {media_type, data} WAV the server accepts.
 function referenceWav(samples) {
@@ -109,7 +117,7 @@ export class Settings {
   }
 
   defaults() {
-    return { presetId: "", prompt: this.defaultInstructions, voice: { source: "default" }, voiceName: "", output: "audio", mic: "", sampling: {}, sliceNums: "", turn: { type: "", silenceMs: "", eagerness: "" } };
+    return { presetId: "", prompt: this.defaultInstructions, voice: { source: "default" }, voiceName: "", output: "audio", mic: "", sampling: {}, sliceNums: "", stackFrames: "", turn: { type: "", silenceMs: "", eagerness: "", threshold: "", minSpeechMs: "" } };
   }
 
   save() {
@@ -183,6 +191,8 @@ export class Settings {
   get samplingFields() {
     const turnBased = Boolean(this.capabilities && this.capabilities.interaction === "turn_based");
     return this.samplingKeys.filter((key) => key !== "greedy").map((key) => {
+      if (key in ENUM_SAMPLING_FIELDS) return { key, ...ENUM_SAMPLING_FIELDS[key], type: "enum" };
+      if (key in BOOLEAN_SAMPLING_FIELDS) return { key, label: BOOLEAN_SAMPLING_FIELDS[key], type: "boolean" };
       const field = SAMPLING_FIELDS.find((known) => known.key === key) || { key, label: key, step: "any" };
       return turnBased && key in TURN_BASED_LABELS ? { ...field, label: TURN_BASED_LABELS[key] } : field;
     });
@@ -216,13 +226,17 @@ export class Settings {
   }
 
   turnDetection() {
-    const { type, silenceMs, eagerness } = this.state.turn;
-    if (!this.turnTypes.includes(type)) return null;
-    const detection = { type };
+    const { type, silenceMs, eagerness, threshold, minSpeechMs } = this.state.turn;
+    if (!this.turnTypes.length) return undefined;
+    const detection = this.turnTypes.includes(type) ? { type } : {};
     const silenceDurationMs = parseInt(silenceMs, 10);
-    if (type === "server_vad" && Number.isFinite(silenceDurationMs)) detection.silence_duration_ms = silenceDurationMs;
-    if (type === "semantic_vad" && EAGERNESS_LEVELS.includes(eagerness)) detection.eagerness = eagerness;
-    return detection;
+    if (detection.type === "server_vad" && Number.isFinite(silenceDurationMs)) detection.silence_duration_ms = silenceDurationMs;
+    if (detection.type === "semantic_vad" && EAGERNESS_LEVELS.includes(eagerness)) detection.eagerness = eagerness;
+    const speechThreshold = parseFloat(threshold);
+    if (Number.isFinite(speechThreshold)) detection.threshold = speechThreshold;
+    const minSpeechDurationMs = parseInt(minSpeechMs, 10);
+    if (Number.isFinite(minSpeechDurationMs)) detection.min_speech_duration_ms = minSpeechDurationMs;
+    return Object.keys(detection).length ? detection : undefined;
   }
 
   // What the next session sends: instructions, output modalities, turn detection and session.sglang.
@@ -230,11 +244,15 @@ export class Settings {
     const extension = {};
     const sampling = {};
     if (this.samplingKeys.includes("greedy") && this.state.sampling.greedy) sampling.greedy = true;
-    for (const { key } of this.samplingFields) {
+    for (const { key, type, options } of this.samplingFields) {
       const raw = this.state.sampling[key];
       if (raw === undefined || raw === "") continue;
-      const value = INTEGER_FIELDS.has(key) ? parseInt(raw, 10) : parseFloat(raw);
-      if (Number.isFinite(value)) sampling[key] = value;
+      if (type === "boolean") sampling[key] = Boolean(raw);
+      else if (options) sampling[key] = String(raw);
+      else {
+        const value = INTEGER_FIELDS.has(key) ? parseInt(raw, 10) : parseFloat(raw);
+        if (Number.isFinite(value)) sampling[key] = value;
+      }
     }
     if (Object.keys(sampling).length) extension.sampling = sampling;
     if (this.voiceNames.includes(this.state.voiceName)) extension.voice = this.state.voiceName;
@@ -242,6 +260,7 @@ export class Settings {
     if (voice) extension.reference_audio = referenceWav(decodeFloat32(voice.data));
     const image = this.capabilities && this.capabilities.input_image_format;
     if (image && this.state.sliceNums) extension.max_slice_nums = Math.min(parseInt(this.state.sliceNums, 10), image.max_slice_nums || 1);
+    if (image && this.state.stackFrames && image.max_stack_frames > 1) extension.stack_frames = Math.min(parseInt(this.state.stackFrames, 10), image.max_stack_frames);
     const textOnly = this.offersTextOnly && this.state.output === "text" && this.capabilities && (this.capabilities.output_modalities || []).includes("text");
     return {
       instructions: this.editableInstructions ? (this.state.prompt || "").trim() : "",
@@ -304,24 +323,51 @@ export class Settings {
     ui.setSilence.value = this.state.turn.silenceMs;
     ui.eagernessRow.hidden = turnType !== "semantic_vad";
     ui.setEagerness.value = this.state.turn.eagerness;
+    ui.setThreshold.value = this.state.turn.threshold ?? "";
+    ui.setMinSpeech.value = this.state.turn.minSpeechMs ?? "";
     const image = this.capabilities && this.capabilities.input_image_format;
     ui.sliceRow.hidden = !image || !(image.max_slice_nums > 1);
     if (image) {
       ui.setSlices.replaceChildren(new Option("Server default", ""), ...Array.from({ length: image.max_slice_nums || 1 }, (_, index) => new Option(index === 0 ? "1 (fastest)" : String(index + 1), String(index + 1))));
       ui.setSlices.value = this.state.sliceNums || "";
     }
+    // High refresh: N frames per second, the first seen as is and the rest as one stacked frame.
+    ui.stackRow.hidden = !image || !(image.max_stack_frames > 1);
+    // The server takes high refresh only up to camera detail max_stack_slice_nums, so each control greys out the other's choices that cannot go with it.
+    // Server default stands for the deployment's default_max_slice_nums, which can be above that limit too.
+    const stackSliceLimit = (image && image.max_stack_slice_nums) || 1;
+    if (image) {
+      ui.setStack.replaceChildren(new Option("1 (off)", ""), ...Array.from({ length: Math.max((image.max_stack_frames || 1) - 1, 0) }, (_, index) => new Option(String(index + 2), String(index + 2))));
+      ui.setStack.value = this.state.stackFrames || "";
+      const stackingChosen = !ui.stackRow.hidden && Boolean(this.state.stackFrames);
+      const sliceCount = (value) => (value ? Math.min(parseInt(value, 10), image.max_slice_nums || 1) : image.default_max_slice_nums || 1);
+      for (const option of ui.setSlices.options) option.disabled = stackingChosen && sliceCount(option.value) > stackSliceLimit;
+      for (const option of ui.setStack.options) option.disabled = sliceCount(this.state.sliceNums) > stackSliceLimit && option.value !== "";
+    }
+    ui.stackHint.hidden = ui.stackRow.hidden || ui.sliceRow.hidden || stackSliceLimit >= image.max_slice_nums;
+    ui.stackHint.textContent = `More than 1 camera frame per second needs camera detail ${stackSliceLimit} or lower.`;
     ui.greedyRow.hidden = !this.samplingKeys.includes("greedy");
     ui.setGreedy.checked = Boolean(this.state.sampling.greedy);
     ui.samplingFields.replaceChildren(...this.samplingFields.map((field) => {
       const label = document.createElement("label");
       label.className = "field inline";
-      const input = Object.assign(document.createElement("input"), { type: "number", name: field.key, step: field.step, placeholder: DEFAULT_PLACEHOLDER, value: this.state.sampling[field.key] ?? "" });
-      if (field.min !== undefined) input.min = field.min;
-      if (field.max !== undefined) input.max = field.max;
+      let input;
+      if (field.type === "boolean") {
+        input = Object.assign(document.createElement("input"), { type: "checkbox", name: field.key, checked: Boolean(this.state.sampling[field.key]) });
+      } else if (field.type === "enum") {
+        input = document.createElement("select");
+        input.name = field.key;
+        input.append(new Option(DEFAULT_PLACEHOLDER, ""), ...field.options.map((value) => new Option(value, value)));
+        input.value = this.state.sampling[field.key] ?? "";
+      } else {
+        input = Object.assign(document.createElement("input"), { type: "number", name: field.key, step: field.step, placeholder: DEFAULT_PLACEHOLDER, value: this.state.sampling[field.key] ?? "" });
+        if (field.min !== undefined) input.min = field.min;
+        if (field.max !== undefined) input.max = field.max;
+      }
       label.append(Object.assign(document.createElement("span"), { textContent: field.label }), input);
       return label;
     }));
-    ui.advanced.hidden = !this.samplingKeys.length && ui.sliceRow.hidden;
+    ui.advanced.hidden = !this.samplingKeys.length && ui.sliceRow.hidden && ui.stackRow.hidden;
     this.refreshDevices().catch(() => {});
     this.lock(this.locked);
   }
@@ -382,13 +428,29 @@ export class Settings {
     });
     ui.setSilence.addEventListener("input", () => { this.state.turn.silenceMs = ui.setSilence.value; this.save(); });
     ui.setEagerness.addEventListener("change", () => { this.state.turn.eagerness = ui.setEagerness.value; this.save(); });
-    ui.setSlices.addEventListener("change", () => { this.state.sliceNums = ui.setSlices.value; this.save(); });
-    ui.setGreedy.addEventListener("change", () => { this.state.sampling.greedy = ui.setGreedy.checked; this.save(); });
-    ui.samplingFields.addEventListener("input", (event) => {
-      if (!event.target.name) return;
-      this.state.sampling[event.target.name] = event.target.value;
+    ui.setThreshold.addEventListener("input", () => {
+      const threshold = parseFloat(ui.setThreshold.value);
+      this.state.turn.threshold = Number.isFinite(threshold) ? String(Math.min(Math.max(threshold, 0), 1)) : "";
       this.save();
     });
+    ui.setThreshold.addEventListener("change", () => { ui.setThreshold.value = this.state.turn.threshold; });
+    ui.setMinSpeech.addEventListener("input", () => {
+      const minSpeechMs = Math.round(parseFloat(ui.setMinSpeech.value));
+      this.state.turn.minSpeechMs = Number.isFinite(minSpeechMs) ? String(Math.min(Math.max(minSpeechMs, 0), MAX_MIN_SPEECH_MS)) : "";
+      this.save();
+    });
+    ui.setMinSpeech.addEventListener("change", () => { ui.setMinSpeech.value = this.state.turn.minSpeechMs; });
+    ui.setSlices.addEventListener("change", () => { this.state.sliceNums = ui.setSlices.value; this.save(); this.render(); });
+    ui.setStack.addEventListener("change", () => { this.state.stackFrames = ui.setStack.value; this.save(); this.render(); });
+    ui.setGreedy.addEventListener("change", () => { this.state.sampling.greedy = ui.setGreedy.checked; this.save(); });
+    const updateSampling = (event) => {
+      if (!event.target.name) return;
+      const field = this.samplingFields.find((known) => known.key === event.target.name);
+      this.state.sampling[event.target.name] = field && field.type === "boolean" ? Boolean(event.target.checked) : event.target.value;
+      this.save();
+    };
+    ui.samplingFields.addEventListener("input", updateSampling);
+    ui.samplingFields.addEventListener("change", updateSampling);
     ui.settingsReset.addEventListener("click", async () => {
       this.state = this.defaults();
       if (this.presets.length) await this.applyPreset(this.presets[0].key);

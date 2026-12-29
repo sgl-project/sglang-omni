@@ -30,7 +30,7 @@ SAMPLES_PER_PATCH = HOP_SIZE * PATCH_SIZE
 
 
 class PaddingSensitiveSpeaker:
-    """Padding-sensitive speaker stub; accepts but ignores ``audio_lengths``."""
+    """Padding-sensitive speaker stub; accepts but ignores audio_lengths."""
 
     max_audio_seconds = 0.0
     sample_rate = 48000
@@ -507,7 +507,7 @@ def test_no_cropping_when_encoder_has_no_duration_cap() -> None:
 
 
 def test_cropping_limit_uses_the_encoders_own_sample_rate() -> None:
-    """`_crop_audio` measures against the encoder's rate, not the codec's."""
+    """_crop_audio measures against the encoder's rate, not the codec's."""
     codec = cropping_codec()
     codec.speaker.sample_rate = 16000
     codec.speaker.max_audio_seconds = 10.0

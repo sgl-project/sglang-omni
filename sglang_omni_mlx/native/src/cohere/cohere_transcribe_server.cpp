@@ -8,18 +8,21 @@
 //   cohere_transcribe_server --supervised --model-kind cohere_transcribe
 //     --model-directory DIR
 //
-// Request fields beside the audio: language (an ISO code or an English name),
-// use_punctuation, max_new_tokens, temperature, chunk_duration,
-// min_chunk_duration, stream and include_generation_metadata. With
-// vad_model_directory (a Silero VAD checkpoint), long audio is cut at speech
-// by vad_threshold, vad_min_speech_ms, vad_min_silence_ms, vad_speech_pad_ms,
-// vad_merge_gap_seconds and vad_max_chunk_seconds, all required then.
+// Request fields beside the audio: language (an ISO code, region suffix
+// ignored, or an English name; English without it), use_punctuation,
+// max_new_tokens, temperature, chunk_duration, min_chunk_duration, stream and
+// include_generation_metadata. Without chunk_duration, audio past 35 s is cut
+// into chunks of at most 35 s. With vad_model_directory (a Silero VAD
+// checkpoint), long audio is cut at speech by vad_threshold, vad_min_speech_ms,
+// vad_min_silence_ms, vad_speech_pad_ms, vad_merge_gap_seconds and
+// vad_max_chunk_seconds, all required then.
 #include <cmath>
 #include <memory>
 #include <stdexcept>
 
 #include "cohere/cohere_transcriber.h"
 #include "common/asr_service.h"
+#include "common/cohere_language.h"
 #include "silero_vad/speech_segments.h"
 
 namespace {
@@ -33,8 +36,12 @@ public:
   Prepare(std::vector<float> samples,
           const asr_service::FormFields &form) const override {
     cohere_transcribe::CohereOptions options;
-    options.language =
-        asr_service::TextField(form, "language").value_or(options.language);
+    const std::optional<std::string> language =
+        asr_service::TextField(form, "language");
+    if (language.has_value() && !language->empty()) {
+      options.language = omni_common::CohereLanguageCode(*language);
+    } else {
+    }
     const auto use_punctuation =
         asr_service::TextField(form, "use_punctuation");
     if (use_punctuation.has_value()) {
@@ -52,13 +59,13 @@ public:
     } else {
     }
     options.chunk_duration_seconds =
-        asr_service::NumberField(form, "chunk_duration")
-            .value_or(options.chunk_duration_seconds);
+        asr_service::NumberField(form, "chunk_duration");
     options.min_chunk_duration_seconds =
         asr_service::NumberField(form, "min_chunk_duration")
             .value_or(options.min_chunk_duration_seconds);
-    if (!std::isfinite(options.chunk_duration_seconds) ||
-        options.chunk_duration_seconds <= 0 ||
+    if ((options.chunk_duration_seconds.has_value() &&
+         (!std::isfinite(*options.chunk_duration_seconds) ||
+          *options.chunk_duration_seconds <= 0)) ||
         !std::isfinite(options.min_chunk_duration_seconds) ||
         options.min_chunk_duration_seconds < 0) {
       throw std::invalid_argument(

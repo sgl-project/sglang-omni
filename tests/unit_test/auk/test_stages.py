@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Batched stage hand-offs and checkpoint sampling recipes."""
 
+from contextlib import nullcontext
 from types import ModuleType
 from typing import Literal
 from unittest.mock import Mock
@@ -19,6 +20,7 @@ from sglang_omni.models.auk.batch_compute import (
 )
 from sglang_omni.models.auk.hf_config import AuKRuntimeConfig
 from sglang_omni.models.auk.payload_types import AuKState
+from sglang_omni.models.auk.runtime import warmup_flow
 from sglang_omni.models.auk.stages import create_auk_engine_executor
 from sglang_omni.models.auk.vae import BigVGANFlowVAE
 from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
@@ -281,6 +283,35 @@ def test_the_step_graph_is_skipped_where_the_platform_records_none(stages, monke
     assert "step_graph" not in flow.sample_batch.call_args.kwargs
 
 
+@pytest.mark.parametrize("graph_survives_remap", [True, False])
+def test_offload_captures_the_step_graph_only_where_it_survives_a_remap(
+    stages: ModuleType, monkeypatch: pytest.MonkeyPatch, graph_survives_remap: bool
+) -> None:
+    """Replaying the DiT graph after offload swapped its weights back crashed on XPU."""
+    monkeypatch.setattr(
+        stages.current_platform,
+        "supports_graph_replay_after_memory_remap",
+        lambda: graph_survives_remap,
+        raising=False,
+    )
+    build_step_graph_runner = Mock(return_value=None)
+    monkeypatch.setattr(stages, "build_step_graph_runner", build_step_graph_runner)
+    monkeypatch.setattr(stages, "load_flow", lambda *args, **kwargs: stub_flow())
+    monkeypatch.setattr(stages, "warmup_flow", Mock())
+    monkeypatch.setattr(stages, "get_coordinator", Mock())
+    monkeypatch.setattr(
+        stages, "torch_memory_saver", Mock(region=lambda **kwargs: nullcontext())
+    )
+    monkeypatch.setattr(stages, "checkpoint_identity", Mock(return_value={}))
+    monkeypatch.setattr(stages, "resolve_weight_file", Mock(return_value="stub"))
+
+    create_auk_engine_executor(
+        "stub", device="cpu", enable_dit_cuda_graph=True, enable_serial_offload=True
+    )
+
+    assert build_step_graph_runner.called is graph_survives_remap
+
+
 def test_the_step_graph_is_refused_without_the_attention_bias(stages, monkeypatch):
     """Padding is only neutral because masked keys are biased to -inf."""
     flow = stub_flow()
@@ -312,9 +343,30 @@ def test_the_warmup_covers_a_request_that_carries_no_reference(
         items[0] for items in batches if len(items) == 1 and not items[0].ref_length
     ]
     assert lone and lone[0].ref_latent is None
-    # The other two guards dynamo separates: a reference, and a padded batch.
-    assert {(len(items), bool(items[0].ref_length)) for items in batches} == {
+    # The other guards dynamo separates: a reference, and a padded batch with and without one.
+    for divides_by_8 in (True, False):
+        assert {
+            (len(items), bool(items[0].ref_length))
+            for items in batches
+            if (items[0].target_frames % 8 == 0) is divides_by_8
+        } == {
+            (1, False),
+            (1, True),
+            (2, True),
+            (2, False),
+        }
+
+
+def test_a_step_graph_leaves_the_text_only_batch_to_its_captures() -> None:
+    flow = stub_flow()
+    flow.transformer.txt_proj.in_features = 16
+    flow.transformer.latent_dim = 64
+
+    warmup_flow(flow, torch.device("cpu"), torch.float32, {}, step_graph=Mock())
+
+    batches = [items for (items,), _ in flow.sample_batch.call_args_list]
+    assert [(len(items), bool(items[0].ref_length)) for items in batches] == [
         (1, False),
         (1, True),
         (2, True),
-    }
+    ]

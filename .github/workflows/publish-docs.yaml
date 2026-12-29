@@ -50,8 +50,16 @@ jobs:
         run: |
           touch ./docs/_build/html/.nojekyll
 
-      - name: Deploy
-        uses: peaceiris/actions-gh-pages@v4
+      - name: Checkout gh-pages
+        uses: actions/checkout@v4
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./docs/_build/html
+          ref: gh-pages
+          path: _gh-pages
+
+      # Docs Preview also pushes to gh-pages under pr-preview/.
+      # publish_docs.sh preserves pr-preview/ and retries on a lost push race.
+      - name: Deploy
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.sha }}
+        run: bash .github/scripts/publish_docs.sh ./docs/_build/html _gh-pages "$HEAD_SHA"

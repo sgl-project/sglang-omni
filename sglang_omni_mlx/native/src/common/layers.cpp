@@ -231,6 +231,16 @@ mx::array LeakyRelu(const mx::array &x, float negative_slope) {
   return mx::maximum(x, mx::multiply(x, Scalar(negative_slope, x)));
 }
 
+mx::array SplitHeads(const mx::array &x, int head_count) {
+  return mx::transpose(mx::reshape(x, {x.shape(0), x.shape(1), head_count,
+                                       x.shape(2) / head_count}),
+                       {0, 2, 1, 3});
+}
+
+mx::array MergeHeads(const mx::array &x) {
+  return mx::flatten(mx::transpose(x, {0, 2, 1, 3}), 2, 3);
+}
+
 mx::array ModulatedLayerNorm(const mx::array &x, const mx::array &shift,
                              const mx::array &scale, float eps) {
   return mx::fast::layer_norm(
@@ -525,6 +535,16 @@ mx::array ConvolveTransposed(const mx::array &x, const mx::array &phases,
       mx::conv1d(padded, phases), {batch, (length + taps - 1) * stride, out});
   return mx::slice(steps, {0, padding, 0},
                    {batch, (length - 1) * stride + kernel_size - padding, out});
+}
+
+void WarmQuantizedMatmul(int group_size, int bits) {
+  const std::vector<mx::array> weight = mx::quantize(
+      mx::zeros({256, 4 * group_size}, mx::bfloat16), group_size, bits);
+  for (int rows : {12, 24, 48}) {
+    mx::eval(mx::quantized_matmul(
+        mx::zeros({rows, 4 * group_size}, mx::bfloat16), weight[0], weight[1],
+        weight[2], true, group_size, bits));
+  }
 }
 
 void FoldBatchNorms(WeightMap &weights, const std::string &norm_name,

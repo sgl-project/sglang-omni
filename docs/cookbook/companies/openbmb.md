@@ -9,4 +9,5 @@ titlesonly: true
 ---
 
 ../minicpm_o.md
+../voxcpm.md
 ```

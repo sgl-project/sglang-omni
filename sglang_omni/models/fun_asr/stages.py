@@ -31,16 +31,16 @@ def compile_fun_asr_audio_encoder(
 ) -> None:
     """Compile the SANM encoder and adaptor with a symbolic sequence length.
 
-    The LFR frame count varies with audio duration, so ``dynamic=True`` builds
+    The LFR frame count varies with audio duration, so dynamic=True builds
     one symbolic-shape graph instead of specializing per length (which would
     recompile per new length until Dynamo's recompile limit silently falls
     back to eager). The bound forwards are compiled rather than wrapping the
-    modules in ``OptimizedModule`` so parameter names stay stable for
-    ``load_weights`` and weight updates. The warmup forward pays the one-time
+    modules in OptimizedModule so parameter names stay stable for
+    load_weights and weight updates. The warmup forward pays the one-time
     compile cost at startup instead of on the first request; Dynamo guards on
     grad mode, so the warmup must run in the same mode as the serving caller —
-    ``torch.inference_mode`` for the pre-LM encoder service
-    (``_batch_context``), ambient mode for inline prefill on the scheduler
+    torch.inference_mode for the pre-LM encoder service
+    (_batch_context), ambient mode for inline prefill on the scheduler
     loop.
     """
     import contextlib
@@ -116,7 +116,7 @@ def create_sglang_fun_asr_executor(
     mem_fraction_static: float | None = None,
     mm_embedding_cache_size_bytes: int = 0,
     enable_torch_compile: bool | None = None,
-    enable_encoder_torch_compile: bool = False,
+    enable_encoder_torch_compile: bool | None = None,
     enable_encoder_cuda_graph: bool = False,
     enable_async_decode: bool = True,
     async_decode_min_batch_size: int = 1,
@@ -130,7 +130,7 @@ def create_sglang_fun_asr_executor(
     pre_lm_cache_max_entries: int = 4096,
     pre_lm_cache_size_bytes: int = 2 * 1024**3,
     pre_lm_max_batch_size: int = 8,
-    pre_lm_max_batch_wait_ms: int = 10,
+    pre_lm_max_batch_wait_ms: int | None = None,
     request_build_max_workers: int = 8,
     request_build_max_pending: int | None = 32,
     early_request_builds: bool | None = None,
@@ -143,7 +143,7 @@ def create_sglang_fun_asr_executor(
         )
     else:
         pass
-    if pre_lm_max_batch_wait_ms < 0:
+    if pre_lm_max_batch_wait_ms is not None and pre_lm_max_batch_wait_ms < 0:
         raise ValueError(
             f"pre_lm_max_batch_wait_ms must be >= 0, got {pre_lm_max_batch_wait_ms}"
         )

@@ -105,9 +105,14 @@ def test_native_runtime_cannot_share_a_process_with_another_stage(monkeypatch):
         runtime_config.prepare_pipeline_runtime(cfg)
 
 
-@pytest.mark.parametrize("devices", [None, [3, 5]])
-def test_generation_factory_passes_resolved_device_to_native(
-    monkeypatch, tmp_path, devices
+@pytest.mark.parametrize(
+    "devices", [None, [3, 5]], ids=["single-device", "multi-device"]
+)
+@pytest.mark.parametrize(
+    "enable_metrics", [False, True], ids=["metrics-off", "metrics-on"]
+)
+def test_generation_factory_forwards_placement_and_metrics(
+    monkeypatch, tmp_path, devices, enable_metrics
 ):
     from sglang.multimodal_gen.runtime.server_args import ServerArgs
 
@@ -121,6 +126,7 @@ def test_generation_factory_passes_resolved_device_to_native(
     )
 
     def startup(**kwargs):
+        assert kwargs["enable_metrics"] is enable_metrics
         if devices is None:
             assert kwargs["base_gpu_id"] == 3
         else:
@@ -134,6 +140,7 @@ def test_generation_factory_passes_resolved_device_to_native(
             device=None,
             gpu_id=None,
             runtime_gpu_ids=devices,
+            server_args_overrides={"enable_metrics": enable_metrics},
             output_dir=str(tmp_path),
         )
 

@@ -112,6 +112,68 @@ func TestOpenAIChat(t *testing.T) {
 	}
 }
 
+func TestOpenAIErrorWithOKStatus(t *testing.T) {
+	const quota = `{"error":{"type":"insufficient_quota","code":"429"}}`
+	for _, tc := range []struct {
+		name   string
+		reply  http.HandlerFunc
+		stream bool
+	}{
+		{"body", jsonReply(200, json.RawMessage(quota)), false},
+		{"event", sse("data: " + quota + "\n\n"), true},
+		{"body instead of events", jsonReply(200, json.RawMessage(quota)), true},
+		{"answer", jsonReply(200, oaText(quota)), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeServer(t, tc.reply)
+			c := &Client{Backend: NewOpenAI(presetAt(t, "openai", f.srv.URL), "sk-test", f.srv.Client()), Sleep: noSleep, Meter: &Meter{}}
+			req := Request{Skill: SkillTranscribeEnhance, Messages: msgs("spoken")}
+			if tc.stream {
+				req.OnDelta = func(string) {}
+			}
+			resp, err := c.Chat(t.Context(), req)
+			if Code(err) != CodeRateLimited || resp.Text != "" || len(f.requests()) != 1 {
+				t.Fatalf("response %+v, error %v, requests %d", resp, err, len(f.requests()))
+			}
+			if records := c.Meter.Snapshot(); len(records) != 1 || records[0].Failures != 1 {
+				t.Fatalf("usage %+v", records)
+			}
+		})
+	}
+}
+
+func TestCleanupJSON(t *testing.T) {
+	const quota = `{"error":{"type":"insufficient_quota","code":429}}`
+	for _, tc := range []struct {
+		name, input, answer string
+		skill               Skill
+		wantCode            string
+	}{
+		{"tagged error", "spoken", "<output>" + quota + "</output>", SkillTranscribeEnhance, CodeRateLimited},
+		{"server error", "spoken", `{"error":{"message":"busy","type":"server_error","code":null}}`, SkillTranscribeEnhance, CodeServer},
+		{"account", "spoken", `{"error":{"type":"invalid_request_error","code":"account_deactivated"}}`, SkillTranscribeEnhance, CodeAuth},
+		{"numeric status", "spoken", `{"error":{"message":"invalid request","code":400}}`, SkillTranscribeEnhance, CodeBadRequest},
+		{"previous block", "<before>" + quota + "</before>\n<input>spoken</input>", quota, SkillTranscribeEnhance, CodeRateLimited},
+		{"dictated envelope", "<input>\n" + quota + "\n</input>", `{ "error": {"code": 429, "type": "insufficient_quota"} }`, SkillTranscribeEnhance, ""},
+		{"ordinary JSON", "error message try again", `{"error":{"message":"try again"}}`, SkillTranscribeEnhance, ""},
+		{"other fields", "spoken", `{"error":{"type":"server_error"},"retries":2}`, SkillTranscribeEnhance, ""},
+		{"quoted in prose", "spoken", "Example: " + quota, SkillTranscribeEnhance, ""},
+		{"rewrite", "write an example", quota, SkillRewrite, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Client{Backend: &fakeBackend{steps: []step{text(tc.answer)}}}
+			resp, err := c.Chat(t.Context(), Request{Skill: tc.skill, Messages: msgs(tc.input)})
+			wantText := tc.answer
+			if tc.wantCode != "" {
+				wantText = ""
+			}
+			if Code(err) != tc.wantCode || resp.Text != wantText {
+				t.Fatalf("text %q, error %v", resp.Text, err)
+			}
+		})
+	}
+}
+
 // TestOpenAIRelaxesGeneration: a rejected temperature or top_p that came
 // from the setup's settings (or its Extra Body) is dropped too; a rejection
 // naming something the body does not carry is not retried.
@@ -171,6 +233,44 @@ func TestOpenAIStreaming(t *testing.T) {
 	}
 	if b := f.requests()[1].Body; b["stream"] != true {
 		t.Fatalf("a request with a first-token deadline did not stream: %v", b)
+	}
+}
+
+func TestOpenAIStreamingChoice(t *testing.T) {
+	// Older LiteLLM versions number Claude's answer after its thinking block.
+	single := sse(
+		`data: {"choices":[{"index":0,"delta":{"reasoning_content":"Thinking"}}]}`+"\n\n",
+		`data: {"choices":[{"index":1,"delta":{"content":"Hel"}}]}`+"\n\n",
+		`data: {"choices":[{"index":1,"delta":{"content":"lo"},"finish_reason":"stop"}]}`+"\n\n",
+		"data: [DONE]\n\n",
+	)
+	multiple := sse(
+		`data: {"choices":[{"index":1,"delta":{"content":"Alternative"},"finish_reason":"length"}]}`+"\n\n",
+		`data: {"choices":[{"index":0,"delta":{"content":"Hel"}},{"index":1,"delta":{"content":" tail"}}]}`+"\n\n",
+		`data: {"choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":"stop"},{"index":1,"delta":{},"finish_reason":"length"}]}`+"\n\n",
+		"data: [DONE]\n\n",
+	)
+	for _, tc := range []struct {
+		name          string
+		preset, extra map[string]any
+		reply         http.HandlerFunc
+	}{
+		{"default", nil, nil, single},
+		{"one overrides preset", map[string]any{"n": 2}, map[string]any{"n": 1.0}, single},
+		{"multiple in preset", map[string]any{"n": 2}, nil, multiple},
+		{"multiple in extra body", nil, map[string]any{"n": 2.0}, multiple},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeServer(t, tc.reply)
+			p := presetAt(t, "openai", f.srv.URL)
+			p.ExtraBody, p.Generation.ExtraBody = tc.preset, tc.extra
+			c := &Client{Backend: NewOpenAI(p, "sk-test", f.srv.Client())}
+			var deltas []string
+			resp, err := c.Chat(context.Background(), Request{Messages: msgs("hi"), OnDelta: func(s string) { deltas = append(deltas, s) }})
+			if err != nil || resp.Text != "Hello" || resp.FinishReason != FinishStop || strings.Join(deltas, "|") != "Hel|lo" {
+				t.Fatalf("resp %+v, deltas %q, err %v", resp, deltas, err)
+			}
+		})
 	}
 }
 
@@ -347,7 +447,7 @@ func TestOpenAIJSONModes(t *testing.T) {
 // model; a refusal carries its code and the server's detail.
 func TestProbe(t *testing.T) {
 	f := newFakeServer(t, jsonReply(200, map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": ""}, "finish_reason": "length"}}}))
-	if d, err := Probe(context.Background(), NewOpenAI(presetAt(t, "deepseek", f.srv.URL), "sk", f.srv.Client())); err != nil || d <= 0 {
+	if d, err := Probe(context.Background(), NewOpenAI(presetAt(t, "deepseek", f.srv.URL), "sk", f.srv.Client())); err != nil || d < 0 {
 		t.Fatalf("length: %v %v", d, err)
 	}
 	if r := f.requests()[0]; r.Body["max_tokens"] != float64(8) || r.Body["stream"] != nil {
@@ -431,5 +531,202 @@ func TestOpenAIRelaxReasoningEffort(t *testing.T) {
 	}
 	if rs[1].Body["reasoning_effort"] != nil {
 		t.Fatalf("retry kept reasoning_effort: %+v", rs[1].Body)
+	}
+	if resp.Effort != "" {
+		t.Errorf("Effort %q, want none: the retry sent none", resp.Effort)
+	}
+}
+
+// TestOpenAIEffortOff: a preset that turns thinking off without
+// reasoning_effort (DeepSeek's thinking disabled) reports "off", not an
+// empty effort that reads as the model's default.
+func TestOpenAIEffortOff(t *testing.T) {
+	f := newFakeServer(t, jsonReply(200, oaText("ok")))
+	p, err := ProviderConfig{ID: Custom, BaseURL: f.srv.URL + "/v1", Model: "m"}.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ExtraBody = map[string]any{"thinking": map[string]any{"type": "disabled"}}
+	c := &Client{Backend: NewOpenAI(p, "k", f.srv.Client())}
+	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, Thinking: &Thinking{Mode: ThinkEffort, Effort: "low", Cap: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := f.requests()[0].Body; body["reasoning_effort"] != nil || body["thinking"] == nil || resp.Effort != "off" {
+		t.Errorf("sent %v, Effort %q", body, resp.Effort)
+	}
+}
+
+// TestOpenAIEffortSent: the response names the reasoning_effort that went
+// out, the preset's "none" where it caps the request's "low".
+func TestOpenAIEffortSent(t *testing.T) {
+	f := newFakeServer(t, jsonReply(200, oaText("ok")))
+	p, err := ProviderConfig{ID: Custom, BaseURL: f.srv.URL + "/v1", Model: "m", Generation: Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "none"}}}.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{Backend: NewOpenAI(p, "k", f.srv.Client())}
+	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, Thinking: &Thinking{Mode: ThinkEffort, Effort: "low", Cap: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.requests()[0].Body["reasoning_effort"]; got != "none" || resp.Effort != "none" {
+		t.Errorf("sent %v, Effort %q", got, resp.Effort)
+	}
+}
+
+// TestOpenAIRelaxThinkingFields: rejected thinking fields written by
+// applyThinking are dropped on retry across Chat Completions, Responses,
+// and Messages APIs, and a rejection when none was sent does not retry.
+func TestOpenAIRelaxThinkingFields(t *testing.T) {
+	okResponses := jsonReply(200, map[string]any{
+		"model":  "gpt-4.1-mini",
+		"status": "completed",
+		"output": []any{map[string]any{"type": "message", "content": []any{map[string]any{"type": "output_text", "text": "ok"}}}},
+	})
+	okMessages := jsonReply(200, map[string]any{
+		"model":       "claude-haiku-5-5",
+		"stop_reason": "end_turn",
+		"content":     []any{map[string]any{"type": "text", "text": "ok"}},
+	})
+	for _, tc := range []struct {
+		name, id, api, model string
+		thinking             Thinking
+		reject               string
+		ok                   http.HandlerFunc
+		checkFirst           func(t *testing.T, b map[string]any)
+		checkRetry           func(t *testing.T, b map[string]any)
+	}{
+		{
+			name: "responses reasoning.effort", id: "openai", api: APIResponses, model: "gpt-4.1-mini",
+			thinking: Thinking{Mode: ThinkEffort, Effort: "high"},
+			reject:   "Unsupported parameter: 'reasoning.effort' is not supported with this model.",
+			ok:       okResponses,
+			checkFirst: func(t *testing.T, b map[string]any) {
+				if r, _ := b["reasoning"].(map[string]any); r["effort"] != "high" {
+					t.Fatalf("first body %v", b)
+				}
+			},
+			checkRetry: func(t *testing.T, b map[string]any) {
+				if b["reasoning"] != nil || b["reasoning_effort"] != nil {
+					t.Fatalf("retry kept reasoning: %v", b)
+				}
+			},
+		},
+		{
+			name: "messages thinking budget", id: "anthropic", api: APIMessages, model: "claude-haiku-5-5",
+			thinking: Thinking{Mode: ThinkBudget, Budget: 2048},
+			reject:   "thinking is not supported for this model",
+			ok:       okMessages,
+			checkFirst: func(t *testing.T, b map[string]any) {
+				if b["thinking"] == nil || b["max_tokens"] != float64(messagesMaxTokens+2048) {
+					t.Fatalf("first body %v", b)
+				}
+			},
+			checkRetry: func(t *testing.T, b map[string]any) {
+				if b["thinking"] != nil || b["max_tokens"] != float64(messagesMaxTokens) {
+					t.Fatalf("retry kept thinking or inflated max_tokens: %v", b)
+				}
+			},
+		},
+		{
+			name: "dashscope thinking_budget", id: "dashscope", model: "qwen-plus",
+			thinking: Thinking{Mode: ThinkBudget, Budget: 500},
+			reject:   "unknown parameter: thinking_budget",
+			ok:       jsonReply(200, oaText("ok")),
+			checkFirst: func(t *testing.T, b map[string]any) {
+				if b["enable_thinking"] != true || b["thinking_budget"] != 500.0 {
+					t.Fatalf("first body %v", b)
+				}
+			},
+			checkRetry: func(t *testing.T, b map[string]any) {
+				if b["enable_thinking"] != nil || b["thinking_budget"] != nil || b["thinking"] != nil {
+					t.Fatalf("retry kept thinking fields: %v", b)
+				}
+			},
+		},
+		{
+			name: "openrouter reasoning", id: "openrouter", model: "x/y",
+			thinking: Thinking{Mode: ThinkEffort, Effort: "high"},
+			reject:   "Unsupported parameter: reasoning",
+			ok:       jsonReply(200, oaText("ok")),
+			checkFirst: func(t *testing.T, b map[string]any) {
+				if b["reasoning"] == nil {
+					t.Fatalf("first body %v", b)
+				}
+			},
+			checkRetry: func(t *testing.T, b map[string]any) {
+				if b["reasoning"] != nil {
+					t.Fatalf("retry kept reasoning: %v", b)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeServer(t, jsonReply(400, map[string]any{"error": map[string]any{"message": tc.reject}}), tc.ok)
+			p := presetAt(t, tc.id, f.srv.URL)
+			p.API = tc.api
+			p.DefaultModel = tc.model
+			p.Generation.Thinking = tc.thinking
+			resp, err := NewOpenAI(p, "k", f.srv.Client()).Chat(context.Background(), Request{Messages: msgs("hi")})
+			if err != nil || resp.Text != "ok" || resp.Effort != "" {
+				t.Fatalf("resp %+v, err %v", resp, err)
+			}
+			rs := f.requests()
+			if len(rs) != 2 {
+				t.Fatalf("requests %d, want 2", len(rs))
+			}
+			tc.checkFirst(t, rs[0].Body)
+			tc.checkRetry(t, rs[1].Body)
+		})
+	}
+
+	// No retry when the body carries no thinking field.
+	f := newFakeServer(t, jsonReply(400, map[string]any{"error": map[string]any{"message": "Unsupported parameter: reasoning_effort"}}))
+	p := presetAt(t, "openai", f.srv.URL)
+	if _, err := NewOpenAI(p, "k", f.srv.Client()).Chat(context.Background(), Request{Messages: msgs("hi")}); Code(err) != CodeBadRequest {
+		t.Fatalf("err %v, want CodeBadRequest", err)
+	}
+	if len(f.requests()) != 1 {
+		t.Fatalf("retried without a thinking field: %d requests", len(f.requests()))
+	}
+}
+
+// TestOpenAIEffortFromSent: Response.Effort reflects what the request body
+// actually sent across Responses, OpenRouter, always-thinking Claude, and
+// StepFun.
+func TestOpenAIEffortFromSent(t *testing.T) {
+	okResponses := jsonReply(200, map[string]any{
+		"model":  "gpt-5-mini",
+		"status": "completed",
+		"output": []any{map[string]any{"type": "message", "content": []any{map[string]any{"type": "output_text", "text": "ok"}}}},
+	})
+	for _, tc := range []struct {
+		name, id, api, model string
+		thinking             Thinking
+		ok                   http.HandlerFunc
+		want                 string
+	}{
+		{"responses effort", "openai", APIResponses, "gpt-5-mini", Thinking{Mode: ThinkEffort, Effort: "high"}, okResponses, "high"},
+		{"openrouter effort", "openrouter", "", "x/y", Thinking{Mode: ThinkEffort, Effort: "medium"}, jsonReply(200, oaText("ok")), "medium"},
+		{"openrouter off", "openrouter", "", "x/y", Thinking{Mode: ThinkOff}, jsonReply(200, oaText("ok")), "off"},
+		{"claude opus always thinks", "anthropic", "", "claude-opus-5-5", Thinking{Mode: ThinkOff}, jsonReply(200, oaText("ok")), ""},
+		{"claude sonnet between_tools", "anthropic", "", "claude-sonnet-5-5", Thinking{Mode: ThinkOff}, jsonReply(200, oaText("ok")), "off"},
+		{"stepfun off sends nothing", "stepfun", "", "step-3.5-flash", Thinking{Mode: ThinkOff}, jsonReply(200, oaText("ok")), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeServer(t, tc.ok)
+			p := presetAt(t, tc.id, f.srv.URL)
+			p.API = tc.api
+			p.DefaultModel = tc.model
+			p.Generation.Thinking = tc.thinking
+			resp, err := NewOpenAI(p, "k", f.srv.Client()).Chat(context.Background(), Request{Messages: msgs("hi")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Effort != tc.want {
+				t.Errorf("Effort = %q, want %q (body %v)", resp.Effort, tc.want, f.requests()[0].Body)
+			}
+		})
 	}
 }

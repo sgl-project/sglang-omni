@@ -2,6 +2,8 @@ package providers
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +22,8 @@ func TestCapabilities(t *testing.T) {
 	}{
 		{"openai", "", []string{"", "effort"}, effortsOpenAI, func(c GenCaps) bool { return c.Verbosity && c.Logprobs && c.ResponseFormat && !c.TopK }},
 		{"custom", "", []string{"", "effort"}, effortsCustom, func(c GenCaps) bool { return c.Verbosity && slices.Contains(c.Efforts, "max") }},
+		{"custom-2", "", []string{"", "effort"}, effortsCustom, func(c GenCaps) bool { return c.Verbosity && slices.Contains(c.Efforts, "max") }},
+		{"xai", "", []string{"", "effort"}, effortsOpenAI, func(c GenCaps) bool { return c.Penalties && c.Logprobs && c.ResponseFormat }},
 		{"anthropic", "", []string{"", "budget"}, nil, func(c GenCaps) bool { return c.TopK && !c.ResponseFormat }},
 		{"ollama", "", []string{"", "off", "on", "effort"}, []string{"low", "medium", "high"}, func(c GenCaps) bool {
 			return c.KeepAlive && c.JSONSchema && c.MinP && c.Seed && c.Penalties
@@ -92,6 +96,12 @@ func TestAPIFormat(t *testing.T) {
 	if cfg.API != llm.APIMessages || !cfg.Generation.PromptCache {
 		t.Errorf("Anthropic: API %q, prompt cache %v", cfg.API, cfg.Generation.PromptCache)
 	}
+	if g := Config(settings.Provider{ID: "openai", Generation: settings.Generation{OutputCapRatio: 2, WarmUp: true}}).Generation; g.OutputPerInput != 2 || !g.WarmUp {
+		t.Errorf("cap and warm-up: %+v", g)
+	}
+	if g := Config(settings.Provider{ID: "openai", Generation: settings.Generation{OutputCapRatio: -1}}).Generation; g.OutputPerInput != 0 {
+		t.Errorf("a cap below zero: %v", g.OutputPerInput)
+	}
 	if api := Config(settings.Provider{ID: "openai", APIFormat: llm.APIResponses}).API; api != llm.APIResponses {
 		t.Errorf("API %q", api)
 	}
@@ -105,5 +115,85 @@ func TestAPIFormat(t *testing.T) {
 	raw, _ := json.Marshal(old)
 	if strings.Contains(string(raw), "apiFormat") {
 		t.Errorf("the default is written: %s", raw)
+	}
+}
+
+// TestCapabilitiesMatchRequestMapping: every non-default thinking mode that
+// Capabilities exposes for a preset emits a thinking field on the wire
+// (except StepFun's ThinkOff, which is the UI's sole placeholder when no
+// effort applies).
+func TestCapabilitiesMatchRequestMapping(t *testing.T) {
+	type target struct {
+		id, model string
+	}
+	var targets []target
+	for _, p := range llm.Presets() {
+		if p.SignIn {
+			continue
+		}
+		model := p.DefaultModel
+		if model == "" {
+			model = "test-model"
+		}
+		targets = append(targets, target{p.ID, model})
+	}
+	targets = append(targets,
+		target{"custom-2", "test-model"},
+		target{"stepfun", "step-3.5-flash-2603"},
+	)
+
+	var lastBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastBody = nil
+		_ = json.NewDecoder(r.Body).Decode(&lastBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	hasThinking := func(b map[string]any) bool {
+		for _, k := range []string{"reasoning_effort", "reasoning", "thinking", "enable_thinking", "thinking_budget"} {
+			if b[k] != nil {
+				return true
+			}
+		}
+		if eb, _ := b["extra_body"].(map[string]any); eb != nil {
+			if g, _ := eb["google"].(map[string]any); g != nil && g["thinking_config"] != nil {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, tc := range targets {
+		caps := Capabilities(tc.id, tc.model)
+		for _, mode := range caps.ThinkModes {
+			if mode == llm.ThinkDefault || (tc.id == "stepfun" && mode == llm.ThinkOff) {
+				continue
+			}
+			gen := settings.Generation{Thinking: mode}
+			if mode == llm.ThinkEffort {
+				gen.ThinkingEffort = caps.Efforts[0]
+			}
+			if mode == llm.ThinkBudget {
+				gen.ThinkingBudget = 1024
+			}
+			p, err := Config(settings.Provider{
+				ID: tc.id, Endpoint: srv.URL + "/v1", Model: tc.model, Generation: gen,
+			}).Resolve()
+			if err != nil {
+				t.Fatalf("%s (%s) mode=%s resolve: %v", tc.id, tc.model, mode, err)
+			}
+			_, err = llm.NewOpenAI(p, "test-key", srv.Client()).Chat(t.Context(), llm.Request{
+				Messages: []llm.Message{{Role: llm.User, Content: "hi"}},
+			})
+			if err != nil {
+				t.Fatalf("%s (%s) mode=%s chat: %v", tc.id, tc.model, mode, err)
+			}
+			if !hasThinking(lastBody) {
+				t.Errorf("%s (%s) exposes ThinkMode %q in Capabilities, but request body had no thinking field: %v",
+					tc.id, tc.model, mode, lastBody)
+			}
+		}
 	}
 }
