@@ -7,7 +7,6 @@ without a separate tool decoder or function-call JSON generation.
 
 import hashlib
 import json
-import os
 import time
 from array import array
 from pathlib import Path
@@ -31,6 +30,7 @@ from sglang_omni.scheduling.sglang_backend.request_data import (
     session_prefill_rows,
 )
 
+from .left8_graphs import Left8Graphs
 from .llada_live_stream import LLaDA3LiveAudio, LLaDA3LivePromptMixin, LLaDA3LiveResultAdapter, thinker_config
 from .thinker_api import ATTRIBUTES, DelegationStream
 from .speech_decode import SpeechDecoding
@@ -94,15 +94,12 @@ class LLaDA3LiveAdapter(LLaDA3LiveResultAdapter, ARSessionAdapter):
         wave = np.frombuffer(chunk.payload, dtype="<i2").astype(np.float32) / 32768
         if wave.shape != (6400,):
             raise ValueError("Expected exactly 6400 PCM16 samples at 16 kHz")
-        if engine.audio_graphs is None:
-            encoded, timing = engine.audio.encode(wave, sid=sid)
-        else:
-            context = engine.audio.contexts[sid]
-            encoded, finite, timing = engine.audio_graphs.encode([context], [wave])
-            if not finite[0]:
-                raise RuntimeError("Nonfinite audio embedding")
-            engine.audio.context_audit[sid] = context.audit.pop()
-            encoded = encoded[0]
+        context = engine.audio.contexts[sid]
+        encoded, finite, timing = engine.audio_graphs.encode([context], [wave])
+        if not finite[0]:
+            raise RuntimeError("Nonfinite audio embedding")
+        engine.audio.context_audit[sid] = context.audit.pop()
+        encoded = encoded[0]
         system, _ = engine.session_systems[sid]
         first = sid in engine.first
         head = (
@@ -310,16 +307,8 @@ class LLaDA3LiveEngine(LLaDA3LivePromptMixin):
         self.tokenizer = get_tokenizer(str(self.model), trust_remote_code=False)
         self.init_protocol(protocol)
         self.special = set(self.tokenizer.all_special_ids)
-        self.delegation = os.environ.get("DUPLEX_LLADA_LIVE_DELEGATION") == "1"
         self.delegation_open = self.tokenizer.get_vocab().get("<delegation>")
         self.delegation_close = self.tokenizer.get_vocab().get("</delegation>")
-        if self.delegation and (
-            self.delegation_open not in self.special
-            or self.delegation_close not in self.special
-        ):
-            raise ValueError(
-                "Delegation requires the checkpoint's two special tag tokens"
-            )
         self.delegation_streams = {}
         self.attributes = {
             self.tokenizer.convert_tokens_to_ids("<|" + name + "|>"): name
@@ -329,7 +318,6 @@ class LLaDA3LiveEngine(LLaDA3LivePromptMixin):
         self.protocol = self.special
         self.capture_logits = False
         self.logit_trace = []
-        self.audio_batch_counts = {}
         self.graph_counts = {
             k: 0
             for k in ["prefill_graph", "prefill_eager", "decode_graph", "decode_eager"]
@@ -341,13 +329,8 @@ class LLaDA3LiveEngine(LLaDA3LivePromptMixin):
         self.adapter = LLaDA3LiveAdapter(self)
         self.audio = LLaDA3LiveAudio(self.device, self.model)
         self.audio.encode(np.zeros(6400, np.float32))
-        self.audio_graphs = None
-        if self.audio.mode == "cnn_left8":
-            from .left8_graphs import Left8Graphs
-
-            if os.environ.get("DUPLEX_LLADA_LIVE_EAGER") != "1":
-                self.audio_graphs = Left8Graphs(self.audio, 1)
-                self.audio_batch_counts = self.audio_graphs.counts
+        self.audio_graphs = Left8Graphs(self.audio, 1)
+        self.audio_batch_counts = self.audio_graphs.counts
         self.configure_prompts(thinker_config(self.model)["duplex"])
 
     def bind(self, vocab, prefill_chunk_size):

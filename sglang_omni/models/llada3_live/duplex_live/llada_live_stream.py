@@ -1,7 +1,6 @@
 """Shared streaming helpers for the native scheduler and the HTTP client."""
 
 import json
-import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -82,11 +81,7 @@ class LLaDA3LivePromptMixin:
             "delegate": duplex["system_prompt"],
             **duplex.get("additional_system_prompts", {}),
         }
-        self.prompt_file = os.getenv("DUPLEX_LLADA_LIVE_SYSTEM_PROMPT")
-        self.default_system_text = (
-            Path(self.prompt_file).read_text().strip()
-            if self.prompt_file else self.prompt_presets["delegate"]
-        )
+        self.default_system_text = self.prompt_presets["delegate"]
 
     def prepare_system_prompt(self, value, *, for_call=False):
         resolve = session_prompt if for_call else resolve_system_prompt
@@ -132,37 +127,15 @@ class LLaDA3LiveAudio:
         self.projector.to(device).eval()
         self.extractor = WhisperFeatureExtractor.from_pretrained(source)
         self.device = device
-        self.mode = "cnn_left8"
         self.contexts = {}
         self.context_audit = {}
-        if self.mode == "raw_waveform_left8":
-            from .raw_wave_context_encoder import RawWaveWindowEngine
-
-            self.encoder.requires_grad_(False)
-            self.projector.requires_grad_(False)
-            for layer in self.encoder.layers:
-                layer.self_attn.config._attn_implementation = "sdpa"
-            with torch.inference_mode():
-                self.raw_engine = RawWaveWindowEngine(self)
-
-        if self.mode == "cnn_left8":
-            self.context_model = SimpleNamespace(
-                audio_encoder=self.encoder, multi_modal_projector=self.projector
-            )
+        self.context_model = SimpleNamespace(
+            audio_encoder=self.encoder, multi_modal_projector=self.projector
+        )
 
     def open_context(self, sid):
-        if self.mode == "cnn_left8":
-            if sid in self.contexts:
-                raise ValueError(f"Audio context already open: {sid}")
-            self.contexts[sid] = LeftContextEncoder(self.context_model, 8)
-            self.context_audit[sid] = None
-            return
-        if self.mode == "raw_waveform_left8":
-            from .raw_wave_context_encoder import RawWaveContext
-
-            if sid in self.contexts:
-                raise ValueError(f"Audio context already open: {sid}")
-            self.contexts[sid] = RawWaveContext(self)
+        self.contexts[sid] = LeftContextEncoder(self.context_model, 8)
+        self.context_audit[sid] = None
 
     def close_context(self, sid):
         self.contexts.pop(sid, None)
@@ -170,15 +143,6 @@ class LLaDA3LiveAudio:
 
     @torch.inference_mode()
     def encode(self, wave, sid=None):
-        if self.mode == "raw_waveform_left8":
-            from .raw_wave_context_encoder import RawWaveContext
-
-            context = RawWaveContext(self) if sid is None else self.contexts[sid]
-            encoded, timing = context.encode(wave)
-            if sid is not None:
-                self.context_audit[sid] = context.audit[-1]
-            context.audit.clear()
-            return encoded, timing
         started = time.perf_counter()
         features = self.extractor(
             wave,
@@ -192,30 +156,22 @@ class LLaDA3LiveAudio:
         mel = torch.nn.functional.pad(torch.as_tensor(features).float(), (0, 60))[
             None
         ].to(self.device, torch.bfloat16)
-        mask = (torch.arange(100, device=self.device)[None] < 40).long()
         preprocess = (time.perf_counter() - started) * 1000
         a, b = (
             torch.cuda.Event(enable_timing=True),
             torch.cuda.Event(enable_timing=True),
         )
         a.record()
-        if self.mode == "cnn_left8":
-            context = (
-                LeftContextEncoder(self.context_model, 8)
-                if sid is None
-                else self.contexts[sid]
-            )
-            encoded = context.encode(mel, 40)[0]
-            audit = dict(context.audit[-1])
-            context.audit.clear()
-            if sid is not None:
-                self.context_audit[sid] = audit
-        else:
-            encoded = self.projector(
-                self.encoder(
-                    input_features=mel, input_features_mask=mask
-                ).last_hidden_state
-            )
+        context = (
+            LeftContextEncoder(self.context_model, 8)
+            if sid is None
+            else self.contexts[sid]
+        )
+        encoded = context.encode(mel, 40)[0]
+        audit = dict(context.audit[-1])
+        context.audit.clear()
+        if sid is not None:
+            self.context_audit[sid] = audit
         b.record()
         b.synchronize()
         if encoded.shape != (5, 1536):
