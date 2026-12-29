@@ -23,9 +23,10 @@ from gateway.executor.requests import DIRECT_LOOPBACK, LOG_PREFIX, is_own_server
 from gateway.model_profiles import model_profile
 from gateway.session.bar_control import BarControl
 from gateway.session.failures import ending_sentence, stopped_at
+from gateway.session.first_words import FirstWords
 from gateway.session.front import REQUEST_ID, Front
 from gateway.session.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
-from gateway.session.memory import EventKind, SessionMemory
+from gateway.session.memory import EventKind, SessionMemory, action_words
 from gateway.session.options import (
     ROOT,
     TTS_BASE_URL,
@@ -166,6 +167,14 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # Note (Yanchuan Tang): the bar is a process of its own because a window needs the main thread, which runs the server.
         self.bar: BarProcess | None = None
         self.bar_cleanup: asyncio.Task | None = None
+        # In browser mode: the pages on this computer, oldest first; the bar opens the microphone of the first.
+        self.local_pages: list[WebSocket] = []
+        self.open_microphones: set[WebSocket] = set()
+        # The page that the bar asked to open its microphone, until it answers or leaves.
+        self.asked_page: WebSocket | None = None
+        self.task_event: dict[str, object] | None = None
+        # The height of the browser's own bars above the page, where the bar can show the pointer of the agent.
+        self.page_top: float | None = None
         self.tabs = None
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
@@ -324,6 +333,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.listen_prefill, ahead = LISTEN_PREFILL, LISTEN_AHEAD
         self.listen_ahead = ListenAhead(self) if ahead else None
         self.partials = AsrPartials(self, self.listen_ahead) if ahead else None
+        self.first_words = FirstWords(self)
 
     def build_tts(self) -> SpeechSynthesizer | None:
         if not TTS_BASE_URL:
@@ -478,6 +488,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             pass
         if event["type"] in DIAGNOSTIC_EVENTS:
             return
+        if event["type"] == "task":
+            self.task_event = event
+        elif event["type"] in ("done", "stopped", "declined") or event.get("terminal"):
+            self.task_event = None
+        else:
+            pass
         if self.bar and event["type"] not in (
             "frame",
             "front_audio",
@@ -676,23 +692,26 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 self.record("prompt_tokens", event["prompt_tokens"])
             if event.get("cached_tokens") is not None:
                 self.record("cached_tokens", event["cached_tokens"])
-            description = " ".join(
-                str(value)
-                for name, value in event["action"].items()
-                if name not in ("x", "y", "to_x", "to_y", "path")
-            )
+            description = action_words(event["action"])
             if event.get("status") == "failed":
                 description = f"FAILED: {event.get('message', '')}: {description}"
             self.memory.record(EventKind.ACTION, description[:200])
             self.task_actions.append(description[:200])
-            if event.get("status") != "failed":
-                self.task_steps.append(event["action"])
-            else:
-                pass
+            self.task_steps.append(
+                {
+                    "action": event["action"],
+                    "status": event.get("status"),
+                    "step": event.get("step", -1),
+                }
+            )
             event = {**event, "summary": self.summary()}
         elif event["type"] == "action_text":
-            action = event["action"]
-            self.memory.replace_action(f"{action['action']} {action['text']}"[:200])
+            description = action_words(event["action"])[:200]
+            self.memory.replace_action(description)
+            if self.task_actions:
+                self.task_actions[-1] = description
+            else:
+                pass
         elif event["type"] == "assistant_message":
             if self.task_progress is not None and event.get("kind") == "progress":
                 self.task_progress.record_update(event["text"])
@@ -710,7 +729,11 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 logger.warning(
                     f"{LOG_PREFIX}the task ended after {len(self.task_steps)} steps ({reason})"
                 )
-                why = ending_sentence(reason, self.speaks_chinese())
+                why = (
+                    event.get("answer")
+                    if reason == "cannot"
+                    else ending_sentence(reason, self.speaks_chinese())
+                )
                 event = {**event, "answer": self.with_place(why)}
             else:
                 pass
@@ -826,16 +849,19 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None
         self.delegate_received_at = None
         self.last_action_t = None
-        # Mute and cancel any active front response before the first await so the old reply stops immediately
-        # and cannot cancel text injected by a newer task that begins while stop_loading() waits for the page.
-        cancel_front = False
-        if front is not None and self.hooks.cancel_on_stop:
-            if self.front_response_id is None:
-                self.cancel_pending = reason != "superseded"
-            else:
-                self.remember_cancelled_response(self.front_response_id)
-                self.cancel_pending = False
-            cancel_front = True
+        # Note (shichangs): Sophon sends its own cancellation, but late tool calls must stop before browser cleanup.
+        cancel_front = front is not None and self.hooks.cancel_on_stop
+        if (
+            front is not None
+            and self.front_response_id is not None
+            and (cancel_front or reason != "superseded")
+        ):
+            self.remember_cancelled_response(self.front_response_id)
+            self.cancel_pending = False
+        elif cancel_front:
+            self.cancel_pending = reason != "superseded"
+        else:
+            pass
         # A spoken stop is itself the pending request.
         interrupted = [
             task

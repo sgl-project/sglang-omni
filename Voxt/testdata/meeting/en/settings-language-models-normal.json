@@ -14,7 +14,7 @@
       {
         "id": "general",
         "title": "General",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -693,6 +693,20 @@
             "cards": [
               {
                 "kind": "llm",
+                "id": "custom",
+                "account": "llm.custom",
+                "name": "Custom (OpenAI-compatible)",
+                "model": "Model not chosen",
+                "where": "",
+                "configured": false,
+                "missing": "endpoint",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
                 "id": "anthropic",
                 "account": "llm.anthropic",
                 "name": "Anthropic",
@@ -966,20 +980,6 @@
                 "where": "",
                 "configured": false,
                 "missing": "key",
-                "status": "neutral",
-                "status_text": "Not set up",
-                "key_text": "…",
-                "key_status": "neutral"
-              },
-              {
-                "kind": "llm",
-                "id": "custom",
-                "account": "llm.custom",
-                "name": "Custom (OpenAI-compatible)",
-                "model": "Model not chosen",
-                "where": "",
-                "configured": false,
-                "missing": "endpoint",
                 "status": "neutral",
                 "status_text": "Not set up",
                 "key_text": "…",

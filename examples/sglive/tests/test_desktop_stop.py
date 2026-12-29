@@ -78,6 +78,9 @@ class Desktop:
     def apps_on_other_screens(self) -> list[str]:
         return []
 
+    def windows_on_screen(self, size: tuple[int, int]) -> str:
+        return ""
+
     async def title(self) -> str:
         return "Editor"
 
@@ -429,10 +432,13 @@ def test_native_progress_preserves_the_task_and_respects_stop(
                 monkeypatch.setattr(routing, "TYPED_STOP_WAIT_SECONDS", 0)
             else:
                 pass
-            assert not session.executor.may_act.is_set()
+            # Typing holds the task. A sound does not, until its words are understood.
+            assert session.executor.may_act.is_set() is (source != "text")
             if finish_during_input:
                 gate.set()
-                await original
+                # The words may change the task, so it does not report its end before they are judged.
+                await asyncio.sleep(0.05)
+                assert not original.done()
             else:
                 pass
             if source == "text_during_speech":
@@ -455,6 +461,10 @@ def test_native_progress_preserves_the_task_and_respects_stop(
             else:
                 pass
             assert not session.composing
+            if finish_during_input:
+                await asyncio.wait([original])
+            else:
+                pass
             replies = [
                 call.args[0]
                 for call in bar.send.call_args_list
@@ -470,7 +480,7 @@ def test_native_progress_preserves_the_task_and_respects_stop(
             elif finish_during_input:
                 assert view.phase is Phase.IDLE and view.assistant_text == "Saved"
                 assert "Saved" in view.status
-                assert not replies and not desktop.injected
+                assert len(replies) == 1 and not desktop.injected
             elif stopping:
                 assert view.phase is Phase.STOPPED
                 assert original.cancelled() and not replies and not desktop.injected
@@ -512,6 +522,32 @@ def test_a_window_switch_while_confirming_cancels_the_click(
         else:
             await asyncio.wait_for(agent.run("Send it"), 5)
             assert desktop.injected == [(1, "click")]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "source, is_sound, goes_on",
+    [("speech", True, True), (None, True, False), ("text", False, False)],
+)
+def test_the_screen_is_captured_as_long_as_the_task_goes_on(
+    monkeypatch: pytest.MonkeyPatch, source: str | None, is_sound: bool, goes_on: bool
+) -> None:
+    patch_all(monkeypatch, "session", "DESKTOP", True)
+    patch_all(monkeypatch, "session", "MACOS", True)
+
+    async def scenario() -> None:
+        desktop = Desktop()
+        desktop.stop_capture = AsyncMock()
+        g = gateway(desktop, AsyncMock())
+        g.executor = Executor("", "fake", g.tabs, AsyncMock(), AsyncMock())
+        g.executor.may_act.set()
+        monkeypatch.setattr(g, "locked_task", lambda: "a running task")
+        g.hold(source=source, is_sound=is_sound)
+        await asyncio.sleep(0)
+        assert g.executor.may_act.is_set() is goes_on
+        assert desktop.stop_capture.await_count == (not goes_on)
+        await g.http.aclose()
 
     asyncio.run(scenario())
 

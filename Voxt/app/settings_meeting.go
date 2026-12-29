@@ -82,7 +82,7 @@ func meetingSettings(c *ui.Context, state settingsMeetingViewState, choice model
 // that takes while it is missing.
 func meetingSpeakers(c *ui.Context, state settingsMeetingViewState, actions settingsMeetingActions) {
 	title := i18n.T("Tell speakers apart")
-	settingRowTip(c, "mt-speakers", title, i18n.T("After the meeting is more accurate, and the summary comes about a minute later. Both run on this Mac"), func() {
+	settingRowTip(c, "mt-speakers", title, i18n.Platform("After the meeting is more accurate, and the summary comes about a minute later. Both run on this Mac", "After the meeting is more accurate, and the summary comes about a minute later. Both run on this PC"), func() {
 		options, selected := make([]string, len(state.Speakers.Options)), 0
 		for i, option := range state.Speakers.Options {
 			options[i] = option.Label

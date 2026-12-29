@@ -127,6 +127,8 @@ class BarView:
     # What the line beside the pointer says, and whether that is the pointer of the agent and not yet the one of the user.
     step: str = ""
     has_acted: bool = False
+    # Whether the pointer is a pen on its way and not at the place of a click.
+    is_drawing: bool = False
     # The pointer that the box is beside. Without one it is over the capsule.
     reply_point: tuple[float, float] | None = None
 
@@ -682,6 +684,10 @@ class Bar:
         self.cursor_point: tuple[float, float] | None = None
         # Whether the task has put the pointer anywhere, as it can have a place from before.
         self.has_acted = False
+        # Whether the task has drawn; a reply at the pointer would then cover the drawing.
+        self.has_drawn = False
+        # The same for the step, from the first stroke until the next action that is not a drawing.
+        self.is_drawing = False
         # Whether the task has done anything, also without the pointer.
         self.is_acting = False
         self.step = ""
@@ -696,13 +702,17 @@ class Bar:
         if self.is_box_over:
             self.is_box_over = False
             self.rows, self.assistant_text, self.assistant_kind = {}, "", None
-            self.reply_point = self.cursor_point if self.has_acted else None
+            self.reply_point = self.place_of_reply()
             self.box_id += 1
             self.assistant_revision += 1
         else:
             pass
         self.notice = ""
         self.box_task = self.task
+
+    def place_of_reply(self) -> tuple[float, float] | None:
+        """At the pointer, or without a point over the capsule."""
+        return self.cursor_point if self.has_acted and not self.has_drawn else None
 
     def is_task_over(self) -> bool:
         return self.phase in (Phase.IDLE, Phase.FAILED, Phase.STOPPED)
@@ -839,6 +849,9 @@ class Bar:
                     self.phase = Phase.WORKING
                     self.status = "继续执行…" if chinese else "Continuing…"
                     self.tell_step(self.finished_steps + 1, self.status)
+        elif kind == "pointer":
+            self.cursor_point = desktop_action_point(event.get("desktop_point"))
+            self.has_acted = self.has_drawn = True
         elif kind == "pointer_lock":
             lock_id = int(event["id"])
             if lock_id == self.pointer_lock_id:
@@ -857,7 +870,8 @@ class Bar:
                 self.cursor_point = desktop_action_point(event.get("desktop_point"))
             if not self.connected:
                 self.cursor_point = self.reply_point = None
-                self.has_acted = self.is_acting = False
+                self.has_acted = self.has_drawn = self.is_acting = False
+                self.is_drawing = False
                 self.notice = self.outcome = ""
                 self.box_id += 1
                 self.pointer_lock_id = None
@@ -909,7 +923,8 @@ class Bar:
                 str(event.get("text") or "").encode("utf-8", "ignore").decode().strip()
             )
             self.task = self.command
-            self.has_acted = self.is_acting = False
+            self.has_acted = self.has_drawn = self.is_acting = False
+            self.is_drawing = False
             self.finished_steps = 0
             if self.notice and self.is_box_over and not self.is_task_notice:
                 self.notice = ""
@@ -971,6 +986,7 @@ class Bar:
                 pass
             self.phase = Phase.WORKING
             self.status = f"{'准备' if chinese else 'Preparing to'} {describe(event['action'], chinese)}"
+            self.is_drawing = event["action"]["action"] == "draw"
             self.is_acting = True
             self.drop_snapshot()
             self.tell_step(event.get("step", self.finished_steps) + 1, self.status)
@@ -1002,6 +1018,11 @@ class Bar:
             else:
                 mark = "✓ "
             self.tell_asked(mark)
+            if action["action"] == "draw":
+                self.is_drawing = status != "failed"
+                self.has_drawn = self.has_drawn or self.is_drawing
+            else:
+                pass
             if status == "failed":
                 self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
                 self.status = (
@@ -1027,6 +1048,7 @@ class Bar:
                 else:
                     self.outcome = "已完成" if chinese else "Done"
         elif kind == "action_feedback":
+            self.is_drawing = False
             self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
             label = feedback_label(str(event.get("status")), chinese)
             self.tell_asked(label + ("：" if chinese else ": "))
@@ -1187,8 +1209,8 @@ class Bar:
                 self.box_id += 1
             else:
                 pass
-        if not self.is_box_over:
-            self.reply_point = self.cursor_point if self.has_acted else None
+        if not self.is_box_over or self.has_drawn:
+            self.reply_point = self.place_of_reply()
         else:
             # What a task has left stays where it is while the next one moves the pointer.
             pass
@@ -1290,10 +1312,14 @@ class Bar:
             stop_keys=self.stop_keys,
             step=(
                 one_line(self.step)
-                if running and phase is Phase.WORKING and self.question_id is None
+                if running
+                and phase is Phase.WORKING
+                and self.question_id is None
+                and not self.is_drawing
                 else ""
             ),
             has_acted=self.has_acted,
+            is_drawing=self.is_drawing,
             reply_point=self.reply_point,
         )
 

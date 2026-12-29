@@ -21,7 +21,7 @@ func TestSimplifiedChineseUsesLLMServiceWording(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, legacy := range []string{"AI 服务", "AI 模型"} {
+		for _, legacy := range []string{"AI 服务", "AI 服务整理", "AI 模型", "AI 整理"} {
 			if strings.Contains(string(data), legacy) {
 				t.Errorf("%s still contains %q; use LLM wording", entry.Name(), legacy)
 			}

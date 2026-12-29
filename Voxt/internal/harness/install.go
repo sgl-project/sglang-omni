@@ -34,9 +34,13 @@ var (
 	ErrDamaged     = errors.New("DeepSeek Harness download failed verification")
 )
 
+// Runs reports whether DeepSeek Harness runs on this computer: its
+// desktop app is built for Macs with Apple silicon only.
+func Runs() bool { return runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" }
+
 // Install adds the official app to the user's Applications folder.
 func Install(ctx context.Context, applications, previous string, progress func(done, total int64)) error {
-	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+	if !Runs() {
 		return ErrUnsupported
 	}
 	release := desktopRelease{

@@ -65,6 +65,7 @@ func (a *app) savingSettings(change func(*settings.Settings)) func() {
 	a.settingsRevision++
 	a.featureRevision++
 	fn(&a.prefs)
+	resolveTasks(&a.prefs)
 	st := a.settings
 	return func() {
 		if err := st.Update(context.Background(), fn); err != nil {
@@ -101,6 +102,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	new.Appearance.HistoryDetailWidth = a.prefs.Appearance.HistoryDetailWidth
 	new.Panel = a.prefs.Panel               // as the width: a drag or a reset on the main thread
 	new.Overlay.Dark = a.prefs.Overlay.Dark // resolved, not stored: resolveOverlayFace compares
+	resolveTasks(&new)                      // tasks_platform.go
 	a.prefs = new
 	a.resolveOverlayFace()
 	a.familySettingsChanged(old, new) // family.go: the shared settings, the manifest
@@ -165,7 +167,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 			})
 		}()
 	}
-	if old.Overlay != new.Overlay {
+	if old.Overlay != new.Overlay || old.Appearance.Scale != new.Appearance.Scale {
 		a.overlayStyleChanged()
 	}
 	if old.Appearance.Palette != new.Appearance.Palette {
@@ -199,6 +201,7 @@ func (a *app) loadSettingsForm() {
 	f.dock, f.copyResult = general.Dock, general.CopyResult
 	appearance := a.appearanceSettingsModel()
 	f.theme, f.scale, f.font, f.reduceMotion = appearance.Theme, appearance.Scale, appearance.Font, appearance.ReduceMotion
+	f.sidebar = appearance.Sidebar
 	f.sessionsOn = s.Features.SessionsOn
 	f.keepHistory, f.keepAudio, f.logText = s.Privacy.KeepHistory, s.Privacy.KeepAudio, s.Privacy.LogText
 	a.histAccessUI.historyAccess = s.Privacy.HistoryAccess

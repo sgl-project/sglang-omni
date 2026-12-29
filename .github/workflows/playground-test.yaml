@@ -75,7 +75,8 @@ jobs:
           pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" websockets pillow anthropic pytest
           python -m pytest -rs tests/test_request_ids.py tests/test_client_screen.py \
             tests/test_client_risk.py tests/test_gateway_stop.py tests/test_desktop_stop.py \
-            tests/test_shipped_packages.py tests/test_turn_timeline.py
+            tests/test_shipped_packages.py tests/test_turn_timeline.py \
+            tests/test_front_frames.py
 
   sglive-browser-guards:
     needs: [playback-test]

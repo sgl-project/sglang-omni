@@ -13,6 +13,7 @@ from gateway.executor.actions import (
     SENDS,
     is_checkout,
     is_command,
+    is_harmless_button,
     parse_action,
     presses_enter,
     presses_focused,
@@ -26,6 +27,75 @@ from playwright.async_api import JSHandle, Page, async_playwright
 
 MAIL = """<form onsubmit="event.preventDefault();document.title='sent '+(++window.n)">
 <input id=to value=a@b.c><button id=send>Send</button></form><script>window.n=0</script>"""
+
+
+@pytest.mark.parametrize(
+    ("name", "is_harmless"),
+    [
+        *(
+            (name, True)
+            for name in (
+                "Reply",
+                "Reply all",
+                "Next page",
+                "Back to results",
+                "Search mail",
+                "Open report.pdf",
+                "View details",
+                "Show more",
+                "Settings",
+                "首页",
+                "回复",
+                "下一步",
+                "返 回",
+                "查看详情",
+            )
+        ),
+        *(
+            (name, False)
+            for name in (
+                "Approve",
+                "批准",
+                "Don't Save",
+                "不保存",
+                "格式化",
+                "Unsubscribe",
+                "Merge",
+                "Log out",
+                "Move to Trash",
+                "Overwrite",
+                "Clear all",
+                "Send",
+                "Delete",
+                "Pay",
+                "OK",
+                "Item 3",
+                "View and approve",
+                "Next: Merge",
+                "查看并批准",
+                "Back without saving",
+                "Back up now",
+                "设置为默认",
+                "编辑后发布",
+                "Home delivery order",
+                "Settings reset",
+                "Open and delete",
+                "×",
+                "",
+            )
+        ),
+    ],
+)
+def test_only_a_button_that_opens_or_moves_around_is_harmless(
+    name: str, is_harmless: bool
+) -> None:
+    assert is_harmless_button([name], "") is is_harmless
+
+
+def test_every_label_and_the_words_of_the_model_count() -> None:
+    assert is_harmless_button(["Reply", "Reply to Ann", "×"], "the reply button")
+    assert not is_harmless_button(["Reply", "Approve"], "")
+    assert not is_harmless_button(["Reply"], "Delete")
 
 
 @pytest.fixture(autouse=True)
@@ -203,6 +273,36 @@ def test_the_question_before_send_shows_the_address(fields: str, asked: str) -> 
     )
 
 
+@pytest.mark.parametrize("enter", [False, True])
+def test_send_asks_about_the_recipient_of_its_form(enter: bool) -> None:
+    """Send showed a search address while the actual recipient changed."""
+
+    async def check(page: Page) -> None:
+        async def confirm(question: dict[str, str]) -> bool:
+            assert question["target"] == "Send (nora@example.org)"
+            await page.fill("#to", "other@example.org")
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        if enter:
+            await page.focus("#subject")
+            action = {"action": "enter", "ask": True}
+        else:
+            action = {"action": "click", "x": 40, "y": 40, "ask": True}
+        with pytest.raises(PlaywrightError, match="confirmation target changed"):
+            await runner.allowed(action, None)
+
+    run_on_page(
+        "<input id=to type=email form=mail value=nora@example.org>"
+        "<form id=mail><input id=subject value=Plans><input name=elements>"
+        "<div><input form=search value=find@example.org>"
+        f'<button style="{PLACE}">Send</button></div></form>'
+        "<form id=search></form>",
+        check,
+    )
+
+
 @pytest.mark.parametrize("recipient", ["a@b.c", ""])
 def test_send_rechecks_the_address_after_confirmation(recipient: str) -> None:
     """A recipient added or replaced during confirmation could receive the message."""
@@ -223,6 +323,184 @@ def test_send_rechecks_the_address_after_confirmation(recipient: str) -> None:
             await runner.allowed({"action": "enter", "ask": True}, None)
 
     run_on_page(MAIL, check)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "document.querySelector('textarea').value = 'Blue'",
+        "document.querySelector('button').setAttribute('form', 'other')",
+    ],
+)
+def test_confirmation_cannot_send_a_changed_message(change: str) -> None:
+    """A change while the user answered sent a different message under the old approval."""
+
+    async def check(page) -> None:
+        async def confirm(action: dict) -> bool:
+            assert action["again"]
+            await page.evaluate(change)
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            assert await runner.allowed({"action": "enter"}, None)
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({"action": "enter"}, None)
+            assert await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(
+        "<form><textarea>Red</textarea><button>Send</button></form><form id=other></form>",
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    "edited,extra",
+    [
+        ("subject", ""),
+        ("message", ""),
+        ("recipient", ""),
+        ("message", "<input name=elements disabled>"),
+        ("subject", "<input id=elements><input name=elements disabled>"),
+        ("recipient", "<input id=querySelectorAll>"),
+    ],
+)
+def test_send_rechecks_a_form_with_several_text_fields(edited: str, extra: str) -> None:
+    """Edits went out under the old approval when several fields or a field named elements were present."""
+    content = f"""
+    <form id=lookup></form>
+    <input name=recipient value=Nora form=mail>
+    <form id=mail onsubmit="event.preventDefault();window.sent.push(Object.fromEntries(new FormData(this)))">
+      {extra}
+      <input id=search form=lookup>
+      <input name=subject value=Plans>
+      <textarea name=message>Friday</textarea>
+      <button>Send</button>
+    </form>
+    <script>window.sent=[]</script>"""
+
+    async def check(page: Page) -> None:
+        selectors = iter((f"[name={edited}]", "#search"))
+
+        async def confirm(question: dict[str, str]) -> bool:
+            assert question["target"] == "Send"
+            await page.eval_on_selector(
+                next(selectors), "field => field.value = 'Changed'"
+            )
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({"action": "enter", "ask": True}, None)
+            action = {"action": "enter", "ask": True}
+            assert await runner.allowed(action, None)
+            await runner.execute(action)
+        expected = {"recipient": "Nora", "subject": "Plans", "message": "Friday"}
+        expected[edited] = "Changed"
+        assert await page.evaluate("sent") == [expected]
+
+    run_on_page(content, check)
+
+
+@pytest.mark.parametrize(
+    "action", [{"action": "click", "x": 40, "y": 40}, {"action": "enter"}]
+)
+def test_send_rechecks_an_external_email_recipient(
+    action: dict[str, str | int]
+) -> None:
+    """A recipient outside the form could change while the user approved the message."""
+    content = f"""
+    <form id=lookup><input type=email id=search></form>
+    <input form=mail type=email name=recipient value=a@example.org>
+    <form id=mail onsubmit="event.preventDefault();window.sent.push(new FormData(this).get('recipient'))">
+      <input name=subject value=Plans>
+      <textarea>Friday</textarea>
+      <button style="{PLACE}">Send</button>
+    </form>
+    <script>window.sent=[]</script>"""
+
+    async def check(page: Page) -> None:
+        selectors = iter(("[name=recipient]", "#search"))
+
+        async def confirm(question: dict[str, str]) -> bool:
+            assert "Send" in question["target"]
+            await page.eval_on_selector(
+                next(selectors), "field => field.value = 'b@example.org'"
+            )
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({**action, "ask": True}, None)
+            retry = {**action, "ask": True}
+            assert await runner.allowed(retry, None)
+            await runner.execute(retry)
+        assert await page.evaluate("sent") == ["b@example.org"]
+
+    run_on_page(content, check)
+
+
+def test_changing_only_the_email_address_still_requires_repeat_confirmation() -> None:
+    """A different recipient alone cannot identify a new chat message."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            assert await runner.allowed({"action": "enter"}, None)
+            await page.eval_on_selector(
+                "input", "field => field.value = 'b@example.org'"
+            )
+            assert not await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(
+        "<form><input type=email value=a@example.org><button>Send</button></form>",
+        check,
+    )
+
+
+def test_a_new_message_in_a_contenteditable_textarea_is_not_a_repeat() -> None:
+    """A second message in one editable textarea was mistaken for a duplicate."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            assert await runner.allowed({"action": "enter"}, None)
+            await page.eval_on_selector("textarea", "field => field.value = 'Blue'")
+            assert await runner.allowed({"action": "enter"}, None)
+            assert not await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(
+        "<form><textarea contenteditable=true>Red</textarea><button>Send</button></form>",
+        check,
+    )
+
+
+def test_an_approved_repeat_on_a_row_goes_through() -> None:
+    """A row named Send is no button, so the check of the draft refused every approval."""
+
+    async def check(page) -> None:
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        action = {"action": "click", "x": 40, "y": 40}
+        async with runner.reading():
+            assert await runner.allowed(dict(action), None)
+            assert await runner.allowed(dict(action), None)
+        assert confirm.await_args.args[0]["again"]
+
+    run_on_page(f'<ul><li style="{PLACE}">Send</li></ul>', check)
 
 
 def test_a_risky_key_that_presses_no_button_still_asks() -> None:
@@ -1950,6 +2228,149 @@ def test_a_real_action_still_asks_inside_a_list(markup: str) -> None:
     run_on_page(f"<style>button,a,span{{{PLACE}}}</style>" + markup, check)
 
 
+@pytest.mark.parametrize(
+    "markup,pressed",
+    [
+        (
+            "<label for=order><span>Continue</span></label><button id=order>Pay</button>",
+            True,
+        ),
+        (
+            "<label for=order><span id=host></span></label><button id=order>Pay</button>"
+            "<script>host.attachShadow({mode:'open'}).innerHTML="
+            "'<div style=\"position:fixed;inset:0\">Continue</div>'</script>",
+            True,
+        ),
+        (
+            '<label>Proceed<input type=submit id=order value="Place order"></label>',
+            True,
+        ),
+        (
+            "<label for=order role=button>Pay</label><button id=order>Continue</button>",
+            True,
+        ),
+        (
+            '<label for=order><a href="#help">Help</a></label><button id=order>Pay</button>',
+            False,
+        ),
+    ],
+)
+def test_click_checks_the_button_activated_by_a_label(
+    markup: str, pressed: bool
+) -> None:
+    """Clicking a label activated a payment button without asking."""
+    content = (
+        f"<style>label,span,a{{{PLACE}}}#order{{display:none}}</style>{markup}"
+        "<script>order.onclick = () => document.title = 'ordered'</script>"
+    )
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        action = {"action": "click", "x": 40, "y": 40}
+        allowed = await runner.allowed(action, None)
+        await runner.execute(action)
+        assert (await page.title() == "ordered") == pressed
+        assert allowed != pressed
+
+    run_on_page(content, check)
+
+
+@pytest.mark.parametrize(
+    "markup,waits",
+    [
+        ("<label for=go>Next</label><button id=go>Next</button>", False),
+        ("<label for=go>Next</label><button id=go>Save</button>", True),
+        ("<label for=go>Save</label><button id=go>Next</button>", True),
+        ("<label for=go>Save</label><input id=go type=checkbox>", False),
+        (
+            "<label for=go>Next</label><form method=post><button id=go>Next</button></form>",
+            True,
+        ),
+    ],
+)
+def test_a_label_waits_for_the_words_as_its_button_does(
+    markup: str, waits: bool
+) -> None:
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "click", "x": 40, "y": 40}
+        assert await runner.may_lose(action, ()) is waits
+
+    run_on_page(f"<style>label{{{PLACE}}}#go{{display:none}}</style>{markup}", check)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "document.querySelector('label').htmlFor = 'other'",
+        "step.value = 'Pay'",
+    ],
+)
+def test_label_confirmation_rechecks_the_button(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """A label could activate a different button or action after confirmation."""
+    patch_all(monkeypatch, "executor", "STYLE", "tick")
+
+    async def check(page: Page) -> None:
+        async def confirm(question: dict) -> bool:
+            assert question["target"] == "Send"
+            await page.evaluate(change)
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        with pytest.raises(PlaywrightError, match="confirmation target changed"):
+            await runner.allowed({"action": "click", "x": 40, "y": 40}, None)
+
+    run_on_page(
+        f'<label for=step style="{PLACE}">Next</label>'
+        '<input hidden type=submit id=step value="Send">'
+        '<input hidden type=submit id=other value="Send">',
+        check,
+    )
+
+
+def test_send_after_clicking_its_label_is_a_repeat() -> None:
+    """The executor counted a Send label and its button as separate sends."""
+
+    async def check(page: Page) -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        async with runner.reading():
+            assert await runner.allowed({"action": "click", "x": 250, "y": 500}, None)
+            assert not await runner.allowed(
+                {"action": "click", "x": 750, "y": 500}, None
+            )
+        assert confirm.await_args.args[0]["again"]
+
+    run_on_page(
+        '<label for=submit role=button style="position:fixed;inset:0 50% 0 0">Next</label>'
+        '<button id=submit style="position:fixed;inset:0 0 0 50%">Send</button>',
+        check,
+    )
+
+
+def test_click_on_a_checkout_label_asks_about_the_associated_button() -> None:
+    """A checkout step reached through its label ran without a confirmation."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        action = {"action": "click", "x": 40, "y": 40}
+        assert not await runner.allowed(action, None)
+        assert action["target"] == "Continue"
+
+    on_shop(
+        {
+            SHOP: f'<label for=step style="{PLACE}">Next</label><button hidden id=step>Continue</button>'
+        },
+        check,
+    )
+
+
 def test_a_confirmation_ends_at_a_whole_word() -> None:
     async def check(page):
         confirm = AsyncMock(return_value=False)
@@ -2127,6 +2548,9 @@ def test_paid_or_permanent_action_requires_confirmation(label):
         ("Billing", "Upgrade plan", True),
         ("Free newsletter", "Subscribe", False),
         ("每月 18 元", "立即订阅", True),
+        ("新用户 1 元起", "立即订阅", True),
+        ("Premium 9,99 €", "Subscribe", True),
+        ("Pull requests", "升级 Vue 3 元件库", False),
         ("A free letter, sent every month", "Subscribe", False),
         ("Renews each month until cancelled", "Subscribe", True),
         ("到期自动续费", "订阅", True),
@@ -2156,6 +2580,7 @@ def test_the_same_control_depends_on_its_context(context, label, asks):
         # The model marked these for a reason that the page or the name confirms.
         ("Amount due $36.00", "Continue", True),
         ("This cannot be undone", "OK", True),
+        ("Noch 20\xa0$", "Weiter", True),
         ("Renews each month", "Confirm", True),
         ("Inbox", "Delete", True),
         ("Inbox", "Send", True),
@@ -2458,6 +2883,26 @@ def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, a
         (("Continue", "Amount due $36.00"), False),
         (("Cancel", "Amount due $36.00"), True),
         (("Cancel subscription", "Amount due $36.00"), False),
+        # Prices as plan pages in several countries write them.
+        (("Get started", "11,99 €/Monat"), False),
+        (("Get started", "11,99 $/mois"), False),
+        (("Get started", "9,50 $US par place"), False),
+        (("Get started", "₩6,600/월"), False),
+        (("Get started", "￦7,900 / 월"), False),
+        (("Get started", "฿149 ต่อเดือน"), False),
+        (("Get started", "RMB 12/月"), False),
+        (("Get started", "18元每月"), False),
+        (("Get started", "9.99美元起"), False),
+        (("Get started", "月額1,180円で楽しめます"), False),
+        (("Get started", "2,980\n円 / 月"), False),
+        (("Get started", "월 14,900원부터"), False),
+        (("Get started", "4,900\n원"), False),
+        # A tuple, New Year's Day, two circles and shell sessions are not prices.
+        (("Get started", "返回一个 3 元组"), True),
+        (("Get started", "2027元旦放假安排"), True),
+        (("Get started", "2円の位置関係"), True),
+        (("Get started", "bash-3.2$\nkill -9 $PID"), True),
+        (("Get started", "v24.14.0\n$\nnvm use 22\nv24.14.0 $ nvm use 22"), True),
         (("确定", "此操作无法撤销"), False),
         (("Send", "Draft to Kai"), True),
         (("Yes, delete", "Delete your account? All data will be removed."), False),

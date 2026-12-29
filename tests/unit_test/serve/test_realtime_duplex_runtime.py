@@ -8,6 +8,7 @@ import base64
 import json
 import logging
 import struct
+import weakref
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import replace
@@ -694,7 +695,8 @@ async def test_bridge_interrupt_purges_queued_and_late_audio_before_canonical_te
 
 
 async def receive_until(
-    runtime: SessionRuntime, event_type: type[Drained | UnitCompleted | Closed]
+    runtime: SessionRuntime,
+    event_type: type[Drained | UnitCompleted | Closed | Updated],
 ) -> list[Envelope]:
     envelopes: list[Envelope] = []
     loop = asyncio.get_running_loop()
@@ -1143,6 +1145,89 @@ async def test_unit_failure_closes_session_and_logs_once(
 
 
 @pytest.mark.asyncio
+async def test_sglive_front_negotiates_before_first_microphone_packet(
+    fake_clock: FakeClock,
+) -> None:
+    """A timeout during negotiation prevented SGLive from starting its microphone."""
+    transport = GatedWebSocketTransport(set())
+    websocket = WebSocket(
+        {"type": "websocket"}, receive=transport.receive, send=transport.send
+    )
+    await websocket.accept()
+    capabilities = Capabilities(input_modalities=("audio", "image"))
+    runtime = SessionRuntime(
+        MODEL_NAME, capabilities, lambda: GatedAdapter([]), ACTIVITY_LIMITS
+    )
+    session = SharedRealtimeSession(websocket, runtime)
+    async with running_runtime(runtime):
+        deadline = asyncio.create_task(fake_clock.advance(ACTIVITY_TIMEOUT_SECONDS))
+        await session.dispatch(
+            {
+                "type": "session.update",
+                "event_id": "gw-cfg",
+                "session": {
+                    "sglang": {"max_slice_nums": 1},
+                    "instructions": "Describe the screen.",
+                },
+            }
+        )
+        await deadline
+        assert runtime.state == "OPEN"
+        sender = asyncio.create_task(session.send())
+        try:
+            updated = await transport.wait_for_event("session.updated")
+            assert updated["client_event_id"] == "gw-cfg"
+            assert updated["session"]["sglang"]["max_slice_nums"] == 1
+            await session.dispatch(
+                {
+                    "type": "input_audio_buffer.append",
+                    "event_id": "gw-1",
+                    "audio": "AQI=",
+                    "sglang": {"seq": 0},
+                }
+            )
+            assert runtime.accepted_samples == 1
+        finally:
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+
+
+@pytest.mark.parametrize("is_valid", [True, False])
+@pytest.mark.asyncio
+async def test_update_deadline_during_initial_negotiation(
+    fake_clock: FakeClock,
+    is_valid: bool,
+) -> None:
+    """A timely first update used to time out while its configuration was being validated."""
+    runtime = SessionRuntime(
+        MODEL_NAME, Capabilities(), lambda: GatedAdapter([]), ACTIVITY_LIMITS
+    )
+    async with running_runtime(runtime):
+        # note (shichangs): The clock advances when the update yields to the negotiation worker.
+        deadline_task = asyncio.create_task(
+            fake_clock.advance(ACTIVITY_TIMEOUT_SECONDS)
+        )
+        if is_valid:
+            await runtime.update({}, "update")
+            await deadline_task
+            assert runtime.state == "OPEN"
+            envelopes = await receive_until(runtime, Updated)
+            assert [type(entry.event) for entry in envelopes] == [Created, Updated]
+            await advance_past_deadline(fake_clock, runtime, ACTIVITY_TIMEOUT_SECONDS)
+            await assert_idle_closed(runtime)
+        else:
+            with pytest.raises(ProtocolError) as error:
+                await runtime.update({"model": "wrong-model"}, "update")
+            assert error.value.code == "invalid_request"
+            await deadline_task
+            envelopes = await receive_until(runtime, Closed)
+            assert closing_failure(envelopes) == (
+                "session_update_timeout",
+                "session_update_timeout",
+            )
+
+
+@pytest.mark.asyncio
 async def test_update_deadline_does_not_cut_off_an_admission_in_progress(
     fake_clock: FakeClock,
 ) -> None:
@@ -1199,6 +1284,118 @@ async def test_update_after_the_deadline_is_rejected_without_admission(
         "session_update_timeout",
     )
     assert runtime.state == "CLOSED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("audio", "expected_samples"), [("AQI=", 1), ("invalid", 0)])
+async def test_reader_releases_audio_frame_before_next_receive(
+    audio: str, expected_samples: int
+) -> None:
+    """Idle connections kept the previous audio frame even when it was rejected."""
+
+    class AudioFrame(str):
+        pass
+
+    frame = AudioFrame(
+        json.dumps(
+            {
+                "type": "input_audio_buffer.append",
+                "event_id": "audio",
+                "audio": audio,
+                "sglang": {"seq": 0},
+            }
+        )
+    )
+    reference = weakref.ref(frame)
+    transport = GatedWebSocketTransport(set())
+    transport.incoming_messages.put_nowait({"type": "websocket.receive", "text": frame})
+    del frame
+
+    async def receive() -> Message:
+        if transport.incoming_messages.empty():
+            assert reference() is None
+            return {"type": "websocket.disconnect"}
+        else:
+            return await transport.receive()
+
+    websocket = WebSocket({"type": "websocket"}, receive=receive, send=transport.send)
+    await websocket.accept()
+    async with open_runtime(GatedAdapter([])) as runtime:
+        assert await SharedRealtimeSession(websocket, runtime).read()
+        assert runtime.accepted_samples == expected_samples
+
+
+@pytest.mark.asyncio
+async def test_sglive_reader_releases_screen_frame_before_microphone_input() -> None:
+    """An idle SGLive reader retained the encoded screenshot until the next mic packet."""
+
+    class ScreenFrame(str):
+        pass
+
+    image = b"\xff\xd8screen"
+    frame = ScreenFrame(
+        json.dumps(
+            {
+                "type": "sglang.input_image.append",
+                "event_id": "gw-1",
+                "image": base64.b64encode(image).decode(),
+                "sglang": {"t_ms": 0},
+            }
+        )
+    )
+    reference = weakref.ref(frame)
+    transport = GatedWebSocketTransport(set())
+    transport.incoming_messages.put_nowait({"type": "websocket.receive", "text": frame})
+    del frame
+    pcm = bytes(UNIT_BYTES)
+    microphone = json.dumps(
+        {
+            "type": "input_audio_buffer.append",
+            "event_id": "gw-2",
+            "audio": base64.b64encode(pcm).decode(),
+            "sglang": {"seq": 0},
+        }
+    )
+
+    async def receive() -> Message:
+        if transport.incoming_messages.empty():
+            assert reference() is None
+            transport.incoming_messages.put_nowait({"type": "websocket.disconnect"})
+            return {"type": "websocket.receive", "text": microphone}
+        else:
+            return await transport.receive()
+
+    websocket = WebSocket({"type": "websocket"}, receive=receive, send=transport.send)
+    await websocket.accept()
+    adapter = GatedAdapter([])
+    adapter.release.set()
+    capabilities = Capabilities(input_modalities=("audio", "image"))
+    async with open_runtime(adapter, capabilities=capabilities) as runtime:
+        assert await SharedRealtimeSession(websocket, runtime).read()
+        await asyncio.wait_for(adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+        assert adapter.units[0].images == (image,)
+        assert adapter.units[0].pcm == pcm
+
+
+@pytest.mark.asyncio
+async def test_sender_releases_delivered_audio_before_next_output() -> None:
+    """An idle sender retained delivered audio and the input that produced it."""
+    async with open_runtime(
+        GatedAdapter([]), capabilities=Capabilities(output_modalities=("audio",))
+    ) as runtime:
+        await runtime.emit(ResponseStarted("response"))
+        audio = AudioDelta("response", "item", b"\1\2")
+        unit = Unit(index=0, start_sample=0, pcm=b"\3\4", real_samples=1)
+        audio_reference = weakref.ref(audio)
+        unit_reference = weakref.ref(unit)
+        await runtime.emit(audio, unit)
+        del audio, unit
+        async with sending_session(runtime, set()) as (transport, sender):
+            event = await transport.wait_for_event("response.output_audio.delta")
+            assert base64.b64decode(event["delta"]) == b"\1\2"
+            assert not sender.done()
+            assert audio_reference() is None
+            assert unit_reference() is None
 
 
 def test_an_audio_delta_is_sized_by_its_base64_audio_and_the_envelope() -> None:

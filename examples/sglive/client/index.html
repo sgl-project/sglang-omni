@@ -142,7 +142,7 @@ const TEXTS = {
     voiceModelReady: "已连接 · 语音模型就绪",
     connectionClosed: "连接已关闭",
     connectionFailed: "连接出错",
-    otherPageInUse: "另一个 SGLive 页面正在使用，这个页面不起作用，可以关掉",
+    otherPageInUse: "SGLive 正在另一个页面中使用，可关闭此页面",
     startTalking: "🎤 开始对话",
     pauseListening: "🎤 暂停监听",
     openingMicrophone: "正在打开麦克风…",
@@ -159,9 +159,9 @@ const TEXTS = {
     microphoneNotAllowed: "请在 SGLive 网页点击麦克风按钮，允许浏览器访问麦克风。",
     microphoneNotFound: "未找到麦克风，请检查输入设备。",
     microphoneFailed: "无法打开麦克风，请检查设备和浏览器权限。",
-    newMicrophoneFailed: "新选的麦克风打不开，还在用原来的麦克风。",
-    microphoneSilent: (name) => `「${name}」没有声音，现在说话是听不到的。请在下面换一个麦克风，或检查它是不是被静音了。`,
-    speakerFailed: (reason) => `扬声器打不开：${reason}`,
+    newMicrophoneFailed: "无法打开所选麦克风，仍在使用原来的麦克风。",
+    microphoneSilent: (name) => `「${name}」没有声音输入。请在下方更换麦克风，或检查它是否已静音。`,
+    speakerFailed: (reason) => `无法打开扬声器：${reason}`,
     textCommand: "文字指令",
     typeCommand: "输入文字指令",
     typeAnswer: "输入回答",
@@ -383,7 +383,7 @@ const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${l
 ws.binaryType = "arraybuffer";
 const overlay = $("overlay").getContext("2d");
 let agentPoint = null, pointerMotion = null, clickFeedback = null, screenSize = null;
-let playCtx = null, playAt = 0, playSampleRate = 24000, playKind = "", confirmationId;
+let playCtx = null, playAt = 0, playSampleRate = 24000, playKind = "";
 let frontAudioEndSeconds = 0;
 const ttsSources = new Set();
 let activeSpeechId = 0, stoppedSpeechId = 0;
@@ -391,8 +391,8 @@ let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dicta
 let hasSpeechText = false;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
-let draftQuestionId = null, draftBound = false;
-let nativeControls = false;
+let confirmationId = null, draftTarget = null;
+let browserSession = false, nativeControls = false;
 // note (Haoling Pu): a working microphone picks up some noise even in a quiet room, so samples that are all exactly zero mean a muted or virtual device.
 const SILENT_AFTER_SECONDS = 3;
 let wantedMicrophoneId = localStorage.microphone;
@@ -817,8 +817,10 @@ function disconnect() {
   releaseMic();
   ended = true;
   stopPlayback();
-  finishPending("cancelled", () => texts.sessionDisconnected);
-  if (taskActive) finishTask("stopped", () => texts.sessionEnded, () => texts.unfinishedStopped);
+  // A browser task can outlive the page that started it.
+  finishPending(browserSession ? "uncertain" : "cancelled", () => texts.sessionDisconnected);
+  if (taskActive && browserSession) finishTask("uncertain", () => texts.sessionEnded, () => texts.statuses.uncertain);
+  else if (taskActive) finishTask("stopped", () => texts.sessionEnded, () => texts.unfinishedStopped);
   $("confirm").style.display = "none";
   showText($("status"), () => texts.connectionClosed);
   $("status").dataset.state = "offline";
@@ -847,6 +849,7 @@ ws.onopen = () => {
 ws.onmessage = (message) => {
   if (ended) return;
   const e = JSON.parse(message.data);
+  if (e.type === "ready") browserSession = e.screen === "browser";
   if (e.type === "session_state") {
     if (e.connected) updateAgentPoint(e.px);
     else clearAgentPoint();
@@ -867,7 +870,7 @@ ws.onmessage = (message) => {
       if ($("heard").textContent === "…") showText($("heard"), () => "—");
     }
   }
-  if (e.type === "mic_control" && nativeControls) return setMicActive(e.active === true);
+  if (e.type === "mic_control") return setMicActive(e.active === true);
   if (e.type === "session_end") { disconnect(); ws.close(); return; }
   if (e.type === "frame") {
     if (!previewEnabled) return;
@@ -989,8 +992,12 @@ ws.onmessage = (message) => {
     if (validPoint(e.px) && pointerMotion) pointerMotion.confirmed = true;
     if (e.status === "succeeded") showClick(e.action.action, e.px);
     showMetrics(e.summary);
-    if (taskRoute !== "look" && taskRoute !== "dictation" && taskActive) finishTask(status === "failed" ? "failed" : "completed", () => status === "failed" ? texts.actionFailed : texts.actionDone, () => e.message || describe(e.action));
-    else if (taskActive && taskRoute === "look") setTaskState("working", () => status === "failed" ? texts.reassessing : texts.phases.verifying);
+    if (taskRoute !== "look" && taskRoute !== "dictation" && taskActive) {
+      if (status === "uncertain") {
+        setTaskState("working", () => texts.statuses.uncertain);
+        setResult(() => e.message || "");
+      } else finishTask(status === "failed" ? "failed" : "completed", () => status === "failed" ? texts.actionFailed : texts.actionDone, () => e.message || describe(e.action));
+    } else if (taskActive && taskRoute === "look") setTaskState("working", () => status === "failed" ? texts.reassessing : texts.phases.verifying);
   }
   if (e.type === "action_text" && actionRows.has(e.action_id)) showText(actionRows.get(e.action_id).description, () => describe(e.action));
   if (e.type === "action_feedback") {
@@ -1003,6 +1010,17 @@ ws.onmessage = (message) => {
   if (e.type === "confirm_request") {
     clearSubtitle();
     confirmationId = e.id;
+    // note (shichangs): A mouse or Space press on the previous question must not finish on the next one.
+    for (const id of ["yes", "no"]) {
+      const previous = $(id);
+      const button = previous.cloneNode(true);
+      button.onclick = () => {
+        if ($(id) !== button) return;
+        send({ type: "confirm", id: e.id, ok: id === "yes" });
+        $("confirm").style.display = "none";
+      };
+      previous.replaceWith(button);
+    }
     $("confirm").style.display = "block";
     $("yes").hidden = e.desktop;
     showText($("confirmText"), () => texts.confirmAction(describe(e.action), e));
@@ -1080,27 +1098,26 @@ ws.onmessage = (message) => {
 
 $("stop").onclick = stopAll;
 addEventListener("keydown", (e) => { if (e.key === "Escape") stopAll(); });
-$("yes").onclick = () => { send({ type: "confirm", id: confirmationId, ok: true }); $("confirm").style.display = "none"; };
-$("no").onclick = () => { send({ type: "confirm", id: confirmationId, ok: false }); $("confirm").style.display = "none"; };
+function inputTarget() {
+  if ($("confirm").style.display === "block") return `confirm:${confirmationId}`;
+  return pendingQuestionId === null ? "command" : `question:${pendingQuestionId}`;
+}
 $("text").oninput = () => {
-  if (!$("text").value.trim()) { draftBound = false; draftQuestionId = null; }
-  else if (!draftBound || draftQuestionId !== pendingQuestionId) { draftBound = true; draftQuestionId = pendingQuestionId; }
+  draftTarget = $("text").value.trim() ? inputTarget() : null;
 };
 $("textform").onsubmit = (e) => {
   e.preventDefault();
   const text = $("text").value.trim();
   if (!text || !connected()) return;
-  const replyId = draftBound ? draftQuestionId : pendingQuestionId;
-  if (draftBound && replyId !== pendingQuestionId) {
-    const isQuestionEnded = pendingQuestionId === null;
-    showText($("voiceState"), () => isQuestionEnded ? texts.questionEnded : texts.questionChanged);
+  const target = inputTarget();
+  if (draftTarget !== null && draftTarget !== target) {
+    showText($("voiceState"), () => target === "command" ? texts.questionEnded : texts.questionChanged);
     return;
   } else {
-    send(replyId === null ? { type: "text", text } : { type: "question_response", id: replyId, text });
+    send(pendingQuestionId === null ? { type: "text", text } : { type: "question_response", id: pendingQuestionId, text });
   }
   $("text").value = "";
-  draftBound = false;
-  draftQuestionId = null;
+  draftTarget = null;
 };
 $("end").onclick = () => {
   stopAll();

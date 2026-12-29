@@ -23,8 +23,11 @@ type meetingOverlayLocalUI struct {
 	list      ui.ScrollState
 	// over: the pointer is on the card. controls: where the captions'
 	// controls were drawn, the only part of them that takes clicks.
-	over     bool
-	controls []ui.Rect
+	// captionText is where the caption words are, so they still pass clicks
+	// through while the row above them drags the strip.
+	over        bool
+	controls    []ui.Rect
+	captionText []ui.Rect
 	// keyed: a control has the keyboard's focus, which keeps a pill open.
 	keyed bool
 	// pointer says whether the pointer is on a pill, by its place on the
@@ -87,12 +90,11 @@ func meetingOverlayView(
 			}
 		}
 		over := hovered || face.FocusWithin() || local.menu != meetingMenuNone
+		face.DragWindow()
 		if strip {
 			over = over || local.over
 			solid := face.Animate("solid", b2f(over), 200*time.Millisecond) // easier to read under the pointer
 			face.Background(ui.RGB(14, 18, 17).Alpha(.82+.14*solid)).Shadow(0, 0, 0, hairline, ui.RGB(255, 255, 255).Alpha(.14))
-		} else {
-			face.DragWindow()
 		}
 		if held := hovered || local.keyed && face.FocusWithin(); row && held != local.over {
 			actions.meetingCardPointer(held)
@@ -100,12 +102,12 @@ func meetingOverlayView(
 		local.keyed = false
 		face.Children(func() {
 			meetingCardRow(c, state, model, actions, local, animation, over)
-			if state.Problem != nil && !row {
+			if state.Problem != nil && (!row || model.MemoLines) {
 				meetingCardNotice(c, state.Problem, model.NoticeH, actions)
 			}
 			switch {
 			case strip:
-				meetingCardCaption(c, state, animation, style.font)
+				meetingCardCaption(c, state, animation, style.font, local)
 			case model.MemoLines:
 				meetingCardMemo(c, state, animation, style.font)
 			case !row:
@@ -316,13 +318,21 @@ func meetingCardNotice(c *ui.Context, problem *meetingProblemViewState, height i
 				allow.Background(k.Ink(.06))
 			}
 			if allow.Children(func() { cardNote(c, problem.Action).TextColor(k.AccentInk).SingleLine() }).Clicked() {
-				actions.allowMeetingSystemAudio()
+				switch problem.ActionKind {
+				case meetingProblemActionMode:
+					actions.meetingSetModeID(problem.ActionID)
+				case meetingProblemActionResume:
+					actions.meetingPauseResume()
+				default:
+					actions.allowMeetingSystemAudio()
+				}
 			}
 		}
 	})
 }
 
 func meetingCardBody(c *ui.Context, state meetingOverlayViewState, actions meetingOverlayActions, animation meetingOverlayAnimation, style meetingOverlayFaceStyle) {
+	scale := float32(state.Scale)
 	switch {
 	case state.Question != nil:
 		meetingCardAsks(c, state.Question, actions)
@@ -337,16 +347,26 @@ func meetingCardBody(c *ui.Context, state meetingOverlayViewState, actions meeti
 			}
 		})
 	case state.Note != "":
-		shimmerText(c, state.Note, animation).FontSize(layout.CardRowSize).SingleLine().Ellipsis("…").Margin(0, meetingCardPadX-layout.Border, meetingCardPadX)
+		shimmerText(c, state.Note, animation).FontSize(layout.CardRowSize*scale).FixedLineHeight(meetingCardTitleH*scale).SingleLine().Ellipsis("…").Margin(0, meetingCardPadX-layout.Border, meetingCardPadX)
 	default:
-		meetingCardTranscript(c, state.Rows, !state.NoSpeakers, style.font)
+		meetingCardTranscript(c, state.Rows, !state.NoSpeakers, style.font, scale)
 	}
+}
+
+// meetingCardTranscriptText draws committed text at full strength and the
+// streaming preview at Transcribe's preview strength, scaled with the card.
+func meetingCardTranscriptText(c *ui.Context, row meetingOverlayTranscriptRow, font string, scale float32) ui.Element {
+	text := cardRow(c, row.Text).FontSize(layout.CardRowSize * scale).FixedLineHeight(meetingCardLineH * scale)
+	if row.Live {
+		text = text.Opacity(ovPreviewAlpha)
+	}
+	return readingFont(text, font)
 }
 
 // meetingCardTranscript is the last lines said, each beside a bar in its
 // speaker's colour, the oldest fainter: a name where the speaker changes. A card at its tallest keeps the newest in sight.
 // With no speakers to tell apart it is the text alone.
-func meetingCardTranscript(c *ui.Context, rows []meetingOverlayTranscriptRow, speakers bool, font string) {
+func meetingCardTranscript(c *ui.Context, rows []meetingOverlayTranscriptRow, speakers bool, font string, scale float32) {
 	meetingCardNewest(c.Key("mt-lines")).Gap(meetingCardGap).Padding(0, meetingCardPadX-layout.Border, 12-layout.Border).Children(func() {
 		for index, row := range rows {
 			line := ui.Row(c.Key(row.Key)).Gap(meetingCardBarGap).AlignItems(ui.Stretch).Shrink(0)
@@ -363,11 +383,11 @@ func meetingCardTranscript(c *ui.Context, rows []meetingOverlayTranscriptRow, sp
 				}
 				ui.Column(c).Grow(1).MinWidth(0).Children(func() {
 					if row.First && row.Who != "" {
-						cardNote(c, row.Who).FontWeight(600).FixedLineHeight(meetingCardSubH).TextColor(ink).SingleLine().Ellipsis("…")
+						cardNote(c, row.Who).FontSize(layout.CardNoteSize * scale).FontWeight(600).FixedLineHeight(meetingCardSubH * scale).TextColor(ink).SingleLine().Ellipsis("…")
 					}
-					readingFont(cardRow(c, row.Text).FixedLineHeight(meetingCardLineH), font)
+					meetingCardTranscriptText(c, row, font, scale)
 					if row.Translation != "" {
-						cardNote(c, row.Translation).FixedLineHeight(meetingCardSubH).Margin(1, 0, 0)
+						cardNote(c, row.Translation).FontSize(layout.CardNoteSize*scale).FixedLineHeight(meetingCardSubH*scale).Margin(1, 0, 0)
 					}
 				})
 			})
@@ -386,15 +406,16 @@ func meetingCardNewest(c *ui.Context) (text ui.Element) {
 
 // meetingCardMemo is a voice memo's last two sentences, under the pointer.
 func meetingCardMemo(c *ui.Context, state meetingOverlayViewState, animation meetingOverlayAnimation, font string) {
+	scale := float32(state.Scale)
 	lines := meetingCardNewest(c.Key("mt-memo")).Gap(meetingMemoGap).Padding(0, meetingMemoPadX-layout.Border, 12-layout.Border).
 		Transition(ui.ElementTransition{Duration: 150 * time.Millisecond, Enter: &ui.Motion{}})
 	lines.Children(func() {
 		if len(state.Rows) == 0 {
-			shimmerText(c, state.Note, animation).FontSize(layout.CardRowSize).FixedLineHeight(meetingCardLineH).SingleLine()
+			shimmerText(c, state.Note, animation).FontSize(layout.CardRowSize * scale).FixedLineHeight(meetingCardLineH * scale).SingleLine()
 			return
 		}
 		for index, row := range state.Rows {
-			line := readingFont(cardRow(c.Key(row.Key), row.Text).FixedLineHeight(meetingCardLineH), font)
+			line := meetingCardTranscriptText(c.Key(row.Key), row, font, scale)
 			if index < len(state.Rows)-1 {
 				line.Opacity(.5)
 			}
@@ -404,7 +425,9 @@ func meetingCardMemo(c *ui.Context, state meetingOverlayViewState, animation mee
 
 // meetingCardCaption is captions as on a screen: the newest sentence and
 // its translation, a line each.
-func meetingCardCaption(c *ui.Context, state meetingOverlayViewState, animation meetingOverlayAnimation, font string) {
+func meetingCardCaption(c *ui.Context, state meetingOverlayViewState, animation meetingOverlayAnimation, font string, local *meetingOverlayLocalUI) {
+	scale := float32(state.Scale)
+	local.captionText = local.captionText[:0]
 	white, up := ui.RGB(255, 255, 255), float32(meetingCaptionUp)
 	if state.Problem != nil {
 		up = 0
@@ -412,18 +435,21 @@ func meetingCardCaption(c *ui.Context, state meetingOverlayViewState, animation 
 	lines := ui.Column(c.Key("mt-captions")).Gap(4).Margin(-up, 0, 0).Padding(0, meetingCaptionPadX, meetingCaptionBottom).PassThrough()
 	lines.Children(func() {
 		if len(state.Rows) == 0 {
-			ui.Row(c).Height(meetingCaptionLineH).Center().Children(func() {
-				shimmerText(c, state.Note, animation).FontSize(layout.CardRowSize).SingleLine()
+			ui.Row(c).Height(meetingCaptionLineH * scale).Center().Children(func() {
+				note := shimmerText(c, state.Note, animation).FontSize(layout.CardRowSize * scale).FixedLineHeight(meetingCaptionLineH * scale).SingleLine()
+				local.captionText = append(local.captionText, note.Bounds())
 			})
 			return
 		}
 		row := state.Rows[len(state.Rows)-1]
 		line := func(text ui.Element) ui.Element {
-			return readingFont(text.TextAlign(ui.Center).SingleLine().Ellipsis("…").FillWidth().Shrink(0), font)
+			text = readingFont(text.TextAlign(ui.Center).SingleLine().Ellipsis("…").FillWidth().Shrink(0), font)
+			local.captionText = append(local.captionText, text.Bounds())
+			return text
 		}
-		line(ui.Text(c, row.Text).FontSize(layout.MeetingCaption).FixedLineHeight(meetingCaptionLineH).TextColor(white)).FontWeight(readingWeight(font, 500))
+		line(ui.Text(c, row.Text).FontSize(layout.MeetingCaption * scale).FixedLineHeight(meetingCaptionLineH * scale).TextColor(white)).FontWeight(readingWeight(font, 500))
 		if row.Translation != "" && row.Translation != row.Text {
-			line(ui.Text(c, row.Translation).FontSize(layout.MeetingCaptionSub).FixedLineHeight(meetingCaptionSubH).TextColor(white.Alpha(.72)))
+			line(ui.Text(c, row.Translation).FontSize(layout.MeetingCaptionSub * scale).FixedLineHeight(meetingCaptionSubH * scale).TextColor(white.Alpha(.72)))
 		}
 	})
 }

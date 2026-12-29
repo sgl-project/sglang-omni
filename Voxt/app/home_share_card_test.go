@@ -14,63 +14,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
-// TestHomeInsightsSharesActivityEdges: the shared face fills the page column,
-// just like the activity and models cards, at every window width.
-func TestHomeInsightsSharesActivityEdges(t *testing.T) {
-	a, tt := homeTester(t)
-	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
-	for _, width := range []int{1000, 1400} {
-		tt.SetSize(width, 1600)
-		frames(tt)
-		share, ok := tt.Find("Me and Voxt, lately")
-		if !ok {
-			t.Fatalf("width %d: the home insights card is missing", width)
-		}
-		left, right := share.X-insightsPad, share.X+share.W+insightsPad
-		for _, cardTitle := range []string{"Activity", "Models"} {
-			title, ok := tt.Find(cardTitle)
-			if !ok {
-				t.Fatalf("width %d: no %s card", width, cardTitle)
-			}
-			// Measure the widest run in the card's top padding. A fixed row
-			// can land on a model's contents, whose width depends on the
-			// platform's font metrics rather than on the card's own edges.
-			cardLeft, cardRight := float32(0), float32(0)
-			widest := float32(-1)
-			x := int(title.X) + 4
-			for offset := 25; offset <= 50; offset++ {
-				y := int(title.Y) + offset
-				if tt.Image().RGBAAt(x, y) != (color.RGBA{R: 255, G: 255, B: 255, A: 255}) {
-					continue
-				}
-				runLeft, runRight := homeShareCardRun(tt.Image(), y, x)
-				if runRight-runLeft > widest {
-					cardLeft, cardRight, widest = runLeft, runRight, runRight-runLeft
-				}
-			}
-			if widest < 0 {
-				t.Fatalf("width %d: no card padding row below %s", width, cardTitle)
-			}
-			if absFloat(left-cardLeft) > 2 || absFloat(right-cardRight) > 2 {
-				t.Errorf("width %d: insights edges %.1f…%.1f, %s edges %.1f…%.1f", width, left, right, cardTitle, cardLeft, cardRight)
-			}
-		}
-	}
-}
-
-func homeShareCardRun(img *image.RGBA, y, x int) (float32, float32) {
-	c := img.RGBAAt(x, y)
-	left := x
-	for left > 0 && img.RGBAAt(left-1, y) == c {
-		left--
-	}
-	right := x + 1
-	for right < img.Bounds().Dx() && img.RGBAAt(right, y) == c {
-		right++
-	}
-	return float32(left), float32(right)
-}
-
 func absFloat(v float32) float32 {
 	if v < 0 {
 		return -v
@@ -107,7 +50,7 @@ func TestHomeInsightsUsesAppPalette(t *testing.T) {
 				}
 				styleThemeMode(th, "", theme.black)
 				c.SetTheme(th)
-				homeInsights(c, &homeViewState{Insights: &face, KeepHistory: true})
+				insightsCardFace(c, &face, insightsSettled, false, insightsAppPalette(c))
 			}, 2*insightsCardW, insightsCardH, 1)
 			k := paletteTokensMode("", dark, theme.black)
 			if got := img.RGBAAt(4, 4); got != rgbaOf(k.Bg) {

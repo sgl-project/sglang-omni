@@ -194,7 +194,11 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             side_effect=lambda **kwargs: next(shots) if shots else jpeg(200)
         )
         page.wait_for_load_state = AsyncMock()
-        page.evaluate_handle = AsyncMock()
+        page.evaluate_handle = AsyncMock(
+            return_value=MagicMock(
+                as_element=MagicMock(return_value=None), dispose=AsyncMock()
+            )
+        )
         page.evaluate = AsyncMock(
             side_effect=lambda script, *args: (
                 ["", False, False] if script.startswith("([x,y])=>") else None

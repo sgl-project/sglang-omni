@@ -14,7 +14,7 @@
       {
         "id": "general",
         "title": "General",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -173,8 +173,6 @@
         "mono"
       ],
       "reduce_motion": false,
-      "notes": true,
-      "meetings": true,
       "features": [
         {
           "id": "notes",
@@ -210,6 +208,53 @@
           "id": "sglive",
           "title": "SGLive",
           "on": false
+        }
+      ],
+      "sidebar": [
+        {
+          "path": "/notes",
+          "title": "Notes",
+          "visible": true
+        },
+        {
+          "path": "/transcribe",
+          "title": "Transcribe",
+          "visible": true
+        },
+        {
+          "path": "/translate",
+          "title": "Translate",
+          "visible": true
+        },
+        {
+          "path": "/rewrite",
+          "title": "Rewrite",
+          "visible": true
+        },
+        {
+          "path": "/meetings",
+          "title": "Meetings",
+          "visible": true
+        },
+        {
+          "path": "/tasks",
+          "title": "Vocode",
+          "visible": true
+        },
+        {
+          "path": "/sglive",
+          "title": "SGLive",
+          "visible": true
+        },
+        {
+          "path": "/dictionary",
+          "title": "Dictionary",
+          "visible": true
+        },
+        {
+          "path": "/snippets",
+          "title": "Snippets",
+          "visible": true
         }
       ],
       "palette": "#0d9384",

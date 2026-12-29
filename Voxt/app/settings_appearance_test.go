@@ -464,6 +464,8 @@ func TestTurnFeatureOff(t *testing.T) {
 	a.navigate("/notes")
 	a.navigate("/settings/appearance")
 	scrollSettingsToText(tt, "Features in the sidebar")
+	clickControl(t, tt, "Show selected features")
+	clickControl(t, tt, "Enable or disable features")
 	clickSwitch := func(want ...string) {
 		t.Helper()
 		clickSidebarSwitch(t, tt, "Notes")
