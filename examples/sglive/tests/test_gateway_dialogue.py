@@ -2272,7 +2272,7 @@ def test_the_bar_shows_the_answer_as_a_result() -> None:
 def test_cancelled_question_does_not_clear_next_prompt_client_process_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Unwinding a cancelled ask_user must not wipe client_process_id owned by a newer question or confirmation."""
+    """Unwinding a cancelled ask_user must not wipe client_process_id owned by a newer question."""
 
     async def run() -> None:
         async with dialogue(monkeypatch) as gateway:
@@ -2324,4 +2324,3 @@ def test_cancel_question_preserves_active_confirmation_client_process_id(
             assert monitor.client_process_id is None
 
     asyncio.run(run())
-
