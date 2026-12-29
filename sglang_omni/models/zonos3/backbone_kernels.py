@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 import triton
 import triton.language as tl
 
@@ -694,6 +695,22 @@ def store_and_mix_values(
 ) -> torch.Tensor:
     """Stores value [tokens, hidden] at values[:, value_index] and its logits against queries [queries, hidden] at value_logits[:, value_index], then returns the RMS-normed softmax mix [tokens, hidden] of values[:, : value_index + 1] for query value_index; values [tokens, queries, hidden] keep the input dtype and value_logits [tokens, queries, queries] are float32."""
     token_count, query_count, hidden_size = values.shape
+    if values.is_cpu:
+        float_value = value.float()
+        values[:, value_index] = value
+        value_logits[:, value_index, :value_index] = 0.0
+        value_logits[:, value_index, value_index:] = (
+            float_value @ queries[value_index:].T
+        ) * torch.rsqrt(float_value.square().mean(dim=1, keepdim=True) + store_epsilon)
+        weights = torch.softmax(value_logits[:, : value_index + 1, value_index], dim=1)
+        mixed = torch.bmm(
+            weights.unsqueeze(1), values[:, : value_index + 1].float()
+        ).squeeze(1)
+        return F.rms_norm(mixed, (hidden_size,), norm_weight, mix_epsilon).to(
+            output_dtype
+        )
+    else:
+        pass
     is_decode_size = token_count <= DECODE_RESIDUAL_MAX_TOKENS
     hidden_chunk = DECODE_RESIDUAL_HIDDEN_CHUNK if is_decode_size else HIDDEN_CHUNK
     assert value.stride(1) == 1 and values.is_contiguous() and queries.is_contiguous()
@@ -733,6 +750,17 @@ def mix_blocks(
     """Float32 mixes [tokens, queries, hidden] of blocks[:, :block_count] for float32 queries [queries, hidden], and the float32 log of each mix's summed softmax weights [tokens, queries]; blocks is [tokens, block capacity, hidden]."""
     token_count, block_capacity, hidden_size = blocks.shape
     query_count = queries.shape[0]
+    if blocks.is_cpu:
+        block_values = blocks[:, :block_count].float()
+        logits = (block_values @ queries.float().T) * torch.rsqrt(
+            block_values.square().mean(dim=2, keepdim=True) + epsilon
+        )
+        return (
+            torch.bmm(torch.softmax(logits, dim=1).transpose(1, 2), block_values),
+            torch.logsumexp(logits, dim=1),
+        )
+    else:
+        pass
     assert blocks.is_contiguous() and queries.is_contiguous()
     assert block_count <= block_capacity <= BLOCK_SLOTS
     assert 0 <= reuse_chunks <= hidden_size // HIDDEN_CHUNK
@@ -817,6 +845,24 @@ def mix_running_block(
 ) -> torch.Tensor:
     """RMS-normed residual input [tokens, hidden] for the query at query_index of mix_blocks' outputs: the completed blocks' mix joined with running_block [tokens, hidden], or alone when running_block is None."""
     token_count, query_count, hidden_size = mixed.shape
+    if mixed.is_cpu:
+        source = mixed[:, query_index]
+        if running_block is None:
+            pass
+        else:
+            running = running_block.float()
+            running_logit = (running @ query.float()) * torch.rsqrt(
+                running.square().mean(dim=1) + source_epsilon
+            )
+            running_weight = torch.sigmoid(
+                running_logit - log_weight_sums[:, query_index]
+            ).unsqueeze(1)
+            source = (1.0 - running_weight) * source + running_weight * running
+        return F.rms_norm(source, (hidden_size,), norm_weight, norm_epsilon).to(
+            output_dtype
+        )
+    else:
+        pass
     assert query.is_contiguous() and norm_weight.is_contiguous()
     output = torch.empty(
         (token_count, hidden_size), dtype=output_dtype, device=mixed.device
