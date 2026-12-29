@@ -505,7 +505,9 @@ func (a *app) overlayStyleChanged() {
 		a.syncMeetingAsk()
 	}
 	a.syncTaskPanel()
-	a.drawTaskResults()
+	if len(a.panel.result.rows) > 0 {
+		a.drawTaskResults()
+	}
 }
 
 // invalidatePaletteOverlays redraws the overlay windows in a new palette.

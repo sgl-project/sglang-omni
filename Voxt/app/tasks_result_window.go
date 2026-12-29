@@ -190,6 +190,9 @@ func (a *app) endTaskResultDrag() bool {
 
 func (a *app) drawTaskResults() {
 	n := &a.panel.result
+	if len(n.rows) == 0 {
+		return
+	}
 	area := a.overlayArea()
 	if n.frame.Width > 0 && a.overlayNative() {
 		area = mygo.Screen.DisplayMatching(n.frame).WorkArea
