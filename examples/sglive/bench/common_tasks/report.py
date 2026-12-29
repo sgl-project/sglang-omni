@@ -498,18 +498,19 @@ def main() -> int:
     runs: Runs = defaultdict(lambda: defaultdict(list))
     other_count = 0
     for path in args.files:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            row = json.loads(line)
-            if args.recall:
-                included = row["task"].startswith("recall.")
-            elif args.clarify:
-                included = row["task"].startswith("clarify.")
-            else:
-                included = not row["task"].startswith(("recall.", "clarify."))
-            if included:
-                runs[row["variant"]][row["task"]].append(row)
-            else:
-                other_count += 1
+        with path.open(encoding="utf-8") as results:
+            for line in results:
+                row = json.loads(line)
+                if args.recall:
+                    included = row["task"].startswith("recall.")
+                elif args.clarify:
+                    included = row["task"].startswith("clarify.")
+                else:
+                    included = not row["task"].startswith(("recall.", "clarify."))
+                if included:
+                    runs[row["variant"]][row["task"]].append(row)
+                else:
+                    other_count += 1
     if other_count and args.recall:
         print(f"Without the {other_count} runs of other families.\n")
     elif other_count and args.clarify:

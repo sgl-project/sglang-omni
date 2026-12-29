@@ -297,7 +297,15 @@ class Settings(BaseModel):
             )
         return values
 
-    @field_validator("port", "cdp_port", "max_steps", "vad_rms", mode="before")
+    @field_validator(
+        "port",
+        "cdp_port",
+        "max_steps",
+        "vad_rms",
+        "reply_seconds",
+        "tts_barge_in_min_seconds",
+        mode="before",
+    )
     @classmethod
     def reject_bool_number(cls, value: object) -> object:
         # YAML reads bare on/yes as booleans, which Python treats as 1.

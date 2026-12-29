@@ -17,7 +17,6 @@ from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import executor_headers, model_call, start_turn
 from gateway.executor.speculation import Speculation
-from gateway.executor.tabs import TITLE_TIMEOUT_S
 from gateway.executor.tick_executor import TickExecutor
 from gateway.model_profiles import model_profile
 from gateway.remote import client_result
@@ -1343,14 +1342,20 @@ class Routing:
                 speculation = executor.speculation = Speculation(self.speculation)
                 # The session is read now: once the request is adopted, it has the request too.
                 memory = deepcopy(self.memory)
-                planned = self.look_task(text, alone=may_stand_alone)
+                planned = self.look_task(
+                    text, alone=may_stand_alone, from_text=from_text
+                )
 
                 async def speculate(heard: str = text) -> object:
                     if polishing:
                         words = await polishing
                         return await executor.run(
                             self.look_task(
-                                words, alone=may_stand_alone, memory=memory, heard=heard
+                                words,
+                                alone=may_stand_alone,
+                                memory=memory,
+                                heard=heard,
+                                from_text=from_text,
                             )
                         )
                     else:
@@ -1797,6 +1802,7 @@ class Routing:
                             alone=alone,
                             heard=heard,
                             gaze=gaze if look else "",
+                            from_text=from_text,
                         )
                     else:
                         pass
@@ -1839,7 +1845,12 @@ class Routing:
                     executor.click_count = route.get("click_count")
                     executor.screen = None
                     task = self.look_task(
-                        text, earlier, superseding=True, heard=heard, gaze=gaze
+                        text,
+                        earlier,
+                        superseding=True,
+                        heard=heard,
+                        from_text=from_text,
+                        gaze=gaze,
                     )
                     # Note (rickymao-apple): the executor can still reject the new words as a remark.
                     self.judging = None
@@ -2014,6 +2025,7 @@ class Routing:
         earlier: list[str] | None = None,
         *,
         alone: bool = False,
+        from_text: bool = False,
         superseding: bool = False,
         memory: SessionMemory | None = None,
         heard: str | None = None,
@@ -2043,15 +2055,6 @@ class Routing:
         entries = memory.lines()
         context = [] if alone else entries
         self.record("context_characters", len("\n".join(context)))
-        names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
-        # The session also holds what the executor typed, and a name it got wrong must not count as heard.
-        said = [entry for entry in entries if entry.startswith("User")]
-        known = [name for name in names if name in "\n".join([*said, text])]
-        examples = VOCABULARY
-        if known:
-            # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
-            others = [name for name in names if name not in known]
-            examples = f"{', '.join(known + others)}; already spelled right: {', '.join(known)}"
         if earlier:
             note = self.change_note(earlier)
         elif (
@@ -2066,6 +2069,17 @@ class Routing:
             )
         else:
             note = self.revision_note(context)
+        if from_text:
+            return f'{self.look_head(context)}{text}"\n({note})'
+        names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
+        # The session also holds what the executor typed, and a name it got wrong must not count as heard.
+        said = [entry for entry in entries if entry.startswith("User")]
+        known = [name for name in names if name in "\n".join([*said, text])]
+        examples = VOCABULARY
+        if known:
+            # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
+            others = [name for name in names if name not in known]
+            examples = f"{', '.join(known + others)}; already spelled right: {', '.join(known)}"
         if heard is not None and heard != text:
             # Note (Jiaxin Deng): "send it, no, don't" was sometimes polished to "Send it.", so the words as heard say what
             # to do, and the polished ones how it is spelled.
@@ -2244,11 +2258,7 @@ class Routing:
         """The tabs, or the page of a single one: the router gets no screenshot and dropped requests that fit the page."""
         if tabs := await self.tabs.describe():
             return tabs
-        try:
-            async with asyncio.timeout(TITLE_TIMEOUT_S):
-                title = await self.tabs.page.title()
-        except (PlaywrightError, TimeoutError):
-            return ""
+        title = await self.tabs.title(self.tabs.page, for_router=True)
         return f"Open page: {title[:MAX_TITLE_LENGTH]}" if title else ""
 
     async def before_dictation_end(self, text: str) -> str | None:
