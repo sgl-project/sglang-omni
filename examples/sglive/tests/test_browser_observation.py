@@ -1637,13 +1637,34 @@ def test_scroll_snapshot_shows_the_button_where_the_list_snaps(
             if move_pointer:
                 await page.mouse.move(300, 200)
             else:
-                pass
+                # Chromium waits for a non-passive listener before acknowledging the wheel.
+                await page.evaluate(
+                    "document.addEventListener('wheel', () => {}, {passive: false})"
+                )
             await runner.execute({"action": "scroll", "dy": 400})
             shot = await runner.screenshot()
             await page.wait_for_function(
                 "document.querySelector('#items').scrollTop === 450"
             )
             assert shot == await runner.screenshot()
+
+    asyncio.run(run())
+
+
+def test_scroll_in_quirks_mode_without_a_scrolling_element() -> None:
+    """Observing a document scroll raised a page error when scrollingElement was null."""
+
+    async def run() -> None:
+        async with browser_page(
+            '<style>html,body{overflow:auto}</style><div style="height:2000px"></div>'
+        ) as page:
+            errors = []
+            page.on("pageerror", errors.append)
+            assert await page.evaluate("document.scrollingElement === null")
+            await page.mouse.move(300, 200)
+            await runner_for(page).execute({"action": "scroll", "dy": 400})
+            assert await page.evaluate("scrollY") == 400
+            assert not errors
 
     asyncio.run(run())
 
