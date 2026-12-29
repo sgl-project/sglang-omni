@@ -7,9 +7,35 @@ import torch
 
 from sglang_omni.models.irodori_tts.codec import (
     DECODE_FRAME_MULTIPLE,
+    DACVAECodec,
     normalize_reference_loudness,
 )
 from tests.unit_test.irodori_tts.tiny import tiny_codec
+
+
+def test_reference_tail_at_the_reflection_limit() -> None:
+    """A reference cut to half a frame failed to encode, while one more sample still allowed reflection."""
+    torch.manual_seed(0)
+    codec = DACVAECodec(
+        encoder_dim=4,
+        encoder_rates=[6],
+        latent_dim=8,
+        decoder_dim=8,
+        decoder_rates=[],
+        codebook_dim=4,
+        sample_rate=600,
+        include_decoder=False,
+    ).eval()
+    waveform = torch.tensor([[0.1, 0.2, 0.3, 0.4]])
+    with torch.inference_mode():
+        torch.testing.assert_close(
+            codec.encode(waveform[:, :3]),
+            codec.encode(torch.tensor([[0.1, 0.2, 0.3, 0.0, 0.0, 0.0]])),
+        )
+        torch.testing.assert_close(
+            codec.encode(waveform),
+            codec.encode(torch.tensor([[0.1, 0.2, 0.3, 0.4, 0.3, 0.2]])),
+        )
 
 
 def test_channels_last_decode_matches_the_module_path() -> None:

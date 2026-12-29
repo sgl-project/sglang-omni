@@ -385,11 +385,15 @@ class DACVAECodec(nn.Module):
         return codec.eval()
 
     def encode(self, waveforms: torch.Tensor) -> torch.Tensor:
-        """Latent means (B, frames, latent_dim) of (B, samples) waveforms at the codec rate, reflect-padded to whole frames."""
+        """Latent means (B, frames, latent_dim) of (B, samples) waveforms at the codec rate. Pad to whole frames by reflection, or with zeros if the reference limit left too few samples to reflect."""
         remainder = waveforms.shape[-1] % self.hop_length
         if remainder:
+            padding_samples = self.hop_length - remainder
+            padding_mode = (
+                "reflect" if padding_samples < waveforms.shape[-1] else "constant"
+            )
             waveforms = F.pad(
-                waveforms[:, None], (0, self.hop_length - remainder), mode="reflect"
+                waveforms[:, None], (0, padding_samples), mode=padding_mode
             )[:, 0]
         else:
             pass
