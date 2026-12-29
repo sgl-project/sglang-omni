@@ -37,7 +37,7 @@ class NemotronDiarizationPipelineConfig(PipelineConfig):
             )
             # Every concurrent chunk runs its own OpenMP team, so the teams share one budget.
             max_concurrency = self.stage_named("diarization").factory.max_concurrency
-            thread_count = max(thread_budget // max(max_concurrency, 1), 1)
+            thread_count = max(thread_budget // max_concurrency, 1)
             return {"OMP_NUM_THREADS": str(thread_count), **self.env_defaults}
         else:
             return dict(self.env_defaults)
