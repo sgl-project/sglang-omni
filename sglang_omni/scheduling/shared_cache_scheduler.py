@@ -30,6 +30,7 @@ import torch.nn.functional as F
 from sglang_omni.kernels.shared_cache_triton import (
     apply_rope_offset,
     causal_prefill_self_lse,
+    fused_multi_seg_decode,
     merge_attn_states,
     segment_attn_lse,
 )
@@ -773,37 +774,45 @@ class SharedCacheScheduler:
                                 ),
                             )
                     else:
-                        # Decode mode: segment-wise paged/slot attention + LSE merge
-                        q_sub = q[plan.sub_q_row]
-                        q_sub_rot = apply_rope_offset(
-                            q_sub,
-                            plan.sub_q_rope_pos,
-                            mod.rotary_emb.cos_sin_cache,
-                            is_neox_style=self.is_neox_style,
-                        )
-                        seg_out, seg_lse = segment_attn_lse(
-                            q_sub_rot,
-                            k_buf,
-                            v_buf,
-                            plan.slots,
-                            plan.slot_offsets,
-                            plan.slot_lens,
-                            sm_scale=float(mod.scaling),
-                        )
-                        if plan.max_segments == 1:
-                            merged = seg_out
+                        # Decode mode: fused single-kernel Q-RoPE + multi-seg attn + LSE merge
+                        if (
+                            plan.static_out_pad is not None
+                            and self.is_neox_style
+                        ):
+                            merged = fused_multi_seg_decode(
+                                q,
+                                mod.rotary_emb.cos_sin_cache,
+                                k_buf,
+                                v_buf,
+                                plan.slots,
+                                plan.sub_q_rope_pos,
+                                plan.slot_offsets,
+                                plan.slot_lens,
+                                max_segments=plan.max_segments,
+                                sm_scale=float(mod.scaling),
+                                is_neox_style=self.is_neox_style,
+                            )
                         else:
-                            total_pad = plan.num_q_tokens * plan.max_segments
-                            if (
-                                plan.static_out_pad is not None
-                                and plan.static_lse_pad is not None
-                            ):
-                                # Fast path for graph capture/replay: all (w, m) slots are
-                                # overwritten by segment_attn_lse (padded rows have slot_len=0
-                                # and emit lse=-inf), so no zero/full allocation or memset needed!
-                                out_pad = seg_out
-                                lse_pad = seg_lse
+                            q_sub = q[plan.sub_q_row]
+                            q_sub_rot = apply_rope_offset(
+                                q_sub,
+                                plan.sub_q_rope_pos,
+                                mod.rotary_emb.cos_sin_cache,
+                                is_neox_style=self.is_neox_style,
+                            )
+                            seg_out, seg_lse = segment_attn_lse(
+                                q_sub_rot,
+                                k_buf,
+                                v_buf,
+                                plan.slots,
+                                plan.slot_offsets,
+                                plan.slot_lens,
+                                sm_scale=float(mod.scaling),
+                            )
+                            if plan.max_segments == 1:
+                                merged = seg_out
                             else:
+                                total_pad = plan.num_q_tokens * plan.max_segments
                                 out_pad = torch.zeros(
                                     (total_pad, mod.num_heads, mod.head_dim),
                                     dtype=seg_out.dtype,
@@ -817,17 +826,17 @@ class SharedCacheScheduler:
                                 )
                                 out_pad[plan.sub_pad_slot] = seg_out
                                 lse_pad[plan.sub_pad_slot] = seg_lse
-                            merged = merge_attn_states(
-                                out_pad.view(
-                                    plan.num_q_tokens,
-                                    plan.max_segments,
-                                    mod.num_heads,
-                                    mod.head_dim,
-                                ),
-                                lse_pad.view(
-                                    plan.num_q_tokens, plan.max_segments, mod.num_heads
-                                ),
-                            )
+                                merged = merge_attn_states(
+                                    out_pad.view(
+                                        plan.num_q_tokens,
+                                        plan.max_segments,
+                                        mod.num_heads,
+                                        mod.head_dim,
+                                    ),
+                                    lse_pad.view(
+                                        plan.num_q_tokens, plan.max_segments, mod.num_heads
+                                    ),
+                                )
 
                     attn_output = merged.reshape(plan.num_q_tokens, mod.q_size)
                     output, _ = mod.o_proj(attn_output)

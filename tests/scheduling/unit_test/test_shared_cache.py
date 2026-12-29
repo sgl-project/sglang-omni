@@ -13,6 +13,7 @@ from sglang_omni.kernels.shared_cache_triton import (
     apply_rope_offset,
     apply_rope_offset_torch,
     causal_prefill_self_lse,
+    fused_multi_seg_decode,
     merge_attn_states,
     merge_attn_states_torch,
     segment_attn_lse,
@@ -339,3 +340,42 @@ def test_query_rotation_plus_lse_matches_full_sdpa():
     ).item()
     assert cos_sim > 0.9999
     assert (out_sc - out_gt).abs().max().item() <= 0.02
+
+
+def test_triton_fused_multi_seg_decode_equivalence():
+    dev = _get_test_device()
+    torch.manual_seed(5)
+    w, m, hq, hkv, d = 3, 3, 32, 4, 128
+    total_slots = 512
+    cos = torch.cos(torch.linspace(0, 6, 512)[:, None] * torch.linspace(0.01, 1.0, d // 2)[None, :])
+    sin = torch.sin(torch.linspace(0, 6, 512)[:, None] * torch.linspace(0.01, 1.0, d // 2)[None, :])
+    csc = torch.cat([cos, sin], dim=-1).to(device=dev, dtype=torch.float32)
+
+    q = torch.randn((w, hq, d), device=dev, dtype=torch.bfloat16)
+    k_cache = torch.randn((total_slots, hkv, d), device=dev, dtype=torch.bfloat16)
+    v_cache = torch.randn((total_slots, hkv, d), device=dev, dtype=torch.bfloat16)
+    perm = torch.randperm(total_slots, device=dev, dtype=torch.int32)
+
+    # Worker 0 has 3 segs, Worker 1 has 2 segs (1 padded), Worker 2 has 1 seg (2 padded)
+    seg_lens = torch.tensor([17, 13, 5, 29, 1, 0, 64, 0, 0], device=dev, dtype=torch.int32)
+    seg_offs = torch.zeros_like(seg_lens)
+    seg_offs[1:] = seg_lens[:-1].cumsum(0)
+    slots = perm[: int(seg_lens.sum().item())]
+    seg_q_pos = torch.tensor([34, 17, 4, 29, 0, 0, 63, 0, 0], device=dev, dtype=torch.int32)
+    scale = d ** -0.5
+
+    out_fused = fused_multi_seg_decode(
+        q, csc, k_cache, v_cache, slots, seg_q_pos, seg_offs, seg_lens,
+        max_segments=m, sm_scale=scale, is_neox_style=True,
+    )
+    sub_q_row = torch.arange(w, dtype=torch.long, device=dev).repeat_interleave(m)
+    q_sub_rot = apply_rope_offset(q[sub_q_row], seg_q_pos, csc, is_neox_style=True)
+    seg_out, seg_lse = segment_attn_lse_torch(q_sub_rot, k_cache, v_cache, slots, seg_offs, seg_lens, scale)
+    out_ref, _ = merge_attn_states_torch(seg_out.view(w, m, hq, d), seg_lse.view(w, m, hq))
+
+    cos_sim = torch.nn.functional.cosine_similarity(
+        out_fused.to(torch.float32).flatten().unsqueeze(0),
+        out_ref.to(torch.float32).flatten().unsqueeze(0),
+    ).item()
+    assert cos_sim > 0.99999
+    assert (out_fused - out_ref).abs().max().item() <= 1e-2
