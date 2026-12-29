@@ -761,15 +761,15 @@ add_executable(amphionlive_server src/amphionlive/amphionlive_server.cpp)
 target_link_libraries(amphionlive_server PRIVATE amphionlive asr_service)
 target_compile_options(amphionlive_server PRIVATE ${OMNI_WARNINGS})
 set_target_properties(amphionlive_server PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS amphionlive_server RUNTIME DESTINATION bin)
 
 add_executable(amphionlive_probe EXCLUDE_FROM_ALL tools/amphionlive_probe.cpp)
 target_link_libraries(amphionlive_probe PRIVATE amphionlive)
 target_compile_options(amphionlive_probe PRIVATE ${OMNI_WARNINGS})
 set_target_properties(amphionlive_probe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
 
 # The protocol tests' stand-in server (tests/stub_server.cpp); built only on
 # request and never installed.
