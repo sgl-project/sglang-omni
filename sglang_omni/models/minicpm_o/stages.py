@@ -674,6 +674,8 @@ def create_sglang_thinker_executor_from_config(
         enable_mixed_chunk=True,
         chunked_prefill_size=8192,
         sampling_backend="pytorch",
+        # note (ratish): bf16 scores above 64 lie at least 0.5 apart, so this model's close tokens tie and the lower id wins; other platforms would cast the head's weight in every step.
+        enable_fp32_lm_head=current_platform.is_cuda(),
     )
     overrides.setdefault("trust_remote_code", False)
     if checkpoint_uses_hybrid_backbone(model_path):

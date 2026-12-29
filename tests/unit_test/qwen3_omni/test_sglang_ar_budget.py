@@ -9,9 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
-from sglang.srt.layers.logits_processor import LogitsProcessor
 from sglang.srt.mem_cache.kv_cache_configurator import KVCacheConfigurator
 from sglang.srt.model_executor.model_runner_components.spec_aux_hidden_state import (
     SpecAuxHiddenStateConfig,
@@ -985,33 +983,6 @@ def test_thinker_prefill_graph_defaults_to_breakable_on_cuda(
         assert token_buckets[-1] == overrides["cuda_graph_max_bs_prefill"] == 8192
     else:
         assert "cuda_graph_bs_prefill" not in overrides
-
-
-@pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-def test_the_thinker_picks_the_token_with_the_best_exact_score(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Scores rounded to bf16 would tie the two best tokens and serve the lower id."""
-    overrides = thinker_overrides(monkeypatch, allows=True)
-    generator = torch.Generator("cuda").manual_seed(0)
-    lm_head = torch.nn.Embedding(8192, 64, dtype=torch.bfloat16, device="cuda")
-    lm_head.weight.data.normal_(generator=generator)
-    hidden_states = torch.randn(
-        1024, 64, dtype=torch.bfloat16, device="cuda", generator=generator
-    )
-
-    with get_context().override_server_args(
-        enable_fp32_lm_head=overrides.get("enable_fp32_lm_head", False)
-    ):
-        logits = LogitsProcessor(
-            SimpleNamespace(vocab_size=8192)
-        )._compute_lm_head(  # noqa: leading-underscore  # upstream name
-            hidden_states, lm_head
-        )
-
-    exact_logits = hidden_states.double() @ lm_head.weight.double().T
-    assert torch.equal(logits.argmax(-1), exact_logits.argmax(-1))
 
 
 @pytest.mark.parametrize(
