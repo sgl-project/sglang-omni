@@ -224,6 +224,16 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         license="apache-2.0",
     ),
     PinnedDraft(
+        model_path="openbmb/MiniCPM-o-5_5",
+        stage="thinker",
+        algorithm="DFLASH",
+        draft_model_path="wilsonzheng0327/MiniCPM-o-5.5-thinker-dflash",
+        draft_model_revision="931a457c9b23dd4b2c43481812dcfeff5e49ebdf",
+        # note (wilsonzheng0327): the draft's config says 16; its model card recommends 8 for serving.
+        engine_settings={"speculative_dflash_block_size": 8},
+        license="apache-2.0",
+    ),
+    PinnedDraft(
         model_path="inclusionAI/Ming-3.0-audio-flash",
         stage="thinker",
         algorithm="NEXTN",

@@ -370,6 +370,19 @@ On one H100, the draft raised speech throughput 1.26–1.46x at 1 to 32 concurre
 
 Add `"return_spec_tokens_details": true` to a chat request to get the acceptance statistics in `sglext.spec_tokens_details`.
 
+### MiniCPM-o 5.5
+
+The MiniCPM-o 5.5 Thinker can serve with the [DFlash draft](https://huggingface.co/wilsonzheng0327/MiniCPM-o-5.5-thinker-dflash). It is off by default. `examples/configs/minicpm_o5_5_chat_dflash.yaml` is the one-GPU chat config with the draft:
+
+```bash
+sgl-omni serve --config examples/configs/minicpm_o5_5_chat_dflash.yaml --port 8000
+```
+
+- **Block size.** The config sets `speculative_dflash_block_size: 8`. The draft's config says 16; its model card recommends 8 for serving.
+- **Mask token.** The draft repository's `mask_embedding.pt` holds the embedding of the draft's mask token. SGLang writes it into the served model's embedding table, so keep it beside the weights in a local copy.
+- **Scheduling.** Verify rounds overlap with host work by default. Add `--thinker.factory.enable_async_decode false` to run them synchronously.
+- **Speech output.** The draft speeds up the Thinker only. Read-aloud requests (`/v1/audio/speech`) generate no Thinker text, so they gain nothing.
+
 ## Talker speculative decoding
 
 Use a DSpark draft to propose several codec tokens per Talker step:
