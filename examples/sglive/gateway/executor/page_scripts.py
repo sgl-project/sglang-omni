@@ -465,16 +465,42 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
   function locate(text) {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     const nodes = [];
+    const shown = new WeakMap();
+    const hiddenInDetails = (el) => {
+      for (let d = el.closest("details:not([open])"); d; d = d.parentElement?.closest("details:not([open])")) {
+        const sum = d.querySelector(":scope > summary");
+        if (!sum || !sum.contains(el)) return true;
+      }
+      return false;
+    };
+    const isVisible = (el) => {
+      if (!el) return false;
+      let ok = shown.get(el);
+      if (ok !== undefined) return ok;
+      if (hiddenInDetails(el)) ok = false;
+      else {
+        let box = el;
+        while (box && getComputedStyle(box).display === "contents") box = box.parentElement;
+        ok =
+          !!box &&
+          (box === el
+            ? el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+            : getComputedStyle(el).visibility === "visible" && box.checkVisibility({ opacityProperty: true }));
+      }
+      shown.set(el, ok);
+      return ok;
+    };
     let str = "";
     let previousBlock;
     for (let n; (n = walker.nextNode());) {
       if (n.nodeType === Node.ELEMENT_NODE) {
-        if (n.tagName === "BR") previousBlock = null;
+        if (n.tagName === "BR" && isVisible(n)) previousBlock = null;
         continue;
       }
-      if (!n.data || n.parentElement.closest("script,style,noscript,[hidden],template")) continue;
+      const el = n.parentElement;
+      if (!n.data || !isVisible(el)) continue;
       // Preserve words split by inline formatting, but not words across paragraphs.
-      let block = n.parentElement;
+      let block = el;
       while (block !== document.body && ["inline", "contents"].includes(getComputedStyle(block).display))
         block = block.parentElement;
       if (nodes.length && block !== previousBlock) str += " ";
@@ -496,7 +522,6 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
       const a = nodes[index];
       while (nodes[index + 1]?.start < end) index++;
       const b = nodes[index];
-      if (!a.n.parentElement.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
       const range = new Range();
       range.setStart(a.n, i - a.start);
       range.setEnd(b.n, end - b.start);
