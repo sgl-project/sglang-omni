@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 from copy import deepcopy
+from dataclasses import dataclass
 
 import anthropic
 import httpx
@@ -95,6 +96,12 @@ REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
 
 # In tick style the policy types, presses keys and opens things itself, so a router's answer counts only if it says that words during a task are no request, or one that waits until the task is over.
 NO_REQUEST = ("ignore", "stop", "progress", "other", "resume")
+
+
+@dataclass(frozen=True)
+class WaitingRequest:
+    text: str
+    from_text: bool
 
 
 def editing_key(text: str) -> str | None:
@@ -891,10 +898,10 @@ class Routing:
             return answer
         request = self.waiting.popleft()
         self.offer = request, time.monotonic() + OFFER_S
-        if CJK_CHARACTER.search(request):
-            question = f"还有一条指令“{request}”，是否现在执行？说“确认”即可开始。"
+        if CJK_CHARACTER.search(request.text):
+            question = f"还有一条指令“{request.text}”，是否现在执行？说“确认”即可开始。"
         else:
-            question = f'You also said "{request}". Do it now? Say yes to start.'
+            question = f'You also said "{request.text}". Do it now? Say yes to start.'
         return f"{answer}\n{question}".strip()
 
     async def ask_about_waiting(self) -> None:
@@ -911,7 +918,7 @@ class Routing:
         else:
             pass
 
-    def accepted_offer(self, text: str) -> str | None:
+    def accepted_offer(self, text: str) -> WaitingRequest | None:
         """The request that waited, if the words are a plain yes to the question about it. Other words close the question."""
         if self.offer is None or self.offer is not self.speech_offer:
             return None
@@ -1207,6 +1214,7 @@ class Routing:
             pass
         is_offered = False
         from_offer = False
+        task_from_text = from_text
         if self.offer is not None and self.is_same_conversation():
             await final.wait()
             if self.pending is not asyncio.current_task():
@@ -1216,7 +1224,8 @@ class Routing:
                 accepted = self.accepted_offer(text)
                 if accepted is not None:
                     from_offer = True
-                    text = accepted
+                    text = accepted.text
+                    task_from_text = accepted.from_text
                 else:
                     pass
             else:
@@ -1326,7 +1335,7 @@ class Routing:
                 # The session is read now: once the request is adopted, it has the request too.
                 memory = deepcopy(self.memory)
                 planned = self.look_task(
-                    text, alone=may_stand_alone, from_text=from_text
+                    text, alone=may_stand_alone, from_text=task_from_text
                 )
 
                 async def speculate(heard: str = text) -> object:
@@ -1338,7 +1347,7 @@ class Routing:
                                 alone=may_stand_alone,
                                 memory=memory,
                                 heard=heard,
-                                from_text=from_text,
+                                from_text=task_from_text,
                             )
                         )
                     else:
@@ -1625,7 +1634,7 @@ class Routing:
                         return
                     else:
                         pass
-                    self.waiting.append(text)
+                    self.waiting.append(WaitingRequest(text, from_text=task_from_text))
                     # A question or a completion can arrive while the model is deciding whether it can answer.
                     if (
                         self.pending_confirm is not None
@@ -1780,7 +1789,11 @@ class Routing:
                         pass
                     if not staged and (not run or draft is not None):
                         task = self.look_task(
-                            text, earlier, alone=alone, heard=heard, from_text=from_text
+                            text,
+                            earlier,
+                            alone=alone,
+                            heard=heard,
+                            from_text=task_from_text,
                         )
                     else:
                         pass
@@ -1827,7 +1840,7 @@ class Routing:
                         earlier,
                         superseding=True,
                         heard=heard,
-                        from_text=from_text,
+                        from_text=task_from_text,
                     )
                     # Note (rickymao-apple): the executor can still reject the new words as a remark.
                     self.judging = None

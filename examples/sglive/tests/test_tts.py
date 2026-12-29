@@ -27,6 +27,7 @@ from gateway.session import speech as speech_module
 from gateway.session import tts as tts_module
 from gateway.session.front import REQUEST_ID
 from gateway.session.memory import EventKind
+from gateway.session.routing import WaitingRequest
 from gateway.session.tts import (
     InterruptedSpeech,
     SpeechConfig,
@@ -816,7 +817,7 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         assert self.events[-1]["text"] == "Comparing"
         assert not any(event["type"] == "tts_stop" for event in self.events)
 
-        self.gateway.waiting.append("Open the report")
+        self.gateway.waiting.append(WaitingRequest("Open the report", from_text=False))
         await self.gateway.ask_about_waiting()
         await self.finish_stream()
         spoken = [json.loads(request.content)["input"] for request in self.requests]
