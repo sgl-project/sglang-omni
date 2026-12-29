@@ -24,8 +24,7 @@ from scripts.docs_review.models import ModelSettings
 RUN_COUNT = 3
 WORKERS_PER_RUN = 4
 RUN_TIMEOUT_SECONDS = 3 * 60 * 60
-# Averages over the runs. Three runs of one memory caught 7 to 9 defects with 8 to 12 false
-# positives, so smaller differences are noise.
+# Averages over the runs. Repeated runs of one memory differ by about this much.
 MAX_LOST_DEFECTS = 1.0
 MAX_ADDED_FALSE_POSITIVES = 2.0
 PROTOCOLS = (LINES_V1, EVIDENCE_V2)

@@ -81,14 +81,11 @@ def render_change(change: dict) -> str:
 
 
 def render_benchmark(result: dict) -> str:
-    changes = "; ".join(
-        f"{protocol}: {r['caught_change']:+.2f} defects caught, "
-        f"{r['false_positive_change']:+.2f} false positives"
-        for protocol, r in result["protocols"].items()
-    )
+    """Leave the scores in the trace: the cases are private."""
+    runs = len(result["protocols"]["lines-v1"]["after"])
     return (
-        f"Average change over {len(result['protocols']['lines-v1']['after'])} runs on the "
-        f"development cases: {changes}. This shows no clear loss, not that the rules help."
+        f"Passed: over {runs} runs with each memory, the development cases show no clear loss. "
+        "This does not show that the rules help."
     )
 
 

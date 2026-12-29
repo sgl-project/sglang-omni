@@ -30,8 +30,9 @@ the file and the runs outside this repository.
 
 ## Publish
 
-With `--publish`, which needs the benchmark, it commits the change on a new branch, pushes it to `--push-remote` (default
-`origin`) and opens a pull request. It needs a clean checkout of the current `main`, and stops while
+With `--publish`, which needs the benchmark, it commits the change on a new branch, pushes it to
+`--push-remote` (default `origin`) and opens a pull request. The pull request says that the benchmark
+passed; the scores stay in the trace. It needs a clean checkout of the current `main`, and stops while
 an earlier update is still open. When nothing changes, it opens nothing.
 
 ## Schedule

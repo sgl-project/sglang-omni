@@ -95,7 +95,7 @@ def test_the_body_keeps_internal_details_out_and_neutralises_text():
     body = publish.render_body([RUN, CHANGE, REJECTED])
     assert "## Motivation" in body and "## Modifications" in body
     assert "secret-model" not in body and "rejected-rule" not in body
-    assert "-0.33 defects caught, +1.00 false positives" in body
+    assert "no clear loss" in body and "0.33" not in body and "1.00" not in body
     assert "Only one maintainer" in body and "bob" not in body
     two = {**CHANGE, "maintainers": ["bob", "cy"]}
     assert "Only one maintainer" not in publish.render_body([RUN, two])
