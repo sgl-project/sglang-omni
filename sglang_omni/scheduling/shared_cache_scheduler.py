@@ -359,6 +359,10 @@ class _SharedCacheStepPlan:
     self_q_rope_pos: Optional[torch.Tensor] = None
     self_pad_slot: Optional[torch.Tensor] = None
 
+    # Optional pre-allocated static scratch buffers for graph capture/replay
+    static_out_pad: Optional[torch.Tensor] = None
+    static_lse_pad: Optional[torch.Tensor] = None
+
 
 @dataclass
 class _DecodeGraphBucket:
@@ -371,6 +375,13 @@ class _DecodeGraphBucket:
     plan: _SharedCacheStepPlan
     logits_out: torch.Tensor
     dummy_slot: int
+    # Reusable host staging buffers to avoid per-step allocations and scalar H2D writes
+    host_input_ids: torch.Tensor
+    host_out_cache_loc: torch.Tensor
+    host_key_rope_pos: torch.Tensor
+    host_sub_q_rope_pos: torch.Tensor
+    host_slot_offsets: torch.Tensor
+    host_slot_lens: torch.Tensor
 
 
 def _apply_rmsnorm(
@@ -783,19 +794,29 @@ class SharedCacheScheduler:
                             merged = seg_out
                         else:
                             total_pad = plan.num_q_tokens * plan.max_segments
-                            out_pad = torch.zeros(
-                                (total_pad, mod.num_heads, mod.head_dim),
-                                dtype=seg_out.dtype,
-                                device=seg_out.device,
-                            )
-                            lse_pad = torch.full(
-                                (total_pad, mod.num_heads),
-                                float("-inf"),
-                                dtype=torch.float32,
-                                device=seg_lse.device,
-                            )
-                            out_pad[plan.sub_pad_slot] = seg_out
-                            lse_pad[plan.sub_pad_slot] = seg_lse
+                            if (
+                                plan.static_out_pad is not None
+                                and plan.static_lse_pad is not None
+                            ):
+                                # Fast path for graph capture/replay: all (w, m) slots are
+                                # overwritten by segment_attn_lse (padded rows have slot_len=0
+                                # and emit lse=-inf), so no zero/full allocation or memset needed!
+                                out_pad = seg_out
+                                lse_pad = seg_lse
+                            else:
+                                out_pad = torch.zeros(
+                                    (total_pad, mod.num_heads, mod.head_dim),
+                                    dtype=seg_out.dtype,
+                                    device=seg_out.device,
+                                )
+                                lse_pad = torch.full(
+                                    (total_pad, mod.num_heads),
+                                    float("-inf"),
+                                    dtype=torch.float32,
+                                    device=seg_lse.device,
+                                )
+                                out_pad[plan.sub_pad_slot] = seg_out
+                                lse_pad[plan.sub_pad_slot] = seg_lse
                             merged = merge_attn_states(
                                 out_pad.view(
                                     plan.num_q_tokens,
@@ -899,6 +920,9 @@ class SharedCacheScheduler:
                 num_q_tokens=w,
                 max_segments=m,
                 last_indices=torch.arange(w, dtype=torch.long, device=self.device),
+                # Sentinel tensors enable the zero-allocation merge fast path in graph mode
+                static_out_pad=torch.empty((0,), device=self.device),
+                static_lse_pad=torch.empty((0,), dtype=torch.float32, device=self.device),
             )
             fb = self._make_forward_batch(input_ids, positions, plan.out_cache_loc, w)
 
@@ -924,6 +948,12 @@ class SharedCacheScheduler:
                 plan=plan,
                 logits_out=captured_logits,
                 dummy_slot=dummy_slot,
+                host_input_ids=torch.zeros((w,), dtype=torch.int64),
+                host_out_cache_loc=torch.full((w,), dummy_slot, dtype=torch.long),
+                host_key_rope_pos=torch.zeros((w,), dtype=torch.int32),
+                host_sub_q_rope_pos=torch.zeros((n_sub,), dtype=torch.int32),
+                host_slot_offsets=torch.zeros((n_sub,), dtype=torch.int32),
+                host_slot_lens=torch.zeros((n_sub,), dtype=torch.int32),
             )
 
     def _find_decode_graph(
@@ -1133,33 +1163,48 @@ class SharedCacheScheduler:
             n_w = len(reqs)
             bucket = self._find_decode_graph(n_w, max_segments, len(all_slots))
             if bucket is not None:
-                # Copy dynamic metadata into static graph buffers and replay
+                # Vectorized host staging -> bulk H2D copy (zero scalar NPU writes!)
                 m = bucket.max_segments
-                bucket.input_ids.copy_(
-                    torch.tensor(input_ids_list, dtype=torch.int64, device=self.device)
-                )
-                bucket.plan.out_cache_loc.copy_(
-                    torch.tensor(out_cache_loc, dtype=torch.long, device=self.device)
-                )
-                bucket.plan.key_rope_pos.copy_(
-                    torch.tensor(key_rope_pos, dtype=torch.int32, device=self.device)
-                )
-                bucket.plan.sub_q_rope_pos.zero_()
-                bucket.plan.slot_offsets.zero_()
-                bucket.plan.slot_lens.zero_()
-                if len(all_slots) > 0:
-                    bucket.plan.slots[: len(all_slots)].copy_(
-                        torch.tensor(all_slots, dtype=torch.int32, device=self.device)
-                    )
-                for idx_sub, (qr, qpos, soff, slen, pslot) in enumerate(
-                    zip(sub_q_row, sub_q_rope_pos, slot_offsets, slot_lens, sub_pad_slot)
+                h_ids = bucket.host_input_ids.tolist()
+                h_loc = bucket.host_out_cache_loc.tolist()
+                h_kpos = bucket.host_key_rope_pos.tolist()
+                for i in range(n_w):
+                    h_ids[i] = input_ids_list[i]
+                    h_loc[i] = out_cache_loc[i]
+                    h_kpos[i] = key_rope_pos[i]
+
+                n_sub = n_w * m
+                h_qpos = [0] * n_sub
+                h_soff = [0] * n_sub
+                h_slen = [0] * n_sub
+                for qpos, soff, slen, pslot in zip(
+                    sub_q_rope_pos, slot_offsets, slot_lens, sub_pad_slot
                 ):
                     w_i = pslot // max_segments
                     s_i = pslot % max_segments
                     flat = w_i * m + s_i
-                    bucket.plan.sub_q_rope_pos[flat] = qpos
-                    bucket.plan.slot_offsets[flat] = soff
-                    bucket.plan.slot_lens[flat] = slen
+                    h_qpos[flat] = qpos
+                    h_soff[flat] = soff
+                    h_slen[flat] = slen
+
+                bucket.host_input_ids.copy_(torch.tensor(h_ids, dtype=torch.int64))
+                bucket.host_out_cache_loc.copy_(torch.tensor(h_loc, dtype=torch.long))
+                bucket.host_key_rope_pos.copy_(torch.tensor(h_kpos, dtype=torch.int32))
+                bucket.host_sub_q_rope_pos.copy_(torch.tensor(h_qpos, dtype=torch.int32))
+                bucket.host_slot_offsets.copy_(torch.tensor(h_soff, dtype=torch.int32))
+                bucket.host_slot_lens.copy_(torch.tensor(h_slen, dtype=torch.int32))
+
+                bucket.input_ids.copy_(bucket.host_input_ids, non_blocking=True)
+                bucket.plan.out_cache_loc.copy_(bucket.host_out_cache_loc, non_blocking=True)
+                bucket.plan.key_rope_pos.copy_(bucket.host_key_rope_pos, non_blocking=True)
+                bucket.plan.sub_q_rope_pos.copy_(bucket.host_sub_q_rope_pos, non_blocking=True)
+                bucket.plan.slot_offsets.copy_(bucket.host_slot_offsets, non_blocking=True)
+                bucket.plan.slot_lens.copy_(bucket.host_slot_lens, non_blocking=True)
+                n_slots = len(all_slots)
+                if n_slots > 0:
+                    bucket.plan.slots[:n_slots].copy_(
+                        torch.tensor(all_slots, dtype=torch.int32), non_blocking=True
+                    )
                 bucket.graph.replay()
                 logits = bucket.logits_out
             else:
