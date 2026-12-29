@@ -73,7 +73,7 @@ def trace_lines(
     changes: list[dict],
     before: str,
     after: str,
-    benchmark: dict | None,
+    validation: dict | None,
 ) -> list[dict]:
     """One line for the run, then one per proposal. A run without proposals is still traced."""
     summary = {
@@ -85,7 +85,7 @@ def trace_lines(
         "not_approved": list(collected.not_approved),
         "excluded_count": collected.excluded_count,
         "cut": list(collected.cut),
-        "benchmark": benchmark,
+        "validation": validation,
         "applied": sum(change["status"] == "applied" for change in changes),
         "rejected": sum(change["status"] == "rejected" for change in changes),
         "blocked": sum(change["status"] == "blocked" for change in changes),

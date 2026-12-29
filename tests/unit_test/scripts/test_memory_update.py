@@ -215,14 +215,14 @@ def test_an_update_writes_memory_and_a_complete_trace(run_cli, tmp_path):
     code, memory, trace, _ = run_cli(changes, "--ablation-file", str(ablation))
     assert code == 0
     assert "**New rule.**" in memory and "Second" not in memory
-    assert "merged before 2026-12-28" in memory
+    assert "merged before 2026-12-18" in memory
     run, removed, added = trace
     assert run["pull_requests"] == [1, 2, 3] and run["applied"] == 2
     for line in trace:
         assert line["model"] == "fake-model"
         assert (line["prs_merged_from"], line["prs_merged_until"]) == (
             "2026-11-25",
-            "2026-12-28",
+            "2026-12-18",
         )
     assert added["action"] == "add" and added["old_text"] is None and added["evidence"]
     assert removed["reason"] == "agent_already_catches"
@@ -275,10 +275,11 @@ def test_the_trace_cannot_be_written_inside_the_repository(capsys):
     assert "outside this public repository" in capsys.readouterr().err
 
 
-def test_the_default_period_is_the_last_30_days():
+def test_the_latest_10_days_are_kept_for_the_validation():
     required = ["--model-file", "m.json", "--trace-path", "/elsewhere/t.jsonl"]
     arguments = cli.parse_arguments(["--until", "2026-12-28", *required])
-    assert str(arguments.since) == "2026-11-28"
+    period = (str(arguments.since), str(arguments.learn_until))
+    assert period == ("2026-11-18", "2026-12-18")
 
 
 def test_add_needs_two_maintainers_or_one_on_three_pull_requests():
@@ -323,22 +324,33 @@ def test_delete_reasons():
 
 
 @pytest.mark.parametrize("passed", [True, False])
-def test_the_benchmark_decides_whether_memory_changes(
+def test_the_validation_uses_later_pull_requests_and_decides(
     run_cli, tmp_path, monkeypatch, passed
 ):
-    result = {"passed": passed, "protocols": {}}
-    monkeypatch.setattr(cli, "run_benchmark", lambda *_: result)
-    monkeypatch.setattr(cli, "benchmark_pull_requests", lambda _: set())
-    names = ("benchmark-cases", "benchmark-repository", "benchmark-output")
-    options = [
-        part
-        for name in (*names, "budget-file")
-        for part in (f"--{name}", str(tmp_path / name))
-    ]
+    result = {"passed": passed}
+    periods: list[tuple] = []
+    monkeypatch.setattr(cli, "make_cases", lambda *_: [])
+    monkeypatch.setattr(cli, "validate", lambda *_: result)
+    path = tmp_path / "exclude.json"
+    path.write_text("[9]")
+    options = ["--exclude-file", str(path), "--include-pr", "2"]
+    for name in cli.VALIDATION_ARGUMENTS:
+        options = [*options, f"--{name}", str(tmp_path / name)]
+    real = fake_collect
+
+    def record(repository, since, until, included, excluded):
+        periods.append((str(since), str(until), included, excluded))
+        return real(repository, since, until, included, excluded)
+
+    monkeypatch.setitem(globals(), "fake_collect", record)
     change = json.loads(add().model_dump_json())
     code, memory, trace, _ = run_cli([change], *options)
     assert code == 0 and (memory != MEMORY) is passed
-    assert trace[0]["benchmark"] == result
+    assert periods == [
+        ("2026-11-25", "2026-12-18", [2], {9}),
+        ("2026-12-19", "2026-12-28", [], {9, 2}),
+    ]
+    assert trace[0]["validation"] == result
     assert trace[1]["status"] == ("applied" if passed else "blocked")
     assert trace[1]["maintainers"] == ["r1", "r2", "r3"]
 
@@ -384,15 +396,3 @@ def test_the_model_can_see_and_submit_an_ablated_rule(run_cli, tmp_path):
     path.write_text('["first-rule"]')
     *_, sender = run_cli([], "--ablation-file", str(path))
     assert "# Rules not needed\n\nfirst-rule\n" in sender.user_text
-
-
-def test_benchmark_pull_requests_are_never_learned_from(run_cli, tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "benchmark_pull_requests", lambda _: {3})
-    names = ("benchmark-cases", "benchmark-repository", "benchmark-output")
-    options = [
-        part
-        for name in (*names, "budget-file")
-        for part in (f"--{name}", str(tmp_path / name))
-    ]
-    _, _, trace, _ = run_cli([], *options)
-    assert trace[0]["pull_requests"] == [1, 2]

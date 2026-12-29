@@ -19,14 +19,20 @@ RUN = {
     "prs_merged_from": "2026-11-28",
     "prs_merged_until": "2026-12-28",
     "applied": 1,
-    "benchmark": {
-        "protocols": {
-            "lines-v1": {
-                "after": [{}, {}, {}],
-                "caught_change": -0.33,
-                "false_positive_change": 1.0,
+    "validation": {
+        "pull_requests": [4, 5],
+        "comment_count": 6,
+        "before": [{"caught": 2, "findings": 9}] * 3,
+        "after": [{"caught": 3, "findings": 12}] * 3,
+        "new_findings": [
+            {
+                "pull_request": 4,
+                "commit": "c0",
+                "file_path": "docs/a.md",
+                "line_start": 8,
+                "claim": "Wrong, says @someone",
             }
-        }
+        ],
     },
 }
 CHANGE = {
@@ -95,7 +101,10 @@ def test_the_body_keeps_internal_details_out_and_neutralises_text():
     body = publish.render_body([RUN, CHANGE, REJECTED])
     assert "## Motivation" in body and "## Modifications" in body
     assert "secret-model" not in body and "rejected-rule" not in body
-    assert "no clear loss" in body and "0.33" not in body and "1.00" not in body
+    assert "also found, of 6 | 2.0 | 3.0 |" in body
+    assert "- #4 `docs/a.md` line 8: `Wrong, says @someone`" in body
+    quiet = {**RUN, "validation": {**RUN["validation"], "new_findings": []}}
+    assert "show no effect" in publish.render_body([quiet, CHANGE])
     assert "Only one maintainer" in body and "bob" not in body
     two = {**CHANGE, "maintainers": ["bob", "cy"]}
     assert "Only one maintainer" not in publish.render_body([RUN, two])

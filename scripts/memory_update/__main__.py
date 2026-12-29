@@ -13,12 +13,6 @@ from pydantic import ValidationError
 
 from scripts.docs_review.models import ModelSettings
 from scripts.docs_review.transport import ChatSender, HttpChatSender, ReviewerError
-from scripts.memory_update.benchmark import (
-    Benchmark,
-    BenchmarkError,
-    benchmark_pull_requests,
-    run_benchmark,
-)
 from scripts.memory_update.check import check_changes
 from scripts.memory_update.collect import CollectError, collect
 from scripts.memory_update.memory_file import Memory, MemoryFormatError, parse_memory
@@ -32,28 +26,31 @@ from scripts.memory_update.trace import (
     sha256,
     trace_lines,
 )
+from scripts.memory_update.validate import (
+    Validation,
+    ValidationFailed,
+    make_cases,
+    validate,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 # Runs overlap on purpose: a convention may need several weeks to come up twice.
-DEFAULT_DAYS = 30
+LEARNING_DAYS = 30
+# The latest days are kept for the validation and never learned from.
+VALIDATION_DAYS = 10
 MEMORY_PATH = ROOT / "scripts" / "docs_review" / "memory.md"
 
 
-BENCHMARK_ARGUMENTS = (
-    "benchmark-cases",
-    "benchmark-repository",
-    "benchmark-output",
-    "budget-file",
-)
+VALIDATION_ARGUMENTS = ("validation-repository", "validation-output", "budget-file")
 
 
-def read_benchmark(arguments: argparse.Namespace) -> Benchmark | None:
-    if arguments.benchmark_cases is None:
+def read_validation(arguments: argparse.Namespace) -> Validation | None:
+    if arguments.validation_repository is None:
         return None
-    return Benchmark(
-        cases=arguments.benchmark_cases.resolve(),
-        repository=arguments.benchmark_repository.resolve(),
-        output=arguments.benchmark_output.resolve(),
+    return Validation(
+        repository=arguments.validation_repository.resolve(),
+        remote=arguments.validation_remote,
+        output=arguments.validation_output.resolve(),
         model_file=arguments.model_file.resolve(),
         budget_file=arguments.budget_file.resolve(),
     )
@@ -62,9 +59,14 @@ def read_benchmark(arguments: argparse.Namespace) -> Benchmark | None:
 def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m scripts.memory_update")
     parser.add_argument(
-        "--since", type=date.fromisoformat, help="default: 30 days before --until"
+        "--since", type=date.fromisoformat, help="default: 40 days before --until"
     )
-    parser.add_argument("--until", type=date.fromisoformat, default=date.today())
+    parser.add_argument(
+        "--until",
+        type=date.fromisoformat,
+        default=date.today(),
+        help="the 10 days up to this date are only for validation",
+    )
     parser.add_argument("--model-file", type=Path, required=True)
     parser.add_argument("--repository", default="sgl-project/sglang-omni")
     parser.add_argument("--memory-path", type=Path, default=MEMORY_PATH)
@@ -72,28 +74,33 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--include-pr", type=int, action="append", default=[])
     parser.add_argument("--publish", action="store_true", help="open a pull request")
     parser.add_argument("--push-remote", default="origin")
-    for name in BENCHMARK_ARGUMENTS:
+    for name in VALIDATION_ARGUMENTS:
         parser.add_argument(f"--{name}", type=Path)
+    parser.add_argument("--validation-remote", default="origin")
     parser.add_argument("--exclude-file", type=Path, help="JSON list of PR numbers")
     parser.add_argument("--ablation-file", type=Path, help="JSON list of rule ids")
     arguments = parser.parse_args(argv)
+    arguments.learn_until = arguments.until - timedelta(days=VALIDATION_DAYS)
     if arguments.since is None:
-        arguments.since = arguments.until - timedelta(days=DEFAULT_DAYS)
+        arguments.since = arguments.learn_until - timedelta(days=LEARNING_DAYS)
     if arguments.trace_path.resolve().is_relative_to(ROOT):
         parser.error("--trace-path must be outside this public repository")
-    given = [getattr(arguments, name.replace("-", "_")) for name in BENCHMARK_ARGUMENTS]
+    given = [
+        getattr(arguments, name.replace("-", "_")) for name in VALIDATION_ARGUMENTS
+    ]
     if any(given) and not all(given):
-        parser.error(f"give all of --{', --'.join(BENCHMARK_ARGUMENTS)}")
+        parser.error(f"give all of --{', --'.join(VALIDATION_ARGUMENTS)}")
     if arguments.publish and not all(given):
-        parser.error("--publish needs the benchmark arguments")
-    if any(given) and any(
-        path.resolve().is_relative_to(ROOT) for path in (given[0], given[2])
+        parser.error("--publish needs the validation arguments")
+    if (
+        arguments.validation_output is not None
+        and arguments.validation_output.resolve().is_relative_to(ROOT)
     ):
-        parser.error("keep the labeled cases and runs outside this public repository")
+        parser.error("--validation-output must be outside this public repository")
     if arguments.publish and arguments.memory_path.resolve() != MEMORY_PATH:
         parser.error("--publish only works with the memory.md of this checkout")
-    if arguments.since > arguments.until:
-        parser.error("--since is after --until")
+    if arguments.since > arguments.learn_until:
+        parser.error("--since must be more than 10 days before --until")
     return arguments
 
 
@@ -121,25 +128,42 @@ def has_applied(changes: list[dict]) -> bool:
 
 
 def block(changes: list[dict]) -> list[dict]:
-    """The rules were measured together, so a clear loss blocks all of them."""
+    """The rules were validated together, so a clear loss blocks all of them."""
     return [
         {**c, "status": "blocked"} if c["status"] == "applied" else c for c in changes
     ]
+
+
+def run_validation(
+    arguments: argparse.Namespace,
+    validation: Validation,
+    before: str,
+    after: str,
+    model: ModelSettings,
+    excluded: set[int],
+) -> dict:
+    """Use the approved pull requests merged after the learning period."""
+    recent = collect(
+        arguments.repository,
+        arguments.learn_until + timedelta(days=1),
+        arguments.until,
+        [],
+        excluded | set(arguments.include_pr),
+    )
+    cases = make_cases(validation, ROOT, arguments.repository, recent.pull_requests)
+    return validate(validation, ROOT, before, after, model, cases)
 
 
 def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettings):
     started = datetime.now(UTC)
     before = arguments.memory_path.read_text(encoding="utf-8")
     memory = parse_memory(before)
-    benchmark = read_benchmark(arguments)
     excluded = set(read_list(arguments.exclude_file, int))
-    if benchmark is not None:
-        excluded = excluded | benchmark_pull_requests(benchmark)
     ablated = frozenset(read_list(arguments.ablation_file, str))
     collected = collect(
         arguments.repository,
         arguments.since,
-        arguments.until,
+        arguments.learn_until,
         arguments.include_pr,
         excluded,
     )
@@ -148,11 +172,12 @@ def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettin
         raise CollectError("no maintainer commented on documentation in this period")
     proposals = propose(sender, render_input(memory, pull_requests, ablated))
     checked = check_changes(proposals.changes, memory, pull_requests, ablated)
-    updated, changes = apply_all(memory, checked, str(arguments.until))
+    updated, changes = apply_all(memory, checked, str(arguments.learn_until))
     after = updated.render() if has_applied(changes) else before
+    validation = read_validation(arguments)
     result = None
-    if benchmark is not None and has_applied(changes):
-        result = run_benchmark(benchmark, ROOT, before, after, model)
+    if validation is not None and has_applied(changes):
+        result = run_validation(arguments, validation, before, after, model, excluded)
         if not result["passed"]:
             changes, after = block(changes), before
     run = RunInfo(
@@ -162,7 +187,7 @@ def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettin
         reasoning_effort=model.reasoning_effort,
         prompt_sha256=sha256(PROMPT_PATH.read_text(encoding="utf-8")),
         prs_merged_from=str(arguments.since),
-        prs_merged_until=str(arguments.until),
+        prs_merged_until=str(arguments.learn_until),
     )
     lines = trace_lines(run, collected, changes, before, after, result)
     append_trace(arguments.trace_path, lines)
@@ -193,12 +218,12 @@ def main(argv: list[str] | None = None) -> int:
         lines = update(arguments, HttpChatSender(model), model)
         url = publish_changes(arguments, lines) if arguments.publish else None
     except (
-        BenchmarkError,
         CollectError,
         MemoryFormatError,
         PublishError,
         ReviewerError,
         ValidationError,
+        ValidationFailed,
         OSError,
         ValueError,
     ) as error:

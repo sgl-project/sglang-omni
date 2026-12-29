@@ -10,30 +10,46 @@ export GH_TOKEN=...      # read access; with --publish, also push and pull reque
 python -m scripts.memory_update --model-file /path/model.json --trace-path /path/trace.jsonl
 ```
 
-This edits `memory.md` in the checkout and nothing else. By default it reads the last 30 days; set
-`--since` and `--until` for another period. `--model-file` has the format of the review command.
+This edits `memory.md` in the checkout and nothing else. `--model-file` has the format of the review command.
 
-## Benchmark
+## Periods
 
-```bash
-  --benchmark-cases /path/dev30.json --benchmark-repository /path/clone \
-  --benchmark-output /path/runs --budget-file /path/budget.json
+```text
+40 days ago ------------------------ 10 days ago ------------ today
+             learn rules (30 days)                validate (10 days)
 ```
 
-With these arguments, the reviewer runs 3 times with the current memory and 3 times with the proposed
-one. The change is dropped when, averaged and under either scoring protocol, more than 1 defect is
-lost or more than 2 false positives are added. This blocks a clear loss. It does not show that a rule
-helps. Finished runs in `--benchmark-output` are reused while the memory, reviewer, model and cases
-stay the same. A run with a failed review stops the update, and the next update repeats that run.
+Rules are never learned from the pull requests that validate them. `--until` moves the end of both
+periods, and `--since` the start of the first.
 
-`dev30.json` is a JSON list of labeled development cases. The reviewer gets them without labels. Keep
-the file and the runs outside this repository. Their pull requests are never learned from.
+## Validation
+
+```bash
+  --validation-repository /path/clone --validation-output /path/runs --budget-file /path/budget.json
+```
+
+With these arguments, the reviewer reviews the pull requests of the last 10 days 3 times with the
+current memory and 3 times with the proposed one, each as it was when a maintainer commented.
+
+- **Blocked automatically**: on average, more than 1 maintainer comment that the current memory finds
+  is lost, or no maintainer commented on documentation in that period. A comment counts as found when
+  a finding covers its lines.
+- **Left to a person**: findings that at least 2 runs with the proposed memory share and no run with
+  the current one has. A maintainer may have missed them, so they are not counted as errors.
+
+This is a check of one update. The pull requests change every time, so the numbers of two updates
+cannot be compared. Use the benchmark in `scripts/docs_review/REPLAY_CASES.md` to measure the reviewer.
+
+The clone's remote (`--validation-remote`, default `origin`) must be the reviewed repository. Finished
+runs in `--validation-output` are reused while the memory, reviewer, model and cases stay the same. A
+run with a failed review stops the update, and the next update repeats that run. Keep the runs outside
+this repository.
 
 ## Publish
 
-With `--publish`, which needs the benchmark, it commits the change on a new branch, pushes it to
-`--push-remote` (default `origin`) and opens a pull request. The pull request says that the benchmark
-passed; the scores stay in the trace. It needs a clean checkout of the current `main`, and stops while
+With `--publish`, which needs the validation, it commits the change on a new branch, pushes it to
+`--push-remote` (default `origin`) and opens a pull request. The pull request shows the validation and
+lists the new findings to judge. It needs a clean checkout of the current `main`, and stops while
 an earlier update is still open. When nothing changes, it opens nothing.
 
 ## Schedule
@@ -43,7 +59,7 @@ entry runs on the 1st and 15th, about every two weeks. The variables must be set
 environment:
 
 ```text
-0 9 1,15 * * cd /path/sglang-omni && git fetch -q origin main && git checkout -q --detach origin/main && python -m scripts.memory_update --publish --model-file /path/model.json --trace-path /path/trace.jsonl --exclude-file /path/exclude.json --benchmark-cases /path/dev30.json --benchmark-repository /path/clone --benchmark-output /path/runs --budget-file /path/budget.json
+0 9 1,15 * * cd /path/sglang-omni && git fetch -q origin main && git checkout -q --detach origin/main && python -m scripts.memory_update --publish --model-file /path/model.json --trace-path /path/trace.jsonl --exclude-file /path/exclude.json --validation-repository /path/clone --validation-output /path/runs --budget-file /path/budget.json
 ```
 
 ## What is accepted
@@ -62,7 +78,8 @@ code, only comments on documentation lines count. A diff cannot support a rule a
 author may have followed this memory.
 
 Each quote must exist in the pull request it names, in the words of the maintainer it names.
-`--exclude-file` leaves out more pull requests, such as those of other benchmark sets.
+`--exclude-file` leaves pull requests out of both periods. List the held-out pull requests of the
+benchmark there, or its results are no longer independent.
 
 `--trace-path` receives every proposal, applied or rejected, with its evidence, model and period. It
 is for debugging only, nothing reads it, and it must stay outside this repository.
