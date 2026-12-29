@@ -25,6 +25,21 @@
         "keys": "⌘3"
       },
       {
+        "id": "go/transcribe",
+        "group": "Go to",
+        "title": "Transcribe"
+      },
+      {
+        "id": "go/translate",
+        "group": "Go to",
+        "title": "Translate"
+      },
+      {
+        "id": "go/rewrite",
+        "group": "Go to",
+        "title": "Rewrite"
+      },
+      {
         "id": "go/meetings",
         "group": "Go to",
         "title": "Meetings",
@@ -111,21 +126,6 @@
         "id": "go/language-models",
         "group": "Settings",
         "title": "LLM"
-      },
-      {
-        "id": "go/settings/transcribe",
-        "group": "Settings",
-        "title": "Transcribe"
-      },
-      {
-        "id": "go/settings/translate",
-        "group": "Settings",
-        "title": "Translate"
-      },
-      {
-        "id": "go/settings/rewrite",
-        "group": "Settings",
-        "title": "Rewrite"
       },
       {
         "id": "go/settings/meetings",
