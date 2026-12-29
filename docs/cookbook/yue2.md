@@ -91,6 +91,22 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve --model-path m-a-p/YuE2-3B --port 8000 \
 
 Without the core lists, each stage takes [a whole NUMA node](../other_platforms/installation_cpu.md#numa). Check that the cores you name are idle.
 
+### Requests and settings on CPU
+
+The requests above work unchanged: `full`, `melody` and `off` scores, a supplied `abc`, `cfg_scale`, `ode_steps`, seeds and concurrent requests. The response is a 48 kHz stereo 16-bit WAV file. The semantic tokens run at 25 per second of audio, so `"max_new_tokens": 250` caps a quick test at 10 seconds; expect mostly the instrumental intro at that length.
+
+For a faster draft, supply `abc` or set `"cot": "off"` to skip score planning, and lower `ode_steps`.
+
+| Setting | On CPU |
+| --- | --- |
+| AR backbone | BF16 on SGLang's `intel_amx` attention backend, without graph capture. `--yue2_ar.engine.dtype float32` is refused at startup. |
+| KV cache | 65,536 tokens, 7 GiB. `--yue2_ar.engine.max_total_tokens` and `--yue2_ar.engine.kv_cache_bytes` change it. |
+| `share_ar_weights` | No effect: the acoustic stage always loads its own copy. |
+| `fuse_projections` | Works. |
+| `fused_kernels` | CUDA only; refused at startup. |
+
+A seed repeated on one running server returned the same file byte for byte. It does not carry over to another server start: two restarts each sampled a different song from the same request.
+
 ## Optional acceleration
 
 AR decoding always uses SGLang's CUDA graphs, continuous batching and one-step lookahead: the next decode step launches before the host reads the current step's tokens. Requests with classifier-free guidance decode as a pair of rows (conditioned and unconditioned) that stay together in each batch. Each request keeps its own seed, sampling parameters, token budgets and cancellation state.
