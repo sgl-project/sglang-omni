@@ -513,6 +513,74 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.pending_confirm.set_result(False)
         self.assertFalse(await prompt)
 
+    async def test_cancelled_response_after_approval_still_announces_task_outcome(
+        self,
+    ) -> None:
+        """Cancelling the approval reply after approval resolved must not drop the executed task's spoken outcome."""
+        FakeExecutor.after_confirm = asyncio.Event()
+        task = await self.call("c1", "computer_task", {"instruction": "填完 submit"})
+        self.addCleanup(task.cancel)
+        while self.gateway.pending_confirm is None:
+            await asyncio.sleep(0)
+        self.sent.clear()
+        approval = asyncio.create_task(
+            self.hooks.on_call(
+                {
+                    "type": "response.function_call_arguments.done",
+                    "response_id": "resp1",
+                    "call_id": "approve",
+                    "name": "answer_confirmation",
+                    "arguments": {"approve": True},
+                }
+            )
+        )
+        while self.hooks.outcome_waiter is None:
+            await asyncio.sleep(0)
+        await self.hooks.on_front_event(
+            {
+                "type": "response.done",
+                "response": {"id": "resp1", "status": "cancelled"},
+            }
+        )
+        FakeExecutor.after_confirm.set()
+        await asyncio.wait_for(asyncio.gather(task, approval), 2)
+        self.assertNotIn("approve", self.results())
+        self.assertEqual(self.says(), ["名字已经填好了。"])
+        self.assertIn("执行器已完成：名字已经填好了。", self.notes())
+
+    async def test_stop_after_approval_stays_silent_when_reply_cancelled(self) -> None:
+        """Stopping after approval cancels the reply and must not announce a stale approval or result."""
+        FakeExecutor.after_confirm = asyncio.Event()
+        task = await self.call("c1", "computer_task", {"instruction": "填完 submit"})
+        self.addCleanup(task.cancel)
+        while self.gateway.pending_confirm is None:
+            await asyncio.sleep(0)
+        self.sent.clear()
+        self.hooks.response_id = "resp1"
+        approval = asyncio.create_task(
+            self.hooks.on_call(
+                {
+                    "type": "response.function_call_arguments.done",
+                    "response_id": "resp1",
+                    "call_id": "approve",
+                    "name": "answer_confirmation",
+                    "arguments": {"approve": True},
+                }
+            )
+        )
+        while self.hooks.outcome_waiter is None:
+            await asyncio.sleep(0)
+        await self.hooks.on_front_event(
+            {
+                "type": "response.done",
+                "response": {"id": "resp1", "status": "cancelled"},
+            }
+        )
+        await self.gateway.stop("voice")
+        await asyncio.wait_for(asyncio.gather(task, approval), 2)
+        self.assertNotIn("approve", self.results())
+        self.assertEqual(self.says(), [])
+
     async def test_an_approval_in_a_pause_cannot_confirm_the_next_action(self) -> None:
         """A delayed yes to Send used to approve Delete after the page declined Send."""
         first = asyncio.create_task(
