@@ -1495,6 +1495,48 @@ class ClientPlaybackClockTest(unittest.TestCase):
             self.run_client_harness(DIALOGUE_SCENARIO_JS), {"passed": True}
         )
 
+    def test_stop_and_discard_clear_only_unfinished_speech(self) -> None:
+        """The Heard panel kept a cancelled partial after Stop or a microphone pause."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const heard = () => getElement("heard").textContent;
+const stop = { type: "stopped", reason: "button" };
+const partial = { type: "user_text", text: "Read the", partial: true };
+const results = [];
+for (const end of [stop, { type: "speech_stopped", discarded: true }, { type: "ignored", reason: "no_speech", text: "" }]) {
+  emit({ type: "speech_started" });
+  emit(partial);
+  emit(end);
+  results.push(heard());
+}
+emit({ type: "speech_started" });
+emit(stop);
+results.push(heard());
+emit({ type: "speech_started" });
+emit(partial);
+emit({ ...stop, new_speech: true });
+results.push(heard());
+emit({ type: "speech_stopped" });
+emit({ type: "user_text", text: "Read the report.", partial: false, caption_id: 1 });
+emit(stop);
+emit(stop);
+results.push(heard(), getElement("captions").children.map(line => line.textContent));
+console.log(JSON.stringify(results));
+"""
+            ),
+            [
+                "—",
+                "—",
+                "—",
+                "—",
+                "Read the",
+                "Read the report.",
+                ["你：Read the report."],
+            ],
+        )
+
     def test_carried_caption_replaces_only_its_own_final_text(self) -> None:
         self.assertEqual(
             self.run_client_harness(

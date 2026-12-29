@@ -390,7 +390,7 @@ let frontAudioEndSeconds = 0;
 const ttsSources = new Set();
 let activeSpeechId = 0, stoppedSpeechId = 0;
 let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
-let hasSpeechText = false;
+let speechTranscript = null;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
 let confirmationId = null, draftTarget = null;
@@ -943,13 +943,21 @@ ws.onmessage = (message) => {
   }
   if (e.type === "speech_started") {
     pendingSpeech = true;
-    hasSpeechText = false;
+    speechTranscript = null;
     showText($("heard"), () => "…");
     showText($("voiceState"), listeningLabel);
   }
-  if (e.type === "speech_stopped" && pendingSpeech && !hasSpeechText) showText($("voiceState"), () => texts.phases.recognizing);
+  const discarded = (e.type === "speech_stopped" && e.discarded) ||
+    (e.type === "ignored" && e.reason === "no_speech") ||
+    (e.type === "stopped" && e.reason === "button" && !e.new_speech);
+  if (pendingSpeech && discarded && (!speechTranscript || speechTranscript.partial)) {
+    speechTranscript = null;
+    showText($("heard"), () => "—");
+  } else if (e.type === "speech_stopped" && pendingSpeech && !speechTranscript?.text) {
+    showText($("voiceState"), () => texts.phases.recognizing);
+  }
   if (e.type === "user_text") {
-    if (pendingSpeech) hasSpeechText = Boolean(e.text);
+    if (pendingSpeech) speechTranscript = e;
     showText($("heard"), () => e.text || "—");
     // A dictation action can finish after the next sentence starts. End recognition on the final transcript.
     if (!e.partial && taskActive && taskRoute === "dictation" && pendingQuestionId === null) {
