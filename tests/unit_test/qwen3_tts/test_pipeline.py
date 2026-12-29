@@ -2287,6 +2287,36 @@ def test_qwen3_tts_reference_code_batcher_synchronizes_npu_results(
     assert synchronized == [device]
 
 
+def test_qwen3_tts_reference_codes_report_synchronization_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed stream handoff left both the current and later callers waiting."""
+
+    def fail_handoff(outcomes: dict[int, torch.Tensor | Exception]) -> None:
+        raise RuntimeError("reference stream failed")
+
+    batcher = qwen3_request_builders.Qwen3TTSRefCodeBatcher(
+        fake_speech_tokenizer(), max_batch_size=3, max_batch_wait_ms=10000
+    )
+    waveform = np.zeros(16, dtype=np.float32)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(batcher, "synchronize_outcomes", fail_handoff)
+            first = batcher.submit(waveform, 24000)
+            empty = batcher.submit(waveform[:0], 24000)
+            second = batcher.submit(waveform, 24000)
+            for pending in (first, second):
+                with pytest.raises(RuntimeError, match="reference stream failed"):
+                    pending.result(timeout=2)
+            with pytest.raises(ValueError, match="no samples"):
+                empty.result(timeout=2)
+        following = batcher.submit(waveform, 24000)
+    finally:
+        batcher.close()
+
+    assert torch.equal(following.result(timeout=2), torch.ones(2, 2, dtype=torch.long))
+
+
 def test_qwen3_tts_reference_code_batcher_has_no_stream_for_cpu_device(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

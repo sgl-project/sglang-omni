@@ -1261,7 +1261,17 @@ class Qwen3TTSRefCodeBatcher:
                         outcomes[index] = self.encode_waveform(waveform, sample_rate)
                     except Exception as exc:
                         outcomes[index] = exc
-            self.synchronize_outcomes(outcomes)
+            try:
+                self.synchronize_outcomes(outcomes)
+            except Exception as error:
+                logger.exception("Qwen3-TTS reference code synchronization failed")
+                for index, outcome in outcomes.items():
+                    if isinstance(outcome, Exception):
+                        continue
+                    else:
+                        outcomes[index] = RuntimeError(
+                            f"Reference code synchronization failed: {error}"
+                        )
             for index, (_, _, future) in enumerate(batch):
                 outcome = outcomes[index]
                 if isinstance(outcome, Exception):
