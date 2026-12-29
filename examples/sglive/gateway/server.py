@@ -344,6 +344,11 @@ async def client_socket(socket: WebSocket) -> None:
         if not DESKTOP:
             sender = BrowserSender(socket)
             gateway.browser_senders[socket] = sender
+            if gateway.dictating:
+                state = {"type": "dictation", "on": True}
+                if gateway.dictation_turn is not None:
+                    state["dictation_turn"] = gateway.dictation_turn.generation
+                sender.enqueue("dictation", json.dumps(state))
             if (
                 gateway.task
                 and not gateway.task.done()

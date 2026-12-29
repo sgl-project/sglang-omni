@@ -133,6 +133,7 @@
   "Helper protocol": "辅助进程协议",
   "Icons: Solar by 480 Design, under CC BY 4.0 (@iconify-json/solar %s).": "图标：Solar，作者 480 Design，以 CC BY 4.0 授权（@iconify-json/solar %s）",
   "Interface size": "界面大小",
+  "Font size for the main window and cards": "主窗口和卡片的字体大小",
   "Its runtime is missing from this copy of Voxt.": "当前版本的 Voxt 缺少所需的运行组件",
   "Keep a history": "保存历史",
   "Keep the models in…": "把模型放在…",
