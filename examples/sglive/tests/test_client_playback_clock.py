@@ -1516,6 +1516,50 @@ class ClientPlaybackClockTest(unittest.TestCase):
             {"passed": True},
         )
 
+    def test_changed_question_keeps_the_draft_without_overwriting_new_text(
+        self,
+    ) -> None:
+        """A command that reached the gateway during a new question disappeared from the input."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({data: JSON.stringify(event)});
+const field = getElement("text");
+const edit = text => { field.value = text; field.oninput(); };
+const submit = () => getElement("textform").onsubmit({preventDefault() {}});
+emit({type: "ready", screen: "browser"});
+emit({type: "task", text: "Plan the day", route: "look"});
+edit("Friday");
+submit();
+assert.deepEqual(sent.pop(), {type: "text", text: "Friday", question_id: 0});
+emit({type: "assistant_message", kind: "question", id: 1, text: "Which day?"});
+emit({type: "question_changed", text: "Friday"});
+assert.equal(field.value, "Friday");
+assert.match(getElement("voiceState").textContent, /问题已更新/);
+assert.equal(sent.length, 0);
+submit();
+assert.deepEqual(sent.pop(), {type: "text", text: "Friday", question_id: 1});
+edit("Read notes");
+submit();
+assert.deepEqual(sent.pop(), {type: "text", text: "Read notes", question_id: 1});
+emit({type: "question_answered", id: 1, text: "Friday"});
+emit({type: "question_changed", text: "Read notes"});
+emit({type: "assistant_message", kind: "question", id: 2, text: "Which note?"});
+submit();
+assert.equal(sent.length, 0);
+assert.equal(field.value, "Read notes");
+submit();
+assert.deepEqual(sent.pop(), {type: "text", text: "Read notes", question_id: 2});
+edit("New draft");
+emit({type: "question_changed", text: "Read notes"});
+assert.match(getElement("voiceState").textContent, /Read notes/);
+console.log(JSON.stringify({draft: field.value}));
+"""
+            ),
+            {"draft": "New draft"},
+        )
+
     def test_both_languages_have_every_text_the_page_uses(self) -> None:
         self.assertEqual(self.run_client_harness(TEXTS_SCENARIO_JS), {"passed": True})
 
@@ -1567,6 +1611,12 @@ for (const transitions of [[true], [false, true], [false]]) {
   getElement("textform").onsubmit({ preventDefault() {} });
   assert.equal(sent.length, 0);
   assert.equal(field.value, "保留");
+  field.value = "改写";
+  field.oninput();
+  getElement("textform").onsubmit({ preventDefault() {} });
+  assert.deepEqual(sent.splice(0), [transitions.at(-1)
+    ? { type: "text", text: "改写" }
+    : { type: "text", text: "改写", question_id: 0 }]);
 }
 console.log(JSON.stringify({ passed: true }));
 """
@@ -1605,10 +1655,10 @@ submit();
 emit({ type: "dictation", on: false });
 assert.equal(sent.length, 0);
 resolve(2);
-assert.deepEqual(sent.splice(0), [{ type: "text", text: "向左" }]);
+assert.deepEqual(sent.splice(0), [{ type: "text", text: "向左", question_id: 0 }]);
 edit("全选");
 submit();
-assert.deepEqual(sent.splice(0), [{ type: "text", text: "全选" }]);
+assert.deepEqual(sent.splice(0), [{ type: "text", text: "全选", question_id: 0 }]);
 console.log(JSON.stringify({ passed: true }));
 """
             ),
