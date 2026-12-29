@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import torch
 import xxhash
-from sglang.srt.managers.schedule_batch import MultimodalInputs
+from sglang.srt.managers.req_types import MultimodalInputs
 
 from sglang_omni.models.minicpm_o.canvas_positions import (
     CanvasSpecialTokens,
