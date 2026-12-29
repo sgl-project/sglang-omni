@@ -565,14 +565,16 @@ class PageChecks:
                 element.evaluate_handle(
                     f"e=>{{{PRESS_TARGET_JS}const {{target:b}}=pressTarget(e,{json.dumps(enter)},{json.dumps('x' in action)});"
                     "if(!b)return null;const inputs='input:not([type]),input[type=text],textarea';"
-                    "const editors='[contenteditable=true]';"
+                    "const editors='[contenteditable=true]',email='input[type=email]';"
                     # note (shichangs): Named controls can shadow both properties on the form.
                     "const fields=b.form?[...Reflect.get(HTMLFormElement.prototype,'elements',b.form)]"
-                    ".filter(field=>field.matches(inputs)).concat([...Element.prototype.querySelectorAll.call(b.form,editors)]):"
+                    ".filter(field=>field.matches(inputs+','+email))"
+                    ".concat([...Element.prototype.querySelectorAll.call(b.form,editors)]):"
                     "b.parentElement?.querySelectorAll(inputs+','+editors);"
                     "const draft=b.form||fields?.length===1?Array.from(new Set(fields),"
                     "field=>[field,field.value??field.innerText??'']):[];"
-                    "const [field,text]=draft.length===1?draft[0]:[null,''];"
+                    "const messages=b.form?draft.filter(([field])=>!field.matches(email)):draft;"
+                    "const [field,text]=messages.length===1?messages[0]:[null,''];"
                     "return {b,form:b.form,label:t(b),field,text,draft}}"
                 )
             )
