@@ -124,6 +124,13 @@ The server is ready in 20 to 60 s. Peak resident memory was 12.3 GiB in the AR p
 
 Accuracy was checked against the model code published with the checkpoint. All 2,814 semantic tokens of the long song were in the official FP32 model's top 100 at their position, the BF16 flow-matching velocity differed from official FP32 by 1.3% (relative L2), and the decoder output was bit-identical. A speech recognizer read back nearly all of the long song's lyrics. No listening test or music-quality benchmark was run on CPU.
 
+### CPU troubleshooting
+
+- **A song takes minutes longer than the table.** Other jobs are using the same cores. In one run, a job on the acoustic stage's cores kept a 400-token solve that normally takes 11 s from finishing in over a minute. Move the stages with the core lists above.
+- **`NotImplementedError` in `set_device`, or `YuE2 serving requires an accelerator`.** Set `SGLANG_USE_CPU_ENGINE=1`.
+- **`IncompleteSnapshotError` with `HF_HUB_OFFLINE=1`.** The cache holds only some of the repository's files. Run the `hf download` commands again without that variable.
+- **HTTP 400, `prefix and token budget exceed the model context`.** The prompt, score and `max_new_tokens` together must fit in 24,576 tokens.
+
 ## Optional acceleration
 
 AR decoding always uses SGLang's CUDA graphs, continuous batching and one-step lookahead: the next decode step launches before the host reads the current step's tokens. Requests with classifier-free guidance decode as a pair of rows (conditioned and unconditioned) that stay together in each batch. Each request keeps its own seed, sampling parameters, token budgets and cancellation state.
@@ -151,6 +158,12 @@ Run the CPU regression suite with:
 
 ```bash
 pytest tests/unit_test/yue2 -q
+```
+
+Run the Intel CPU cases with:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 pytest tests/unit_test/cpu/test_yue2.py -q
 ```
 
 Run the real-checkpoint smoke tests on one CUDA GPU with:
