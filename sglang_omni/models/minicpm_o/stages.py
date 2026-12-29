@@ -579,6 +579,13 @@ def create_code2wav_executor(
     packed_dit_cuda_graph_capture_shapes: tuple[tuple[int, int], ...],
     hift_cuda_graph_capture_shapes: tuple[tuple[int, int], ...] = (),
 ) -> SimpleScheduler[StagePayload, StagePayload]:
+    if current_platform.is_cpu():
+        # torch.compile of the vocoder is validated on CUDA only, and CPUs run bfloat16 faster than float16.
+        enable_dit_torch_compile = enable_hift_torch_compile = False
+        dtype = "bfloat16" if dtype == "float16" else dtype
+        logger.info(f"Code2Wav on CPU: dtype={dtype}, torch.compile off")
+    else:
+        pass
     model = MiniCPMOCode2Wav(
         model_path,
         device=str(resolve_concrete_device(device, gpu_id)),
