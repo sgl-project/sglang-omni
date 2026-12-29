@@ -9,6 +9,8 @@ Zyphra's Zonos3 models generate **44.1 kHz** speech through the OpenAI-compatibl
 
 The quick start below uses Mini. For Small, see [ZONOS3-Small](#zonos3-small).
 
+Both models also serve speech on Intel Xeon CPUs without a GPU; see [Intel CPU](#intel-cpu).
+
 ## Quick start for ZONOS3-Mini
 
 <a id="installation"></a>
@@ -201,6 +203,44 @@ On one H200, the default limit makes chat slower than no draft at 16 clients. On
 ```
 
 See [ZONOS3-Small with a DFlash draft](#zonos3-small-with-a-dflash-draft) for throughput.
+
+## Intel CPU
+
+ZONOS3-Mini and ZONOS3-Small serve speech on an AMX-capable Intel Xeon CPU, using a checkout that includes Zonos3 Intel CPU support. CPUs without AMX have not been tested.
+
+### Start the CPU server
+
+Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md), including its [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload). Zonos3 needs no model-specific dependencies. Then start the server with the CPU engine:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path Zyphra/ZONOS3-Mini \
+  --port 8000
+```
+
+Check [readiness](#start-the-server-and-check-readiness) and send the same requests as on GPU: the [default voice](#generate-outputwav-with-the-default-voice), [voice cloning](#voice-cloning), [streaming](#streaming) and the [Mini options](#zonos3-mini-options) work unchanged. The response is a 44.1 kHz mono 16-bit WAV file, or PCM when streaming.
+
+To download a checkpoint ahead of time, keep it outside the repository and pass the directory as `--model-path`:
+
+```bash
+hf download Zyphra/ZONOS3-Mini --local-dir /path/to/ZONOS3-Mini
+```
+
+Mini reads about 14 GiB of that checkpoint and Small about 49 GiB. The CPU runs below loaded both from local directories.
+
+All three stages run in one process on one NUMA node, with at most 32 OpenMP threads per team. The backbone decodes eagerly in BF16 on SGLang's `intel_amx` attention backend and AMX linear-attention and MoE kernels, without decode graphs. The code sampler, the expert selection and the attention-residual mixes run in PyTorch in place of the GPU Triton kernels; for the same logits and seed the sampler draws the codes the Triton kernel draws.
+
+### Checkpoints on CPU
+
+| Checkpoint | CPU status | Notes |
+|---|---|---|
+| [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) | Validated | Speech synthesis, voice cloning and streaming |
+| [ZONOS3-Small](https://huggingface.co/Zyphra/ZONOS3-Small) | Validated for speech | Needs about 157 GiB of RAM; slower than real time |
+| [ZONOS3-Small-dflash2](https://huggingface.co/wilsonzheng0327/ZONOS3-Small-dflash2) | Not supported | SGLang 1.0.0 rejects DFlash on CPU, and the draft serves greedy text only |
+
+For Small, replace the model path in the command above; the GPU layout rules in [ZONOS3-Small](#zonos3-small) do not apply. The NVFP4 experts are expanded to BF16 while loading, as on GPU. On CPU, Small was validated with the default voice, one and two reference clips, `instructions`, `reference_cfg`, streaming and two requests at once, plus one `/v1/audio/transcriptions` request. The other Small tasks have not been run on CPU.
+
+A server started with the [DFlash draft](#text-only-serving-with-a-dflash-draft) flags exits during startup on CPU with `DFLASH speculative decoding is not supported by CpuSRTPlatform on device 'cpu'`.
 
 ## Next steps
 
