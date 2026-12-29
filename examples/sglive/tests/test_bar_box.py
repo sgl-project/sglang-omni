@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from gateway.bar.image import (
@@ -600,6 +601,39 @@ def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
         windows.mouse("<ButtonPress-1>", BUTTON_LEFT + 5, height() - HEIGHT + LINE)
         windows.mouse("<ButtonRelease-1>", BUTTON_LEFT + 5, height() - HEIGHT + LINE)
         assert windows.sent()[-1]["command"] == "toggle_mic"
+
+    windows.run(script)
+
+
+@pytest.mark.parametrize("delta", [-120, -30, -240])
+def test_wheel_reaches_every_reply_line_when_the_task_title_returns(
+    monkeypatch: pytest.MonkeyPatch,
+    delta: int,
+) -> None:
+    """A short caption skipped every third line after the next task brought back its title."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    rows = [f"报告 {number}: Reviewed" for number in range(1, 9)]
+    bar, reply = follow(TASK, {"type": "done", "answer": "\n".join(rows)})
+
+    def script() -> None:
+        windows.show(reply)
+        windows.mouse("<ButtonPress-1>", 100, 2)
+        windows.mouse("<B1-Motion>", 100, BOX_HEIGHT)
+        windows.mouse("<ButtonRelease-1>", 100, 2)
+        with patch.object(
+            ImageDraw.ImageDraw,
+            "text",
+            autospec=True,
+            side_effect=ImageDraw.ImageDraw.text,
+        ) as draw_text:
+            windows.show(bar.apply(TASK | {"text": "核对明天的订单"}))
+            for _ in rows:
+                windows.mouse_wheel(delta)
+        assert set(rows) <= {call.args[2] for call in draw_text.call_args_list}
+        updates = windows.user.UpdateLayeredWindow.call_count
+        windows.mouse_wheel(delta)
+        assert windows.user.UpdateLayeredWindow.call_count == updates
 
     windows.run(script)
 
