@@ -2407,7 +2407,19 @@ class Routing:
             else:
                 raise ValueError(f"unknown route {kind}")
         except Exception as exc:
-            # Report the attempt without changing the latency sample count or error handling.
+            # Note (Zihao Wang): A timed-out input may have taken effect. Keep the attempt out of latency samples and its text out of the summary.
+            if self.task is asyncio.current_task():
+                self.task_steps.append(
+                    {
+                        "action": {"action": kind} if kind == "type_text" else action,
+                        "status": (
+                            "uncertain" if isinstance(exc, Unanswered) else "failed"
+                        ),
+                        "step": action_details["step"],
+                    }
+                )
+            else:
+                pass
             await self.broadcast(
                 {
                     "type": "action",
