@@ -170,3 +170,5 @@ report	fix	symptom	level	check
 #6048	#6815	Windows shows macOS words such as Keychain, the menu bar, the Dock, this Mac and Show in Finder	L	TestWindowsTextsHaveWindowsWords
 #6048	#6815	Translate on Windows ignores a selection in WPS Writer and starts recording over it	M	TestWPSWriterSelectionLive
 #6048	#6815	On Windows a Ctrl+C saved before the fix still takes copy from every app after the update	L	TestBuildLeavesWindowsEditingKeys
+#6107	#6114	Google Gemini preset exposes only budget thinking instead of thinking effort for Gemini 3.x and 4 models	L	TestGeminiThinkingEffort
+#6107	#6114	Google Gemini settings dialog and thinking menu do not offer per-model effort levels	L	TestGeminiGenerationDialogAndMenu

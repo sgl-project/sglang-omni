@@ -40,27 +40,38 @@ func faceStyle(c *ui.Context, e ui.Element, radius, alpha float32) ui.Element {
 	return overlaySurface(e.Fill(), tok(c.Theme()), radius, alpha)
 }
 
-// sessionFace keeps the native HUD blur visible through the lower
-// part of the face. The existing one-point border catches light at the top.
-func sessionFace(c *ui.Context, e ui.Element, radius, alpha float32, state *sessionOverlayViewState) ui.Element {
+// Fade the top highlight into the original fill before the transcript starts.
+func sessionFace(c *ui.Context, e ui.Element, radius, alpha float32, height int, state *sessionOverlayViewState) ui.Element {
 	face := voiceFace(c, e, radius, alpha)
 	kind := state.Pill.Kind
 	if state.Card != nil && state.Mode == ovAnswer {
 		kind = state.Card.Kind
 	}
-	if kind != "transcribe" || alpha >= 1 || c.Preferences().ReduceTransparency {
+	if kind != "transcribe" {
 		return face
 	}
-	// Keep the header at the chosen opacity and stay within the slider's range.
-	tint := voiceFaceFill(c.Theme(), alpha)
-	lower := voiceFaceFill(c.Theme(), alpha-0.5*min(1-alpha, alpha-0.5))
+	if c.Preferences().ReduceTransparency {
+		alpha = 1
+	}
+	// The dark popover colour is green. Keep the glass neutral without
+	// changing the user's accent or the pure black theme.
+	tint := voiceFaceFill(c.Theme(), 1)
+	if c.Theme().Dark && c.Theme().Background != ui.Hex("#000000") {
+		tint = ui.Hex("#202020")
+		face = face.Background(tint.Alpha(alpha))
+	}
+	if alpha >= 1 {
+		return face
+	}
+	// Fade only the top 18 points, including on tall result cards.
+	fade := min(float32(.06), 1-alpha, max(0, alpha-.5))
+	end := float32(18) / float32(max(18, height))
 	rim := float32(.75)
 	if c.Theme().Dark {
 		rim = .32
 	}
-	return face.LinearGradient(ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-		{Color: tint, At: 0}, {Color: tint, At: .12}, {Color: lower, At: 1},
-	}}).BorderLinearGradient(ui.LinearGradient{Angle: 165, From: ui.RGBA(255, 255, 255, rim), To: ui.RGBA(255, 255, 255, .06)})
+	face = face.LinearGradient(ui.LinearGradient{Angle: 180, From: tint.Alpha(alpha - fade), To: tint.Alpha(alpha), End: end})
+	return face.BorderLinearGradient(ui.LinearGradient{Angle: 165, From: ui.RGBA(255, 255, 255, rim), To: ui.RGBA(255, 255, 255, .06)})
 }
 
 // sessionCardTheme is the one appearance source shared by the transcription,

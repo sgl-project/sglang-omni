@@ -9,7 +9,8 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 from gateway.bar.state import Bar
-from gateway.executor.executor import ActionPermission
+from gateway.executor.checks import Unanswered
+from gateway.executor.executor import ActionPermission, Executor
 from gateway.executor.requests import LOG_PREFIX
 from gateway.session import routing
 from gateway.session.failures import ENDINGS
@@ -218,6 +219,70 @@ def test_an_error_of_a_task_also_says_where_it_stopped(
 
     message = asyncio.run(run())["message"]
     assert message.startswith("执行 1 步后停止，最后一步：点击 Save。模型响应超时")
+
+
+@pytest.mark.parametrize(
+    ("client", "unanswered"), [(False, False), (False, True), (True, True)]
+)
+def test_fast_action_error_reports_the_attempt_without_repeating_typed_text(
+    monkeypatch: pytest.MonkeyPatch, client: bool, unanswered: bool
+) -> None:
+    """A fast action was shown in the bar but missing from the final error."""
+    monkeypatch.setattr(
+        routing, "settings", SimpleNamespace(supervised=True, native_client=True)
+    )
+    monkeypatch.setattr(routing, "DESKTOP", True)
+    monkeypatch.setattr(routing, "MACOS", not client)
+    monkeypatch.setattr(routing, "CLIENT", client)
+    monkeypatch.setattr(routing, "SPECULATE", False)
+    monkeypatch.setattr(Executor, "allowed", AsyncMock(return_value=True))
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.broadcast = AsyncMock()
+        gateway.tabs = Mock(describe=AsyncMock(return_value="Desktop"))
+        page = gateway.tabs.page
+        if client:
+            words = "按回车"
+            action = {"action": "press_key", "key": "Enter"}
+            page.act = AsyncMock(return_value={"result": "unsure"})
+        else:
+            words = "Type private text"
+            action = {"action": "type_text", "text": "private text"}
+            page.page_ready = AsyncMock(return_value=False)
+            failure = Unanswered if unanswered else RuntimeError
+            page.act = AsyncMock(side_effect=failure("private text"))
+        monkeypatch.setattr(routing, "route_request", AsyncMock(return_value=action))
+        try:
+            gateway.start_text(words, 0)
+            await gateway.pending
+        finally:
+            await gateway.http.aclose()
+        page.act.assert_awaited_once()
+        events = [call.args[0] for call in gateway.broadcast.await_args_list]
+        (attempt,) = [event for event in events if event["type"] == "action"]
+        (error,) = [event for event in events if event["type"] == "error"]
+        assert attempt["action"] == action and error["terminal"]
+        assert attempt["status"] == ("uncertain" if unanswered else "failed")
+        assert gateway.summary()["model_ms"] is None
+        assert gateway.summary()["speech_end_to_first_action_ms"] is None
+        if client:
+            assert error["message"].startswith(
+                "执行 1 步后停止，最后一步：按下 Enter。"
+            )
+            assert "操作可能已完成" in error["message"]
+        else:
+            assert "private text" not in error["message"]
+            if unanswered:
+                assert error["message"].startswith(
+                    "Stopped after 1 step, the last one: type. The app did not answer"
+                )
+            else:
+                assert error["message"].startswith(
+                    "Stopped after 1 step, the last one: type (failed)."
+                )
+
+    asyncio.run(run())
 
 
 def test_a_cannot_ending_keeps_the_model_reason() -> None:

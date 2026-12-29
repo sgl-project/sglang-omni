@@ -56,8 +56,16 @@ func assertCardLookPixel(t *testing.T, img *image.RGBA, look cardLook, alpha flo
 	if look.black && img.RGBAAt(layout.Pad+2, layout.Pad+2).A == 255 {
 		t.Fatalf("%s: card corner is opaque at its rounded edge", where)
 	}
-	got := img.RGBAAt(img.Bounds().Dx()/2, layout.Pad+4)
-	want := cardLookPixel(voiceFaceFill(overlayThemeMode("", look.dark, look.black), alpha))
+	y := layout.Pad + 4
+	if where == string(store.KindTranscribe) {
+		y = img.Bounds().Dy() - layout.Pad - 5
+	}
+	got := img.RGBAAt(img.Bounds().Dx()/2, y)
+	fill := voiceFaceFill(overlayThemeMode("", look.dark, look.black), alpha)
+	if where == string(store.KindTranscribe) && look.dark && !look.black {
+		fill = ui.Hex("#202020").Alpha(alpha)
+	}
+	want := cardLookPixel(fill)
 	r, g, b, a := got.RGBA()
 	packed := uint32(uint8(r>>8))<<24 | uint32(uint8(g>>8))<<16 | uint32(uint8(b>>8))<<8 | uint32(uint8(a>>8))
 	if packed != want {
@@ -79,6 +87,8 @@ func TestSessionCardsShareOneFaceLook(t *testing.T) {
 					alpha = 1
 				}
 				for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate} {
+					a, _, _ := newTestApp(t)
+					look.set(a)
 					snap(a, session.Snapshot{ID: "look-" + string(kind), Kind: kind, State: session.Done, Card: true,
 						Result: "A finished answer with enough text to paint a complete result card."})
 					tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
@@ -110,14 +120,14 @@ func TestSessionCardsShareOneFaceLook(t *testing.T) {
 
 // Sample the top and bottom padding, clear of text and controls. Both
 // stages use the native backdrop, and only Transcribe lets more of it
-// through at the foot of the card.
+// through at the top of the card.
 func TestTranscriptionFrost(t *testing.T) {
 	for _, look := range cardLooks {
 		t.Run(look.name, func(t *testing.T) {
-			a, _, _ := newTestApp(t)
-			look.set(a)
 			for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate} {
 				for _, stage := range []session.State{session.Recording, session.Done} {
+					a, _, _ := newTestApp(t)
+					look.set(a)
 					snap(a, session.Snapshot{ID: fmt.Sprintf("%s-%v", kind, stage), Kind: kind, State: stage, Card: stage == session.Done, Result: "Transcribed text", Partial: "Live text"})
 					tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
 					for _, setting := range []struct {
@@ -138,8 +148,27 @@ func TestTranscriptionFrost(t *testing.T) {
 								t.Errorf("%s %v: opaque face alpha %d/%d", kind, stage, top, bottom)
 							}
 						case kind == store.KindTranscribe:
-							if bottom >= top || bottom < 128 {
-								t.Errorf("%s %v: expected frosted falloff, alpha %d/%d", kind, stage, top, bottom)
+							theme := overlayThemeMode("", look.dark, look.black)
+							fill := voiceFaceFill(theme, float32(setting.opacity))
+							if top >= bottom || bottom != fill.A || bottom-top > 16 {
+								t.Errorf("%s %v: expected subtle top fade, alpha %d/%d", kind, stage, top, bottom)
+							}
+							// Sample the empty part of the text line. The tester returns
+							// premultiplied RGB, so only the backdrop contribution is missing.
+							y := layout.Pad + layout.LivePadY + layout.RowH + layout.LiveGap + layout.LineH/2
+							px := img.RGBAAt(img.Bounds().Dx()*2/3, y)
+							if px.A != fill.A || px.R != px.G || px.G != px.B {
+								t.Errorf("%v: expected neutral body at alpha %d, got %v", stage, fill.A, px)
+							}
+							ink := tok(theme).Ink(ovLiveAlpha)
+							for _, wall := range []uint8{0, 255} {
+								base := fill.Over(ui.RGB(wall, wall, wall))
+								add := uint8(uint16(wall) * uint16(255-px.A) / 255)
+								body := ui.RGB(px.R+add, px.G+add, px.B+add)
+								want := contrastRatio(ink.Over(base), base)
+								if got := contrastRatio(ink.Over(body), body); got+.01 < want {
+									t.Errorf("%v on %d: contrast %.2f below original %.2f", stage, wall, got, want)
+								}
 							}
 						default:
 							if top != bottom {

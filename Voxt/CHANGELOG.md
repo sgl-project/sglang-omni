@@ -30,7 +30,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
-- **Transcription cards** have a frosted finish with a softly lit edge. Full opacity and Reduce Transparency keep the solid background.
+- **Google Gemini preset supports thinking effort and current Gemini models** (#6107): the Model menu now lists Gemini 3.5 Flash-Lite (default), Gemini Helium, Gemini 3.8 Flash, Gemini 4 Neon and Gemini 4 Carbon instead of the retired Gemini 2.5 models. Thinking now offers each model's supported effort levels via `reasoning_effort` (minimal through extra high where supported) while keeping Thinking off and token Budget for Gemini 2.5 models entered manually or kept in existing setups. A setup that kept the default model moves to Gemini 3.5 Flash-Lite; a model you chose stays.
+- **Transcription cards** use a neutral tint in dark mode. A soft highlight fades out above the text, preserving the chosen opacity behind the transcript.
 - **Fewer browser prompts in Tasks**: Allow this site for this task covers opening and reading the pages of one site, also from the first page a task opens and when you write more to the same task. A new task asks again. Links that those pages list are included, such as the next page of results. Each further page used to ask again. Typing and ordinary clicks there, such as searching, filtering or turning a page, no longer ask either. Sending, submitting, buying, deleting and other changes still ask. The same rule holds on every site, also in a signed-in mailbox.
 - **One decision per page and site in Tasks**: allowing a page also covers reading it in the same step, several sites can stay allowed in one task, and a site whose HTTPS address you write in your request opens and reads without a question, unless the address contains “?”. If you refuse, the task is told so and goes on without that step or site instead of stopping. After three refused steps the turn ends.
 - **Sign in on any site during a task**: when a page needs your account, the task opens a separate Chrome window where you sign in yourself, and then goes on. This used to work for Gmail and Outlook only. **Remember sign-ins** in the Tasks settings now applies to every site.
@@ -163,7 +164,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
 
 #### 变更
-- **转录卡片**采用毛玻璃背景，边缘带有柔和高光。设置为完全不透明或开启“降低透明度”时，卡片保留纯色背景。
+- **Google Gemini 预设支持思考强度与当前主流模型**（#6107）：模型菜单由已退役的 Gemini 2.5 系列更新为 Gemini 3.5 Flash-Lite（默认）、Gemini Helium、Gemini 3.8 Flash、Gemini 4 Neon 与 Gemini 4 Carbon；思考设置按模型提供对应的推理强度（`reasoning_effort`，按模型支持极低至超高），已有配置或手动填写的 Gemini 2.5 模型仍保留关闭思考与预算模式。沿用默认模型的设置会改用 Gemini 3.5 Flash-Lite，自己选过的模型不变。
+- **转录卡片**在深色模式下改用中性灰底色。顶部高光在正文上方淡出，文字区域保留设定的不透明度。
 - **任务里的浏览器少弹确认**：“本任务内允许此网站”包含打开和读取同一网站的网页，任务打开第一页时即可选择，在同一任务中继续追问时不再重复询问。新任务会重新询问。也包含这些网页里列出的同站链接，例如下一页结果。以前每打开一页都要再问一次。在这个网站上填写和普通点击也不再询问，例如搜索、筛选和翻页。发送、提交、购买、删除等更改仍会询问。所有网站规则相同，登录后的邮箱也一样。
 - **任务里的每个网页和网站只问一次**：允许打开一个网页，也就包含在同一步里读取它；一个任务内可以同时允许多个网站；你在要求里写明的 HTTPS 网址可直接打开和读取，带“?”的除外。你拒绝后，任务会得知原因，跳过这一步或这个网站继续，不再直接停下。拒绝三个步骤后，本轮结束。
 - **任务能看到网页的更多内容**：包括网页组件里的内容、同一网站的内嵌页面，以及只是看起来像按钮的控件。网页只显示了列表的一部分时，任务会知道，不会给出不准确的数量。任务还能填写数字、日期和时间。
