@@ -286,7 +286,7 @@ FORM_IN = {
     "key,place",
     [
         *(("Control+f", place) for place in FORM_IN),
-        *((key, "page") for key in ("ctrl+F", "F3", "Meta+l", "Alt+d", "Control+t")),
+        *((key, "page") for key in ("ctrl+F", "F3", "Meta+l", "Alt+d", "Meta+t")),
     ],
 )
 def test_typing_after_a_browser_shortcut_stays_out_of_the_form(
@@ -317,14 +317,20 @@ def test_typing_after_a_browser_shortcut_stays_out_of_the_form(
 
 
 @pytest.mark.parametrize("place", ["page", "frame"])
+@pytest.mark.parametrize("listens", ["last", "first and alone"])
 def test_find_of_the_page_itself_takes_the_typing(
-    monkeypatch: pytest.MonkeyPatch, place: str
+    monkeypatch: pytest.MonkeyPatch, place: str, listens: str
 ) -> None:
     """An online document opens its own find box on Control+f."""
+    listen = (
+        "onkeydown=open"
+        if listens == "last"
+        else "addEventListener('keydown',e=>{open(e);if(e.key==='f')e.stopImmediatePropagation()},true)"
+    )
     content = (
         f"<input id=box style='position:fixed;top:400px' onkeydown=\"if(event.key==='Enter')document.title='found '+value\">{FORM_IN[place]}"
-        "<script>const open=e=>{if(e.ctrlKey&&e.key==='f'){e.preventDefault();box.focus()}};onkeydown=open;"
-        "const frame=document.querySelector('iframe');if(frame)frame.onload=()=>frame.contentWindow.onkeydown=open</script>"
+        "<script>const open=e=>{if(e.ctrlKey&&e.key==='f'){e.preventDefault();box.focus()}};"
+        f"{listen};const frame=document.querySelector('iframe');if(frame)frame.onload=()=>frame.contentWindow.{listen}</script>"
     )
 
     async def check(page, runner, answer, texts) -> None:

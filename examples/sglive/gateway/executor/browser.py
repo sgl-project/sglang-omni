@@ -99,11 +99,15 @@ PAGE_KEYS = {
 # Note (Jiaxin Deng): in a real browser the typing after these goes to its find bar, address bar or new tab, not the page.
 BROWSER_FIELD_KEYS = frozenset(
     ("f3", "f6", "alt+d")
-    + tuple(f"{held}+{key}" for held in ("control", "meta") for key in "fgklnt")
+    + tuple(f"meta+{key}" for key in "fgklnt")
+    # On a Mac, Control+k, Control+n and Control+t edit the text or move the caret.
+    + tuple(
+        f"control+{key}" for key in ("fgl" if sys.platform == "darwin" else "fgklnt")
+    )
 )
 WATCH_KEYS_JS = (
-    "()=>{let last;const see=e=>{last=e};addEventListener('keydown',see,true);"
-    "return ()=>{removeEventListener('keydown',see,true);return !!last?.defaultPrevented}}"
+    "()=>{let last;const see=e=>{if(!/^(Control|Meta|Alt|Shift)$/.test(e.key))last=e};addEventListener('keydown',see,true);"
+    "return ()=>{removeEventListener('keydown',see,true);return last?last.defaultPrevented:null}}"
 )
 # Whether the page asks before it is left, as one with unsaved text does.
 LEAVE_ASKS = "(()=>{const e=document.createEvent('BeforeUnloadEvent');e.initEvent('beforeunload',false,true);dispatchEvent(e);return e.defaultPrevented||!!e.returnValue})()"
@@ -441,7 +445,10 @@ async def find_open_select(page: Page) -> ElementHandle | None:
 
 
 async def page_handles(page: Page, shortcut: str) -> bool:
-    """Press shortcut and tell whether the page or one of its frames kept it from the browser."""
+    """Press shortcut and tell whether the page or one of its frames kept it from the browser.
+
+    A key that no frame saw was taken by a listener of the page before ours, or its frame is gone.
+    """
     watches = await asyncio.gather(
         *(
             asyncio.wait_for(frame.evaluate_handle(WATCH_KEYS_JS), 1)
@@ -458,7 +465,7 @@ async def page_handles(page: Page, shortcut: str) -> bool:
         ),
         return_exceptions=True,
     )
-    return True in handled
+    return False not in handled
 
 
 async def press_shortcut(page: Page, shortcut: str) -> str | None:
