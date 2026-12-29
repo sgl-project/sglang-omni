@@ -50,7 +50,9 @@ func (a *app) panelAvailable() bool {
 func taskPanelWindowOptions(content mygo.Content, fullscreen bool) mygo.WindowOptions {
 	options := cardWindowOptions(i18n.T("Task"), panelCardW+2*layout.Pad, panelCardH+2*layout.Pad, content)
 	options.Panel = fullscreen
-	options.Vibrancy = mygo.VibrancyHUD
+	// The folded capsule draws its own fill and shadow. A window-wide HUD
+	// would put an opaque rounded backdrop around it, so only the open card
+	// (and its full-screen fallback) asks newTaskPanelWindow for the HUD.
 	return options
 }
 
@@ -64,6 +66,9 @@ func (a *app) newTaskPanelWindow(fullscreen bool) {
 		return a.taskPanelModel(time.Now()), true
 	}, a, &a.tasksUI, a.taskPanelLook)
 	options := taskPanelWindowOptions(content, fullscreen)
+	if fullscreen || pw.card {
+		options.Vibrancy = mygo.VibrancyHUD
+	}
 	scaled := scaledCardFrame(mygo.Rectangle{Width: options.Width, Height: options.Height}, a.prefs.Appearance.Scale)
 	options.Width, options.Height = scaled.Width, scaled.Height
 	// The capsule accepts clicks and drags without taking the editor's keyboard.

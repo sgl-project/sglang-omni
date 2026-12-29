@@ -1,11 +1,18 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/egoist/mygo"
+)
 
 func TestTaskPanelKeyboardWindow(t *testing.T) {
 	desktop := taskPanelWindowOptions(nil, false)
 	if desktop.Panel || desktop.NonActivating || !desktop.Hidden || !desktop.AlwaysOnTop {
 		t.Fatal("desktop task editor must activate on click and start hidden")
+	}
+	if desktop.Vibrancy != mygo.VibrancyNone {
+		t.Fatal("folded capsule must not get an opaque window-wide HUD backdrop")
 	}
 	fullscreen := taskPanelWindowOptions(nil, true)
 	if !fullscreen.Panel || fullscreen.NonActivating {
