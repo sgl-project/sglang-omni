@@ -22,7 +22,6 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
-import sys
 import time
 from typing import Iterator, Iterable, Optional
 
@@ -33,9 +32,9 @@ import torch
 # 1. 路径与固定 Token ID 常量
 # =============================================================================
 
-# The matching stage runtime, external RoPE and text cleanup ship together.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from text_normalization import strip_emoji as _strip_emoji  # noqa: E402
+from .external_rope_runtime import patch_external_rope
+from .mtp_streaming.torch_runtime import TorchRuntime
+from .text_normalization import strip_emoji as _strip_emoji
 
 SEG_TEXT_EOS_ID = 151690   # 文本侧非末块结束符 <seg_text_eos>
 CODEC_SEG_EOS_ID = 2158    # 声学侧非末块结束符 <codec_seg_eos>（最终结束符 codec_eos = 2150）
@@ -668,13 +667,10 @@ class LLaDA3LiveTalker:
         os.environ["LLADA_LIVE_TTS_CARRY_TRAILING_SPACE"] = "1" if self.config.carry_trailing_space else "0"
         os.environ["LLADA_LIVE_TTS_INSERT_PAD_AFTER_TOKEN"] = str(self.config.pad_after)
 
-        from external_rope_runtime import patch_external_rope
-
-        from mtp_streaming.torch_runtime import TorchRuntime
-
         classes = None
         if backend == "sglang":
-            from duplex_live.mtp_sglang import srt_classes
+            from sglang_omni.models.llada3_live.duplex_live.mtp_sglang import srt_classes
+
             classes = srt_classes(device)
         elif backend != "torch":
             raise ValueError(f"Unknown MTP backend: {backend}")

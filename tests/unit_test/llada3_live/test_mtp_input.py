@@ -1,12 +1,9 @@
 """MTP ingress boundaries: partial UTF-8, exact fourth-token PAD and cancellation."""
 
-import sys
 import threading
-from pathlib import Path
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from duplex_live.mtp_runtime import OnlineInput, SpeechCancelled
+from sglang_omni.models.llada3_live.duplex_live.mtp_runtime import OnlineInput, SpeechCancelled
 
 
 class Embedding:

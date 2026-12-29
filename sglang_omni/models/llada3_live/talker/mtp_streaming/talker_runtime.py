@@ -1,19 +1,10 @@
 """Streaming lag=0 text-streaming CustomVoice + Instruct runtime for LLaDA-Live Temporal MTP."""
 import os
-from pathlib import Path
-import sys
 import time
 
 import numpy as np
 import torch
 from transformers import PreTrainedTokenizerFast
-
-MTP_STREAMING = Path(__file__).resolve().parents[1]
-if str(MTP_STREAMING) not in sys.path:
-    sys.path.insert(0, str(MTP_STREAMING))
-
-
-
 
 TTS_PAD_TOKEN_ID = 151671
 

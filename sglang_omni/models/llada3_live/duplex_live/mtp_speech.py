@@ -9,7 +9,6 @@ import queue
 import threading
 import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import numpy as np
 
@@ -56,12 +55,7 @@ class MTPSpeech:
         self.batch_wait_ms = float(os.environ.get("DUPLEX_MTP_BATCH_WAIT_MS", "1"))
         if not 0 <= self.batch_wait_ms <= 10:
             raise ValueError("DUPLEX_MTP_BATCH_WAIT_MS must be between 0 and 10")
-        reference = (
-            Path(__file__).resolve().parents[2] / "src/talker/infer_reindex.py"
-        )
-        self.reference = load_reference(
-            os.environ.get("DUPLEX_MTP_REFERENCE") or reference
-        )
+        self.reference = load_reference()
         self.jobs = {}
         self.cleanup_tasks = set()
         self.speaker = os.getenv("DUPLEX_TALKER_SPEAKER", "llada_female")

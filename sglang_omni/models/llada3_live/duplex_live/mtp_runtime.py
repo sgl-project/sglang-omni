@@ -6,13 +6,10 @@ The source anchors deliberately fail closed if the delivery changes.
 """
 
 import codecs
-import importlib.util
 import inspect
 import queue
-import sys
 import textwrap
 import time
-from pathlib import Path
 
 from .qwen_token_stream import QwenTokenStream
 
@@ -21,11 +18,9 @@ class SpeechCancelled(Exception):
     pass
 
 
-def load_reference(path):
-    spec = importlib.util.spec_from_file_location("duplex_mtp_reference", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+def load_reference():
+    from sglang_omni.models.llada3_live.talker import infer_reindex as module
+
     source = textwrap.dedent(
         inspect.getsource(module.LLaDA3LiveTalker.synthesize_stream)
     )
@@ -96,7 +91,7 @@ def load_reference(path):
         + source[end:]
     )
     namespace = dict(vars(module))
-    exec(compile(source, str(Path(path)) + ":online", "exec"), namespace)
+    exec(compile(source, module.__file__ + ":online", "exec"), namespace)
     module.LLaDA3LiveTalker.synthesize_units = namespace["synthesize_stream"]
     return module
 

@@ -1,17 +1,13 @@
 """Check the raw graph contract on CPU, without model weights."""
 
-from pathlib import Path
-import sys
 import unittest
 
 import torch
 from torch.nn import functional as F
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src/talker"))
-from mtp_streaming.checkpoint import STAGES, signature, waveform_states  # noqa: E402
-from mtp_streaming.graphs import WaveDecoder, Weights, temporal_rotate, rotate  # noqa: E402
-from mtp_streaming.torch_runtime import TorchStage  # noqa: E402
+from sglang_omni.models.llada3_live.talker.mtp_streaming.checkpoint import STAGES, signature, waveform_states
+from sglang_omni.models.llada3_live.talker.mtp_streaming.graphs import WaveDecoder, Weights, temporal_rotate, rotate
+from sglang_omni.models.llada3_live.talker.mtp_streaming.torch_runtime import TorchStage
 
 
 class TalkerGraphs(unittest.TestCase):
@@ -23,7 +19,7 @@ class TalkerGraphs(unittest.TestCase):
 
     def test_rolling_kv(self):
         from types import SimpleNamespace
-        from infer_reindex import LLaDA3LiveTalker, ReindexConfig, rotate_delta
+        from sglang_omni.models.llada3_live.talker.infer_reindex import LLaDA3LiveTalker, ReindexConfig, rotate_delta
 
         engine = object.__new__(LLaDA3LiveTalker)
         engine.rt = SimpleNamespace(device="cpu")
@@ -56,7 +52,7 @@ class TalkerGraphs(unittest.TestCase):
         )
 
     def test_compact_batched_kv(self):
-        from infer_reindex import _compact_kv, rotate_delta
+        from sglang_omni.models.llada3_live.talker.infer_reindex import _compact_kv, rotate_delta
 
         # A row may have left padding and share storage with other callers.
         bank = torch.randn(6, 4, 2, 19, 8)
