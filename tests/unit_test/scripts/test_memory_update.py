@@ -16,6 +16,7 @@ from scripts.memory_update.collect import Collected
 from scripts.memory_update.memory_file import MemoryFormatError, make_rule, parse_memory
 from scripts.memory_update.models import Comment, Evidence, ProposedChange, PullRequest
 from scripts.memory_update.propose import CHANGE_SCHEMA
+from scripts.memory_update.validate import ValidationFailed
 
 MEMORY = """# Memory
 
@@ -431,3 +432,26 @@ def test_a_dropped_rule_is_traced_and_the_rest_is_validated_again(
     validated.clear()
     _, unchanged, trace, _ = run_cli(changes[:1], *options)
     assert unchanged == memory and trace[-2]["applied"] == 0 and len(validated) == 1
+
+
+def test_the_reasons_are_traced_even_when_the_validation_breaks(
+    run_cli, tmp_path, monkeypatch
+):
+    def broken(*_):
+        raise ValidationFailed("a review failed")
+
+    monkeypatch.setattr(cli, "make_cases", lambda *_: [])
+    monkeypatch.setattr(cli, "validate", broken)
+    options: list[str] = []
+    for name in cli.VALIDATION_ARGUMENTS:
+        options = [*options, f"--{name}", str(tmp_path / name)]
+    deletion = delete("convention_changed", comment(1))
+    changes = [json.loads(c.model_dump_json()) for c in (add(), deletion)]
+    code, memory, trace, _ = run_cli(changes, *options)
+    assert code == 1 and memory == MEMORY
+    assert trace[0]["validation"]["error"] == "a review failed"
+    found = [(c["action"], c["status"], c["reason"], c["detail"]) for c in trace[1:]]
+    assert found == [
+        ("delete", "blocked", "convention_changed", "why"),
+        ("add", "blocked", "new_convention", "why"),
+    ]

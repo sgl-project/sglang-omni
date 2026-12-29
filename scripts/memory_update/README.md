@@ -85,5 +85,6 @@ Each quote must exist in the pull request it names, in the words of the maintain
 `--exclude-file` leaves pull requests out of both periods. List the held-out pull requests of the
 benchmark there, or its results are no longer independent.
 
-`--trace-path` receives every proposal, applied or rejected, with its evidence, model and period. It
+`--trace-path` receives every proposal with its reason, evidence, model and period, whether it was
+applied, rejected or blocked, also when the validation fails. It
 is for debugging only, nothing reads it, and it must stay outside this repository.

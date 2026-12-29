@@ -230,15 +230,6 @@ def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettin
         raise CollectError("no maintainer commented on documentation in this period")
     proposals = propose(sender, render_input(memory, pull_requests, ablated))
     checked = check_changes(proposals.changes, memory, pull_requests, ablated)
-    validation = read_validation(arguments)
-    if validation is None:
-        updated, changes = apply_all(memory, checked, str(arguments.learn_until))
-        after = updated.render() if has_applied(changes) else before
-        result = None
-    else:
-        after, changes, result = validate_changes(
-            arguments, validation, sender, model, memory, checked, excluded
-        )
     run = RunInfo(
         run_id=started.strftime("%Y%m%dT%H%M%SZ"),
         started_at=started.isoformat(timespec="seconds"),
@@ -248,6 +239,22 @@ def update(arguments: argparse.Namespace, sender: ChatSender, model: ModelSettin
         prs_merged_from=str(arguments.since),
         prs_merged_until=str(arguments.learn_until),
     )
+    validation = read_validation(arguments)
+    if validation is None:
+        updated, changes = apply_all(memory, checked, str(arguments.learn_until))
+        after = updated.render() if has_applied(changes) else before
+        result = None
+    else:
+        try:
+            after, changes, result = validate_changes(
+                arguments, validation, sender, model, memory, checked, excluded
+            )
+        except (CollectError, ReviewerError, ValidationFailed, OSError) as error:
+            _, proposed = apply_all(memory, checked, str(arguments.learn_until))
+            failed = {"passed": False, "error": str(error)}
+            lines = trace_lines(run, collected, block(proposed), before, before, failed)
+            append_trace(arguments.trace_path, lines)
+            raise
     lines = trace_lines(run, collected, changes, before, after, result)
     append_trace(arguments.trace_path, lines)
     if after != before:
