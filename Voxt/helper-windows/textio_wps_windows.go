@@ -21,6 +21,7 @@ const (
 	wordSelectionCaret  = 1
 	wordParagraphMark   = "\r"
 	wordCellMark        = "\r\a"
+	wordCellEnd         = "\a"
 	gaRoot              = 2
 	wpsSelectionMaxText = maxFieldTextUnits
 )
@@ -105,9 +106,11 @@ func rootWindow(window uintptr) uintptr {
 	return root
 }
 
-// wpsSelection reads a Word-model selection. A selection that ends with its
-// paragraph's mark gives it up, there and in the document, so that the text
-// put over it keeps the paragraph break (a table cell's mark too).
+// wpsSelection reads a Word-model selection and leaves it as it is:
+// Rewrite's card reads it again every 0.4 s while it is open, so a read that
+// moved it would shorten it a little each time. The text leaves out the
+// paragraph or cell mark the selection ends with; the paste takes the mark
+// out of the selection itself (wpsKeepParagraphMark).
 func wpsSelection(selection *comObject) (selectionProbe, error) {
 	kind, err := selection.integerProperty("Type")
 	if err != nil {
@@ -135,27 +138,94 @@ func wpsSelection(selection *comObject) (selectionProbe, error) {
 	if err != nil {
 		return selectionProbe{}, err
 	}
-	kept, dropped := trimParagraphMark(text)
+	kept := trimParagraphMark(text)
 	if kept == "" {
 		return selectionProbe{available: true}, nil
-	}
-	if dropped > 0 {
-		if err := selection.setIntegerProperty("End", int32(end)-int32(dropped)); err != nil {
-			return selectionProbe{}, err
-		}
 	}
 	return selectionProbe{available: true, hasSelection: true, text: normalizeWordText(kept)}, nil
 }
 
 // trimParagraphMark is text without the paragraph or cell mark it ends
-// with, and how many characters that took off.
-func trimParagraphMark(text string) (string, int) {
-	for _, mark := range []string{wordCellMark, wordParagraphMark} {
+// with. WPS writes a selected cell's mark as "\r", Word as "\r\a".
+func trimParagraphMark(text string) string {
+	for _, mark := range []string{wordCellMark, wordParagraphMark, wordCellEnd} {
 		if trimmed, found := strings.CutSuffix(text, mark); found {
-			return trimmed, len([]rune(mark))
+			return trimmed
 		}
 	}
-	return text, 0
+	return text
+}
+
+// wpsKeepParagraphMark takes the paragraph or cell mark that ends the
+// selection of the WPS Writer document in front out of the selection, just
+// before a paste goes over it, so that the text put there keeps the
+// paragraph break and the table its cell.
+func wpsKeepParagraphMark(processID int, focusWindow uintptr) error {
+	if processID == 0 || !wpsWriterProcess(processID) {
+		return nil
+	}
+	application, err := runningObject(wpsWriterProgID)
+	if err != nil {
+		return err
+	}
+	defer application.release()
+	if err := wpsWindowInFront(application, focusWindow); err != nil {
+		return err
+	}
+	selection, err := application.child("Selection")
+	if err != nil {
+		return err
+	}
+	defer selection.release()
+	return dropParagraphMark(selection)
+}
+
+// dropParagraphMark ends selection before its last character when that
+// character is a paragraph or cell mark. The positions come from the
+// document: a cell's mark is one position however its text reads, so
+// counting the text's characters would take the cell's last letter too.
+func dropParagraphMark(selection *comObject) error {
+	kind, err := selection.integerProperty("Type")
+	if err != nil || kind == wordSelectionNone || kind == wordSelectionCaret {
+		return err
+	}
+	start, err := selection.integerProperty("Start")
+	if err != nil {
+		return err
+	}
+	characters, err := selection.child("Characters")
+	if err != nil {
+		return err
+	}
+	defer characters.release()
+	last, err := characters.child("Last")
+	if err != nil {
+		return err
+	}
+	defer last.release()
+	mark, err := last.stringProperty("Text")
+	if err != nil {
+		return err
+	}
+	markStart, err := last.integerProperty("Start")
+	if err != nil {
+		return err
+	}
+	end, ok := endBeforeMark(start, markStart, mark)
+	if !ok {
+		return nil
+	}
+	return selection.setIntegerProperty("End", int32(end))
+}
+
+// endBeforeMark is where a selection from start ends without its last
+// character, at markStart, when that character is a paragraph or cell mark,
+// and false when it is not one or is all the selection holds.
+func endBeforeMark(start, markStart int64, mark string) (int64, bool) {
+	if trimParagraphMark(mark) != "" || mark == "" || markStart <= start {
+		return 0, false
+	}
+	return markStart, true
 }
 
 // normalizeWordText writes the Word model's paragraph marks and manual

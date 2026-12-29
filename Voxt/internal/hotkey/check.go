@@ -134,6 +134,15 @@ func systemShortcutOn(goos string, c Chord) string {
 	return macChords[plain.String()]
 }
 
+// leftToSystem reports whether Voxt leaves c to the system and binds it
+// to nothing (Build): on Windows a matched shortcut swallows its keys, so
+// an editing shortcut, such as Ctrl+C saved before Settings refused it,
+// would take copy or paste from every app. macOS keeps such a shortcut and
+// warns.
+func leftToSystem(goos string, c Chord) bool {
+	return goos == "windows" && systemShortcutOn(goos, c) == SystemEditing
+}
+
 // NeedsTap reports whether a hotkey works only through the helper's
 // event tap, that is with Accessibility: fn, a modifier-only chord, a
 // sided modifier, a double tap or a long press. Without it VoxtNew falls

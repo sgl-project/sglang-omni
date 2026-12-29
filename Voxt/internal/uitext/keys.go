@@ -198,6 +198,10 @@ func HotkeyProblemTextFor(translator *i18n.Translator, p hotkey.Problem) string 
 	case hotkey.ProblemConflict:
 		return translator.T("%s has the same keys and trigger, so only one of them works.", FeatureTitleFor(translator, p.Other))
 	case hotkey.ProblemSystem:
+		if p.System == hotkey.SystemEditing {
+			// Windows binds these to nothing (hotkey.Build).
+			return i18n.PlatformFor(translator, "%s uses these keys for %s.", "%s uses these keys for %s, so Voxt leaves them to it. Choose other keys.", SystemName(), systemShortcutNameFor(translator, p.System))
+		}
 		return translator.T("%s uses these keys for %s.", SystemName(), systemShortcutNameFor(translator, p.System))
 	case hotkey.ProblemNoFn:
 		return translator.T("Windows does not report the fn key, so these keys never start anything. Choose other keys.")

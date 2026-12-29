@@ -84,6 +84,35 @@ func TestCheckWindowsRefusesCopyAndPaste(t *testing.T) {
 	}
 }
 
+// TestBuildLeavesWindowsEditingKeys: Ctrl+C saved before Settings refused
+// it is bound to nothing on Windows, where a matched shortcut swallows its
+// keys and copy would stop in every app, and the other shortcuts still
+// work. macOS keeps a ⌘C the user chose, with its warning.
+func TestBuildLeavesWindowsEditingKeys(t *testing.T) {
+	f := settings.Defaults().Features
+	f.Transcribe.Hotkeys = []settings.Hotkey{{Keys: "Control+C"}, {Keys: "RightOption"}}
+	ids := func(p Plan) []string {
+		var out []string
+		for _, b := range p.Bindings {
+			out = append(out, b.ID)
+		}
+		return out
+	}
+	windows := ids(buildOn("windows", f, []string{Transcribe}))
+	if slices.Contains(windows, ID(Transcribe, 0)) || !slices.Contains(windows, ID(Transcribe, 1)) {
+		t.Errorf("Windows bindings %v: want no Ctrl+C, the right Alt still", windows)
+	}
+	for _, c := range buildOn("windows", f, []string{Transcribe}).Carbon {
+		if c.ID == ID(Transcribe, 0) {
+			t.Errorf("Windows registers Ctrl+C as a shortcut: %+v", c)
+		}
+	}
+	f.Transcribe.Hotkeys = []settings.Hotkey{{Keys: "Command+C"}}
+	if mac := ids(buildOn("darwin", f, []string{Transcribe})); !slices.Contains(mac, ID(Transcribe, 0)) {
+		t.Errorf("macOS bindings %v: want ⌘C kept", mac)
+	}
+}
+
 // TestCheckWindowsFn: Windows never reports fn, so the presets it offers
 // have none, and fn's preset brought from a Mac is reported on Windows
 // (each of its fn shortcuts) and not on macOS.

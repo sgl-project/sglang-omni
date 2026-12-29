@@ -384,6 +384,7 @@
   "%s: %s": "%s：%s",
   "%s (default)": "%s（默认）",
   "%s uses these keys for %s.": "%s 已把这组按键用于%s",
+  "%s uses these keys for %s, so Voxt leaves them to it. Choose other keys.": "%s 已把这组按键用于%s，Voxt 不会占用它们，请换别的键",
   "On this PC": "本机",
   "The previous Voxt is on this PC": "这台电脑上有旧版 Voxt",
   "Windows": "Windows",
