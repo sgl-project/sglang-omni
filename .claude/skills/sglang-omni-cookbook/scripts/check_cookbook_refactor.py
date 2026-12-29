@@ -27,7 +27,12 @@ The script compares the base and head versions of every named page and reports:
   block of the same language in its place between kept blocks fails. If the
   original appears elsewhere, a replacement can look like a move plus an
   addition. The non-blocking warning includes a diff for human review.
-  Inspect both locations even when the checker exits 0. When the moved
+  Inspect both locations even when the checker exits 0. Where blocks are
+  paired by language, the language is compared without case, a code-block or
+  code-tab directive counts as its argument, and bash, sh, shell, zsh,
+  console and shell-session count as one language, as do py, python and
+  python3, and yml and yaml;
+  messages keep the tag as written. When the moved
   blocks were merged into one elsewhere, or the new block is in another
   language, the new block is only a note. When a copy left its place and no new
   block took it, the copy is removed (warn), since a move and a replacement
@@ -170,6 +175,20 @@ MARKDOWN_DIRECTIVES = {
     "warning",
 }
 CHANGED_RATIO = 0.6
+# Directives whose content is one code block and whose argument is its language.
+CODE_DIRECTIVES = {"code", "code-block", "code-cell", "code-tab", "sourcecode"}
+# Language tags that name the same kind of block. The docs tag runnable
+# commands console as well as bash, without prompts or output.
+LANGUAGE_ALIASES = {
+    "bash": "shell",
+    "console": "shell",
+    "sh": "shell",
+    "shell-session": "shell",
+    "zsh": "shell",
+    "py": "python",
+    "python3": "python",
+    "yml": "yaml",
+}
 # Header titles of columns that explain a row rather than state a value. A
 # change in one of them is a wording change for a reviewer to confirm; a change
 # in any other column, such as the name, type or default, changes behavior.
@@ -727,6 +746,18 @@ class Block:
     def lines(self) -> list[str]:
         return command_lines(self.body)
 
+    @cached_property
+    def language(self) -> str:
+        """The language the info string names, without case, directive or alias."""
+        words = self.info.lower().split()
+        directive = re.fullmatch(r"\{([\w:-]+)\}", words[0]) if words else None
+        if directive and directive.group(1) in CODE_DIRECTIVES:
+            words = words[1:]
+        else:
+            pass
+        name = words[0] if words else ""
+        return LANGUAGE_ALIASES.get(name, name)
+
     @property
     def label(self) -> str:
         return f"({self.info or 'no language'}): {first_line(self.body)}"
@@ -774,8 +805,8 @@ def kept_pairs(old: list[Block], new: list[Block]) -> list[tuple[int, int]]:
     while start + end < min(len(a), len(b)) and a[-1 - end] == b[-1 - end]:
         end += 1
     x, y = a[start : len(a) - end], b[start : len(b) - end]
-    x_info = [block.info for block in old[start : len(old) - end]]
-    y_info = [block.info for block in new[start : len(new) - end]]
+    x_info = [block.language for block in old[start : len(old) - end]]
+    y_info = [block.language for block in new[start : len(new) - end]]
     # score[i][j] rates x[i:] against y[j:]; one kept block outweighs every facing pair.
     weight = min(len(x), len(y)) + 1
     score = [[0] * (len(y) + 1) for _ in range(len(x) + 1)]
@@ -843,7 +874,7 @@ def replaced_in_place(
         same_place = [
             b
             for b in free
-            if place and new_gap.get(b) == place and b.info == block.info
+            if place and new_gap.get(b) == place and b.language == block.language
         ]
         if same_place:
             other = max(
@@ -871,8 +902,8 @@ def compare_fences(
     # block anywhere. Copies whose place a new block took go last, after every
     # other copy had its exact, blank-line and split match: when one copy moved
     # and another was replaced, the replaced one is left over.
-    places = {(new_gap[b], b.info) for b in added if b in new_gap}
-    replaced = [b for b in removed if (old_gap.get(b), b.info) in places]
+    places = {(new_gap[b], b.language) for b in added if b in new_gap}
+    replaced = [b for b in removed if (old_gap.get(b), b.language) in places]
     moved: list[Block] = []
     for bucket in ([b for b in removed if b not in replaced], replaced):
         for block in bucket:

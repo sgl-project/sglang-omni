@@ -2588,6 +2588,38 @@ def test_a_new_block_where_a_moved_block_stood_is_a_warning() -> None:
         assert len(moved) == 1 and f"+{READY}" in moved[0], report.warnings
 
 
+@pytest.mark.parametrize("info", ["sh", "BASH", "{code-block} bash", "console"])
+def test_a_command_replaced_under_another_tag_for_the_same_language_fails(
+    info: str,
+) -> None:
+    """A command replaced where it stood by a block tagged sh, BASH, a code-block directive or console used to pass as a removal plus an addition."""
+    base = [bash_page("p.md", FETCH, SERVE, HEALTH)]
+    retagged = checker.Page(
+        "p.md", fences=[("bash", FETCH), (info, READY), ("bash", HEALTH)]
+    )
+    report = fences_report(base, [retagged])
+    assert len(report.failures) == 1, report
+    assert report.failures[0].startswith(
+        f"fenced block replaced in place {SERVE_LABEL}"
+    )
+    # Moved to a subpage instead, the original still explains the new block.
+    report = fences_report(base, [retagged, bash_page("p/sub.md", SERVE)])
+    assert report.failures == [], report
+    moved = [w for w in report.warnings if w.startswith("fenced block moved")]
+    assert len(moved) == 1 and f"+{READY}" in moved[0], report
+
+
+def test_a_block_of_another_language_in_a_commands_place_is_not_a_replacement() -> None:
+    base = [bash_page("p.md", FETCH, SERVE, HEALTH)]
+    other = checker.Page(
+        "p.md", fences=[("bash", FETCH), ("python", "import x"), ("bash", HEALTH)]
+    )
+    report = fences_report(base, [other])
+    assert report.failures == [], report
+    assert report.warnings == [f"fenced block removed {SERVE_LABEL}"]
+    assert report.notes == ["fenced block added: import x"]
+
+
 def test_each_moved_block_explains_at_most_one_new_block() -> None:
     base = [bash_page("p.md", FETCH, SERVE, HEALTH)]
     head = [
