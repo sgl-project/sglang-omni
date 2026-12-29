@@ -1874,6 +1874,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and not self.stopped.is_set()
                             and self.accept_request is None
                             and not self.declined
+                            and not (speech is not None and speech.refused)
                             and not self.has_refused
                             and not self.irreversible
                             and step + 1 < MAX_STEPS

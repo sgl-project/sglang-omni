@@ -831,8 +831,20 @@ class PageChecks:
         sensitive = risky or checkout
         # Note (Jiaxin Deng): also while nobody speaks, as the user can begin after this check and before the press.
         speech = may_act.speech
-        if (
-            sensitive
+        protected = sensitive or (
+            speech is not None
+            and (
+                track_send
+                or presses_enter(action)
+                or any(RISKY.search(one_word(str(name))) for name in names if name)
+            )
+        )
+        if protected and speech is not None and speech.refused:
+            self.declined = True
+            await self.emit({"type": "declined", "action": action})
+            return False
+        elif (
+            protected
             or (
                 speech is not None
                 and (
@@ -841,8 +853,6 @@ class PageChecks:
                         action["action"] == "type"
                         and not await self.in_text_field(empty_draft=True)
                     )
-                    or track_send
-                    or any(RISKY.search(one_word(str(name))) for name in names if name)
                 )
             )
             or await self.may_lose(action, pressed)

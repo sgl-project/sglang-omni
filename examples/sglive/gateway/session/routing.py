@@ -43,7 +43,7 @@ from gateway.session.failures import (
     paused_sentence,
     paused_task_instruction,
 )
-from gateway.session.first_words import FirstWords, revisions
+from gateway.session.first_words import FirstWords, record_transcript
 from gateway.session.front import CONVERSATION_GENERATION, REQUEST_ID, valid_request_id
 from gateway.session.listen_ahead import ListenAhead
 from gateway.session.memory import EventKind, SessionMemory, action_words
@@ -1335,9 +1335,7 @@ class Routing:
                     and self.first_words.task_speech() is speech
                 ):
                     self.pending_audio = b""
-                    speech.pending.append(text)
-                    speech.revised |= revisions(text) != revisions(speech.observed)
-                    speech.observed = ""
+                    record_transcript(speech, text)
                 else:
                     pass
                 return

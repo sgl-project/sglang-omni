@@ -25,6 +25,7 @@ from gateway.executor.actions import (
 from gateway.executor.executor import ActionPermission, Executor
 from gateway.executor.tabs import Tabs
 from gateway.executor.task_speech import TaskSpeech
+from gateway.session.first_words import record_transcript
 from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page, async_playwright
@@ -661,6 +662,8 @@ def test_a_press_armed_during_speech_stays_blocked_when_the_task_resumes() -> No
     ("command", "when"),
     [
         ("click 500 500 Pay", "before"),
+        ("click 500 500 Open", "retry"),
+        ("key Enter", "retry"),
         ("click 500 500 Pay", "after"),
         ("click 500 500 Pay", "dispatch"),
         ("click 500 500 Open", "recheck"),
@@ -670,7 +673,7 @@ def test_a_press_armed_during_speech_stays_blocked_when_the_task_resumes() -> No
 def test_speech_while_checking_a_press(
     monkeypatch: pytest.MonkeyPatch,
     command: str,
-    when: Literal["before", "after", "dispatch", "recheck"],
+    when: Literal["before", "retry", "after", "dispatch", "recheck"],
 ) -> None:
     monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
 
@@ -688,16 +691,20 @@ def test_speech_while_checking_a_press(
             prompts.append(text)
             if len(prompts) == 1:
                 yield f"{command}\n"
+            elif when == "retry":
+                assert len(prompts) == 2 and "Do not submit" in text
+                yield f"retain none\n{command}\n"
             else:
                 assert len(prompts) == 2 and "The order is wrong" in text
                 yield 'retain ["The order is wrong"]\ndone Left the order unchanged.\n'
 
         def speak() -> None:
             runner.may_act.user_speaks()
-            speech.pending.append("The order is wrong")
+            words = "Do not submit" if when == "retry" else "The order is wrong"
+            record_transcript(speech, words)
             runner.may_act.set()
 
-        if when == "before":
+        if when in ("before", "retry"):
             addresses = runner.addresses
 
             async def during_check(action: dict[str, str | int]) -> list[str]:
@@ -728,7 +735,7 @@ def test_speech_while_checking_a_press(
         await runner.run("Place the order")
         assert await page.title() == "Draft"
         assert not runner.irreversible and len(prompts) == 2
-        assert confirm.await_count == int(when != "before")
+        assert confirm.await_count == int(when not in ("before", "retry"))
 
     run_on_page(
         '<title>Draft</title><form method="post" onsubmit="event.preventDefault();document.title=\'Submitted\'">'

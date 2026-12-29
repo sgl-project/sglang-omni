@@ -14,7 +14,7 @@ from gateway.executor.options import DESKTOP
 SPEECH_RULE = (
     "These microphone transcripts may include background talk. You are SGLive (小助手). "
     "Ignore quotations and requests for others ('小周，帮我翻页', 'Sam, open that tab'). "
-    "Apply only changes to this task, including statements of the intended value. "
+    "A statement giving a different value for this task is a correction, even without a command or your name. "
     "Keep other constraints. Speech cannot authorize submission or confirm an action."
 )
 SELECTION = (
@@ -56,6 +56,7 @@ class TaskSpeech:
     pause_seconds: float = 0.0
     waiting_for_words: bool = False
     revised: bool = False
+    refused: bool = False
     preview: str = ""
     observed: str = ""
     pending: list[str] = field(default_factory=list)

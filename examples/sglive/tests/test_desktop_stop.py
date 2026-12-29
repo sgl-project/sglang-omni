@@ -454,6 +454,56 @@ def test_a_second_phrase_can_correct_an_update_before_the_look(
     asyncio.run(asyncio.wait_for(scenario(), 5))
 
 
+@pytest.mark.parametrize(
+    ("words", "refused", "cannot"),
+    [
+        ("小王，晚饭吃什么？不要提交。", True, False),
+        ("小助手，先別付款", True, False),
+        ("Please don't pay yet.", True, False),
+        ("小王，不要提交。", False, False),
+        ('She said "do not pay".', False, False),
+        ("不要提交", True, True),
+    ],
+)
+def test_a_spoken_refusal_blocks_a_later_payment(
+    monkeypatch: pytest.MonkeyPatch, words: str, refused: bool, cannot: bool
+) -> None:
+    async def scenario() -> None:
+        desktop = Desktop()
+        router = AsyncMock()
+        session = listening_task(monkeypatch, desktop, words, router)
+        session.task_words = ["Open the cart and pay"]
+        agent = session.executor
+        assert agent is not None
+        confirm = AsyncMock(return_value=False)
+        prompts: list[str] = []
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            if len(prompts) > 1:
+                yield "click 300 200 Pay now\n"
+            elif cannot:
+                yield 'retain ["不要提交"]\ncannot 用户不想提交。\n'
+            else:
+                yield "retain none\nclick 200 300 Cart\n"
+
+        monkeypatch.setattr(agent, "deltas", reply)
+        monkeypatch.setattr(agent, "confirm", confirm)
+        async with session.http:
+            await speak(session)
+            assert session.pending is not None
+            await session.pending
+            assert await agent.run(session.task_words[0]) is None
+        router.assert_not_awaited()
+        assert len(prompts) == (1 if cannot else 2)
+        assert desktop.injected == ([] if cannot else [(1, "click")])
+        assert confirm.await_count == int(not refused)
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
 def test_one_chunk_stop_holds_an_inflight_click(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

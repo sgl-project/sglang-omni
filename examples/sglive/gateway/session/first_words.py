@@ -7,6 +7,7 @@ import re
 
 import httpx
 from gateway.config import settings
+from gateway.executor.actions import RISKY
 from gateway.executor.task_speech import TaskSpeech, sentences
 from gateway.router import judge_for_task
 from gateway.session.listen_ahead import REVISION, AsrPartials
@@ -16,7 +17,7 @@ from gateway.session.options import (
     EXECUTOR_URL,
     VOCABULARY,
 )
-from gateway.session.phrases import in_simplified, is_stop
+from gateway.session.phrases import OWN_NAME, in_simplified, is_stop
 from playwright.async_api import Error as PlaywrightError
 
 # About three Chinese or two English words of speech.
@@ -26,6 +27,11 @@ FIRST_WORDS_LONGEST_S = 3.0
 CORRECTION = re.compile(
     REVISION.pattern + r"|改到|换成|换到|\b(?:change|switch)\b", REVISION.flags
 )
+REFUSAL = re.compile(
+    rf"(?:{OWN_NAME}[,， ]*)?(?:请?先?(?:不要|别)再?|(?:please )?(?:do not|don['’]?t) )"
+    r"(.+?)(?: it)?(?: yet|了)?",
+    re.IGNORECASE,
+)
 
 
 def revisions(text: str) -> list[str]:
@@ -34,6 +40,21 @@ def revisions(text: str) -> list[str]:
         for part in sentences(in_simplified(text))
         if CORRECTION.search(part.rstrip(" ?？"))
     ]
+
+
+def record_transcript(speech: TaskSpeech, text: str) -> None:
+    changes = revisions(text)
+    speech.pending.append(text)
+    speech.revised |= changes != revisions(speech.observed)
+    speech.observed = ""
+    # Note (Zihao Wang): a retry after the model declined to submit can ask to pay anyway.
+    for change in changes:
+        refusal = REFUSAL.fullmatch(change.strip())
+        if refusal and (refusal[1] == "发" or RISKY.fullmatch(refusal[1])):
+            speech.refused = True
+            break
+        else:
+            pass
 
 
 class FirstWords(AsrPartials):
