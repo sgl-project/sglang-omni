@@ -169,6 +169,8 @@ def parse_request(request: OmniRequest) -> ChatterboxSpeechRequest:
                     audio_sources.append(data_uri)
                 else:
                     pass
+            else:
+                pass
     else:
         pass
     speech_parameters = mapping_parameter(request.metadata, "tts_params")
@@ -188,9 +190,7 @@ def parse_request(request: OmniRequest) -> ChatterboxSpeechRequest:
         pass
     language = speech_parameters.get("language")
     language_names = {name.lower(): code for code, name in SUPPORTED_LANGUAGES.items()}
-    if language is None or (
-        isinstance(language, str) and language.lower() == "auto"
-    ):
+    if language is None or (isinstance(language, str) and language.lower() == "auto"):
         language_id = None
     elif isinstance(language, str) and language.lower() in SUPPORTED_LANGUAGES:
         language_id = language.lower()

@@ -11,11 +11,11 @@ import soundfile as sf
 import torch
 
 from sglang_omni.models.chatterbox.payload_types import ChatterboxState
-from sglang_omni.models.chatterbox.stages import drop_invalid_tokens
 from sglang_omni.models.chatterbox.request_builders import (
     ChatterboxPreprocessor,
     parse_request,
 )
+from sglang_omni.models.chatterbox.stages import drop_invalid_tokens
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.pipeline_state import load_state
 
@@ -96,9 +96,18 @@ def test_unsupported_languages_fail_with_the_whitelist() -> None:
 
 
 def test_http_language_display_names_map_to_language_codes() -> None:
-    assert parse_request(speech_request(tts_params={"language": "Spanish"})).language_id == "es"
-    assert parse_request(speech_request(tts_params={"language": "Chinese"})).language_id == "zh"
-    assert parse_request(speech_request(tts_params={"language": "Auto"})).language_id is None
+    assert (
+        parse_request(speech_request(tts_params={"language": "Spanish"})).language_id
+        == "es"
+    )
+    assert (
+        parse_request(speech_request(tts_params={"language": "Chinese"})).language_id
+        == "zh"
+    )
+    assert (
+        parse_request(speech_request(tts_params={"language": "Auto"})).language_id
+        is None
+    )
 
 
 def test_at_most_one_reference_audio_is_accepted() -> None:
