@@ -1110,6 +1110,8 @@ $("textform").onsubmit = (e) => {
   if (draftTarget !== null && draftTarget !== target) {
     showText($("voiceState"), () => target === "command" ? texts.questionEnded : texts.questionChanged);
     return;
+  } else if (target.startsWith("confirm:")) {
+    send({ type: "text", text, confirmation_id: confirmationId });
   } else {
     send(pendingQuestionId === null ? { type: "text", text } : { type: "question_response", id: pendingQuestionId, text });
   }

@@ -994,7 +994,7 @@ assert.equal(sent.length, beforeConfirmation);
 assert.equal(getElement("text").value, "yes");
 assert.match(getElement("voiceState").textContent, /问题已更新.*输入已保留/);
 input("no");
-assert.deepEqual(sent.pop(), {type: "text", text: "no"});
+assert.deepEqual(sent.pop(), {type: "text", text: "no", confirmation_id: 6});
 emit({type: "declined"});
 begin();
 

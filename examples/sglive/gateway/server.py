@@ -24,6 +24,7 @@ from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
 from gateway.session.front import valid_request_id
 from gateway.session.gateway import Gateway, ModelClient
 from gateway.session.options import ASR_URL, FRONT_WS, ROOT, VOCABULARY
+from gateway.session.phrases import is_stop
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
@@ -316,6 +317,16 @@ def local_client(socket: WebSocket) -> bool:
     return loopback_peer(socket) and loopback_name(socket) and own_page(socket)
 
 
+def current_confirmation(confirmation_id: int | None) -> bool:
+    """Another client can answer while a click or a typed reply is in flight."""
+    return (
+        type(confirmation_id) is int
+        and confirmation_id == gateway.confirmation_id
+        and gateway.pending_confirm is not None
+        and not gateway.pending_confirm.done()
+    )
+
+
 DUPLICATE_PAGE = 4001
 
 
@@ -393,12 +404,8 @@ async def client_socket(socket: WebSocket) -> None:
                         pass
                 elif event["type"] == "stop":
                     await gateway.stop("button", received)
-                elif (
-                    event["type"] == "confirm"
-                    and type(event.get("id")) is int
-                    and event.get("id") == gateway.confirmation_id
-                    and gateway.pending_confirm
-                    and not gateway.pending_confirm.done()
+                elif event["type"] == "confirm" and current_confirmation(
+                    event.get("id")
                 ):
                     gateway.pending_confirm.set_result(event.get("ok") is True)
                 elif event["type"] == "question_response":
@@ -412,9 +419,15 @@ async def client_socket(socket: WebSocket) -> None:
                         gateway.tabs.page.app = str(event.get("app") or "")[
                             :MAX_APP_CHARACTERS
                         ]
-                    if await gateway.open_conversation(
-                        valid_request_id(event.get("conversation")), client=socket
-                    ):
+                    if "confirmation_id" in event:
+                        accepted = current_confirmation(
+                            event["confirmation_id"]
+                        ) or is_stop(event["text"])
+                    else:
+                        accepted = await gateway.open_conversation(
+                            valid_request_id(event.get("conversation")), client=socket
+                        )
+                    if accepted:
                         gateway.start_text(event["text"], received, event.get("id"))
                     elif request := valid_request_id(event.get("id")):
                         await gateway.broadcast({"type": "ended", "request": request})

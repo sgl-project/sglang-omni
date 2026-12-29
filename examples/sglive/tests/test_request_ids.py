@@ -485,6 +485,46 @@ def test_only_an_integer_id_can_confirm_an_action(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("reply_id", [1, 2.0, None])
+def test_typed_confirmation_only_answers_the_action_that_was_shown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reply_id: int | float | None
+) -> None:
+    """A yes sent for one action could arrive after another client approved it and approve the next action."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("send", "first"))
+            await until(lambda: socket.of("confirm_request"))
+            socket.send({"type": "confirm", "id": 1, "ok": True})
+            await until(lambda: "first" in socket.ended())
+            socket.send(text("send", "second"))
+            await until(lambda: len(socket.of("confirm_request")) == 2)
+            socket.send({**text("yes"), "confirmation_id": reply_id})
+            await until(
+                lambda: socket.inbox.empty() and session.gateway.pending is None
+            )
+            socket.send({**text("no"), "confirmation_id": 2})
+            await until(lambda: "second" in socket.ended())
+            assert session.acted == ["send"]
+            assert socket.of("declined")
+
+    asyncio.run(run())
+
+
+def test_a_stale_typed_confirmation_can_still_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("send", "request"))
+            await until(lambda: socket.of("confirm_request"))
+            socket.send({**text("stop"), "confirmation_id": 0})
+            await until(lambda: socket.of("stopped"))
+            assert session.acted == []
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("request_id", [None, "x" * 65])
 @pytest.mark.parametrize("owner", ["a", None])
 def test_a_reply_starts_no_task_that_its_client_cannot_follow(
