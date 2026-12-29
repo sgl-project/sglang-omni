@@ -327,6 +327,12 @@ def current_confirmation(confirmation_id: int | None) -> bool:
     )
 
 
+def awaiting_reply() -> bool:
+    return gateway.current_question_id() is not None or (
+        gateway.pending_confirm is not None and not gateway.pending_confirm.done()
+    )
+
+
 DUPLICATE_PAGE = 4001
 
 
@@ -437,21 +443,46 @@ async def client_socket(socket: WebSocket) -> None:
                         gateway.tabs.page.app = str(event.get("app") or "")[
                             :MAX_APP_CHARACTERS
                         ]
+                    text = event["text"]
                     if "confirmation_id" in event:
-                        accepted = is_stop(event["text"]) or (
+                        if is_stop(text) or (
                             current_confirmation(event["confirmation_id"])
                             and valid_request_id(event.get("id")) is None
-                        )
+                        ):
+                            gateway.start_text(text, received, event.get("id"))
+                        elif request := valid_request_id(event.get("id")):
+                            await gateway.broadcast(
+                                {"type": "ended", "request": request}
+                            )
+                        else:
+                            pass
+                        continue
+                    # A reply belongs to the question's conversation, even if the page has no conversation id.
+                    target = event.get("question_id") if sender is not None else None
+                    if target is not None and is_stop(text):
+                        target = None
+                    if target:
+                        accepted = await gateway.answer_question(target, text)
+                    elif target == 0 and awaiting_reply():
+                        accepted = False
+                    elif await gateway.open_conversation(
+                        valid_request_id(event.get("conversation")), client=socket
+                    ):
+                        # note (shichangs): A question or confirmation can appear during the switch.
+                        accepted = target is None or not awaiting_reply()
+                        if accepted:
+                            gateway.start_text(text, received, event.get("id"))
                     else:
-                        accepted = await gateway.open_conversation(
-                            valid_request_id(event.get("conversation")), client=socket
-                        )
-                    if accepted:
-                        gateway.start_text(event["text"], received, event.get("id"))
-                    elif request := valid_request_id(event.get("id")):
-                        await gateway.broadcast({"type": "ended", "request": request})
-                    else:
-                        pass
+                        if request := valid_request_id(event.get("id")):
+                            await gateway.broadcast(
+                                {"type": "ended", "request": request}
+                            )
+                        continue
+                    if not accepted:
+                        notice = {"type": "question_changed", "text": text}
+                        writable = sender.enqueue(notice["type"], json.dumps(notice))
+                        if writable is not None:
+                            await writable.wait()
                 elif event["type"] == "composing":
                     if event.get("on") is True:
                         gateway.composing_clients.add(socket)

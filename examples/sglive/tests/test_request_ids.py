@@ -226,6 +226,90 @@ def test_events_name_their_request(
     asyncio.run(run())
 
 
+def test_browser_keeps_text_when_the_question_changes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An early command answered an unseen question and a second reply was silently dropped."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("ask") | {"question_id": 0})
+            await until(lambda: socket.of("assistant_message"))
+            socket.send(
+                text("Open notes") | {"question_id": 0},
+                text("Friday") | {"question_id": 1},
+                text("Read notes") | {"question_id": 1},
+            )
+            await until(lambda: socket.of("done"))
+            assert [event["text"] for event in socket.of("question_changed")] == [
+                "Open notes",
+                "Read notes",
+            ]
+            assert [event["text"] for event in socket.of("question_answered")] == [
+                "Friday"
+            ]
+            assert session.acted == ["ask"]
+
+    asyncio.run(run())
+
+
+def test_browser_answers_the_open_question_in_its_own_conversation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("ask", "a") | {"conversation": "work"})
+            await until(lambda: socket.of("assistant_message"))
+            socket.send(text("Friday") | {"question_id": 1})
+            await until(
+                lambda: socket.of("question_answered") or socket.of("question_changed")
+            )
+            assert session.gateway.conversation == "work"
+            assert socket.of("question_answered")[0]["text"] == "Friday"
+            await until(lambda: socket.of("done"))
+
+    asyncio.run(run())
+
+
+def test_second_browser_reply_keeps_its_text_during_the_first_broadcast(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("ask") | {"conversation": "work"})
+            await until(lambda: socket.of("assistant_message"))
+            started, release = asyncio.Event(), asyncio.Event()
+            broadcast = session.gateway.broadcast
+
+            async def hold_answer(event):
+                if event["type"] == "user_text" and event["text"] == "Friday":
+                    started.set()
+                    await release.wait()
+                await broadcast(event)
+
+            monkeypatch.setattr(session.gateway, "broadcast", hold_answer)
+            first = asyncio.create_task(session.gateway.answer_question(1, "Friday"))
+            try:
+                await until(started.is_set)
+                socket.send(
+                    text("Monday") | {"question_id": 1},
+                    text("Open notes") | {"question_id": 0},
+                )
+                await until(lambda: len(socket.of("question_changed")) == 2)
+                assert [e["text"] for e in socket.of("question_changed")] == [
+                    "Monday",
+                    "Open notes",
+                ]
+                assert session.gateway.conversation == "work"
+            finally:
+                release.set()
+                await first
+            await until(lambda: socket.of("done"))
+            assert [e["text"] for e in socket.of("question_answered")] == ["Friday"]
+
+    asyncio.run(run())
+
+
 def seen(kind: str) -> Callable[[Socket], object]:
     return lambda socket: socket.of(kind)
 
@@ -511,6 +595,26 @@ def test_typed_confirmation_only_answers_the_action_that_was_shown(
             await until(lambda: "second" in socket.ended())
             assert session.acted == ["send"]
             assert socket.of("declined")
+
+    asyncio.run(run())
+
+
+def test_browser_command_cannot_approve_an_unseen_confirmation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A command sent before Send appeared could switch conversations or approve the action."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("send", "request") | {"conversation": "work"})
+            await until(lambda: socket.of("confirm_request"))
+            socket.send(text("yes") | {"question_id": 0})
+            await until(lambda: socket.of("question_changed") or socket.ended())
+            assert [event["text"] for event in socket.of("question_changed")] == ["yes"]
+            assert session.gateway.conversation == "work"
+            socket.send(text("no") | {"confirmation_id": 1})
+            await until(lambda: "request" in socket.ended())
+            assert not session.acted and socket.of("declined")
 
     asyncio.run(run())
 
