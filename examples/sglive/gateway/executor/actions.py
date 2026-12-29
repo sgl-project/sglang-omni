@@ -171,6 +171,7 @@ DRAG_COORDINATES_LINE = re.compile(
 )
 DRAW_LINE = re.compile(r"^(\d+)[\s,]+(\d+)\s+(\S.*)$")
 ANNOTATE_SHAPES = ("highlight", "circle", "ring", "arrow")
+DESKTOP_ANNOTATE_SHAPES = ("highlight", "circle", "arrow")
 ANNOTATE_REGION_COORDS = re.compile(
     rf"^{DRAG_POINT}(?:\s*,\s*|\s+)(?:to\s+)?{DRAG_POINT}$", re.IGNORECASE
 )
@@ -336,9 +337,9 @@ def parse_action(line: str) -> dict:
         if rest == "clear":
             return {"action": kind, "kind": "clear"}
         shape, _, target = rest.partition(" ")
-        if shape not in ANNOTATE_SHAPES or not target.strip():
+        if shape not in DESKTOP_ANNOTATE_SHAPES or not target.strip():
             raise ValueError(
-                "Expected annotate highlight/circle/ring/arrow X1 Y1 X2 Y2 [| LABEL] or annotate clear"
+                "Expected annotate highlight/circle/arrow X1 Y1 X2 Y2 [| LABEL] or annotate clear"
             )
         coords_raw, _, note_raw = target.partition("|")
         coords = coords_raw.strip()
@@ -365,7 +366,7 @@ def parse_action(line: str) -> dict:
             }
         else:
             raise ValueError(
-                "Expected annotate highlight/circle/ring X1 Y1 X2 Y2 [| LABEL], "
+                "Expected annotate highlight/circle X1 Y1 X2 Y2 [| LABEL], "
                 "annotate arrow X1 Y1 [X2 Y2] [| LABEL], or annotate clear"
             )
     elif kind == "draw" and (drawing := DRAW_LINE.match(rest)):

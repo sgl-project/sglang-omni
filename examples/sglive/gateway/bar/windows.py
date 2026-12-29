@@ -661,7 +661,6 @@ def main() -> None:
     annotate_panel: PictureWindow | None = None
     annotate_revision = 0
     annotate_deadline: float | None = None
-    badge_font = load_font(LABEL_FONTS, round(12 * scale))
     raw_w = user32.GetSystemMetrics(0)
     raw_h = user32.GetSystemMetrics(1)
     screen_w = (
@@ -1192,7 +1191,6 @@ def main() -> None:
                         (screen_w, screen_h),
                         scale,
                         fonts.body,
-                        badge_font,
                     )
                     annotate_panel.show(picture, 0, 0)
                     annotate_panel.set_visible(True)

@@ -179,7 +179,7 @@ class Settings(BaseModel):
     annotate: bool = option(
         False,
         "screen",
-        "let the model draw on-screen highlights, circles, rings and arrows in desktop mode",
+        "let the model draw on-screen highlights, circles and arrows in desktop mode",
     )
     client_screen: bool = option(
         False,

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import datetime
-import json
 import os
 import re
 import sys
@@ -1252,11 +1251,6 @@ class BrowserActions:
         elif kind == "annotate" and ANNOTATE:
             if action["kind"] == "clear":
                 self.annotated_in_run = False
-                annotated_keys = getattr(self, "annotated_keys", None)
-                if isinstance(annotated_keys, set):
-                    annotated_keys.clear()
-                else:
-                    pass
                 await self.emit({"type": "clear_annotations"})
             else:
                 item: dict[str, object] = {
@@ -1276,15 +1270,6 @@ class BrowserActions:
                         action["to_x"],
                         action["to_y"],
                     ]
-                key = json.dumps(item, sort_keys=True, ensure_ascii=False)
-                annotated_keys = getattr(self, "annotated_keys", None)
-                if isinstance(annotated_keys, set):
-                    if key in annotated_keys:
-                        return {"duplicate_annotation": True}
-                    else:
-                        annotated_keys.add(key)
-                else:
-                    pass
                 append = getattr(self, "annotated_in_run", False)
                 self.annotated_in_run = True
                 await self.emit(

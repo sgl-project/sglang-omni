@@ -467,7 +467,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         click_context = None
         self.expected_clicks = ()
         self.annotated_in_run = False
-        self.annotated_keys: set[str] = set()
         # A run that was cancelled between two looks leaves these.
         self.bad_replies, self.retry_note, self.has_more_room = 0, "", False
         self.retry_rows = ()
@@ -2492,12 +2491,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                                 execution_method = observation.get(
                                                     "execution_method"
                                                 )
-                                                if observation.get(
-                                                    "duplicate_annotation"
-                                                ):
-                                                    line += "   ALREADY SHOWN ON SCREEN; do not repeat it, finish with done"
-                                                else:
-                                                    pass
                                         except TextTooLong:
                                             # note (Songyi Li): A draft can be retried and a streamed command must stay in its original field.
                                             if (

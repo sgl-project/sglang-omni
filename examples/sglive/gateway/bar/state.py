@@ -967,22 +967,9 @@ class Bar:
                         existing = json.loads(self.annotations_json)
                     except ValueError:
                         existing = []
-                    base_items = existing if isinstance(existing, list) else []
-                    seen = {
-                        json.dumps(entry, sort_keys=True, ensure_ascii=False)
-                        for entry in base_items
-                    }
-                    combined = list(base_items)
-                    for entry in items:
-                        key = json.dumps(entry, sort_keys=True, ensure_ascii=False)
-                        if key not in seen:
-                            seen.add(key)
-                            combined.append(entry)
-                        else:
-                            pass
-                    combined = combined[:12]
+                    combined = (existing if isinstance(existing, list) else []) + items
                 else:
-                    combined = items[:12]
+                    combined = items
                 self.annotations_json = json.dumps(combined, ensure_ascii=False)
                 raw_seconds = event.get("seconds", 12.0)
                 self.annotate_seconds = (

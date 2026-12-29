@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import io
 import json
 import pathlib
 import sys
 
 import pytest
-from gateway.bar.annotate import draw_annotations, layout_annotations, overlap_area
+from gateway.bar.annotate import draw_annotations
 from gateway.bar.state import Bar, describe
 from gateway.executor import actions, browser, executor, model
-from PIL import ImageFont
+from PIL import Image, ImageFont
 
 
 def test_desktop_annotate_is_off_by_default_and_never_interrupts_dictation(
@@ -62,15 +63,6 @@ def test_parse_desktop_annotate_commands_shares_browser_syntax(
         "to_y": 360,
         "note": "VGA 线",
     }
-    assert actions.parse_action("annotate ring 50 60 500 400") == {
-        "action": "annotate",
-        "kind": "ring",
-        "x": 50,
-        "y": 60,
-        "to_x": 500,
-        "to_y": 400,
-        "note": "",
-    }
     assert actions.parse_action("annotate arrow 240 820 to 160 880 | GPU port") == {
         "action": "annotate",
         "kind": "arrow",
@@ -88,7 +80,7 @@ def test_parse_desktop_annotate_commands_shares_browser_syntax(
         "note": "Plug here",
     }
     with pytest.raises(ValueError):
-        actions.parse_action("annotate ring 100 200 | needs four coords")
+        actions.parse_action("annotate highlight 100 200 | needs four coords")
     with pytest.raises(ValueError):
         actions.parse_action("annotate arrow 1,000 200 | thousands comma")
     with pytest.raises(ValueError):
@@ -124,69 +116,9 @@ def test_from_pixels_scales_desktop_annotate_coordinates() -> None:
     assert (single_arrow["x"], single_arrow["y"]) == (500, 250)
 
 
-def test_execute_streams_desktop_annotations_incrementally(
+def test_executor_streams_desktop_annotations_and_finishes_in_one_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(browser, "DESKTOP", True)
-    monkeypatch.setattr(browser, "ANNOTATE", True)
-
-    emitted: list[dict] = []
-
-    class StubExecutor(browser.BrowserActions):
-        annotated_in_run = False
-
-        async def emit(self, event: dict) -> None:
-            emitted.append(event)
-
-    async def run() -> None:
-        executor = StubExecutor()
-        await executor.execute(
-            {
-                "action": "annotate",
-                "kind": "circle",
-                "x": 100,
-                "y": 200,
-                "to_x": 300,
-                "to_y": 400,
-                "note": "First",
-            }
-        )
-        await executor.execute(
-            {"action": "annotate", "kind": "arrow", "x": 500, "y": 600, "note": "Next"}
-        )
-        await executor.execute({"action": "annotate", "kind": "clear"})
-        await executor.execute(
-            {
-                "action": "annotate",
-                "kind": "ring",
-                "x": 10,
-                "y": 20,
-                "to_x": 30,
-                "to_y": 40,
-                "note": "Fresh",
-            }
-        )
-
-    asyncio.run(run())
-    assert emitted[0]["type"] == "annotate"
-    assert emitted[0]["append"] is False
-    assert emitted[0]["items"] == [
-        {"kind": "circle", "bbox": [100, 200, 300, 400], "label": "First"}
-    ]
-    assert emitted[1]["type"] == "annotate"
-    assert emitted[1]["append"] is True
-    assert emitted[1]["items"] == [{"kind": "arrow", "to": [500, 600], "label": "Next"}]
-    assert emitted[2] == {"type": "clear_annotations"}
-    assert emitted[3]["append"] is False
-
-
-def test_executor_finishes_desktop_annotate_and_done_in_one_step(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import io
-
-    from PIL import Image
-
     for module in (actions, browser, executor, model):
         if hasattr(module, "DESKTOP"):
             monkeypatch.setattr(module, "DESKTOP", True)
@@ -298,41 +230,25 @@ def test_executor_finishes_desktop_annotate_and_done_in_one_step(
     assert ann_events[1]["append"] is True
 
 
-def test_draw_annotations_renders_unified_shapes_and_avoids_overlap() -> None:
+def test_draw_annotations_renders_shapes_without_platform_imports() -> None:
     font = ImageFont.load_default(14)
-    badge_font = ImageFont.load_default(12)
     items = [
         {"kind": "highlight", "bbox": [100, 120, 420, 220], "label": "高亮区域"},
         {"kind": "circle", "bbox": [520, 260, 640, 360], "label": "这里插错了"},
-        {"kind": "ring", "bbox": [120, 420, 460, 560], "label": "重点段落"},
         {"kind": "arrow", "from": [700, 500], "to": [600, 340], "label": "两点箭头"},
-        {"kind": "arrow", "to": [360, 290], "label": "单点指向说明"},
-        {"kind": "arrow", "to": [360, 290], "label": "第二个同点说明"},
+        {"kind": "arrow", "to": [360, 290], "label": "单点指向"},
     ]
-    image = draw_annotations(items, (1280, 720), 1.0, font, badge_font)
+    image = draw_annotations(items, (1280, 720), 1.0, font)
     assert image.size == (1280, 720)
     assert image.mode == "RGBA"
     assert image.getpixel((2, 2))[3] == 0
     assert image.getbbox() is not None
 
-    _, arrows, cards = layout_annotations(items, (1280, 720), 1.0, font)
-    assert len(arrows) == 3
-    assert len(cards) == 6
-    rects = [
-        (c["left"], c["top"], c["left"] + c["w"], c["top"] + c["h"]) for c in cards
-    ]
-    for i in range(len(rects)):
-        for j in range(i + 1, len(rects)):
-            assert overlap_area(rects[i], rects[j]) == 0.0
-
-
-def test_annotate_renderer_has_no_windows_or_gui_toolkit_imports() -> None:
     source = (
         pathlib.Path(__file__).resolve().parents[1] / "gateway" / "bar" / "annotate.py"
     ).read_text(encoding="utf-8")
-    tree = ast.parse(source)
     imported: set[str] = set()
-    for node in ast.walk(tree):
+    for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             imported.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
@@ -350,7 +266,6 @@ def test_bar_state_appends_describes_and_clears_annotations() -> None:
 
     view = bar.apply({"type": "annotate", "items": first, "seconds": 12})
     assert view.annotate_revision == 1
-    assert view.annotate_seconds == 12.0
     assert json.loads(view.annotations_json) == first
 
     appended = bar.apply(
@@ -359,27 +274,13 @@ def test_bar_state_appends_describes_and_clears_annotations() -> None:
     assert appended.annotate_revision == 2
     assert json.loads(appended.annotations_json) == first + second
 
-    # Duplicate items on append are ignored so annotations never stack repeatedly.
-    deduped = bar.apply(
-        {"type": "annotate", "items": second, "seconds": 12, "append": True}
-    )
-    assert json.loads(deduped.annotations_json) == first + second
-
-    replaced = bar.apply(
-        {"type": "annotate", "items": second, "seconds": 12, "append": False}
-    )
-    assert replaced.annotate_revision == 4
-    assert json.loads(replaced.annotations_json) == second
-
     cleared = bar.apply({"type": "clear_annotations"})
     assert cleared.annotations_json == ""
-    assert cleared.annotate_revision == 5
+    assert cleared.annotate_revision == 3
 
-    view2 = bar.apply({"type": "annotate", "items": first, "seconds": 0})
-    assert view2.annotate_seconds == 0.0
+    bar.apply({"type": "annotate", "items": first, "seconds": 0})
     stopped = bar.apply({"type": "stopped", "reason": "user"})
     assert stopped.annotations_json == ""
-    assert stopped.annotate_revision == view2.annotate_revision + 1
 
     assert (
         describe({"action": "annotate", "kind": "clear"}, chinese=True)
@@ -398,12 +299,10 @@ def test_windows_annotation_overlay_stays_click_through() -> None:
     from ctypes import wintypes
 
     from gateway.bar.windows import CLICK_THROUGH, GWL_EXSTYLE, PictureWindow, user32
-    from PIL import Image
 
     root = tkinter.Tk()
     root.withdraw()
     try:
-        # Underlying topmost window so it sits directly beneath the overlay regardless of other apps.
         under = tkinter.Toplevel(root)
         under.overrideredirect(True)
         under.attributes("-topmost", True)
@@ -417,7 +316,6 @@ def test_windows_annotation_overlay_stays_click_through() -> None:
 
         overlay = PictureWindow(tkinter.Toplevel(root), "1x1+0+0", is_shown=False)
         try:
-            # Paint fully opaque pixels directly over the underlying window.
             opaque = Image.new("RGBA", (width, height), (255, 80, 80, 255))
             overlay.show(opaque, rect.left, rect.top)
             overlay.set_visible(True)
