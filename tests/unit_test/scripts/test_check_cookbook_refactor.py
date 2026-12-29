@@ -2891,7 +2891,93 @@ def test_content_after_a_nested_fence_stays_in_the_outer_directive() -> None:
     )
     assert page.anchors == ["page", "real"]
     assert page.links == [(8, "a.md#after")]
-    assert [info for info, _ in page.fences] == ["{tip}"]
+    # The tip holds prose; the code block inside it is the only block.
+    assert page.fences == [("bash", "echo hi")]
+
+
+DIRECTIVES = """# P
+
+```{note}
+Use the default port.
+```
+
+`````{tabs}
+  ````{group-tab} pip
+    ```bash
+    pip install sglang-omni
+    ```
+  ````
+````{group-tab} uv
+| Parameter | Default |
+|---|---|
+| port | 8000 |
+````
+`````
+
+- Step:
+
+  ````{tip}
+    ```python
+    import sglang_omni
+      print(sglang_omni)
+    ```
+  ````
+
+```{note}
+```bash
+sgl-omni serve --port 8000
+```
+"""
+
+
+def test_a_markdown_directive_is_prose_and_its_blocks_and_tables_are_compared() -> None:
+    """A wording edit inside a note failed as a changed block, and a command inside a tip was compared only as part of the whole tip."""
+    page = checker.parse_page("p.md", DIRECTIVES)
+    # The last note is closed by its inner block's closing fence, as CommonMark
+    # reads a fence body raw, and the inner block ends with it.
+    assert page.fences == [
+        ("bash", "pip install sglang-omni"),
+        ("python", "import sglang_omni\n  print(sglang_omni)"),
+        ("bash", "sgl-omni serve --port 8000"),
+    ]
+    assert list(page.rows) == ["port"]
+    reworded = DIRECTIVES.replace("Use the default port.", "Use port 8000.")
+    assert quiet(fences_report([page], [checker.parse_page("p.md", reworded)]))
+    for old, new, failure in (
+        ("install sglang-omni\n", "install sglang-omni==0.1\n", "fenced block changed"),
+        ("| port | 8000 |", "| port | 9000 |", "table row changed for port"),
+    ):
+        head = checker.parse_page("p.md", DIRECTIVES.replace(old, new))
+        report = fences_report([page], [head])
+        checker.compare_rows(page, [head], report)
+        assert len(report.failures) == 1 and report.failures[0].startswith(failure)
+
+
+def test_a_bare_fence_closes_the_directive_it_matches_inside_tabs() -> None:
+    page = checker.parse_page(
+        "p.md",
+        "# P\n\n`````{tabs}\n````{tab} A\n```bash\nx\n````\n````\n"
+        "[l](missing.md)\n````\n`````\n",
+    )
+    # As Sphinx builds it: the tab ends at its own closing fence, and the
+    # bare fence after it opens a code block, so the link is code.
+    assert page.fences == [("bash", "x"), ("", "[l](missing.md)")]
+    assert page.links == []
+
+
+def test_a_line_opening_with_an_inline_code_span_is_not_a_fence() -> None:
+    """A line starting with a three-backtick code span opened a fence that hid the headings, tables and blocks after it."""
+    source = (
+        "# P\n\n```foo``` starts this paragraph.\n\n## Options\n\nSome prose.\n\n"
+        "| Parameter | Default |\n|---|---|\n| mode | 1 |\n\n~~~ `x`\nbody\n~~~\n"
+    )
+    page = checker.parse_page("p.md", source)
+    assert page.anchors == ["p", "options"]
+    assert list(page.rows) == ["mode"]
+    # A tilde fence may hold backticks in its info string.
+    assert page.fences == [("`x`", "body")]
+    reworded = checker.parse_page("p.md", source.replace("Some prose.", "New prose."))
+    assert quiet(fences_report([page], [reworded]))
 
 
 LINK_FORMS = """# Page

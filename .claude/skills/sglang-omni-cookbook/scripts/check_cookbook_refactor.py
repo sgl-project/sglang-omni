@@ -34,7 +34,12 @@ The script compares the base and head versions of every named page and reports:
   cannot be told apart there. A block that changed only in blank lines is a
   note, except that a blank line directly after a line ending in a backslash
   ends the command, so adding or removing one is a change. A fence indented
-  inside a list item is compared without that indentation;
+  inside a list item is compared without that indentation. A directive whose
+  body is Markdown, such as note, tip or tabs, holds prose and is not a block:
+  its body is read like a page, so the code blocks, tables, links and labels
+  in it are compared, with the same limits as on the page, but its headings
+  are not anchors. As in CommonMark, a line that opens with three backticks
+  and has another backtick after them starts a code span, not a fence;
 * table rows whose name matches but whose value cells changed (fail), rows
   whose description changed (warn) or changed only in spacing, markup or a
   trailing full stop (info), rows that disappeared (warn) and rows that
@@ -117,7 +122,9 @@ from pathlib import Path
 from urllib.parse import unquote
 
 WORKTREE = "WORKTREE"
-FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+# As in CommonMark, a backtick fence has no backtick in its info string, so
+# a line that opens with a code span of three backticks is not a fence.
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
 TABLE_ROW_RE = re.compile(r"^\s*\|.*\|\s*$")
 TABLE_SEPARATOR_RE = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$")
@@ -302,17 +309,20 @@ class Page:
         return {*self.anchors, *self.aliases}
 
 
-def parse_page(path: str, source: str) -> Page:
-    """Collect fenced blocks, table rows, anchors, links and {ref} roles outside code fences."""
+def parse_page(path: str, source: str, *, directive_line: int | None = None) -> Page:
+    """Collect fenced blocks, table rows, anchors, links and {ref} roles outside code fences.
+
+    The body of a directive that MyST reads as Markdown is parsed like a page
+    whose lines start after directive_line, except that its headings are not anchors.
+    """
     page = Page(path)
     seen: dict[str, int] = {}
     fence: str | None = None
     info = ""
     indent = 0
+    opened = 0
     body: list[str] = []
-    # Fences open inside the current fence, each with whether MyST reads its
-    # body as Markdown; the outer fence is the first entry.
-    nested: list[tuple[str, bool]] = []
+    first = directive_line or 0
     # Labels above this line with only blank lines or other labels between.
     pending: list[str] = []
     # The header of the table whose body the next line may continue.
@@ -342,9 +352,19 @@ def parse_page(path: str, source: str) -> Page:
             label = re.fullmatch(r"(?s).*<([^<>]+)>\s*", role)
             page.refs.append((number, (label.group(1) if label else role).strip()))
 
-    def is_markdown(info: str) -> bool:
+    def close_fence() -> None:
         directive = re.match(r"\{([\w:-]+)\}", info)
-        return bool(directive) and directive.group(1) in MARKDOWN_DIRECTIVES
+        if directive and directive.group(1) in MARKDOWN_DIRECTIVES:
+            inner = parse_page(path, "\n".join(body), directive_line=opened)
+            page.fences.extend(inner.fences)
+            for key, rows in inner.rows.items():
+                page.rows.setdefault(key, []).extend(rows)
+            page.anchors.extend(inner.anchors)
+            page.labels.extend(inner.labels)
+            page.links.extend(inner.links)
+            page.refs.extend(inner.refs)
+        else:
+            page.fences.append((info, "\n".join(body).rstrip("\n")))
 
     # Sphinx reads a UTF-8 file without its byte order mark.
     lines = source.removeprefix("\ufeff").replace("\r\n", "\n").split("\n")
@@ -353,11 +373,12 @@ def parse_page(path: str, source: str) -> Page:
         if fence is None:
             if match:
                 fence, info, body = match.group(1), match.group(2).strip(), []
-                indent, nested = match.start(1), [(fence, is_markdown(info))]
+                indent, opened = match.start(1), first + number
                 header, last_key, pending = None, "", []
                 continue
             target = MYST_TARGET_RE.match(line)
-            heading = HEADING_RE.match(line)
+            # A heading inside a directive is a rubric, not a section.
+            heading = HEADING_RE.match(line) if directive_line is None else None
             if heading:
                 slug = slugify(heading.group(2))
                 count = seen.get(slug, 0)
@@ -374,7 +395,7 @@ def parse_page(path: str, source: str) -> Page:
                 pending.append(target.group(1))
             elif line.strip():
                 pending = []
-            add_markup(line, number)
+            add_markup(line, first + number)
             # A table is a row with a pipe above a delimiter row of as many
             # cells; its body runs to a line without a pipe or one that starts
             # another block. A piped row outside any table is a headerless row.
@@ -397,29 +418,16 @@ def parse_page(path: str, source: str) -> Page:
         inner = FENCE_RE.match(content)
         bare = inner is not None and not inner.group(2).strip()
         # A bare fence as long as the outer one closes it, as CommonMark reads
-        # a fence body raw; nested fences only decide what MyST parses.
+        # a fence body raw.
         if bare and inner.group(1)[0] == fence[0] and len(inner.group(1)) >= len(fence):
-            page.fences.append((info, "\n".join(body).rstrip("\n")))
+            close_fence()
             fence = None
-            continue
-        body.append(content)
-        top = nested[-1][0]
-        if (
-            len(nested) > 1
-            and bare
-            and inner.group(1)[0] == top[0]
-            and len(inner.group(1)) >= len(top)
-        ):
-            nested.pop()
-        elif inner and all(markdown for _, markdown in nested):
-            nested.append((inner.group(1), is_markdown(inner.group(2).strip())))
-        elif all(markdown for _, markdown in nested):
-            add_markup(content, number)
-            if target := MYST_TARGET_RE.match(content):
-                page.anchors.append(target.group(1))
-                page.labels.append(target.group(1))
+        else:
+            body.append(content)
     if fence is not None:
-        page.fences.append((info, "\n".join(body).rstrip("\n")))
+        close_fence()
+    else:
+        pass
     return page
 
 
