@@ -2230,8 +2230,12 @@ class Routing:
         """The tabs, or the page of a single one: the router gets no screenshot and dropped requests that fit the page."""
         if tabs := await self.tabs.describe():
             return tabs
-        title = await self.tabs.title(self.tabs.page, for_router=True)
-        return f"Open page: {title[:MAX_TITLE_LENGTH]}" if title else ""
+        page = self.tabs.page
+        title = await self.tabs.title(page, for_router=True)
+        if self.tabs.page is not page:
+            return await self.tabs.describe()
+        else:
+            return f"Open page: {title[:MAX_TITLE_LENGTH]}" if title else ""
 
     async def before_dictation_end(self, text: str) -> str | None:
         """The words to type before a command that ends dictation mode; None when there is no such command."""
