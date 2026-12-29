@@ -345,7 +345,7 @@ class TextBox:
         layout = self.layout
         was_at_end = layout is None or self.first_line >= layout.last_first_line
         if view.assistant_revision == self.closed_revision and view.question_id is None:
-            view = replace(view, rows=(), assistant_text="")
+            view = replace(view, rows=(), assistant_text="", notice="")
         else:
             pass
         self.layout = layout = box_layout(
