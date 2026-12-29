@@ -179,6 +179,7 @@ async def play(
         gateway.tabs.page.screenshot.return_value = screenshot
         for at, event in events:
             if at == tick and event == "reconnect":
+                gateway.reset_front()
                 gateway.front = AsyncMock()
             elif at == tick:
                 is_microphone_on = event == "resume"
@@ -211,6 +212,45 @@ def test_the_timer_stays_the_default(gateway: Gateway) -> None:
     asyncio.run(play(gateway, [screen()] * 60))
     assert len(images(front)) == 3
     assert gateway.tabs.page.screenshot.await_count == 3
+
+
+@pytest.mark.parametrize("gateway", [False], indirect=True)
+def test_the_timer_waits_for_a_paused_microphone_and_then_sends_the_latest_screen(
+    gateway: Gateway,
+) -> None:
+    front = gateway.front
+    screens = [screen((left, 100, left + 40, 200)) for left in range(125)]
+    asyncio.run(play(gateway, screens, (10, "pause"), (110, "resume")))
+    assert images(front) == [screens[0], screens[110]]
+    assert gateway.tabs.page.screenshot.await_count == 2
+
+
+@pytest.mark.parametrize("gateway", [False], indirect=True)
+def test_the_timer_sends_nothing_before_the_microphone_is_on(gateway: Gateway) -> None:
+    front = gateway.front
+    asyncio.run(play(gateway, [screen()] * 100, (0, "pause")))
+    assert images(front) == []
+
+
+@pytest.mark.parametrize("gateway", [False], indirect=True)
+def test_the_timer_sends_at_most_one_frame_per_second_of_audio(
+    gateway: Gateway,
+) -> None:
+    front = gateway.front
+    pauses = [(tick, "pause") for tick in range(1, 600, 20)]
+    resumes = [(tick, "resume") for tick in range(20, 600, 20)]
+    asyncio.run(play(gateway, [screen()] * 600, *pauses, *resumes))
+    events = [json.loads(call.args[0]) for call in front.send.await_args_list]
+    seconds = [int(event["sglang"]["t_ms"] // 1000) for event in events]
+    assert len(seconds) >= 3
+    assert len(seconds) == len(set(seconds))
+
+
+@pytest.mark.parametrize("gateway", [False], indirect=True)
+def test_the_timer_goes_on_in_a_new_front_session(gateway: Gateway) -> None:
+    """The clock of the audio starts again with the session."""
+    asyncio.run(play(gateway, [screen()] * 160, (100, "reconnect")))
+    assert len(images(gateway.front)) == 3
 
 
 @pytest.mark.parametrize("gateway", [True], indirect=True)

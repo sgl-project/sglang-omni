@@ -95,6 +95,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             self.page.screenshot.assert_awaited_once()
             self.page.screenshot.reset_mock()
             self.gateway.front = AsyncMock()
+            self.gateway.mic_ms = 100
             with patched(
                 "session", "time", Mock(monotonic=lambda: 100, time=lambda: 0)
             ):
@@ -135,8 +136,10 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.clients.add(self.socket)
         self.gateway.without_frames.add(self.socket)
         self.gateway.front = AsyncMock()
+        self.gateway.mic_ms = 100
 
         async def navigate(*, type: str, quality: int, timeout: int) -> bytes:
+            self.gateway.mic_ms += 200
             self.page.url = "https://example.org/inbox"
             self.page.screenshot.side_effect = None
             return b"stale"
