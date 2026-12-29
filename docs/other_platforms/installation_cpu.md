@@ -192,6 +192,20 @@ curl http://localhost:8000/v1/audio/speech \
 
 The response is 24 kHz mono audio. A request with `stream: true` is accepted, but the audio arrives in one piece after generation finishes.
 
+### Zonos3 (text-to-speech with voice cloning, Intel Xeon CPU)
+
+ZONOS3-Mini and ZONOS3-Small have been validated for speech on an AMX-capable Intel Xeon CPU. They need no model-specific dependencies.
+
+Run inside the CPU environment installed above:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path Zyphra/ZONOS3-Mini \
+  --port 8000
+```
+
+Mini generates faster than real time on a Xeon 6980P. Small needs about 157 GiB of RAM and runs slower than real time. See the [Zonos3 cookbook](../cookbook/zonos3.md#intel-cpu) for requests, measured results and limits.
+
 <a id="numa"></a>
 
 ## NUMA placement
