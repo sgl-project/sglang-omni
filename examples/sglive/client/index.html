@@ -919,7 +919,11 @@ ws.onmessage = (message) => {
       pendingSpeech = false;
       showText($("voiceState"), () => texts.waitingForCommand);
     }
-    if (e.offer) { setResult(() => e.text); return; }
+    if (e.offer) {
+      setResult(() => e.text);
+      showSubtitle(e.text, "final");
+      return;
+    }
     // An independent answer can arrive after the last action. Keep the task result in its own row.
     if (e.side_answer && !taskActive && $("taskState").dataset.state === "completed") {
       showSubtitle(e.text, "final");

@@ -29,6 +29,7 @@ from common_tasks.core import (  # noqa: E402
     open_task,
     select_tasks,
 )
+from common_tasks.families import recall  # noqa: E402
 from common_tasks.report import (  # noqa: E402
     completion_verdict,
     show_completion,
@@ -41,6 +42,7 @@ from common_tasks.run import (  # noqa: E402
     MeteredStream,
     action_lines,
     main,
+    measured,
     note_usage,
     parse_arguments,
 )
@@ -726,11 +728,18 @@ ANSWERS = [
 
 
 def test_answers_are_judged_by_what_they_say() -> None:
+    seeded_answers = {
+        reference.source: reference.earlier.answer for reference in recall.REFERENCES
+    }
+    cases = ANSWERS + [
+        (task.id, seeded_answers[task.source], False) for task in recall.TASKS
+    ]
+
     async def judge_all() -> list[tuple[str, str, bool]]:
         found = []
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch()
-            for task_id, answer, _ in ANSWERS:
+            for task_id, answer, _ in cases:
                 (task,) = select_tasks("", task_id)
                 async with open_task(browser, task) as env:
                     env.answer = answer
@@ -738,7 +747,7 @@ def test_answers_are_judged_by_what_they_say() -> None:
             await browser.close()
         return found
 
-    assert asyncio.run(judge_all()) == ANSWERS
+    assert asyncio.run(judge_all()) == cases
 
 
 def test_held_keys_select_several_files() -> None:
@@ -795,6 +804,26 @@ def test_chat_repeats_match_the_destination_and_text(
     (row,), finished = run(server, tmp_path / "rows.jsonl", "--tasks", key)
     assert row["state_ok"] is False, finished.stdout
     assert row["identical_chat_sends"] == repeats
+
+
+def test_first_action_can_follow_an_earlier_request_without_actions() -> None:
+    """A run lost its first action time when only the correction changed the page."""
+    (task,) = select_tasks("", "canvas.recolor_balloon")
+    first, correction = task.utterances
+    events = [
+        (1.0, {"type": "said", "text": first.text}),
+        (1.1, {"type": "task", "text": first.text}),
+        (2.6, {"type": "action", "action": {"action": "wait"}}),
+        (2.9, {"type": "done"}),
+        (3.0, {"type": "said", "text": correction.text}),
+        (3.1, {"type": "task", "text": correction.text}),
+        (3.2, {"type": "action_started", "action": {"action": "click"}}),
+        (3.3, {"type": "action", "action": {"action": "click"}}),
+        (3.4, {"type": "done"}),
+    ]
+    row = measured(task, Client(task), events, [], 3.5, False)
+    assert row["first_action_ms"] == 2300
+    assert [request["first_action_ms"] for request in row["requests"]] == [None, 300]
 
 
 def test_a_correction_is_said_after_the_action_it_waits_for(tmp_path: Path) -> None:

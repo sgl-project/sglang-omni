@@ -96,6 +96,10 @@ func (a *app) syncSavedPalette(appearance *settings.Appearance) {
 	}
 }
 
+func (a *app) setCardTint(color string) {
+	a.updateSettings(func(s *settings.Settings) { s.Appearance.CardTint = color })
+}
+
 func (a *app) setPaletteColor(color string) {
 	if a.prefs.Appearance.Palette == color {
 		return
