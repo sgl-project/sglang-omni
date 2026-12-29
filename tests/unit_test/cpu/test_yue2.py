@@ -3,11 +3,80 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 
 import pytest
+import torch
+from safetensors.torch import save_file
 
 from sglang_omni.models.yue2 import engine_builder, stages
+from sglang_omni.models.yue2.layers import Yue2ModelConfig
+from sglang_omni.models.yue2.model import Yue2Model
+from sglang_omni.models.yue2.request import CODEC_OFFSET
+from sglang_omni.models.yue2.runtime import Yue2Runtime
+from sglang_omni.models.yue2.vae import DecoderConfig, VaeConfig, Yue2Vae
+from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
+
+
+@pytest.fixture
+def checkpoints(tmp_path: Path) -> tuple[str, str]:
+    model_config = Yue2ModelConfig(
+        hidden_size=8,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=4,
+        intermediate_size=16,
+        max_position_embeddings=128,
+        max_latent_frames=128,
+    )
+    vae_config = VaeConfig(
+        decoder_config=DecoderConfig(channels=2, c_mults=[1, 2], strides=[2, 2]),
+        downsampling_ratio=4,
+    )
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(7)
+        modules = {
+            "model": (Yue2Model(model_config), model_config),
+            "vae": (Yue2Vae(vae_config), vae_config),
+        }
+    for name, (module, config) in modules.items():
+        (tmp_path / name).mkdir()
+        save_file(module.state_dict(), tmp_path / name / "model.safetensors")
+        (tmp_path / name / "config.json").write_text(config.model_dump_json())
+    return str(tmp_path / "model"), str(tmp_path / "vae")
+
+
+def test_acoustic_stage_renders_from_a_checkpoint_on_cpu(
+    monkeypatch: pytest.MonkeyPatch, checkpoints: tuple[str, str]
+) -> None:
+    monkeypatch.setattr(stages, "current_platform", CPUOmniPlatform())
+    model_path, vae_path = checkpoints
+
+    scheduler = stages.create_acoustic_executor(
+        model_path,
+        vae_path=vae_path,
+        vae_core_frames=16,
+        vae_halo_frames=64,
+        fuse_projections=False,
+        fused_kernels=False,
+        share_ar_weights=True,
+        device="cpu",
+    )
+    runtime: Yue2Runtime = scheduler.runtime
+    semantic_tokens = [CODEC_OFFSET + token for token in range(40)]
+    songs = [
+        runtime.render([1, 2, 3], semantic_tokens, seed, 2, lambda: False)
+        for seed in (42, 42, 7)
+    ]
+
+    assert runtime.model.llm2vae.weight.dtype is torch.bfloat16
+    assert next(runtime.vae.parameters()).dtype is torch.float32
+    assert songs[0].shape == (2, 40 * 4)
+    assert torch.isfinite(songs[0]).all() and songs[0].abs().max() > 0
+    assert torch.equal(songs[0], songs[1])
+    assert not torch.equal(songs[0], songs[2])
 
 
 def test_cpu_host_without_the_cpu_engine_is_told_how_to_enable_it(
