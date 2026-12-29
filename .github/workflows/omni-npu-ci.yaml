@@ -49,6 +49,7 @@ jobs:
               - 'scripts/npu/**'
               - '.dockerignore'
               - 'docker/npu.Dockerfile'
+              - '.github/scripts/omni_missing_dependencies.py'
               - '.github/scripts/resolve_ci_labels.py'
               - '.github/scripts/pr_ci_approval.py'
               - '.github/scripts/pr_ci_gate.py'
@@ -239,7 +240,7 @@ jobs:
           EXPECTED_SHA: ${{ needs.preflight.outputs.exact_sha }}
         run: test -n "$EXPECTED_SHA" && test "$(git -c safe.directory="$PWD" rev-parse HEAD)" = "$EXPECTED_SHA"
 
-      - name: Check NPU runtime
+      - name: Install missing NPU project dependencies
         run: |
           mkdir -p npu-ci-results
           printf '%s\n' "$NPU_CI_IMAGE" > npu-ci-results/image.txt
@@ -247,8 +248,11 @@ jobs:
           git rev-parse HEAD > npu-ci-results/source-sha.txt
           git status --short > npu-ci-results/source-status.txt
           source "${ASCEND_HOME_PATH:-/usr/local/Ascend/ascend-toolkit}/set_env.sh"
-          npu-smi info > npu-ci-results/npu-smi.txt
-          bash scripts/npu/install_npu.sh --check 2>&1 | tee npu-ci-results/environment-check.log
+          missing=$(python .github/scripts/omni_missing_dependencies.py pyproject_npu.toml)
+          if [[ -n "$missing" ]]; then
+            mapfile -t requirements <<< "$missing"
+            python -m pip install "${requirements[@]}"
+          fi
 
       - name: Refresh Omni editable install from PR source
         run: |
@@ -259,6 +263,12 @@ jobs:
           # Use Whisper's text normalizer without pulling its CUDA Triton dependency.
           python -m pip install --no-deps openai-whisper==20250625
           python -m pip freeze > npu-ci-results/packages.txt
+
+      - name: Check NPU runtime
+        run: |
+          source "${ASCEND_HOME_PATH:-/usr/local/Ascend/ascend-toolkit}/set_env.sh"
+          npu-smi info > npu-ci-results/npu-smi.txt
+          bash scripts/npu/install_npu.sh --check 2>&1 | tee npu-ci-results/environment-check.log
 
       - name: Prepare full SeedTTS dataset
         timeout-minutes: 20
