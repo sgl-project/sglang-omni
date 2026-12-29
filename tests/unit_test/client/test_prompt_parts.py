@@ -38,6 +38,7 @@ class PartCoordinator:
         self.aborted: list[str] = []
         self.hold: asyncio.Event | None = None
         self.refusals_left: dict[str, int] = {}
+        self.failing_prompt: str | None = None
 
     def result(self, request: OmniRequest, *, has_audio: bool) -> dict[str, object]:
         return {
@@ -81,6 +82,10 @@ class PartCoordinator:
                 chunk=waveform_payload(samples),
                 modality="audio",
             )
+            if request.inputs == self.failing_prompt:
+                raise QueueFullError()
+            else:
+                pass
         yield CompleteMessage(
             request_id=request_id,
             from_stage="vocoder",
@@ -200,3 +205,19 @@ def test_a_full_queue_delays_a_later_part_and_refuses_the_first(stream: bool) ->
     assert asyncio.run(spoken_samples("two")) == 3 * SAMPLES_PER_PART
     with pytest.raises(QueueFullError):
         asyncio.run(spoken_samples("one"))
+
+
+def test_a_part_that_fails_after_its_audio_began_is_not_spoken_again() -> None:
+    """The coordinator reports a stream whose reader fell too far behind as a full queue too."""
+    coordinator = PartCoordinator()
+    coordinator.failing_prompt = "two"
+
+    async def read() -> None:
+        async for _ in Client(coordinator).generate(
+            three_part_request(stream=True), request_id="r"
+        ):
+            pass
+
+    with pytest.raises(QueueFullError):
+        asyncio.run(asyncio.wait_for(read(), 5))
+    assert [prompt for _, prompt in coordinator.started] == ["one", "two"]

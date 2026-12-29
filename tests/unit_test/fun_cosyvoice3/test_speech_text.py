@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import textwrap
 
 import pytest
 
@@ -74,6 +75,13 @@ def test_a_dot_or_comma_inside_a_name_or_number_is_not_a_pause(
     text = "word " * 72 + f"{kept_together} and then " + "word " * 72 + "end."
 
     assert any(kept_together in piece for piece in split_speech_text(text))
+
+
+@pytest.mark.parametrize("line_width", range(40, 100, 5))
+def test_a_line_break_inside_a_sentence_is_weaker_than_its_end(line_width: int) -> None:
+    text = textwrap.fill(" ".join([ENGLISH_SENTENCE] * 12), line_width)
+
+    assert all(piece.endswith(".") for piece in split_speech_text(text))
 
 
 def test_long_input_becomes_prompt_parts_that_share_the_reference() -> None:

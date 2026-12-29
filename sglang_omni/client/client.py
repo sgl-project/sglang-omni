@@ -319,12 +319,15 @@ class Client:
         for attempt_index in itertools.count():
             attempt_request_id = f"{part_request_id}-{attempt_index}"
             attempt_stream = self.generate(request, request_id=attempt_request_id)
+            has_started = False
             try:
                 async for chunk in attempt_stream:
+                    has_started = True
                     yield chunk
                 return
             except QueueFullError:
-                if not should_wait_for_admission:
+                # note (xinlij): a stream whose reader falls too far behind fails with this error too, and its audio must not be spoken twice.
+                if has_started or not should_wait_for_admission:
                     raise
                 else:
                     pass

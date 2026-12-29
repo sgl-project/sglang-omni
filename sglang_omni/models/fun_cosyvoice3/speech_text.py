@@ -18,13 +18,15 @@ SPOKEN_CHARACTER = re.compile(
     r"[0-9\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]"
 )
 SENTENCE_END = re.compile(
-    r"(?:[。！？；!?;…\n]"
+    r"(?:[。！？；!?;…]|\n[^\S\n]*\n"
     r"|(?<!\b[A-Za-z])(?<!\bMr)(?<!\bMs)(?<!\bDr)(?<!\bSt)(?<!\bvs)(?<!\bMrs)\.(?=[\s\"'”’)\]]|$))+"
     r"[\"'”’」』）)\]]*\s*"
 )
 CLAUSE_END = re.compile(r"(?:[，、：—]|[,:](?!\d))+\s*")
+# note (xinlij): copied text often breaks lines inside a sentence, so only a blank line counts as a sentence end.
+LINE_END = re.compile(r"\n\s*")
 WORD_END = re.compile(r"\s+")
-CUT_LEVELS = (SENTENCE_END, CLAUSE_END, WORD_END)
+CUT_LEVELS = (SENTENCE_END, CLAUSE_END, LINE_END, WORD_END)
 
 
 def spoken_units(text: str) -> float:
