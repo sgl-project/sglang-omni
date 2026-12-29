@@ -124,6 +124,47 @@ func TestMeetingCaptionDragPositionIsItsOwn(t *testing.T) {
 	}
 }
 
+func TestMeetingOverlayProgrammaticMoveDoesNotOverwritePosition(t *testing.T) {
+	a := recordingCard(t, meeting.ModeCaptions)
+	a.meetSnap.Presenting = true
+	a.updateSettings(func(s *settings.Settings) {
+		s.Features.Meeting.CardAt = &settings.CardPoint{X: 333, Y: 444}
+		s.Features.Meeting.StripAt = &settings.CardPoint{X: 333, Y: 444}
+	})
+	a.syncMeetingOverlay()
+	a.meetOvView.Shape = meetingShapeChat
+	a.meetOvView.AtEdge = true
+	model := a.meetOvModel
+	start := mygo.Rectangle{X: 100, Y: 100, Width: model.Width, Height: model.Height}
+	moved := start
+	moved.X, moved.Y = start.X+40, start.Y+20
+	a.meetOvWin = new(mygo.Window)
+	a.meetOvShown, a.meetOvFrame, a.meetOvPlaced = true, start, model
+	a.win, a.ov.native = nil, false
+	t.Cleanup(func() { a.meetOvWin = nil })
+
+	previousBounds, previousDown := overlayWindowBounds, overlayPointerDown
+	overlayWindowBounds = func(draggedWindow, bool) mygo.Rectangle { return moved }
+	overlayPointerDown = func() bool { return false }
+	t.Cleanup(func() { overlayWindowBounds, overlayPointerDown = previousBounds, previousDown })
+
+	// A shutdown, edge snap, or layout move is not a user drag. It must not
+	// replace the position the user last chose.
+	a.meetingOverlayDragged()
+	if got := a.prefs.Features.Meeting.CardAt; got == nil || *got != (settings.CardPoint{X: 333, Y: 444}) {
+		t.Fatalf("a programmatic move overwrote CardAt to %+v", got)
+	}
+
+	// Releasing an actual drag still saves its final position.
+	a.meetOvDragging = true
+	a.meetingOverlayDragged()
+	corner := meetingCardCorner(moved, model, false)
+	want := settings.CardPoint{X: corner.X, Y: corner.Y}
+	if got := a.prefs.Features.Meeting.CardAt; got == nil || *got != want {
+		t.Fatalf("releasing a drag saved %+v, want %+v", got, want)
+	}
+}
+
 // TestMeetingBodyTextFollowsAppearanceScale: both meeting styles use the
 // Appearance text scale, with line heights and face heights growing with it.
 func TestMeetingBodyTextFollowsAppearanceScale(t *testing.T) {

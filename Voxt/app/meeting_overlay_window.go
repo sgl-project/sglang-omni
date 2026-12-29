@@ -204,9 +204,10 @@ func (a *app) meetingOverlayDragged() {
 		return // a resize moves the window itself
 	}
 	area, _ := a.meetingOverlayArea()
-	bounds, moved, dragging := draggedBounds(a.meetOvWin, a.meetOvFrame, a.meetOvDragging, area)
+	wasDragging := a.meetOvDragging
+	bounds, moved, dragging := draggedBounds(a.meetOvWin, a.meetOvFrame, wasDragging, area)
 	a.meetOvDragging = dragging
-	if !moved {
+	if !moved || (!wasDragging && !dragging) {
 		return
 	}
 	a.meetOvFrame = bounds
