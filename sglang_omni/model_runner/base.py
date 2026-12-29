@@ -957,6 +957,12 @@ class ModelRunner(Generic[RequestDataInput]):
     ) -> None:
         """Called after prefill forward."""
 
+    def requests_streaming_at_launch(
+        self, scheduler_output: SchedulerOutput
+    ) -> list[SchedulerRequest]:
+        """The requests of a launched prefill whose stream chunk needs no host read of the step."""
+        return []
+
     def post_speculative_target_forward(
         self,
         result: GenerationBatchResult,

@@ -3711,10 +3711,12 @@ class OmniScheduler(Generic[RequestDataT]):
             )
 
     def align_mixed_prefill_plan(self, plan: NextBatchPlan) -> NextBatchPlan:
-        """Mark the decode rows a whole-prompt prefill took in as encoder-cached."""
+        """Mark the decode rows a whole-prompt prefill took in as encoder-cached, and count their step."""
         batch = plan.batch_to_run
         if self.mixed_prefill_decode and batch is not None and batch.decoding_reqs:
             align_mixed_encoder_cached(batch)
+            # note (XXXXRT666): upstream lowers the running requests' KV reservation once per decode-only step; uncounted, a steady arrival of prefills keeps it high and holds requests in the queue of a small pool.
+            self.new_token_ratio_tracker.decay_step()
             if not self.mixed_prefill_decode_logged:
                 self.mixed_prefill_decode_logged = True
                 logger.info("OmniScheduler ran a mixed prefill and decode batch")
@@ -4143,7 +4145,26 @@ class OmniScheduler(Generic[RequestDataT]):
         except Exception:
             batch.drop_inflight_step()
             raise
+        if batch.forward_mode.is_extend():
+            self.emit_launched_stream_output(sched_output)
+        else:
+            pass
         return sched_output, pending_step
+
+    def emit_launched_stream_output(self, sched_output: SchedulerOutput) -> None:
+        requests = self.model_runner.requests_streaming_at_launch(sched_output)
+        if requests:
+            self.emit_stream_output(
+                SchedulerOutput(requests=requests, batch_data=sched_output.batch_data),
+                ModelRunnerOutput(
+                    outputs={
+                        request.request_id: RequestOutput(request_id=request.request_id)
+                        for request in requests
+                    }
+                ),
+            )
+        else:
+            pass
 
     def run_batch_resolve(self, batch, sched_output, pending_step, skip_rids=()):
         """Async: resolve the given launched step (wait event, host collect),
@@ -6192,6 +6213,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 result = self.run_batch(batch)
                 if result is not _FAILED_BATCH_RESULT:
                     self.process_batch_result(batch, result)
+                    del result
                 else:
                     pass
             else:
@@ -6218,6 +6240,11 @@ class OmniScheduler(Generic[RequestDataT]):
         A decode batch under async_decode_min_batch_size is consumed right after its launch. A prefill is consumed before the next batch is chosen while fewer than prefill_drain_below_batch_size requests are decoding.
         """
         self.enable_skip_finishing_decode = True
+
+        def pop_and_process() -> None:
+            step = self.inflight_steps.popleft()
+            self.process_batch_result(step.batch, step.result)
+
         while self.running:
             self.increment_scheduler_iterations()
             self.process_admin_requests()
@@ -6238,8 +6265,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.last_batch
             )
             if process_last_batch_early:
-                step = self.inflight_steps.popleft()
-                self.process_batch_result(step.batch, step.result)
+                pop_and_process()
             else:
                 pass
             # note (Haoling Pu): when the decode set stays under the minimum, the pending prefill is processed before choosing, so its first tokens stream without waiting on a launch.
@@ -6253,8 +6279,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 + len(self.last_batch.reqs)
                 < self.prefill_drain_below_batch_size
             ):
-                step = self.inflight_steps.popleft()
-                self.process_batch_result(step.batch, step.result)
+                pop_and_process()
             else:
                 pass
             batch = self.get_next_batch_to_run()
@@ -6280,19 +6305,18 @@ class OmniScheduler(Generic[RequestDataT]):
                 else:
                     self.schedule_stream.wait_stream(self.forward_stream)
                 self.inflight_steps.push(InflightStep(batch.copy(), result))
+                del result
             else:
                 self._sched_idled = (
                     True  # noqa: leading-underscore  # native scheduler contract
                 )
 
             if has_pending_result:
-                step = self.inflight_steps.popleft()
-                self.process_batch_result(step.batch, step.result)
+                pop_and_process()
             else:
                 pass
             if is_synchronous_decode:
-                step = self.inflight_steps.popleft()
-                self.process_batch_result(step.batch, step.result)
+                pop_and_process()
             else:
                 pass
             self.last_batch = batch
@@ -6322,7 +6346,7 @@ class OmniScheduler(Generic[RequestDataT]):
     def is_async_prefill_batch(self, batch: ScheduleBatch) -> bool:
         """Whether a prefill may launch without waiting for its sampled tokens.
 
-        Only whole-prompt extends qualify, never a chunked or mixed batch.
+        Only whole-prompt extends qualify, never a chunked batch. Such a prefill may carry running rows, which can overrun by a step as in a decode batch.
         """
         if not self.async_prefill or self.session_bridge is not None:
             return False
@@ -6334,7 +6358,7 @@ class OmniScheduler(Generic[RequestDataT]):
             and mode.is_extend()
             and self.chunked_req is None
             and batch.chunked_req is None
-            and not batch.decoding_reqs
+            and (self.mixed_prefill_decode or not batch.decoding_reqs)
             and not batch.is_prefill_only
             and not batch.return_logprob
             # A beam leader's first selection must land before the next forward resolves its inputs.
@@ -6622,12 +6646,13 @@ class OmniScheduler(Generic[RequestDataT]):
             if (
                 self.async_pending is not None
                 and self.is_mixed_chunk
+                and not (self.mixed_prefill_decode and self.async_prefill)
                 and (
                     self.chunked_req is not None
                     or (self.waiting_queue and self.running_batch_admits_prefill())
                 )
             ):
-                # note (ratish): a mixed prefill built here would carry the running rows the pending step is about to finish, and drop_stale_overrun cannot reslice a mixed batch, so drain first.
+                # note (ratish): a mixed prefill built here would carry the running rows the pending step is about to finish, and drop_stale_overrun cannot reslice a mixed batch, so drain first. A mixed prefill that joins the lookahead launches with them instead, and their extra step is dropped as a decode step's is.
                 self.resolve_pending_async()
             elif (
                 self.async_decode_resolve_before_prefill
@@ -6717,6 +6742,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     result = self.run_batch(batch)
                     if result is not _FAILED_BATCH_RESULT:
                         self.process_batch_result(batch, result)
+                        del result
                     else:
                         pass
                 else:

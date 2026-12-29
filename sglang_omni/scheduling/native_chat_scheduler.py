@@ -667,14 +667,9 @@ def create_native_chat_scheduler(
     server_args_overrides: dict[str, object] | None = None,
     total_gpu_memory_fraction: float | None = None,
 ) -> NativeChatScheduler:
-    from sglang_omni.utils.device import resolve_concrete_device
+    from sglang_omni.utils.device import resolve_native_device_index
 
-    concrete_device = resolve_concrete_device(device, gpu_id)
-    if concrete_device.index is None:
-        raise ValueError("The native chat stage requires an indexed accelerator")
-    else:
-        pass
-    gpu_id = concrete_device.index
+    gpu_id = resolve_native_device_index(device, gpu_id)
     if multiprocessing.current_process().daemon:
         raise RuntimeError("Native SRT requires allow_child_processes=true")
     else:

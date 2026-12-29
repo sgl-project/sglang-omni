@@ -932,6 +932,7 @@ def create_generation_scheduler(
     runtime_gpu_ids: list[int] | None = None,
     server_args_overrides: dict[str, object] | None = None,
     inline_media: bool = False,
+    worker_plugins: dict[str, str] | None = None,
 ) -> NativeGenerationScheduler:
     """Start native generation for this stage.
 
@@ -940,14 +941,9 @@ def create_generation_scheduler(
     those routes from this process. When the native server arguments select
     native's server warmup, the stage runs it before it reports ready, as
     native's own server does, with its input under output_dir."""
-    from sglang_omni.utils.device import resolve_concrete_device
+    from sglang_omni.utils.device import resolve_native_device_index
 
-    concrete_device = resolve_concrete_device(device, gpu_id)
-    if concrete_device.index is None:
-        raise ValueError("Native generation requires an indexed accelerator")
-    else:
-        pass
-    gpu_id = concrete_device.index
+    gpu_id = resolve_native_device_index(device, gpu_id)
     if multiprocessing.current_process().daemon:
         raise RuntimeError("Native generation requires allow_child_processes=true")
     else:
@@ -980,11 +976,11 @@ def create_generation_scheduler(
     server_args = ServerArgs.from_kwargs(**kwargs)
     handshake = (
         tempfile.mkdtemp(prefix="sglang-omni-native-")
-        if kwargs["num_gpus"] == 1
+        if kwargs["num_gpus"] == 1 or worker_plugins
         else None
     )
     try:
-        with cancellation.activation_environment(handshake):
+        with cancellation.activation_environment(handshake, worker_plugins or {}):
             generator = DiffGenerator.from_server_args(server_args)
         if handshake is not None and os.path.exists(
             cancellation.handshake_path(handshake, 0)

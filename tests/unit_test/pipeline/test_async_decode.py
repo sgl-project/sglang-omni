@@ -1925,6 +1925,7 @@ def test_the_prediction_follows_the_retract_test_gate(
 def test_async_prefill_rejects_partial_or_special_batches(unsupported_state):
     scheduler = object.__new__(OmniScheduler)
     scheduler.async_prefill = True
+    scheduler.mixed_prefill_decode = False
     scheduler.session_bridge = None
     scheduler.chunked_reqs = chunked_request_list()
     batch = types.SimpleNamespace(
@@ -1938,6 +1939,28 @@ def test_async_prefill_rejects_partial_or_special_batches(unsupported_state):
     assert scheduler.is_async_prefill_batch(batch)
     setattr(batch, unsupported_state, True)
     assert not scheduler.is_async_prefill_batch(batch)
+
+
+@pytest.mark.parametrize("has_chunked_request", [False, True])
+def test_async_prefill_carries_running_rows_only_with_whole_prompts(
+    has_chunked_request: bool,
+) -> None:
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.async_prefill = True
+    scheduler.mixed_prefill_decode = True
+    scheduler.session_bridge = None
+    scheduler.chunked_reqs = chunked_request_list()
+    request = types.SimpleNamespace(beam_group=None)
+    batch = types.SimpleNamespace(
+        forward_mode=types.SimpleNamespace(is_extend=lambda: True),
+        chunked_req=request if has_chunked_request else None,
+        decoding_reqs=[request],
+        is_prefill_only=False,
+        return_logprob=False,
+        reqs=[request, request],
+    )
+
+    assert scheduler.is_async_prefill_batch(batch) is not has_chunked_request
 
 
 def test_async_prefill_runs_a_beam_leader_synchronously():

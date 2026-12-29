@@ -109,6 +109,7 @@ class BrowserDeliveryTest(unittest.IsolatedAsyncioTestCase):
         page.screenshot.reset_mock()
         page.title.reset_mock()
         self.gateway.front = AsyncMock()
+        self.gateway.mic_ms = 100
         with patched("session", "time", Mock(monotonic=lambda: 100, time=lambda: 0)):
             await self.preview_ticks(3)
         page.screenshot.assert_awaited_once()

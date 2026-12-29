@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from gateway.config import Settings
 from gateway.executor.tabs import Tabs
-from gateway.session.front_frames import ChangeGate
+from gateway.session.front_frames import CLOSE_UP_MAX_PIXELS, ChangeGate
 from gateway.session.gateway import Gateway
 from patching import patched
 from PIL import Image, ImageDraw
@@ -36,7 +36,7 @@ def sent_at(screens: list[bytes]) -> list[float]:
     return [
         round(tick * TICK_S, 1)
         for tick, screenshot in enumerate(screens)
-        if gate.should_send(screenshot, 100 + tick * TICK_S)
+        if gate.frames_to_send(screenshot, 100 + tick * TICK_S)
     ]
 
 
@@ -94,9 +94,48 @@ def test_a_message_that_fades_in_is_sent_before_it_is_gone(captures: int) -> Non
     sent = [
         screenshot
         for tick, screenshot in enumerate(screens)
-        if gate.should_send(screenshot, tick * TICK_S)
+        if gate.frames_to_send(screenshot, tick * TICK_S)
     ]
     assert fade[-1] in sent
+
+
+def sent_after(before: list[bytes], after: bytes) -> list[bytes]:
+    """The images that go out for the last screen once the gate has seen the ones before it."""
+    gate = ChangeGate()
+    images: list[bytes] = []
+    for tick, screenshot in enumerate([*before, *[after] * 10]):
+        sent = gate.frames_to_send(screenshot, tick * TICK_S)
+        images = sent if sent and tick >= len(before) else images
+    return images
+
+
+@pytest.mark.parametrize("message", [MESSAGE, (0, 0, 200, 50), (1100, 760, 1279, 799)])
+def test_a_small_change_comes_with_a_close_up(message: Box) -> None:
+    frame, detail = sent_after([screen()] * 10, screen(message))
+    assert frame == screen(message)
+    image = Image.open(io.BytesIO(detail)).convert("L")
+    left, top, right, bottom = image.point(lambda level: 255 * (level < 128)).getbbox()
+    # The whole message is in the close-up, at its own size.
+    assert abs(right - left - (message[2] - message[0] + 1)) <= 2
+    assert abs(bottom - top - (message[3] - message[1] + 1)) <= 2
+    assert image.width * image.height <= CLOSE_UP_MAX_PIXELS
+
+
+def test_a_close_up_leaves_out_a_caret_elsewhere() -> None:
+    caret = [screen(CARET), screen(CARET), screen(), screen()] * 10
+    _, detail = sent_after(caret, screen(CARET, MESSAGE))
+    assert Image.open(io.BytesIO(detail)).width < 600
+
+
+def test_a_large_change_comes_without_a_close_up() -> None:
+    page = screen((0, 0, 1200, 700))
+    assert sent_after([screen()] * 10, page) == [page]
+
+
+def test_a_first_or_refreshed_frame_comes_without_a_close_up() -> None:
+    gate = ChangeGate()
+    sent = [gate.frames_to_send(screen(), tick * TICK_S) for tick in range(160)]
+    assert [images for images in sent if images] == [[screen()], [screen()]]
 
 
 def test_a_screen_that_never_rests_sends_no_more_than_the_timer() -> None:
@@ -140,6 +179,7 @@ async def play(
         gateway.tabs.page.screenshot.return_value = screenshot
         for at, event in events:
             if at == tick and event == "reconnect":
+                gateway.reset_front()
                 gateway.front = AsyncMock()
             elif at == tick:
                 is_microphone_on = event == "resume"
@@ -174,17 +214,116 @@ def test_the_timer_stays_the_default(gateway: Gateway) -> None:
     assert gateway.tabs.page.screenshot.await_count == 3
 
 
+@pytest.mark.parametrize("gateway", [False], indirect=True)
+def test_the_timer_waits_for_a_paused_microphone_and_then_sends_the_latest_screen(
+    gateway: Gateway,
+) -> None:
+    front = gateway.front
+    screens = [screen((left, 100, left + 40, 200)) for left in range(125)]
+    asyncio.run(play(gateway, screens, (10, "pause"), (110, "resume")))
+    assert images(front) == [screens[0], screens[110]]
+    assert gateway.tabs.page.screenshot.await_count == 2
+
+
+@pytest.mark.parametrize("gateway", [False], indirect=True)
+def test_the_timer_sends_nothing_before_the_microphone_is_on(gateway: Gateway) -> None:
+    front = gateway.front
+    asyncio.run(play(gateway, [screen()] * 100, (0, "pause")))
+    assert images(front) == []
+
+
+@pytest.mark.parametrize("gateway", [False], indirect=True)
+def test_the_timer_sends_at_most_one_frame_per_second_of_audio(
+    gateway: Gateway,
+) -> None:
+    front = gateway.front
+    pauses = [(tick, "pause") for tick in range(1, 600, 20)]
+    resumes = [(tick, "resume") for tick in range(20, 600, 20)]
+    asyncio.run(play(gateway, [screen()] * 600, *pauses, *resumes))
+    events = [json.loads(call.args[0]) for call in front.send.await_args_list]
+    seconds = [int(event["sglang"]["t_ms"] // 1000) for event in events]
+    assert len(seconds) >= 3
+    assert len(seconds) == len(set(seconds))
+
+
+@pytest.mark.parametrize("gateway", [False], indirect=True)
+def test_the_timer_goes_on_in_a_new_front_session(gateway: Gateway) -> None:
+    """The clock of the audio starts again with the session."""
+    asyncio.run(play(gateway, [screen()] * 160, (100, "reconnect")))
+    assert len(images(gateway.front)) == 3
+
+
+@pytest.mark.parametrize("gateway", [False], indirect=True)
+def test_a_new_session_sends_on_audio_resume(gateway: Gateway) -> None:
+    """A previous connection's four-second timer delayed the new session's first frame."""
+    screens = [screen()] * 5 + [screen(MESSAGE)]
+    asyncio.run(play(gateway, screens, (1, "pause"), (2, "reconnect"), (5, "resume")))
+    assert images(gateway.front) == [screens[-1]]
+
+
 @pytest.mark.parametrize("gateway", [True], indirect=True)
 def test_the_front_gets_a_frame_after_a_change(gateway: Gateway) -> None:
     front = gateway.front
     asyncio.run(play(gateway, [screen()] * 30 + [screen(MESSAGE)] * 30))
-    assert images(front) == [screen(), screen(MESSAGE)]
+    first, changed, detail = images(front)
+    assert [first, changed] == [screen(), screen(MESSAGE)]
+    assert Image.open(io.BytesIO(detail)).width < 600
 
 
 @pytest.mark.parametrize("gateway", [True], indirect=True)
 def test_a_new_front_session_gets_the_current_screen(gateway: Gateway) -> None:
     asyncio.run(play(gateway, [screen()] * 30, (15, "reconnect")))
     assert images(gateway.front) == [screen()]
+
+
+@pytest.mark.parametrize(
+    ("gateway", "reconnect_at", "sent_count", "upload_count"),
+    [
+        (False, "frame", 0, 1),
+        (True, "frame", 0, 1),
+        (False, "screen_upload", 0, 2),
+        (True, "screen_upload", 1, 3),
+        (True, "before_close_up", 2, 3),
+    ],
+    indirect=["gateway"],
+)
+def test_reconnect_discards_images_from_the_previous_session(
+    gateway: Gateway, reconnect_at: str, sent_count: int, upload_count: int
+) -> None:
+    """A new session could receive an old screenshot or a close-up before its own first frame."""
+    first, replacement = gateway.front, AsyncMock()
+    blank, message = screen(), screen(MESSAGE)
+    uploads: list[str] = []
+
+    def reconnect(stage: str) -> None:
+        if (
+            stage == reconnect_at
+            and gateway.front is first
+            and first.send.await_count == sent_count
+        ):
+            gateway.reset_front()
+            gateway.front = replacement
+        else:
+            pass
+
+    def observe(event: dict[str, str]) -> None:
+        if event["type"] == "screen_upload":
+            uploads.append(event["state"])
+        else:
+            pass
+        if event.get("state") != "end":
+            reconnect(event["type"])
+        else:
+            pass
+
+    gateway.without_frames.clear()
+    gateway.observer = observe
+    first.send.side_effect = lambda _: reconnect("before_close_up")
+    screens = [blank] * 10 + [message] * 10 if sent_count else [blank, message]
+    asyncio.run(play(gateway, screens))
+    assert images(first) == [blank, message][:sent_count]
+    assert images(replacement) == [message]
+    assert uploads == ["start", "end"] * upload_count
 
 
 @pytest.mark.parametrize("gateway", [True], indirect=True)
@@ -196,7 +335,9 @@ def test_a_change_during_a_pause_of_the_microphone_is_sent_after_it(
     for left in range(100, 700, 100):
         screens += [screen((left, 100, left + 90, 200))] * 10
     asyncio.run(play(gateway, screens, (10, "pause"), (75, "resume")))
-    assert images(front) == [screen(), screens[-1]]
+    first, changed, detail = images(front)
+    assert [first, changed] == [screen(), screens[-1]]
+    assert len(detail) < len(changed)
 
 
 @pytest.mark.parametrize("gateway", [True], indirect=True)
@@ -212,4 +353,5 @@ def test_short_resumes_do_not_fill_a_second_of_audio(gateway: Gateway) -> None:
     resumes = [(tick, "resume") for tick in range(5, 400, 5)]
     asyncio.run(play(gateway, screens, *pauses, *resumes))
     audio_seconds = gateway.mic_ms / 1000
-    assert 5 < len(images(front)) <= audio_seconds + 1
+    # Every change here is small, so each frame after the first has a close-up.
+    assert 10 < len(images(front)) <= 2 * (audio_seconds + 1)

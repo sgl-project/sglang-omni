@@ -704,6 +704,43 @@ def test_event_loops_run_without_autograd(loop_name: str) -> None:
     assert torch.is_grad_enabled()
 
 
+@pytest.mark.parametrize("loop_name", ["event_loop_normal", "event_loop_async_decode"])
+def test_event_loops_release_synchronous_result_before_idle(loop_name: str) -> None:
+    """The last synchronous step kept its reporting tokens alive while the scheduler waited."""
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.running = True
+    scheduler.pause_state = PauseState()
+    scheduler.enable_overlap = False
+    scheduler.async_pending = None
+    scheduler.async_prefill = False
+    scheduler.model_runner = None
+    scheduler.process_admin_requests = lambda: None
+    scheduler.drain_ready_requests = lambda: None
+    scheduler.self_check_during_idle = lambda: None
+    scheduler.self_check_during_busy = lambda: None
+    request = multimodal_prefill_request("release", [1])
+    prefill = ScheduleBatch(reqs=[request], forward_mode=ForwardMode.EXTEND)
+    scheduler.get_next_batch_to_run = iter([prefill, None]).__next__
+    scheduler.run_batch = lambda batch: scheduler.make_batch_result(
+        ModelRunnerOutput(outputs={}, next_token_ids=torch.tensor([7]))
+    )
+    consumed_tokens: list[weakref.ReferenceType[torch.Tensor]] = []
+
+    def consume(batch: ScheduleBatch, result: GenerationBatchResult) -> None:
+        assert batch is prefill
+        assert result.next_token_ids.item() == 7
+        consumed_tokens.append(weakref.ref(result.next_token_ids))
+
+    def idle() -> None:
+        assert len(consumed_tokens) == 1
+        assert consumed_tokens[0]() is None
+        scheduler.running = False
+
+    scheduler.process_batch_result = consume
+    scheduler.sleep_during_idle = idle
+    getattr(scheduler, loop_name)()
+
+
 def test_normal_event_loop_uses_request_build_aware_idle_sleep(monkeypatch) -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.running = True
@@ -2133,6 +2170,54 @@ def test_a_readmitted_request_launches_with_its_whole_output_penalized_once(
     launch(batch)
 
     assert applied_penalties == [[0.0, 0.0, 0.0, -1.0, 0.0, -0.5, 0.0, 0.0]] * 2
+
+
+@pytest.mark.parametrize(
+    ("forward_mode", "streamed"),
+    [(ForwardMode.EXTEND, ["req-new"]), (ForwardMode.DECODE, [])],
+)
+def test_a_launched_prefill_streams_what_needs_no_host_read(
+    forward_mode: ForwardMode, streamed: list[str]
+) -> None:
+    class FakeModelRunner:
+        def execute_launch(self, sched_output):
+            return SimpleNamespace()
+
+        def requests_streaming_at_launch(self, sched_output):
+            return sched_output.requests[:1]
+
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.model_runner = FakeModelRunner()
+    scheduler.outbox = Queue()
+    scheduler.aborted_request_ids = set()
+    scheduler.first_emit_done = set()
+    scheduler.session_bridge = None
+    scheduler.stream_output_builder = lambda rid, data, output: [
+        SimpleNamespace(request_id=rid, type="stream")
+    ]
+    scheduler.prefill_start_done = set()
+    scheduler.forward_ct = 0
+    scheduler._sched_idled = False  # noqa: leading-underscore  # production name
+    scheduler.processed_tokens_counter = 0
+    bind_step_launch(scheduler)
+    batch = launchable_batch(
+        reqs=[
+            SimpleNamespace(
+                rid=rid, omni_data=SimpleNamespace(req=object()), inflight_steps=0
+            )
+            for rid in ("req-new", "req-running")
+        ],
+        is_prefill_only=False,
+        is_extend_in_batch=False,
+        extend_num_tokens=5,
+        spec_algorithm=SpeculativeAlgorithm.NONE,
+        forward_mode=forward_mode,
+        chunked_req=None,
+    )
+
+    scheduler.run_batch_launch(batch)
+
+    assert [message.request_id for message in scheduler.outbox.queue] == streamed
 
 
 def test_a_failed_lookahead_step_leaves_no_step_in_flight() -> None:
@@ -6829,6 +6914,55 @@ def test_spec_overlap_orders_launch_consumption_and_shared_reads(
     assert events == expected
     assert not scheduler.inflight_steps
     assert shared_reader.shared_read_done_event is None
+
+
+@pytest.mark.parametrize(
+    "early_prefill, drain_minimum",
+    [(False, 1), (True, 1), (False, 2)],
+    ids=["overlap", "early-prefill", "drain-small-prefill"],
+)
+def test_spec_overlap_releases_consumed_batches_before_idle(
+    monkeypatch: pytest.MonkeyPatch,
+    spec_overlap_scheduler: OmniScheduler,
+    early_prefill: bool,
+    drain_minimum: int,
+) -> None:
+    """Consumed prefill and synchronous decode snapshots and results stayed live while idle."""
+    monkeypatch.setenv("SGLANG_DISABLE_OVERLAP_AFTER_PREFILL", str(int(early_prefill)))
+    scheduler = spec_overlap_scheduler
+    scheduler.prefill_drain_below_batch_size = drain_minimum
+    scheduler.async_decode_min_batch_size = 2
+    request = multimodal_prefill_request("release", [1])
+    batches = [
+        ScheduleBatch(
+            reqs=[request],
+            forward_mode=mode,
+            spec_algorithm=SpeculativeAlgorithm.DFLASH,
+            forward_iter=index,
+        )
+        for index, mode in enumerate([ForwardMode.EXTEND, ForwardMode.DECODE])
+    ]
+    snapshots: list[weakref.ReferenceType[ScheduleBatch]] = []
+    results: list[weakref.ReferenceType[GenerationBatchResult]] = []
+
+    def consume(batch: ScheduleBatch, result: GenerationBatchResult) -> None:
+        assert result.next_token_ids.item() == batch.forward_iter == len(results)
+        snapshots.append(weakref.ref(batch))
+        results.append(weakref.ref(result))
+
+    def idle() -> None:
+        assert len(results) == 2
+        assert all(snapshot() is None for snapshot in snapshots)
+        assert all(result() is None for result in results)
+        scheduler.running = False
+
+    scheduler.get_next_batch_to_run = iter([*batches, None]).__next__
+    scheduler.run_batch = lambda batch: GenerationBatchResult(
+        next_token_ids=torch.tensor([batch.forward_iter])
+    )
+    scheduler.process_batch_result = consume
+    scheduler.sleep_during_idle = idle
+    scheduler.event_loop_spec_overlap()
 
 
 @pytest.mark.parametrize(
