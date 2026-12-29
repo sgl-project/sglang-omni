@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "moss/moss_model.h"
 
+#include <algorithm>
 #include <cmath>
+#include <optional>
 #include <stdexcept>
+
+#include "common/whisper_encoder.h"
 
 namespace moss {
 
@@ -29,26 +33,47 @@ constexpr int kAttentionQuantizationBits = 8;
 constexpr int kOutputQuantizationBits = 8;
 constexpr int kMlpQuantizationBits = 4;
 constexpr int kDecoderQuantizationGroupSize = 64;
+// Note (XXXXRT666): the encoder was trained on 30 s windows and attends to the
+// silence too: with the window cut 6 s after the audio, some clips came out in
+// another language. Silent frames are nearly alike, though, so past the first
+// ones, one in kSilenceStride is kept, and a 5 s clip encodes 433 frames
+// instead of 1500. On 659 clips the texts differ from the whole window's by
+// 0.44% of the words and characters (0.24% from rounding alone), with about as
+// many errors; one in 16 differs by 0.97% and changed a clip's language.
+constexpr int kMinDenseSilenceFrames = 12;
+constexpr int kSilenceStride = 8;
+
+} // namespace
 
 // Note (Dayuxiaoshui): the checkpoint keeps PyTorch's Conv1d layout, and its
 // lm_head is a copy of the tied embedding table, kept as the decoder's output
 // projection.
 WeightMap LoadedWeights(WeightMap weights) {
-  weights.insert_or_assign(
+  // A prequantized checkpoint already carries its own output projection.
+  weights.emplace(
       std::string(kDecoderPrefix) + ".output_projection.weight",
       weights.at(std::string(kDecoderPrefix) + ".embed_tokens.weight"));
   weights.erase("lm_head.weight");
-  const std::string conv_prefix = std::string(kWhisperPrefix) + ".conv";
-  for (auto &[name, array] : weights) {
-    if (name.rfind(conv_prefix, 0) == 0 && array.ndim() == 3) {
-      array = mx::transpose(array, {0, 2, 1});
-    } else {
-    }
-  }
-  return weights;
+  return omni_common::WhisperConvMlxLayout(std::move(weights), kWhisperPrefix);
 }
 
-} // namespace
+KeptFrames ThinSilence(int audio_frame_count, int window_frame_count) {
+  const int dense_frame_count =
+      std::min(window_frame_count, (audio_frame_count + kMinDenseSilenceFrames +
+                                    kDenseFrameStep - 1) /
+                                       kDenseFrameStep * kDenseFrameStep);
+  KeptFrames kept;
+  for (int start = 0; start < window_frame_count;) {
+    const int frame_count =
+        start < dense_frame_count
+            ? 1
+            : std::min(kSilenceStride, window_frame_count - start);
+    kept.positions.push_back(start + frame_count / 2);
+    kept.log_counts.push_back(std::log(static_cast<float>(frame_count)));
+    start += frame_count;
+  }
+  return kept;
+}
 
 MossTranscribeDiarize::MossTranscribeDiarize(
     const std::filesystem::path &model_directory)
@@ -88,46 +113,18 @@ MossTranscribeDiarize::MossTranscribeDiarize(
   }
 }
 
+void MossTranscribeDiarize::WarmQuantizedMatmuls() const {
+  for (int bits : {kAttentionQuantizationBits, kMlpQuantizationBits}) {
+    omni_common::WarmQuantizedMatmul(kDecoderQuantizationGroupSize, bits);
+  }
+}
+
 mx::array MossTranscribeDiarize::Conv1d(const mx::array &x,
                                         const std::string &prefix,
                                         int stride) const {
   return mx::add(
       mx::conv1d(x, checkpoint_.Weight(prefix + ".weight"), stride, 1),
       checkpoint_.Weight(prefix + ".bias"));
-}
-
-mx::array MossTranscribeDiarize::WhisperEncoderLayer(const mx::array &x,
-                                                     int layer) const {
-  const std::string prefix =
-      std::string(kWhisperPrefix) + ".layers." + std::to_string(layer);
-  const int batch = x.shape(0);
-  const int length = x.shape(1);
-  const int width = x.shape(2);
-  const int head_count = whisper_.encoder_attention_heads;
-  const int head_dim = width / head_count;
-  const mx::array normed = checkpoint_.LayerNorm(
-      x, prefix + ".self_attn_layer_norm", kWhisperLayerNormEps);
-  const auto project = [&](const std::string &name) {
-    return mx::transpose(
-        mx::reshape(checkpoint_.Linear(normed, prefix + ".self_attn." + name),
-                    {batch, length, head_count, head_dim}),
-        {0, 2, 1, 3});
-  };
-  const mx::array attended = mx::fast::scaled_dot_product_attention(
-      project("q_proj"), project("k_proj"), project("v_proj"),
-      static_cast<float>(std::pow(static_cast<double>(head_dim), -0.5)));
-  const mx::array hidden = mx::add(
-      x, checkpoint_.Linear(mx::reshape(mx::transpose(attended, {0, 2, 1, 3}),
-                                        {batch, length, width}),
-                            prefix + ".self_attn.out_proj"));
-  return mx::add(
-      hidden,
-      checkpoint_.Linear(
-          Gelu(checkpoint_.Linear(
-              checkpoint_.LayerNorm(hidden, prefix + ".final_layer_norm",
-                                    kWhisperLayerNormEps),
-              prefix + ".fc1")),
-          prefix + ".fc2"));
 }
 
 mx::array MossTranscribeDiarize::EncodeAudio(
@@ -140,11 +137,33 @@ mx::array MossTranscribeDiarize::EncodeAudio(
   x = Gelu(Conv1d(x, whisper + ".conv2", 2));
   const int frame_count = x.shape(1);
   const int width = x.shape(2);
-  x = mx::add(x,
-              mx::slice(checkpoint_.Weight(whisper + ".embed_positions.weight"),
-                        {0, 0}, {frame_count, width}));
+  mx::array positions = checkpoint_.Weight(whisper + ".embed_positions.weight");
+  const int window_frame_count = positions.shape(0);
+  std::optional<mx::array> key_log_counts;
+  if (frame_count < window_frame_count) {
+    KeptFrames kept = ThinSilence(
+        window_token_counts.front() * audio_merge_size_, window_frame_count);
+    const int kept_count = static_cast<int>(kept.positions.size());
+    key_log_counts = mx::astype(
+        mx::array(kept.log_counts.data(), {1, 1, 1, kept_count}, mx::float32),
+        x.dtype());
+    positions =
+        mx::take(positions,
+                 mx::array(kept.positions.data(), {kept_count}, mx::int32), 0);
+    // The convolution of silence is the same at every frame but the last,
+    // which sees the edge of the features.
+    for (int &position : kept.positions) {
+      position = std::min(position, frame_count - 2);
+    }
+    x = mx::take(x, mx::array(kept.positions.data(), {kept_count}, mx::int32),
+                 1);
+  } else {
+  }
+  x = mx::add(x, positions);
   for (int layer = 0; layer < whisper_.encoder_layers; ++layer) {
-    x = WhisperEncoderLayer(x, layer);
+    x = omni_common::WhisperEncoderLayer(
+        checkpoint_, x, whisper + ".layers." + std::to_string(layer),
+        whisper_.encoder_attention_heads, false, key_log_counts);
   }
   x = checkpoint_.LayerNorm(x, whisper + ".layer_norm", kWhisperLayerNormEps);
 

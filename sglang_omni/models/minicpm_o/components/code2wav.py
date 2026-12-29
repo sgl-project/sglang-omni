@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import io
 import logging
 import os
 import threading
@@ -22,10 +21,13 @@ from sglang_omni.models.minicpm_o.components.token2wav.hift_cuda_graph import (
 )
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     SpeakerPrompt,
+    SpeakerReferenceFeatures,
     Token2Wav,
 )
 from sglang_omni.models.weight_loader import resolve_dtype, resolve_model_path
+from sglang_omni.platforms import current_platform
 from sglang_omni.preprocessing.cache_key import hash_bytes, reference_path_cache_key
+from sglang_omni.scheduling.stage_cache import StageCacheStats, register_stage_cache
 from sglang_omni.utils.channels_last_conv import is_channels_last_conv_device
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,47 @@ SAMPLES_PER_CODEC_TOKEN = OUTPUT_SAMPLE_RATE // CODEC_TOKEN_RATE
 FLOW_WARMUP_TOKENS = 32
 # note (0xtoward): dense Flow attention memory grows with rows x (reference + codec tokens)^2; a full batch of 16 rows up to 512 tokens stays one call.
 FLOW_BATCH_TOKEN_SQUARE_BUDGET = 16 * 512 * 512
+
+
+HIFT_WEIGHTS_FILE = "hift.pt"
+CAUSAL_VOCODER_HIFT_WEIGHTS_FILE = "hift_original.pt"
+DEFAULT_REFERENCE_AUDIO_NAMES = ("HT_ref_audio.wav", "ref_audio_en.wav")
+
+
+def resolve_token2wav_assets(model_directory: str) -> tuple[str, str]:
+    """Return the checkpoint's vocoder asset directory and the non-causal HiFT weights file to load."""
+    assets_root = os.path.join(model_directory, "assets")
+    token2wav_directory = os.path.join(assets_root, "token2wav")
+    if os.path.isdir(token2wav_directory):
+        return token2wav_directory, HIFT_WEIGHTS_FILE
+    else:
+        pass
+    causal_directory = os.path.join(assets_root, "token2wav_causal_vocoder")
+    if os.path.isdir(causal_directory):
+        # note (MayDomine): the causal bundle keeps the non-causal generator the HiFT path loads as hift_original.pt.
+        if os.path.isfile(
+            os.path.join(causal_directory, CAUSAL_VOCODER_HIFT_WEIGHTS_FILE)
+        ):
+            return causal_directory, CAUSAL_VOCODER_HIFT_WEIGHTS_FILE
+        else:
+            return causal_directory, HIFT_WEIGHTS_FILE
+    else:
+        raise FileNotFoundError(
+            f"token2wav assets not found at {token2wav_directory} or "
+            f"{causal_directory}; copy the checkpoint's assets/token2wav "
+            "directory next to the weights"
+        )
+
+
+def default_reference_audio(model_directory: str) -> str | None:
+    """Return the checkpoint's default speaker reference audio file, if it ships one."""
+    for file_name in DEFAULT_REFERENCE_AUDIO_NAMES:
+        candidate = os.path.join(model_directory, "assets", file_name)
+        if os.path.isfile(candidate):
+            return candidate
+        else:
+            pass
+    return None
 
 
 class MiniCPMOCode2Wav(nn.Module):
@@ -88,14 +131,7 @@ class MiniCPMOCode2Wav(nn.Module):
         )
 
         model_dir = str(resolve_model_path(model_path))
-        asset_dir = os.path.join(model_dir, "assets", "token2wav")
-        if not os.path.isdir(asset_dir):
-            raise FileNotFoundError(
-                f"token2wav assets not found at {asset_dir}; copy the "
-                "checkpoint's assets/token2wav directory next to the weights"
-            )
-        else:
-            pass
+        asset_dir, hift_weights_file = resolve_token2wav_assets(model_dir)
         if dtype is None:
             torch_dtype = torch.float32
         elif isinstance(dtype, torch.dtype):
@@ -114,6 +150,7 @@ class MiniCPMOCode2Wav(nn.Module):
                 device=resolved_device,
                 dtype=torch_dtype,
                 n_timesteps=n_timesteps,
+                hift_weights_file=hift_weights_file,
             )
         self.token2wav.flow.decoder.estimator.enable_variable_length = (
             enable_flow_variable_length
@@ -137,26 +174,27 @@ class MiniCPMOCode2Wav(nn.Module):
         with self.device_context:
             device_module = torch.get_device_module(self.token2wav.device)
             self.decode_stream: torch.Stream = device_module.Stream(
-                priority=decode_stream_priority,
+                priority=current_platform.get_stream_priority(decode_stream_priority),
             )
             # note (zhaochenyang20): weights are published on the load stream.
             self.decode_stream.wait_stream(device_module.current_stream())
 
         if prompt_wav is None:
-            default_wav = os.path.join(model_dir, "assets", "HT_ref_audio.wav")
-            prompt_wav = default_wav if os.path.isfile(default_wav) else None
+            prompt_wav = default_reference_audio(model_dir)
         else:
             pass
         self.default_prompt_wav = prompt_wav
         self.prompt_cache_capacity = prompt_cache_capacity
         self.prompt_cache: OrderedDict[str, SpeakerPrompt] = OrderedDict()
         self.pending_references: dict[str, Future[SpeakerPrompt]] = {}
+        self.prepared_reference_keys: set[str] = set()
         self.reserved_reference_keys_by_request: dict[str, str] = {}
         self.reference_reservations: Counter[str] = Counter()
         self.reference_lock = threading.RLock()
         self.reference_executor = ThreadPoolExecutor(
             max_workers=reference_workers, thread_name_prefix="minicpmo-reference"
         )
+        register_stage_cache(self, "prompt_cache")
         self.sample_rate = OUTPUT_SAMPLE_RATE
         self.eval()
         if enable_dit_torch_compile:
@@ -193,6 +231,28 @@ class MiniCPMOCode2Wav(nn.Module):
                     warmup_prompt.prompt_token_lengths,
                     [warmup_prompt],
                 )
+        else:
+            pass
+        if enable_dit_torch_compile and enable_hift_torch_compile:
+            # note: with both compile switches on, the compiled DiT blocks feed the
+            # streaming chunk shapes to the compiled HiFT body as distinct mel
+            # signatures - steady 25-token windows, turn-final windows that also
+            # decode the lookahead, and the ragged fills a forced flush produces in
+            # between - and every new frame count costs a dynamo guard entry until
+            # the dimension is promoted to dynamic. The default cache limit of 8 is
+            # exhausted by that promotion sequence, which a fullgraph compile turns
+            # into a hard failure at the first ragged chunk. Eight times the default
+            # leaves headroom over the streaming shapes while still bounding runaway
+            # recompilation in a hard failure. The raise is process-wide and applies
+            # to every compiled function in this process, not only the speech stage;
+            # the single-compile paths never reach the default limit. torch.compile
+            # above has already loaded torch._dynamo; the aliased import binds a
+            # public name instead of a leading-underscore attribute access.
+            import torch._dynamo as torch_dynamo
+
+            torch_dynamo.config.cache_size_limit = max(
+                torch_dynamo.config.cache_size_limit, 64
+            )
         else:
             pass
         if enable_hift_torch_compile:
@@ -298,16 +358,21 @@ class MiniCPMOCode2Wav(nn.Module):
         return reference_key, resolved
 
     def submit_reference(
-        self, reference_key: str, reference: str | bytes
+        self,
+        reference_key: str,
+        reference: str | bytes,
+        features: SpeakerReferenceFeatures | None = None,
     ) -> Future[SpeakerPrompt]:
         """Start preparing one reference; the caller holds reference_lock."""
-        source = io.BytesIO(reference) if isinstance(reference, bytes) else reference
 
         def prepare_reference() -> SpeakerPrompt:
             device_module = torch.get_device_module(self.token2wav.device)
             # note (zhaochenyang20): cached prompts must share the decoder's stream.
             with device_module.stream(self.decode_stream):
-                return self.token2wav.prepare_prompt(source)
+                if features is None:
+                    return self.token2wav.prepare_prompt(reference)
+                else:
+                    return self.token2wav.prepare_prompt_from_features(features)
 
         future = self.reference_executor.submit(prepare_reference)
         self.pending_references[reference_key] = future
@@ -324,11 +389,18 @@ class MiniCPMOCode2Wav(nn.Module):
                 del self.pending_references[reference_key]
             else:
                 pass
-            if future.exception() is None:
+            if future.exception() is not None:
+                pass
+            elif (
+                reference_key in self.prepared_reference_keys
+                and reference_key not in self.reference_reservations
+            ):
+                # note (0xtoward): every request that asked for this clone is gone, so the
+                # prompt it waited for is dropped instead of kept for a later request.
+                self.prepared_reference_keys.discard(reference_key)
+            else:
                 self.prompt_cache[reference_key] = future.result()
                 self.prompt_cache.move_to_end(reference_key)
-            else:
-                pass
             self.evict_unreserved_references()
 
     def evict_unreserved_references(self) -> None:
@@ -346,17 +418,27 @@ class MiniCPMOCode2Wav(nn.Module):
             del self.prompt_cache[reference_key]
 
     def prefetch_reference(
-        self, request_id: str, reference: str | bytes | None
+        self,
+        request_id: str,
+        reference: str | bytes | None,
+        *,
+        features: SpeakerReferenceFeatures | None = None,
     ) -> None:
         """Start preparing a queued request's reference and pin it until release."""
         reference_key, resolved = self.resolve_reference_key(reference)
         with self.reference_lock:
             self.reserved_reference_keys_by_request[request_id] = reference_key
             self.reference_reservations[reference_key] += 1
+            if features is None:
+                pass
+            else:
+                # note (0xtoward): the reference stage caches a cloned voice, so this prompt
+                # is kept only while a request needs it and never held for a later one.
+                self.prepared_reference_keys.add(reference_key)
             if reference_key in self.prompt_cache:
                 self.prompt_cache.move_to_end(reference_key)
             elif reference_key not in self.pending_references:
-                self.submit_reference(reference_key, resolved)
+                self.submit_reference(reference_key, resolved, features)
             else:
                 pass
 
@@ -373,6 +455,15 @@ class MiniCPMOCode2Wav(nn.Module):
             self.reference_reservations[reference_key] -= 1
             if self.reference_reservations[reference_key] == 0:
                 del self.reference_reservations[reference_key]
+                if reference_key in self.prepared_reference_keys:
+                    self.prompt_cache.pop(reference_key, None)
+                    if reference_key in self.pending_references:
+                        # note (0xtoward): a prompt still being prepared is dropped on arrival.
+                        pass
+                    else:
+                        self.prepared_reference_keys.discard(reference_key)
+                else:
+                    pass
             else:
                 pass
             self.evict_unreserved_references()
@@ -413,6 +504,31 @@ class MiniCPMOCode2Wav(nn.Module):
             prompts_by_reference_key[reference_key]
             for reference_key in row_reference_keys
         ]
+
+    def can_clear(self) -> bool:
+        """Report whether cached prompts can be dropped without interrupting active work."""
+        with self.reference_lock:
+            return not (self.reference_reservations or self.pending_references)
+
+    def clear(self) -> bool:
+        """Drop cached prompts once queued requests and reference preparation release them."""
+        with self.reference_lock:
+            if self.reference_reservations or self.pending_references:
+                return False
+            else:
+                self.prompt_cache.clear()
+                return True
+
+    def cache_stats(self) -> StageCacheStats:
+        with self.reference_lock:
+            return {
+                "hits": None,
+                "misses": None,
+                "merged": None,
+                "evictions": None,
+                "entries": len(self.prompt_cache),
+                "bytes": None,
+            }
 
     def close_reference_pool(self) -> None:
         """Drain reference preparation and reject later submissions."""

@@ -2,6 +2,7 @@
 """The stages around the LM keep per-call codec state and hand the prompt on once."""
 
 import threading
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -9,8 +10,14 @@ import torch
 
 from sglang_omni.models.personaplex.architecture import SAMPLES_PER_FRAME
 from sglang_omni.models.personaplex.mimi_decode_graph import MimiDecodeSlots
-from sglang_omni.models.personaplex.payload_types import PersonaPlexState
+from sglang_omni.models.personaplex.payload_types import (
+    INPUT_END_FORMAT,
+    UNIT_FORMAT,
+    PersonaPlexState,
+)
 from sglang_omni.models.personaplex.session_hooks import (
+    AGENT_FRAMES,
+    PERSONAPLEX_REPLY,
     Code2WavHooks,
     MimiEncodeHooks,
     PreprocessingHooks,
@@ -106,6 +113,93 @@ def test_streaming_encode_matches_the_whole_recording(random_codec):
     assert torch.equal(torch.cat(streamed), whole)
 
 
+def test_a_moshi_call_encodes_from_its_second_frame(random_codec) -> None:
+    """Moshi skips a call's first frame and matches whole-waveform encoding from frame 1."""
+    frames = 3
+    waveform = torch.randn(frames * SAMPLES_PER_FRAME) * 0.3
+    after_first = random_codec.encode(waveform[SAMPLES_PER_FRAME:].view(1, 1, -1))
+    hooks = open_hooks(MimiEncodeHooks(random_codec, torch.device("cpu")))
+
+    streamed = []
+    for index in range(frames):
+        start = index * SAMPLES_PER_FRAME
+        state = PersonaPlexState(
+            waveform=waveform[start : start + SAMPLES_PER_FRAME], moshi=index == 0
+        )
+        unit_payload = payload(state)
+        hooks.append(unit(index), unit_payload, context([]))
+        streamed.append(PersonaPlexState.from_dict(unit_payload.data).user_codes)
+    hooks.close(CALL)
+
+    assert streamed[0].shape == (0, 8)
+    assert torch.equal(torch.cat(streamed), after_first[0].T)
+
+
+@pytest.mark.parametrize("is_last_unit_empty", [False, True])
+def test_overlapped_encode_emits_each_unit_and_sends_the_count_ahead(
+    random_codec, is_last_unit_empty: bool
+) -> None:
+    waveform = torch.randn(2 * SAMPLES_PER_FRAME) * 0.3
+    whole = random_codec.encode(waveform.view(1, 1, -1))[0].T
+    hooks = open_hooks(
+        MimiEncodeHooks(random_codec, torch.device("cpu"), overlaps_units=True)
+    )
+    chunks = [unit(0), unit(1, eos=not is_last_unit_empty)]
+    waveforms = list(waveform.split(SAMPLES_PER_FRAME))
+    if is_last_unit_empty:
+        chunks.append(TimedChunk("audio", 160.0, 0.0, 2, b"", "pcm16", eos=True))
+        waveforms.append(torch.zeros(0))
+    else:
+        pass
+    emitted: list[TimedChunk] = []
+    for chunk, unit_waveform in zip(chunks, waveforms, strict=True):
+        unit_payload = payload(PersonaPlexState(waveform=unit_waveform))
+        hooks.append(chunk, unit_payload, context(emitted))
+        assert unit_payload.data == {}
+    hooks.close(CALL)
+
+    assert [chunk.format for chunk in emitted] == [
+        UNIT_FORMAT,
+        UNIT_FORMAT,
+        INPUT_END_FORMAT,
+    ]
+    assert not any(chunk.eos for chunk in emitted)
+    assert emitted[-1].payload == {"unit_count": 2}
+    codes = [
+        PersonaPlexState.from_dict(chunk.payload).user_codes for chunk in emitted[:2]
+    ]
+    assert torch.equal(torch.cat(codes), whole)
+
+
+@pytest.mark.parametrize("units_before_input_end", [0, 1, 3])
+def test_overlapped_decode_ends_once_after_the_last_unit(
+    random_codec, units_before_input_end: int
+) -> None:
+    codes = torch.randint(0, 2048, (3, 8))
+    whole = random_codec.decode(codes.T[None])[0, 0]
+    chunks = [
+        replace(
+            unit(index),
+            payload=PersonaPlexState(codes=codes[index : index + 1]).to_dict(),
+            format=UNIT_FORMAT,
+        )
+        for index in range(3)
+    ]
+    input_end = replace(unit(3), payload={"unit_count": 3}, format=INPUT_END_FORMAT)
+    chunks.insert(units_before_input_end, input_end)
+    hooks = open_hooks(Code2WavHooks(decode_slots(random_codec, 1)))
+    emitted: list[TimedChunk] = []
+    for chunk in chunks:
+        hooks.append_batch(
+            [SessionAppend(chunk=chunk, payload=payload(), context=context(emitted))]
+        )
+
+    assert [chunk.eos for chunk in emitted] == [False, False, False, True]
+    pcm = b"".join(chunk.payload["pcm"] for chunk in emitted)
+    spoken = pcm16_to_waveform(unit(0, pcm))
+    torch.testing.assert_close(spoken, whole.clamp(-1, 1), atol=1e-3, rtol=0)
+
+
 def decode_slots(codec, num_slots: int) -> MimiDecodeSlots:
     return MimiDecodeSlots(
         codec,
@@ -166,6 +260,43 @@ def test_code2wav_decodes_sessions_together_and_emits_each_unit_once(random_code
             widths[0],
             sum(widths[:2]),
         ]
+
+
+def test_relayed_agent_frames_carry_each_frames_tokens_and_audio_energy(random_codec):
+    hooks = open_hooks(
+        Code2WavHooks(decode_slots(random_codec, 1), relays_agent_frames=True)
+    )
+    codes = torch.randint(0, 2048, (3, 8))
+    emitted: list[TimedChunk] = []
+    for index, (start, end) in enumerate([(0, 2), (2, 3)]):
+        state = PersonaPlexState(
+            codes=codes[start:end], text_ids=list(range(start, end)), text="w"
+        )
+        hooks.append_batch(
+            [
+                SessionAppend(
+                    chunk=unit(index), payload=payload(state), context=context(emitted)
+                )
+            ]
+        )
+
+    relayed = [chunk for chunk in emitted if chunk.format == AGENT_FRAMES]
+    assert [chunk.format for chunk in emitted] == [
+        PERSONAPLEX_REPLY,
+        AGENT_FRAMES,
+    ] * 2
+    assert [(chunk.t_start_ms, chunk.duration_ms) for chunk in relayed] == [
+        (0.0, 160.0),
+        (160.0, 80.0),
+    ]
+    assert [chunk.payload["text_ids"] for chunk in relayed] == [[0, 1], [2]]
+    assert [chunk.payload["audio_codes"] for chunk in relayed] == [
+        codes[:2].tolist(),
+        codes[2:].tolist(),
+    ]
+    whole = random_codec.decode(codes.T[None])[0, 0].view(3, SAMPLES_PER_FRAME)
+    energies = [energy for chunk in relayed for energy in chunk.payload["audio_energy"]]
+    assert np.allclose(energies, (whole**2).sum(dim=1).tolist(), rtol=1e-3)
 
 
 def test_an_empty_end_of_input_emits_only_the_end(random_codec):

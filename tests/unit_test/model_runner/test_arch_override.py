@@ -75,3 +75,10 @@ def test_talker_pool_is_sized_from_the_talker_layers() -> None:
     ModelWorker.apply_arch_override(config, "Qwen3OmniTalker")
     assert pool_layers(config) == 20
     assert config.num_key_value_heads == 2
+
+
+def test_talker_engine_reads_the_codec_vocabulary() -> None:
+    """The talker engine's vocabulary is the codec vocabulary before any warmup forward draws token ids from it."""
+    config = qwen3_omni_engine_config()
+    ModelWorker.apply_arch_override(config, "Qwen3OmniTalker")
+    assert config.vocab_size == 3072

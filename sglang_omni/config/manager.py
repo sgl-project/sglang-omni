@@ -1,3 +1,4 @@
+import importlib
 import os
 from collections.abc import Iterable, Mapping
 
@@ -12,6 +13,9 @@ from sglang_omni.utils import (
     architecture_from_hf_config,
     try_resolve_arch_from_auk_layout,
     try_resolve_arch_from_cosyvoice3_layout,
+    try_resolve_arch_from_irodori_layout,
+    try_resolve_arch_from_magenta_rt3_layout,
+    try_resolve_arch_from_miburi_layout,
     try_resolve_arch_from_mistral_config,
     try_resolve_arch_from_nemo_config,
     try_resolve_arch_from_personaplex_layout,
@@ -19,7 +23,10 @@ from sglang_omni.utils import (
     try_resolve_arch_from_zonos3_layout,
     try_resolve_ming3_dense_tts,
 )
-from sglang_omni.utils.hf import try_resolve_arch_from_stable_audio3_layout
+from sglang_omni.utils.hf import (
+    is_index_translate_omni,
+    try_resolve_arch_from_stable_audio3_layout,
+)
 
 
 def resolve_config_cls_for_model_path(model_path: str):
@@ -40,6 +47,11 @@ def resolve_config_cls_for_model_path(model_path: str):
         pass
     hf_kwargs = {"revision": revision} if revision else {}
     hf_config = None
+    try:
+        # note (panxyz123): SGLang registers its HF config classes with AutoConfig when this module is imported. Import it only here: SGLang is not installed on every platform, and a config file launch never reads the architecture.
+        importlib.import_module("sglang.srt.configs")
+    except ImportError:
+        pass
     try:
         # Checkpoints with custom code fall through to the config.json readers below, so transformers never prompts.
         hf_config = AutoConfig.from_pretrained(
@@ -78,6 +90,18 @@ def resolve_config_cls_for_model_path(model_path: str):
     else:
         pass
     if arch is None:
+        arch = try_resolve_arch_from_miburi_layout(repo_id, revision=revision)
+    else:
+        pass
+    if arch is None:
+        arch = try_resolve_arch_from_magenta_rt3_layout(repo_id, revision=revision)
+    else:
+        pass
+    if arch is None:
+        arch = try_resolve_arch_from_irodori_layout(repo_id, revision=revision)
+    else:
+        pass
+    if arch is None:
         arch = try_resolve_arch_from_stable_audio3_layout(repo_id, revision=revision)
     else:
         pass
@@ -86,6 +110,14 @@ def resolve_config_cls_for_model_path(model_path: str):
         raise ValueError(
             f"Could not resolve model architecture for {model_path!r}{hint}"
         )
+    else:
+        pass
+    if arch in (
+        "Qwen3OmniMoeForConditionalGeneration",
+        "Qwen3_5ForConditionalGeneration",
+        "Qwen3_5MoeForConditionalGeneration",
+    ) and is_index_translate_omni(repo_id, revision):
+        return PIPELINE_CONFIG_REGISTRY.get_config("IndexTranslateOmni")
     else:
         pass
     return PIPELINE_CONFIG_REGISTRY.get_config(arch)
@@ -111,7 +143,7 @@ class ConfigManager:
         )
 
     def parse_extra_args(self, args: list[str]) -> list[tuple[str, str]]:
-        """Parse the CLI arguments into ordered ``(key, value)`` pairs.
+        """Parse the CLI arguments into ordered (key, value) pairs.
 
         Pairs, not a mapping: a flag written twice must survive parsing so the
         resolver can rule on it -- two equal values are harmless, two
@@ -172,8 +204,6 @@ class ConfigManager:
     @staticmethod
     def from_model_path(model_path: str, variant: str | None = None) -> "ConfigManager":
         """Load config from model path, optionally selecting a variant."""
-        import importlib
-
         config_cls = resolve_config_cls_for_model_path(model_path)
 
         if variant:
@@ -212,7 +242,7 @@ def normalize_flag_key(key: str) -> str:
     """Strip the leading dashes and normalize the flag's first segment.
 
     Only the first dotted segment gets its dashes rewritten to underscores:
-    later segments can be document keys -- ``--stages.thinker.env.MY-FLAG``
+    later segments can be document keys -- --stages.thinker.env.MY-FLAG
     names an env var whose spelling must survive verbatim.
     """
     key = key.lstrip("-")

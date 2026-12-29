@@ -33,11 +33,10 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "notice": {
-      "text": "语言模型出错了，已插入识别原文。",
+      "text": "语言模型出错了，已插入识别原文",
       "tone": "warning"
     }
   },
@@ -45,10 +44,11 @@
     "overlay": {
       "position": "bottom",
       "opacity": 0.8,
-      "radius": 24,
+      "radius": 16,
       "margin": 96,
       "show_time": false,
-      "live_lines": true
+      "live_lines": false,
+      "reading_font": "Charter, Songti SC"
     }
   }
 }

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import torch
-from sglang.srt.utils.common import get_available_gpu_memory
+from sglang.srt.utils import get_available_gpu_memory
 from transformers import T5GemmaEncoderModel
 
 from sglang_omni.models.stable_audio3.dit import (

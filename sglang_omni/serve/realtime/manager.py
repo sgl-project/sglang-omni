@@ -115,16 +115,25 @@ class RealtimeSessionManager:
                 self.deployment.limits,
             )
             session = SharedRealtimeSession(websocket, runtime)
+            session.release_slot = lambda session_id=session.session_id: self.release(
+                session_id
+            )
         self.sessions[session.session_id] = session
         logger.info(
             f"Realtime session opened: {session.session_id} intent={normalized_intent}"
         )
         return session
 
+    def release(self, session_id: str) -> None:
+        """Free a session's slot before its terminal event reaches the client."""
+        self.sessions.pop(session_id, None)
+
     async def close(self, session_id: str) -> None:
-        session = self.sessions[session_id]
-        await session.teardown()
-        del self.sessions[session_id]
+        session = self.sessions.pop(session_id, None)
+        if session is not None:
+            await session.teardown()
+        else:
+            pass
         logger.info(f"Realtime session closed: {session_id}")
 
     def active_sessions(self) -> list[str]:

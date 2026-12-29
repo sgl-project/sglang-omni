@@ -21,33 +21,51 @@ import (
 var slack = proto.App{PID: 812, BundleID: "com.tinyspeck.slackmacgap", Name: "Slack"}
 
 type harness struct {
-	t     *testing.T
+	t     testing.TB
 	m     *Manager
 	audio *fakeAudio
 	text  *fakeText
 	hist  *memHistory
 	rec   *recorder
 
-	mu         sync.Mutex
-	asr        asr.Provider
-	llm        LLM
-	fallback   LLM // Translate's fallback model (nil: none)
-	resolveErr error
+	mu          sync.Mutex
+	asr         asr.Provider
+	llm         LLM
+	resolveGate <-chan struct{}
+	fallback    LLM // Translate's fallback model (nil: none)
+	resolveErr  error
 	// speech is Resolve's speech argument, call by call.
 	speech []bool
 	logs   []string
 	// vadModel is the voice activity model the services have (nil: none).
 	vadModel vad.Model
+	// remote: the language model's requests run side by side (Model.Remote).
+	remote bool
 }
 
-func newHarness(t *testing.T, prov asr.Provider, model LLM, cfgFn func(*Config, *settings.Settings)) *harness {
+func newHarness(t testing.TB, prov asr.Provider, model LLM, cfgFn func(*Config, *settings.Settings)) *harness {
 	h := &harness{t: t, audio: newFakeAudio(), text: &fakeText{focus: proto.FocusResult{PID: 812, Role: "AXTextArea", Editable: true}},
 		hist: &memHistory{dir: t.TempDir()}, rec: newRecorder(), asr: prov, llm: model}
+	if streamer, ok := prov.(*fakeStreamer); ok {
+		streamer.ensureSignals()
+	}
+	if llm, ok := model.(*fakeLLM); ok {
+		llm.ensureSignals()
+	}
 	s := settings.Defaults()
 	s.Dictionary.Enabled = true
+	// One request per Rewrite in most tests; the polish pass's own tests turn it on.
+	s.Features.Rewrite.PolishInstruction = false
 	cfg := Config{
 		Audio: h.audio, Text: h.text, History: h.hist,
 		Resolve: func(ctx context.Context, kind Kind, _ settings.Settings, speech bool) (Services, error) {
+			if h.resolveGate != nil {
+				select {
+				case <-h.resolveGate:
+				case <-ctx.Done():
+					return Services{}, ctx.Err()
+				}
+			}
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			h.speech = append(h.speech, speech)
@@ -59,7 +77,7 @@ func newHarness(t *testing.T, prov asr.Provider, model LLM, cfgFn func(*Config, 
 				svc = Services{ASR: h.asr, ASRInfo: Model{ID: "doubao", Name: "Doubao", Model: "seed"}, VAD: h.vadModel}
 			}
 			if h.llm != nil {
-				svc.LLM, svc.LLMInfo = h.llm, Model{ID: "deepseek", Name: "DeepSeek", Model: "deepseek-chat"}
+				svc.LLM, svc.LLMInfo = h.llm, Model{ID: "deepseek", Name: "DeepSeek", Model: "deepseek-chat", Remote: h.remote}
 			}
 			if h.fallback != nil {
 				svc.Fallback, svc.FallbackInfo = h.fallback, Model{ID: "ollama", Name: "Ollama", Model: "qwen3"}
@@ -177,7 +195,7 @@ func TestPipeline(t *testing.T) {
 		{"stream, llm fails", true, &fakeLLM{err: errors.New("503")}, true, true, "hello VoxtNew", "recording recognizing composing delivering done", ProblemLLM, false},
 		{"file, llm times out", false, &fakeLLM{hang: true}, true, true, "hello VoxtNew", "recording recognizing composing delivering done", ProblemLLM, false},
 		{"stream, not writable", true, &fakeLLM{text: "Hello."}, true, false, "Hello.", "recording recognizing composing delivering done", "", true},
-		{"file, llm says nothing", false, &fakeLLM{text: "  "}, true, true, "", "recording recognizing composing done", ProblemNoSpeech, false},
+		{"file, llm says nothing", false, &fakeLLM{text: "  "}, true, true, "", "recording recognizing composing done", ProblemNoWords, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var prov asr.Provider = &fakeFile{text: " hello aura link "}
@@ -220,7 +238,7 @@ func TestPipeline(t *testing.T) {
 					t.Errorf("pasted %q, %+v", pastes, end)
 				}
 			case tc.card:
-				if len(pastes) != 0 || end.Card || end.Inserted || end.Delivery != deliver.ReasonNotEditable {
+				if len(pastes) != 0 || !end.Card || end.Inserted || end.Delivery != deliver.ReasonNotEditable {
 					t.Errorf("card: pasted %q, %+v", pastes, end)
 				}
 			default:
@@ -269,7 +287,7 @@ func TestPipeline(t *testing.T) {
 			e := entries[0]
 			wantDelivery := "insert"
 			if tc.card {
-				wantDelivery = "" // card off: not inserted, the app copies it
+				wantDelivery = "card"
 			}
 			if e.ID != id || e.Kind != store.KindTranscribe || e.Status != store.StatusDone || e.RawText != "hello aura link" || e.Result != tc.result ||
 				e.AppBundle != slack.BundleID || e.AppName != "Slack" || e.ASRProvider != "doubao" || e.Delivery != wantDelivery || e.Audio != "" {
@@ -371,7 +389,7 @@ func TestFailures(t *testing.T) {
 		{"stream times out", &fakeStreamer{silent: true, hang: true}, func(h *harness) { h.m.cfg.ASRTimeout, h.m.cfg.ASRPerSecond = 100*time.Millisecond, time.Nanosecond }, true, ProblemASR, true},
 		{"upload times out", &fakeFile{hang: true}, func(h *harness) { h.m.cfg.ASRTimeout, h.m.cfg.ASRPerSecond = 100*time.Millisecond, time.Nanosecond }, true, ProblemASR, true},
 		{"upload refused", &fakeFile{err: &asr.Error{Kind: asr.KindQuota, Detail: "429"}}, nil, true, ProblemASR, true},
-		{"nothing said", &fakeFile{text: "  "}, nil, true, ProblemNoSpeech, true},
+		{"nothing said", &fakeFile{text: "  "}, nil, true, ProblemNoWords, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.prov, &fakeLLM{text: "x"}, nil)
@@ -384,7 +402,7 @@ func TestFailures(t *testing.T) {
 			}
 			end := h.rec.wait(t)
 			want := Failed
-			if tc.problem == ProblemNoSpeech {
+			if tc.problem == ProblemNoWords {
 				want = Done
 			}
 			if end.State != want || end.Problem == nil || end.Problem.Code != tc.problem {
@@ -401,7 +419,7 @@ func TestFailures(t *testing.T) {
 			}
 			if e := h.hist.all(); (len(e) == 1) != tc.kept {
 				t.Errorf("kept %+v", e)
-			} else if tc.kept && tc.problem != ProblemNoSpeech && (e[0].Status != store.StatusFailed || e[0].Error == "") {
+			} else if tc.kept && tc.problem != ProblemNoWords && (e[0].Status != store.StatusFailed || e[0].Error == "") {
 				t.Errorf("entry %+v", e[0])
 			}
 			if h.audio.recorded() > 0 {
@@ -532,6 +550,11 @@ func TestBusyTryShortAndMore(t *testing.T) {
 		if len(p) != 1 || p[0].MaxSeconds != 0 {
 			t.Errorf("params %+v", p)
 		}
+		// A dictation asks the helper to keep a Bluetooth headset's input
+		// running for 20 s after it, so that the next one starts with sound.
+		if len(p) == 1 && p[0].HoldSeconds != 20 {
+			t.Errorf("holdSeconds %v, want 20", p[0].HoldSeconds)
+		}
 	})
 	t.Run("a stop that does not stop", func(t *testing.T) {
 		h := newHarness(t, &fakeFile{text: "x"}, nil, nil)
@@ -565,10 +588,15 @@ func TestBusyTryShortAndMore(t *testing.T) {
 		h := newHarness(t, &fakeFile{text: "x"}, nil, nil)
 		id := h.start()
 		h.speak(id, 30)
-		h.rec.wait(t)
+		end := h.rec.wait(t)
 		s := h.rec.waitFor(t, "levels", func(s Snapshot) bool { return len(s.Levels) == Bars })
 		if s.Levels[0] < 0.6 || s.Levels[0] > 0.7 || s.Device != "MacBook Air Microphone" {
 			t.Errorf("levels %v device %q", s.Levels, s.Device)
+		}
+		// Every level counts, past the Bars kept: the waveform tells the
+		// new ones by it (layout.WavePlay).
+		if sent := h.audio.recorded(); end.LevelCount != sent || len(end.Levels) != Bars {
+			t.Errorf("%d levels counted, %d kept; sent %d", end.LevelCount, len(end.Levels), sent)
 		}
 	})
 }
@@ -584,15 +612,28 @@ func TestLevel(t *testing.T) {
 func TestElapsed(t *testing.T) {
 	t0 := time.Unix(100, 0)
 	s := Snapshot{}
-	if s.Elapsed(t0) != 0 {
+	if s.Elapsed(t0) != 0 || s.CapturedElapsed(t0) != 0 {
 		t.Error("not heard")
 	}
 	s.HeardAt = t0
 	if s.Elapsed(t0.Add(time.Second)) != time.Second {
 		t.Error("running")
 	}
+	if s.CapturedElapsed(t0.Add(time.Second)) != time.Second {
+		t.Error("captured fallback to HeardAt")
+	}
+	s.CapturedAt = t0.Add(-2 * time.Second)
+	if s.Elapsed(t0.Add(time.Second)) != time.Second {
+		t.Error("Elapsed ignores CapturedAt")
+	}
+	if s.CapturedElapsed(t0.Add(time.Second)) != 3*time.Second {
+		t.Error("CapturedElapsed counts from CapturedAt")
+	}
 	s.StoppedAt = t0.Add(2 * time.Second)
 	if s.Elapsed(t0.Add(time.Minute)) != 2*time.Second {
 		t.Error("stopped")
+	}
+	if s.CapturedElapsed(t0.Add(time.Minute)) != 4*time.Second {
+		t.Error("captured stopped")
 	}
 }

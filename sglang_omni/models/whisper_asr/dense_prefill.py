@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 class DensePrefillGraph:
     graph: torch.cuda.CUDAGraph
     logits: torch.Tensor
+    # One score row per request, from its first prompt position, which holds <|startoftranscript|> in every prompt this runner replays.
+    start_of_transcript_scores: torch.Tensor | None
 
 
 class WhisperDensePrefillRunner:
@@ -141,7 +143,9 @@ class WhisperDensePrefillRunner:
         normed = layer.final_layer_norm(hidden_states)
         return residual + layer.fc2(layer.activation_fn(layer.fc1(normed)))
 
-    def forward_static(self, request_count: int, prompt_length: int) -> torch.Tensor:
+    def forward_static(
+        self, request_count: int, prompt_length: int
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         prompt_tokens = request_count * prompt_length
         encoder_tokens = request_count * self.encoder_token_count
         hidden_states = self.decoder.embed_input_ids(
@@ -159,11 +163,16 @@ class WhisperDensePrefillRunner:
                 prompt_cache_loc=prompt_cache_loc,
                 encoder_cache_loc=encoder_cache_loc,
             )
-        hidden_states = self.decoder.layer_norm(hidden_states)
-        last_hidden_states = hidden_states.view(
+        hidden_states = self.decoder.layer_norm(hidden_states).view(
             request_count, prompt_length, self.hidden_size
-        )[:, -1]
-        return torch.matmul(last_hidden_states, self.model.lm_head.weight.T).float()
+        )
+        logits = torch.matmul(hidden_states[:, -1], self.model.lm_head.weight.T).float()
+        if self.model.start_of_transcript is None:
+            return logits, None
+        else:
+            return logits, self.model.start_of_transcript.score(
+                hidden_states[:, 0], self.model.lm_head.weight
+            )
 
     @torch.inference_mode()
     def capture(self) -> None:
@@ -182,9 +191,13 @@ class WhisperDensePrefillRunner:
                 torch.cuda.current_stream(self.device).wait_stream(stream)
                 graph = torch.cuda.CUDAGraph()
                 with torch.cuda.graph(graph, pool=memory_pool, stream=stream):
-                    logits = self.forward_static(request_count, prompt_length)
+                    logits, start_of_transcript_scores = self.forward_static(
+                        request_count, prompt_length
+                    )
                 self.graphs[(request_count, prompt_length)] = DensePrefillGraph(
-                    graph=graph, logits=logits
+                    graph=graph,
+                    logits=logits,
+                    start_of_transcript_scores=start_of_transcript_scores,
                 )
         torch.cuda.synchronize(self.device)
         logger.info(
@@ -221,11 +234,19 @@ class WhisperDensePrefillRunner:
         else:
             pass
         prompt_length = int(extend_lengths[0])
+        start_of_transcript = self.model.start_of_transcript
         if (
             prompt_length not in self.prompt_lengths
             or any(int(length) != prompt_length for length in extend_lengths)
             or (request_count, prompt_length) not in self.graphs
         ):
+            return None
+        elif start_of_transcript is not None and start_of_transcript.extend_rows(
+            forward_batch
+        ).hidden_rows != [
+            request_row * prompt_length for request_row in range(request_count)
+        ]:
+            # The graph scores each request's first prompt position, so a request whose <|startoftranscript|> sits elsewhere takes the eager path.
             return None
         else:
             return prompt_length
@@ -256,6 +277,14 @@ class WhisperDensePrefillRunner:
         else:
             pass
         captured.graph.replay()
+        start_of_transcript = self.model.start_of_transcript
+        if start_of_transcript is not None:
+            start_of_transcript.record(
+                start_of_transcript.extend_rows(forward_batch).prompt_keys,
+                captured.start_of_transcript_scores,
+            )
+        else:
+            pass
         return LogitsProcessorOutput(next_token_logits=captured.logits.clone())
 
 

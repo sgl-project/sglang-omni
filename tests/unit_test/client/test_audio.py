@@ -3,6 +3,7 @@ import io
 import shutil
 import struct
 import sys
+import wave
 from typing import Literal
 from unittest.mock import Mock
 
@@ -407,6 +408,42 @@ def test_output_resampling_rejects_empty_result() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("sample_count", "channels", "speed", "output_sample_rate"),
+    [
+        (0, 1, 1.0, None),
+        (0, 1, 0.5, None),
+        (0, 1, 2.0, None),
+        (7, 1, 1.5, 16000),
+        (2400, 2, 2.0, 16000),
+    ],
+)
+def test_speech_duration_matches_output_waveform(
+    sample_count: int,
+    channels: int,
+    speed: float,
+    output_sample_rate: int | None,
+) -> None:
+    """Empty audio had nonzero duration or failed during speed adjustment; resampling rounding was ignored."""
+    waveform = np.zeros(
+        (channels, sample_count) if channels > 1 else sample_count, dtype=np.float32
+    )
+    result = asyncio.run(
+        FixedSpeechClient(waveform).speech(
+            GenerateRequest(prompt="Hello."),
+            request_id="duration",
+            response_format="wav",
+            speed=speed,
+            output_sample_rate=output_sample_rate,
+        )
+    )
+    with wave.open(io.BytesIO(result.audio_bytes)) as encoded_waveform:
+        assert encoded_waveform.getnchannels() == channels
+        assert result.duration_seconds == pytest.approx(
+            encoded_waveform.getnframes() / encoded_waveform.getframerate()
+        )
+
+
 def test_speech_rejects_unsupported_output_rate_before_generation() -> None:
     """An unsupported rate must not submit a direct Python synthesis request."""
     speech_client = FixedSpeechClient(np.zeros(2400, dtype=np.float32))
@@ -486,3 +523,13 @@ def test_speech_sample_rate_metadata_matches_encoded_audio(
     expected_format = "wav" if encoding_backend == "wav" else response_format
     assert result.format == expected_format
     assert result.mime_type == FORMAT_MIME_TYPES[expected_format]
+
+
+def test_wav_from_pcm16_preserves_interleaved_samples() -> None:
+    pcm = struct.pack("<hhhh", -32768, 32767, 0, 1)
+    encoded = client_audio.wav_from_pcm16(pcm, 44100, 2)
+    with wave.open(io.BytesIO(encoded), "rb") as stream:
+        assert stream.getnchannels() == 2
+        assert stream.getframerate() == 44100
+        assert stream.getnframes() == 2
+        assert stream.readframes(2) == pcm

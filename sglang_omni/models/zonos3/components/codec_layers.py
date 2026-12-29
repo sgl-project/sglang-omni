@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import math
 
 import torch
@@ -78,20 +79,48 @@ def patch_up(hidden_states: torch.Tensor, patch_size: int) -> torch.Tensor:
     )
 
 
+# Input window values one resampling matmul copies out: 64 MiB of float32.
+RESAMPLE_BLOCK_VALUES = 1 << 24
+
+
+@functools.lru_cache(maxsize=16)
+def phase_matrix_on(kernel: torch.Tensor, device: torch.device) -> torch.Tensor:
+    """Reuse the fixed resampling kernel as a [taps, phases] device matrix."""
+    return kernel[:, 0].T.contiguous().to(device)
+
+
 def sinc_resample(
     waveform: torch.Tensor,
     kernel: torch.Tensor,
     input_ratio: int,
     output_ratio: int,
 ) -> torch.Tensor:
-    """Polyphase resample (B, samples) by output_ratio / input_ratio with a fixed sinc kernel."""
+    """Polyphase resample (B, samples) by output_ratio / input_ratio with a fixed float32 CPU sinc kernel.
+
+    On CUDA the strided convolution is a float32 matmul of the input windows against the kernel's phases, copied there once: no cuDNN plan per input length, and no TF32 while torch's float32 matmul precision is the default "highest".
+    """
     batch, sample_count = waveform.shape
-    kernel_half_width = (kernel.shape[-1] - input_ratio) // 2
+    tap_count = kernel.shape[-1]
+    kernel_half_width = (tap_count - input_ratio) // 2
     padded = F.pad(
         waveform[:, None], (kernel_half_width, kernel_half_width + input_ratio)
     )
-    phases = F.conv1d(padded, kernel, stride=input_ratio)
-    resampled = phases.transpose(1, 2).reshape(batch, -1)
+    if waveform.is_cuda:
+        phase_matrix = phase_matrix_on(kernel, waveform.device)
+        windows = padded[:, 0].unfold(-1, tap_count, input_ratio)
+        # The matmul copies its overlapping windows out, up to tap_count values per input sample, so a long clip goes in blocks.
+        resampled = torch.cat(
+            [
+                block @ phase_matrix
+                for block in windows.split(
+                    RESAMPLE_BLOCK_VALUES // (batch * tap_count), dim=1
+                )
+            ],
+            dim=1,
+        ).reshape(batch, -1)
+    else:
+        phases = F.conv1d(padded, kernel, stride=input_ratio)
+        resampled = phases.transpose(1, 2).reshape(batch, -1)
     return resampled[:, : math.ceil(output_ratio * sample_count / input_ratio)]
 
 
@@ -114,6 +143,25 @@ class CausalConv1d(nn.Conv1d):
         )
 
 
+class TensorCoreLinear(nn.Linear):
+    """nn.Linear on (B, T, C) states whose float32 weights run on CUDA's tensor cores."""
+
+    def forward(self, states: torch.Tensor) -> torch.Tensor:
+        if states.is_cuda and self.weight.dtype == torch.float32:
+            # note (XXXXRT666): torch's float32 matmul stays off the tensor cores unless a process-wide switch allows TF32, while cuDNN convolutions use it by default. As 1 x 1 convolutions in channels-last memory the iSTFT head's projections of four 5.3 s clips took 0.27 ms instead of 0.78 ms on one H100, 71 dB from float32.
+            return (
+                F.conv2d(
+                    states.transpose(1, 2).unsqueeze(2),
+                    self.weight[:, :, None, None],
+                    self.bias,
+                )
+                .squeeze(2)
+                .transpose(1, 2)
+            )
+        else:
+            return super().forward(states)
+
+
 class ConvNeXtBlock(nn.Module):
     """Causal ConvNeXt block on (B, C, T) without layer scale."""
 
@@ -123,8 +171,8 @@ class ConvNeXtBlock(nn.Module):
             channels, channels, CONVNEXT_KERNEL_SIZE, groups=channels
         )
         self.norm = nn.LayerNorm(channels, eps=CONVNEXT_LAYER_NORM_EPSILON)
-        self.pwconv1 = nn.Linear(channels, hidden_channels)
-        self.pwconv2 = nn.Linear(hidden_channels, channels)
+        self.pwconv1 = TensorCoreLinear(channels, hidden_channels)
+        self.pwconv2 = TensorCoreLinear(hidden_channels, channels)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         return self.add_pointwise(hidden_states, self.dwconv(hidden_states))

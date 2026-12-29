@@ -7,6 +7,7 @@ package uitext
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -17,8 +18,8 @@ import (
 
 // ---- Text of shortcuts and their problems ----
 
-// HotkeyText shows keys as macOS writes them: "fn ⇧", "Right ⌘",
-// "⌃⌥Space", "⌃⌘V". Keys that do not parse show as written.
+// HotkeyText shows keys as the current OS writes them: macOS glyphs, or
+// Ctrl, Alt, Shift and Win on Windows. Keys that do not parse show as written.
 func HotkeyText(keys string) string {
 	return HotkeyTextFor(i18n.CurrentTranslator(), keys)
 }
@@ -28,7 +29,36 @@ func HotkeyTextFor(translator *i18n.Translator, keys string) string {
 	if err != nil {
 		return strings.TrimSpace(keys)
 	}
+	parts := hotkeyParts(translator, c)
+	// Glyphs run together, and a key's name follows them (⌃⌥⇧⌘V,
+	// ⌥Space, as macOS writes them); other words keep a space around them
+	// (fn F5, Right ⌘, ⌥ Mouse button 4).
+	var b strings.Builder
+	for i, p := range parts {
+		key := i == len(parts)-1 && c.Key != "" && !c.Mouse()
+		if i > 0 && (len([]rune(p)) > 1 && !key || len([]rune(parts[i-1])) > 1) {
+			b.WriteString(" ")
+		}
+		b.WriteString(p)
+	}
+	return b.String()
+}
+
+// HotkeyParts are a shortcut's keys one by one, a side with its key
+// (Right ⌥), the modifiers in macOS's order.
+func HotkeyParts(keys string) []string {
+	c, err := hotkey.Parse(keys)
+	if err != nil {
+		return strings.Fields(keys)
+	}
+	return hotkeyParts(i18n.CurrentTranslator(), c)
+}
+
+func hotkeyParts(translator *i18n.Translator, c hotkey.Chord) []string {
 	glyph := map[string]string{proto.ModControl: "⌃", proto.ModOption: "⌥", proto.ModShift: "⇧", proto.ModCommand: "⌘"}
+	if runtime.GOOS == "windows" {
+		glyph = map[string]string{proto.ModControl: "Ctrl", proto.ModOption: "Alt", proto.ModShift: "Shift", proto.ModCommand: "Win"}
+	}
 	var parts []string
 	if _, ok := c.Mods[proto.ModFn]; ok {
 		parts = append(parts, "fn")
@@ -50,18 +80,7 @@ func HotkeyTextFor(translator *i18n.Translator, keys string) string {
 	if c.Key != "" {
 		parts = append(parts, keyGlyphFor(translator, c.Key))
 	}
-	// Glyphs run together, and a key's name follows them (⌃⌥⇧⌘V,
-	// ⌥Space, as macOS writes them); other words keep a space around them
-	// (fn F5, Right ⌘, ⌥ Mouse button 4).
-	var b strings.Builder
-	for i, p := range parts {
-		key := i == len(parts)-1 && c.Key != "" && !c.Mouse()
-		if i > 0 && (len([]rune(p)) > 1 && !key || len([]rune(parts[i-1])) > 1) {
-			b.WriteString(" ")
-		}
-		b.WriteString(p)
-	}
-	return b.String()
+	return parts
 }
 
 // keyGlyphFor is a key as macOS shows it; the keys whose glyphs few people
@@ -105,27 +124,55 @@ func keyGlyphFor(translator *i18n.Translator, k string) string {
 	return k
 }
 
-// ParseErrorText says why typed keys do not parse.
-func ParseErrorText(err error) string {
-	return ParseErrorTextFor(i18n.CurrentTranslator(), err)
+// SystemName is the operating system's name in user-facing guidance.
+func SystemName() string {
+	if runtime.GOOS == "windows" {
+		return i18n.T("Windows")
+	}
+	return "macOS" // a brand name, not translated (the catalog's is for the sounds source)
 }
 
+// ParseErrorTextFor says why typed keys do not parse.
 func ParseErrorTextFor(translator *i18n.Translator, err error) string {
 	switch {
 	case err == nil:
 		return ""
 	case errors.Is(err, hotkey.ErrEmpty), errors.Is(err, hotkey.ErrNoModifier):
-		return translator.T("Type the keys, as in Control+Option+Space.")
+		return i18n.PlatformFor(translator, "Type the keys, as in Control+Option+Space.", "Type the keys, as in Ctrl+Alt+Space.")
 	case errors.Is(err, hotkey.ErrTwoKeys):
 		return translator.T("Only one key besides the modifiers.")
 	case errors.Is(err, hotkey.ErrFnSide):
 		return translator.T("fn has no left or right side.")
 	}
-	return translator.T("Unknown key. Type the modifiers first, then one key, as in Fn, RightCommand, Control+Option+Space or Fn+F5.")
+	return i18n.PlatformFor(translator, "Unknown key. Type the modifiers first, then one key, as in Fn, RightCommand, Control+Option+Space or Fn+F5.", "Unknown key. Type the modifiers first, then one key, as in RightAlt, Ctrl+Alt+Space or Ctrl+F5.")
 }
 
-// systemShortcutNameFor names what macOS uses keys for.
+// systemShortcutNameFor names what the system uses keys for.
 func systemShortcutNameFor(translator *i18n.Translator, sys string) string {
+	return systemShortcutNameOn(runtime.GOOS, translator, sys)
+}
+
+// systemShortcutNameOn is systemShortcutNameFor with goos's names: the
+// codes are macOS's, and on Windows they stand for its shortcuts of the
+// same kind (hotkey.windowsChords).
+func systemShortcutNameOn(goos string, translator *i18n.Translator, sys string) string {
+	if goos == "windows" {
+		switch sys {
+		case hotkey.SystemSpotlight:
+			return translator.T("Windows search")
+		case hotkey.SystemFinderSearch:
+			return translator.T("File Explorer")
+		case hotkey.SystemInputSource:
+			return translator.T("switching the input language")
+		case hotkey.SystemAppSwitcher:
+			return translator.T("switching windows")
+		case hotkey.SystemWindows:
+			return translator.T("Task view")
+		case hotkey.SystemWinKey:
+			return translator.T("one of its Win key shortcuts")
+		}
+		return translator.T("copy, paste and other editing commands")
+	}
 	switch sys {
 	case hotkey.SystemSpotlight:
 		return translator.T("Spotlight")
@@ -151,9 +198,15 @@ func HotkeyProblemTextFor(translator *i18n.Translator, p hotkey.Problem) string 
 	case hotkey.ProblemConflict:
 		return translator.T("%s has the same keys and trigger, so only one of them works.", FeatureTitleFor(translator, p.Other))
 	case hotkey.ProblemSystem:
-		return translator.T("macOS uses these keys for %s.", systemShortcutNameFor(translator, p.System))
+		if p.System == hotkey.SystemEditing {
+			// Windows binds these to nothing (hotkey.Build).
+			return i18n.PlatformFor(translator, "%s uses these keys for %s.", "%s uses these keys for %s, so Voxt leaves them to it. Choose other keys.", SystemName(), systemShortcutNameFor(translator, p.System))
+		}
+		return translator.T("%s uses these keys for %s.", SystemName(), systemShortcutNameFor(translator, p.System))
+	case hotkey.ProblemNoFn:
+		return translator.T("Windows does not report the fn key, so these keys never start anything. Choose other keys.")
 	case hotkey.ProblemBareKey:
-		return translator.T("A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn.")
+		return i18n.PlatformFor(translator, "A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn.", "A single key would be taken from every app. Add Ctrl, Alt, Shift or Win.")
 	}
 	return ""
 }
@@ -175,9 +228,8 @@ func HotkeyProblemsFor(translator *i18n.Translator, f settings.Features, feature
 	return out
 }
 
-// HotkeyGlyphs shows a settings.Hotkey's keys as macOS writes them:
-// "Fn+Shift" → "fn ⇧", "Control+Command+V" → "⌃⌘V", "RightCommand" →
-// "Right ⌘" (HotkeyText, feature_keys_text.go); "—" for none.
+// HotkeyGlyphs shows a settings.Hotkey's keys as the current OS writes
+// them (HotkeyText, feature_keys_text.go); "—" for none.
 func HotkeyGlyphs(keys string) string {
 	if strings.TrimSpace(keys) == "" {
 		return "—"
@@ -209,11 +261,7 @@ func FeaturePrefix(feature string) string {
 	return "tr"
 }
 
-// FeatureTitle names a feature (or paste-last) in a problem.
-func FeatureTitle(feature string) string {
-	return FeatureTitleFor(i18n.CurrentTranslator(), feature)
-}
-
+// FeatureTitleFor names a feature (or paste-last) in a problem.
 func FeatureTitleFor(translator *i18n.Translator, feature string) string {
 	switch feature {
 	case hotkey.Translate:
@@ -226,8 +274,20 @@ func FeatureTitleFor(translator *i18n.Translator, feature string) string {
 		return translator.T("Cancel recording")
 	case hotkey.Note:
 		return translator.T("Notes")
+	case hotkey.Task:
+		return translator.T("Vocode")
+	case hotkey.SGLive:
+		return "SGLive"
+	case hotkey.SGLiveStop:
+		return translator.T("Stop SGLive")
 	case hotkey.Meeting:
 		return translator.T("Meetings")
+	}
+	if feature == hotkey.SessionNext {
+		return translator.T("Next session")
+	}
+	if slot, ok := hotkey.SessionSlot(feature); ok {
+		return translator.T("Go to session %d", slot+1)
 	}
 	return translator.T("Transcribe")
 }

@@ -5,13 +5,14 @@
 #pragma once
 
 #include <chrono>
-#include <condition_variable>
-#include <mutex>
+#include <cstddef>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
-#include "common/realtime_connection.h"
+#include "common/previewed_realtime.h"
 #include "common/transcription.h"
 #include "common/worker.h"
 #include "moss/moss_transcriber.h"
@@ -19,53 +20,40 @@
 
 namespace moss {
 
-class MossRealtimeSession : public omni_server::RealtimeConnection {
+class MossRealtimeSession : public omni_server::PreviewedRealtimeSession {
 public:
-  MossRealtimeSession(omni_server::TranscriptionWorker &worker,
-                      const MossTranscriber &transcriber, Sender sender);
+  // One window's decode, as MossTranscriber::Transcribe runs it; a seam so
+  // tests can drive scheduling without a checkpoint.
+  using TranscribeFn = std::function<omni_common::TranscriptionResult(
+      const std::vector<float> &, const MossOptions &,
+      const std::atomic<bool> &)>;
+  // steady_clock::now in production; tests inject a virtual clock so timed
+  // scenarios are deterministic.
+  using ClockFn = std::function<std::chrono::steady_clock::time_point()>;
 
-  bool Handle(const nlohmann::json &message) override;
+  MossRealtimeSession(omni_server::TranscriptionWorker &worker,
+                      TranscribeFn transcribe, Sender sender,
+                      ClockFn clock = std::chrono::steady_clock::now);
 
 private:
-  enum class DecodeKind { kPreview, kFinal };
+  void UpdateSession(const nlohmann::json &session) override;
+  std::optional<size_t> PreviewStart() override;
+  size_t FullSegmentCut() override;
+  size_t RestCut() const override;
+  omni_server::Transcription
+  TranscriptionOf(std::shared_ptr<const Decode> decode) const override;
+  void Commit(const std::string &text,
+              const omni_common::TranscriptionResult &result,
+              nlohmann::ordered_json &event) override;
+  nlohmann::ordered_json CompletedEvent() const override;
+  // Logs the decode's timing line.
+  void LogDecode(const Decode &decode,
+                 const omni_common::TranscriptionResult &result) const override;
 
-  struct Decode {
-    DecodeKind kind = DecodeKind::kPreview;
-    int window_id = 0;
-    std::vector<float> samples;
-    double offset_seconds = 0.0;
-  };
-
-  void Append(const nlohmann::json &audio);
-  // Note (Dayuxiaoshui): returns nothing while a decode is running, which keeps
-  // a second decode of this session off the worker.
-  std::optional<Decode> NextDecode();
-  // Note (Dayuxiaoshui): takes its samples off the pending buffer, so the next
-  // window starts where this one ended.
-  Decode TakeFinalWindow(int sample_count);
-  MossOptions DecodeOptions(const Decode &decode) const;
-  // The worker's job for decode.
-  omni_server::Transcription DecodeJob(const Decode &decode,
-                                       MossOptions options) const;
-  // Note (Dayuxiaoshui): a final window is committed before its event is sent,
-  // so a client that has seen every window has seen everything committed.
-  void Publish(const Decode &decode,
-               const omni_common::TranscriptionResult &result);
-  // Note (Dayuxiaoshui): waits out a decode in flight first, since it reads
-  // the pending audio this finalizes.
-  void Flush();
-
-  omni_server::TranscriptionWorker &worker_;
-  const MossTranscriber &transcriber_;
-
-  // Session state; decodes finish on the worker thread.
-  std::mutex mutex_;
-  std::condition_variable decode_done_;
+  TranscribeFn transcribe_;
+  ClockFn clock_;
   std::optional<std::string> prompt_;
-  std::vector<float> pending_samples_;
-  long pending_start_sample_ = 0;
-  int next_window_id_ = 0;
-  bool decoding_ = false;
+  // When the last preview or full window's final started.
   std::optional<std::chrono::steady_clock::time_point> last_decode_time_;
   std::vector<std::string> committed_texts_;
   std::vector<omni_common::SpeakerSegment> committed_segments_;

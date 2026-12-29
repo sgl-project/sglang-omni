@@ -3,14 +3,14 @@
 
 A stage runs with its own stage label. A model label picks its model for every
 selected stage that accepts it. When no stage that accepts it is selected, an
-ASR, TTS or Omni model label selects the stages that test its model:
-run-asr-ci covers two stages (MOSS-TD multi-speaker and SeedTTS), and a model
-label alone runs only its own. TTS runs Higgs serving stress with run-tts-ci,
-or when the Higgs label selects it. A model label never selects MPS, so Higgs
-and MOSS labels, shared by TTS and MPS, select only TTS. Every stage except
-Mac also runs PR Test on H100. run-lint-only satisfies the gate and runs no
-self-hosted job. A selected stage without a model label draws its model at
-random.
+ASR, TTS or Omni model label selects the stages that test its model: run-asr-ci
+covers three stages (MOSS-TD multi-speaker, SeedTTS and realtime
+transcription), and a model label alone runs only its own. TTS runs Higgs
+serving stress with run-tts-ci, or when the Higgs label selects it. A model
+label never selects MPS, so Higgs and MOSS labels, shared by TTS and MPS,
+select only TTS. Every stage except Mac and Mac Metal also runs PR Test on
+H100. run-lint-only satisfies the gate and runs no self-hosted job. A selected
+stage without a model label draws its model at random.
 """
 
 from __future__ import annotations
@@ -77,6 +77,18 @@ CI_STAGES: tuple[CiStage, ...] = (
         is_selected_by_model_label=True,
     ),
     CiStage(
+        name="asr_realtime",
+        label=ASR_STAGE_LABEL,
+        workflow=OMNI_CI_WORKFLOW,
+        runs_pr_test=True,
+        preset_by_model_label={
+            "run-fun-asr-nano-2512": "fun",
+            "run-qwen3-asr-1.7b": "qwen3",
+        },
+        random_presets=("fun", "qwen3"),
+        is_selected_by_model_label=True,
+    ),
+    CiStage(
         name="tts",
         label=TTS_STAGE_LABEL,
         workflow=OMNI_CI_WORKFLOW,
@@ -112,7 +124,10 @@ CI_STAGES: tuple[CiStage, ...] = (
         preset_by_model_label={
             "run-qwen3-omni-30b-a3b-instruct": "qwen3-omni",
             "run-minicpm-o-4.5": "minicpmo",
+            "run-minicpm-o-5.5": "minicpmo5",
         },
+        # MiniCPM-o 5.5 has no H100 calibration baseline yet, so only its model
+        # label selects it and the random draw keeps the calibrated models.
         random_presets=("qwen3-omni", "minicpmo"),
         is_selected_by_model_label=True,
     ),
@@ -167,6 +182,22 @@ CI_STAGES: tuple[CiStage, ...] = (
         preset_by_model_label={},
         random_presets=(),
     ),
+    CiStage(
+        name="mac_metal",
+        label="run-mac-metal-ci",
+        workflow="Mac Metal CI",
+        runs_pr_test=False,
+        preset_by_model_label={},
+        random_presets=(),
+    ),
+    CiStage(
+        name="npu",
+        label="run-npu-ci",
+        workflow="NPU CI",
+        runs_pr_test=True,
+        preset_by_model_label={},
+        random_presets=(),
+    ),
 )
 MPS_CONFIG_BY_PRESET = {
     "higgs": "examples/mps_dp/configs/higgs_h100_dp3.yaml",
@@ -190,8 +221,16 @@ MODEL_DIRECTORIES_BY_PRESET = {
     "cosyvoice3": ("fun_cosyvoice3",),
     "qwen3-omni": ("qwen3_omni",),
     "minicpmo": ("minicpm_o",),
+    "minicpmo5": ("minicpm_o",),
 }
 MAX_TARGETS_PER_SUGGESTION = 2
+XPU_TEST_PATH_BY_MODEL_LABEL = {
+    "run-ark-asr-3b": "tests/unit_test/arkasr",
+    "run-qwen3-asr-1.7b": "tests/unit_test/qwen3_asr",
+    "run-qwen3-tts-12hz-1.7b-base": "tests/unit_test/qwen3_tts",
+    "run-qwen3-tts-12hz-1.7b-customvoice": "tests/unit_test/qwen3_tts",
+    "run-whisper-large-v3": "tests/unit_test/whisper_asr",
+}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -199,6 +238,7 @@ class CiPlan:
     enabled_stage_names: frozenset[str]
     preset_by_stage_name: dict[str, str]
     runs_tts_serving: bool
+    intel_xpu_test_paths: tuple[str, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -246,6 +286,11 @@ def select_workflows(labels: frozenset[str]) -> frozenset[str]:
         return stage_workflows | {OMNI_CI_WORKFLOW}
     else:
         return stage_workflows
+
+
+def is_lint_only_selection(labels: frozenset[str]) -> bool:
+    """Whether lint is the only selected CI work, so no protected stage runs."""
+    return RUN_LINT_ONLY_LABEL in labels and not select_workflows(labels)
 
 
 def build_labels_by_target() -> dict[str, frozenset[str]]:
@@ -462,10 +507,18 @@ def resolve_ci_plan(labels: frozenset[str], seed: str) -> CiPlan:
     runs_tts_serving = TTS_STAGE_LABEL in labels or (
         "tts" in enabled_stage_names and HIGGS_TTS_MODEL_LABEL in labels
     )
+    if "intel_xpu" in enabled_stage_names:
+        intel_xpu_test_paths = tuple(
+            XPU_TEST_PATH_BY_MODEL_LABEL[model_label]
+            for model_label in sorted(labels & XPU_TEST_PATH_BY_MODEL_LABEL.keys())
+        )
+    else:
+        intel_xpu_test_paths = ()
     return CiPlan(
         enabled_stage_names=enabled_stage_names,
         preset_by_stage_name=preset_by_stage_name,
         runs_tts_serving=runs_tts_serving,
+        intel_xpu_test_paths=intel_xpu_test_paths,
     )
 
 
@@ -482,6 +535,7 @@ def format_github_outputs(plan: CiPlan) -> list[str]:
     mps_preset = plan.preset_by_stage_name.get("mps", "")
     output_lines.append(f"mps_ci_config={MPS_CONFIG_BY_PRESET.get(mps_preset, '')}")
     output_lines.append(f"run_tts_serving={str(plan.runs_tts_serving).lower()}")
+    output_lines.append(f"intel_xpu_test_paths={' '.join(plan.intel_xpu_test_paths)}")
     is_self_hosted = should_run_pr_test(plan.enabled_stage_names)
     output_lines.append(f"run_self_hosted={str(is_self_hosted).lower()}")
     return output_lines

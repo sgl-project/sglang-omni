@@ -25,10 +25,19 @@ type Documents interface {
 // Scales are the UI scales Appearance offers (90, 100, 110 and 125 %).
 var Scales = []float64{0.9, 1, 1.1, 1.25}
 
+// OpeningLengths are the opening's lengths Appearance offers, in
+// milliseconds, from slow to fast: the speed slider runs from the turtle
+// (3 seconds) to the rabbit (1 second).
+var OpeningLengths = []int{3000, 2000, 1000}
+
+// DefaultOpeningMillis is the opening's length unless chosen.
+const DefaultOpeningMillis = 2000
+
 const (
 	ThemeSystem      = "system"
 	ThemeLight       = "light"
 	ThemeDark        = "dark"
+	ThemeBlack       = "black"
 	ThemeTransparent = "transparent"
 	DefaultPalette   = "#0d9384"
 
@@ -39,7 +48,7 @@ const (
 )
 
 // Themes are the choices in the appearance picker.
-var Themes = []string{ThemeSystem, ThemeDark, ThemeLight, ThemeTransparent}
+var Themes = []string{ThemeSystem, ThemeDark, ThemeBlack, ThemeLight, ThemeTransparent}
 
 // Sidebar width bounds, DIPs at 100 %.
 const (
@@ -132,7 +141,7 @@ func (s *Store) Update(ctx context.Context, fn func(*Settings)) error {
 // clone copies s deeply (its slices), so callers never share state.
 func clone(s Settings) Settings {
 	s.General.OtherLanguages = slices.Clone(s.General.OtherLanguages)
-	s.Appearance.ClosedSections = slices.Clone(s.Appearance.ClosedSections)
+	s.Appearance.SidebarHidden = slices.Clone(s.Appearance.SidebarHidden)
 	s.Audio.Devices = slices.Clone(s.Audio.Devices)
 	s.Audio.DeviceNames = maps.Clone(s.Audio.DeviceNames)
 	if p := s.Audio.MuteOutput; p != nil {
@@ -145,12 +154,14 @@ func clone(s Settings) Settings {
 	f.Rewrite.Hotkeys = slices.Clone(f.Rewrite.Hotkeys)
 	f.Hidden = slices.Clone(f.Hidden)
 	f.CardSizes = maps.Clone(f.CardSizes)
+	f.CardFrames = maps.Clone(f.CardFrames)
 	s.AppEnhancement.Browsers = slices.Clone(s.AppEnhancement.Browsers)
 	s.Family.Follow = maps.Clone(s.Family.Follow)
 	s.Family.Conflicts = slices.Clone(s.Family.Conflicts)
 	s.Family.Prompted = slices.Clone(s.Family.Prompted)
 	s.Family.KeysSince = maps.Clone(s.Family.KeysSince)
 	s.Models.Faster = maps.Clone(s.Models.Faster)
+	s.Models.LLMSkip = slices.Clone(s.Models.LLMSkip)
 	return s
 }
 
@@ -165,6 +176,12 @@ func normalize(s Settings) Settings {
 	if _, err := strconv.ParseUint(strings.TrimPrefix(ap.Palette, "#"), 16, 24); err != nil || len(ap.Palette) != 7 || ap.Palette[0] != '#' {
 		ap.Palette = DefaultPalette
 	}
+	ap.CardTint = strings.ToLower(strings.TrimSpace(ap.CardTint))
+	if len(ap.CardTint) != 7 || ap.CardTint[0] != '#' {
+		ap.CardTint = ""
+	} else if _, err := strconv.ParseUint(ap.CardTint[1:], 16, 24); err != nil {
+		ap.CardTint = ""
+	}
 	ap.WindowTransparency = min(max(ap.WindowTransparency, MinWindowTransparency), MaxWindowTransparency)
 	best := 1.0 // snap the scale to the nearest offered one
 	for _, v := range Scales {
@@ -173,13 +190,16 @@ func normalize(s Settings) Settings {
 		}
 	}
 	ap.Scale = best
+	ap.Font = NormalizeFont(ap.Font)
+	if !slices.Contains(OpeningLengths, ap.OpeningMillis) {
+		ap.OpeningMillis = DefaultOpeningMillis
+	}
 	if ap.SidebarWidth != 0 {
 		ap.SidebarWidth = min(max(ap.SidebarWidth, MinSidebarWidth), MaxSidebarWidth)
 	}
 	if ap.HistoryDetailWidth != 0 {
 		ap.HistoryDetailWidth = min(max(ap.HistoryDetailWidth, MinHistoryDetailWidth), MaxHistoryDetailWidth)
 	}
-	ap.ClosedSections = uniq(ap.ClosedSections)
 	s.General.MainLanguage = strings.TrimSpace(s.General.MainLanguage)
 	s.General.OtherLanguages = uniq(s.General.OtherLanguages)
 	s.Audio.Devices = uniq(s.Audio.Devices)
@@ -201,6 +221,16 @@ func normalize(s Settings) Settings {
 	o.Opacity = min(max(o.Opacity, 0.5), 1)
 	o.Radius = min(max(o.Radius, 0), 40)
 	o.Margin = min(max(o.Margin, 0), 400)
+	if o.OldDark && o.Face == "" {
+		o.Face = FaceDark
+	}
+	if o.Face != FaceLight && o.Face != FaceDark {
+		o.Face = ""
+	}
+	o.OldDark = false
+	if o.Align != AlignLeft {
+		o.Align = ""
+	}
 	f := &s.Features
 	for _, hk := range []*[]Hotkey{&f.Transcribe.Hotkeys, &f.Translate.Hotkeys, &f.Rewrite.Hotkeys} {
 		*hk = slices.DeleteFunc(*hk, func(h Hotkey) bool { return strings.TrimSpace(h.Keys) == "" })
@@ -218,6 +248,26 @@ func normalize(s Settings) Settings {
 	if f.Note.Keys != "" {
 		f.Note = normalizeHotkey(f.Note)
 		f.Note.Trigger = TriggerTap
+	}
+	if f.Task.Keys != "" {
+		f.Task = normalizeHotkey(f.Task)
+	}
+	if f.SGLive.Shortcut.Keys != "" {
+		f.SGLive.Shortcut = normalizeHotkey(f.SGLive.Shortcut)
+		f.SGLive.Shortcut.Trigger = TriggerTap
+	}
+	if !slices.Contains(SGLiveSteps, f.SGLive.MaxSteps) {
+		f.SGLive.MaxSteps = 0
+	}
+	if f.SGLive.StopShortcut.Keys != "" {
+		f.SGLive.StopShortcut = normalizeHotkey(f.SGLive.StopShortcut)
+		f.SGLive.StopShortcut.Trigger = TriggerTap
+	}
+	for i := range f.Sessions {
+		if f.Sessions[i].Keys != "" {
+			f.Sessions[i] = normalizeHotkey(f.Sessions[i])
+			f.Sessions[i].Trigger = TriggerTap // a slot switch is always a tap
+		}
 	}
 	for _, f := range []*Feature{&f.Transcribe.Feature, &f.Translate.Feature, &f.Rewrite.Feature} {
 		f.ASR, f.LLM = strings.TrimSpace(f.ASR), strings.TrimSpace(f.LLM)

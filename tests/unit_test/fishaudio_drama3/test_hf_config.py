@@ -11,7 +11,7 @@ from typing import Protocol
 
 import pytest
 from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
-from sglang.srt.utils.hf_transformers_utils import get_rope_config
+from sglang.srt.hf_transformers import get_rope_config
 
 from sglang_omni.models.fishaudio_drama3.hf_config import (
     Drama3TextConfig,

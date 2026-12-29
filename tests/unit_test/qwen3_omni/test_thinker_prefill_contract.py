@@ -62,7 +62,6 @@ def make_request(
     model_inputs: dict | None,
     *,
     positions: dict[str, torch.Tensor] | None = None,
-    inflight_middle_chunks: int = 0,
 ):
     has_model_inputs = isinstance(model_inputs, dict) and bool(model_inputs)
     return SimpleNamespace(
@@ -70,7 +69,6 @@ def make_request(
         omni_model_inputs=model_inputs if has_model_inputs else None,
         _omni_consumed=None,
         _omni_mm_positions=positions,
-        inflight_middle_chunks=inflight_middle_chunks,
         multimodal_inputs=(
             SimpleNamespace(mrope_position_delta=object()) if has_model_inputs else None
         ),
@@ -84,6 +82,7 @@ def make_batch(
     prefix_lens: list[int] | None = None,
     input_embeds=None,
     replace_embeds=None,
+    chunked_req=None,
 ):
     chunks = chunks or [request.origin_input_ids for request in requests]
     prefix_lens = prefix_lens or [0] * len(requests)
@@ -103,6 +102,7 @@ def make_batch(
         reqs=list(requests),
         forward_mode=SimpleNamespace(is_extend=lambda: True),
         is_prefill_only=True,
+        chunked_req=chunked_req,
     )
     return forward_batch, schedule_batch
 
@@ -137,9 +137,12 @@ def prefill_input_embeds(
     runner: Qwen3OmniThinkerModelRunner,
     request: QwenThinkerRequest,
     token_ids: array[int],
+    chunked_req: QwenThinkerRequest | None = None,
 ) -> torch.Tensor:
     """The embeddings the runner composes for one extend of the request over token_ids."""
-    forward_batch, schedule_batch = make_batch([request], [list(token_ids)])
+    forward_batch, schedule_batch = make_batch(
+        [request], [list(token_ids)], chunked_req=chunked_req
+    )
     runner.before_prefill(forward_batch, schedule_batch, [request])
     prefill_inputs = get_omni_prefill_inputs(forward_batch)
     assert prefill_inputs is not None, "the runner fell back from composing the prefill"
@@ -255,6 +258,21 @@ def test_audio_prefill_composes_embeddings_into_the_private_sidecar():
     )  # noqa: leading-underscore  # production name
 
 
+def test_unchunked_audio_prefill_is_classified_for_the_sidecar():
+    """An audio prefill that is not chunked takes the sidecar path."""
+    runner = make_runner()
+    request = make_request(
+        [7, AUDIO_ID, 8],
+        {"audio_embeds": torch.ones(1, HIDDEN)},
+        positions=make_positions(audio=(1,)),
+    )
+    forward_batch, schedule_batch = make_batch([request])
+
+    disposition = runner.classify_prefill(forward_batch, schedule_batch, [request])
+
+    assert (disposition.kind, disposition.has_audio) == ("sidecar", True)
+
+
 def test_array_backed_origin_input_ids_are_sidecar_eligible():
     runner = make_runner()
     request = make_request(
@@ -328,7 +346,6 @@ def test_chunked_audio_prefill_attaches_live_text_and_audio_chunks():
         [AUDIO_ID, 7, AUDIO_ID],
         audio_inputs,
         positions=make_positions(audio=(0, 2)),
-        inflight_middle_chunks=1,
     )
     positions = (
         request._omni_mm_positions
@@ -337,7 +354,7 @@ def test_chunked_audio_prefill_attaches_live_text_and_audio_chunks():
     official_mrope_delta = official_request_mm_inputs.mrope_position_delta
 
     first_batch, first_schedule = make_batch(
-        [request], chunks=[[AUDIO_ID, 7]], prefix_lens=[0]
+        [request], chunks=[[AUDIO_ID, 7]], prefix_lens=[0], chunked_req=request
     )
     runner.before_prefill(first_batch, first_schedule, [request])
     first_sidecar = get_omni_prefill_inputs(first_batch)
@@ -358,7 +375,6 @@ def test_chunked_audio_prefill_attaches_live_text_and_audio_chunks():
     assert request.multimodal_inputs is official_request_mm_inputs
     assert request.multimodal_inputs.mrope_position_delta is official_mrope_delta
 
-    request.inflight_middle_chunks = 0
     second_batch, second_schedule = make_batch(
         [request], chunks=[[AUDIO_ID]], prefix_lens=[2]
     )
@@ -500,11 +516,10 @@ def test_cached_audio_eager_cursor_survives_text_only_middle_chunk():
         [AUDIO_ID, 7, 8, AUDIO_ID, 9],
         audio_inputs,
         positions=make_positions(audio=(0, 3)),
-        inflight_middle_chunks=1,
     )
 
     first_batch, first_schedule = make_batch(
-        [request], chunks=[[7, 8]], prefix_lens=[1]
+        [request], chunks=[[7, 8]], prefix_lens=[1], chunked_req=request
     )
     runner.before_prefill(first_batch, first_schedule, [request])
 
@@ -517,7 +532,6 @@ def test_cached_audio_eager_cursor_survives_text_only_middle_chunk():
     }  # noqa: leading-underscore  # production name
     assert request.omni_model_inputs is audio_inputs
 
-    request.inflight_middle_chunks = 0
     second_batch, second_schedule = make_batch(
         [request], chunks=[[AUDIO_ID, 9]], prefix_lens=[3]
     )
@@ -604,7 +618,6 @@ def test_cached_audio_eager_cursor_preserves_existing_cursor():
         [AUDIO_ID, 7, AUDIO_ID, 8],
         {"audio_embeds": audio_embeds},
         positions=make_positions(audio=(0, 2)),
-        inflight_middle_chunks=1,
     )
     image_embeds = torch.full((1, HIDDEN), 3.0)
     image_request = make_request(
@@ -620,6 +633,7 @@ def test_cached_audio_eager_cursor_preserves_existing_cursor():
         [audio_request, image_request],
         chunks=[[AUDIO_ID, 8], [IMAGE_ID]],
         prefix_lens=[2, 0],
+        chunked_req=audio_request,
     )
 
     runner.before_prefill(
@@ -889,8 +903,9 @@ def test_a_retracted_request_reprefills_its_prompt_with_its_audio_rows(
     )
     assert isinstance(request, PromptHiddenRequest) is capture_prompt_hidden_states
 
-    request.inflight_middle_chunks = 1
-    prefill_input_embeds(runner, request, request.origin_input_ids[:2])
+    prefill_input_embeds(
+        runner, request, request.origin_input_ids[:2], chunked_req=request
+    )
     request.reset_for_retract()
     request.init_next_round_input()
     assert torch.equal(

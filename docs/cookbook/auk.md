@@ -29,7 +29,50 @@ python -m sglang_omni.cli serve --model-path tencent/AuK --port 8000
 python -m sglang_omni.cli serve --model-path tencent/AuK-Flash --port 8000
 ```
 
-For Intel GPUs, follow the [AuK XPU recipe](../other_platforms/installation_xpu.md#auk-speech-generation-and-editing-single-xpu).
+For Intel GPUs, follow the [AuK XPU recipe](../other_platforms/installation_xpu.md#auk-speech-generation-and-editing-single-xpu). For Intel Xeon CPUs, see [Intel CPU](#intel-cpu).
+
+## Intel CPU
+
+Install the CPU environment from [Installation — Intel CPU](../other_platforms/installation_cpu.md), including the [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload) for a manual install. The first start downloads the AuK checkpoint and Qwen2.5-Omni-3B from Hugging Face; to fetch them beforehand:
+
+```bash
+hf download tencent/AuK
+hf download Qwen/Qwen2.5-Omni-3B
+```
+
+Start one server per checkpoint:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve --model-path tencent/AuK --port 8000
+```
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve --model-path tencent/AuK-Flash --port 8000
+```
+
+The requests in [Speech Generation](#speech-generation) and [Speech Editing](#speech-editing) work unchanged.
+
+The Qwen conditioner and the DiT compute in BF16 and the VAE in FP32, as on GPUs. For FP32 throughout, add `--conditioning.factory.dtype float32 --auk_engine.factory.dtype float32 --auk_engine.factory.weight_dtype float32`. BF16 is fast on CPUs with AMX or AVX512-BF16 and falls back to slower kernels without them.
+
+The DiT blocks are compiled at startup, which needs a C++ compiler; the CPU Docker image has one. Without it, add `--auk_engine.factory.enable_dit_torch_compile false`. CUDA graphs and the fused Q/K kernel do not apply on CPU, and `--stage-offload-components` is refused.
+
+The server process uses 64 OpenMP threads, or the usable CPU count when that is smaller. Export `OMP_NUM_THREADS` to change it. The process is bound to [one NUMA node](../other_platforms/installation_cpu.md#numa); keep other jobs off that node.
+
+Measured on one socket of a Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0, one request at a time:
+
+| Request | Audio | AuK | AuK-Flash |
+| --- | ---: | ---: | ---: |
+| Voice description | 3 s | 4.0 s | 1.1 s |
+| Voice description | 10 s | 7.2 s | 1.7 s |
+| Voice cloning, 3.9 s reference | 3 s | 7.4 s | 1.3 s |
+| Voice cloning, 3.9 s reference | 10 s | 9.8 s | 2.1 s |
+| Four 3 s voice descriptions at once | 12 s | 11.4 s | 2.1 s |
+
+AuK-Flash is faster than real time in every row. AuK is slower than real time for 3 s clips. The server is ready in about 40 s with cached weights and peaks at 28 GiB resident memory. The first request at a new audio length takes up to 1 s longer.
+
+With FP32 throughout, both checkpoints reproduce the [upstream](#upstream-parity) conditioning exactly and its latents to within 1e-4 on the parity requests. In the default BF16, 30 SeedTTS English cloning samples gave 1.2% WER for each checkpoint, scored with Whisper-large-v3. No listening test was run on CPU.
+
+As on other devices, `stream: true` returns the audio in one piece after decoding.
 
 ## Apple Silicon
 
@@ -53,9 +96,8 @@ BF16 is the default matrix precision; `--dtype float32` selects FP32. Text resid
 For a local Torch MPS comparison, use the ordinary Omni server with each stage's `max_batch_size` set to 1 and DiT CUDA graphs, compilation, and fused Q/K normalization disabled. Run the two servers separately and send both the same Seed-TTS requests with the shared benchmark:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
-  --model tencent/AuK-Flash --meta zhaochenyang20/seed-tts-eval-arrow \
-  --base-url http://127.0.0.1:8000 --use-existing-server --generate-only \
+python -m benchmarks run tts/seedtts-en \
+  --model tencent/AuK-Flash \
   --inline-ref-audio --server-pid "$SERVER_PID" \
   --output-dir results/native-flash
 ```
@@ -125,7 +167,7 @@ Base AuK uses Euler integration with factory defaults `nfe=32`, `cfg_strength=2.
 
 The DiT stores its weights in BF16 and runs without autocast by default (`--auk_engine.factory.weight_dtype bfloat16`), which removes the per-step FP32-to-BF16 weight casts. Set `--auk_engine.factory.weight_dtype float32` to keep FP32 weights with BF16 autocast instead; that is the upstream-exact recipe the parity test compares against, at roughly 1.3x the sampling time. The ODE state is integrated in FP32 in both modes.
 
-Two further sampling-speed options are on by default. `--auk_engine.factory.enable_dit_torch_compile` compiles each transformer block once for all blocks of its kind, folding the modulation, gating, and normalization chain into the matmul stream. `--auk_engine.factory.enable_dit_cuda_graph` captures one whole Euler step as a CUDA graph and replays it for every NFE step: only the noised latent and the timestep change between steps, so one capture serves a whole trajectory, and every later request whose shape it covers. Set either to `false` to fall back. The graph removes op-issue time and nothing else, so what it is worth depends on whether issuing a step costs more than running it; benchmark it on your own card before assuming it does.
+Two further sampling-speed options are on by default. `--auk_engine.factory.enable_dit_torch_compile` compiles each transformer block once for all blocks of its kind, folding the modulation, gating, and normalization chain into the matmul stream. `--auk_engine.factory.enable_dit_cuda_graph` captures one whole Euler step as a CUDA graph and replays it for every NFE step: only the noised latent and the timestep change between steps, so one capture serves a whole trajectory, and every later request whose shape it covers. Set either to `false` to fall back. The graph removes op-issue time and nothing else, so what it is worth depends on whether issuing a step costs more than running it; benchmark it on your own card before assuming it does. On Intel XPU the graph defaults to `false`, since replaying a padded step there measures slower than compiled eager.
 
 Graph capture requires padding, so a batch pads up to a declared capture shape -- a `(batch, frames, reference frames, text tokens)` tuple -- and only to one that covers it on every axis. The default list is the cross product of five frame rungs (192 to 768 frames, roughly 4s to 15s of audio), two conditioning profiles (an instruction alone, and a cloned voice carrying its reference's own tokens), and batch sizes 1 and 2; set your own with `--auk_engine.factory.dit_cuda_graph_capture_shapes`. A batch no declared shape covers -- a long reference, a wide batch -- runs the step eagerly and unpadded, since padding only pays for itself when it buys a replay.
 
@@ -166,16 +208,20 @@ weights under BF16 autocast and with native BF16 weights.
 
 ## SeedTTS Evaluation
 
-The standard benchmark detects `tencent/AuK` and `tencent/AuK-Flash` and starts the server from `--model-path`. It defaults to the full English dataset, concurrency 1, one warmup, and seed 1234. It estimates duration from the reference audio and transcript, then automatically starts and stops the TTS and ASR servers:
+The standard benchmark detects `tencent/AuK` and `tencent/AuK-Flash`. It defaults to the full English dataset, concurrency 1, one warmup, and seed 1234. It estimates duration from the reference audio and transcript. Start the TTS server, generate against it, stop it, then score; `score` starts and stops its own ASR server:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python -m benchmarks.eval.benchmark_tts_seedtts \
+CUDA_VISIBLE_DEVICES=0 sgl-omni serve --model-path tencent/AuK --port 8000
+
+# In another terminal, once the server is ready:
+python -m benchmarks run tts/seedtts-en \
   --model tencent/AuK --output-dir results/auk_en
+CUDA_VISIBLE_DEVICES=0 python -m benchmarks score results/auk_en --metrics wer
 ```
 
-Add `--concurrency 16` to evaluate with 16 in-flight requests. Use `--max-samples` and `--sample-offset` for a subset. `--generate-only` and `--transcribe-only` run individual phases; add `--use-existing-server` to either mode to use a running server. Explicit CLI options override the AuK defaults.
+Add `--concurrency 16` to evaluate with 16 in-flight requests. Use `--max-samples` and `--sample-offset` for a subset. `run` only generates and `score` only rates the saved audio; add `--asr-base-url http://127.0.0.1:<port>` to `score` to use a running ASR server. Explicit CLI options override the AuK defaults.
 
-`wer_results.json` includes full sample mean WER, `wer_below_50_per_sample_mean` (excluding samples strictly above 50%), and `n_above_50_pct_wer`. Corpus WER is reported separately and is word-weighted.
+`results/auk_en/c1/wer_results.json` includes full sample mean WER, `wer_below_50_per_sample_mean` (excluding samples strictly above 50%), and `n_above_50_pct_wer`. Corpus WER is reported separately and is word-weighted.
 
 ## Upstream Parity
 

@@ -11,10 +11,12 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import queue
 import tempfile
 import threading
 import time
+from array import array
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +47,7 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.types import RequestOutput
+from sglang_omni.utils.port_claim import claim_tcp_port
 from tests.unit_test.scheduling.test_hybrid_gdn import (
     EngineSpec,
     FreePoolCounts,
@@ -105,7 +108,7 @@ class GreedyRequestBuilder:
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=job.input_ids,
+            origin_input_ids=array("q", job.input_ids),
             sampling_params=sampling_params,
             vocab_size=self.vocab_size,
         )
@@ -584,6 +587,7 @@ def main() -> None:
     parser.add_argument("--spec", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    os.environ["MASTER_PORT"] = str(claim_tcp_port())
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s"
     )

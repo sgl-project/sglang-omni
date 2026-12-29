@@ -25,5 +25,9 @@
 {"to":"app","msg":{"id":"c11","error":{"code":"device_unavailable","message":"No output device has the UID 5C-52-30-AA-01-02:output","data":{"device":"5C-52-30-AA-01-02:output"}}}}
 {"to":"helper","msg":{"id":"c12","method":"output.watch","params":{"on":false}}}
 {"to":"app","msg":{"id":"c12","result":{"settable":false}}}
+{"to":"helper","msg":{"id":"c13","method":"output.playing"}}
+{"to":"app","msg":{"id":"c13","result":{"others":true}}}
+{"to":"helper","msg":{"id":"c14","method":"output.playing"}}
+{"to":"app","msg":{"id":"c14","result":{"others":false}}}
 {"to":"app","msg":{"method":"output.released","params":{"devices":[{"id":52,"uid":"BuiltInSpeakerDevice","name":"MacBook Air Speakers"}],"reason":"sleep"}}}
 {"to":"app","msg":{"method":"output.released","params":{"reason":"sleep"}}}

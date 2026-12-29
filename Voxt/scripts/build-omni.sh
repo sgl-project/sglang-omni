@@ -69,7 +69,7 @@ fi
 
 # Only what VoxtNew runs: the speech models' servers, and MLX beside them.
 servers=(qwen3_asr_server whisper_server parakeet_server sensevoice_server cohere_transcribe_server
-  nemotron_asr_server moss_transcribe_diarize_server)
+  nemotron_asr_server moss_transcribe_diarize_server meeting_voice_encoder)
 rm -rf "$OUT/bin"
 mkdir -p "$OUT/bin"
 for s in "${servers[@]}"; do
@@ -88,6 +88,16 @@ done
 for f in "${servers[@]/#/$OUT/bin/}" "$OUT/bin/"*.dylib; do
   codesign --force --sign - "$f" >/dev/null 2>&1
 done
+if [[ -f "$WORK/runtime/bin/cpu_asr_server" ]]; then
+  cp -f "$WORK/runtime/bin/cpu_asr_server" "$OUT/bin/cpu_asr_server"
+  chmod 0755 "$OUT/bin/cpu_asr_server"
+  codesign --force --sign - "$OUT/bin/cpu_asr_server" >/dev/null 2>&1
+  if [[ -f "$WORK/runtime/bin/silero_vad_v5.onnx" ]]; then
+    cp -f "$WORK/runtime/bin/silero_vad_v5.onnx" "$OUT/bin/silero_vad_v5.onnx"
+  fi
+else
+  bash "$ROOT/scripts/build-cpu-asr.sh" --out "$OUT" --skip-tests
+fi
 # It loads (its libraries resolve) when it gets as far as refusing a kind.
 probe="$("$OUT/bin/qwen3_asr_server" --model-kind none 2>&1 || true)"
 if [[ "$probe" != *"--model-kind must be"* ]]; then

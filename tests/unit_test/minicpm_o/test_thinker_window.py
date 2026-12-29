@@ -10,7 +10,9 @@ import pytest
 import torch
 from pydantic import ValidationError
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
+from sglang.srt.managers.schedule_batch import ReqKvInfo
 from sglang.srt.mem_cache.memory_pool import (
+    HybridLinearKVPool,
     MHATokenToKVPool,
     NoOpMHATokenToKVPool,
     ReqToTokenPool,
@@ -47,7 +49,7 @@ def make_adapter(window: MiniCPMODuplexWindow) -> ThinkerAdapter:
     tokenizer = Mock(unk_token_id=0, bad_token_ids=[])
     tokenizer.convert_tokens_to_ids.side_effect = dict(
         zip(REQUIRED_SPECIAL_TOKENS, range(1, len(REQUIRED_SPECIAL_TOKENS) + 1))
-    ).__getitem__
+    ).get
     # note (0xtoward): SGLang's RotaryEmbedding imports a vLLM kernel when no GPU is visible, so the tests build its cos_sin_cache rows.
     angles = torch.outer(
         torch.arange(8192, dtype=torch.float32),
@@ -57,6 +59,7 @@ def make_adapter(window: MiniCPMODuplexWindow) -> ThinkerAdapter:
     adapter = ThinkerAdapter(
         tokenizer,
         64,
+        random_seed=0,
         window=window,
         rotary_embedding=SimpleNamespace(
             head_size=HEAD_DIM,
@@ -64,6 +67,7 @@ def make_adapter(window: MiniCPMODuplexWindow) -> ThinkerAdapter:
             is_neox_style=True,
             cos_sin_cache=torch.cat((angles.cos(), angles.sin()), dim=-1),
         ),
+        is_draft_enabled=True,
     )
     adapter.states[IDENTITY] = MiniCPMOThinkerSessionState(
         sampling=MiniCPMODuplexSampling(), speech_detector=Mock(spec=StatelessVAD)
@@ -112,7 +116,7 @@ def test_window_keeps_the_units_the_checkpoint_window_keeps(seed: int) -> None:
         )
         cut = adapter.plan_history_cut(
             IDENTITY,
-            SimpleNamespace(unit_token_index=unit_token_index),
+            SimpleNamespace(unit_token_index=unit_token_index, draft_token_ids=[]),
             history_length,
             history_capacity=4096,
         )
@@ -142,7 +146,7 @@ def test_window_keeps_the_units_the_checkpoint_window_keeps(seed: int) -> None:
 def test_window_cuts_early_when_the_next_unit_would_not_fit() -> None:
     adapter = make_adapter(MiniCPMODuplexWindow())
     adapter.states[IDENTITY].unit_starts = [10, 110, 210, 310]
-    request = SimpleNamespace(unit_token_index=1)
+    request = SimpleNamespace(unit_token_index=1, draft_token_ids=[])
 
     assert adapter.plan_history_cut(IDENTITY, request, 409, 500) is None
     cut = adapter.plan_history_cut(IDENTITY, request, 409, 250)
@@ -273,7 +277,7 @@ def test_cut_moves_the_kept_kv_down_the_session_row(
         )
         for layer in range(2)
     ]
-    kv = SimpleNamespace(
+    kv = ReqKvInfo(
         req_pool_idx=0,
         cache_protected_len=0,
         kv_committed_len=100,
@@ -353,6 +357,8 @@ def test_window_settings_reach_the_thinker_stage() -> None:
                 "7000",
                 "--window.basic_window_low_tokens",
                 "5000",
+                "--window.cut_strategy",
+                "replay",
             ]
         )
     )
@@ -360,6 +366,7 @@ def test_window_settings_reach_the_thinker_stage() -> None:
     kwargs = config.stage_factory_kwargs("thinker")
 
     assert kwargs["sliding_window_mode"] == "off"
+    assert kwargs["cut_strategy"] == "replay"
     assert (kwargs["basic_window_high_tokens"], kwargs["basic_window_low_tokens"]) == (
         7000,
         5000,
@@ -368,3 +375,40 @@ def test_window_settings_reach_the_thinker_stage() -> None:
         MiniCPMODuplexWindow(
             basic_window_high_tokens=6000, basic_window_low_tokens=6000
         )
+
+
+class FakeHybridKVPool(HybridLinearKVPool):
+    """A hybrid pool surface: only the full-attention layers have token KV rows."""
+
+    def __init__(
+        self,
+        kv_cache: MHATokenToKVPool,
+        layer_ids: list[int],
+    ) -> None:
+        self.full_kv_pool = kv_cache
+        self.full_attention_layer_id_mapping = {
+            layer_id: index for index, layer_id in enumerate(layer_ids)
+        }
+        self.size = kv_cache.size
+        self.page_size = kv_cache.page_size
+
+    def get_key_buffer(self, layer_id: int) -> torch.Tensor:
+        return self.full_kv_pool.get_key_buffer(
+            self.full_attention_layer_id_mapping[layer_id]
+        )
+
+    def get_value_buffer(self, layer_id: int) -> torch.Tensor:
+        return self.full_kv_pool.get_value_buffer(
+            self.full_attention_layer_id_mapping[layer_id]
+        )
+
+
+def test_window_accepts_a_hybrid_full_attention_pool_and_skips_replay() -> None:
+    hybrid = FakeHybridKVPool(make_kv_cache(torch.bfloat16, "cpu"), [3, 7])
+    check_window_kv_cache(MiniCPMODuplexWindow(), hybrid)
+    hnd_hybrid = FakeHybridKVPool(
+        make_kv_cache(torch.bfloat16, "cpu", kv_cache_layout="hnd"), [3, 7]
+    )
+    check_window_kv_cache(MiniCPMODuplexWindow(cut_strategy="replay"), hnd_hybrid)
+    with pytest.raises(ValueError, match="window.sliding_window_mode off"):
+        check_window_kv_cache(MiniCPMODuplexWindow(), hnd_hybrid)

@@ -103,6 +103,19 @@ mlx::core::array Silu(const mlx::core::array &x);
 // Silu(gate) * up, the gated MLP's activation.
 mlx::core::array Swiglu(const mlx::core::array &gate,
                         const mlx::core::array &up);
+// x * tanh(softplus(x)).
+mlx::core::array Mish(const mlx::core::array &x);
+mlx::core::array LeakyRelu(const mlx::core::array &x, float negative_slope);
+// [batch, length, width] to [batch, heads, length, width / heads].
+mlx::core::array SplitHeads(const mlx::core::array &x, int head_count);
+// [batch, heads, length, width] to [batch, length, heads * width].
+mlx::core::array MergeHeads(const mlx::core::array &x);
+// LayerNorm(x) * (1 + scale) + shift as one fused norm without the norm's own
+// weights, the DiT blocks' adaptive LayerNorm; scale and shift hold one width
+// shared by every row.
+mlx::core::array ModulatedLayerNorm(const mlx::core::array &x,
+                                    const mlx::core::array &shift,
+                                    const mlx::core::array &scale, float eps);
 // The vocoders' Snake, x + sin(alpha * x)^2 / (beta + 1e-9), alpha and beta
 // per channel and broadcast against x: BigVGAN's SnakeBeta, or DAC's Snake
 // with beta = alpha. With log_scale they hold log alpha and log beta.
@@ -140,6 +153,11 @@ mlx::core::array TransposedConvolutionPhases(const mlx::core::array &weight,
 mlx::core::array ConvolveTransposed(const mlx::core::array &x,
                                     const mlx::core::array &phases, int stride,
                                     int kernel_size, int padding = 0);
+
+// Runs bfloat16 matmuls by a matrix of bits in groups of group_size at the
+// three row counts for which MLX's CUDA backend compiles its own kernel (up to
+// 16, 32 and 64), about 30 s of NVRTC each, so that no request waits for them.
+void WarmQuantizedMatmul(int group_size, int bits);
 
 // Folds every batch norm module.norm_name (running statistics, weight, bias)
 // into the module's depthwise_conv before it, giving that convolution a bias,

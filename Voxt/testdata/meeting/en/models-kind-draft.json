@@ -13,22 +13,9 @@
             "default": false,
             "installed": true,
             "size_text": "2.0 GB on disk",
-            "about": "Qwen3-ASR 1.7B using less memory than the 8-bit model, and nearly as accurate. Shows the text as you speak.",
+            "status_text": "Installed",
             "languages": "30 languages and 22 Chinese dialects, including Chinese, English, Cantonese, Japanese and Korean",
-            "tags": [
-              "Local",
-              "Accurate",
-              "Realtime",
-              "Supports your main language"
-            ],
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.qwen3-6bit",
-                "label": "Hide",
-                "accessibility_label": "Hide Qwen3-ASR 1.7B (6bit)",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "delete",
                 "model_id": "asr.qwen3-6bit",
@@ -40,8 +27,7 @@
                 "model_id": "asr.qwen3-6bit",
                 "model_kind": "asr",
                 "label": "Apply to",
-                "accessibility_label": "Apply Qwen3-ASR 1.7B (6bit) to features",
-                "tooltip": "Choose the features that use this model"
+                "accessibility_label": "Apply Qwen3-ASR 1.7B (6bit) to features"
               }
             ],
             "draft": {
@@ -52,7 +38,7 @@
               "needs_download": false,
               "size_text": "725.7 MB on disk",
               "on": false,
-              "switch_label": "Faster transcription for Qwen3-ASR 1.7B (6bit)",
+              "switch_label": "",
               "actions": [
                 {
                   "kind": "use",
@@ -104,27 +90,9 @@
     },
     "delete": {},
     "network": {
-      "open": false,
-      "proxy_mode": 0,
-      "proxy_caption": "The proxy in this Mac's network settings, or one set by an environment variable.",
-      "source": 0,
-      "source_labels": [
-        "Automatic",
-        "Hugging Face only",
-        "hf-mirror.com only"
-      ],
-      "source_caption": "Whichever answers first. Every file is checked.",
-      "proxy_family": {
-        "key": "network.proxy",
-        "kind": "",
-        "text": ""
-      },
-      "source_family": {
-        "key": "network.hfEndpoints",
-        "kind": "",
-        "text": ""
-      }
+      "open": false
     },
-    "speech_context": ""
+    "speech_context": "",
+    "speech_context_unused": false
   }
 }

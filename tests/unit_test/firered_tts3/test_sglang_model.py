@@ -331,6 +331,14 @@ def test_compile_locks_updates_before_creating_execution(
             return dit, dit
 
     monkeypatch.setattr(engine_builder_module, "prepare_flow_dit", prepare)
+    monkeypatch.setattr(
+        engine_builder_module, "FLOW_GRAPH_DEVICE_TYPES", frozenset({"cpu"})
+    )
+    monkeypatch.setattr(
+        engine_builder_module,
+        "current_platform",
+        SimpleNamespace(get_device_graph_backend=lambda device: object()),
+    )
     if compile_fails:
         with pytest.raises(RuntimeError, match="compile failed"):
             builder.compile_model(model, None)

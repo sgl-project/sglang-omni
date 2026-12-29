@@ -4,6 +4,21 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
+
+
+def names_hub_repo(model_path: str, repo_id: str) -> bool:
+    """Whether model_path is repo_id, at any revision, or the root of one of its snapshots in a Hugging Face cache."""
+    path_parts = Path(model_path).parts
+    is_cache_snapshot = (
+        len(path_parts) >= 3
+        and path_parts[-3] == "models--" + repo_id.replace("/", "--")
+        and path_parts[-2] == "snapshots"
+    )
+    # note (wilsonzheng0327): an existing directory loads as local weights, as in resolve_checkpoint, even when it is named like the repo.
+    return is_cache_snapshot or (
+        not os.path.isdir(model_path) and model_path.partition("@")[0] == repo_id
+    )
 
 
 def resolve_checkpoint(checkpoint: str) -> str:

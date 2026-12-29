@@ -6,7 +6,6 @@
       {
         "key": "family-qwen3-asr",
         "family_name": "Qwen3-ASR",
-        "count_text": "3 models",
         "languages": "30 languages and 22 Chinese dialects, including Chinese, English, Cantonese, Japanese and Korean",
         "rows": [
           {
@@ -16,14 +15,7 @@
             "default": true,
             "installed": false,
             "size_text": "2.5 GB download",
-            "used_by": "Used by Transcribe · Translate · Rewrite · Meetings",
-            "about": "The most accurate. Good with accents, dialects, names and several languages in one sentence. Shows the text as you speak.",
-            "tags": [
-              "Local",
-              "Accurate",
-              "Realtime",
-              "Supports your main language"
-            ],
+            "status_text": "Not downloaded",
             "actions": [
               {
                 "kind": "download",
@@ -40,7 +32,7 @@
               "needs_download": false,
               "size_text": "725.7 MB on disk",
               "on": false,
-              "switch_label": "Faster transcription for Qwen3-ASR 1.7B (8bit)",
+              "switch_label": "",
               "actions": [
                 {
                   "kind": "use",
@@ -58,21 +50,8 @@
             "default": false,
             "installed": false,
             "size_text": "712.8 MB download",
-            "about": "Quicker and lighter on memory, for clear speech in a quiet place.",
-            "tags": [
-              "Local",
-              "Fast",
-              "Realtime",
-              "Supports your main language"
-            ],
+            "status_text": "Not downloaded",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.fast",
-                "label": "Hide",
-                "accessibility_label": "Hide Qwen3-ASR 0.6B (4bit)",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.fast",
@@ -88,21 +67,8 @@
             "default": false,
             "installed": false,
             "size_text": "2.0 GB download",
-            "about": "Qwen3-ASR 1.7B using less memory than the 8-bit model, and nearly as accurate. Shows the text as you speak.",
-            "tags": [
-              "Local",
-              "Accurate",
-              "Realtime",
-              "Supports your main language"
-            ],
+            "status_text": "Not downloaded",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.qwen3-6bit",
-                "label": "Hide",
-                "accessibility_label": "Hide Qwen3-ASR 1.7B (6bit)",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.qwen3-6bit",
@@ -118,7 +84,7 @@
               "needs_download": false,
               "size_text": "725.7 MB on disk",
               "on": false,
-              "switch_label": "Faster transcription for Qwen3-ASR 1.7B (6bit)",
+              "switch_label": "",
               "actions": [
                 {
                   "kind": "use",
@@ -132,9 +98,31 @@
         ]
       },
       {
+        "key": "model-asr.moss",
+        "rows": [
+          {
+            "id": "asr.moss",
+            "kind": "asr",
+            "name": "MOSS-Transcribe-Diarize",
+            "default": false,
+            "installed": false,
+            "size_text": "1.8 GB download",
+            "status_text": "Not downloaded",
+            "languages": "Chinese and English",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.moss",
+                "label": "Download",
+                "accessibility_label": "Download MOSS-Transcribe-Diarize"
+              }
+            ]
+          }
+        ]
+      },
+      {
         "key": "family-whisper",
         "family_name": "Whisper",
-        "count_text": "3 models",
         "languages": "About 100 languages, including Chinese, English, Cantonese, Japanese and Korean",
         "rows": [
           {
@@ -144,21 +132,8 @@
             "default": false,
             "installed": false,
             "size_text": "1.6 GB download",
-            "about": "A quicker OpenAI Whisper, good in many languages. The text shows a moment after you speak.",
-            "tags": [
-              "Local",
-              "Fast",
-              "No dictionary",
-              "Supports your main language"
-            ],
+            "status_text": "Not downloaded",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.whisper-turbo",
-                "label": "Hide",
-                "accessibility_label": "Hide Whisper Large v3 Turbo",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.whisper-turbo",
@@ -174,21 +149,8 @@
             "default": false,
             "installed": false,
             "size_text": "3.1 GB download",
-            "about": "The largest Whisper: accurate in many languages, but slower and heavy on memory.",
-            "tags": [
-              "Local",
-              "Accurate",
-              "No dictionary",
-              "Supports your main language"
-            ],
+            "status_text": "Not downloaded",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.whisper-large",
-                "label": "Hide",
-                "accessibility_label": "Hide Whisper Large v3",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.whisper-large",
@@ -204,21 +166,8 @@
             "default": false,
             "installed": false,
             "size_text": "481.3 MB download",
-            "about": "A small Whisper: light on memory, less accurate.",
-            "tags": [
-              "Local",
-              "Fast",
-              "No dictionary",
-              "Supports your main language"
-            ],
+            "status_text": "Not downloaded",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.whisper-small",
-                "label": "Hide",
-                "accessibility_label": "Hide Whisper Small",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.whisper-small",
@@ -239,22 +188,9 @@
             "default": false,
             "installed": false,
             "size_text": "2.5 GB download",
-            "about": "NVIDIA's Parakeet: very quick, for European languages. It does not support Chinese, Japanese or Korean.",
+            "status_text": "Not downloaded",
             "languages": "25 European languages, including English, German, French, Spanish and Russian",
-            "tags": [
-              "Local",
-              "Fast",
-              "No dictionary",
-              "Supports your main language"
-            ],
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.parakeet",
-                "label": "Hide",
-                "accessibility_label": "Hide Parakeet TDT 0.6B v3",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.parakeet",
@@ -275,22 +211,9 @@
             "default": false,
             "installed": false,
             "size_text": "936.5 MB download",
-            "about": "Very quick, for Chinese, Cantonese, English, Japanese and Korean.",
+            "status_text": "Not downloaded",
             "languages": "Chinese, Cantonese, English, Japanese and Korean",
-            "tags": [
-              "Local",
-              "Fast",
-              "No dictionary",
-              "Supports your main language"
-            ],
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.sensevoice",
-                "label": "Hide",
-                "accessibility_label": "Hide SenseVoice Small",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.sensevoice",
@@ -311,22 +234,9 @@
             "default": false,
             "installed": false,
             "size_text": "4.1 GB download",
-            "about": "Cohere's model: accurate, with punctuation, but large. It recognises only your main language, or English if yours is not supported.",
+            "status_text": "Not downloaded",
             "languages": "14 languages, including Chinese, English, Japanese and Korean",
-            "tags": [
-              "Local",
-              "Accurate",
-              "No dictionary",
-              "Supports your main language"
-            ],
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.cohere",
-                "label": "Hide",
-                "accessibility_label": "Hide Cohere Transcribe 03-2026 (fp16)",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.cohere",
@@ -347,23 +257,9 @@
             "default": false,
             "installed": false,
             "size_text": "755.8 MB download",
-            "about": "NVIDIA's streaming model: shows the text as you speak, in many languages.",
+            "status_text": "Not downloaded",
             "languages": "28 languages, including Chinese, English, Japanese and Korean",
-            "tags": [
-              "Local",
-              "Fast",
-              "Realtime",
-              "No dictionary",
-              "Supports your main language"
-            ],
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.nemotron",
-                "label": "Hide",
-                "accessibility_label": "Hide Nemotron 3.5 ASR 0.6B (8bit)",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.nemotron",
@@ -375,36 +271,23 @@
         ]
       },
       {
-        "key": "model-asr.moss",
+        "key": "model-asr.xasr",
         "rows": [
           {
-            "id": "asr.moss",
+            "id": "asr.xasr",
             "kind": "asr",
-            "name": "MOSS-Transcribe-Diarize",
+            "name": "X-ASR Zipformer (int8, CPU)",
             "default": false,
             "installed": false,
-            "size_text": "1.8 GB download",
-            "about": "Made for conversations between several people. Shows the text as you speak.",
-            "languages": "Chinese and English",
-            "tags": [
-              "Local",
-              "Realtime",
-              "No dictionary",
-              "Supports your main language"
-            ],
+            "size_text": "173.6 MB download",
+            "status_text": "Not downloaded",
+            "languages": "Chinese and English · CPU only, no custom vocabulary",
             "actions": [
               {
-                "kind": "hide",
-                "model_id": "asr.moss",
-                "label": "Hide",
-                "accessibility_label": "Hide MOSS-Transcribe-Diarize",
-                "tooltip": "Hide it from the features' menus"
-              },
-              {
                 "kind": "download",
-                "model_id": "asr.moss",
+                "model_id": "asr.xasr",
                 "label": "Download",
-                "accessibility_label": "Download MOSS-Transcribe-Diarize"
+                "accessibility_label": "Download X-ASR Zipformer (int8, CPU)"
               }
             ]
           }
@@ -420,29 +303,16 @@
           "name": "System dictation",
           "default": false,
           "installed": false,
-          "size_text": "Built-in",
-          "about": "macOS's own speech recognition, on this Mac. Quick, with nothing to download, but less accurate than Qwen3-ASR and with fewer languages. It recognises only your main language.",
+          "size_text": "Built into macOS",
+          "status_text": "Ready",
           "languages": "The languages of macOS dictation that this Mac recognises on device (System Settings → Keyboard → Dictation)",
-          "tags": [
-            "Local",
-            "Built-in",
-            "Realtime"
-          ],
           "actions": [
-            {
-              "kind": "hide",
-              "model_id": "asr.system",
-              "label": "Hide",
-              "accessibility_label": "Hide System dictation",
-              "tooltip": "Hide it from the features' menus"
-            },
             {
               "kind": "assign",
               "model_id": "asr.system",
               "model_kind": "asr",
               "label": "Apply to",
-              "accessibility_label": "Apply System dictation to features",
-              "tooltip": "Choose the features that use this model"
+              "accessibility_label": "Apply System dictation to features"
             }
           ]
         }
@@ -459,9 +329,8 @@
             "default": false,
             "installed": true,
             "size_text": "1.1 GB on disk",
-            "about": "Made for translation: quick and natural. Only Translate uses it.",
+            "status_text": "Installed",
             "languages": "Translates between 33 languages, including Chinese, English, Japanese, Korean and Cantonese",
-            "tags": null,
             "actions": [
               {
                 "kind": "delete",
@@ -511,27 +380,9 @@
     },
     "delete": {},
     "network": {
-      "open": false,
-      "proxy_mode": 0,
-      "proxy_caption": "The proxy in this Mac's network settings, or one set by an environment variable.",
-      "source": 0,
-      "source_labels": [
-        "Automatic",
-        "Hugging Face only",
-        "hf-mirror.com only"
-      ],
-      "source_caption": "Whichever answers first. Every file is checked.",
-      "proxy_family": {
-        "key": "network.proxy",
-        "kind": "",
-        "text": ""
-      },
-      "source_family": {
-        "key": "network.hfEndpoints",
-        "kind": "",
-        "text": ""
-      }
+      "open": false
     },
-    "speech_context": ""
+    "speech_context": "",
+    "speech_context_unused": false
   }
 }

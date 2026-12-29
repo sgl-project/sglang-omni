@@ -93,6 +93,7 @@ const (
 	ProblemSpeechWait = "speechWait"
 	// ProblemMicrophone: macOS refused the microphone.
 	ProblemMicrophone = "microphone"
+	ProblemMicBusy    = "mic-busy"
 	// ProblemDevice: no input gave audio.
 	ProblemDevice = "device"
 	// ProblemHelper: the helper is not running (or died).
@@ -105,8 +106,14 @@ const (
 	// raw text went on (Degraded); Translate and Rewrite: the answer card
 	// shows the error, to try again.
 	ProblemLLM = "llm"
-	// ProblemNoSpeech: nothing was recognised.
+	// ProblemNoSpeech: the recording is near silence. Nothing is kept of it.
 	ProblemNoSpeech = "noSpeech"
+	// ProblemMicMuted: the recording is digital silence, as from a muted
+	// input. Nothing is kept.
+	ProblemMicMuted = "micMuted"
+	// ProblemNoWords: there was sound, and no words were found in it. The
+	// history keeps the recording, for Retry.
+	ProblemNoWords = "noWords"
 	// ProblemTooShort: the recording was too short to send (the session
 	// is cancelled quietly).
 	ProblemTooShort = "tooShort"
@@ -137,9 +144,14 @@ type Problem struct {
 	Degraded bool
 }
 
-// Model names a model a session used.
-type Model struct {
-	ID, Name, Model string
+// HeardNothing reports whether the session ended for want of words, not
+// because something failed.
+func (p *Problem) HeardNothing() bool {
+	switch p.Code {
+	case ProblemNoSpeech, ProblemMicMuted, ProblemNoWords:
+		return true
+	}
+	return false
 }
 
 // Timings are a session's stage times. Sent is how much of the
@@ -157,30 +169,46 @@ const Bars = 16
 // Snapshot is a session as the UI sees it: a copy, published at each
 // change (Config.OnChange) with an increasing Rev.
 type Snapshot struct {
-	Rev   uint64
-	ID    string
-	Kind  Kind
-	State State
+	Rev  uint64
+	ID   string
+	Kind Kind
+	// StartKind is the feature the shortcut started; Kind is the current
+	// one, which Manager.Switch changes while the session records.
+	StartKind Kind
+	// Switchable: Manager.Switch may change Kind while the session
+	// records or its speech is recognised (not a try, a note, a task, a
+	// retry nor a follow-up).
+	Switchable bool
+	State      State
 	// Try: started from a page's Try area, the result stays there.
 	Try bool
 	// Note: started by the note shortcut (StartRequest.Note); the result
 	// went to Config.Notes, or to the card when saving it failed.
 	Note bool
+	// Task: started by the task shortcut (StartRequest.Task); Result is the
+	// task's text, which the app keeps until the user sends it.
+	Task bool
 	// HoldBinding is the binding whose long press started the session
 	// (its release stops it); "" for none.
 	HoldBinding string
 	// Target is the app in front when the shortcut was pressed.
 	Target proto.App
-	// StartedAt: the shortcut; HeardAt: the first audio (zero until then:
-	// the user's first words are not heard yet); StoppedAt: Stop.
-	StartedAt, HeardAt, StoppedAt time.Time
+	// StartedAt: the shortcut; CapturedAt: when the microphone began
+	// delivering audio (including any initial digital silence, which still
+	// counts toward MaxLen and UploadLen); HeardAt: the first real audio
+	// (zero until then: the user's first words are not heard yet);
+	// StoppedAt: Stop.
+	StartedAt, CapturedAt, HeardAt, StoppedAt time.Time
 	// MaxLen is the length a recording stops at (Audio.MaxSeconds; 0:
 	// none); UploadLen how long a recording gets before it is past the
 	// speech model's upload limit and goes in pieces (0: none applies).
 	// The pill warns as either nears (#3840).
 	MaxLen, UploadLen time.Duration
-	// Levels are the last Bars input levels, 0–1, oldest first.
-	Levels []float64
+	// Levels are the last Bars input levels, 0–1, oldest first;
+	// LevelCount how many the session has had, which tells a view the
+	// new ones from the ones it has shown.
+	Levels     []float64
+	LevelCount int
 	// Waiting is what the session still waits for, once it waited
 	// longer than Config.WaitNote (wait.go): the microphone's first audio,
 	// or the speech model, still starting. The pill says so.
@@ -202,9 +230,14 @@ type Snapshot struct {
 	// dictionary's aliases replaced), from Composing on; "" when nothing
 	// was said (a selection to translate).
 	Spoken string
+	// Polishing: Rewrite's spoken instruction goes through Transcribe's
+	// clean-up first and Raw is still as heard (wall 162). PolishFailed:
+	// that clean-up failed, so the instruction went as heard.
+	Polishing, PolishFailed bool
 	// Selection is the selected text read when the shortcut fired
 	// (Translate, Rewrite; "" for none), SelectionVia how ("ax", "copy").
 	Selection, SelectionVia string
+	TaskField               string // The helper’s temporary destination for a task answer, even at a caret.
 	// ReadingSelection: the selection is still being read from the app in
 	// front, which may get a ⌘C, so VoxtNew must not come in front yet.
 	ReadingSelection bool
@@ -229,9 +262,25 @@ type Snapshot struct {
 	// Inserted: the result was pasted; Card: it shows in the answer card
 	// (Delivery says why it was not inserted). While the model writes,
 	// Card says the answer streams into the card.
+	// Pasting: Delivering found a place that takes text.
 	Inserted bool
 	Card     bool
+	Pasting  bool
 	Delivery deliver.Reason
+	// Replace: the card's result goes over the text selected in an
+	// editable field when the session started (its Insert says Replace);
+	// Over is that text when it was read, for the card's quote.
+	// OverAt is where that selection was in the field (nil: unknown):
+	// Replace checks it is still there. ReadOnly: text was selected where
+	// none can be typed (a page): the card's main action is Copy.
+	// Selected: text was selected where the session started, as its
+	// start read found while it records (Over its text, when read): the
+	// pill quotes it.
+	Selected bool
+	Replace  bool
+	Over     string
+	OverAt   *proto.TextRange
+	ReadOnly bool
 	// ImageHint says which picture went to the language model
 	// ("window", "clipboard", "box"; "" for none), so the answer card
 	// can say so.
@@ -271,8 +320,8 @@ func (s Snapshot) CanStop() bool {
 	return s.Kind != store.KindTranscribe && s.State == Composing && s.Card && !s.Try && strings.TrimSpace(s.Draft) != ""
 }
 
-// Elapsed is how long the recording has run (from the first audio), at
-// now.
+// Elapsed is how long the recording has run (from the first real audio),
+// at now.
 func (s Snapshot) Elapsed(now time.Time) time.Duration {
 	if s.HeardAt.IsZero() {
 		return 0
@@ -285,6 +334,28 @@ func (s Snapshot) Elapsed(now time.Time) time.Duration {
 		return 0
 	}
 	return end.Sub(s.HeardAt)
+}
+
+// CapturedElapsed is how long the microphone has been delivering audio
+// (including any leading digital silence), at now. Capture counts leading
+// silence toward MaxLen and UploadLen, so limit warnings use this instead
+// of Elapsed. Falls back to HeardAt when CapturedAt is unset.
+func (s Snapshot) CapturedElapsed(now time.Time) time.Duration {
+	start := s.CapturedAt
+	if start.IsZero() {
+		start = s.HeardAt
+	}
+	if start.IsZero() {
+		return 0
+	}
+	end := now
+	if !s.StoppedAt.IsZero() {
+		end = s.StoppedAt
+	}
+	if end.Before(start) {
+		return 0
+	}
+	return end.Sub(start)
 }
 
 // Audio is the microphone: the helper's capture.start and capture.stop.
@@ -320,10 +391,13 @@ type Services struct {
 	LLM     LLM
 	LLMInfo Model
 	// Fallback is Translate's fallback model, or with the Language models
-	// page's switch another language model, asked once when LLM fails;
-	// nil: none.
+	// page's switch another language model, asked when LLM fails; nil:
+	// none.
 	Fallback     LLM
 	FallbackInfo Model
+	// NextFallback opens the model after Fallback, for when Fallback fails
+	// too; a nil LLM: none is left, or ctx ended. nil: Fallback is the last.
+	NextFallback func(ctx context.Context) (LLM, Model)
 	// VAD is the voice activity model (Silero) that finds the speech in
 	// the recording; nil: the energy detector of internal/vad does, as it
 	// does when the model fails (vad_model.go).
@@ -349,108 +423,6 @@ type Selector interface {
 	Selection(ctx context.Context, p proto.SelectionParams) (proto.SelectionResult, error)
 }
 
-// Config is what a Manager needs. Audio, Text and Resolve are required.
-type Config struct {
-	Audio   Audio
-	Text    deliver.TextIO
-	Resolve Resolver
-	// Select reads the selection (nil: Translate and Rewrite never see
-	// one).
-	Select Selector
-	// Window takes a JPEG of app pid's front window (the helper's
-	// screen.window; nil without a picture) for the language model, when
-	// the settings send one (Privacy.SendWindow). Nil: never.
-	Window func(ctx context.Context, pid int) ([]byte, error)
-	// ClipboardImage reads the picture on the clipboard as a JPEG (the
-	// helper's clipboard.image; nil without one) for Rewrite's language
-	// model, when the settings send it (Privacy.SendClipboardImage).
-	// Nil: never.
-	ClipboardImage func(ctx context.Context) ([]byte, error)
-	// BoxInput returns the Rewrite input box's typed text and pictures
-	// (JPEGs, encoded once when they were pasted) as they are when the
-	// answer is asked for (StartRequest.Box). It waits for pending image
-	// conversions and returns their error, if one needs confirmation. It
-	// is called on the session's goroutine. Nil: the box sends nothing.
-	BoxInput func(context.Context) (string, [][]byte, error)
-	// BoxAutoSuppressed reports whether the user removed the automatic
-	// selection or clipboard/window image from the box's preview. Nil: send both.
-	BoxAutoSuppressed func() (selection, image bool)
-	// BoxReview waits while the user reviews a newly captured automatic
-	// window image, before its request. Nil: send without another review.
-	BoxReview func(context.Context) error
-	// History keeps finished sessions (nil: none); Glossary lists the
-	// dictionary's enabled terms (nil: none).
-	History  store.History
-	Glossary func(ctx context.Context) ([]store.Term, error)
-	// Notes keeps the results of note sessions (nil: they show in the
-	// card, with a problem).
-	Notes store.Notes
-	// Settings returns the current settings (memory only); Locale the UI
-	// language, for a main language left to follow it.
-	Settings func() settings.Settings
-	Locale   func() string
-	// Scene is app enhancement (nil: none).
-	Scene *SceneConfig
-	// Self is VoxtNew's pid and Activate brings an app back to the front
-	// (deliver.Request).
-	Self     int
-	Activate func(pid int) bool
-	// OnChange gets every snapshot, on the session's goroutines; it must
-	// not block (post it to the UI). Snapshots may arrive out of order:
-	// keep the highest Rev.
-	OnChange func(Snapshot)
-	// Log writes a line about a session: never its text unless the
-	// settings allow it (Privacy.LogText).
-	Log func(level, msg string)
-	// Now is the clock (nil: time.Now); NewID makes session ids.
-	Now   func() time.Time
-	NewID func() string
-
-	// Limits (0: the defaults).
-	MinRecording time.Duration // DefaultMinRecording
-	// Recognition after Stop gets ASRTimeout plus ASRPerSecond per second
-	// of the recording (asrLimit): a local model that stopped answering is
-	// the runtime's to notice (internal/omni's stall watch), so the limit
-	// only ends one that runs away, never a long recording recognised
-	// slowly (behavior.md 5.5a).
-	ASRTimeout   time.Duration // DefaultASRTimeout
-	ASRPerSecond time.Duration // DefaultASRPerSecond
-	// AudioRetention is how long the history keeps a recording whose
-	// recognition failed (or found no text) when the settings keep no
-	// recordings: for Retry (DefaultAudioRetention).
-	AudioRetention time.Duration
-	// A language model's request ends when its answer, once it streams,
-	// stops for LLMStall, or after LLMBase plus LLMPerChar (and
-	// llmPrefillPerChar) per character of its input, at least
-	// LLMTimeout for a piece of Transcribe's clean-up and WriteTimeout
-	// for Translate's and Rewrite's answer (behavior.md 5.5,
-	// llmDeadlines).
-	LLMBase      time.Duration // DefaultLLMBase
-	LLMStall     time.Duration // DefaultLLMStall
-	LLMPerChar   time.Duration // DefaultLLMPerChar
-	LLMTimeout   time.Duration // DefaultLLMTimeout
-	WriteTimeout time.Duration // DefaultWriteTimeout
-	ReadTimeout  time.Duration // reading the selection; DefaultReadTimeout
-	// RewriteReadTimeout is Rewrite's: it reads the selection while the
-	// user speaks, so a long one (a page of a web editor read through
-	// Accessibility's text markers) may take longer without delaying
-	// anything (DefaultRewriteReadTimeout). Translate reads it before it
-	// knows whether to record.
-	RewriteReadTimeout time.Duration
-	DeliverTime        time.Duration // DefaultDeliverTimeout
-	// WaitNote is how long a recording waits for the microphone or the
-	// speech model before Snapshot.Waiting says so (DefaultWaitNote).
-	WaitNote time.Duration
-	// StopGrace is how long Stop waits for the recording to end before
-	// discarding the capture job (a capture.stop that raced its start);
-	// DefaultStopGrace.
-	StopGrace time.Duration
-	// EndWordPause is how long the live text must end with the end word
-	// (settings.Features.EndWord) before the recording stops;
-	// DefaultEndWordPause.
-	EndWordPause time.Duration
-}
-
 // Defaults of Config's limits.
 const (
 	DefaultMinRecording   = 300 * time.Millisecond
@@ -462,10 +434,14 @@ const (
 	DefaultLLMPerChar     = 100 * time.Millisecond
 	DefaultLLMTimeout     = 20 * time.Second
 	DefaultWriteTimeout   = 60 * time.Second
-	DefaultReadTimeout    = 1500 * time.Millisecond
+	// DefaultReadTimeout must cover Translate's worst selection read:
+	// the settle (selectionSettleMS), the modifier wait
+	// (selectionModifierWaitMS) and the copy wait (selectionCopyMS),
+	// plus AX and IPC overhead (selectionOverheadMS) — 2 s.
+	DefaultReadTimeout = 2 * time.Second
 	// DefaultRewriteReadTimeout and rewriteCopyMS: a long selection's
 	// read, and its ⌘C landing on the clipboard (the helper's default
-	// 300 ms), in Rewrite (#3644: long selections failed).
+	// 300 ms), in Rewrite and a task (#3644: long selections failed).
 	DefaultRewriteReadTimeout = 6 * time.Second
 	rewriteCopyMS             = 1500
 	DefaultDeliverTimeout     = 5 * time.Second
@@ -474,12 +450,22 @@ const (
 	DefaultEndWordPause       = time.Second // Voxt 1.x's silence after the end word
 )
 
+// aside reports whether the result goes elsewhere than where the cursor
+// is: to the notes or the tasks.
+func (q StartRequest) aside() bool { return q.Note || q.Task }
+
 // StartRequest starts a session.
 type StartRequest struct {
 	Kind Kind
 	// Target is the app in front (hotkey.event's front, else the last
 	// app.activated).
 	Target proto.App
+	// SelectionSource is the app whose selection Rewrite reads when it
+	// differs from Target, such as Continue in another app. Zero uses Target.
+	SelectionSource proto.App
+	// Selection is the selection when it is known already (made in the
+	// answer card): none is read.
+	Selection string
 	// HoldBinding: a long press of this binding started it.
 	HoldBinding string
 	// Try: from a page's Try area; nothing is inserted and nothing kept
@@ -489,6 +475,12 @@ type StartRequest struct {
 	// (Config.Notes), not inserted; like a try, it keeps no history entry
 	// (Voxt 1.x's note sessions).
 	Note bool
+	// Task: a Transcribe session whose result is a task's text
+	// (Snapshot.Result), not inserted. Its history entry stays, so that
+	// text not sent yet survives a quit.
+	Task bool
+	// SelectionWithoutCopy restricts a task to accessibility reads while a chat may have focus.
+	SelectionWithoutCopy bool
 	// At is when the shortcut fired (zero: now).
 	At time.Time
 	// Text starts Translate or Rewrite with its input, without recording
@@ -504,6 +496,8 @@ type StartRequest struct {
 	// follow-up or a new take on the card's answer).
 	Box    bool
 	Images [][]byte
+	// Composer returns dictation to the Ask editor without pasting into another app.
+	Composer bool
 	// TargetLanguage overrides Translate's target ("": the settings').
 	TargetLanguage string
 	// Thinking overrides the language model's thinking for Translate's
@@ -557,12 +551,6 @@ func (s Snapshot) clone() Snapshot {
 	return s
 }
 
-// Level is a dBFS level as a bar height, 0–1 (−60 dBFS and below is 0).
-func Level(db float64) float64 {
-	v := (db + 60) / 60
-	return min(max(v, 0), 1)
-}
-
 // ProblemOf classifies an error of a session.
 func ProblemOf(err error) *Problem {
 	if err == nil {
@@ -581,7 +569,7 @@ func ProblemOf(err error) *Problem {
 		case proto.CodeDeviceUnavailable:
 			p.Code = ProblemDevice
 		case proto.CodeBusy:
-			p.Code = ProblemDevice
+			p.Code = ProblemMicBusy
 		}
 	case errors.As(err, &ae):
 		p.Code = ProblemASR

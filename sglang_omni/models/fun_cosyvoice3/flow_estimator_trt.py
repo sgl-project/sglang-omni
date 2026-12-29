@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 _CFG_BATCH = 2
 _MEL_DIM = 80
-# Must match the optimization profile built in `_convert_onnx_to_trt`.
+# Must match the optimization profile built in _convert_onnx_to_trt.
 # note (guozhihao-224): streaming leftover finalize often exceeds the old
 # CosyVoice default of 3000 mel frames; capping there forced PyTorch
 # fallback under c16 and ballooned TTFP. Keep headroom for long refs.
@@ -433,18 +433,18 @@ def execute_flow_estimator(
 
 
 class FlowEstimatorTRTModule(torch.nn.Module):
-    """``nn.Module`` facade so CosyVoice uses our guarded TRT enqueue path.
+    """nn.Module facade so CosyVoice uses our guarded TRT enqueue path.
 
-    CosyVoice's ``forward_estimator`` treats non-``nn.Module`` estimators as a
-    raw TensorRT context: hard-coded CFG ``batch=2``, no profile check, and
-    ``execute_async_v3`` on the caller's stream. That path crashes under
-    streaming hop-batch (packed CFG ``2N``) and on out-of-range ``T``.
-    Registering this module forces the ``nn.Module`` branch and:
+    CosyVoice's forward_estimator treats non-nn.Module estimators as a
+    raw TensorRT context: hard-coded CFG batch=2, no profile check, and
+    execute_async_v3 on the caller's stream. That path crashes under
+    streaming hop-batch (packed CFG 2N) and on out-of-range T.
+    Registering this module forces the nn.Module branch and:
 
-    - runs TRT through ``execute_flow_estimator`` (CFG-pair chunking,
+    - runs TRT through execute_flow_estimator (CFG-pair chunking,
       profile-checked, dedicated stream);
-    - falls back to the original PyTorch DiT when ``T`` is outside
-      ``[_PROFILE_MIN_TIME, _PROFILE_MAX_TIME]``.
+    - falls back to the original PyTorch DiT when T is outside
+      [_PROFILE_MIN_TIME, _PROFILE_MAX_TIME].
     """
 
     def __init__(

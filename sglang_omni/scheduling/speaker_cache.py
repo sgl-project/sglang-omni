@@ -9,7 +9,11 @@ from threading import RLock
 
 import numpy as np
 
-from sglang_omni.scheduling.stage_cache import StageOutputCache
+from sglang_omni.scheduling.stage_cache import (
+    PROCESS_STAGE_CACHES,
+    StageOutputCache,
+    stage_cache_scope,
+)
 
 DEFAULT_SPEAKER_CACHE_BYTES = 512 * 1024 * 1024
 _KEY_SEPARATOR = "\x1f"
@@ -37,6 +41,8 @@ class SpeakerArtifactCache:
         self.cache = StageOutputCache(
             max_bytes=self.max_bytes,
             size_fn=estimate_cache_bytes,
+            name="speaker_artifacts",
+            counter_source=self.cache_request_counters,
         )
         self.hit_count = 0
         self.miss_count = 0
@@ -69,6 +75,10 @@ class SpeakerArtifactCache:
     def clear(self) -> None:
         with self.lock:
             self.cache.clear()
+
+    def cache_request_counters(self) -> dict[str, int]:
+        with self.lock:
+            return {"hits": self.hit_count, "misses": self.miss_count}
 
     def stats(self) -> dict[str, int]:
         with self.lock:
@@ -139,7 +149,8 @@ def encoded_key_voice_name(key: str) -> str:
     return parts[1] if len(parts) == 4 else ""
 
 
-_GLOBAL_SPEAKER_CACHE = SpeakerArtifactCache()
+with stage_cache_scope(PROCESS_STAGE_CACHES):
+    _GLOBAL_SPEAKER_CACHE = SpeakerArtifactCache()
 
 
 def get_speaker_artifact_cache() -> SpeakerArtifactCache:

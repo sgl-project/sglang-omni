@@ -26,6 +26,50 @@ func stringProperty(_ object: AudioObjectID, _ selector: AudioObjectPropertySele
     return s as String
 }
 
+/// How long sound takes between a device's time stamps and the air, in ms:
+/// device latency + safety offset + first stream's latency, plus the IO
+/// buffer for an output (written a buffer ahead). 0 when unknown or past
+/// maxIOLatencyMs. It queries Core Audio: call it outside the locks the IO
+/// thread takes.
+func ioLatencyMs(_ device: AudioObjectID, input: Bool) -> Double {
+    let scope = input ? kAudioDevicePropertyScopeInput : kAudioDevicePropertyScopeOutput
+    var rate = 0.0
+    guard property(device, kAudioDevicePropertyNominalSampleRate, &rate), rate > 0 else { return 0 }
+    var latency: UInt32 = 0, safety: UInt32 = 0, buffer: UInt32 = 0, streamLatency: UInt32 = 0
+    _ = property(device, kAudioDevicePropertyLatency, scope: scope, &latency)
+    _ = property(device, kAudioDevicePropertySafetyOffset, scope: scope, &safety)
+    if !input { _ = property(device, kAudioDevicePropertyBufferFrameSize, &buffer) }
+    if let stream = objectList(device, kAudioDevicePropertyStreams, scope: scope).first {
+        _ = property(stream, kAudioStreamPropertyLatency, &streamLatency)
+    }
+    let ms = (Double(latency) + Double(safety) + Double(buffer) + Double(streamLatency)) * 1000 / rate
+    return ms <= maxIOLatencyMs ? ms : 0
+}
+
+/// Past this a reported latency is a driver's mistake (AirPlay's is about 2 s).
+private let maxIOLatencyMs = 5000.0
+
+func objectList(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope) -> [AudioObjectID] {
+    var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(object, &address, 0, nil, &size) == noErr else { return [] }
+    var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard !ids.isEmpty, AudioObjectGetPropertyData(object, &address, 0, nil, &size, &ids) == noErr else { return [] }
+    return Array(ids.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
+}
+
+func inputBufferCount(_ device: AudioObjectID) -> Int? {
+    var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
+                                             mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr else { return nil }
+    guard size > 0 else { return 0 }
+    let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+    defer { raw.deallocate() }
+    guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, raw) == noErr else { return nil }
+    return UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self)).count
+}
+
 private func inputChannelCount(_ device: AudioObjectID) -> Int {
     var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
                                              mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
@@ -87,6 +131,13 @@ func findDevice(uid: String) -> AudioObjectID? {
 
 func deviceName(_ id: AudioObjectID) -> String {
     stringProperty(id, kAudioObjectPropertyName) ?? stringProperty(id, kAudioDevicePropertyDeviceUID) ?? "input \(id)"
+}
+
+func deviceTransport(_ id: AudioObjectID) -> String? {
+    guard id != 0 else { return nil }
+    var transport = UInt32(0)
+    guard property(id, kAudioDevicePropertyTransportType, &transport) else { return nil }
+    return transportName(transport)
 }
 
 func isAlive(_ id: AudioObjectID) -> Bool {

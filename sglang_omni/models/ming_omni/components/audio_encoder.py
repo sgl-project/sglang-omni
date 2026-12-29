@@ -119,11 +119,11 @@ class MingAudioEncoder(nn.Module):
                 n_layer=whisper_cfg.n_layer,
             )
             return encoder
-        except ImportError:
+        except ImportError as exc:
             raise ImportError(
                 "whisper package is required for Ming-Omni. "
                 "Install with: pip install openai-whisper"
-            )
+            ) from exc
 
     def load_weights(self) -> None:
         """Load audio tower and projection weights from checkpoint."""

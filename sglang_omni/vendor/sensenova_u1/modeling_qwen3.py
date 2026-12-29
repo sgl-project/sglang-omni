@@ -7,6 +7,7 @@ import torch
 import torch._dynamo
 import torch.nn.functional as F
 from sglang.srt.layers.layernorm import RMSNorm
+from sglang.srt.utils import is_xpu
 from torch import nn
 from transformers import Qwen3Config
 from transformers.activations import ACT2FN
@@ -272,10 +273,13 @@ def create_block_causal_mask(
 
 
 def make_qwen3_rms_norm(hidden_size: int, eps: float) -> RMSNorm:
+    # The XPU RMSNorm kernel drops the HF multiply order that the CUDA path keeps,
+    # and the deviation reaches NaN across these 42 two-branch layers.
     return RMSNorm(
         hidden_size,
         eps=eps,
         cast_x_before_out_mul=True,
+        force_native=is_xpu(),
     )
 
 
@@ -291,8 +295,19 @@ class Qwen3MLP(nn.Module):
         self.act_fn = ACT2FN[config.hidden_act]
         self._npu_gate_up_weight = None
 
+    @property
+    def is_layerwise_offloaded(self) -> bool:
+        return getattr(self.gate_proj.weight, "_sglang_layerwise_offloaded", False)
+
     def _pack_npu_gate_up_weights(self) -> torch.Tensor:
         reference = self.gate_proj.weight
+        # note (Wes): A cached tensor would keep the weights alive after layer release.
+        if self.is_layerwise_offloaded:
+            self._npu_gate_up_weight = None
+            return torch.cat([reference, self.up_proj.weight], dim=0)
+        else:
+            pass
+
         packed = self._npu_gate_up_weight
         if (
             packed is not None
@@ -307,12 +322,13 @@ class Qwen3MLP(nn.Module):
             packed = torch.cat(
                 [self.gate_proj.weight, self.up_proj.weight], dim=0
             ).contiguous()
-            self.gate_proj.weight.set_(packed[: self.intermediate_size])
-            self.up_proj.weight.set_(packed[self.intermediate_size :])
+            local_intermediate_size = self.gate_proj.weight.shape[0]
+            self.gate_proj.weight.set_(packed[:local_intermediate_size])
+            self.up_proj.weight.set_(packed[local_intermediate_size:])
         self._npu_gate_up_weight = packed
         return packed
 
-    def _use_npu_fused_mlp(self, x: torch.Tensor) -> bool:
+    def can_use_npu_fused_mlp(self, x: torch.Tensor) -> bool:
         if (
             x.device.type != "npu"
             or self.training
@@ -325,7 +341,7 @@ class Qwen3MLP(nn.Module):
         return hasattr(torch.ops.npu, "npu_swiglu")
 
     def forward(self, x):
-        if self._use_npu_fused_mlp(x):
+        if self.can_use_npu_fused_mlp(x):
             gate_up = F.linear(x, self._pack_npu_gate_up_weights())
             return self.down_proj(torch.ops.npu.npu_swiglu(gate_up))
         down_proj = self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
@@ -1165,6 +1181,12 @@ class Qwen3PreTrainedModel(PreTrainedModel):
 
 class Qwen3Model(Qwen3PreTrainedModel):
     _decoder_layer_cls = Qwen3DecoderLayer
+    generation_blocks: nn.Module | None = None
+
+    def set_generation_blocks(self, generation_blocks: nn.Module | None) -> None:
+        """Run denoising calls through a view of the decoder layers, or stop doing so."""
+        # note (Wes): the view shares self.layers, so registering it as a submodule would duplicate them in the state dict.
+        object.__setattr__(self, "generation_blocks", generation_blocks)
 
     def __init__(self, config: Qwen3Config):
         super().__init__(config)
@@ -1269,20 +1291,41 @@ class Qwen3Model(Qwen3PreTrainedModel):
 
         hidden_states = inputs_embeds
 
-        for decoder_layer in self.layers[: self.config.num_hidden_layers]:
-            hidden_states = decoder_layer(
+        if (
+            self.generation_blocks is not None
+            and exist_image_gen_tokens
+            and not exist_non_image_gen_tokens
+            and not kwargs.get("update_cache", True)
+        ):
+            # note (Wes): only denoising steps reach the view, so prefix and think calls never count as Cache-DiT steps.
+            hidden_states = self.generation_blocks(
                 hidden_states,
                 image_gen_indicators=image_gen_indicators,
                 exist_non_image_gen_tokens=exist_non_image_gen_tokens,
                 exist_image_gen_tokens=exist_image_gen_tokens,
                 indexes=indexes,
-                attention_mask=causal_mask_mapping[decoder_layer.attention_type],
+                attention_mask=causal_mask_mapping[self.layers[0].attention_type],
                 position_ids=position_ids,
                 past_key_values=past_key_values,
                 use_cache=use_cache,
                 cache_position=cache_position,
                 **kwargs,
             )
+        else:
+            for decoder_layer in self.layers[: self.config.num_hidden_layers]:
+                hidden_states = decoder_layer(
+                    hidden_states,
+                    image_gen_indicators=image_gen_indicators,
+                    exist_non_image_gen_tokens=exist_non_image_gen_tokens,
+                    exist_image_gen_tokens=exist_image_gen_tokens,
+                    indexes=indexes,
+                    attention_mask=causal_mask_mapping[decoder_layer.attention_type],
+                    position_ids=position_ids,
+                    past_key_values=past_key_values,
+                    use_cache=use_cache,
+                    cache_position=cache_position,
+                    **kwargs,
+                )
         if not exist_image_gen_tokens:
             hidden_states = self.norm(hidden_states)
         elif not exist_non_image_gen_tokens:

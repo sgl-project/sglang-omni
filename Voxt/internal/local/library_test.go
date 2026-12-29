@@ -3,8 +3,13 @@ package local
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hehehai/actnowkit/conformance"
 	fammodels "github.com/hehehai/actnowkit/models"
@@ -35,11 +40,21 @@ func snapshot(hub, id string) string {
 	return models.SnapshotDir(hub, m, "")
 }
 
+func skipWindowsSymlink(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		// TODO(W1): Fall back to hard links or copies for the HF-style model cache.
+		t.Skip("Windows symlink privilege is required for HF-style model cache fixtures")
+	}
+}
+
 func TestLibrary(t *testing.T) {
-	m, hub := openModels(t, models.ASRFast, models.VADSilero, models.LLMTranslate, models.LLMFast)
+	skipWindowsSymlink(t)
+	m, hub := openModels(t, models.ASRFast, models.VADSilero, models.LLMTranslate, models.LLMFast, models.ANECohereNano)
 	name := func(id string) string { return "name of " + id }
 	var s Services = NewLibrary(m, Openers{}, name)
 
+	// The Neural Engine model is installed but is not listed for any feature.
 	if l := s.Installed(ASR); len(l) != 1 || l[0].ID != models.ASRFast || l[0].Name != "name of asr.fast" || !l[0].Stream {
 		t.Errorf("asr %+v", l)
 	}
@@ -94,7 +109,7 @@ func TestLibrary(t *testing.T) {
 	if len(opened) != 1 || opened[0] != want[0] {
 		t.Errorf("opened %q, want %q", opened, want)
 	}
-	if !strings.Contains(want[0], "/models--mlx-community--Qwen3-ASR-0.6B-4bit/snapshots/313d850181767edf09f00a9c289becca70e58cd0") {
+	if !strings.Contains(filepath.ToSlash(want[0]), "/models--mlx-community--Qwen3-ASR-0.6B-4bit/snapshots/313d850181767edf09f00a9c289becca70e58cd0") {
 		t.Errorf("snapshot %s", want[0])
 	}
 	if lib.Dir(models.VADSilero) != snapshot(hub, models.VADSilero) || lib.Dir(models.ASRAccurate) != "" {
@@ -116,7 +131,59 @@ func TestLibrary(t *testing.T) {
 }
 
 // TestLibraryDelete: the runtime unloads a model before its files go.
+// A speech model brought from the previous Voxt is here without Silero
+// (its folders have none), so its long recordings found no pauses to cut
+// at and nothing gated its silence. Opening it asks the Hub for Silero;
+// one that has Silero asks for nothing.
+func TestLibraryFetchesMissingVAD(t *testing.T) {
+	asked := make(chan string, 64)
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case asked <- r.URL.Path:
+		default:
+		}
+		http.Error(w, "no Hub in this test", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(hub.Close)
+	open := func(ids ...string) (*Library, *models.Manager) {
+		fx := conformance.New(t)
+		if err := modelstest.Seed(fx.Hub, ids...); err != nil {
+			t.Fatal(err)
+		}
+		m := models.Open(models.Options{
+			Store: fx.Peer("dev.hehehai.voxtnew"), ReserveBytes: -1,
+			Network: models.Network{Endpoints: []string{hub.URL}, Client: hub.Client()},
+		})
+		t.Cleanup(m.Close)
+		return NewLibrary(m, Openers{ASR: func(context.Context, string, string) (asr.Provider, error) {
+			return fakeProvider{}, nil
+		}}, nil), m
+	}
+
+	whole, m := open(models.ASRFast, models.VADSilero)
+	if _, _, err := whole.ASR(context.Background(), models.ASRFast); err != nil {
+		t.Fatal(err)
+	}
+	if s := m.Status(models.VADSilero); s.Downloading || s.Err != nil || len(asked) != 0 {
+		t.Fatalf("with Silero installed: status %+v, %d requests", s, len(asked))
+	}
+
+	brought, _ := open(models.ASRFast)
+	if _, _, err := brought.ASR(context.Background(), models.ASRFast); err != nil {
+		t.Fatalf("the model opens without its VAD: %v", err)
+	}
+	select {
+	case path := <-asked:
+		if !strings.Contains(path, "silero-vad-v6") {
+			t.Fatalf("asked the Hub for %s, want Silero", path)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("opening a speech model without Silero did not ask the Hub for it")
+	}
+}
+
 func TestLibraryDelete(t *testing.T) {
+	skipWindowsSymlink(t)
 	m, _ := openModels(t, models.ASRFast)
 	var unloaded []string
 	lib := NewLibrary(m, Openers{Unload: func(id string) {

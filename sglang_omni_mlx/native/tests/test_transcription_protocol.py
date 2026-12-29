@@ -94,6 +94,16 @@ def test_speaker_segments_come_with_the_text(
         assert response.json() == {"text": str(FRAME_COUNT), "segments": [SEGMENT]}
 
 
+def test_a_client_that_waits_for_100_continue_gets_it_before_its_body(
+    asr_server: SupervisedServer,
+) -> None:
+    boundary, body = multipart_form({}, silent_wav(FRAME_COUNT))
+    statuses = asr_server.post_after_continue(
+        "/v1/audio/transcriptions", f"multipart/form-data; boundary={boundary}", body
+    )
+    assert statuses == [100, 200]
+
+
 @pytest.mark.parametrize(
     ("fields", "wav", "detail"),
     [

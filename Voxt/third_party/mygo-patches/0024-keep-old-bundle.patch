@@ -1,0 +1,98 @@
+MyGo patch 0024 (VoxtNew): on macOS an update keeps the old bundle until
+the next launch.
+
+swapBundle renamed the running app's bundle aside, moved the new one into
+place and removed the old one at once. macOS checks a running app's code
+against its files: once they were gone, it refused the app the microphone
+until the app restarted, while System Settings still showed it allowed.
+Voxt users who did not restart after an update could not dictate (Voxt
+2.1.5-beta.20261201.158 updated to .159 while running: every recording
+failed with permission_denied; with the old bundle kept, recording went on
+working, and removing it brought the refusal back). The old bundle now
+stays where swapBundle put it and cleanUpdateLeftovers removes it at the
+next launch, as it already did for Windows' executables. TestUpdater.
+diff --git a/updater.go b/updater.go
+index 48e2d94..5420604 100644
+--- a/updater.go
++++ b/updater.go
+@@ -352,8 +352,8 @@ func swapBundle(dir, target string) error {
+ 		_ = os.Rename(old, target)
+ 		return err
+ 	}
+-	// The running app keeps its open files.
+-	_ = os.RemoveAll(old)
++	// The old bundle stays until the next launch (cleanUpdateLeftovers): macOS
++	// refuses the microphone to a running app whose files are gone.
+ 	return nil
+ }
+ 
+@@ -415,13 +415,22 @@ func relaunchNow() {
+ 	}
+ }
+ 
+-// cleanUpdateLeftovers removes what an update could not remove while the
+-// previous version ran (Windows keeps running executables).
++// cleanUpdateLeftovers removes what an update left while the previous
++// version ran: its bundle on macOS (swapBundle), its executables elsewhere
++// (Windows keeps running executables).
+ func cleanUpdateLeftovers() {
+-	if runtime.GOOS == "darwin" || startExe == "" {
++	if startExe == "" {
+ 		return
+ 	}
+-	olds, _ := filepath.Glob(filepath.Join(filepath.Dir(startExe), ".*.old-*"))
++	pattern := filepath.Join(filepath.Dir(startExe), ".*.old-*")
++	if runtime.GOOS == "darwin" {
++		target, err := installTarget()
++		if err != nil {
++			return
++		}
++		pattern = filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-*")
++	}
++	olds, _ := filepath.Glob(pattern)
+ 	for _, p := range olds {
+ 		_ = os.RemoveAll(p)
+ 	}
+diff --git a/updater_test.go b/updater_test.go
+index 92a8f36..3363063 100644
+--- a/updater_test.go
++++ b/updater_test.go
+@@ -17,6 +17,7 @@ import (
+ 	"os"
+ 	"path/filepath"
+ 	"runtime"
++	"strconv"
+ 	"strings"
+ 	"sync"
+ 	"testing"
+@@ -164,8 +165,19 @@ func TestUpdater(t *testing.T) {
+ 	if progress != [2]int64{m.Size, m.Size} {
+ 		t.Errorf("progress = %v, want %d", progress, m.Size)
+ 	}
+-	if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".*")); runtime.GOOS == "darwin" && len(leftovers) > 0 {
+-		t.Errorf("left behind: %q", leftovers)
++	if runtime.GOOS == "darwin" {
++		// The running app keeps its old bundle until the next launch removes it.
++		old := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-"+strconv.Itoa(os.Getpid()))
++		if b, _ := os.ReadFile(filepath.Join(old, "main")); string(b) != "v1" {
++			t.Errorf("the old bundle's main = %q", b)
++		}
++		exe := startExe
++		startExe = filepath.Join(target, "Contents", "MacOS", "main")
++		cleanUpdateLeftovers()
++		startExe = exe
++		if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".*")); len(leftovers) > 0 {
++			t.Errorf("left behind: %q", leftovers)
++		}
+ 	}
+ 
+ 	// A tampered archive, or one signed with another key, is refused and
+@@ -216,7 +228,7 @@ func TestUpdaterDelta(t *testing.T) {
+ 		if b, _ := os.ReadFile(filepath.Join(target, "code")); !bytes.Equal(b, newCode) {
+ 			t.Error("after the update code is not the new one")
+ 		}
+-		if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".*")); runtime.GOOS == "darwin" && len(leftovers) > 0 {
++		if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".*.update-*")); runtime.GOOS == "darwin" && len(leftovers) > 0 {
+ 			t.Errorf("left behind: %q", leftovers)
+ 		}
+ 		return progress

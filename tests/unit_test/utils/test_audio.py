@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import io
 import struct
 import sys
@@ -9,11 +10,13 @@ import wave
 from pathlib import Path
 from types import ModuleType
 
+import av
 import numpy as np
 import pybase64
 import pytest
 import soundfile as sf
 
+from sglang_omni.serve.openai_errors import is_bad_request_error
 from sglang_omni.utils import audio
 from sglang_omni.utils.audio import AudioDecodeError, load_audio
 from sglang_omni.utils.g711 import ALAW, MULAW, wrap_g711_as_wav
@@ -149,6 +152,33 @@ def test_load_audio_classifies_corrupt_local_path(monkeypatch, tmp_path) -> None
 
     with pytest.raises(AudioDecodeError, match="Could not decode Test"):
         load_audio(str(corrupt_path), source_name="Test")
+
+
+def test_audio_cut_before_its_codec_description_is_invalid_media(monkeypatch) -> None:
+    """An audio track without a codec context must be a bad request, not a crash in PyAV."""
+    buffer = io.BytesIO()
+    with av.open(buffer, mode="w", format="mp4") as container:
+        stream = container.add_stream("aac", rate=16000)
+        frame = av.AudioFrame.from_ndarray(
+            np.zeros((1, 1024), dtype=np.float32), format="fltp", layout="mono"
+        )
+        frame.sample_rate = 16000
+        container.mux(stream.encode(frame))
+        container.mux(stream.encode())
+    media = buffer.getvalue()
+    cut_media = media[: media.index(b"soun") + 13]
+    with av.open(io.BytesIO(cut_media)) as container:
+        assert container.streams.audio[0].codec_context is None
+
+    def raise_decode_error(source):
+        raise RuntimeError("invalid audio data")
+
+    monkeypatch.setattr(audio, "check_torchcodec_ready", lambda: True)
+    monkeypatch.setattr(audio.torchaudio, "load", raise_decode_error)
+
+    with pytest.raises(AudioDecodeError) as caught:
+        load_audio(cut_media)
+    assert is_bad_request_error(caught.value)
 
 
 def test_load_audio_can_preserve_channels() -> None:
@@ -326,6 +356,15 @@ def test_load_audio_fast_path_resamples(monkeypatch) -> None:
     assert samples.shape == (1600,)
 
 
+def test_unusual_rate_does_not_retain_a_large_resample_kernel() -> None:
+    waveform, rate = audio.decode_audio(sine_wav_bytes(sample_rate=15984))
+    before = audio.resample_kernel.cache_info()
+    samples = audio.cached_resample(waveform, rate, 16000, None)
+    expected = audio.torchaudio.functional.resample(waveform, rate, 16000)
+    np.testing.assert_allclose(samples.numpy(), expected.numpy())
+    assert audio.resample_kernel.cache_info() == before
+
+
 @pytest.mark.parametrize("encoding", [MULAW, ALAW])
 def test_load_audio_fast_path_decodes_g711_wav(monkeypatch, encoding: str) -> None:
     """A mu-law or A-law WAV needed torchaudio, so it failed wherever torchaudio could not decode."""
@@ -388,7 +427,7 @@ def test_load_audio_falls_back_for_24bit_pcm() -> None:
 
 
 def test_load_audio_falls_back_for_non_wav_bytes() -> None:
-    assert audio.try_fast_wav_decode(b"\xffnot a wav" * 10, 16000) is None
+    assert audio.try_fast_wav_decode(b"\xffnot a wav" * 10) is None
     assert not audio.is_riff_wav(b"ID3\x04" + b"\x00" * 20)
 
 
@@ -405,3 +444,26 @@ def test_load_audio_decodes_the_8khz_telephony_fixtures() -> None:
     np.testing.assert_array_equal(from_raw, from_wav)
     correlation = np.corrcoef(from_raw, original)[0, 1]
     assert correlation > 0.98
+
+
+def test_models_decode_audio_files_through_the_shared_loader() -> None:
+    """torchaudio.load needs FFmpeg for TorchCodec; load_with_torchaudio falls back to soundfile."""
+    package = Path(audio.__file__).resolve().parents[1]
+    direct_loads = []
+    for path in sorted(package.rglob("*.py")):
+        if path == Path(audio.__file__).resolve():
+            continue
+        else:
+            pass
+        for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "load"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "torchaudio"
+            ):
+                direct_loads.append(f"{path.relative_to(package.parent)}:{node.lineno}")
+            else:
+                pass
+    assert direct_loads == []
