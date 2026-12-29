@@ -43,7 +43,9 @@ def stream(text: str, step: int = 3) -> str:
         {"choices": [], "usage": {"prompt_tokens": 900, "completion_tokens": 20}}
     )
     return (
-        "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
+        "".join(
+            f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n" for chunk in chunks
+        )
         + "data: [DONE]\n\n"
     )
 
@@ -171,6 +173,19 @@ class StreamTest(unittest.IsolatedAsyncioTestCase):
         choices = [{"delta": {"content": CLICK}}]
         _, _, phone = await self.play(f"data: {json.dumps({'choices': choices})}\n\n")
         phone.run.assert_awaited_once()
+
+    async def test_initial_byte_order_mark_keeps_the_first_action(self) -> None:
+        """Tick skipped the first click when the stream started with a UTF-8 byte order mark."""
+        _, _, phone = await self.play("\ufeff" + stream(CLICK, step=len(CLICK)))
+        phone.run.assert_awaited_once_with({"action": "CLICK", "point": [500, 300]})
+
+    async def test_unicode_line_separator_in_a_memo(self) -> None:
+        """A literal line separator inside a memo cut the JSON event in two."""
+        memo = "first\u2028second"
+        reply = stream(f"{CLICK}<MEMO>{memo}</MEMO>")
+        _, episode, phone = await self.play(reply)
+        phone.run.assert_awaited_once()
+        self.assertEqual(episode.log[-1], f"t=1.0s 备忘：{memo}")
 
     async def test_action_before_memo(self):
         done, episode, phone = await self.play(

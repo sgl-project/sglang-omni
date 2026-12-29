@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Awaitable, Callable, Protocol
 
 import httpx
+from gateway.sse import event_lines
 from gateway.tool_calls import action_choices
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Frame, Page, async_playwright
@@ -790,7 +791,7 @@ class TickEpisode:
                 headers=policy.headers,
             ) as reply:
                 reply.raise_for_status()
-                async for line in reply.aiter_lines():
+                async for line in event_lines(reply.aiter_bytes()):
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
