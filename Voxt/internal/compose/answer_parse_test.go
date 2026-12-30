@@ -64,6 +64,19 @@ func TestParseBrokenAnswer(t *testing.T) {
 		{"words before it", "Here is the JSON:\n```json\n{\"title\": \"Kyoto\", \"content\": \"Day 1:\narrive.\"}\n```", Answer{"Kyoto", "Day 1:\narrive."}},
 		{"words before it, the title last", "Here is the JSON:\n```json\n{\"content\": \"Day 1:\narrive.\", \"title\": \"Kyoto\"}\n```", Answer{"Kyoto", "Day 1:\narrive."}},
 		{"words after it", "{\"title\": \"Kyoto\", \"content\": \"Day 1:\narrive.\"} I hope this helps!", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"words after its last line", "{\n  \"title\": \"Kyoto\",\n  \"content\": \"Day 1:\narrive.\"\n}\n\nI hope this helps!", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"a brace too many and words after it", "{\"title\": \"Kyoto\", \"content\": \"Day 1:\narrive.\"}} I hope this helps!", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"quotes in the words after it", "{\"title\": \"Kyoto\", \"content\": \"Day 1:\narrive.\"} Here is the \"requested\" plan.", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"quotes in the words after it, the title last", "{\"content\": \"Day 1:\narrive.\", \"title\": \"Kyoto\"}\n\nHere is the \"requested\" plan.", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"an object in the words after it", "{\"title\": \"Kyoto\", \"content\": \"Day 1:\narrive.\"} It has {\"days\": \"1\"}.", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"written twice", "{\"title\": \"Kyoto\", \"content\": \"Day 1:\narrive.\"}\n{\"title\": \"Kyoto\", \"content\": \"Day 1:\narrive.\"}", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"cut off before the title", `{"content": "Day 1: arrive.", "`, Answer{"", "Day 1: arrive."}},
+		{"cut off in the name of the title", `{"content": "Day 1: arrive.", "ti`, Answer{"", "Day 1: arrive."}},
+		{"cut off before the text of the title", `{"content": "Day 1: arrive.", "title": `, Answer{"", "Day 1: arrive."}},
+		{"cut off, an open brace in the content", `{"content": "Press { to start.", "title": "Ke`, Answer{"Ke", "Press { to start."}},
+		{"cut off, an open brace in the title", `{"title": "The "{" key", "content": "Press { to`, Answer{`The "{" key`, "Press { to"}},
+		{"cut off in a quoted word", `{"title": "Names", "content": "Use "old", "ne`, Answer{"Names", `Use "old", "ne`}},
+		{"a quoted brace", "{\"title\": \"Keys\", \"content\": \"Add a line.\nEnd it with \"}\" and save.\"\n}", Answer{"Keys", "Add a line.\nEnd it with \"}\" and save."}},
 	} {
 		if got, ok := ParseAnswer(tc.text); !ok || got != tc.want {
 			t.Errorf("%s: ParseAnswer(%q) = %+v %v, want %+v", tc.name, tc.text, got, ok, tc.want)
@@ -78,6 +91,14 @@ func TestParseBrokenAnswer(t *testing.T) {
 		"note = {\"title\": \"Hello\", \"content\": \"World\",}\nsave(note)",
 		`{"content": "Hi", "role": "us`,
 		`{"content": "Hi", "tags": ["a", "b`,
+		"{\"title\": \"T\", \"content\": \"x\ny\", \"done\": true}",
+		"{\"title\": \"T\", \"content\": \"x\ny\", \"done\": false}",
+		"{\"title\": \"T\", \"content\": \"x\ny\", \"note\": null}",
+		"{\"title\": \"T\", \"content\": \"x\ny\", \"score\": -1}",
+		"{\"title\": \"T\", \"content\": \"x\ny\", \"done\": True}",
+		`{"title": "T", "content": "x", "score": -`,
+		`{"title": "T", "content": "x", "done": tr`,
+		`{"title": "T", "content": "x", "done":`,
 		`{"title": "T", "content": "Send "id": "1", "content": "Hi" to it."}`,
 		`Send {"content": "x`,
 		"<think>Maybe\n{\"title\": \"A\", \"content\": \"B",
@@ -85,6 +106,31 @@ func TestParseBrokenAnswer(t *testing.T) {
 		if got, ok := ParseAnswer(text); ok {
 			t.Errorf("ParseAnswer(%q) = %+v, want no answer in it", text, got)
 		}
+	}
+}
+
+// TestParseAnswerKeepsBackslashes: a command whose backslash the model did
+// not escape stays as the card showed it, in whole JSON too, where \f, \b
+// and \r are escapes that no answer needs.
+func TestParseAnswerKeepsBackslashes(t *testing.T) {
+	for raw, want := range map[string]string{
+		`\frac{1}{2}`:       `\frac{1}{2}`,
+		`a \bmod \rho`:      `a \bmod \rho`,
+		`^\d+$ in C:\users`: `^\d+$ in C:\users`,
+		`It\'s \"so\"`:      `It's "so"`,
+		`\\frac{1}{2}`:      `\frac{1}{2}`,
+		`\\\\ \u4eac\/`:     `\\ 京/`,
+	} {
+		text := `{"title": "T", "content": "` + raw + `"}`
+		card := PartialAnswer(text)
+		if got, ok := ParseAnswer(text); !ok || got != (Answer{"T", want}) || got != card {
+			t.Errorf("%s: %+v %v, want %q; the card had %q", text, got, ok, want, card.Content)
+		}
+	}
+	// The line breaks of an old text are no commands.
+	got, _ := ParseAnswer(`{"title": "T", "content": "Dear all,\rThe plan\r\nis:\r1. go"}`)
+	if want := "Dear all,\rThe plan\r\nis:\r1. go"; got.Content != want {
+		t.Errorf("content = %q, want %q", got.Content, want)
 	}
 }
 

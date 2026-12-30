@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -13,13 +14,13 @@ var (
 	answerStart = regexp.MustCompile(`^(?:[^\[{<]*\n)?\s*\{\s*"(title|content)"\s*:\s*"`)
 	// nextField is what follows the quote that ends a field before the next
 	// one, up to its text; its name is empty when that is no answer's field.
-	nextField = regexp.MustCompile(`^[\s,]+"(?:(title|content)"\s*:\s*"|[^"\s]*"\s*:\s*["\[{\d])`)
-	// objectEnd is what follows the quote that ends the last field, with the
-	// words that a model may write after the object.
-	objectEnd = regexp.MustCompile(`^\s*\}[^"]*$`)
+	nextField = regexp.MustCompile(`^[\s,]+"(?:(title|content)"\s*:\s*"|[^"\s]*"\s*:\s*(?:["\[{]|-?\d|[tT]rue|[fF]alse|null|None|-?[a-z]*$))`)
+	// cutTitle is a title after the content when the answer stops before its
+	// text, or in its name.
+	cutTitle = regexp.MustCompile(`^[\s,]+"(?:t|ti|tit|titl|title|title"\s*:?\s*)?$`)
 	// bareBackslash is a backslash that the model did not escape: no escape
 	// of JSON, or one that no text needs (\d, C:\users, \right, \frac).
-	bareBackslash = regexp.MustCompile(`^\\(?:[^"\\/'nrtu]|r[a-zA-Z]|u[0-9a-fA-F]{0,3}[^0-9a-fA-F])`)
+	bareBackslash = regexp.MustCompile(`^\\(?:[^"\\/'nrtu]|r[a-z]|u[0-9a-fA-F]{0,3}[^0-9a-fA-F])`)
 )
 
 // brokenAnswer reads a JSON answer that is not whole as far as it goes:
@@ -33,12 +34,12 @@ func brokenAnswer(text string, input ...string) (a Answer, ok bool) {
 		field = answerStart.FindStringSubmatch(text)
 	}
 	fields := map[string]string{}
-	for ; field != nil; field = nextField.FindStringSubmatch(text) {
+	for ; field != nil && !cutTitle.MatchString(text); field = nextField.FindStringSubmatch(text) {
 		name := field[1]
 		if _, twice := fields[name]; twice || name == "" { // the user may have asked for this JSON
 			return Answer{}, false
 		}
-		fields[name], text = brokenString(text[len(field[0]):])
+		fields[name], text = brokenString(text[len(field[0]):], name)
 	}
 	a.Title = fields["title"]
 	a.Content, ok = fields["content"]
@@ -46,27 +47,76 @@ func brokenAnswer(text string, input ...string) (a Answer, ok bool) {
 }
 
 // brokenString decodes the JSON string whose text s starts with, up to the
-// quote that the next field or the object's end follows. A quote before
-// it, or inside an object that the text holds, is text that the model did
-// not escape. rest is what comes after the string.
-func brokenString(s string) (text, rest string) {
+// quote that ends field name. A quote before it is text that the model did not
+// escape, and after the first of them so is every one inside braces that the
+// content has not closed yet. rest is what comes after the string.
+func brokenString(s, name string) (text, rest string) {
 	var b strings.Builder
-	open := 0 // the braces that the text has not closed yet
-	for {
+	open := 0 // the number of those braces
+	for bare := false; ; bare = true {
 		part, n, closed := decodePartialStringAt(s)
 		b.WriteString(part)
 		for _, c := range part {
-			if c == '{' {
+			if c == '{' && name == "content" {
 				open++
 			} else if c == '}' && open > 0 {
 				open--
 			}
 		}
 		s = s[n:]
-		if !closed || strings.TrimLeft(s, ",}` \r\n\t") == "" || open == 0 && (nextField.MatchString(s) || objectEnd.MatchString(s)) {
+		inObject := bare && open > 0
+		if !closed || strings.TrimLeft(s, ",}` \r\n\t") == "" || !inObject && endsField(s) {
 			return b.String(), s
 		}
 		b.WriteByte('"')
+	}
+}
+
+// endsField reports whether a quote with s after it ends a field: the next
+// field or the object's end follows.
+func endsField(s string) bool {
+	return nextField.MatchString(s) || cutTitle.MatchString(s) || endsObject(s)
+}
+
+// endsObject reports whether a quote with s after it ends the object: a brace
+// follows, and words of the model may come after it. A later quote and brace
+// are the end instead when they do not close an object that begins in between.
+func endsObject(s string) bool {
+	s, ok := strings.CutPrefix(strings.TrimLeft(s, " \t\r\n"), "}")
+	if !ok {
+		return false
+	}
+	open, quote := 0, false
+	for _, c := range s {
+		switch {
+		case c == '{':
+			open++
+		case c == '}' && open > 0:
+			open--
+		case c == '}' && quote:
+			return false
+		}
+		quote = c == '"' || quote && unicode.IsSpace(c)
+	}
+	return true
+}
+
+// escapeBare escapes the backslashes of a JSON text that the model left bare.
+func escapeBare(text string) string {
+	var b strings.Builder
+	for {
+		i := strings.IndexByte(text, '\\')
+		if i < 0 || i+1 == len(text) {
+			b.WriteString(text)
+			return b.String()
+		}
+		if bareBackslash.MatchString(text[i:]) {
+			b.WriteString(text[:i] + `\\`)
+			text = text[i+1:]
+		} else { // an escape
+			b.WriteString(text[:i+2])
+			text = text[i+2:]
+		}
 	}
 }
 

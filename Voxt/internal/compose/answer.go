@@ -469,7 +469,7 @@ func partialTagSuffix(s, tag string) int {
 func ParseAnswer(text string, input ...string) (Answer, bool) {
 	var fields map[string]json.RawMessage
 	var a Answer
-	raw := []byte(extractObject(text))
+	raw := []byte(extractObject(escapeBare(text)))
 	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(raw, &a) != nil || fields["content"] == nil {
 		var ok bool
 		if a, ok = brokenAnswer(text, input...); !ok {
