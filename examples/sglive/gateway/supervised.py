@@ -57,6 +57,8 @@ class Command(BaseModel):
 
     mic: bool | None = None
     hold: bool | None = None
+    # Another recording uses the microphone, and echo cancellation would make that one quiet.
+    raw_mic: bool | None = None
     stop: Literal[True] | None = None
     # For a shortcut that both stops a task and turns the microphone on or off: the value is for the microphone.
     stop_or_mic: bool | None = None
@@ -357,6 +359,8 @@ class SupervisedServer(uvicorn.Server):
             pass
         elif command.hold is not None:
             await self.gateway.hold_microphone(command.hold)
+        elif command.raw_mic is not None:
+            self.gateway.raw_microphone = command.raw_mic
         else:
             self.wanted_mic = command.mic
         if self.wanted_mic is None or self.gateway.mic_pending:
@@ -364,7 +368,7 @@ class SupervisedServer(uvicorn.Server):
         wanted, self.wanted_mic = self.wanted_mic, None
         self.owes_mic_event = True
         if wanted != self.gateway.mic_active:
-            await self.gateway.handle_bar_command("toggle_mic")
+            await self.gateway.handle_bar_command("toggle_mic", "Voxt")
         else:
             pass
         # Nothing to do, or refused during a hold: no mic_state will say so.

@@ -279,31 +279,38 @@ class Tabs:
                 continue
             else:
                 front = page
-        while front in self.openers and front.is_closed():
+        if len(self.pages) == 1:
+            return
+        else:
+            closed = {page for page in self.pages if page.is_closed()}
+        while front in closed and front in self.openers:
             front = self.openers[front]
+        if front in closed:
+            index = self.pages.index(front)
+            neighbors = self.pages[index + 1 :] + self.pages[:index][::-1]
+            front = next((page for page in neighbors if page not in closed), front)
+        else:
+            pass
+        # Note (XXXXRT666): Keep a current page until a replacement arrives if the last tab closed.
         self.pages = [
-            page
-            for page in self.pages
-            if page not in self.openers or not page.is_closed()
+            page for page in self.pages if page is front or page not in closed
         ]
-        for page in [page for page in self.openers if page.is_closed()]:
-            opener = self.openers.pop(page)
+        for page in closed:
+            opener = self.openers.pop(page, None)
             # A window that the closed one opened goes back to where the closed one would have.
-            for child, parent in self.openers.items():
-                if parent is page:
-                    self.openers[child] = opener
+            for child, parent in list(self.openers.items()):
+                if parent is not page:
+                    continue
+                elif opener is None:
+                    self.openers.pop(child)
                 else:
-                    pass
+                    self.openers[child] = opener
         self.index = self.pages.index(front)
         if front is not previous:
             self.generation += 1
 
-    async def title(self, page: Page) -> str:
-        """The title of a tab, or its address while it has none or does not answer. A tab is not waited for again until it has answered."""
-        if page in self.unanswered:
-            return page.url
-        else:
-            asking = asyncio.ensure_future(page.title())
+    def ask_title(self, page: Page) -> asyncio.Future[str]:
+        asking = asyncio.ensure_future(page.title())
 
         def end(asking: asyncio.Future[str]) -> BaseException | None:
             self.unanswered.discard(page)
@@ -311,6 +318,28 @@ class Tabs:
             return None if asking.cancelled() else asking.exception()
 
         asking.add_done_callback(end)
+        return asking
+
+    async def title(self, page: Page, *, for_router: bool = False) -> str:
+        """A busy tab falls back to its URL in the tab list, but to no title in the single-tab router."""
+        if page in self.unanswered:
+            return "" if for_router else page.url
+        elif for_router:
+            # Note (Sh-Gao): keep the ordinary routing path inline. Only a timed-out read needs a probe to notice recovery.
+            try:
+                async with asyncio.timeout(TITLE_TIMEOUT_S):
+                    return await page.title()
+            except TimeoutError:
+                if page not in self.unanswered:
+                    self.unanswered.add(page)
+                    self.ask_title(page)
+                else:
+                    pass
+                return ""
+            except PlaywrightError:
+                return ""
+        else:
+            asking = self.ask_title(page)
         await asyncio.wait([asking], timeout=TITLE_TIMEOUT_S)
         if not asking.done():
             self.unanswered.add(page)
@@ -321,7 +350,12 @@ class Tabs:
             return asking.result() or page.url
 
     async def titles(self) -> list[str]:
-        return await asyncio.gather(*(self.title(page) for page in self.pages))
+        # Note (XXXXRT666): The executor can follow a popup and renumber tabs while the router waits for titles.
+        titles: dict[Page, str] = {}
+        while pending := [page for page in self.pages if page not in titles]:
+            answers = await asyncio.gather(*(self.title(page) for page in pending))
+            titles.update(zip(pending, answers))
+        return [titles[page] for page in self.pages]
 
     async def describe_for_executor(self, size: tuple[int, int]) -> str:
         """size is the range of the coordinates that the model writes."""
@@ -338,9 +372,12 @@ class Tabs:
     async def describe(self) -> str:
         if DESKTOP:
             return f"Active window: {await self.page.title()}"
-        elif len(self.pages) == 1:
+        else:
+            titles = await self.titles() if len(self.pages) > 1 else []
+        if len(titles) < 2:
             return ""
-        return "Tabs: " + "  ".join(
-            f"[{i + 1}] {title}{' (active)' if i == self.index else ''}"
-            for i, title in enumerate(await self.titles())
-        )
+        else:
+            return "Tabs: " + "  ".join(
+                f"[{i + 1}] {title}{' (active)' if i == self.index else ''}"
+                for i, title in enumerate(titles)
+            )

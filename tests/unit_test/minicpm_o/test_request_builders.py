@@ -11,6 +11,7 @@ from sglang_omni.client.client import Client
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.request_builders import build_sglang_thinker_request
 from sglang_omni.serve.openai_api import build_chat_generate_request
+from sglang_omni.serve.openai_errors import is_bad_request_error
 from sglang_omni.serve.protocol import ChatCompletionRequest
 
 VOCAB_SIZE = 256
@@ -170,3 +171,11 @@ def test_beam_request_defaults_to_temperature_zero() -> None:
     assert data.temperature == 0.0
     assert data.beam_search.beam_width == 3
     assert data.beam_search.repetition_penalty == 1.0
+
+
+def test_beam_search_refuses_a_thinking_budget() -> None:
+    thinking = {"enable_thinking": True, "thinking_budget": 9}
+    with pytest.raises(ValueError, match="does not support thinking_budget") as error:
+        build_beam_request({"beam_width": 3, **thinking})
+    assert is_bad_request_error(error.value)
+    build_beam_request(thinking)
