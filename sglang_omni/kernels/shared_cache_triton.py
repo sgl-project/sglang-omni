@@ -1377,3 +1377,179 @@ def fused_gdn_decode_recurrence(
     return out
 
 
+# ---------------------------------------------------------------------------
+# 7. Fused multi-step GDN verify/decode recurrence (proven grid=(W, H_v), BV=32)
+# ---------------------------------------------------------------------------
+
+
+@triton.jit
+def _fused_gdn_verify_recurrence_kernel(
+    q_ptr,
+    k_ptr,
+    v_ptr,
+    beta_ptr,
+    decay_ptr,
+    gdn_state_ptr,
+    gdn_hist_ptr,
+    out_ptr,
+    s_q_w,
+    s_q_s,
+    s_q_h,
+    s_v_w,
+    s_v_s,
+    s_v_h,
+    s_bd_w,
+    s_bd_s,
+    s_gs_w,
+    s_gs_h,
+    s_gs_v,
+    s_gs_k,
+    s_gh_s,
+    s_gh_w,
+    s_gh_h,
+    s_gh_v,
+    s_gh_k,
+    s_o_w,
+    s_o_s,
+    s_o_h,
+    num_k_heads: tl.constexpr,
+    num_v_heads: tl.constexpr,
+    d_k: tl.constexpr,
+    d_v: tl.constexpr,
+    K_VER: tl.constexpr,
+    SAVE_HIST: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+    BLOCK_V: tl.constexpr,
+):
+    """Multi-step GDN recurrence reading ``q/k`` with GQA indexing (zero repeat_interleave).
+
+    Reads ``gdn_state[w, h_v, v_tile, :]`` ONCE per ``v_start`` tile, advances
+    ``K_VER`` rank-1 delta-rule steps in registers, optionally writes
+    ``gdn_state_hist[step]``, stores ``out`` directly in model dtype, and writes
+    final ``gdn_state`` ONCE.
+    """
+    w = tl.program_id(0)
+    h_v = tl.program_id(1)
+    rep: tl.constexpr = num_v_heads // num_k_heads
+    h_k = h_v // rep
+
+    k_offs = tl.arange(0, BLOCK_K)
+    k_mask = k_offs < d_k
+    out_dtype = out_ptr.dtype.element_ty
+
+    for v_start in range(0, d_v, BLOCK_V):
+        v_offs = v_start + tl.arange(0, BLOCK_V)
+        v_mask = v_offs < d_v
+        mask_2d = v_mask[:, None] & k_mask[None, :]
+
+        gs_ptrs = (
+            gdn_state_ptr
+            + w * s_gs_w
+            + h_v * s_gs_h
+            + v_offs[:, None] * s_gs_v
+            + k_offs[None, :] * s_gs_k
+        )
+        s_tile = tl.load(gs_ptrs, mask=mask_2d, other=0.0).to(tl.float32)
+
+        for step in range(K_VER):
+            q_vec = tl.load(q_ptr + w * s_q_w + step * s_q_s + h_k * s_q_h + k_offs, mask=k_mask, other=0.0).to(tl.float32)
+            k_vec = tl.load(k_ptr + w * s_q_w + step * s_q_s + h_k * s_q_h + k_offs, mask=k_mask, other=0.0).to(tl.float32)
+            v_tile = tl.load(v_ptr + w * s_v_w + step * s_v_s + h_v * s_v_h + v_offs, mask=v_mask, other=0.0).to(tl.float32)
+            beta = tl.load(beta_ptr + w * s_bd_w + step * s_bd_s + h_v).to(tl.float32)
+            decay = tl.load(decay_ptr + w * s_bd_w + step * s_bd_s + h_v).to(tl.float32)
+
+            s_tile = s_tile * decay
+            v_hat = tl.sum(s_tile * k_vec[None, :], axis=1)
+            delta = beta * (v_tile - v_hat)
+            s_tile = s_tile + delta[:, None] * k_vec[None, :]
+            out_tile = tl.sum(s_tile * q_vec[None, :], axis=1)
+
+            tl.store(out_ptr + w * s_o_w + step * s_o_s + h_v * s_o_h + v_offs, out_tile.to(out_dtype), mask=v_mask)
+            if SAVE_HIST:
+                gh_ptrs = (
+                    gdn_hist_ptr
+                    + step * s_gh_s
+                    + w * s_gh_w
+                    + h_v * s_gh_h
+                    + v_offs[:, None] * s_gh_v
+                    + k_offs[None, :] * s_gh_k
+                )
+                tl.store(gh_ptrs, s_tile, mask=mask_2d)
+
+        tl.store(gs_ptrs, s_tile, mask=mask_2d)
+
+
+def fused_gdn_verify_recurrence(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    beta: torch.Tensor,
+    decay: torch.Tensor,
+    gdn_state: torch.Tensor,
+    out_dtype: torch.dtype,
+    gdn_state_hist: Optional[torch.Tensor] = None,
+    block_v: int = 32,
+) -> Optional[torch.Tensor]:
+    """Fused multi-step GDN recurrence with GQA indexing and optional history snapshots.
+
+    Args:
+        q, k: ``[W, K_VER, H_k, d_k]`` float32
+        v: ``[W, K_VER, H_v, d_v]`` float32
+        beta, decay: ``[W, K_VER, H_v]`` float32
+        gdn_state: ``[W, H_v, d_v, d_k]`` float32 (mutated in place)
+        gdn_state_hist: optional ``[K_VER, W, H_v, d_v, d_k]`` float32
+
+    Returns:
+        ``out`` of shape ``[W, K_VER, H_v, d_v]`` in ``out_dtype``, or ``None``
+        when Triton is disabled / on CPU.
+    """
+    if _DISABLE_TRITON or q.device.type == "cpu":
+        return None
+    w_dim, k_ver, num_k_heads, d_k = q.shape
+    num_v_heads = v.shape[2]
+    d_v = v.shape[3]
+    save_hist = gdn_state_hist is not None
+    gh = gdn_state_hist if save_hist else gdn_state
+    out = torch.empty((w_dim, k_ver, num_v_heads, d_v), dtype=out_dtype, device=q.device)
+    _fused_gdn_verify_recurrence_kernel[(w_dim, num_v_heads)](
+        q,
+        k,
+        v,
+        beta,
+        decay,
+        gdn_state,
+        gh,
+        out,
+        q.stride(0),
+        q.stride(1),
+        q.stride(2),
+        v.stride(0),
+        v.stride(1),
+        v.stride(2),
+        beta.stride(0),
+        beta.stride(1),
+        gdn_state.stride(0),
+        gdn_state.stride(1),
+        gdn_state.stride(2),
+        gdn_state.stride(3),
+        gh.stride(0) if save_hist else 0,
+        gh.stride(1) if save_hist else 0,
+        gh.stride(2) if save_hist else 0,
+        gh.stride(3) if save_hist else 0,
+        gh.stride(4) if save_hist else 0,
+        out.stride(0),
+        out.stride(1),
+        out.stride(2),
+        num_k_heads=num_k_heads,
+        num_v_heads=num_v_heads,
+        d_k=d_k,
+        d_v=d_v,
+        K_VER=k_ver,
+        SAVE_HIST=save_hist,
+        BLOCK_K=triton.next_power_of_2(d_k),
+        BLOCK_V=block_v,
+    )
+    return out
+
+
+

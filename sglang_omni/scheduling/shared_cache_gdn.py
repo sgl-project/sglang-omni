@@ -21,7 +21,10 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 import torch
 import torch.nn.functional as F
 
-from sglang_omni.kernels.shared_cache_triton import fused_gdn_decode_recurrence
+from sglang_omni.kernels.shared_cache_triton import (
+    fused_gdn_decode_recurrence,
+    fused_gdn_verify_recurrence,
+)
 
 
 class GDNStateCache:
@@ -213,6 +216,107 @@ def update_gdn_affine_rank1(
     return a_next, b_next
 
 
+def _fast_gdn_prep_and_verify(
+    qkv_w: torch.Tensor,
+    a_w: torch.Tensor,
+    b_w: torch.Tensor,
+    *,
+    conv_weights: torch.Tensor,
+    conv_bias: Optional[torch.Tensor],
+    activation: Optional[str],
+    a_log: torch.Tensor,
+    dt_bias: torch.Tensor,
+    num_k_heads: int,
+    num_v_heads: int,
+    head_k_dim: int,
+    head_v_dim: int,
+    gdn_state: torch.Tensor,
+    conv_state: torch.Tensor,
+    gdn_state_hist: Optional[torch.Tensor] = None,
+    conv_state_hist: Optional[torch.Tensor] = None,
+    conv_state_ch_last: bool = False,
+    cached_cw_t: Optional[torch.Tensor] = None,
+    cached_neg_exp_alog: Optional[torch.Tensor] = None,
+    cached_dt_bias: Optional[torch.Tensor] = None,
+) -> Optional[torch.Tensor]:
+    """Vectorized contiguous conv1d + fast L2-norm + fused multi-step Triton GDN recurrence."""
+    if qkv_w.device.type == "cpu" or int(conv_weights.shape[1]) != 4:
+        return None
+    w_dim, k_ver, _ = qkv_w.shape
+    key_dim = num_k_heads * head_k_dim
+    value_dim = num_v_heads * head_v_dim
+    orig_dtype = qkv_w.dtype
+    cw_t = (
+        cached_cw_t
+        if cached_cw_t is not None
+        else conv_weights.t().to(torch.float32).contiguous()
+    )  # [4, C] float32
+
+    if conv_state_ch_last:
+        # Zero-transpose path: conv_state is [W, 4, C] contiguous along C!
+        x_all = torch.cat(
+            [conv_state[:, 1:, :], qkv_w.to(conv_state.dtype)], dim=1
+        )  # [W, 3+K, C]
+        if conv_state_hist is not None:
+            for s in range(k_ver):
+                conv_state_hist[s].copy_(x_all[:, s : s + 4, :])
+        conv_state.copy_(x_all[:, -4:, :])
+    else:
+        x_all = torch.cat(
+            [conv_state[:, :, 1:].transpose(1, 2), qkv_w.to(conv_state.dtype)], dim=1
+        )  # [W, 3+K, C]
+        if conv_state_hist is not None:
+            for s in range(k_ver):
+                conv_state_hist[s].copy_(x_all[:, s : s + 4].transpose(1, 2))
+        conv_state.copy_(x_all[:, -4:].transpose(1, 2))
+
+    # Single cast of x_all to fp32 + contiguous vectorized conv1d over ALL k_ver tokens
+    xf = x_all.float()
+    co = (
+        xf[:, 0:k_ver] * cw_t[0]
+        + xf[:, 1 : k_ver + 1] * cw_t[1]
+        + xf[:, 2 : k_ver + 2] * cw_t[2]
+        + xf[:, 3 : k_ver + 3] * cw_t[3]
+    )
+    if conv_bias is not None:
+        co = co + conv_bias.float()
+    if activation == "silu":
+        co = F.silu(co)
+
+    q_raw, k_raw, v_raw = co.split([key_dim, key_dim, value_dim], dim=-1)
+    q = q_raw.view(w_dim, k_ver, num_k_heads, head_k_dim)
+    k = k_raw.view(w_dim, k_ver, num_k_heads, head_k_dim)
+    q = q * (
+        torch.rsqrt((q * q).sum(dim=-1, keepdim=True) + 1e-12)
+        * (head_k_dim ** -0.5)
+    )
+    k = k * torch.rsqrt((k * k).sum(dim=-1, keepdim=True) + 1e-12)
+    v = v_raw.view(w_dim, k_ver, num_v_heads, head_v_dim)
+    beta = torch.sigmoid(b_w.float())
+    neg_exp_alog = (
+        cached_neg_exp_alog
+        if cached_neg_exp_alog is not None
+        else -torch.exp(a_log.float()).view(1, 1, num_v_heads)
+    )
+    dtb = (
+        cached_dt_bias
+        if cached_dt_bias is not None
+        else dt_bias.float().view(1, 1, num_v_heads)
+    )
+    decay = torch.exp(neg_exp_alog * F.softplus(a_w.float() + dtb))
+    return fused_gdn_verify_recurrence(
+        q,
+        k,
+        v,
+        beta,
+        decay,
+        gdn_state,
+        out_dtype=orig_dtype,
+        gdn_state_hist=gdn_state_hist,
+        block_v=32,
+    )
+
+
 def run_gdn_decode_step_static(
     mixed_qkv: torch.Tensor,
     a: torch.Tensor,
@@ -229,6 +333,10 @@ def run_gdn_decode_step_static(
     head_v_dim: int,
     gdn_state: torch.Tensor,
     conv_state: torch.Tensor,
+    conv_state_ch_last: bool = False,
+    cached_cw_t: Optional[torch.Tensor] = None,
+    cached_neg_exp_alog: Optional[torch.Tensor] = None,
+    cached_dt_bias: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Batched, zero-loop, graph-capturable GDN decode step updating states in place.
 
@@ -242,6 +350,30 @@ def run_gdn_decode_step_static(
     key_dim = num_k_heads * head_k_dim
     value_dim = num_v_heads * head_v_dim
     conv_kernel = int(conv_weights.shape[1])
+
+    # Fast path: contiguous vectorized conv1d + fast L2-norm + fused Triton recurrence (no repeat_interleave)
+    fused_out = _fast_gdn_prep_and_verify(
+        mixed_qkv.unsqueeze(1),
+        a.unsqueeze(1),
+        b.unsqueeze(1),
+        conv_weights=conv_weights,
+        conv_bias=conv_bias,
+        activation=activation,
+        a_log=a_log,
+        dt_bias=dt_bias,
+        num_k_heads=num_k_heads,
+        num_v_heads=num_v_heads,
+        head_k_dim=head_k_dim,
+        head_v_dim=head_v_dim,
+        gdn_state=gdn_state,
+        conv_state=conv_state,
+        conv_state_ch_last=conv_state_ch_last,
+        cached_cw_t=cached_cw_t,
+        cached_neg_exp_alog=cached_neg_exp_alog,
+        cached_dt_bias=cached_dt_bias,
+    )
+    if fused_out is not None:
+        return fused_out.squeeze(1)
 
     # 1. Rolling causal depthwise conv1d update (pure tensor ops, static shapes)
     x_col = mixed_qkv.to(conv_state.dtype).unsqueeze(-1)  # [W, conv_dim, 1]
@@ -302,6 +434,10 @@ def run_gdn_verify_step_static(
     conv_state: torch.Tensor,
     gdn_state_hist: torch.Tensor,
     conv_state_hist: torch.Tensor,
+    conv_state_ch_last: bool = False,
+    cached_cw_t: Optional[torch.Tensor] = None,
+    cached_neg_exp_alog: Optional[torch.Tensor] = None,
+    cached_dt_bias: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Graph-capturable multi-token GDN verify step with per-step state snapshots.
 
@@ -316,6 +452,32 @@ def run_gdn_verify_step_static(
     qkv_w = mixed_qkv.view(num_workers, k_verify, -1)
     a_w = a.view(num_workers, k_verify, -1)
     b_w = b.view(num_workers, k_verify, -1)
+
+    # Fast path: contiguous vectorized conv1d + fast L2-norm + fused multi-step Triton recurrence
+    fused_out = _fast_gdn_prep_and_verify(
+        qkv_w,
+        a_w,
+        b_w,
+        conv_weights=conv_weights,
+        conv_bias=conv_bias,
+        activation=activation,
+        a_log=a_log,
+        dt_bias=dt_bias,
+        num_k_heads=num_k_heads,
+        num_v_heads=num_v_heads,
+        head_k_dim=head_k_dim,
+        head_v_dim=head_v_dim,
+        gdn_state=gdn_state,
+        conv_state=conv_state,
+        gdn_state_hist=gdn_state_hist,
+        conv_state_hist=conv_state_hist,
+        conv_state_ch_last=conv_state_ch_last,
+        cached_cw_t=cached_cw_t,
+        cached_neg_exp_alog=cached_neg_exp_alog,
+        cached_dt_bias=cached_dt_bias,
+    )
+    if fused_out is not None:
+        return fused_out.reshape(num_workers * k_verify, num_v_heads, head_v_dim)
 
     outs = []
     for step in range(k_verify):

@@ -419,6 +419,7 @@ class _SharedCacheStepPlan:
     # Optional static GDN state buffers for graph-capturable batched decode
     static_gdn_states: Optional[Dict[int, torch.Tensor]] = None
     static_gdn_conv_states: Optional[Dict[int, torch.Tensor]] = None
+    static_gdn_conv_ch_last: bool = False
 
 
 @dataclass
@@ -602,6 +603,72 @@ class SharedCacheScheduler:
         self._auto_max_workers: int = 8
         self._auto_max_segments: int = 4
         self._auto_slot_buckets: Tuple[int, ...] = (256, 1024, 4096)
+        self._install_npu_gemma_rmsnorm_fastpath(self.model)
+
+    def _install_npu_gemma_rmsnorm_fastpath(self, module: Any) -> int:
+        """Replace unfused ``GroupedGemmaRMSNorm`` / ``Qwen4ExpPLEGroupedNorm`` fallback with ``npu_gemma_rms_norm``."""
+        if self.device.type != "npu":
+            return 0
+        npu_gemma = getattr(getattr(torch.ops, "npu", None), "npu_gemma_rms_norm", None)
+        npu_rms = getattr(getattr(torch.ops, "npu", None), "npu_rms_norm", None)
+        if npu_gemma is None:
+            return 0
+        patched = 0
+        ones_cache: Dict[Tuple[int, torch.dtype, torch.device], torch.Tensor] = {}
+        for mod in module.modules():
+            if getattr(mod, "_sc_npu_gemma_norm_patched", False):
+                continue
+            cls_name = type(mod).__name__
+            if cls_name not in ("GroupedGemmaRMSNorm", "Qwen4ExpPLEGroupedNorm"):
+                continue
+            g_size = getattr(mod, "group_size", None)
+            h_size = int(mod.weight.numel())
+            eps = float(getattr(mod, "variance_epsilon", getattr(mod, "eps", 1e-6)))
+            orig_fwd = mod.forward
+            use_direct = g_size is None or int(g_size) == h_size
+
+            if use_direct:
+                def _make_fast_direct(_orig, _eps):
+                    def _fast_fwd(self_mod, x: torch.Tensor) -> torch.Tensor:
+                        if x.is_npu and x.dtype in (torch.bfloat16, torch.float16, torch.float32):
+                            w = getattr(self_mod, "_sc_w_cached", None)
+                            if w is None or w.dtype != x.dtype or w.device != x.device:
+                                w = self_mod.weight.detach().to(device=x.device, dtype=x.dtype).contiguous()
+                                self_mod._sc_w_cached = w
+                            return npu_gemma(x, w, _eps)[0]
+                        return _orig(x)
+
+                    return types.MethodType(_fast_fwd, mod)
+
+                mod.forward = _make_fast_direct(orig_fwd, eps)
+            elif npu_rms is not None:
+                g_int = int(g_size)
+
+                def _make_fast_grouped(_orig, _eps, _g):
+                    def _fast_fwd(self_mod, x: torch.Tensor) -> torch.Tensor:
+                        if x.is_npu and x.dtype in (torch.bfloat16, torch.float16, torch.float32):
+                            orig_shape = x.shape
+                            key = (_g, x.dtype, x.device)
+                            ones = ones_cache.get(key)
+                            if ones is None:
+                                ones = torch.ones((_g,), dtype=x.dtype, device=x.device)
+                                ones_cache[key] = ones
+                            xn = npu_rms(x.reshape(-1, _g), ones, _eps)[0].reshape(orig_shape)
+                            wp1 = getattr(self_mod, "_sc_wp1_cached", None)
+                            if wp1 is None or wp1.dtype != x.dtype or wp1.device != x.device:
+                                wp1 = (self_mod.weight.detach().float() + 1.0).to(device=x.device, dtype=x.dtype).contiguous()
+                                self_mod._sc_wp1_cached = wp1
+                            return xn * wp1
+                        return _orig(x)
+
+                    return types.MethodType(_fast_fwd, mod)
+
+                mod.forward = _make_fast_grouped(orig_fwd, eps, g_int)
+            else:
+                continue
+            mod._sc_npu_gemma_norm_patched = True
+            patched += 1
+        return patched
 
     # ------------------------------------------------------------------
     # Block lifecycle (reusing SGLang's token_to_kv_pool_allocator)
@@ -1174,6 +1241,12 @@ class SharedCacheScheduler:
                     def _gdn_fwd(self_mod, forward_batch, mixed_qkv, a, b):
                         lid = int(getattr(mod, "layer_id", fallback_lid))
                         if plan.static_gdn_states is not None and plan.static_gdn_conv_states is not None:
+                            cw_t = getattr(mod, "_sc_cw_t", None)
+                            if cw_t is None:
+                                cw_t = mod.conv_weights.detach().t().to(torch.float32).contiguous()
+                                mod._sc_cw_t = cw_t
+                                mod._sc_neg_exp_alog = -torch.exp(mod.A_log.detach().float()).view(1, 1, int(mod.num_v_heads))
+                                mod._sc_dt_bias = mod.dt_bias.detach().float().view(1, 1, int(mod.num_v_heads))
                             return run_gdn_decode_step_static(
                                 mixed_qkv,
                                 a,
@@ -1189,6 +1262,10 @@ class SharedCacheScheduler:
                                 head_v_dim=int(mod.head_v_dim),
                                 gdn_state=plan.static_gdn_states[lid],
                                 conv_state=plan.static_gdn_conv_states[lid],
+                                conv_state_ch_last=plan.static_gdn_conv_ch_last,
+                                cached_cw_t=cw_t,
+                                cached_neg_exp_alog=mod._sc_neg_exp_alog,
+                                cached_dt_bias=mod._sc_dt_bias,
                             )
                         return run_shared_cache_gdn_step(
                             mixed_qkv,
@@ -1441,7 +1518,7 @@ class SharedCacheScheduler:
                     for lid, hv, dv, dk, _, _, _ in self._gdn_layer_specs
                 }
                 gdn_conv_states = {
-                    lid: torch.zeros((w, cdim, ck), dtype=cdtype, device=self.device)
+                    lid: torch.zeros((w, ck, cdim), dtype=cdtype, device=self.device)
                     for lid, _, _, _, cdim, ck, cdtype in self._gdn_layer_specs
                 }
             plan = _SharedCacheStepPlan(
@@ -1461,6 +1538,7 @@ class SharedCacheScheduler:
                 static_lse_pad=torch.empty((0,), dtype=torch.float32, device=self.device),
                 static_gdn_states=gdn_states,
                 static_gdn_conv_states=gdn_conv_states,
+                static_gdn_conv_ch_last=True,
             )
             has_ple = bool(getattr(self.model.model, "has_ple", False))
             ple_stub_backend: Any = None
@@ -1975,7 +2053,7 @@ class SharedCacheScheduler:
                                                 break
                                     if c_src is not None:
                                         bucket.gdn_conv_states[lid][w_i].copy_(
-                                            c_src.to(device=self.device, dtype=cdtype)
+                                            c_src.to(device=self.device, dtype=cdtype).t()
                                         )
                                     else:
                                         bucket.gdn_conv_states[lid][w_i].zero_()

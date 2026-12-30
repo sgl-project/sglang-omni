@@ -163,6 +163,9 @@ class _VerifyGraphBucket:
     gdn_worker_sigs: List[Optional[Tuple[Any, ...]]]
     ple_stub_backend: Any
     forward_batch: Any = None
+    ple_ng_snap: Optional[torch.Tensor] = None
+    ple_cv_snap: Optional[torch.Tensor] = None
+    hc_indices_buf: Optional[torch.Tensor] = None
 
 
 class SharedCacheMTPEngine:
@@ -181,6 +184,7 @@ class SharedCacheMTPEngine:
         self.device = scheduler.device
         self.num_draft_tokens = int(num_draft_tokens)
         self.hc_width = int(draft_model.input_embeds_hidden_size)
+        scheduler._install_npu_gemma_rmsnorm_fastpath(draft_model)
 
         # Standalone 1-layer KV buffer indexed 1:1 with target physical slots
         k0, _ = _get_kv_buffers(scheduler.kv_pool, scheduler.full_attn_layer_ids[0])
@@ -298,6 +302,13 @@ class SharedCacheMTPEngine:
                         lid = int(getattr(gdn_attn, "layer_id", idx))
 
                         def _make_ver(mod, layer_id: int):
+                            cw_t = getattr(mod, "_sc_cw_t", None)
+                            if cw_t is None:
+                                cw_t = mod.conv_weights.detach().t().to(torch.float32).contiguous()
+                                mod._sc_cw_t = cw_t
+                                mod._sc_neg_exp_alog = -torch.exp(mod.A_log.detach().float()).view(1, 1, int(mod.num_v_heads))
+                                mod._sc_dt_bias = mod.dt_bias.detach().float().view(1, 1, int(mod.num_v_heads))
+
                             def _ver_fwd(self_mod, forward_batch, mixed_qkv, a, b):
                                 return run_gdn_verify_step_static(
                                     mixed_qkv,
@@ -318,6 +329,10 @@ class SharedCacheMTPEngine:
                                     conv_state=plan.static_gdn_conv_states[layer_id],
                                     gdn_state_hist=s_hist_map[layer_id],
                                     conv_state_hist=c_hist_map[layer_id],
+                                    conv_state_ch_last=plan.static_gdn_conv_ch_last,
+                                    cached_cw_t=cw_t,
+                                    cached_neg_exp_alog=mod._sc_neg_exp_alog,
+                                    cached_dt_bias=mod._sc_dt_bias,
                                 )
 
                             return types.MethodType(_ver_fwd, mod)
@@ -455,7 +470,7 @@ class SharedCacheMTPEngine:
                     for lid, hv, dv, dk, _, _, _ in scheduler._gdn_layer_specs
                 }
                 gdn_conv_states = {
-                    lid: torch.zeros((w, cdim, ck), dtype=cdtype, device=self.device)
+                    lid: torch.zeros((w, ck, cdim), dtype=cdtype, device=self.device)
                     for lid, _, _, _, cdim, ck, cdtype in scheduler._gdn_layer_specs
                 }
                 gdn_state_hist = {
@@ -463,7 +478,7 @@ class SharedCacheMTPEngine:
                     for lid, hv, dv, dk, _, _, _ in scheduler._gdn_layer_specs
                 }
                 conv_state_hist = {
-                    lid: torch.zeros((k_ver, w, cdim, ck), dtype=cdtype, device=self.device)
+                    lid: torch.zeros((k_ver, w, ck, cdim), dtype=cdtype, device=self.device)
                     for lid, _, _, _, cdim, ck, cdtype in scheduler._gdn_layer_specs
                 }
                 self_req_slots = torch.zeros((n_q,), dtype=torch.int32, device=self.device)
@@ -495,6 +510,7 @@ class SharedCacheMTPEngine:
                     self_pad_slot=torch.arange(n_q, dtype=torch.long, device=self.device) * (1 + m_ctx) + m_ctx,
                     static_gdn_states=gdn_states,
                     static_gdn_conv_states=gdn_conv_states,
+                    static_gdn_conv_ch_last=True,
                 )
                 ext_lens = torch.full((w,), k_ver, dtype=torch.int64, device=self.device)
                 v_fb = ForwardBatch(
@@ -581,6 +597,16 @@ class SharedCacheMTPEngine:
                         _q4_mod._short_conv1d = orig_sc
                 sync()
 
+                ple_ng_snap = None
+                ple_cv_snap = None
+                if has_ple:
+                    router = scheduler.kv_pool.layer_router
+                    ng_p = router.part_view(NGRAM_PART)
+                    cv_p = router.part_view(SHORT_CONV_PART)
+                    if ng_p.enabled:
+                        ple_ng_snap = torch.empty_like(ng_p.context[1 : w + 1])
+                    if cv_p.enabled:
+                        ple_cv_snap = torch.empty_like(cv_p.conv_state[:, 1 : w + 1])
                 self._verify_graphs[v_key] = _VerifyGraphBucket(
                     num_workers=w,
                     k_verify=k_ver,
@@ -599,6 +625,9 @@ class SharedCacheMTPEngine:
                     gdn_worker_sigs=[None] * w,
                     ple_stub_backend=ple_stub,
                     forward_batch=v_fb,
+                    ple_ng_snap=ple_ng_snap,
+                    ple_cv_snap=ple_cv_snap,
+                    hc_indices_buf=torch.zeros((w,), dtype=torch.long, device=self.device),
                 )
 
     # ------------------------------------------------------------------
@@ -857,7 +886,7 @@ class SharedCacheMTPEngine:
                                 c_src = b.linear_conv_state[lid]
                                 break
                     if c_src is not None:
-                        v_bucket.gdn_conv_states[lid][wi].copy_(c_src.to(self.device, cdtype))
+                        v_bucket.gdn_conv_states[lid][wi].copy_(c_src.to(self.device, cdtype).t())
                     else:
                         v_bucket.gdn_conv_states[lid][wi].zero_()
                 if has_ple:
@@ -889,9 +918,17 @@ class SharedCacheMTPEngine:
 
         if has_ple:
             if ngram_pool.enabled:
-                ple_ng_snap = ngram_pool.context[1 : w + 1].clone()
+                if v_bucket.ple_ng_snap is not None:
+                    v_bucket.ple_ng_snap.copy_(ngram_pool.context[1 : w + 1])
+                    ple_ng_snap = v_bucket.ple_ng_snap
+                else:
+                    ple_ng_snap = ngram_pool.context[1 : w + 1].clone()
             if conv_pool.enabled:
-                ple_cv_snap = conv_pool.conv_state[:, 1 : w + 1].clone()
+                if v_bucket.ple_cv_snap is not None:
+                    v_bucket.ple_cv_snap.copy_(conv_pool.conv_state[:, 1 : w + 1])
+                    ple_cv_snap = v_bucket.ple_cv_snap
+                else:
+                    ple_cv_snap = conv_pool.conv_state[:, 1 : w + 1].clone()
 
         # 3. Populate target verify graph inputs
         n_q = w * k_ver
@@ -1012,7 +1049,11 @@ class SharedCacheMTPEngine:
                 out_blk.num_tokens,
             )
 
-        next_hc = v_bucket.hc_out[torch.tensor(hc_indices, dtype=torch.long, device=self.device)].clone()
+        if v_bucket.hc_indices_buf is not None:
+            v_bucket.hc_indices_buf.copy_(torch.tensor(hc_indices, dtype=torch.long), non_blocking=True)
+            next_hc = v_bucket.hc_out[v_bucket.hc_indices_buf].clone()
+        else:
+            next_hc = v_bucket.hc_out[torch.tensor(hc_indices, dtype=torch.long, device=self.device)].clone()
         stats = {
             "num_workers": w,
             "k_draft": k_draft,
