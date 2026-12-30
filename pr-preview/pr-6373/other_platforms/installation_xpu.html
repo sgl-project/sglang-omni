@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6373 at commit d51d85452c7d. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6373 at commit 723edd518b8e. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -298,6 +298,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/inclusionai.html">InclusionAI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/llada2_uni.html">LLaDA2.0-Uni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/llada3_live.html">LLaDA3.0-Live</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_asr.html">Ming-3.0-asr-tiny</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_audio.html">Ming-3.0-audio-flash</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_tts.html">Ming-3.0-TTS</a></li>
@@ -703,6 +704,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fish-audio-realtime1-mini-turn-based-voice-agent-six-xpus">Fish Audio Realtime1-Mini (turn-based voice agent, six XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-cascade-turn-based-voice-agent-three-xpus">Streaming Cascade (turn-based voice agent, three XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#personaplex-speech-to-speech-single-xpu">PersonaPlex (speech-to-speech, single XPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#moshi-full-duplex-speech-to-speech-single-xpu">Moshi (full-duplex speech-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#miburi-speech-to-speech-with-body-motion-single-xpu">MIBURI (speech-to-speech with body motion, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ellsa-2-body-and-face-motion-stage-single-xpu">ELLSA 2 (body and face motion stage, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#flashhead-avatar-rendering-stage-single-xpu">FlashHead (avatar rendering stage, single XPU)</a></li>
@@ -1652,6 +1654,29 @@ validated on one 24 GB Intel Arc Pro B60 with
 <p><strong>Expected result:</strong> Play <code class="docutils literal notranslate"><span class="pre">reply.wav</span></code> to hear the model’s spoken reply.</p>
 <p>The backbone’s decode step and the Depformer replay XPU graphs, captured in about 4 s at startup. With the <code class="docutils literal notranslate"><span class="pre">kyutai/moshiko-pytorch-bf16</span></code> backbone a 10 s recording took 5.9 to 6.1 s, against 8.8 to 10.6 s with <code class="docutils literal notranslate"><span class="pre">--lm.engine.disable_cuda_graph</span> <span class="pre">true</span></code>, and a seeded reply transcribed the same either way.</p>
 </section>
+<section id="moshi-full-duplex-speech-to-speech-single-xpu">
+<h3>Moshi (full-duplex speech-to-speech, single XPU)<a class="headerlink" href="#moshi-full-duplex-speech-to-speech-single-xpu" title="Link to this heading">#</a></h3>
+<p>Follow the <a class="reference internal" href="../cookbook/moshi.html#prerequisites"><span class="std std-ref">Moshi prerequisites</span></a> to download <code class="docutils literal notranslate"><span class="pre">kyutai/moshiko-pytorch-bf16</span></code>; it needs no license or login. One 24 GB Intel Arc Pro B60 holds one live conversation.</p>
+<p><strong>Launch</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>kyutai/moshiko-pytorch-bf16<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--variant<span class="w"> </span>session<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--enable-realtime<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--lm.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.80
+</pre></div>
+</div>
+<p>The default <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code> of 0.3 is below the model’s weights on a 24 GB card. At 0.80 the KV cache covers the whole 8192-position context, about 10.9 minutes of conversation, and the three stages hold 21.3 GiB of the card. At 0.70 it holds 4437 positions, about 5.9 minutes.</p>
+<p><strong>Request</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://127.0.0.1:8000/v1/realtime/capabilities
+</pre></div>
+</div>
+<p><strong>Expected result:</strong> The response contains <code class="docutils literal notranslate"><span class="pre">&quot;native_full_duplex&quot;:true</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;native_unit_ms&quot;:80</span></code>. Talk to the model through the <a class="reference internal" href="../cookbook/moshi.html#live-full-duplex-serving"><span class="std std-ref">realtime playground</span></a>, which works unchanged.</p>
+<p>Every stage of a live frame replays an XPU graph: Mimi encode, the backbone, the Depformer and Mimi decode. On one B60, with a microphone streaming 80 ms frames in real time, each reply frame arrived a median 75 ms after its input frame, and conversations stayed live until they filled the context. A throwaway conversation warms every stage up before the server reports ready, which adds 1.5 to 5 s to the startup; without it the first conversation opens 0.8 to 1 s behind. With <code class="docutils literal notranslate"><span class="pre">--lm.engine.disable_cuda_graph</span> <span class="pre">true</span></code> a frame takes about 95 ms and the conversation falls behind the clock.</p>
+<p>When input waits, a frame takes 57 to 59 ms, so a conversation that fell behind recovers about 3.5 s per 10 s. <code class="docutils literal notranslate"><span class="pre">--lm.engine.quantization</span> <span class="pre">fp8</span></code> stores the backbone’s weights in FP8 and takes 53 ms; its answers were compared on 20 questions only. See <a class="reference internal" href="../cookbook/moshi.html#realtime-capacity-on-intel-xpu"><span class="std std-ref">Realtime capacity on Intel XPU</span></a> for the measurements, CPU placement and what happens under overload.</p>
+<p>Two conversations on one card do not keep up, with any stage placement, so leave <code class="docutils literal notranslate"><span class="pre">--max_sessions</span></code> at 1 and run one server per card; a second caller gets HTTP 503.</p>
+<p>Offline requests take the same <code class="docutils literal notranslate"><span class="pre">--lm.engine.mem_fraction_static</span></code> flag with the <a class="reference internal" href="../cookbook/moshi.html#offline-and-http-serving"><span class="std std-ref">cookbook’s commands</span></a>. A 45 s recording took 26 s.</p>
+</section>
 <section id="miburi-speech-to-speech-with-body-motion-single-xpu">
 <h3>MIBURI (speech-to-speech with body motion, single XPU)<a class="headerlink" href="#miburi-speech-to-speech-with-body-motion-single-xpu" title="Link to this heading">#</a></h3>
 <p>Follow the <a class="reference internal" href="../cookbook/miburi.html#prerequisites"><span class="std std-ref">MIBURI prerequisites</span></a> to accept the checkpoint licenses and download <code class="docutils literal notranslate"><span class="pre">m-hamza-mughal/miburi-release-checkpoints</span></code> and the <code class="docutils literal notranslate"><span class="pre">kyutai/moshiko-pytorch-bf16</span></code> speech backbone. MIBURI needs no XPU-specific configuration beyond the speech stage’s memory budget, and its gesture frame captures an XPU graph on the stock defaults. Speech and gesture share one card, as on CUDA.</p>
@@ -1669,7 +1694,7 @@ validated on one 24 GB Intel Arc Pro B60 with
 </pre></div>
 </div>
 <p><strong>Expected result:</strong> The response contains <code class="docutils literal notranslate"><span class="pre">&quot;plugin_output_ports&quot;:[{&quot;modality&quot;:&quot;motion&quot;,&quot;format&quot;:&quot;smplx_motion&quot;,&quot;params&quot;:{&quot;fps&quot;:25}}]</span></code>, and the realtime playground in the <a class="reference internal" href="../cookbook/miburi.html#talk-to-miburi"><span class="std std-ref">cookbook</span></a> draws the body. At 0.70 the card held the 14.57 GiB of weights and a 4437-token KV cache (K and V 1.08 GB each), and the gesture stage added 0.86 GiB of weights, 0.91 GiB reserved once its frame graph is captured; the server was ready 37 to 45 s after launch over three starts.</p>
-<p>Streaming a 10 s recording through <code class="docutils literal notranslate"><span class="pre">benchmarks/eval/miburi_gesture_session.py</span></code> returned a motion chunk on every one of its 126 reply frames and 252 SMPL-X frames of 271 features against 10.08 s of reply audio, exactly 25 fps, on each of three starts. The conversation does not keep up with its 80 ms frame clock on this card. Mimi encode, the speech LM and gesture run as three processes that time-slice the card: the gesture frame, 12 ms on an idle card, took 272 to 280 ms beside the other two, and consecutive reply frames arrived a median 390 to 451 ms apart over six sessions. Running Mimi encode and gesture in the speech LM’s process brought the median to 134 to 147 ms (p95 144 to 161 ms) over four sessions, with a motion chunk on every reply frame and a 4203-token KV cache:</p>
+<p>Streaming a 10 s recording through <code class="docutils literal notranslate"><span class="pre">benchmarks/eval/miburi_gesture_session.py</span></code> returned a motion chunk on every one of its 126 reply frames and 252 SMPL-X frames of 271 features against 10.08 s of reply audio, exactly 25 fps, on each of three starts. In that layout the conversation does not keep up with its 80 ms frame clock: Mimi encode, the speech LM and gesture run as three processes that time-slice the card, and reply frames arrived a median of more than 300 ms apart. For live conversation, run Mimi encode and gesture in the speech LM’s process:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>m-hamza-mughal/miburi-release-checkpoints<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
@@ -1677,7 +1702,7 @@ validated on one 24 GB Intel Arc Pro B60 with
 <span class="w">  </span>--mimi_encode.process<span class="w"> </span>lm<span class="w"> </span>--gesture.process<span class="w"> </span>lm
 </pre></div>
 </div>
-<p>That is still slower than the frame clock, so the client’s units are refused and resent until the session catches up. Treat MIBURI on XPU as usable for offline motion generation rather than live conversation.</p>
+<p>Reply frames then arrived a median 75 to 78 ms apart (p95 81 to 88 ms) over two sessions, each with its motion chunk, and none of the client’s units were refused. That is only just inside the frame clock, so keep other work off the card.</p>
 </section>
 <section id="ellsa-2-body-and-face-motion-stage-single-xpu">
 <h3>ELLSA 2 (body and face motion stage, single XPU)<a class="headerlink" href="#ellsa-2-body-and-face-motion-stage-single-xpu" title="Link to this heading">#</a></h3>
@@ -2258,8 +2283,8 @@ in a graph.</p>
 </div></blockquote>
 <blockquote>
 <div><p>Support status: <strong>Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3, Voxtral TTS,
-Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, VoxCPM2, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU</strong>
-(Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, VoxCPM2, MiniCPM-o, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
+Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, VoxCPM2, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, Moshi, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU</strong>
+(Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, VoxCPM2, MiniCPM-o, PersonaPlex, Moshi, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
 Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 Cosmos3 Nano one card per stage, per its <a class="reference internal" href="../cookbook/cosmos3_nano.html#intel-xpu"><span class="std std-ref">cookbook</span></a>;
 LLaDA2.0-Uni across 3 cards, with the thinker tensor-parallel on two;
@@ -2439,6 +2464,7 @@ Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker acr
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fish-audio-realtime1-mini-turn-based-voice-agent-six-xpus">Fish Audio Realtime1-Mini (turn-based voice agent, six XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-cascade-turn-based-voice-agent-three-xpus">Streaming Cascade (turn-based voice agent, three XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#personaplex-speech-to-speech-single-xpu">PersonaPlex (speech-to-speech, single XPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#moshi-full-duplex-speech-to-speech-single-xpu">Moshi (full-duplex speech-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#miburi-speech-to-speech-with-body-motion-single-xpu">MIBURI (speech-to-speech with body motion, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ellsa-2-body-and-face-motion-stage-single-xpu">ELLSA 2 (body and face motion stage, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#flashhead-avatar-rendering-stage-single-xpu">FlashHead (avatar rendering stage, single XPU)</a></li>
