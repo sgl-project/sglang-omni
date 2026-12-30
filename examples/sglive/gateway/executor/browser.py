@@ -1128,6 +1128,14 @@ class BrowserActions:
             elif mode == "append":
                 candidates = [previous + text]
             else:
+                # note (shichangs): Units and punctuation are only at the edges when no old digits remain.
+                if previous == selected and not any(
+                    char.isnumeric() and not char.isascii() for char in text
+                ):
+                    text = re.sub(r"^[^\d.+-]*(?:([+-])[^\d.+-]*)?", r"\1", text)
+                    text = re.sub(r"(?<=\d)(?![eE.]\Z)[^\d+-]+\Z", "", text)
+                else:
+                    pass
                 # note (shichangs): Number inputs expose the selected text but no selection offsets.
                 candidates = (
                     previous[:index] + text + previous[index + len(selected) :]
