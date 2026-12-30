@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import deque
 from dataclasses import replace
 from functools import partial
 
@@ -73,6 +74,7 @@ class LLaDA3LiveRealtimeAdapter(SessionBridge):
         self.projections[(TOOL, TOOL_CALL)] = self.on_tool_call
         self.call_response_id: str | None = None
         self.call_count = 0
+        self.queued_outputs: deque[OutputChunk] = deque()
 
     async def open(
         self, session_id: str, config: SessionConfiguration, emit: OutputSink
@@ -108,6 +110,24 @@ class LLaDA3LiveRealtimeAdapter(SessionBridge):
             ),
             stages=[TALKER_STAGE],
         )
+
+    def project(self, output: OutputChunk) -> list[OutputEvent]:
+        if (
+            self.response_id is not None
+            and output.turn is not None
+            and output.turn > self.response_turn
+        ):
+            # note (Junnan Li): A reply that follows a delegation starts while the acknowledgement is still playing. Its audio waits behind that audio; its text and calls wait here, so each response carries its own.
+            self.queued_outputs.append(output)
+            return []
+        else:
+            events = super().project(output)
+            while self.queued_outputs and (
+                self.response_id is None
+                or self.queued_outputs[0].turn == self.response_turn
+            ):
+                events.extend(super().project(self.queued_outputs.popleft()))
+            return events
 
     def on_tool_call(self, output: OutputChunk) -> list[OutputEvent]:
         events = self.start_response(output.turn)

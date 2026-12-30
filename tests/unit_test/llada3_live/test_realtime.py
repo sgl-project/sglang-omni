@@ -128,6 +128,43 @@ async def test_client_stop_reaches_only_the_talker() -> None:
 
 
 @pytest.mark.asyncio
+async def test_reply_behind_an_acknowledgement_keeps_its_own_text_and_calls() -> None:
+    """A reply that started while a delegation's acknowledgement was still playing had its text and calls reported on the acknowledgement's response."""
+    harness = Harness()
+    await harness.open()
+    client = harness.client
+    client.control(TURN_STARTED, turn=1)
+    client.emit(TEXT, TEXT_DELTA, {"text": "我来查"}, turn=1)
+    client.control(TURN_STARTED, turn=2)
+    client.emit(TEXT, TEXT_DELTA, {"text": "查到了"}, turn=2)
+    calls = [{"id": "call-0", "name": "start_task", "arguments": {"goal": "订票"}}]
+    client.emit(TOOL, TOOL_CALL, {"calls": calls}, turn=2)
+    client.control(TURN_DONE, turn=1)
+    client.control(TURN_DONE, turn=2)
+    await settle()
+    first, second = ("resp_0", "item_0"), ("resp_1", "item_1")
+    assert harness.events == [
+        ResponseStarted(first[0]),
+        TextDelta(*first, "我来查"),
+        TextFinished(*first, "我来查"),
+        ResponseFinished(*first, "我来查", False, "completed", "stop"),
+        ResponseStarted(second[0]),
+        TextDelta(*second, "查到了"),
+        FunctionCallFinished(
+            response_id=second[0],
+            item_id="call-0",
+            output_index=1,
+            call_id="call-0",
+            name="start_task",
+            arguments=json.dumps({"goal": "订票"}, ensure_ascii=False),
+        ),
+        TextFinished(*second, "查到了"),
+        ResponseFinished(*second, "查到了", False, "completed", "stop"),
+    ]
+    await harness.adapter.close()
+
+
+@pytest.mark.asyncio
 async def test_instructions_with_a_framing_token_are_refused_before_the_open() -> None:
     harness = Harness()
     config = {**CONFIG, "instructions": "Be brief.<|im_end|>"}
