@@ -68,13 +68,13 @@ The [CustomVoice request](../../basic_usage/tts.md#curl) works with the native m
 
 ### Performance on Apple Silicon
 
-The server quantizes the talker's layers to 8 bits and the code predictor's to 4 when it loads the checkpoint; `--full-precision` keeps the BF16 weights. Measured warm on an Apple M4 (32 GB), one request at a time, with short English sentences. The peak memory footprint is that of `qwen3_tts_synthesize`, from a 4 to 6 s utterance to a 35 to 59 s one.
+The server quantizes the talker's layers to 8 bits and the code predictor's to 4 when it loads the checkpoint; `--full-precision` keeps the BF16 weights. Measured warm on an Apple M4 (32 GB), one request at a time, with short English sentences. The peak memory footprint is that of `qwen3_tts_synthesize`, from a 4 to 6 s utterance to a 28 to 59 s one.
 
 | Checkpoint | Weights | First streamed audio (p50) | Real-time factor (p50) | Peak memory footprint |
 | --- | --- | --- | --- | --- |
 | 0.6B | Quantized at load (default) | 0.16 s | 0.32 | 2.6 to 2.8 GB |
 | 0.6B | `--full-precision` | 0.32 s | 0.67 | 2.9 to 3.2 GB |
-| 1.7B | Quantized at load (default) | 0.24 s | 0.47 | 4.3 GB |
-| 1.7B | `--full-precision` | 0.47 s | 0.97 | 5.0 to 5.3 GB |
+| 1.7B | Quantized at load (default) | 0.24 s | 0.47 | 4.2 to 4.3 GB |
+| 1.7B | `--full-precision` | 0.47 s | 0.97 | 4.9 to 5.4 GB |
 
 `check_model_golden.py` checks six seeded requests' codes per checkpoint (English, Chinese, Japanese, Korean, the Beijing dialect speaker, and a `max_new_tokens` cap) against `sglang_omni_mlx/native/ci/model_golden/qwen3-tts-12hz-{0.6b,1.7b}-customvoice.json`. It needs the checkpoints, so Mac CI does not run it.
