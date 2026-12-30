@@ -439,7 +439,8 @@ class SpeechHooks(SessionHooks):
     def append(
         self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
     ) -> StagePayload:
-        if chunk.eos:
+        if chunk.eos and not chunk.payload:
+            # note (Junnan Li): Only the empty chunk that ends the caller's audio skips the Thinker; a last chunk that carries audio has a decision like any other.
             pass
         else:
             decision: ChunkDecision = payload.data

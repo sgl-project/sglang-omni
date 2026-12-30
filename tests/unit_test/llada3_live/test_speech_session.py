@@ -322,5 +322,11 @@ def test_hooks_publish_each_decision_on_its_append() -> None:
         TimedChunk(AUDIO, 1200, 0, 3, b"", format=PCM16, eos=True), payload, context
     )
     assert len(appended) == 1
+    # The last chunk of the caller's audio carries a decision like any other.
+    last = TimedChunk(AUDIO, 1200, 400, 3, b"\1\0" * 6400, format=PCM16, eos=True)
+    hooks.append(
+        last, SimpleNamespace(data=decision(state="response", turn_eos=True)), context
+    )
+    assert len(appended) == 2
     hooks.close(identity)
     assert not hooks.sessions
