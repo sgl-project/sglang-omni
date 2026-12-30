@@ -16,7 +16,8 @@
 // the 30 s window the audio begins with is kept for the next request that
 // begins with it), preview (the request may be given up, and leaves that window
 // for the next one too), prime_plain_text (prefills [S01] for short
-// plain-text dictation), stream and include_generation_metadata.
+// plain-text dictation with tag-aware speculation), stream and
+// include_generation_metadata.
 #include <memory>
 #include <stdexcept>
 

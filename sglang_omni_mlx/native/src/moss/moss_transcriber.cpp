@@ -295,10 +295,93 @@ MossTranscriber::MossTranscriber(const std::filesystem::path &model_directory,
         processor.value("enable_time_marker", enable_time_marker_);
   } else {
   }
-  const std::vector<int> speaker_open_ids = tokenizer_.Encode("[S");
-  if (speaker_open_ids.size() == 1) {
-    speaker_tag_open_id_ = speaker_open_ids[0];
+  const auto single_token = [&](const std::string &piece) -> int {
+    const std::vector<int> ids = tokenizer_.Encode(piece);
+    return ids.size() == 1 ? ids[0] : -1;
+  };
+  plain_speaker_tag_tokens_.open_id = single_token("[S");
+  if (draft_.has_value()) {
+    plain_draft_timestamp_bias_ =
+        draft_->BuildDraftLogitMask([&](int target_id) {
+          const std::string piece = tokenizer_.Decode({target_id}, false);
+          return !piece.empty() && piece.back() == '[';
+        });
+    const int close_bracket_id = single_token("]");
+    const int space_id = single_token(" ");
+    const int comma_en_id = single_token(",");
+    const int comma_zh_id = single_token("\xef\xbc\x8c");
+    if (plain_speaker_tag_tokens_.open_id >= 0 && close_bracket_id >= 0 &&
+        digit_token_ids_.size() >= 3) {
+      plain_speaker_tag_tokens_.zero_digit_id = digit_token_ids_[0];
+      plain_speaker_tag_tokens_.default_digit_id = digit_token_ids_[1];
+      plain_speaker_tag_tokens_.alternate_digit_id = digit_token_ids_[2];
+      plain_speaker_tag_tokens_.close_id = close_bracket_id;
+      plain_speaker_tag_tokens_.space_anchor_id = space_id;
+      if (comma_en_id >= 0) {
+        plain_speaker_tag_tokens_.comma_anchor_ids.push_back(comma_en_id);
+      } else {
+      }
+      if (comma_zh_id >= 0) {
+        plain_speaker_tag_tokens_.comma_anchor_ids.push_back(comma_zh_id);
+      } else {
+      }
+      plain_speaker_tag_tokens_.digit_ids = digit_token_ids_;
+    } else {
+    }
   } else {
+  }
+}
+
+PlainSpeakerTagProposer::PlainSpeakerTagProposer(
+    const PlainSpeakerTagTokens &tokens)
+    : tokens_(tokens), last_speaker_digit_id_(tokens.default_digit_id) {}
+
+omni_common::DraftProposalOverride
+PlainSpeakerTagProposer::NextProposal(int anchor_id,
+                                      std::span<const int> committed_ids) {
+  if (!tokens_.IsValid()) {
+    return {};
+  } else {
+  }
+  if (committed_ids.size() >= 4) {
+    const size_t scan_start =
+        scanned_token_count_ >= 3 ? scanned_token_count_ - 3 : 0;
+    const size_t scan_end = committed_ids.size() - 3;
+    for (size_t i = scan_start; i < scan_end; ++i) {
+      if (committed_ids[i] == tokens_.open_id &&
+          committed_ids[i + 1] == tokens_.zero_digit_id &&
+          committed_ids[i + 3] == tokens_.close_id) {
+        const int digit_id = committed_ids[i + 2];
+        const bool is_digit =
+            tokens_.digit_ids.empty() ||
+            std::find(tokens_.digit_ids.begin(), tokens_.digit_ids.end(),
+                      digit_id) != tokens_.digit_ids.end();
+        if (is_digit) {
+          last_speaker_digit_id_ = digit_id;
+        } else {
+        }
+      } else {
+      }
+    }
+  } else {
+  }
+  scanned_token_count_ = committed_ids.size();
+  if (tokens_.space_anchor_id >= 0 && anchor_id == tokens_.space_anchor_id) {
+    const int speaker_digit_id =
+        last_speaker_digit_id_ == tokens_.default_digit_id
+            ? tokens_.alternate_digit_id
+            : last_speaker_digit_id_;
+    return {omni_common::DraftProposalAction::kReplace,
+            {tokens_.open_id, tokens_.zero_digit_id, speaker_digit_id,
+             tokens_.close_id}};
+  } else if (std::find(tokens_.comma_anchor_ids.begin(),
+                       tokens_.comma_anchor_ids.end(),
+                       anchor_id) != tokens_.comma_anchor_ids.end()) {
+    return {omni_common::DraftProposalAction::kPrepend,
+            {tokens_.open_id, tokens_.zero_digit_id, last_speaker_digit_id_,
+             tokens_.close_id}};
+  } else {
+    return {};
   }
 }
 
@@ -706,12 +789,12 @@ MossTranscriber::TranscribeChunk(const std::vector<float> &samples,
   DraftStatistics draft_statistics;
   if (draft_.has_value()) {
     std::vector<int> guessed_ids;
-    if (options.prime_plain_text && speaker_tag_open_id_ >= 0 &&
+    if (options.prime_plain_text && plain_speaker_tag_tokens_.open_id >= 0 &&
         !options.guessed_text.empty()) {
       for (const std::string &piece :
            SplitPlainTextGuessPieces(options.guessed_text)) {
         if (piece == "[S") {
-          guessed_ids.push_back(speaker_tag_open_id_);
+          guessed_ids.push_back(plain_speaker_tag_tokens_.open_id);
         } else {
           const std::vector<int> ids = tokenizer_.Encode(piece);
           guessed_ids.insert(guessed_ids.end(), ids.begin(), ids.end());
@@ -722,9 +805,28 @@ MossTranscriber::TranscribeChunk(const std::vector<float> &samples,
     }
     guessed_ids.resize(
         std::min(guessed_ids.size(), static_cast<size_t>(max_new_tokens)));
+    std::optional<omni_common::DraftProposalHint> hint;
+    if (options.prime_plain_text) {
+      hint.emplace();
+      if (plain_draft_timestamp_bias_.has_value()) {
+        hint->draft_logit_bias = &*plain_draft_timestamp_bias_;
+      } else {
+      }
+      if (plain_speaker_tag_tokens_.IsValid()) {
+        PlainSpeakerTagProposer proposer(plain_speaker_tag_tokens_);
+        hint->propose = [proposer = std::move(proposer)](
+                            int anchor_id,
+                            std::span<const int> committed_ids) mutable {
+          return proposer.NextProposal(anchor_id, committed_ids);
+        };
+      } else {
+      }
+    } else {
+    }
     draft_statistics = draft_->Decode(
         model_.decoder(), prompt.embeddings, guessed_ids, max_new_tokens,
-        kPrefillStepTokens, commit, cancel, prompt.caches, prompt.draft_caches);
+        kPrefillStepTokens, commit, cancel, prompt.caches, prompt.draft_caches,
+        1.0f, nullptr, nullptr, hint.has_value() ? &*hint : nullptr);
   } else {
     PrefilledSequence sequence = Prefill(std::move(prompt), cancel);
     omni_common::RepetitionPenalty no_penalty(
@@ -951,8 +1053,15 @@ void MossTranscriber::DecodeRows(std::vector<DecodeRow> rows,
     }
   };
   if (draft_.has_value()) {
-    draft_->DecodeGreedyBatch(model_.decoder(), draft_sequences, accept,
-                              finish);
+    const bool all_plain_prime = std::all_of(
+        sequence_rows.begin(), sequence_rows.end(),
+        [&](size_t row) { return rows[row].options->prime_plain_text; });
+    const mx::array *batch_draft_bias =
+        all_plain_prime && plain_draft_timestamp_bias_.has_value()
+            ? &*plain_draft_timestamp_bias_
+            : nullptr;
+    draft_->DecodeGreedyBatch(model_.decoder(), draft_sequences, accept, finish,
+                              batch_draft_bias);
   } else {
     model_.decoder().DecodeGreedyBatch(
         sequences, [&](size_t index, int token_id) {

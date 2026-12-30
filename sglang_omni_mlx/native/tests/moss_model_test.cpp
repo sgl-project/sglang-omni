@@ -105,5 +105,80 @@ int main() {
   Require(moss::SplitPlainTextGuessPieces("[S01]Hello") ==
               std::vector<std::string>{"[S", "01]Hello"},
           "text starting with a bracket gains no leading space");
+
+  // PlainSpeakerTagProposer tracks tags finished mid-block and across blocks.
+  {
+    constexpr int kOpen = 100;
+    constexpr int kClose = 101;
+    constexpr int kSpace = 102;
+    constexpr int kComma = 103;
+    constexpr int kWord = 200;
+    moss::PlainSpeakerTagTokens tokens;
+    tokens.open_id = kOpen;
+    tokens.zero_digit_id = 10;
+    tokens.default_digit_id = 11;
+    tokens.alternate_digit_id = 12;
+    tokens.close_id = kClose;
+    tokens.space_anchor_id = kSpace;
+    tokens.comma_anchor_ids = {kComma};
+    tokens.digit_ids = {10, 11, 12, 13};
+
+    moss::PlainSpeakerTagProposer proposer(tokens);
+    // Default speaker [S01]: comma prepends [S01], bare space switches to
+    // [S02].
+    const std::vector<int> initial_comma_ids = {kWord, kComma};
+    const auto comma_initial = proposer.NextProposal(kComma, initial_comma_ids);
+    Require(comma_initial.action ==
+                    omni_common::DraftProposalAction::kPrepend &&
+                comma_initial.token_ids ==
+                    std::vector<int>({kOpen, 10, 11, kClose}),
+            "comma anchor prepends current speaker [S01]");
+    const std::vector<int> initial_space_ids = {kWord, kComma, kSpace};
+    const auto space_initial = proposer.NextProposal(kSpace, initial_space_ids);
+    Require(space_initial.action ==
+                    omni_common::DraftProposalAction::kReplace &&
+                space_initial.token_ids ==
+                    std::vector<int>({kOpen, 10, 12, kClose}),
+            "bare space switches from default [S01] to [S02]");
+
+    // Tag [S02] completes mid-block with trailing tokens in the same round.
+    const std::vector<int> mid_block = {kWord, kComma, kSpace, kOpen, 10,
+                                        12,    kClose, kWord,  kComma};
+    const auto comma_after_mid = proposer.NextProposal(kComma, mid_block);
+    Require(proposer.last_speaker_digit_id() == 12 &&
+                comma_after_mid.action ==
+                    omni_common::DraftProposalAction::kPrepend &&
+                comma_after_mid.token_ids ==
+                    std::vector<int>({kOpen, 10, 12, kClose}),
+            "mid-block [S02] completion updates speaker state for comma");
+
+    // Tag [S03] splits across two rounds: [S, 0 in round A, then 3, ] in B.
+    std::vector<int> cross_block = mid_block;
+    cross_block.push_back(kOpen);
+    cross_block.push_back(10);
+    const auto mid_split = proposer.NextProposal(10, cross_block);
+    Require(mid_split.action == omni_common::DraftProposalAction::kDraft &&
+                proposer.last_speaker_digit_id() == 12,
+            "incomplete tag keeps prior speaker");
+    cross_block.push_back(13);
+    cross_block.push_back(kClose);
+    cross_block.push_back(kWord);
+    cross_block.push_back(kSpace);
+    const auto space_after_cross = proposer.NextProposal(kSpace, cross_block);
+    Require(proposer.last_speaker_digit_id() == 13 &&
+                space_after_cross.action ==
+                    omni_common::DraftProposalAction::kReplace &&
+                space_after_cross.token_ids ==
+                    std::vector<int>({kOpen, 10, 13, kClose}),
+            "cross-block [S03] completion updates speaker state");
+
+    // Non-digit between 0 and ] must not overwrite tracked speaker state.
+    cross_block.insert(cross_block.end(), {kOpen, 10, kWord, kClose, kComma});
+    const auto after_non_digit = proposer.NextProposal(kComma, cross_block);
+    Require(proposer.last_speaker_digit_id() == 13 &&
+                after_non_digit.token_ids ==
+                    std::vector<int>({kOpen, 10, 13, kClose}),
+            "non-digit tag payload is ignored");
+  }
   return 0;
 }

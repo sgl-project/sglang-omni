@@ -47,8 +47,44 @@ struct MossOptions {
   // session, without chunking or padding.
   std::optional<double> window_offset_seconds;
   // Prefills [S01] to reduce unwanted translation of short Mandarin and
-  // mixed Mandarin-English dictation, paired with tag-aware guess encoding.
+  // mixed Mandarin-English dictation. With DFlash, draft proposals and preview
+  // guesses also account for speaker tags.
   bool prime_plain_text = false;
+};
+
+// Token ids used to steer DFlash draft proposals for speaker-prefixed
+// plain-text dictation.
+struct PlainSpeakerTagTokens {
+  int open_id = -1;
+  int zero_digit_id = -1;
+  int default_digit_id = -1;
+  int alternate_digit_id = -1;
+  int close_id = -1;
+  int space_anchor_id = -1;
+  std::vector<int> comma_anchor_ids;
+  std::vector<int> digit_ids;
+
+  bool IsValid() const {
+    return open_id >= 0 && zero_digit_id >= 0 && default_digit_id >= 0 &&
+           alternate_digit_id >= 0 && close_id >= 0;
+  }
+};
+
+// Tracks completed [S0<digit>] tags across committed tokens and produces
+// MOSS's draft-only proposal override for bare-space and comma anchors.
+class PlainSpeakerTagProposer {
+public:
+  explicit PlainSpeakerTagProposer(const PlainSpeakerTagTokens &tokens);
+
+  omni_common::DraftProposalOverride
+  NextProposal(int anchor_id, std::span<const int> committed_ids);
+
+  int last_speaker_digit_id() const { return last_speaker_digit_id_; }
+
+private:
+  PlainSpeakerTagTokens tokens_;
+  int last_speaker_digit_id_ = -1;
+  size_t scanned_token_count_ = 0;
 };
 
 // One request of a batch: its audio, options and cancel flag.
@@ -184,7 +220,8 @@ private:
   // Written by PrefillWindow and taken by EncodePrompt, both on the worker's
   // one thread.
   mutable std::optional<PrefilledWindow> prefilled_window_;
-  int speaker_tag_open_id_ = -1;
+  std::optional<mlx::core::array> plain_draft_timestamp_bias_;
+  PlainSpeakerTagTokens plain_speaker_tag_tokens_;
 };
 
 // One request the worker may decode together with others. Called alone it

@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -122,6 +123,32 @@ struct DraftSequence {
   int max_new_tokens = 0;
 };
 
+enum class DraftProposalAction {
+  // Run the draft network as usual.
+  kDraft,
+  // Verify token_ids directly without running the draft network.
+  kReplace,
+  // Prepend token_ids ahead of the draft network's block.
+  kPrepend,
+};
+
+struct DraftProposalOverride {
+  DraftProposalAction action = DraftProposalAction::kDraft;
+  std::vector<int> token_ids;
+};
+
+// Optional hints for DFlash draft proposals. Hints only steer which candidate
+// tokens are proposed; every candidate is still verified against the target
+// model's greedy argmax.
+struct DraftProposalHint {
+  const mlx::core::array *draft_logit_bias = nullptr;
+  // Invoked before each draft round with the current anchor token and all
+  // tokens committed so far (including the anchor).
+  std::function<DraftProposalOverride(int anchor_id,
+                                      std::span<const int> committed_ids)>
+      propose;
+};
+
 class DFlashDraft {
 public:
   // Loads the Speculators DFlash checkpoint in options.directory, trained for
@@ -157,7 +184,8 @@ public:
          std::vector<omni_common::KVCache> &caches,
          std::vector<omni_common::KVCache> &draft_caches,
          float repetition_penalty = 1.0f, int *accepted_guess_count = nullptr,
-         int *verified_guess_count = nullptr) const;
+         int *verified_guess_count = nullptr,
+         const DraftProposalHint *proposal_hint = nullptr) const;
   // Decodes the sequences together, each round proposing every unfinished
   // sequence's block in one draft pass and verifying them in one target pass.
   // commit(index, token_id) takes each sequence's tokens and returns true once
@@ -168,8 +196,12 @@ public:
   void DecodeGreedyBatch(
       const Qwen3Decoder &target, std::vector<DraftSequence> &sequences,
       const std::function<bool(size_t, int)> &commit,
-      const std::function<void(size_t, const DraftStatistics &)> &on_finished)
-      const;
+      const std::function<void(size_t, const DraftStatistics &)> &on_finished,
+      const mlx::core::array *draft_logit_bias = nullptr) const;
+  // Builds a float32 [draft_vocab] logit mask (-inf for draft tokens whose
+  // target id satisfies should_mask_target_id, 0 otherwise).
+  mlx::core::array BuildDraftLogitMask(
+      const std::function<bool(int)> &should_mask_target_id) const;
   // Extends caches the caller keeps, the target's and the draft's over the
   // same positions, by embeddings [1, length, hidden] without decoding;
   // returns the target's last hidden states.
@@ -190,7 +222,8 @@ private:
   // mask tokens, at the positions after that row's context.
   mlx::core::array ProposeBlocks(
       const Qwen3Decoder &target, const std::vector<int> &anchor_ids,
-      const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
+      const std::vector<std::vector<omni_common::KVCache> *> &row_caches,
+      const mlx::core::array *draft_logit_bias = nullptr) const;
 
   // Read from the checkpoint before network_ takes it.
   int mask_token_id_;
