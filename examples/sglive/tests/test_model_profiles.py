@@ -40,6 +40,16 @@ def anthropic_profile(**params: object) -> ModelProfile:
                 pixel_coordinates=True, custom_temperature=False, thinking_switch=False
             ),
         ),
+        (
+            "kimi-k2.7-code",
+            ModelProfile(custom_temperature=False, thinking_switch=False),
+        ),
+        (
+            "kimi-k2.7-code-highspeed",
+            ModelProfile(custom_temperature=False, thinking_switch=False),
+        ),
+        ("kimi-k2.6", ModelProfile(custom_temperature=False)),
+        ("kimi-k2.5", ModelProfile(custom_temperature=False)),
         ("kimi-k2", ModelProfile()),
         ("gpt-4o", ModelProfile(sglang_extensions=False)),
         ("openai/gpt-4o", ModelProfile(sglang_extensions=False)),

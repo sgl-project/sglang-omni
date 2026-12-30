@@ -133,13 +133,6 @@ def test_a_step_sees_the_thoughts_before_it(
     )
 
 
-def test_other_models_get_no_list(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def check(page, runner, answer, texts) -> None:
-        assert "Controls:" not in texts[0]
-
-    run_script(monkeypatch, ["done"], check, PAGE)
-
-
 UNSEEN = """<!doctype html><body style="margin:0"><div id=list style="height:300px;width:300px;overflow:auto">
 <p style="height:500px">Ann</p><p>Ben <select><option>open<option selected>late</select></p></div>
 <details><summary>More</summary>Hidden words</details>"""
@@ -150,10 +143,12 @@ def test_the_list_tells_what_is_out_of_sight_and_scroll_goes_there(
 ) -> None:
     async def check(page, runner, answer, texts) -> None:
         assert (
-            "out of sight below, scroll there before you click it:\nBen | late\n"
+            'out of sight below, scroll there before you click it:\n"Ben | late"\n'
             in texts[0]
         )
-        assert 'item "More" (closed)' in texts[0] and "More: Hidden words\n" in texts[0]
+        assert (
+            'item "More" (closed)' in texts[0] and '"More: Hidden words"\n' in texts[0]
+        )
         assert await page.evaluate("list.scrollTop") > 0
 
     run_script(monkeypatch, ["scroll 300\n", "done"], check, UNSEEN)
@@ -172,7 +167,7 @@ def test_the_lines_of_an_earlier_view_stay_in_the_prompt(
 ) -> None:
     async def check(page, runner, answer, texts) -> None:
         assert (
-            "not on the page now:\nNext\n1 Ann\n2 Ben\n3 Cem\n4 Dot\n5 Eli\n"
+            'not on the page now:\n"Next"\n"1 Ann"\n"2 Ben"\n"3 Cem"\n"4 Dot"\n"5 Eli"\n'
             in texts[1]
         )
         assert "On earlier views" not in texts[0]
@@ -289,3 +284,31 @@ def test_an_action_without_effect_is_followed_by_a_freer_choice(
         "<!doctype html><body><button onclick=\"document.body.textContent='A new page'\">Go now</button>",
     )
     assert [body["temperature"] for body in seen][:3] == [0, 0.8, 0]
+
+
+EXTRAS = """<!doctype html><body><button aria-expanded=false>Details</button>
+<button>+</button><span>3</span><button>-</button>
+<table><tr><th></th><th>May</th><th>June</th></tr>
+<tr><th>Rent</th><td>7100</td><td><span contenteditable aria-label=Password>tulip-90</span></td></tr></table>"""
+
+
+def test_a_profile_adds_tables_and_amounts_to_the_list_without_private_text(
+    monkeypatch: pytest.MonkeyPatch, listed: None
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert "beside the number 3" in texts[0] and "7100" in texts[0]
+        assert "tulip" not in texts[0]
+        assert "NOT CONFIRMED YET" in texts[1]
+
+    run_script(monkeypatch, ["done 7100", "done 7100"], check, EXTRAS)
+
+
+def test_other_models_get_the_list_without_the_extras_and_are_not_doubted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert 'button "Details" (closed)' in texts[0]
+        assert "beside the number" not in texts[0] and "7100" not in texts[0]
+        assert answer == "7100" and len(texts) == 1
+
+    run_script(monkeypatch, ["done 7100"], check, EXTRAS)

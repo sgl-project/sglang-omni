@@ -332,31 +332,48 @@ OWN_NAMES_JS = (
     "c.querySelectorAll('select').forEach(s=>s.remove());return c.textContent})]"
     ".map(s=>s.replace(/\\s+/g,' ').replace(/^ | ?[:：*]* ?$/g,'')).filter(Boolean)"
 )
+EDITABLE = "[contenteditable]:not([contenteditable=false i])"
+# Whether the value of a field is private: only that there is one goes into the prompt. Every text of the page passes hide,
+# which takes out what is in private editable parts; shownText is the text of a part of the page without private fields.
+PRIVATE_FIELD_JS = (
+    "const labelled=e=>(e.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean)"
+    ".map(id=>e.getRootNode().getElementById?.(id)?.textContent||'').join(' ');"
+    "const isPrivateItself=e=>e.type==='password'||/password|one-time-code|\\bcc-/i.test(e.getAttribute('autocomplete')||'')||"
+    "/passw|pwd|passcode|\\b(?:pin|otp|cvv|cvc)\\b|(?:card|account).?n(?:o\\b|um)|(?:verification|security|one.?time|login|sms).?code"
+    "|密码|口令|验证码|校验码|安全码|卡号/i.test([e.name,e.id,e.placeholder,e.getAttribute('aria-label'),labelled(e),"
+    "...[...(e.labels||[])].map(l=>l.textContent)].join(' '));"
+    f"const isPrivate=e=>{{for(;e;e=e.parentElement?.closest('{EDITABLE}'))if(isPrivateItself(e))return true;return false}};"
+    f"const inPrivate=e=>isPrivate(e?.closest('{EDITABLE}'));"
+    f"const privateTexts=[...document.querySelectorAll('{EDITABLE}')].filter(isPrivate).flatMap(e=>e.innerText.split('\\n'))"
+    ".map(t=>t.replace(/\\s+/g,' ').trim()).filter(Boolean).sort((a,b)=>b.length-a.length);"
+    # A short one, such as a digit of a code, would also be found inside other words.
+    "const hide=t=>{for(const s of privateTexts)t=t===s?'(filled)':s.length>3?t.split(s).join('(filled)'):t;return t};"
+    "const shownText=part=>{const walk=document.createTreeWalker(part,4);let text='';for(let n=walk.nextNode();n;n=walk.nextNode())"
+    "if(!n.parentElement.closest('textarea,script,style')&&!inPrivate(n.parentElement))text+=n.data;return text};"
+)
 # The page's text by line, and which boxes are ticked. What is typed into a field is not in it.
 PAGE_LINES_JS = (
-    "()=>[...document.body.innerText.split('\\n'),"
+    f"()=>{{{PRIVATE_FIELD_JS}return [...document.body.innerText.split('\\n'),"
     f"...[...document.querySelectorAll('{BOXES}')].filter(c=>c.checkVisibility())"
     ".map(c=>(c.checked||c.getAttribute('aria-checked')==='true'?'ticked: ':'not ticked: ')"
     "+(c.getAttribute('aria-label')||[...(c.labels||[])].map(l=>l.innerText).join(' ')"
-    f"||{ROW_TEXT}||c.innerText))].map(l=>l.replace(/\\s+/g,' ').trim()).filter(Boolean)"
+    f"||{ROW_TEXT}||c.innerText))].map(l=>hide(l.replace(/\\s+/g,' ').trim())).filter(Boolean)}}"
 )
 # What can be clicked or filled on the screen, one line for each: its middle, kind, name and state.
 LIST_CONTROLS_JS = (
-    f"([most,longest])=>{{{CONTROL_JS}"
-    f"const listed='{CONTROLS},{CLICKABLE_PARENTS},[role=gridcell],[draggable=true],[contenteditable],video,summary';"
-    "const flat=(t,n=longest)=>{t=String(t||'').replace(/\\s+/g,' ').trim();return t.length>n?t.slice(0,n)+'…':t};"
+    f"([most,longest,beside])=>{{{CONTROL_JS}{PRIVATE_FIELD_JS}"
+    f"const listed='{CONTROLS},{CLICKABLE_PARENTS},[role=gridcell],[draggable=true],{EDITABLE},video,summary';"
+    "const flat=(t,n=longest)=>{t=hide(String(t||'').replace(/\\s+/g,' ').trim());return t.length>n?t.slice(0,n)+'…':t};"
     "const points=e=>/pointer|cell|grab/.test(getComputedStyle(e).cursor);"
     "const parent=e=>e.assignedSlot||e.parentElement||e.getRootNode().host;"
     # A script's own control shows itself by the cursor, which what is inside it inherits.
     "const made=e=>points(e)&&parent(e)&&!points(parent(e))&&!up(e,listed);"
-    "const field=e=>e.matches('textarea,[contenteditable],input:not([type=checkbox],[type=radio],[type=button],"
+    f"const field=e=>e.matches('textarea,{EDITABLE},input:not([type=checkbox],[type=radio],[type=button],"
     "[type=submit],[type=reset],[type=image],[type=range],[type=color],[type=file])');"
     "const kind=e=>e.matches('[role=switch]')?'switch':e.matches('select')?'dropdown':e.matches('input[type=range]')?'slider':"
-    "e.matches('input[type=checkbox],input[type=radio]')?e.type:e.getAttribute('role')||"
+    "e.matches('input[type=checkbox],input[type=radio]')?e.type:(e.getAttribute('role')||'').replace(/[^a-z]/g,'')||"
     "(field(e)?'field':e.matches('button,input')?'button':e.matches('a')?'link':e.matches('video')?'video':'item');"
-    "const labelled=e=>(e.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean)"
-    ".map(id=>e.getRootNode().getElementById?.(id)?.textContent||'').join(' ');"
-    "const name=e=>flat(labelled(e))||flat(e.getAttribute('aria-label'))||"
+    "const name=e=>inPrivate(e)&&!field(e)?'':flat(labelled(e))||flat(e.getAttribute('aria-label'))||"
     # The label around a dropdown holds the text of its options too.
     "flat([...(e.labels||[])].map(l=>{const c=l.cloneNode(true);c.querySelectorAll('select,textarea').forEach(n=>n.remove());"
     "return c.textContent}).join(' '))||(field(e)||e.matches('select')?'':flat(renderedText(e)))||"
@@ -369,12 +386,12 @@ LIST_CONTROLS_JS = (
     "s.push('options '+[...e.options].slice(0,most).map(o=>flat(o.label)).join(' | ')+(left>0?` | and ${left} more`:''))}"
     "else if(e.matches('input[type=range]'))s.push(`now ${e.value} (${e.min||0} to ${e.max||100})`);"
     "else if(field(e)){const v=e.value??e.innerText;"
-    "s.push(e.type==='password'?(v?'filled':'empty'):flat(v)?'now '+JSON.stringify(flat(v)):'empty')}"
+    "s.push(isPrivate(e)?(v?'filled':'empty'):flat(v)?'now '+JSON.stringify(flat(v)):'empty')}"
     # A label hides what the control itself says, such as the date on a button that is called "Start date".
-    "else if(!box){const own=flat(renderedText(e));if(/[\\p{L}\\p{N}]/u.test(own)&&!name(e).includes(own))s.push('now '+JSON.stringify(own))}"
+    "else if(!box&&!inPrivate(e)){const own=flat(renderedText(e));if(/[\\p{L}\\p{N}]/u.test(own)&&!name(e).includes(own))s.push('now '+JSON.stringify(own))}"
     # The amount between a minus and a plus button is in neither of them.
-    "if(e.matches('button,[role=button]')){const beside=[e.previousElementSibling,e.nextElementSibling]"
-    ".map(o=>o&&!o.matches(listed)?renderedText(o).trim():'').find(t=>/^\\d{1,4}$/.test(t));if(beside)s.push('beside the number '+beside)}"
+    "if(beside&&e.matches('button,[role=button]')){const number=[e.previousElementSibling,e.nextElementSibling]"
+    ".map(o=>o&&!o.matches(listed)?flat(renderedText(o)):'').find(t=>/^\\d{1,4}$/.test(t));if(number)s.push('beside the number '+number)}"
     "if(box?e.checked:on('checked')==='true')s.push('checked');else if(box||on('checked')==='false')s.push('not checked');"
     "if(on('pressed'))s.push(on('pressed')==='true'?'on':'off');"
     "if(on('selected')==='true'||(on('current')||'false')!=='false')s.push('selected');"
@@ -386,6 +403,7 @@ LIST_CONTROLS_JS = (
     # Of controls with one name, each is told apart by the largest part of the page that has no other of them.
     "const place=(e,same)=>{let best=null;for(let p=parent(e);p&&p!==document.body;p=parent(p)){"
     "if(same.some(o=>o!==e&&p.contains(o)))break;best=p}"
+    "if(best&&inPrivate(best))return '';"
     "const t=best&&flat(best.innerText,1e4);return t&&t.length<=300&&t!==name(e)?flat(t):''};"
     "const found=[];for(const root of roots())for(const e of root.querySelectorAll('*')){"
     "if(!e.matches(listed)&&!made(e)||e.matches('body,iframe'))continue;"
@@ -471,7 +489,8 @@ AREA_PLACES_JS = (
 # Tables with headers for both their columns and their rows, such as a spreadsheet: the middle and header of each column on
 # the screen, then the middle and texts of each row that has any, and of the first that has none.
 TABLES_JS = (
-    "most=>{const flat=t=>{t=String(t||'').replace(/\\s+/g,' ').trim();return t.length>40?t.slice(0,40)+'…':t};"
+    f"most=>{{{PRIVATE_FIELD_JS}"
+    "const flat=t=>{t=hide(String(t||'').replace(/\\s+/g,' ').trim());return t.length>40?t.slice(0,40)+'…':t};"
     "const seen=(x,y,table)=>x>=0&&y>=0&&x<innerWidth&&y<innerHeight&&table.contains(document.elementFromPoint(x,y));"
     "const isHead=c=>c.matches('th,[role=columnheader],[role=rowheader]');"
     "return [...document.querySelectorAll('table,[role=grid]')].map(table=>{"
@@ -501,14 +520,15 @@ BEYOND_JS = (
 # The text above and below what the screen shows of the page and of its parts that scroll, a line for each row, with the
 # values of its fields; and the text of closed parts, one line for each.
 UNSEEN_JS = (
-    "()=>{const flat=t=>String(t||'').replace(/\\s+/g,' ').trim();"
+    f"()=>{{{PRIVATE_FIELD_JS}"
+    "const flat=t=>hide(String(t||'').replace(/\\s+/g,' ').trim());"
     "const parts=[...document.querySelectorAll('body *')].filter(e=>e.scrollHeight>e.clientHeight+8&&/auto|scroll/.test(getComputedStyle(e).overflowY));"
     "const walk=document.createTreeWalker(document.body,5),range=document.createRange(),rows={above:[],below:[]};"
     "for(let n=walk.nextNode(),count=0;n&&count<20000;n=walk.nextNode(),count++){let text='',e=n;"
-    "if(n.nodeType===3){e=n.parentElement;if(!n.data.trim()||e.closest('select,textarea,script,style')||e.closest('details:not([open])')&&!e.closest('summary'))continue;text=flat(n.data)}"
+    "if(n.nodeType===3){e=n.parentElement;if(!n.data.trim()||e.closest('select,textarea,script,style')||e.closest('details:not([open])')&&!e.closest('summary')||inPrivate(e))continue;text=flat(n.data)}"
     "else if(n.matches('select'))text=flat(n.selectedOptions[0]?.label);"
     "else if(n.matches('input[type=checkbox],input[type=radio]'))text=n.checked?'(checked)':'(not checked)';"
-    "else if(n.matches('textarea,input:not([type=password],[type=hidden])'))text=flat(n.value)||'(empty)';else continue;"
+    "else if(n.matches('textarea,input:not([type=password],[type=hidden])'))text=isPrivate(n)&&n.value?'(filled)':flat(n.value)||'(empty)';else continue;"
     "if(!text)continue;if(e===n)range.selectNode(n);else range.selectNodeContents(n);const r=range.getBoundingClientRect(),y=r.y+r.height/2;"
     "if(!r.height||!r.width)continue;let side=y<0?'above':y>=innerHeight?'below':'';"
     "for(const p of parts)if(!side&&p.contains(e)){const c=p.getBoundingClientRect();side=y<c.top?'above':y>c.bottom?'below':''}"
@@ -516,7 +536,7 @@ UNSEEN_JS = (
     "const last=rows[side].at(-1);if(last&&Math.abs(last.y-y)<=8)last.text+=' | '+text;else rows[side].push({y,text})}"
     "const closed=[...document.querySelectorAll('details:not([open])>summary,[aria-expanded=false][aria-controls]')].filter(e=>e.checkVisibility())"
     ".map(e=>{const part=e.matches('summary')?e.parentElement:document.getElementById(e.getAttribute('aria-controls'));"
-    "const name=flat(e.textContent),text=flat(part?.textContent);return [name,e.matches('summary')?flat(text.slice(name.length)):text]})"
+    "const name=flat(shownText(e)),text=part?flat(shownText(part)):'';return [name,e.matches('summary')?flat(text.slice(name.length)):text]})"
     ".filter(([,text])=>text).map(([name,text])=>`${name}: ${text.slice(0,400)}`);"
     "return [...[rows.above,rows.below].map(part=>part.map(r=>r.text)),closed]}"
 )

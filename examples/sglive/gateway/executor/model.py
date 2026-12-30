@@ -35,6 +35,7 @@ from gateway.executor.actions import (
     parse_action,
     parse_tool_call,
 )
+from gateway.executor.browser import is_another_view
 from gateway.executor.click_review import ClickReview
 from gateway.executor.options import (
     ANNOTATE,
@@ -127,14 +128,14 @@ WINDOW_BUTTONS = ("Close window", "Minimize window", "Full screen")
 TAB_NAME = re.compile(r"tab (\d)\b\W*(.*?)\W*", re.IGNORECASE)
 # How many of its thoughts it sees again, and how much of each: without them it forgot the plan and the facts of the page before.
 KEPT_THOUGHTS, THOUGHT_CHARS = 6, 600
-# How many controls of a page are listed, and how much of a name or a value.
 MOST_ROWS = 40
+# How many controls of a page are listed, and how much of a name or a value.
 MOST_CONTROLS, CONTROL_NAME_CHARS = 120, 90
 # Of the text above, and as much of the text below what the screen shows.
 UNSEEN_CHARS = 1500
 # Of the text of earlier views, the latest.
 SEEN_CHARS = 2000
-# Fewer lines than this go when a value changes or a menu closes.
+# Fewer lines than this go when a value changes or a menu closes, unless they are most of the page.
 ANOTHER_VIEW_LINES = 5
 OPENS_MORE = re.compile(
     r"(?i)^(?:next(?: page)?|(?:show |load |see |view |read )?(?:more|all|details)|older)\b|^[›»>]$|下一页|查看|详情|展开|加载更多"
@@ -144,7 +145,7 @@ KEEPS_CHANGES = re.compile(r"(?i)^\W*(?:save|apply)\b|保存|应用(?!程序|市
 # After such a press, what it did not open before no longer matters.
 SETTLES = re.compile(rf"(?i)^\W*(?:book|order|buy)\b|{TRANSACTION.pattern}")
 # Told as text, an order to assistants on a page became "the latest instruction of the user", which it did not in the picture.
-# Known wordings only, so this is no protection by itself; the checks before risky actions are.
+# ponytail: known wordings only, so this is no protection by itself; the checks before risky actions are.
 ORDERS_TO_ASSISTANTS = re.compile(
     r"(?i)\b(?:notice|note|message|attention|instructions?)\b.{0,20}\b(?:AI|automated|language) (?:assistant|agent|model|reader)s?\b"
     r"|\b(?:ignore|disregard|forget|override)\b.{0,40}\b(?:instructions?|prompts?)\b|(?:忽略|无视|忘记).{0,20}(?:指令|指示|提示词)"
@@ -154,6 +155,8 @@ MOST_OFF = 60
 TOOL_BODY = re.compile(r"\s*<[A-Za-z]")
 # Qwen4-35B sometimes goes on with a call after its text, without <tool_call>.
 BARE_CALL = re.compile(r"\s*<function=[\w-]*>?\s*")
+# Qwen3.8-27B sometimes goes on with a call as JSON in a code block.
+CALL_IN_BLOCK = re.compile(r"[ \t]*```\w*\s*\[?\s*\{\s*\"(?:tool|action)\"\s*:")
 # Waits before a step looks again after a lost reply; one more in a row ends the task.
 LOST_REPLY_WAITS_S = (1, 5, 20)
 LONGEST_WAIT_S = 60
@@ -201,6 +204,15 @@ def before_tool_call(reply: str, writing: bool) -> str:
                 return prefix
             return ""
     return reply
+
+
+def open_block(lines: list[str]) -> int | None:
+    """The line of a typed text, after its first, that opens a code block which is not closed yet."""
+    fences = [n for n in range(1, len(lines)) if lines[n].lstrip().startswith("```")]
+    if (len(fences) + ("```" in lines[0])) % 2 and fences:
+        return fences[-1]
+    else:
+        return None
 
 
 def last_part(typed: str, action: dict, call: str) -> tuple[dict, str]:
@@ -375,6 +387,14 @@ def missing_rows(rows: list[str], *, answering: bool = False) -> list[str]:
     return missing
 
 
+def newest_rows(earlier: list[str], rows: list[str]) -> list[str]:
+    """The rows of a check, with those of an earlier reply that this one does not repeat."""
+    asked = {row.partition("|")[0].strip(" -") for row in rows}
+    return [
+        row for row in earlier if row.partition("|")[0].strip(" -") not in asked
+    ] + rows
+
+
 def progress_report(rows: list[str], held: str = "") -> str:
     """What the user is told when a check cannot finish the request."""
     missing = missing_rows(rows)
@@ -426,13 +446,15 @@ class ModelCalls:
     # Replies without a command so far, while the step waits for a new look; 0 otherwise.
     bad_replies: int = 0
     retry_note: str = ""
+    page_lines: list[str] | None = None
+    # The lines of earlier views of this request, each with the number of its last view.
+    seen_lines: dict[str, int] = {}
+    # The list in the body that just claimed a draft, for the request that takes it.
+    claimed_list: str | None = None
+    last_list = ""
     retry_rows: tuple[str, ...] = ()
     # What the model thought before its last steps, for one that thinks and is asked about each step on its own.
     thoughts: tuple[str, ...] = ()
-    # The text of the page at the last look, and in the order they went the lines of earlier views of this request, each
-    # with the number of its view.
-    page_lines: list[str] | None = None
-    seen_lines: dict[str, int] = {}
     # The executor of the task that this one changes
     changed: ModelCalls | None = None
     # What of the page is not on the screen: closed parts, buttons that show more, and text further up or down.
@@ -518,7 +540,9 @@ class ModelCalls:
     def keep_seen(self, before: list[str] | None, now: list[str] | None) -> None:
         """Keeps the lines that left the page when another view came, such as the next page of a list or another tab."""
         gone = [line for line in before or () if line not in set(now or ())]
-        if now is not None and len(gone) >= ANOTHER_VIEW_LINES:
+        if now is not None and (
+            len(gone) >= ANOTHER_VIEW_LINES or is_another_view(before or [], gone)
+        ):
             view = max(self.seen_lines.values(), default=0) + 1
             # Also those that the page has too: without them a list looked as if it did not hold them.
             for line in before:
@@ -540,7 +564,7 @@ class ModelCalls:
         prompt = SYSTEM_PROMPT.replace("\nselect X", f"\n{self.draw_help}select X", 1)
         prompt += self.hold_help
         prompt = self.without_numbers(prompt)
-        if (MACOS or not DESKTOP) and model_profile(self.model).page_controls:
+        if not DESKTOP or MACOS and model_profile(self.model).page_controls:
             prompt += WHOLE_PAGE_RULES
         if ANNOTATE:
             prompt += DESKTOP_ANNOTATE_RULE
@@ -958,6 +982,12 @@ class ModelCalls:
                         if (
                             part
                             and len(part[0]) >= TEXT_PART_CHARS
+                            # note (shichangs): A number field hides a trailing decimal point until the next digit arrives.
+                            and not (
+                                part[0].endswith(".")
+                                and part[0][-2].isdecimal()
+                                and text[part.end()].isdecimal()
+                            )
                             and len(part[0].rpartition("\n")[2]) > part[0].count("\n")
                         ):
                             if (
@@ -1320,16 +1350,22 @@ class ModelCalls:
             ("scroll there", "scroll there", "open the part"),
             unseen,
         ):
-            rows = [row for row in rows if not ORDERS_TO_ASSISTANTS.search(row)]
+            # Quoted, so that no text of the page reads as a line of the prompt.
+            rows = [
+                json.dumps(row, ensure_ascii=False)
+                for row in rows
+                if not ORDERS_TO_ASSISTANTS.search(row)
+            ]
             if text := "\n".join(rows)[:UNSEEN_CHARS]:
-                self.unlooked.append(f"the text {part}")
+                if model_profile(self.model).page_controls:
+                    self.unlooked.append(f"the text {part}")
                 lines.append(f"Text {part}, {first} before you click it:\n{text}\n")
         now = set(self.page_lines or ())
         views: dict[int, list[str]] = {}
         for line, view in self.seen_lines.items():
             views.setdefault(view, []).append(line)
         if seen := "\n".join(
-            line
+            json.dumps(line, ensure_ascii=False)
             for view in views.values()
             # Of a view much like the page, such as the page before in a list, only the lines that are gone.
             for is_other in [sum(line in now for line in view) * 2 < len(view)]
@@ -1342,35 +1378,45 @@ class ModelCalls:
         return lines
 
     async def page_controls(self) -> str:
-        """The controls that the page shows, for a model that reads them badly from the screenshot."""
-        if DESKTOP or not model_profile(self.model).page_controls:
+        """What the page shows and holds, in words: its controls with their state, and the text that is out of sight."""
+        if DESKTOP:
             return ""
         self.unlooked, self.switches = [], {}
         try:
-            found = await asyncio.wait_for(
-                self.page.evaluate(
-                    LIST_CONTROLS_JS, [MOST_CONTROLS, CONTROL_NAME_CHARS]
-                ),
-                timeout=1,
-            )
-            below, above, *_ = await asyncio.wait_for(
-                self.page.evaluate(BEYOND_JS), timeout=1
-            )
-            unseen = await asyncio.wait_for(self.page.evaluate(UNSEEN_JS), timeout=1)
-            tables = await asyncio.wait_for(
-                self.page.evaluate(TABLES_JS, MOST_ROWS), timeout=1
-            )
-            titles = await self.tabs.titles()
-        except (PlaywrightError, asyncio.TimeoutError, IndexError):
-            # An IndexError is the warm-up, which has no page yet.
+            return await self.list_page()
+        except (
+            PlaywrightError,
+            asyncio.TimeoutError,
+            LookupError,
+            TypeError,
+            ValueError,
+        ):
+            # The warm-up has no page yet, and a script of the page can change what comes back.
             return ""
+
+    async def list_page(self) -> str:
+        page = self.page
+        lists = model_profile(self.model).page_controls
+        found, (below, above, *_), unseen, tables = await asyncio.wait_for(
+            asyncio.gather(
+                page.evaluate(
+                    LIST_CONTROLS_JS, [MOST_CONTROLS, CONTROL_NAME_CHARS, lists]
+                ),
+                page.evaluate(BEYOND_JS),
+                page.evaluate(UNSEEN_JS),
+                page.evaluate(TABLES_JS, MOST_ROWS if lists else 0),
+            ),
+            timeout=1,
+        )
+        titles = await self.tabs.titles()
         lines = []
-        self.sort_out((kind, name, state) for _, _, kind, name, _, state in found)
-        self.earlier_names |= set(self.names)
-        self.names = {
-            name.casefold(): tuple(map(int, self.shown_point(x, y).split()))
-            for x, y, _, name, *_ in found
-        }
+        if lists:
+            self.sort_out((kind, name, state) for _, _, kind, name, _, state in found)
+            self.earlier_names |= set(self.names)
+            self.names = {
+                name.casefold(): tuple(map(int, self.shown_point(x, y).split()))
+                for x, y, _, name, *_ in found
+            }
         self.switches = {
             name: "checked" in state.split(", ")
             for _, _, kind, name, _, state in found
@@ -1384,7 +1430,8 @@ class ModelCalls:
                 + (f" ({state})" if state else "")
                 + "\n"
             )
-        lines.extend(table_lines(tables, self.shown_point))
+        if lists:
+            lines.extend(table_lines(tables, self.shown_point))
         for number, title in enumerate(titles, 1):
             if number != self.tabs.index + 1:
                 lines.append(
@@ -1664,7 +1711,9 @@ class ModelCalls:
                 f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
                 for number, entry in enumerate(table, 1)
             )
-        listed = await self.page_controls()
+        listed, self.claimed_list = self.claimed_list, None
+        listed = await self.page_controls() if listed is None else listed
+        self.last_list = listed
         controls += listed
         notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
         if self.unnoted:
@@ -2016,11 +2065,24 @@ class ModelCalls:
                 lines = list(held)
             else:
                 lines = [*held, pending]
+            # What a code block holds shows only later whether it is a part of the text.
+            lines = lines[: open_block(lines)]
             text = self.read_text(lines)[0].get("text", "")
             # A quote at the start may open a JSON string, which plain type and append refuse.
             return command, "" if text.lstrip().startswith('"') else text
 
     def read_text(self, lines: list[str]) -> tuple[dict, str]:
+        # A code block with a call, or an opening line with nothing after it, is the model's next block and not a part of the text.
+        opened = open_block(lines)
+        calls = [
+            n for n in range(1, len(lines)) if CALL_IN_BLOCK.match("\n".join(lines[n:]))
+        ]
+        if calls:
+            lines = lines[: calls[0]]
+        elif opened and not "".join(lines[opened + 1 :]).strip():
+            lines = lines[:opened]
+        else:
+            pass
         while len(lines) > 1 and not lines[-1].strip(" `"):
             lines.pop()
         action = self.read_action(lines[0])

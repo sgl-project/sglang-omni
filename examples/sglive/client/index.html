@@ -450,7 +450,7 @@ $("preview").onclick = () => {
   showText($("preview"), () => previewEnabled ? texts.pausePreview : texts.resumePreview);
   $("tabs").textContent = "";
   $("screen").hidden = true;
-  $("overlay").hidden = !previewEnabled;
+  $("overlay").hidden = true;
   $("screenPlaceholder").hidden = false;
   showText($("screenPlaceholder"), () => previewEnabled ? texts.waitingForScreen : texts.previewPaused);
 };
@@ -460,6 +460,7 @@ $("screen").onload = () => {
   if (!width || !height) return;
   $("screenPlaceholder").hidden = true;
   $("screen").hidden = false;
+  $("overlay").hidden = false;
   if (screenSize && (screenSize[0] !== width || screenSize[1] !== height)) clearAgentPoint();
   screenSize = [width, height];
   if (overlay.canvas.width !== width || overlay.canvas.height !== height) {

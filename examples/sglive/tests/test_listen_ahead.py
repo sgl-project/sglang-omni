@@ -17,7 +17,7 @@ from gateway.executor.requests import data_url
 from gateway.executor.tabs import Tabs
 from gateway.session import listen_ahead, routing
 from gateway.session.gateway import Gateway
-from patching import patched
+from patching import patched, patched_all
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
@@ -1224,7 +1224,7 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
                 )
 
         with (
-            patched("executor", "STYLE", style),
+            patched_all("executor", STYLE=style, NOTES=False),
             patch.object(Executor, "deltas", fake_deltas),
             patch.object(Executor, "ask_tools_model", fake_tools),
             patch.object(Executor, "settle", noop),

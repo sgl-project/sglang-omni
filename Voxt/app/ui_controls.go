@@ -108,8 +108,8 @@ func topBarWithMark(c *ui.Context, title, sub string, mark, trailing func()) {
 			}
 			ui.Text(c, title).FontSize(px(t, fsSection)).FontWeight(700).SingleLine().Ellipsis("…").MinWidth(0)
 			if sub != "" {
-				// Down to the title's baseline.
-				truncText(c, sub).FontSize(px(t, fsCaption)).TextColor(k.Text2).Padding(px(t, 2), 0, 0, 0)
+				// Down to the title's baseline. It gives way before the title does.
+				truncText(c, sub).Grow(1).Basis(0).FontSize(px(t, fsCaption)).TextColor(k.Text2).Padding(px(t, 2), 0, 0, 0)
 			}
 		})
 		if trailing != nil {

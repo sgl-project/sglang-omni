@@ -100,7 +100,7 @@ async def make_gateway(
 @pytest.fixture
 def page(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     """The gateway's only page, in place of a browser."""
-    page = AsyncMock(on=Mock())
+    page = AsyncMock(on=Mock(), url="http://site/")
     page.evaluate.return_value = ["", False, False]
     shot = io.BytesIO()
     Image.new("RGB", (1280, 800)).save(shot, "JPEG")
@@ -245,6 +245,9 @@ def test_both_routing_prompts_start_as_the_users_does(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], page: AsyncMock
 ) -> None:
     page.title.return_value = ""
+    monkeypatch.setattr(
+        executor.Executor, "read_pressed", AsyncMock(return_value=[True])
+    )
     """With a session of any content, a prompt has to share more than the two warm-up prompts share with each other."""
     arguments = {"press_key": '{"key": "Enter"}', "dictate": '{"skip": ""}'}
 

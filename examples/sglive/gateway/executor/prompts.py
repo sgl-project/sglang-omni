@@ -48,7 +48,8 @@ type_json JSON_STRING    replaces the focused field with one complete JSON strin
 append_json JSON_STRING  adds one complete decoded JSON string at the end, preserving all whitespace; never put JSON strings after plain append
 enter
 select X Y OPTION    for a dropdown; never click its options
-scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
+scroll DY            scroll at the pointer by DY pixels (positive down, negative up, for example scroll 500)
+scroll X Y DY        scroll a specific area at X Y by DY pixels without clicking first
 annotate KIND TEXT   only when asked to mark visible page text. Use highlight, circle (word), ring (passage) or arrow and copy the exact text. Add a short label after " | ", e.g. annotate arrow HTTP | protocol. Use annotate clear to remove all marks.
 tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; key Alt+ArrowLeft goes back a page, key Alt+ArrowRight forward, key F5 reloads; games such as 2048 are played with the arrow keys, never by clicking tiles
@@ -153,7 +154,10 @@ NOTE_LINES = f"""
 note TEXT            keeps TEXT and shows it to you at every later step, under Notes. You only ever see the current
                      screenshot: once you leave a {NOTE_PLACE}, what it said is gone. So before {NOTE_LEAVING}
                      that leaves a {NOTE_PLACE}, in the same reply, note the exact facts on it (names, numbers, rules) that the
-                     request needs later. Do not note what is already under Notes. A note is one line: put all its facts
+                     request needs later. Scrolling loses what was on the screen too: when the request compares or searches
+                     many items, write one note above each scroll with the best item so far, even if it is still the same,
+                     and the last item you checked.
+                     Do not note what is already under Notes. A note is one line: put all its facts
                      on that line, or write several note lines. Write notes above any type or append
                      line: right after one, a note line is part of its text."""
 # On the desktop, with only the line above, the model often left a window and noted nothing.
@@ -166,6 +170,13 @@ NOTE_RULE = (
 CHECK_DONE = """done   NOT CONFIRMED YET: do not trust the actions above, a click can miss, a field can ignore the text, a setting can stay as it was. First write one short line for each name, number, choice and condition in the request, in this form:
 - WHAT WAS ASKED | WHAT THE SCREENSHOT SHOWS NOW | ANSWER
 ANSWER is yes or no. Similar is no. Not visible is no, unless it was sent or submitted and the screenshot confirms that; never send or create anything twice. Only for a question of the user it can also be not given: the page that should have the fact does not say it, and telling the user so is the answer. If no line says no, end with the line done ANSWER. After a no, end with the action lines that put it right, or if you cannot, with done and what is missing"""
+OUT_OF_STEPS = (
+    "You worked on the user's request on a screen and ran out of steps before it was finished. Tell the user as I, "
+    "in the language of the request, what was found or done so far, with the exact names and numbers, and what was not "
+    "checked or done yet. Use only the Notes, the actions and the screenshot; leave out what they do not show, and say "
+    "so when a fact was not written down. This is a partial result: never word it as the final answer. "
+    "Reply with one or two plain sentences, without commands or Markdown."
+)
 # For MiniCPM-o 5.5, which stops at the first page of a list and repeats a wrong done when it is only told to check: this
 # names what it did not look at. Where the page shows everything it is not asked, as it then undid what was right.
 DOUBT_DONE = """done {answer}   NOT CONFIRMED YET. You did not look at everything: {unlooked}. Doubt your answer: which part of the request did you not read on the page, but assume? If what you did not look at could change the result, look there now. Do what is missing, and leave what is right as it is; what you changed yourself looks different now, and that is no mistake. If nothing is missing, write done and the full answer again"""
@@ -202,7 +213,7 @@ MAC_LINES_WITHOUT_NUMBERS = (
     ("drag #N X2 Y2 | drag X1", "drag X1"),
     ("click #2\n", "click 500 300 Save\n"),
 )
-# For a model whose profile lists the controls. It answered from the first page of a list, chose without opening the details
+# Without this, models answered from the first page of a list, chose without opening the details
 # that named a condition, and left a page of settings without saving it.
 WHOLE_PAGE_RULES = """
 Before you choose something or answer, check each condition of the request against words on the page. What the page does not show yet can change the result, so look there first: the next page of a list, the part out of sight, closed details and sections. Never assume a condition that you did not read; open what can tell it.

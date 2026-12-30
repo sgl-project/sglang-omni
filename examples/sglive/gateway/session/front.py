@@ -83,7 +83,11 @@ class Front:
             token = REQUEST_ID.set(None)
             try:
                 await self.broadcast(
-                    {"type": "error", "message": f"front closed: {exc}"}
+                    {
+                        "type": "error",
+                        "message": f"front closed: {exc}",
+                        "terminal": False,
+                    }
                 )
             finally:
                 REQUEST_ID.reset(token)
@@ -287,7 +291,11 @@ class Front:
                             )
             except Exception as exc:
                 await self.broadcast(
-                    {"type": "error", "message": f"front: {type(exc).__name__}: {exc}"}
+                    {
+                        "type": "error",
+                        "message": f"front: {type(exc).__name__}: {exc}",
+                        "terminal": False,
+                    }
                 )
             # A closed front session (for example context_exhausted) is replaced; the executor and its task are untouched.
             self.reset_front()

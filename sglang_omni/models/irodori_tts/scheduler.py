@@ -203,6 +203,9 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
             if item is None:
                 self.run_chunks(job.request_id)
             else:
+                # note (shichangs): Sampling and pool growth read the pooled conditions, so the running chunk no longer needs the originals.
+                item.flow.keys = item.flow.keys.new_empty(0)
+                item.flow.values = item.flow.values.new_empty(0)
                 job.prepared = item
                 self.running[job.flow_id] = job
 

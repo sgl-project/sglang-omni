@@ -1,6 +1,7 @@
 """What a model that stops too soon is told when it says done or aims at an earlier view, in a real page with scripted replies."""
 
 import asyncio
+import json
 
 import pytest
 from gateway.executor import model
@@ -51,12 +52,12 @@ def test_an_earlier_view_keeps_the_lines_that_the_page_has_too() -> None:
     pantry = ["Pantry", "salt", "charcoal", "rice", "mustard", "oil"]
     calls.keep_seen(pantry, ["Barbecue", "charcoal"])
     calls.page_lines = ["Barbecue", "bread", "charcoal", "mustard"]
-    assert "\n".join(pantry) in "".join(calls.text_elsewhere(()))
+    assert "\n".join(map(json.dumps, pantry)) in "".join(calls.text_elsewhere(()))
     calls.page_lines = pantry
     assert not calls.text_elsewhere(())
     # The next page of a list shares most lines with this one, and what is gone from it stays in sight.
     calls.page_lines = ["Pantry", "salt", "charcoal", "rice", "flour"]
-    assert calls.text_elsewhere(())[0].endswith(":\nmustard\noil\n")
+    assert calls.text_elsewhere(())[0].endswith(':\n"mustard"\n"oil"\n')
 
 
 def test_a_done_with_a_change_that_is_not_saved_is_doubted_once(
