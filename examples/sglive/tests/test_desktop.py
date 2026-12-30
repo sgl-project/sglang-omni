@@ -7012,7 +7012,7 @@ def test_a_press_that_may_lose_something_waits_for_the_words(
         runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
         runner.may_act.set()
         heard = asyncio.Event()
-        runner.hear_out = heard.wait
+        runner.hear_out = lambda sensitive: heard.wait()
         action = {"action": "click", "x": 5, "y": 5}
         allowed = asyncio.create_task(runner.allowed(action, target, None))
         await asyncio.wait([allowed], timeout=0.2)
