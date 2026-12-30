@@ -784,7 +784,7 @@ environment so it can read the project’s license metadata.</p>
 <span class="nv">PYTHON</span><span class="o">=</span><span class="k">$(</span>which<span class="w"> </span>python<span class="k">)</span><span class="w"> </span>scripts/xpu/install_xpu.sh
 </pre></div>
 </div>
-<p>Pick extras with <code class="docutils literal notranslate"><span class="pre">--extras</span></code> (comma-separated). <code class="docutils literal notranslate"><span class="pre">[eval]</span></code> adds SeedTTS/WER tools and tests; <code class="docutils literal notranslate"><span class="pre">[all]</span></code> is an alias. See <a class="reference internal" href="#fun-cosyvoice3-text-to-speech-single-xpu"><span class="std std-ref">Fun-CosyVoice3</span></a>, <a class="reference internal" href="#zonos2-moe-tts-single-xpu"><span class="std std-ref">Zonos2</span></a>, <a class="reference internal" href="#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu"><span class="std std-ref">Audar-TTS</span></a>, and <a class="reference internal" href="#haru-full-duplex-speech-to-speech-single-xpu"><span class="std std-ref">Haru</span></a> for their optional dependencies, and <a class="reference internal" href="#fish-audio-s2-pro-text-to-speech-single-xpu"><span class="std std-ref">Fish Audio S2-Pro</span></a> and <a class="reference internal" href="#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel"><span class="std std-ref">Fish Audio Drama 3</span></a> for packages that install outside the manifest.</p>
+<p>Pick extras with <code class="docutils literal notranslate"><span class="pre">--extras</span></code> (comma-separated). <code class="docutils literal notranslate"><span class="pre">[eval]</span></code> adds SeedTTS/WER tools and tests; <code class="docutils literal notranslate"><span class="pre">[all]</span></code> is an alias. See <a class="reference internal" href="#fun-cosyvoice3-text-to-speech-single-xpu"><span class="std std-ref">Fun-CosyVoice3</span></a>, <a class="reference internal" href="#zonos2-moe-tts-single-xpu"><span class="std std-ref">Zonos2</span></a>, and <a class="reference internal" href="#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu"><span class="std std-ref">Audar-TTS</span></a> for their optional dependencies, and <a class="reference internal" href="#fish-audio-s2-pro-text-to-speech-single-xpu"><span class="std std-ref">Fish Audio S2-Pro</span></a> and <a class="reference internal" href="#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel"><span class="std std-ref">Fish Audio Drama 3</span></a> for packages that install outside the manifest.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>scripts/xpu/install_xpu.sh<span class="w"> </span>--extras<span class="w"> </span><span class="nb">eval</span><span class="w">           </span><span class="c1"># core + SeedTTS/WER eval + tests</span>
 scripts/xpu/install_xpu.sh<span class="w"> </span>--extras<span class="w"> </span>all<span class="w">            </span><span class="c1"># alias for eval</span>
 </pre></div>
@@ -1500,8 +1500,7 @@ and Async Decode stays on. The default memory settings fit one 24 GB Arc Pro B60
 </section>
 <section id="haru-full-duplex-speech-to-speech-single-xpu">
 <h3>Haru (full-duplex speech-to-speech, single XPU)<a class="headerlink" href="#haru-full-duplex-speech-to-speech-single-xpu" title="Link to this heading">#</a></h3>
-<p>Haru needs the <code class="docutils literal notranslate"><span class="pre">[haru]</span></code> extra (<code class="docutils literal notranslate"><span class="pre">haru-speech==0.1.1</span></code>). Install it through the helper above, not
-with <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">-e</span> <span class="pre">&quot;.[haru]&quot;</span></code>, which would resolve the CUDA project file. Only Haru-4B is
+<p>Haru needs no extra packages beyond the core install from the helper above. Only Haru-4B is
 validated on XPU; Haru-122B-A10B-Preview needs about 247 GB of weights. On XPU the stage pins
 <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code> to 0.85, because a 24 GB card cannot hold SGLang’s automatic activation
 reserve. Leave <code class="docutils literal notranslate"><span class="pre">--codec_backend</span></code> at <code class="docutils literal notranslate"><span class="pre">auto</span></code>, which picks the torch codec here: <code class="docutils literal notranslate"><span class="pre">triton</span></code> replays
@@ -1509,9 +1508,6 @@ CUDA graphs, so off CUDA the stage fails at startup. A long character card is bo
 session-open deadline rather than by memory — an 8k-character card prefills in about 6 s, while
 a 28k-character card overruns the fixed 30 s session-open deadline, which no flag raises, and
 the session closes with <code class="docutils literal notranslate"><span class="pre">session_open_timeout</span></code>.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>scripts/xpu/install_xpu.sh<span class="w"> </span>--extras<span class="w"> </span>haru
-</pre></div>
-</div>
 <p><strong>Launch</strong></p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>higurashi-ai/Haru-4B<span class="w"> </span><span class="se">\</span>
