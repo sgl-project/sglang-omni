@@ -599,10 +599,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             blocked
             and event["type"] == "user_text"
             and isinstance(words := event.get("text"), str)
-            and (
-                is_stop(words)
-                or (self.pending_caption and self.pending_caption[1] is event)
-            )
+            and is_stop(words)
         ):
             return
         else:
@@ -869,7 +866,6 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.cancel_question()
         stopped_dictation = self.dictating and reason != "superseded"
         plans = []
-        final = self.utterance_final
         if reason == "superseded":
             pending = None
         else:
@@ -946,16 +942,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.memory.record(EventKind.INTERRUPTION, reason)
         else:
             pass
-        # The button cancels routing but keeps a finished sentence, even if ASR beat the endpoint.
-        if (
-            reason == "button"
-            and final is not None
-            and final.is_set()
-            and self.pending_caption
-            and self.pending_caption[0] is pending
-        ):
-            await self.broadcast(self.pending_caption[1])
-        elif typed_stop is not None:
+        if typed_stop is not None:
             # Note (guoeho): A desktop writes directly to the socket. Cancel the task before that write can block.
             await self.broadcast(
                 {"type": "user_text", "text": typed_stop, "partial": False}
@@ -995,7 +982,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             # A new page may start speaking during cleanup, even after a reload.
             if (
                 not DESKTOP
-                and reason in ("button", "disconnect")
+                and reason in ("button", "bar", "disconnect")
                 and speech_generation != self.speech_generation
             ):
                 event["new_speech"] = True
