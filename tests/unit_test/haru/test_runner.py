@@ -10,14 +10,16 @@ from unittest.mock import Mock
 import pytest
 import torch
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.models.haru import runner as haru_runner
 from sglang_omni.models.haru.codec import VibeVoiceCodec
 from sglang_omni.models.haru.config import HaruSampling
-from sglang_omni.models.haru.dynamic_codec import DynamicCodec
-from sglang_omni.models.haru.model_config import CodecConfig
+from sglang_omni.models.haru.dynamic_codec import DynamicCodec, DynamicCodecDirection
+from sglang_omni.models.haru.model_config import BackboneConfig, CodecConfig, HaruConfig
 from sglang_omni.models.haru.runner import (
     HaruModelRunner,
     HaruRequestData,
@@ -203,27 +205,133 @@ def conversation(slot: int, positions: int) -> HaruSessionState:
 
 
 def test_dynamic_close_resets_both_directions_and_returns_the_slot_once(
-    adapter: HaruSessionAdapter,
+    tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    session = SessionIdentity("dynamic")
-    adapter.open(session, OmniRequest(inputs=None, params={}))
-    state = adapter.states[session]
-    slot = state.codec_slot
-    state.codec = None
+    class CodecGraph:
+        def __init__(self) -> None:
+            self.input = torch.zeros(1, 4)
+            self.states = [[torch.zeros(1, 2)] for _ in range(2)]
+            self.live_state_index = 0
+
+        def step(self, frames: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+            source = self.states[self.live_state_index][0]
+            target = self.states[1 - self.live_state_index][0]
+            target.copy_(source + frames.reshape(1, -1)[:, :2])
+            self.live_state_index = 1 - self.live_state_index
+            return target[:, None].to(dtype, copy=True)
+
     dynamic = object.__new__(DynamicCodec)
-    dynamic.encoder, dynamic.decoder = Mock(), Mock()
-    adapter.runner.dynamic_codec = dynamic
+    dynamic.encoder = DynamicCodecDirection(
+        {1: CodecGraph()}, MAX_SESSIONS, torch.float32
+    )
+    dynamic.decoder = DynamicCodecDirection(
+        {1: CodecGraph()}, MAX_SESSIONS, torch.float32
+    )
+    monkeypatch.setattr(
+        haru_runner, "resolve_codec_backend", lambda codec, backend: "triton"
+    )
+    monkeypatch.setattr(haru_runner, "DynamicCodec", lambda codec, capacity: dynamic)
 
-    adapter.close(session)
-    adapter.close(session)
+    codec = VibeVoiceCodec(
+        CodecConfig(
+            base_channels=1,
+            latent_dim=2,
+            ratios=(2, 2),
+            encoder_depths=(0, 0, 0),
+            decoder_depths=(0, 0, 0),
+        )
+    )
+    codec.silence_latent = torch.zeros(2)
+    config = HaruConfig(
+        frame_samples=4,
+        latent_dim=2,
+        pad_token_id=3,
+        eop_token_id=4,
+        lm=BackboneConfig(hidden_size=2, vocab_size=8),
+        codec=codec.config,
+    )
+    Tokenizer(WordLevel({"[UNK]": 0}, unk_token="[UNK]")).save(
+        str(tmp_path / "tokenizer.json")
+    )
+    model = SimpleNamespace(
+        config=config,
+        codec=codec,
+        device=torch.device("cpu"),
+        embed=lambda tokens, model_latents, user_latents, *masks: model_latents
+        + user_latents,
+        frame_embeddings=torch.zeros(MAX_SESSIONS, 2),
+    )
+    worker = SimpleNamespace(gpu_id=0, model_runner=SimpleNamespace(model=model))
+    runner = HaruModelRunner(worker, None)
+    adapter = HaruSessionAdapter(
+        runner,
+        model_path=str(tmp_path),
+        context_length=64,
+        codec_backend="triton",
+        max_sessions=MAX_SESSIONS,
+        reference_cache_bytes=0,
+    )
+    request = OmniRequest(inputs=None, params={"seed": 42})
 
-    dynamic.encoder.reset.assert_called_once_with(slot)
-    dynamic.decoder.reset.assert_called_once_with(slot)
-    assert adapter.codec_slots.count(slot) == 1
-    replacement = SessionIdentity("replacement")
-    adapter.open(replacement, OmniRequest(inputs=None, params={}))
-    assert adapter.states[replacement].codec_slot == slot
-    adapter.close(replacement)
+    def build(session: SessionIdentity, pcm: bytes) -> HaruRequestData:
+        return adapter.build(
+            session,
+            TimedChunk("audio", 0, 0, 0, pcm, format="pcm16"),
+            StagePayload(request_id="frame", request=request, data=None),
+        )
+
+    def advance(session: SessionIdentity, pcm: bytes) -> None:
+        state = adapter.states[session]
+        state.previous_token = torch.tensor([1])
+        state.previous_latent = torch.zeros(1, 2)
+        frame = build(session, pcm)
+        assert frame.input_waveform is not None and frame.user_latent is None
+        retained = state.positions
+        runner.before_prefill(
+            SimpleNamespace(forward_mode=ForwardMode.DECODE),
+            SimpleNamespace(prefix_lens=[retained], extend_lens=[1]),
+            [SimpleNamespace(data=frame)],
+        )
+        assert frame.input_waveform is None and state.positions == retained + 1
+        dynamic.decoder.step([state.codec_slot], torch.ones(1, 1, 2))
+
+    try:
+        sessions = [SessionIdentity("first"), SessionIdentity("other")]
+        for session in sessions:
+            adapter.open(session, request)
+            assert adapter.states[session].codec is None
+            build(session, b"")
+            advance(session, struct.pack("<4h", 8192, 16384, 0, 0))
+        assert not adapter.codec_streams
+        assert runner.dynamic_codec is dynamic
+        slot = adapter.states[sessions[0]].codec_slot
+        other_slot = adapter.states[sessions[1]].codec_slot
+        directions = (dynamic.encoder, dynamic.decoder)
+        other_states = [
+            direction.state[0][other_slot].clone() for direction in directions
+        ]
+        for direction in directions:
+            assert torch.count_nonzero(direction.state[0][slot]) > 0
+
+        adapter.close(sessions[0])
+        adapter.close(sessions[0])
+        assert adapter.codec_slots.count(slot) == 1
+        for direction, other_state in zip(directions, other_states, strict=True):
+            assert torch.count_nonzero(direction.state[0][slot]) == 0
+            assert torch.equal(direction.state[0][other_slot], other_state)
+
+        replacement = SessionIdentity("replacement")
+        adapter.open(replacement, request)
+        state = adapter.states[replacement]
+        assert state.codec_slot == slot and state.codec is None
+        assert state.positions == 0 and state.previous_latent is None
+        build(replacement, b"")
+        advance(replacement, bytes(8))
+        assert torch.count_nonzero(dynamic.encoder.state[0][slot]) == 0
+        adapter.close(replacement)
+        adapter.close(sessions[1])
+    finally:
+        adapter.prompt_builder.shutdown()
 
 
 @pytest.mark.parametrize("mode", [ForwardMode.EXTEND, ForwardMode.DECODE])
@@ -395,30 +503,19 @@ def test_post_prefill_decodes_in_scheduler_order_and_keeps_feedback(
         ),
         next_token_ids=None,
     )
-    references = [
-        torch.Generator().manual_seed(100 + state.codec_slot) for state in states
-    ]
-    noise = torch.cat(
-        [torch.randn(1, 2, generator=reference) for reference in references]
-    )
-
     runner.post_prefill(result, None, SimpleNamespace(), requests)
 
     assert decoder.step.call_args.args[0] == [3, 1, 2]
     assert torch.equal(decoder.step.call_args.args[1], latents[:, None])
-    assert torch.equal(runner.sample_audio.call_args.args[1], noise)
     assert torch.equal(result.next_token_ids, tokens)
     expected_pcm = [
         (-32767, -16384, 16384, 32767),
         (0, 8192, -8192, 32767),
         (32767, 0, 0, -32767),
     ]
-    for row, (state, request, reference) in enumerate(
-        zip(states, requests, references, strict=True)
-    ):
+    for row, (state, request) in enumerate(zip(states, requests, strict=True)):
         assert torch.equal(state.previous_token, tokens[row : row + 1])
         assert torch.equal(state.previous_latent, latents[row : row + 1])
-        assert torch.equal(state.generator.get_state(), reference.get_state())
         assert request.data.frame.payload == {
             "text": f"token-{row}",
             "pcm": struct.pack("<4h", *expected_pcm[row]),

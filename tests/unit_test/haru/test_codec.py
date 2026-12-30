@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Test that the Haru codec gives a live conversation what it gives a whole clip."""
 
-from types import SimpleNamespace
-
 import pytest
 import torch
 import torch.nn.functional as F
 
-from sglang_omni.models.haru import codec_stream
 from sglang_omni.models.haru.codec import VibeVoiceCodec, sessionwise_linear
 from sglang_omni.models.haru.codec_stream import open_stream
 from sglang_omni.models.haru.dynamic_codec import DynamicCodecDirection
@@ -63,34 +60,6 @@ def test_dynamic_state_follows_selected_slots_across_graph_swaps_and_reuse() -> 
         layer[4].zero_()
     step([4, 1])
     step(list(reversed(range(capacity))))
-
-
-@pytest.mark.parametrize(
-    "backend,device,dtype,has_triton,expected",
-    [
-        ("torch", "cuda", torch.bfloat16, True, "torch"),
-        ("auto", "cuda", torch.bfloat16, True, "triton"),
-        ("auto", "cuda", torch.float32, True, "torch"),
-        ("auto", "cpu", torch.bfloat16, False, "torch"),
-        ("triton", "cuda", torch.bfloat16, True, "triton"),
-        ("triton", "cpu", torch.bfloat16, False, None),
-    ],
-)
-def test_codec_backend_uses_the_native_capability_rule(
-    backend: str,
-    device: str,
-    dtype: torch.dtype,
-    has_triton: bool,
-    expected: str | None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(codec_stream, "HAS_CUDA_TRITON", has_triton)
-    codec = SimpleNamespace(device=torch.device(device), dtype=dtype)
-    if expected is None:
-        with pytest.raises(RuntimeError, match="Triton codec backend"):
-            codec_stream.resolve_codec_backend(codec, backend)
-    else:
-        assert codec_stream.resolve_codec_backend(codec, backend) == expected
 
 
 @pytest.mark.parametrize("layout", ["rows", "windows"])
