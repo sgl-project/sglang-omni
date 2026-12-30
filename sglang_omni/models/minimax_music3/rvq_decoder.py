@@ -7,6 +7,8 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from sglang_omni.sampling.categorical import multinomial_with_seed
+
 
 class DecoderBlock(nn.Module):
     def __init__(
@@ -180,7 +182,7 @@ def sample_topk_seeded(
     seeds: Tensor,
     positions: Tensor,
 ) -> Tensor:
-    """Top-k sample every row in one kernel, each from its own RNG stream.
+    """Sample each row from its own seeded top-k distribution.
 
     Args:
         logits: [rows, vocab].
@@ -190,12 +192,10 @@ def sample_topk_seeded(
     Returns:
         [rows] sampled column indices.
     """
-    from sglang.srt.layers.sampler import multinomial_with_seed
-
     values = torch.nan_to_num(logits.float(), nan=-1e9, posinf=1e9, neginf=-1e9)
     threshold = torch.topk(values, _TOP_K, dim=-1).values[..., -1, None]
     values = values.masked_fill(values < threshold, -float("inf"))
-    return multinomial_with_seed(values, seeds, positions).squeeze(-1)
+    return multinomial_with_seed(values, seeds, positions)
 
 
 __all__ = ["DecoderBlock", "RVQDepthDecoder", "sample_topk", "sample_topk_seeded"]
