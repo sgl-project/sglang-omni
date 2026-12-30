@@ -48,7 +48,8 @@ type_json JSON_STRING    replaces the focused field with one complete JSON strin
 append_json JSON_STRING  adds one complete decoded JSON string at the end, preserving all whitespace; never put JSON strings after plain append
 enter
 select X Y OPTION    for a dropdown; never click its options
-scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
+scroll DY            scroll at the pointer by DY pixels (positive down, negative up, for example scroll 500)
+scroll X Y DY        scroll a specific area at X Y by DY pixels without clicking first
 annotate KIND TEXT   only when asked to mark visible page text. Use highlight, circle (word), ring (passage) or arrow and copy the exact text. Add a short label after " | ", e.g. annotate arrow HTTP | protocol. Use annotate clear to remove all marks.
 tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; key Alt+ArrowLeft goes back a page, key Alt+ArrowRight forward, key F5 reloads; games such as 2048 are played with the arrow keys, never by clicking tiles
@@ -153,7 +154,10 @@ NOTE_LINES = f"""
 note TEXT            keeps TEXT and shows it to you at every later step, under Notes. You only ever see the current
                      screenshot: once you leave a {NOTE_PLACE}, what it said is gone. So before {NOTE_LEAVING}
                      that leaves a {NOTE_PLACE}, in the same reply, note the exact facts on it (names, numbers, rules) that the
-                     request needs later. Do not note what is already under Notes. A note is one line: put all its facts
+                     request needs later. Scrolling loses what was on the screen too: when the request compares or searches
+                     many items, write one note above each scroll with the best item so far, even if it is still the same,
+                     and the last item you checked.
+                     Do not note what is already under Notes. A note is one line: put all its facts
                      on that line, or write several note lines. Write notes above any type or append
                      line: right after one, a note line is part of its text."""
 # On the desktop, with only the line above, the model often left a window and noted nothing.

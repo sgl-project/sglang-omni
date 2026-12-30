@@ -333,7 +333,7 @@ def test_closing_a_startup_tab_renumbers_the_remaining_pages(
             await second.set_content(
                 """<button style="position:absolute;inset:0" onclick="document.title='read'">Read</button>"""
             )
-            await run("tab 2", "click 500 500 Read")
+            await run("note Read is on tab 2\ntab 2", "click 500 500 Read")
             assert await second.title() == "read"
 
     asyncio.run(scenario())

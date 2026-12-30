@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -336,7 +338,7 @@ func (a *app) followSGLiveAgain() {
 	})
 }
 
-// sgliveHolds keeps all sound from SGLive while Voxt records the microphone.
+// sgliveHolds keeps all sound from SGLive while Voxt records words for itself.
 type sgliveHolds struct {
 	mu         sync.Mutex // held during the write, so that the lines are in order
 	recordings int
@@ -369,8 +371,8 @@ func (h *sgliveHolds) count(change int) {
 	}
 }
 
-// heldAudio is the microphone of Voxt's own recordings. A hold lasts as long as
-// Record, so also a failure or a new helper ends it.
+// heldAudio is the microphone of dictations and the like, also within a meeting. A
+// hold lasts as long as Record, so also a failure or a new helper ends it.
 type heldAudio struct {
 	session.Audio
 	holds *sgliveHolds
@@ -380,4 +382,21 @@ func (h heldAudio) Record(ctx context.Context, id string, p proto.CaptureParams,
 	h.holds.count(1)
 	defer h.holds.count(-1)
 	return h.Audio.Record(ctx, id, p, fn)
+}
+
+// meetingAudio is the microphone of meetings, subtitles and voice memos. They last
+// too long to keep SGLive from hearing: its microphone only goes off as one begins,
+// and the user can turn it on again.
+type meetingAudio struct {
+	session.Audio
+	began func()
+	last  atomic.Value // the meeting that recorded last
+}
+
+func (m *meetingAudio) Record(ctx context.Context, id string, p proto.CaptureParams, fn func(session.AudioEvent)) (proto.CaptureResult, error) {
+	// The job is meeting/track/number: a pause or a new helper starts another one.
+	if meeting, _, _ := strings.Cut(id, "/"); m.last.Swap(meeting) != meeting {
+		m.began()
+	}
+	return m.Audio.Record(ctx, id, p, fn)
 }

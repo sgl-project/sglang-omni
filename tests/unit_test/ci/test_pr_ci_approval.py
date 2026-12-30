@@ -34,7 +34,6 @@ ENTRY_WORKFLOWS = (
     ".github/workflows/omni-xpu-ci.yaml",
     ".github/workflows/omni-npu-ci.yaml",
     ".github/workflows/mac-ci.yaml",
-    ".github/workflows/mac-metal-ci.yaml",
 )
 REUSABLE_WORKFLOWS = (
     ".github/workflows/test.yaml",
@@ -1313,7 +1312,7 @@ def test_cancel_workflow_strictly_matches_pr_number_and_strips_path_ref(
         text=True,
     )
     workflows = json.loads(parse_key_value_file(output_path)["workflows"])
-    assert {"Omni CI", "CPU CI", "XPU CI", "Mac CI", "Mac Metal CI"}.issubset(workflows)
+    assert {"Omni CI", "CPU CI", "XPU CI", "Mac CI"}.issubset(workflows)
     assert "approved-to-run-ci" in workflow["concurrency"]["group"]
     assert "approved-to-run-ci" in workflow["concurrency"]["cancel-in-progress"]
     script = steps["Cancel in-flight workflow runs for the PR"]["with"]["script"]
@@ -1325,7 +1324,6 @@ const allRuns = [
   makeRun(1001, "Omni CI (PR #42 @ {stale_sha})", ".github/workflows/omni-ci.yaml@refs/heads/main", "Omni CI (PR #42 @ {stale_sha})"),
   makeRun(1004, "CPU CI", ".github/workflows/omni-cpu-ci.yaml", "CPU CI (PR #42 @ {"b" * 40})"),
   makeRun(1005, "XPU CI", ".github/workflows/omni-xpu-ci.yaml", "XPU CI (PR #42 @ {"b" * 40})"),
-  makeRun(1006, "Mac Metal CI", ".github/workflows/mac-metal-ci.yaml", "Mac Metal CI (PR #42 @ {"b" * 40})"),
   makeRun(1007, "Mac CI", ".github/workflows/mac-ci.yaml", "Mac CI (PR #42 @ {"b" * 40})"),
   makeRun(1008, "NPU CI", ".github/workflows/omni-npu-ci.yaml", "NPU CI (PR #42 @ {"b" * 40})"),
   makeRun(1002, "Omni CI (PR #99 @ {stale_sha})", ".github/workflows/omni-ci.yaml@refs/heads/main", "Omni CI (PR #99 @ {stale_sha})"),
@@ -1346,7 +1344,7 @@ process.env.WORKFLOWS_TO_CANCEL = JSON.stringify({json.dumps(workflows)});
         for line in result.stdout.splitlines()
         if line.startswith("RESULT:")
     ]
-    assert json.loads(lines[-1]) == [1001, 1004, 1005, 1006, 1007, 1008]
+    assert json.loads(lines[-1]) == [1001, 1004, 1005, 1007, 1008]
 
 
 def test_mark_omni_env_complete_records_checked_out_head_sha_over_github_sha(

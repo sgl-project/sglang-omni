@@ -76,13 +76,12 @@ func sidebarOptional(path string) bool {
 	return false
 }
 
-// Settings' directory is a router page; its non-feature sections are shown
-// in the content area while Settings is open.
+// Settings and its section links open over the page, not as a router page.
 var pages = func() []navPage {
 	var out []navPage
 	for _, g := range navGroups {
 		for _, p := range g.pages {
-			if movedPaths[p.path] == "" {
+			if p.path != settingsPath && movedPaths[p.path] == "" {
 				out = append(out, p)
 			}
 		}
@@ -230,7 +229,7 @@ var (
 	translateIcon      = icons.Global
 	rewriteIcon        = icons.PenNewRound
 	appEnhancementIcon = icons.Target
-	modelsIcon         = icons.Soundwave
+	modelsIcon         = icons.Widget2
 	remoteIcon         = icons.Cloud
 	dictionaryIcon     = icons.NotebookBookmark
 	snippetsIcon       = icons.TextSquare
