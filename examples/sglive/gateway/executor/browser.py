@@ -956,18 +956,35 @@ class BrowserActions:
             "field.selectionStart===null?field.ownerDocument.getSelection().toString().length:field.selectionEnd-field.selectionStart]"
             ":[field.isContentEditable?'contenteditable':field.localName]"
         )
-        if self.untyped_dictation is None:
+        pending = self.untyped_dictation
+        if pending is None:
             return await self.read_pressed(script)
+        else:
+            # note (0oSigma): The initial probe and the captured element can straddle a focus change.
+            script = (
+                "field=>field&&(field.isContentEditable||"
+                f"(field.matches('input:read-write,textarea:read-write')&&!field.matches('{NON_TEXT_CONTROLS}')))"
+                f"?({script})(field):[]"
+            )
         if self.focus_read is None:
             limits = await self.read_pressed(script)
             if not limits or limits[0] not in ("input", "textarea", "contenteditable"):
                 return limits
-            self.read_focus()
-        # note (0oSigma): Autofocus can move while the browser returns the element. Use that element's own limits.
+            else:
+                self.read_focus()
+        else:
+            pass
         focused = await asyncio.shield(self.focus_read)
-        if focused is None:
-            return await self.read_pressed(script)
-        return await focused[1].evaluate(script)
+        limits = await focused[1].evaluate(script) if focused is not None else []
+        if limits:
+            return limits
+        elif pending.field is not None:
+            raise PlaywrightError(
+                "The original field is no longer editable. This sentence was not typed."
+            )
+        else:
+            self.focus_read = None
+            return []
 
     async def check_text_length(
         self,
@@ -1009,12 +1026,12 @@ class BrowserActions:
         else:
             pass
 
-    async def type_dictation(self, text: str) -> bool:
-        """Type on the original page. Return False if the page changed or the task stopped."""
-        page, target = self.page, self.tabs.typing_target
-        inherited = self.focus_read
-        generation = self.may_act.generation
-        limits = []
+    async def wait_for_dictation_field(self, generation: int) -> list[str | int] | None:
+        """Poll for autofocus, keeping a field inherited from a previous phrase fixed."""
+        if self.focus_read is not None:
+            return await self.answered(self.focused_field_limits())
+        else:
+            pass
         # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
         try:
             async with asyncio.timeout(0.6):
@@ -1024,33 +1041,48 @@ class BrowserActions:
                     except PlaywrightError:
                         limits = []
                     if limits and limits[0]:
-                        break
+                        return limits
                     else:
                         await asyncio.sleep(0.02)
         except TimeoutError:
-            # note (0oSigma): Capturing the field can outlast autofocus. Recheck its limits before typing.
+            # note (0oSigma): A slow snapshot can still be BODY. Probe the current focus once more if it was.
             if self.focus_read is not None:
-                limits = None
+                return await self.answered(self.focused_field_limits()) or None
             else:
                 pass
+        return None
+
+    async def type_dictation(self, text: str) -> bool:
+        """Type on the original page. Return False if the page changed or the task stopped."""
+        page, target = self.page, self.tabs.typing_target
+        inherited = self.focus_read
+        generation = self.may_act.generation
         while not self.stopped.is_set():
-            if not self.may_act.is_set():
-                await self.may_act.wait()
-                continue
-            pending = self.untyped_dictation
-            if self.tabs.typing_target != target or (pending and pending[0] != target):
+            await self.may_act.wait()
+            if self.stopped.is_set():
                 return False
+            elif generation != self.may_act.generation:
+                # note (0oSigma): Keep the field for a possible continuation until the original task actually resumes.
+                if inherited is None and self.focus_read is not None:
+                    self.focus_read.cancel()
+                    self.focus_read = None
+                else:
+                    pass
+                generation = self.may_act.generation
+            else:
+                pass
             try:
-                # note (0oSigma): A whole pause can fit inside one browser read. Only a field inherited from an earlier phrase stays fixed.
-                if generation != self.may_act.generation:
-                    if inherited is None and self.focus_read is not None:
-                        self.focus_read.cancel()
-                        self.focus_read = None
-                    else:
-                        pass
-                    generation = self.may_act.generation
-                    limits = await self.answered(self.focused_field_limits())
+                limits = await self.wait_for_dictation_field(generation)
+                pending = self.untyped_dictation
+                # note (0oSigma): A reload during a hold must not orphan an edit that belongs to the pending phrase.
+                if generation != self.may_act.generation or not self.may_act.is_set():
                     continue
+                elif self.tabs.typing_target != target or (
+                    pending and pending.target != target
+                ):
+                    return False
+                else:
+                    pass
                 try:
                     await self.check_text_length(text, mode="dictate", limits=limits)
                 except TextTooLong:
@@ -1195,7 +1227,7 @@ class BrowserActions:
     async def write_text(self, text: str, inserted: bool = False) -> None:
         # note (0oSigma): Even a partial keyboard write makes it unsafe to replay this phrase.
         if self.untyped_dictation is not None:
-            if self.tabs.typing_target != self.untyped_dictation[0]:
+            if self.tabs.typing_target != self.untyped_dictation.target:
                 raise PlaywrightError("The page changed before dictation could type")
             self.untyped_dictation = None
         else:

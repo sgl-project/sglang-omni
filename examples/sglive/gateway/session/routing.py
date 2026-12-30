@@ -14,7 +14,7 @@ from gateway.bar.state import BarProcess
 from gateway.config import settings
 from gateway.executor.browser import press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
-from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
+from gateway.executor.executor import IGNORED, Confirm, Emit, Executor, UntypedDictation
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import executor_headers, model_call, start_turn
 from gateway.executor.speculation import Speculation
@@ -2586,12 +2586,12 @@ class Routing:
                 {"type": "dictation", "on": True, "typing": bool(text)}
             )
         owner = None
-        field = None
         turn = self.dictation_turn
         if turn is not None and turn.job is not asyncio.current_task():
             turn = None
         try:
             untyped = None
+            dropped = False
             if not text:
                 if turn is not None:
                     turn.completed = True
@@ -2607,7 +2607,9 @@ class Routing:
                     previous = self.executor
                     untyped = previous.untyped_dictation
                     focus = previous.focus_read
-                    if untyped and untyped[0] == target and focus is not None:
+                    if untyped and untyped.target != target:
+                        dropped = True
+                    elif untyped and focus is not None:
                         # note (0oSigma): Releasing the old field can cancel its read, but only a stop or newer speech should cancel this utterance.
                         await asyncio.wait([focus])
                         focused = None if focus.cancelled() else focus.result()
@@ -2620,15 +2622,10 @@ class Routing:
                             or previous.focus_read is not focus
                             or self.tabs.typing_target != target
                         ):
-                            untyped = None
+                            dropped = True
                         else:
-                            # note (0oSigma): The field must outlive both the old task and the next action's permission checks.
                             owner = self.make_executor(False, self.on_executor_event)
-                            field = focused[1]
-                            if field in previous.handles:
-                                previous.handles.remove(field)
-                            else:
-                                pass
+                            untyped.keep_field(previous)
                             previous.focus_read, owner.focus_read = None, focus
                     else:
                         pass
@@ -2644,9 +2641,36 @@ class Routing:
                 text,
             )
             # Only words still waiting for the browser can be transferred to the next utterance.
-            actions = []
-            if untyped and (key or untyped[0] == target):
-                target, actions = untyped
+            if dropped:
+                untyped = None
+                self.typed_target = None
+                message = (
+                    "输入框已变化，上一句未输入。"
+                    if CJK_CHARACTER.search(text)
+                    else "The field changed. The previous sentence was not typed."
+                )
+                if key:
+                    message += (
+                        "编辑命令未执行。"
+                        if CJK_CHARACTER.search(text)
+                        else " The edit was skipped."
+                    )
+                    await self.on_executor_event(
+                        {
+                            "type": "done",
+                            "status": "stuck",
+                            "answer": message,
+                            "dictation": True,
+                        }
+                    )
+                    return True
+                else:
+                    await self.broadcast(
+                        {"type": "error", "message": message, "terminal": False}
+                    )
+            else:
+                pass
+            actions = untyped.actions if untyped else []
             if key:
                 actions.append({"action": "press_key", "key": key})
             else:
@@ -2657,31 +2681,28 @@ class Routing:
                 await self.fast(actions[0], 0.0)
                 return True
             owner = self.executor
+            untyped = untyped or UntypedDictation(target=target, actions=actions)
             while actions:
                 action = actions[0]
                 if action["action"] == "type_text":
-                    owner.untyped_dictation = target, actions
+                    owner.untyped_dictation = untyped
+                else:
+                    pass
                 if not await self.fast(
                     action, 0.0, more=len(actions) > 1, key_target=target
                 ):
                     break
-                # note (0oSigma): Autofocus may have found the field only after the handoff. Keep it for the queued edit.
-                if field is None and owner.focus_read is not None:
-                    focused = owner.focus_read.result()
-                    if focused is not None:
-                        field = focused[1]
-                        owner.handles.remove(field)
-                    else:
-                        pass
+                actions.pop(0)
+                if actions:
+                    untyped.keep_field(owner)
                 else:
                     pass
-                actions.pop(0)
             if turn is not None:
-                turn.completed = not actions
+                turn.completed = not actions and not dropped
         finally:
             if owner is not None and (owner.handles or owner.focus_read is not None):
-                if field is not None and owner.focus_read is not None:
-                    owner.handles.append(field)
+                if owner.focus_read is not None and untyped.field is not None:
+                    owner.handles.append(untyped.field)
                 else:
                     pass
                 await asyncio.shield(owner.release())

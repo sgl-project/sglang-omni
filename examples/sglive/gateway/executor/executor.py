@@ -92,6 +92,7 @@ from gateway.executor.targets import control_key
 from gateway.executor.wait import WaitPace
 from gateway.model_profiles import model_profile
 from gateway.remote import ClientLook, TakenOver, client_click_target, client_result
+from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
@@ -262,6 +263,26 @@ class ActionPermission(asyncio.Event):
         super().clear()
 
 
+@dataclass(kw_only=True)
+class UntypedDictation:
+    """Keep the field alive across executor changes and permission checks for queued edits."""
+
+    target: tuple[int, int]
+    actions: list[dict[str, str]]
+    field: ElementHandle | None = None
+
+    def keep_field(self, executor: Executor) -> None:
+        if self.field is None and executor.focus_read is not None:
+            focused = executor.focus_read.result()
+            if focused is not None:
+                self.field = focused[1]
+                executor.handles.remove(self.field)
+            else:
+                pass
+        else:
+            pass
+
+
 @dataclass
 class Executor(ModelCalls, PageChecks, BrowserActions):
     base_url: str
@@ -283,9 +304,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     # last, if it sends, deletes or pays, had the words up to then heard out: see BrowserActions.words_wait.
     hears_words: Callable[[float], bool] | None = field(default=None, init=False)
     heard_out_at: float | None = field(default=None, init=False)
-    untyped_dictation: tuple[tuple[int, int], list[dict]] | None = field(
-        default=None, init=False
-    )
+    untyped_dictation: UntypedDictation | None = field(default=None, init=False)
     metrics: list[StepMetric] = field(default_factory=list)
     # The controls of the window in front at the last screenshot; "click #N" refers to this list.
     table: list[dict] = field(default_factory=list)

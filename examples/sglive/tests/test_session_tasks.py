@@ -23,6 +23,7 @@ import httpx
 import pytest
 import websockets
 from gateway import config, router
+from gateway.browser_sender import BrowserSender
 from gateway.executor import browser as executor_browser
 from gateway.executor import executor
 from gateway.executor import options as executor_options
@@ -3132,7 +3133,7 @@ def test_browser_dictation_continues_during_the_number_check(
                 if "input[type=number]" not in script:
                     return result
                 elif not interrupted.is_set():
-                    gateway.hold(source="speech", is_sound=True)
+                    gateway.hold(source="speech")
                     interrupted.set()
                     if when == "resume":
                         gateway.release()
@@ -3236,13 +3237,14 @@ def test_dictation_cancellation_while_waiting_for_the_previous_field(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("navigate", [False, True])
+@pytest.mark.parametrize("change", ["focus", "disable", "navigate"])
 def test_dictation_focus_after_same_document_navigation(
-    monkeypatch: pytest.MonkeyPatch, navigate: bool
+    monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
-    """A replacement phrase must not inherit a field from a previous page revision."""
+    """Only a new page revision can start fresh in the field focused during a handoff."""
 
     async def run() -> None:
+        navigate = change == "navigate"
         content = "<textarea id=a></textarea><textarea id=b></textarea>"
         async with session(content) as (gateway, client, page):
             gateway.tabs.watch(page.context)
@@ -3256,6 +3258,10 @@ def test_dictation_focus_after_same_document_navigation(
             limits = Executor.focused_field_limits
 
             async def move_focus(self: Executor) -> list[str | int]:
+                if change == "disable":
+                    await page.eval_on_selector("#a", "field => field.disabled = true")
+                else:
+                    pass
                 await page.focus("#b")
                 return await limits(self)
 
@@ -3268,6 +3274,63 @@ def test_dictation_focus_after_same_document_navigation(
             assert client.of("action")[-1]["status"] == (
                 "succeeded" if navigate else "failed"
             )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("utterance", ["Next!", "撤销，结束听写。"])
+def test_dictation_replaced_field_reports_unsent_words_and_skips_their_edit(
+    monkeypatch: pytest.MonkeyPatch, utterance: str
+) -> None:
+    """A remount silently lost the first phrase and let undo erase the user's earlier text."""
+
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, client, page):
+            await page.focus("textarea")
+            captured = asyncio.Event()
+            limits = Executor.focused_field_limits
+
+            async def pause_after_focus(self: Executor) -> list[str | int]:
+                result = await limits(self)
+                if not captured.is_set():
+                    gateway.hold(source="speech")
+                    captured.set()
+                else:
+                    pass
+                return result
+
+            monkeypatch.setattr(Executor, "focused_field_limits", pause_after_focus)
+            gateway.start_text("Start dictation. First.", 0)
+            await asyncio.wait_for(captured.wait(), timeout=5)
+            await page.evaluate(
+                """() => {
+                    const field = document.activeElement;
+                    const replacement = field.cloneNode();
+                    field.replaceWith(replacement);
+                    replacement.focus();
+                }"""
+            )
+            await page.keyboard.type("Keep")
+            sender = gateway.browser_senders[client] = BrowserSender(client)
+            gateway.transcribe = AsyncMock(return_value=utterance)
+            await hear(gateway)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+            await sender.writer
+            assert client.of("dictation_resolved")[-1]["status"] == "failed"
+            if utterance == "Next!":
+                assert await page.input_value("textarea") == "KeepNext!"
+                assert "not typed" in client.of("error")[-1]["message"]
+                assert gateway.dictating
+            else:
+                assert await page.input_value("textarea") == "Keep"
+                assert not any(
+                    event["action"]["action"] == "press_key"
+                    for event in client.of("action_started")
+                )
+                assert client.of("done")[-1]["status"] == "stuck"
+                assert "未输入" in client.of("done")[-1]["answer"]
+                assert not gateway.dictating
+            assert not gateway.executor.handles
 
     asyncio.run(run())
 
@@ -3319,7 +3382,7 @@ def test_dictation_continues_before_the_first_key_across_fields(
 
             async def pause(self: Executor, text: str, *, append: bool) -> bool:
                 if not preparing.is_set():
-                    gateway.hold(source="speech", is_sound=True)
+                    gateway.hold(source="speech")
                     preparing.set()
                     await self.stopped.wait()
                 else:
@@ -3340,21 +3403,39 @@ def test_dictation_continues_before_the_first_key_across_fields(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("move", [False, True])
+@pytest.mark.parametrize("transition", ["slow", "direct", "body", "button", "resume"])
 def test_dictation_keeps_maxlength_while_reading_focus(
-    monkeypatch: pytest.MonkeyPatch, move: bool
+    monkeypatch: pytest.MonkeyPatch, transition: str
 ) -> None:
+    """A transient focus snapshot hid the next field's length limit and reported truncated text as complete."""
+
     async def run() -> None:
-        content = "<textarea id=a></textarea><textarea id=b maxlength=4></textarea>"
+        content = "<textarea id=a></textarea><button>Next</button><textarea id=b maxlength=4></textarea>"
         async with session(content) as (gateway, client, page):
-            await page.focus("#a" if move else "#b")
+            await page.focus("#b" if transition == "slow" else "#a")
             focused = Executor.focused
+            pause = transition == "resume"
 
             async def read_focus(self: Executor) -> tuple[Page, ElementHandle] | None:
-                if move:
-                    await page.focus("#b")
-                else:
+                nonlocal pause
+                if pause:
+                    pause = False
+                    gateway.hold()
+                    gateway.release()
+                elif transition == "slow":
                     await asyncio.sleep(0.7)
+                elif transition == "direct":
+                    await page.focus("#b")
+                elif await page.evaluate("document.activeElement.id === 'a'"):
+                    if transition in ("body", "resume"):
+                        await page.evaluate("document.activeElement.blur()")
+                    else:
+                        await page.focus("button")
+                    snapshot = await focused(self)
+                    await page.focus("#b")
+                    return snapshot
+                else:
+                    pass
                 return await focused(self)
 
             monkeypatch.setattr(Executor, "focused", read_focus)
@@ -3362,6 +3443,8 @@ def test_dictation_keeps_maxlength_while_reading_focus(
             assert await page.input_value("#a") == ""
             assert await page.input_value("#b") == ""
             assert client.of("action")[-1]["status"] == "failed"
+            assert "maxlength=4" in client.of("action")[-1]["message"]
+            assert not gateway.executor.handles
 
     asyncio.run(run())
 
