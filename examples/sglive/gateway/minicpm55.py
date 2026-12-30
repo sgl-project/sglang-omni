@@ -201,7 +201,7 @@ ASK = {
 
 
 # Asked apart from the call, about the talk that the microphone hears: in the call, talk to other people started tasks.
-WHOM_PROMPT = """SGLive is a voice assistant that works on the user's computer. Its microphone also hears what the user says to other people, on the phone or to himself, and voices from a radio, a video or other people in the room. Whom are these words for? Answer with one word. assistant: a request, a wish, a correction or a question about something that a computer can do or find, such as files, pages, forms, lists, messages, dates, tickets, music, a shop and its basket, also when it is very short or goes on from something before. person: another person in the room, often addressed by name, or asked for something that needs hands. phone: one side of a phone call. audience: a broadcast, a lesson or a video. nobody: somebody thinks aloud and asks for nothing.
+WHOM_PROMPT = """SGLive is a voice assistant that works on the user's computer. Its microphone also hears what the user says to other people, on the phone or to himself, and voices from a radio, a video or other people in the room. Whom are these words for? Answer with one word. assistant: a request, a wish, a correction or a question about something that a computer can do or find, such as files, pages, forms, lists, messages, dates, tickets, music, a shop and its basket, also when it is very short or goes on from something before, a message to pass on to somebody, or a greeting without a name. person: another person in the room, often addressed by name, or asked for something that needs hands. phone: one side of a phone call. audience: a broadcast, a lesson or a video. nobody: somebody thinks aloud and asks for nothing.
 Examples:
 Find me a flight to Rome. -> assistant
 Delete the second line, please. -> assistant
@@ -212,6 +212,8 @@ Reply to the landlord that Monday is fine. -> assistant
 And the same for the other one. -> assistant
 No, the green one. -> assistant
 Does it say when they open? If not, write to them. -> assistant
+Hi, how is it going? -> assistant
+Hi Nora, how is it going? -> person
 Nora, have you seen my keys? -> person
 Put the bags in the car, please, I'm coming down. -> person
 Hi, this is Paul from the bakery. Could we meet on Monday instead? -> phone
@@ -226,6 +228,8 @@ What was the name of that street again. Oh well. -> nobody
 姓名写张三，先别保存。 -> assistant
 另一个也这样改。 -> assistant
 不对，要绿色的。 -> assistant
+嗨，最近好吗？ -> assistant
+老张，最近好吗？ -> person
 老张，你看见我钥匙没有？ -> person
 把包放车上吧，我马上下来。 -> person
 你好，我是面包店的，想问一下能不能改成星期一。 -> phone
@@ -233,6 +237,11 @@ What was the name of that street again. Oh well. -> nobody
 大家好，今天我们来烤面包，先准备面粉。 -> audience
 那条街叫什么来着，算了。 -> nobody"""
 WHOM = "Whom are the words{} for? One word."
+# The second question, for words that the first takes for nobody: short requests and greetings look like that too.
+IS_FOR_SGLIVE_PROMPT = """SGLive is a voice assistant that works on the user's computer. Its microphone also hears people who think aloud, talk to somebody else, read something out or listen to a video. Could these words be meant for SGLive? Answer yes or no.
+yes: they greet or thank it, or ask about it; or they want something done, found or changed that is on a computer, also when they only state the wish or what is wrong.
+no: they are about things in the room, about people or about the day; they tell a story, teach, sell something or read out numbers; or it is a remark that needs no answer."""
+IS_FOR_SGLIVE = "Are the words in the recording for SGLive? yes or no"
 NO_REQUEST = "The user has not asked SGLive for anything yet."
 TRANSCRIBE = "Write down exactly what is said in the recording, in its language. Write nothing else."
 STOP_OR_CHANGE_PROMPT = """An assistant is carrying out a task on the user's computer when the user says something. Does the task end, or does it go on in a changed way? Answer with one word. stop: the user wants the work to end or to pause, or will do it alone, whatever the reason. change: the user says what the assistant should do differently, or next.
@@ -423,7 +432,7 @@ class MiniCPMFront(SophonFront):
         self.talk, self.whom = [], None
 
     async def whom_for(self, pcm: bytes) -> str:
-        """OTHERS when neither the sound nor its transcript is for SGLive."""
+        """OTHERS when neither the sound nor its transcript is for SGLive. During a task, words for nobody count as a correction."""
         sound = recording(pcm)
         before = NO_REQUEST
         if self.request:
@@ -436,7 +445,15 @@ class MiniCPMFront(SophonFront):
                 return SGLIVE
             question = f"Heard: {await written}\n{before}\n{WHOM.format('')}"
             read = await self.ask_chat(WHOM_PROMPT, question)
-            return SGLIVE if SGLIVE in read else OTHERS
+            if SGLIVE in read:
+                return SGLIVE
+            elif "nobody" not in heard + read:
+                return OTHERS
+            elif self.running():
+                return SGLIVE
+            else:
+                asked = await self.ask_chat(IS_FOR_SGLIVE_PROMPT, sound, IS_FOR_SGLIVE)
+                return SGLIVE if "yes" in asked else OTHERS
         except (httpx.HTTPError, LookupError, ValueError):
             return SGLIVE
         finally:
