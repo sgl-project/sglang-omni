@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Shared /v1/realtime native full-duplex event builders and single-session
-// admission helper (mirrors sglang_omni/serve/realtime/events.py).
+// The /v1/realtime events the full-duplex servers share, as
+// sglang_omni/serve/realtime/events.py builds them, and their one-session slot.
 #pragma once
 
 #include <atomic>
@@ -11,9 +11,8 @@
 
 namespace omni_server {
 
-// Claims an exclusive active-session slot on Apple Silicon unified memory so
-// concurrent realtime connections are rejected cleanly instead of racing on
-// the shared Metal stream.
+// Holds the server's one session while a connection has it; a second
+// connection fails to acquire it.
 class SingleSessionSlot {
 public:
   explicit SingleSessionSlot(std::atomic<bool> *active_flag)

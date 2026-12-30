@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// Standalone benchmark & parity probe for AmphionLive-1.0 native MLX.
-// Feeds 16 kHz WAV audio (or synthetic frames) in strict 80 ms blocks, prints
-// per-stage latency percentiles, unit miss rate (>80 ms), peak MLX memory,
-// generated replies, tool calls, yields, and optional Talker WAV output.
+// Times AmphionLive on a WAV file or synthetic audio, a block of 80 ms at a
+// time, and prints each stage's latency, the late blocks, peak memory, and the
+// replies, calls and yields.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -11,10 +10,12 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "amphionlive/amphionlive_config.h"
@@ -58,34 +59,20 @@ void PrintUsage() {
          "  --wav FILE                 16 kHz mono WAV input file\n"
          "  --synthetic-frames N       Run N synthetic 80 ms frames (default "
          "60)\n"
-         "  --warmup-frames N          Warmup 80 ms frames before timing "
-         "(default 6)\n"
          "  --tail-silence-frames N    Append N silent 80 ms frames after WAV "
          "(default 40)\n"
          "  --mode qa|delegation       Session mode (default qa)\n"
          "  --language en|zh           Prompt language (default en)\n"
          "  --instructions TEXT        Extra session instructions\n"
-         "  --mlp-bits N               Load-time MLP quantization bits "
-         "(0/4/6/8)\n"
-         "  --attn-bits N              Load-time Attn/GDN quantization bits "
-         "(0/4/6/8)\n"
-         "  --lm-head-bits N           Load-time lm_head quantization bits "
-         "(0/4/6/8)\n"
-         "  --encoder-dtype STR        fp32 | fp16 | bf16 (default fp16)\n"
-         "  --encoder-bits N           Encoder linear quant bits: 0 or 8 "
-         "(default 8)\n"
-         "  --heads-bits N             DuplexHeads linear quant bits: 0 or 8 "
-         "(default 0)\n"
-         "  --full-precision           Run encoder/heads in fp32 without "
-         "quantization\n"
+         "  --full-precision           Leave a raw checkpoint unquantized\n"
          "  --idle-pause               Enable idle pause after 37 silent "
          "frames\n"
          "  --paced                    Pace audio blocks at real-time 80 ms "
          "cadence\n"
          "  --subblock-ms N            Feed N ms sub-blocks for early "
          "Perception trigger\n"
-         "  --talker-backend STR       none | qwen3_tts (default none)\n"
-         "  --talker-model-path DIR    Qwen3-TTS model dir (for qwen3_tts)\n"
+         "  --talker-model-path DIR    Qwen3-TTS model that speaks the "
+         "replies\n"
          "  --speaker NAME             Speaker name (default serena)\n"
          "  --output-sample-rate HZ    24000 or 48000 (default 24000)\n"
          "  --output-wav FILE          Save synthesized Talker PCM to WAV\n"
@@ -107,7 +94,6 @@ int main(int argc, char **argv) {
   qwen3_tts::StreamingTtsConfig talker_cfg;
   std::string instructions;
   int synthetic_frames = 60;
-  int warmup_frames = 6;
   int tail_silence_frames = 40;
   bool verbose = false;
   bool paced = false;
@@ -134,8 +120,6 @@ int main(int argc, char **argv) {
       wav_path = need_val();
     } else if (arg == "--synthetic-frames") {
       synthetic_frames = std::stoi(need_val());
-    } else if (arg == "--warmup-frames") {
-      warmup_frames = std::stoi(need_val());
     } else if (arg == "--tail-silence-frames") {
       tail_silence_frames = std::stoi(need_val());
     } else if (arg == "--mode") {
@@ -144,31 +128,14 @@ int main(int argc, char **argv) {
       opts.default_language = need_val();
     } else if (arg == "--instructions") {
       instructions = need_val();
-    } else if (arg == "--mlp-bits") {
-      opts.mlp_bits = std::stoi(need_val());
-    } else if (arg == "--attn-bits") {
-      opts.attn_bits = std::stoi(need_val());
-    } else if (arg == "--lm-head-bits") {
-      opts.lm_head_bits = std::stoi(need_val());
-    } else if (arg == "--encoder-dtype") {
-      opts.encoder_dtype = need_val();
-    } else if (arg == "--encoder-bits") {
-      opts.encoder_bits = std::stoi(need_val());
     } else if (arg == "--full-precision") {
       omni_common::SetLoadTimeQuantization(false);
-      opts.encoder_dtype = "fp32";
-      opts.encoder_bits = 0;
-      opts.heads_bits = 0;
     } else if (arg == "--paced") {
       paced = true;
     } else if (arg == "--subblock-ms") {
       subblock_ms = std::stoi(need_val());
-    } else if (arg == "--heads-bits") {
-      opts.heads_bits = std::stoi(need_val());
     } else if (arg == "--idle-pause") {
       opts.idle_pause = true;
-    } else if (arg == "--talker-backend") {
-      talker_cfg.backend = need_val();
     } else if (arg == "--talker-model-path") {
       talker_cfg.model_dir = need_val();
     } else if (arg == "--speaker") {
@@ -207,7 +174,11 @@ int main(int argc, char **argv) {
   const auto cfg =
       amphionlive::AmphionLiveConfig::Load(model_path, encoder_path, vad_path);
   amphionlive::AmphionLiveEngine engine(cfg, opts);
-  qwen3_tts::StreamingTtsEngine talker_engine(talker_cfg);
+  std::unique_ptr<qwen3_tts::StreamingTtsEngine> talker_engine;
+  if (!talker_cfg.model_dir.empty()) {
+    talker_engine = std::make_unique<qwen3_tts::StreamingTtsEngine>(talker_cfg);
+  } else {
+  }
   const double load_ms = std::chrono::duration<double, std::milli>(
                              std::chrono::steady_clock::now() - t_load0)
                              .count();
@@ -217,7 +188,6 @@ int main(int argc, char **argv) {
   if (!wav_path.empty()) {
     const std::string wav_bytes = omni_common::ReadFile(wav_path);
     audio = omni_common::DecodeWav(wav_bytes, amphionlive::kInputSampleRate);
-    // Append tail silence so the assistant finishes speaking!
     audio.insert(audio.end(),
                  static_cast<size_t>(tail_silence_frames) *
                      amphionlive::kFrameSamples,
@@ -244,28 +214,18 @@ int main(int argc, char **argv) {
   const int total_blocks =
       static_cast<int>(audio.size() / amphionlive::kFrameSamples);
 
-  // Warmup session (pre-compiles ALL Metal shaders including bias scatter &
-  // header burst before timed run!)
-  if (warmup_frames > 0) {
-    engine.WarmupShaders();
-    talker_engine.Warmup();
-    amphionlive::AmphionLiveSession warm(engine);
-    (void)warm.Start(opts.default_mode, opts.default_language, instructions);
-    std::vector<float> tone(amphionlive::kFrameSamples, 0.0f);
-    for (int s = 0; s < amphionlive::kFrameSamples; ++s) {
-      tone[static_cast<size_t>(s)] =
-          0.05f * std::sin(2.0f * static_cast<float>(M_PI) * 220.0f *
-                           static_cast<float>(s) / 16000.0f);
-    }
-    for (int i = 0; i < warmup_frames; ++i) {
-      (void)warm.StepBlock(tone.data(), amphionlive::kFrameSamples, false);
-    }
-    mlx::core::clear_cache();
+  engine.Warmup();
+  if (talker_engine != nullptr) {
+    talker_engine->Warmup();
+  } else {
   }
+  mlx::core::clear_cache();
 
   // Timed session
   mlx::core::reset_peak_memory();
-  amphionlive::AmphionLiveSession session(engine);
+  omni_common::GpuTurnGate gpu_gate;
+  amphionlive::AmphionLiveSession session(engine,
+                                          [&] { gpu_gate.YieldForeground(); });
   const double sys_prefill_ms =
       session.Start(opts.default_mode, opts.default_language, instructions);
 
@@ -275,30 +235,28 @@ int main(int argc, char **argv) {
   bool got_first_reply = false;
   double first_audio_after_reply_ms = -1.0;
 
-  omni_common::GpuTurnGate gpu_gate;
-  omni_common::GpuTurnGate *gate_ptr =
-      talker_engine.enabled() ? &gpu_gate : nullptr;
-
-  qwen3_tts::StreamingTtsSession talker_stream(
-      talker_engine,
-      [&](const qwen3_tts::StreamingAudioChunk &chunk) {
-        std::lock_guard<std::mutex> lk(pcm_mutex);
-        if (!chunk.pcm16_bytes.empty()) {
-          if (got_first_reply && first_audio_after_reply_ms < 0.0) {
+  std::unique_ptr<qwen3_tts::StreamingTtsSession> talker;
+  if (talker_engine != nullptr) {
+    talker = std::make_unique<qwen3_tts::StreamingTtsSession>(
+        *talker_engine, talker_engine->Voice("", opts.default_language),
+        [&](const qwen3_tts::SpeechChunk &chunk) {
+          std::lock_guard<std::mutex> lock(pcm_mutex);
+          if (got_first_reply && first_audio_after_reply_ms < 0.0 &&
+              !chunk.pcm16.empty()) {
             first_audio_after_reply_ms =
                 std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - first_reply_time)
                     .count();
+          } else {
           }
-          collected_pcm.append(
-              reinterpret_cast<const char *>(chunk.pcm16_bytes.data()),
-              chunk.pcm16_bytes.size());
-        }
-      },
-      [&](bool speaking, int rid) {
-        session.UpdateTalkerSpeaking(speaking, rid);
-      },
-      gate_ptr, opts.default_language);
+          collected_pcm += chunk.pcm16;
+        },
+        [&](bool speaking, int reply_id) {
+          session.UpdateTalkerSpeaking(speaking, reply_id);
+        },
+        &gpu_gate);
+  } else {
+  }
 
   std::vector<double> total_ms, vad_ms, mel_ms, enc_ms, fuse_ms, bb_ms, yld_ms,
       burst_ms;
@@ -316,25 +274,38 @@ int main(int argc, char **argv) {
           : 0;
 
   auto dispatch_frame = [&](const amphionlive::FrameResult &fr) {
-    if (fr.reply_started && fr.reply_id.has_value()) {
-      if (!got_first_reply) {
-        got_first_reply = true;
-        first_reply_time = std::chrono::steady_clock::now();
-      }
-      talker_stream.StartReply(*fr.reply_id);
-    }
-    if (!fr.reply_text_delta.empty() && fr.reply_id.has_value()) {
-      talker_stream.PushTextDelta(*fr.reply_id, fr.reply_text_delta);
+    if (fr.reply_started && !got_first_reply) {
+      std::lock_guard<std::mutex> lock(pcm_mutex);
+      got_first_reply = true;
+      first_reply_time = std::chrono::steady_clock::now();
+    } else {
     }
     if (fr.yield_fired) {
       ++yield_count;
-      talker_stream.Interrupt(fr.reply_id.value_or(-1));
+    } else {
     }
     if (fr.reply_finished) {
-      if (fr.reply_id.has_value() && !fr.yield_fired) {
-        talker_stream.FinishReply(*fr.reply_id);
-      }
       replies.push_back(fr.reply_text);
+    } else {
+    }
+    if (talker == nullptr) {
+      return;
+    } else {
+    }
+    if (fr.reply_started) {
+      talker->Interrupt();
+      talker->StartReply(*fr.reply_id);
+    } else {
+    }
+    if (!fr.reply_text_delta.empty()) {
+      talker->PushText(*fr.reply_id, fr.reply_text_delta);
+    } else {
+    }
+    if (fr.yield_fired) {
+      talker->Interrupt();
+    } else if (fr.reply_finished) {
+      talker->FinishReply(*fr.reply_id);
+    } else {
     }
   };
 
@@ -350,41 +321,32 @@ int main(int argc, char **argv) {
                  std::chrono::milliseconds(amphionlive::kFrameDurationMs))
               : std::chrono::steady_clock::time_point::min();
 
-    amphionlive::FrameResult fr;
-    if (sub_samples > 0) {
-      int fed = 0;
-      int sub_idx = 0;
-      while (fed < amphionlive::kFrameSamples) {
-        const int take =
-            std::min(sub_samples, amphionlive::kFrameSamples - fed);
-        if (paced) {
-          const auto sub_time =
-              stream_t0 +
-              std::chrono::milliseconds(
-                  static_cast<int64_t>(b) * amphionlive::kFrameDurationMs +
-                  static_cast<int64_t>(sub_idx + 1) * subblock_ms);
-          std::this_thread::sleep_until(sub_time);
-        }
-        const bool needs_gpu =
-            gate_ptr && session.WillSubBlockTriggerEncoder(take);
-        omni_common::GpuTurnGate::ForegroundGuard sub_guard(
-            needs_gpu ? gate_ptr : nullptr, block_release);
-        session.FeedAudioSubBlock(blk_ptr + fed, take);
-        fed += take;
-        ++sub_idx;
-      }
-      omni_common::GpuTurnGate::ForegroundGuard guard(gate_ptr, next_release);
-      fr = session.StepBufferedBlock(blk_ptr, amphionlive::kFrameSamples,
-                                     is_last);
-      dispatch_frame(fr);
-    } else {
+    int fed = 0;
+    while (sub_samples > 0 && fed < amphionlive::kFrameSamples) {
+      const int take = std::min(sub_samples, amphionlive::kFrameSamples - fed);
       if (paced) {
-        std::this_thread::sleep_until(block_release);
+        std::this_thread::sleep_until(
+            block_release -
+            std::chrono::milliseconds(amphionlive::kFrameDurationMs) +
+            std::chrono::microseconds((fed + take) * 1000000LL /
+                                      amphionlive::kInputSampleRate));
+      } else {
       }
-      omni_common::GpuTurnGate::ForegroundGuard guard(gate_ptr, next_release);
-      fr = session.StepBlock(blk_ptr, amphionlive::kFrameSamples, is_last);
-      dispatch_frame(fr);
+      omni_common::GpuTurnGate::ForegroundGuard guard(
+          session.StartsEncoder(take) ? &gpu_gate : nullptr, block_release);
+      session.FeedAudio(blk_ptr + fed, take);
+      fed += take;
     }
+    if (paced) {
+      std::this_thread::sleep_until(block_release);
+    } else {
+    }
+    amphionlive::FrameResult fr;
+    {
+      omni_common::GpuTurnGate::ForegroundGuard guard(&gpu_gate, next_release);
+      fr = session.StepBlock(blk_ptr, fed, is_last);
+    }
+    dispatch_frame(fr);
     if (fr.has_frame) {
       ++active_frames;
       total_ms.push_back(fr.timing.total_ms);
@@ -432,17 +394,18 @@ int main(int argc, char **argv) {
       std::cout << "\n";
     }
   }
-  if (gate_ptr) {
-    gate_ptr->ClearDeadline();
+  gpu_gate.ClearDeadline();
+  if (talker != nullptr) {
+    talker->WaitIdle();
+  } else {
   }
-  talker_stream.WaitIdle();
 
   const size_t peak_mem = mlx::core::get_peak_memory();
   const size_t active_mem = mlx::core::get_active_memory();
 
   if (!output_wav.empty() && !collected_pcm.empty()) {
     const std::string wav_out = omni_common::WavBytes(
-        collected_pcm, talker_engine.output_sample_rate(), 1);
+        collected_pcm, talker_engine->output_sample_rate(), 1);
     std::ofstream out(output_wav, std::ios::binary);
     out.write(wav_out.data(), static_cast<std::streamsize>(wav_out.size()));
   }
@@ -458,10 +421,6 @@ int main(int argc, char **argv) {
       << "Model:          " << cfg.model_dir.filename().string() << " ("
       << cfg.backbone.model_type << ", L=" << cfg.backbone.num_hidden_layers
       << ", H=" << cfg.backbone.hidden_size << ")\n"
-      << "Quant/Opts:     mlp=" << opts.mlp_bits << "b attn=" << opts.attn_bits
-      << "b lm_head=" << opts.lm_head_bits << "b enc=" << opts.encoder_dtype
-      << "/" << opts.encoder_bits << "b heads=" << opts.heads_bits
-      << "b talker=" << talker_cfg.backend << "\n"
       << "Load time:      " << load_ms
       << " ms | System prefill: " << sys_prefill_ms << " ms\n"
       << "Frames:         " << active_frames << " active (" << total_blocks
@@ -503,13 +462,7 @@ int main(int argc, char **argv) {
     nlohmann::json j = {
         {"model", cfg.model_dir.filename().string()},
         {"model_type", cfg.backbone.model_type},
-        {"mlp_bits", opts.mlp_bits},
-        {"attn_bits", opts.attn_bits},
-        {"lm_head_bits", opts.lm_head_bits},
-        {"encoder_dtype", opts.encoder_dtype},
-        {"encoder_bits", opts.encoder_bits},
-        {"heads_bits", opts.heads_bits},
-        {"talker_backend", talker_cfg.backend},
+        {"has_talker", talker_engine != nullptr},
         {"load_ms", load_ms},
         {"sys_prefill_ms", sys_prefill_ms},
         {"active_frames", active_frames},

@@ -7,6 +7,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 namespace amphionlive {
 
@@ -14,12 +15,15 @@ namespace mx = mlx::core;
 
 namespace {
 
-constexpr int kDefaultMaxToolTokens = 512;
-constexpr int kDefaultReplayMaxFrames = 25;
-constexpr size_t kRecentUserHistoryFrames = 64;
+constexpr int kMaxToolTokens = 512;
+constexpr int kMaxReplayFrames = 25;
+constexpr int kUserHistoryFrames = 64;
+constexpr size_t kSpeechHistoryBlocks = 128;
 constexpr int kBargeInQuietToleranceFrames = 3;
 constexpr int kUserRunQuietToleranceFrames = 1;
 constexpr int kIdlePauseQuietFrames = 37;
+// Quiet frames after the user's speech from which a reply is likely.
+constexpr int kExpectedReplyQuietFrames = 5;
 
 double ElapsedMs(std::chrono::steady_clock::time_point start) {
   return std::chrono::duration<double, std::milli>(
@@ -54,40 +58,7 @@ bool IsValidIdentifier(const std::string &s) {
   return true;
 }
 
-const char *kDelegationPromptEn =
-    "You are a voice agent. You talk with the user; a background coding agent "
-    "does the work in their workspace.\n"
-    "Use an available frontend tool when it directly and fully satisfies the "
-    "user's request. Use delegate for workspace tasks, and for looking things "
-    "up (the web, live or recent information, specific facts, or anything the "
-    "user asks to search), when the available frontend tools cannot fully "
-    "handle them. Follow each tool's description and input schema.";
-
-const char *kDelegationPromptZh =
-    "你是一个语音智能体。你负责和用户对话，后台的编程智能体在用户的工作区里完"
-    "成实际工作。\n"
-    "当某个可用的前端工具能直接、完整地满足用户的请求时，使用该工具。可用的前端"
-    "工具无法完整处理的工作区任务，以及需要查找的信息（网上、实时或最新的信息、"
-    "具体事实，或用户要求搜索的内容），使用 delegate。按照每个工具的描述和输入 "
-    "schema 调用。";
-
-const char *kQaPromptZh =
-    "你是一名乐于助人的语音助手。你通过语音与用户交谈，直接回答用户的问题。";
-
-const char *kTrainingCodingPromptZh =
-    "你是一个编程助手的语音。你负责和用户对话，后台的编程智能体在用户的工作区"
-    "里完成实际工作。\n"
-    "输入包括：用户的语音；[USER TEXT #n] 表示用户输入或粘贴的文字，"
-    "[USER TEXT #n SUMMARY] 表示长粘贴的摘要；[USER IMAGE #n] 表示图片；"
-    "[USER TYPING]；以及智能体发来的 <tool_response> 事件：进度，或结果"
-    "（done、failed 或 stopped）。\n"
-    "当某个可用的前端工具能直接、完整地满足用户的请求时，使用该工具。可用的前"
-    "端工具无法完整处理的工作区任务，以及需要查找的信息（网上、实时或最新的信"
-    "息、具体事实，或用户要求搜索的内容），使用 delegate。按照每个工具的描述"
-    "和输入 schema 调用。";
-
-// Format JSON matching Python Jinja2 `| tojson(ensure_ascii=False)`
-// (standard `", "` and `": "` separators, preserving ordered_json key order).
+// JSON as the chat template's tojson writes it, with ", " and ": ".
 std::string DumpPythonJson(const nlohmann::ordered_json &val) {
   if (val.is_object()) {
     std::string out = "{";
@@ -117,7 +88,7 @@ std::string DumpPythonJson(const nlohmann::ordered_json &val) {
   return val.dump();
 }
 
-// Render AmphionLive chat_template.jinja `render_tools(tools)` exact block.
+// The chat template's block of tools.
 std::string RenderToolsBlock(const nlohmann::ordered_json &contract,
                              bool include_memory, bool apply_override) {
   if (!contract.contains("tool_schemas") ||
@@ -166,6 +137,38 @@ std::string RenderToolsBlock(const nlohmann::ordered_json &contract,
   }
   oss << "\n</tools>";
   return oss.str();
+}
+
+// The bundle's prompt for mode in language, before any instructions.
+std::string BasePrompt(const AmphionLiveConfig &config, const std::string &mode,
+                       const std::string &language, bool has_instructions) {
+  const std::string english =
+      config.frontend_contract
+          .at(mode == "qa" ? "qa_system_prompt" : "system_prompt")
+          .get<std::string>();
+  // The 9B's delegation prompts are separate from its contract; in English,
+  // instructions extend the contract's prompt instead.
+  if (mode != "qa" && config.prompt_profile != "training" &&
+      !(language == "en" && has_instructions)) {
+    const auto found = config.delegation_prompts_v5_1.find(language);
+    if (found != config.delegation_prompts_v5_1.end()) {
+      return found->second;
+    } else {
+    }
+  } else {
+  }
+  if (language == "zh") {
+    const auto found = config.chinese_system_prompts.find(english);
+    if (found == config.chinese_system_prompts.end()) {
+      throw std::invalid_argument(
+          "the model directory has no Chinese " + mode +
+          " prompt; export it again with scripts/export_amphionlive.py");
+    } else {
+    }
+    return found->second;
+  } else {
+  }
+  return english;
 }
 
 } // namespace
@@ -275,90 +278,63 @@ std::optional<ParsedToolCall> ParseToolCallXml(const std::string &raw,
 AmphionLiveEngine::AmphionLiveEngine(const AmphionLiveConfig &config,
                                      const RuntimeOptions &options)
     : config_(config), options_(options), tokenizer_(config.thinker_dir),
-      perception_(config, options), thinker_(config, options),
-      heads_(config, options, thinker_.dtype()) {
-  // Derive assistant reply header matching AmphionLive chat_template.jinja:
-  // `<|im_start|>assistant\n<think></think>` (no inner/trailing newlines!).
-  std::string header_str = "<|im_start|>assistant\n";
-  const auto jinja_path = config_.thinker_dir / "chat_template.jinja";
-  if (std::filesystem::is_regular_file(jinja_path)) {
-    const std::string tpl = omni_common::ReadFile(jinja_path);
-    if (tpl.find("<think></think>") != std::string::npos ||
-        tpl.find("'<|im_start|>assistant\\n<think>'") != std::string::npos) {
-      header_str = "<|im_start|>assistant\n<think></think>";
-    } else if (tpl.find("<think>") != std::string::npos &&
-               tpl.find("</think>") != std::string::npos) {
-      header_str = "<|im_start|>assistant\n<think>\n\n</think>\n\n";
+      perception_(config), thinker_(config), heads_(config, thinker_.dtype()) {
+  // The header the chat template opens a reply with when thinking is off.
+  std::string header = "<|im_start|>assistant\n";
+  const auto template_path = config_.thinker_dir / "chat_template.jinja";
+  if (std::filesystem::is_regular_file(template_path)) {
+    const std::string text = omni_common::ReadFile(template_path);
+    if (text.find("<think></think>") != std::string::npos ||
+        text.find("'<|im_start|>assistant\\n<think>'") != std::string::npos) {
+      header += "<think></think>";
+    } else if (text.find("<think>") != std::string::npos &&
+               text.find("</think>") != std::string::npos) {
+      header += "<think>\n\n</think>\n\n";
+    } else {
     }
   } else if (tokenizer_.AddedTokenId("<think>") >= 0 &&
              tokenizer_.AddedTokenId("</think>") >= 0) {
-    header_str = "<|im_start|>assistant\n<think></think>";
+    header += "<think></think>";
+  } else {
   }
-  header_ids_ = tokenizer_.Encode(header_str);
+  header_ids_ = tokenizer_.Encode(header);
   if (header_ids_.empty() || header_ids_[0] != config_.im_start_token_id) {
     throw std::runtime_error("Unexpected assistant reply header tokenization");
-  }
-  if (config_.header_frames == 0 || config_.header_frames == 1) {
-    header_tail_.assign(header_ids_.begin() + 1, header_ids_.end());
+  } else {
   }
 }
 
-void AmphionLiveEngine::WarmupShaders() const {
-  const auto &cfg = config_;
-  auto caches = thinker_.NewCaches();
-  auto fuse_cache = heads_.NewFusionCache();
-  auto yield_cache = heads_.NewYieldCache();
+void AmphionLiveEngine::Warmup() const {
+  std::vector<ThinkerLayerCache> caches = thinker_.NewCaches();
+  BandedWindowCache fusion_cache = heads_.NewFusionCache();
+  BandedWindowCache yield_cache = heads_.NewYieldCache();
+  const std::string &readout = config_.decode_preset.yield_readout;
 
-  // 1) System-like multi-token prefill (length = header_ids.size() + 2)
-  std::vector<int> seed_ids = header_ids_;
-  seed_ids.push_back(cfg.pad_token_id);
-  seed_ids.push_back(cfg.pad_token_id);
-  const mx::array seed_emb = thinker_.EmbedTokenIds(seed_ids);
-  const mx::array zero_u = mx::zeros_like(seed_emb);
-  const mx::array open_m =
-      mx::zeros({1, static_cast<int>(seed_ids.size())}, mx::bool_);
-  const mx::array fused_seed =
-      heads_.FuseCached(seed_emb, zero_u, open_m, fuse_cache);
-  auto f0 = thinker_.ForwardLast(fused_seed, caches, true);
-  // Warm up put_along_axis scatter (used by start_pad_bias & decision burst!)
-  const mx::array pad_idx = mx::array({cfg.pad_token_id}, {1}, mx::int32);
-  const mx::array biased =
-      mx::put_along_axis(f0.last_logits, pad_idx,
-                         mx::add(mx::take(f0.last_logits, pad_idx, 0),
-                                 mx::array({-1.5f}, {1}, mx::float32)),
-                         0);
-  const mx::array tok0 = mx::argmax(biased, -1);
-
-  // 2) Single-token decode step + both closed & open yield readout
-  const mx::array enc1 = mx::zeros({cfg.encoder_dim}, mx::float32);
-  const mx::array u1 =
-      mx::reshape(heads_.ProjectUser(mx::reshape(enc1, {1, cfg.encoder_dim})),
-                  {1, 1, cfg.backbone.hidden_size});
-  const mx::array t1 = thinker_.EmbedTokenIds({cfg.pad_token_id});
-  const mx::array c1 = mx::array({true}, {1, 1}, mx::bool_);
-  const mx::array f_step = heads_.FuseCached(t1, u1, c1, fuse_cache);
-  auto f1 = thinker_.ForwardLast(f_step, caches, true);
-  const mx::array tok1 = mx::argmax(f1.last_logits, -1);
-  const mx::array yl_closed =
-      heads_.ReadoutYieldLogitCached(f1.last_hidden, enc1, yield_cache, false,
-                                     cfg.decode_preset.yield_readout);
-  const mx::array yl_open = heads_.ReadoutYieldLogitCached(
-      f1.last_hidden, enc1, yield_cache, true, cfg.decode_preset.yield_readout);
-
-  // 3) Header burst FuseOpenTextCached + multi-token extend ForwardLast +
-  //    custom ArgmaxLogits / ControlLogits / ForwardWithCheckpoint1 warmup!
-  const mx::array hdr_emb = thinker_.EmbedTokenIds(header_ids_);
-  const mx::array fused_hdr = heads_.FuseOpenTextCached(hdr_emb, fuse_cache);
-  auto f_hdr = thinker_.ForwardLast(fused_hdr, caches, false);
-  const mx::array tok_hdr =
-      thinker_.ArgmaxLogits(f_hdr.last_hidden, cfg.pad_token_id,
-                            -std::numeric_limits<float>::infinity());
-  const mx::array ctrl_w = thinker_.ControlLogits(f1.last_hidden);
-
-  const mx::array pair_emb = mx::concatenate({f_step, f_step}, 1);
-  auto ck = thinker_.ForwardWithCheckpoint1(pair_emb, caches);
-  mx::eval({tok0, tok1, yl_closed, yl_open, tok_hdr, ctrl_w, ck.first_hidden,
-            ck.last_hidden});
+  const mx::array header = heads_.FuseOpenTextCached(
+      thinker_.EmbedTokenIds(header_ids_), fusion_cache);
+  const mx::array prefilled = thinker_.ForwardLast(header, caches);
+  const mx::array encoder_frame =
+      mx::zeros({1, config_.encoder_dim}, mx::float32);
+  const mx::array slot =
+      heads_.FuseCached(thinker_.EmbedTokenIds({config_.pad_token_id}),
+                        mx::reshape(heads_.ProjectUser(encoder_frame),
+                                    {1, 1, config_.backbone.hidden_size}),
+                        mx::array({true}, {1, 1}, mx::bool_), fusion_cache);
+  mx::eval({thinker_.NextToken(prefilled),
+            thinker_.NextToken(prefilled, config_.pad_token_id, -1.5f)});
+  for (const mx::array &guess : {slot, header}) {
+    const ThinkerSpeculation speculation =
+        thinker_.ForwardSpeculative(mx::concatenate({slot, guess}, 1), caches);
+    mx::eval(thinker_.ControlLogits(speculation.first_hidden),
+             thinker_.NextToken(speculation.last_hidden));
+    thinker_.RollbackToFirst(speculation, caches);
+  }
+  const mx::array hidden = thinker_.ForwardLast(slot, caches);
+  mx::eval(thinker_.NextToken(hidden),
+           heads_.ReadoutYieldLogitCached(hidden, encoder_frame, yield_cache,
+                                          false, readout),
+           heads_.ReadoutYieldLogitCached(hidden, encoder_frame, yield_cache,
+                                          true, readout));
   mx::clear_cache();
 }
 
@@ -366,69 +342,26 @@ std::string RenderSystemPromptText(const AmphionLiveConfig &config,
                                    const std::string &mode,
                                    const std::string &language,
                                    const std::string &instructions) {
-  const std::string trimmed_inst = Trim(instructions);
-  const bool training = (config.prompt_profile == "training");
-  std::string base_text;
-  if (mode == "qa") {
-    const std::string en_qa = config.frontend_contract.value(
-        "qa_system_prompt",
-        std::string("You are a helpful voice assistant. You talk with the user "
-                    "by voice and answer their questions directly."));
-    if (language == "zh") {
-      auto it = config.chinese_system_prompts.find(en_qa);
-      base_text = (it != config.chinese_system_prompts.end())
-                      ? it->second
-                      : std::string(kQaPromptZh);
-    } else {
-      base_text = en_qa;
-    }
-  } else if (training) {
-    const std::string en_sys = config.frontend_contract.value(
-        "system_prompt", std::string(kDelegationPromptEn));
-    if (language == "zh") {
-      auto it = config.chinese_system_prompts.find(en_sys);
-      base_text = (it != config.chinese_system_prompts.end())
-                      ? it->second
-                      : std::string(kTrainingCodingPromptZh);
-    } else {
-      base_text = en_sys;
-    }
+  const std::string extra = Trim(instructions);
+  const bool is_training = config.prompt_profile == "training";
+  std::string prompt = BasePrompt(config, mode, language, !extra.empty());
+  if (!extra.empty()) {
+    prompt += "\n\n" + extra;
   } else {
-    // 9b_reproduction: use checkpoint's serving_delegation_prompts_v5_1.json
-    // when present (matches sglang_omni prompt_layout.py); for English with
-    // custom instructions, preserve contract.system_prompt as base.
-    if (language == "en" && !trimmed_inst.empty()) {
-      base_text = config.frontend_contract.value(
-          "system_prompt", std::string(kDelegationPromptEn));
-    } else {
-      auto it = config.delegation_prompts_v5_1.find(language);
-      if (it != config.delegation_prompts_v5_1.end() && !it->second.empty()) {
-        base_text = it->second;
-      } else if (language == "zh") {
-        base_text = std::string(kDelegationPromptZh);
-      } else {
-        base_text = std::string(kDelegationPromptEn);
-      }
-    }
-  }
-
-  std::string full_sys = base_text;
-  if (!trimmed_inst.empty()) {
-    full_sys =
-        full_sys.empty() ? trimmed_inst : (full_sys + "\n\n" + trimmed_inst);
   }
   std::string rendered;
   if (mode != "qa") {
-    const bool include_memory = training && trimmed_inst.empty();
-    const bool apply_override = !training;
-    const std::string tools_block = RenderToolsBlock(
-        config.frontend_contract, include_memory, apply_override);
-    if (!tools_block.empty()) {
-      rendered += "<|im_start|>system\n" + tools_block + "<|im_end|>";
+    const std::string tools =
+        RenderToolsBlock(config.frontend_contract,
+                         /*include_memory=*/is_training && extra.empty(),
+                         /*apply_override=*/!is_training);
+    if (!tools.empty()) {
+      rendered += "<|im_start|>system\n" + tools + "<|im_end|>";
+    } else {
     }
+  } else {
   }
-  rendered += "<|im_start|>system\n" + full_sys + "<|im_end|>";
-  return rendered;
+  return rendered + "<|im_start|>system\n" + prompt + "<|im_end|>";
 }
 
 std::vector<int>
@@ -445,196 +378,188 @@ AmphionLiveEngine::BuildMessageTokenIds(const std::string &role,
   return tokenizer_.Encode("<|im_start|>" + role + "\n" + text + "<|im_end|>");
 }
 
-AmphionLiveSession::AmphionLiveSession(const AmphionLiveEngine &engine)
-    : engine_(engine), preset_(engine.config().decode_preset),
+AmphionLiveSession::AmphionLiveSession(const AmphionLiveEngine &engine,
+                                       std::function<void()> yield_gpu)
+    : engine_(engine), yield_gpu_(std::move(yield_gpu)),
+      preset_(engine.config().decode_preset),
       previous_token_id_(engine.config().pad_token_id) {}
 
-double
-AmphionLiveSession::Start(const std::string &mode, const std::string &language,
-                          const std::string &instructions,
-                          const std::optional<DecodePreset> &preset_override) {
-  const auto t0 = std::chrono::steady_clock::now();
-  preset_ = preset_override.value_or(engine_.config().decode_preset);
-  perception_state_ = engine_.perception().NewSession();
-  caches_ = engine_.thinker().NewCaches();
+double AmphionLiveSession::Start(const std::string &mode,
+                                 const std::string &language,
+                                 const std::string &instructions) {
+  const auto start = std::chrono::steady_clock::now();
+  const std::vector<int> ids = engine_.BuildSystemTokenIds(
+      mode.empty() ? engine_.options().default_mode : mode,
+      language.empty() ? engine_.options().default_language : language,
+      instructions);
 
-  position_count_ = 0;
+  perception_state_ = engine_.perception().NewSession();
+  fed_mel_ms_ = 0.0;
+  fed_encoder_ms_ = 0.0;
+  caches_ = engine_.thinker().NewCaches();
+  fusion_cache_ = engine_.heads().NewFusionCache();
+  yield_cache_ = engine_.heads().NewYieldCache();
+  lookahead_.reset();
   frame_index_ = 0;
   previous_token_id_ = engine_.config().pad_token_id;
-  yield_consumed_ = false;
+  has_yielded_ = false;
   is_open_ = false;
-  in_header_ = false;
   reply_counter_ = 0;
   active_reply_.reset();
-  fusion_kv_cache_ = engine_.heads().NewFusionCache();
-  yield_kv_cache_ = engine_.heads().NewYieldCache();
   pending_inserts_.clear();
-  block_listening_.clear();
-  block_talking_over_.clear();
+  recent_speech_.clear();
+  block_count_ = 0;
   last_voice_frame_.reset();
   answered_ = true;
-  recent_yield_probs_.clear();
-  yield_pending_ = false;
-  last_confirmed_speech_.reset();
+  ClearYieldDecision();
   recent_users_.clear();
   pending_barge_frames_.clear();
   pending_replay_users_.clear();
-  quiet_frames_since_reply_ = 0;
+  quiet_frame_count_ = 0;
   ClearTalkerSpeaking();
-  yielded_reply_ids_.clear();
-  spec_next_.reset();
 
-  const std::string resolved_mode =
-      mode.empty() ? engine_.options().default_mode : mode;
-  const std::string resolved_lang =
-      language.empty() ? engine_.options().default_language : language;
-  const std::vector<int> sys_ids =
-      engine_.BuildSystemTokenIds(resolved_mode, resolved_lang, instructions);
-
-  // Fuse system prefix with zero user embeddings & is_closed_slot=false
-  const mx::array sys_emb = engine_.thinker().EmbedTokenIds(sys_ids);
-  const mx::array zero_user = mx::zeros_like(sys_emb);
-  const mx::array open_mask =
-      mx::zeros({1, static_cast<int>(sys_ids.size())}, mx::bool_);
-  const mx::array fused_sys = engine_.heads().FuseCached(
-      sys_emb, zero_user, open_mask, fusion_kv_cache_);
-
-  // Prefill Thinker caches with system prompt (no logits needed yet!)
-  auto prefill_res = engine_.thinker().ForwardLast(fused_sys, caches_,
-                                                   /*compute_logits=*/false);
-  mx::eval(prefill_res.last_hidden);
-  std::vector<mx::array> kv_eval;
-  for (const auto &k : fusion_kv_cache_.keys) {
-    if (k.has_value())
-      kv_eval.push_back(*k);
+  const mx::array fused = engine_.heads().FuseOpenTextCached(
+      engine_.thinker().EmbedTokenIds(ids), fusion_cache_);
+  std::vector<mx::array> evaluated = {
+      engine_.thinker().ForwardLast(fused, caches_)};
+  for (const auto *states : {&fusion_cache_.keys, &fusion_cache_.values}) {
+    for (const std::optional<mx::array> &state : *states) {
+      if (state.has_value()) {
+        evaluated.push_back(*state);
+      } else {
+      }
+    }
   }
-  for (const auto &v : fusion_kv_cache_.values) {
-    if (v.has_value())
-      kv_eval.push_back(*v);
-  }
-  if (!kv_eval.empty())
-    mx::eval(kv_eval);
-  position_count_ = static_cast<int>(sys_ids.size());
-  return ElapsedMs(t0);
+  mx::eval(evaluated);
+  position_count_ = static_cast<int>(ids.size());
+  return ElapsedMs(start);
 }
 
 bool AmphionLiveSession::InsertMessage(const std::string &role,
                                        const std::string &text) {
   const std::vector<int> ids = engine_.BuildMessageTokenIds(role, text);
-  const int burst_reserve =
-      static_cast<int>(engine_.header_ids().size()) + kDefaultMaxToolTokens + 4;
-  int pending_len = 0;
-  for (const auto &m : pending_inserts_) {
-    pending_len += static_cast<int>(m.size());
+  // The slot itself, and the longest reply opening or tool call after it.
+  int needed = static_cast<int>(ids.size() + pending_replay_users_.size() +
+                                engine_.header_ids().size()) +
+               kMaxToolTokens + 5;
+  for (const std::vector<int> &message : pending_inserts_) {
+    needed += static_cast<int>(message.size());
   }
-  const int remaining =
-      engine_.options().max_context_tokens - position_count_ - pending_len -
-      static_cast<int>(pending_replay_users_.size()) - 1 - burst_reserve;
-  if (static_cast<int>(ids.size()) > remaining) {
+  if (position_count_ + needed > engine_.options().max_context_tokens) {
     return false;
+  } else {
   }
   pending_inserts_.push_back(ids);
-  quiet_frames_since_reply_ = 0;
+  quiet_frame_count_ = 0;
   return true;
 }
 
-void AmphionLiveSession::UpdateTalkerSpeaking(bool speaking,
-                                              std::optional<int> reply_id) {
-  std::lock_guard<std::mutex> lk(talker_state_mu_);
+void AmphionLiveSession::CancelReply() {
+  DropFinishedReply();
+  if (!active_reply_.has_value()) {
+    return;
+  } else {
+  }
+  active_reply_.reset();
+  ClearTalkerSpeaking();
+  ClearYieldDecision();
+  pending_barge_frames_.clear();
+  previous_token_id_ = engine_.config().pad_token_id;
+  has_yielded_ = true;
+}
+
+void AmphionLiveSession::UpdateTalkerSpeaking(bool speaking, int reply_id) {
+  std::lock_guard<std::mutex> lock(talker_state_mutex_);
   if (speaking) {
-    talker_speaking_ = true;
-    talker_speaking_reply_id_ = reply_id.value_or(-1);
-  } else if (!reply_id.has_value() || talker_speaking_reply_id_ < 0 ||
-             talker_speaking_reply_id_ == *reply_id) {
-    talker_speaking_ = false;
-    talker_speaking_reply_id_ = -1;
+    speaking_reply_id_ = reply_id;
+  } else if (speaking_reply_id_ == reply_id) {
+    speaking_reply_id_.reset();
+  } else {
   }
 }
 
 bool AmphionLiveSession::IsTalkerSpeakingFor(int reply_id) const {
-  std::lock_guard<std::mutex> lk(talker_state_mu_);
-  return talker_speaking_ && (talker_speaking_reply_id_ < 0 ||
-                              talker_speaking_reply_id_ == reply_id);
+  std::lock_guard<std::mutex> lock(talker_state_mutex_);
+  return speaking_reply_id_ == reply_id;
 }
 
 void AmphionLiveSession::ClearTalkerSpeaking() {
-  std::lock_guard<std::mutex> lk(talker_state_mu_);
-  talker_speaking_ = false;
-  talker_speaking_reply_id_ = -1;
+  std::lock_guard<std::mutex> lock(talker_state_mutex_);
+  speaking_reply_id_.reset();
 }
 
 bool AmphionLiveSession::IsReplySpeaking() const {
-  return active_reply_.has_value() &&
-         yielded_reply_ids_.count(active_reply_->reply_id) == 0 &&
-         !active_reply_->speech_pending &&
-         (IsTalkerSpeakingFor(active_reply_->reply_id) ||
-          !active_reply_->text_finished);
+  return active_reply_.has_value() && !active_reply_->speech_pending &&
+         (!active_reply_->text_finished ||
+          IsTalkerSpeakingFor(active_reply_->reply_id));
 }
 
 bool AmphionLiveSession::IsSpeechAt(int block_index, bool over_reply) const {
-  if (block_index < 0 ||
-      block_index >= static_cast<int>(block_listening_.size())) {
+  const int first = block_count_ - static_cast<int>(recent_speech_.size());
+  if (block_index < first || block_index >= block_count_) {
     return false;
+  } else {
   }
-  return over_reply ? block_talking_over_[static_cast<size_t>(block_index)]
-                    : block_listening_[static_cast<size_t>(block_index)];
+  const BlockSpeech &speech = recent_speech_[block_index - first];
+  return over_reply ? speech.talking_over : speech.listening;
 }
 
-bool AmphionLiveSession::IsBiasOpen(int frame_idx) {
-  if (IsSpeechAt(frame_idx - engine_.config().user_frame_lag, false)) {
-    last_voice_frame_ = frame_idx;
+// Whether a reply is due: the pad token's logit is then lowered by
+// start_pad_bias. Also notes when the user last spoke.
+bool AmphionLiveSession::IsBiasOpen(int frame_index) {
+  if (IsSpeechAt(frame_index - engine_.config().user_frame_lag, false)) {
+    last_voice_frame_ = frame_index;
     answered_ = false;
+  } else {
   }
   if (answered_ || !last_voice_frame_.has_value()) {
     return false;
+  } else {
   }
-  const int since = frame_idx - *last_voice_frame_;
+  const int since = frame_index - *last_voice_frame_;
   return since >= preset_.bias_window_start_frames &&
          since <= preset_.bias_window_end_frames;
 }
 
-bool AmphionLiveSession::IsHeaderSpecWindow(int frame_idx) const {
+bool AmphionLiveSession::ExpectsReply(int frame_index) const {
   if (answered_ || !last_voice_frame_.has_value()) {
     return false;
+  } else {
   }
-  const int since = frame_idx - *last_voice_frame_;
-  // Start speculative T=6 header co-prefill after 5 quiet frames (400 ms) so
-  // reply-opening frames avoid a double 9B backbone forward (~89 ms > 80 ms).
-  return since >= 5 && since <= preset_.bias_window_end_frames;
+  const int since = frame_index - *last_voice_frame_;
+  return since >= std::min(kExpectedReplyQuietFrames,
+                           preset_.bias_window_start_frames) &&
+         since <= preset_.bias_window_end_frames;
 }
 
-int AmphionLiveSession::UserSpeechRun(int frame_idx, int min_frames) const {
-  int block_idx = frame_idx - engine_.config().user_frame_lag;
+int AmphionLiveSession::UserSpeechRun(int frame_index, int min_frames) const {
   int speech_run = 0;
   int quiet_run = 0;
-  while (block_idx >= 0 &&
-         block_idx < static_cast<int>(block_listening_.size()) &&
-         speech_run < min_frames) {
-    if (IsSpeechAt(block_idx, true)) {
+  for (int block = frame_index - engine_.config().user_frame_lag;
+       block >= 0 && block < block_count_ && speech_run < min_frames &&
+       quiet_run <= kUserRunQuietToleranceFrames;
+       --block) {
+    if (IsSpeechAt(block, true)) {
       ++speech_run;
       quiet_run = 0;
     } else {
       ++quiet_run;
-      if (quiet_run > kUserRunQuietToleranceFrames) {
-        break;
-      }
     }
-    --block_idx;
   }
   return speech_run;
 }
 
 std::vector<mx::array>
-AmphionLiveSession::CollectBargeFrames(int frame_idx) const {
+AmphionLiveSession::CollectBargeFrames(int frame_index) const {
   if (!preset_.replay_barge_in || !active_reply_.has_value()) {
     return {};
+  } else {
   }
   std::optional<int> onset;
   int quiet_frames = 0;
-  const int earliest =
-      std::max(active_reply_->start_frame,
-               frame_idx - static_cast<int>(kRecentUserHistoryFrames) + 1);
-  for (int scan = frame_idx; scan >= earliest; --scan) {
+  const int earliest = std::max(active_reply_->start_frame,
+                                frame_index - kUserHistoryFrames + 1);
+  for (int scan = frame_index; scan >= earliest; --scan) {
     if (IsSpeechAt(scan - engine_.config().user_frame_lag, true)) {
       onset = scan;
       quiet_frames = 0;
@@ -642,837 +567,579 @@ AmphionLiveSession::CollectBargeFrames(int frame_idx) const {
       ++quiet_frames;
       if (quiet_frames > kBargeInQuietToleranceFrames && onset.has_value()) {
         break;
+      } else {
       }
     }
   }
   if (!onset.has_value()) {
     return {};
+  } else {
   }
   std::vector<mx::array> frames;
-  for (const auto &rec : recent_users_) {
-    if (rec.frame_index >= *onset && rec.frame_index <= frame_idx &&
-        !rec.was_closed) {
-      frames.push_back(rec.user_embedding);
+  for (const RecentUserFrame &recent : recent_users_) {
+    if (recent.frame_index >= *onset && recent.frame_index <= frame_index &&
+        !recent.was_closed) {
+      frames.push_back(recent.user_embedding);
+    } else {
     }
   }
-  if (static_cast<int>(frames.size()) > kDefaultReplayMaxFrames) {
-    frames.erase(frames.begin(), frames.end() - kDefaultReplayMaxFrames);
+  if (frames.size() > kMaxReplayFrames) {
+    frames.erase(frames.begin(), frames.end() - kMaxReplayFrames);
+  } else {
   }
   return frames;
 }
 
-bool AmphionLiveSession::AdvanceYieldDecision(float yield_prob, bool speaking,
-                                              bool consumed, int user_run) {
-  const int window = std::max(1, preset_.yield_window);
-  if (!consumed && speaking) {
-    recent_yield_probs_.push_back(yield_prob);
-    if (static_cast<int>(recent_yield_probs_.size()) > window) {
-      recent_yield_probs_.erase(recent_yield_probs_.begin(),
-                                recent_yield_probs_.end() - window);
-    }
-  } else {
-    recent_yield_probs_.clear();
-  }
-  double keep = 1.0;
-  for (float p : recent_yield_probs_) {
-    keep *= (1.0 - static_cast<double>(p));
-  }
-  const double score = 1.0 - keep;
-  bool fires = !recent_yield_probs_.empty() &&
-               score >= static_cast<double>(preset_.yield_threshold);
-
-  const int min_speech = preset_.min_user_speech_frames;
-  if (min_speech > 0) {
-    bool confirmed = user_run >= min_speech;
-    const int grace = preset_.yield_speech_grace_frames;
-    if (grace > 0) {
-      if (!speaking || consumed) {
-        last_confirmed_speech_.reset();
-      } else if (confirmed && active_reply_.has_value()) {
-        last_confirmed_speech_ = {active_reply_->reply_id, frame_index_};
-      } else if (fires && last_confirmed_speech_.has_value() &&
-                 active_reply_.has_value()) {
-        const auto [rec_reply, rec_frame] = *last_confirmed_speech_;
-        confirmed =
-            (rec_reply == active_reply_->reply_id &&
-             frame_index_ - rec_frame > 0 && frame_index_ - rec_frame <= grace);
-      }
-    }
-    if (!speaking || consumed) {
-      yield_pending_ = false;
-    } else if (fires || yield_pending_) {
-      if (confirmed) {
-        fires = true;
-        yield_pending_ = false;
-      } else {
-        fires = false;
-        yield_pending_ = user_run > 0;
-      }
-    }
-  }
-  return fires;
+void AmphionLiveSession::ClearYieldDecision() {
+  recent_yield_probabilities_.clear();
+  yield_pending_ = false;
+  last_confirmed_speech_.reset();
 }
 
-std::pair<std::string, std::string>
-AmphionLiveSession::AdvanceReplyText(ActiveReply &reply) const {
-  const std::string full =
-      engine_.tokenizer().Decode(reply.token_ids, /*skip_special_tokens=*/true);
-  static const std::string kRepl = "\xEF\xBF\xBD";
-  const bool ends_with_repl =
-      full.size() >= kRepl.size() &&
-      full.compare(full.size() - kRepl.size(), kRepl.size(), kRepl) == 0;
-  if (full.size() > reply.sent_bytes && !ends_with_repl) {
-    std::string delta = full.substr(reply.sent_bytes);
-    reply.sent_bytes = full.size();
-    return {std::move(delta), full};
+// Whether the reply, which is speaking, yields at this slot: the recent yield
+// probabilities agree, and the user has been heard speaking for long enough.
+bool AmphionLiveSession::AdvanceYieldDecision(float yield_probability,
+                                              int user_run) {
+  recent_yield_probabilities_.push_back(yield_probability);
+  if (static_cast<int>(recent_yield_probabilities_.size()) >
+      std::max(1, preset_.yield_window)) {
+    recent_yield_probabilities_.erase(recent_yield_probabilities_.begin());
+  } else {
   }
-  return {"", full};
+  double keep = 1.0;
+  for (const float probability : recent_yield_probabilities_) {
+    keep *= 1.0 - static_cast<double>(probability);
+  }
+  const bool fires = 1.0 - keep >= static_cast<double>(preset_.yield_threshold);
+  if (preset_.min_user_speech_frames <= 0) {
+    return fires;
+  } else {
+  }
+
+  bool is_confirmed = user_run >= preset_.min_user_speech_frames;
+  if (is_confirmed) {
+    last_confirmed_speech_ = frame_index_;
+  } else if (fires && last_confirmed_speech_.has_value()) {
+    is_confirmed = frame_index_ - *last_confirmed_speech_ <=
+                   preset_.yield_speech_grace_frames;
+  } else {
+  }
+  if (!fires && !yield_pending_) {
+    return false;
+  } else if (is_confirmed) {
+    yield_pending_ = false;
+    return true;
+  } else {
+    // Waits for the user, who may only just have started.
+    yield_pending_ = user_run > 0;
+    return false;
+  }
+}
+
+std::string AmphionLiveSession::ReplyText() const {
+  return engine_.tokenizer().Decode(active_reply_->token_ids,
+                                    /*skip_special_tokens=*/true);
+}
+
+void AmphionLiveSession::AppendReplyToken(FrameResult &res, int token) {
+  ActiveReply &reply = *active_reply_;
+  reply.speech_pending = false;
+  reply.token_ids.push_back(token);
+  res.reply_id = reply.reply_id;
+  res.reply_text = ReplyText();
+  // A character can span tokens; its bytes so far decode to U+FFFD.
+  if (res.reply_text.size() > reply.sent_bytes &&
+      !res.reply_text.ends_with("\xEF\xBF\xBD")) {
+    res.reply_text_delta = res.reply_text.substr(reply.sent_bytes);
+    reply.sent_bytes = res.reply_text.size();
+  } else {
+  }
 }
 
 AmphionLiveSession::ActiveReply &
-AmphionLiveSession::OpenNewReply(FrameResult &res) {
+AmphionLiveSession::OpenReply(FrameResult &res) {
   if (active_reply_.has_value() && !active_reply_->text_finished) {
     res.previous_reply_finished = true;
     res.previous_reply_done_reason = "next_reply";
-    res.previous_reply_text = engine_.tokenizer().Decode(
-        active_reply_->token_ids, /*skip_special_tokens=*/true);
+    res.previous_reply_text = ReplyText();
+  } else {
   }
-  ++reply_counter_;
   answered_ = true;
-  ActiveReply nr;
-  nr.reply_id = reply_counter_;
-  nr.start_frame = res.frame_index;
-  active_reply_ = std::move(nr);
+  last_confirmed_speech_.reset();
+  active_reply_ =
+      ActiveReply{.reply_id = ++reply_counter_, .start_frame = res.frame_index};
   res.reply_id = active_reply_->reply_id;
   res.reply_started = true;
   return *active_reply_;
 }
 
-void AmphionLiveSession::FinalizeFrameTransition(FrameResult &res,
-                                                 int final_token_id) {
-  const auto &cfg = engine_.config();
-  if (res.yield_fired) {
-    pending_barge_frames_ = CollectBargeFrames(res.frame_index);
-    if (active_reply_.has_value()) {
-      yielded_reply_ids_.insert(active_reply_->reply_id);
-      res.reply_id = active_reply_->reply_id;
-      res.reply_finished = true;
-      res.reply_done_reason = "yield";
-      res.reply_text = engine_.tokenizer().Decode(active_reply_->token_ids,
-                                                  /*skip_special_tokens=*/true);
-      active_reply_.reset();
-      ClearTalkerSpeaking();
-    }
-  } else if (engine_.header_tail().empty()) {
-    if (final_token_id == cfg.im_start_token_id) {
-      in_header_ = true;
-    } else if (in_header_ && final_token_id == engine_.header_ids().back()) {
-      in_header_ = false;
-      (void)OpenNewReply(res);
-    }
+void AmphionLiveSession::EndReply(FrameResult &res, const char *reason) {
+  active_reply_->text_finished = true;
+  res.reply_id = active_reply_->reply_id;
+  res.reply_finished = true;
+  res.reply_done_reason = reason;
+  res.reply_text = ReplyText();
+}
+
+void AmphionLiveSession::DropFinishedReply() {
+  if (active_reply_.has_value() && active_reply_->text_finished &&
+      !IsTalkerSpeakingFor(active_reply_->reply_id)) {
+    active_reply_.reset();
+  } else {
   }
-  previous_token_id_ = final_token_id;
-  yield_consumed_ = res.yield_fired;
+}
+
+void AmphionLiveSession::FinishSlot(int final_token) {
+  previous_token_id_ = final_token;
+  has_yielded_ = false;
   ++frame_index_;
 }
 
-void AmphionLiveSession::RunToolBurst(FrameResult &res, int opening_token_id) {
-  const auto &cfg = engine_.config();
-  std::vector<int> tool_tokens = {opening_token_id};
-  int next_in = opening_token_id;
-
-  auto finish_tool_call = [&]() {
-    const std::string raw =
-        engine_.tokenizer().Decode(tool_tokens, /*skip_special_tokens=*/false);
-    std::string err;
-    const auto parsed = ParseToolCallXml(raw, &err);
-    if (!parsed.has_value()) {
-      res.tool_call_error = err + " raw=[" + raw + "]";
-      FinalizeFrameTransition(res, cfg.pad_token_id);
-      return;
-    }
-    if (!(parsed->name == "memory" && engine_.suppress_memory_calls())) {
-      res.tool_calls.push_back(*parsed);
-    }
-    const bool close_tool_msg =
-        cfg.fused_call_after_reply &&
-        (!active_reply_.has_value() || !active_reply_->token_ids.empty() ||
-         active_reply_->text_finished);
-    if (close_tool_msg) {
-      const mx::array close_emb =
-          engine_.thinker().EmbedTokenIds({cfg.tool_close_token_id});
-      const mx::array close_step =
-          engine_.heads().FuseOpenTextCached(close_emb, fusion_kv_cache_);
-      auto close_fwd = engine_.thinker().ForwardLast(close_step, caches_,
-                                                     /*compute_logits=*/false);
-      mx::eval(close_fwd.last_hidden);
-      ++position_count_;
-      is_open_ = false;
-      FinalizeFrameTransition(res, cfg.im_end_token_id);
-      return;
-    }
-    FinalizeFrameTransition(res, cfg.tool_close_token_id);
-  };
-
-  while (true) {
-    const mx::array emb = engine_.thinker().EmbedTokenIds({next_in});
-    const mx::array fused_step =
-        engine_.heads().FuseOpenTextCached(emb, fusion_kv_cache_);
-    const auto fwd = engine_.thinker().ForwardLast(fused_step, caches_, false);
-    ++position_count_;
-    const mx::array tok_arr = engine_.thinker().ArgmaxLogits(fwd.last_hidden);
-    mx::eval(tok_arr);
-    const int tok = tok_arr.item<int>();
-
-    if (tok == cfg.pad_token_id || tok == cfg.im_start_token_id ||
-        tok == cfg.im_end_token_id || tok == cfg.tool_open_token_id) {
-      res.tool_call_error =
-          "Invalid generated tool call: unexpected control boundary (tok=" +
-          std::to_string(tok) + " n=" + std::to_string(tool_tokens.size()) +
-          " raw=[" +
-          engine_.tokenizer().Decode(tool_tokens,
-                                     /*skip_special_tokens=*/false) +
-          "])";
-      FinalizeFrameTransition(res, cfg.pad_token_id);
-      return;
-    }
-    tool_tokens.push_back(tok);
-    if (tok == cfg.tool_close_token_id) {
-      finish_tool_call();
-      return;
-    }
-    if (static_cast<int>(tool_tokens.size()) >= kDefaultMaxToolTokens) {
-      res.tool_call_error = "Invalid generated tool call: exceeded max tokens";
-      FinalizeFrameTransition(res, cfg.pad_token_id);
-      return;
-    }
-    next_in = tok;
-  }
+mx::array AmphionLiveSession::StepOpenToken(int token) {
+  const mx::array fused = engine_.heads().FuseOpenTextCached(
+      engine_.thinker().EmbedTokenIds({token}), fusion_cache_);
+  ++position_count_;
+  return engine_.thinker().ForwardLast(fused, caches_);
 }
 
-void AmphionLiveSession::EmitFirstDecisionToken(FrameResult &res,
-                                                int first_tok) {
-  const auto &cfg = engine_.config();
-  in_header_ = false;
-  const bool is_tool_only =
-      (first_tok == cfg.tool_open_token_id && cfg.fused_call_after_reply);
-  if (is_tool_only) {
-    RunToolBurst(res, first_tok);
-    return;
+void AmphionLiveSession::RunToolCall(FrameResult &res) {
+  const AmphionLiveConfig &config = engine_.config();
+  std::vector<int> tokens = {config.tool_open_token_id};
+  while (tokens.back() != config.tool_close_token_id) {
+    if (yield_gpu_ && tokens.size() > 1) {
+      yield_gpu_();
+    } else {
+    }
+    const int token =
+        engine_.thinker().NextToken(StepOpenToken(tokens.back())).item<int>();
+    if (token == config.pad_token_id || token == config.im_start_token_id ||
+        token == config.im_end_token_id || token == config.tool_open_token_id) {
+      res.tool_call_error = "Invalid generated tool call: control token " +
+                            std::to_string(token) + " after " +
+                            std::to_string(tokens.size()) + " tokens";
+    } else if (static_cast<int>(tokens.size()) + 1 >= kMaxToolTokens &&
+               token != config.tool_close_token_id) {
+      res.tool_call_error = "Invalid generated tool call: exceeded " +
+                            std::to_string(kMaxToolTokens) + " tokens";
+    } else {
+    }
+    if (!res.tool_call_error.empty()) {
+      FinishSlot(config.pad_token_id);
+      return;
+    } else {
+    }
+    tokens.push_back(token);
   }
 
-  ActiveReply &reply = OpenNewReply(res);
-  if (first_tok == cfg.im_end_token_id) {
-    reply.text_finished = true;
-    res.reply_finished = true;
-    res.reply_done_reason = "eos";
-    res.reply_text = "";
-    active_reply_.reset();
-    FinalizeFrameTransition(res, first_tok);
-  } else if (first_tok == cfg.tool_open_token_id) {
-    RunToolBurst(res, first_tok);
+  const std::optional<ParsedToolCall> call = ParseToolCallXml(
+      engine_.tokenizer().Decode(tokens, /*skip_special_tokens=*/false),
+      &res.tool_call_error);
+  if (!call.has_value()) {
+    FinishSlot(config.pad_token_id);
+    return;
+  } else if (call->name != "memory" || !engine_.suppress_memory_calls()) {
+    res.tool_calls.push_back(*call);
   } else {
-    reply.speech_pending = false;
-    reply.token_ids.push_back(first_tok);
-    auto [delta, full] = AdvanceReplyText(reply);
-    res.reply_text_delta = std::move(delta);
-    res.reply_text = std::move(full);
-    FinalizeFrameTransition(res, first_tok);
+  }
+  // The call ends its message, unless a reply that has yet to say anything
+  // opened it.
+  const bool ends_message =
+      config.fused_call_after_reply &&
+      (!active_reply_.has_value() || !active_reply_->token_ids.empty() ||
+       active_reply_->text_finished);
+  if (ends_message) {
+    mx::eval(StepOpenToken(config.tool_close_token_id));
+    is_open_ = false;
+    FinishSlot(config.im_end_token_id);
+  } else {
+    FinishSlot(config.tool_close_token_id);
   }
 }
 
-void AmphionLiveSession::RunHeaderAndDecisionBurst(FrameResult &res) {
-  const auto &cfg = engine_.config();
-  const auto &tail = engine_.header_tail();
+void AmphionLiveSession::ActOnFirstReplyToken(FrameResult &res, int token) {
+  const AmphionLiveConfig &config = engine_.config();
+  if (token == config.tool_open_token_id) {
+    if (!config.fused_call_after_reply) {
+      OpenReply(res);
+    } else {
+    }
+    RunToolCall(res);
+  } else {
+    OpenReply(res);
+    if (token == config.im_end_token_id) {
+      EndReply(res, "eos");
+      active_reply_.reset();
+    } else {
+      AppendReplyToken(res, token);
+    }
+    FinishSlot(token);
+  }
+}
 
-  std::vector<int> burst_ids;
-  burst_ids.reserve(1 + tail.size());
-  burst_ids.push_back(cfg.im_start_token_id);
-  burst_ids.insert(burst_ids.end(), tail.begin(), tail.end());
-
-  const mx::array burst_emb = engine_.thinker().EmbedTokenIds(burst_ids);
-  const mx::array fused_burst_arr =
-      engine_.heads().FuseOpenTextCached(burst_emb, fusion_kv_cache_);
-
+void AmphionLiveSession::StartReplyHeader(FrameResult &res) {
+  const std::vector<int> &header = engine_.header_ids();
+  const mx::array fused = engine_.heads().FuseOpenTextCached(
+      engine_.thinker().EmbedTokenIds(header), fusion_cache_);
   is_open_ = true;
-  in_header_ = true;
-
-  if (!engine_.decision_with_word()) {
-    const int feed_len = static_cast<int>(burst_ids.size()) - 1;
-    const mx::array feed_emb = mx::slice(
-        fused_burst_arr, {0, 0, 0}, {1, feed_len, fused_burst_arr.shape(2)});
-    auto fwd = engine_.thinker().ForwardLast(feed_emb, caches_, false);
-    mx::eval(fwd.last_hidden);
-    position_count_ += feed_len;
-    FinalizeFrameTransition(res, tail.back());
-    return;
-  }
-
-  const auto fwd =
-      engine_.thinker().ForwardLast(fused_burst_arr, caches_, false);
-  position_count_ += static_cast<int>(burst_ids.size());
-
-  const mx::array first_tok_arr =
-      engine_.thinker().ArgmaxLogits(fwd.last_hidden, cfg.pad_token_id,
-                                     -std::numeric_limits<float>::infinity());
-  mx::eval(first_tok_arr);
-  const int first_tok = first_tok_arr.item<int>();
-  EmitFirstDecisionToken(res, first_tok);
+  position_count_ += static_cast<int>(header.size());
+  ActOnFirstReplyToken(
+      res, FirstReplyToken(engine_.thinker().ForwardLast(fused, caches_)));
 }
 
-bool AmphionLiveSession::WillSubBlockTriggerEncoder(int sample_count) const {
+// The token after the reply's header, which cannot be pad.
+int AmphionLiveSession::FirstReplyToken(const mx::array &hidden) const {
+  return engine_.thinker()
+      .NextToken(hidden, engine_.config().pad_token_id,
+                 -std::numeric_limits<float>::infinity())
+      .item<int>();
+}
+
+void AmphionLiveSession::ActOnToken(FrameResult &res, int token) {
+  const AmphionLiveConfig &config = engine_.config();
+  if (active_reply_.has_value() && !active_reply_->text_finished &&
+      token != config.pad_token_id && token != config.tool_open_token_id) {
+    if (token == config.im_end_token_id) {
+      EndReply(res, "eos");
+      DropFinishedReply();
+    } else {
+      AppendReplyToken(res, token);
+    }
+  } else {
+  }
+  if (token == config.im_start_token_id) {
+    StartReplyHeader(res);
+  } else if (token == config.tool_open_token_id) {
+    RunToolCall(res);
+  } else {
+    FinishSlot(token);
+  }
+}
+
+bool AmphionLiveSession::StartsEncoder(int sample_count) const {
   return engine_.perception().WillSubBlockTriggerEncoder(perception_state_,
                                                          sample_count);
 }
 
-void AmphionLiveSession::FeedAudioSubBlock(const float *samples,
-                                           int sample_count) {
-  (void)engine_.perception().FeedAudioSubBlock(perception_state_, samples,
-                                               sample_count);
+void AmphionLiveSession::FeedAudio(const float *samples, int sample_count) {
+  const auto [mel_ms, encoder_ms] = engine_.perception().FeedAudioSubBlock(
+      perception_state_, samples, sample_count);
+  fed_mel_ms_ += mel_ms;
+  fed_encoder_ms_ += encoder_ms;
 }
 
-FrameResult AmphionLiveSession::StepBufferedBlock(const float *block_samples,
-                                                  int block_sample_count,
-                                                  bool eos) {
-  const auto t_total = std::chrono::steady_clock::now();
-  const PerceptionOutput perc = engine_.perception().FinalizeBufferedBlock(
-      perception_state_, block_samples, block_sample_count);
-  return StepFrameCore(perc, eos, t_total);
-}
-
-FrameResult AmphionLiveSession::StepBlock(const float *samples,
-                                          int sample_count, bool eos) {
-  const auto t_total = std::chrono::steady_clock::now();
-  const PerceptionOutput perc =
-      engine_.perception().StepBlock(perception_state_, samples, sample_count);
-  return StepFrameCore(perc, eos, t_total);
-}
-
-FrameResult AmphionLiveSession::StepFrameCore(
-    const PerceptionOutput &perc, bool eos,
-    std::chrono::steady_clock::time_point t_total) {
-  FrameResult res;
-  res.timing.vad_ms = perc.vad_ms;
-  res.timing.mel_ms = perc.mel_ms;
-  res.timing.encoder_ms = perc.encoder_ms;
-
-  block_listening_.push_back(perc.is_listening_speech);
-  block_talking_over_.push_back(perc.is_talking_over_speech);
-
-  if (!perc.encoder_frame.has_value()) {
-    if (eos && active_reply_.has_value()) {
-      res.reply_id = active_reply_->reply_id;
-      res.reply_finished = true;
-      res.reply_done_reason = "session_end";
-      res.reply_text =
-          engine_.tokenizer().Decode(active_reply_->token_ids, true);
-      active_reply_.reset();
-    }
-    res.timing.total_ms = ElapsedMs(t_total);
-    return res;
-  }
-
-  if (active_reply_.has_value() && active_reply_->text_finished &&
-      !IsTalkerSpeakingFor(active_reply_->reply_id)) {
-    active_reply_.reset();
-  }
-
-  // Enforce Thinker KV context limit to bound unified memory on long sessions.
-  const int reserve_step = static_cast<int>(engine_.header_ids().size()) + 4;
-  if (position_count_ + reserve_step >= engine_.options().max_context_tokens) {
-    res.context_exhausted = true;
-    if (active_reply_.has_value() && !active_reply_->text_finished) {
-      active_reply_->text_finished = true;
-      res.reply_id = active_reply_->reply_id;
-      res.reply_finished = true;
-      res.reply_done_reason = "max_patches";
-      res.reply_text =
-          engine_.tokenizer().Decode(active_reply_->token_ids, true);
-      if (!IsTalkerSpeakingFor(active_reply_->reply_id)) {
-        active_reply_.reset();
-      }
-    }
-    res.timing.total_ms = ElapsedMs(t_total);
-    return res;
-  }
-
-  // Idle pause check
-  const bool can_pause = engine_.options().idle_pause &&
-                         !active_reply_.has_value() && !is_open_ &&
-                         !in_header_ && pending_inserts_.empty() &&
-                         !yield_consumed_ && pending_replay_users_.empty();
-  if (can_pause) {
-    if (perc.is_listening_speech) {
-      quiet_frames_since_reply_ = 0;
-    } else {
-      ++quiet_frames_since_reply_;
-      if (quiet_frames_since_reply_ > kIdlePauseQuietFrames) {
-        spec_next_.reset();
-        res.idle_paused = true;
-        res.frame_index = frame_index_++;
-        res.timing.total_ms = ElapsedMs(t_total);
-        return res;
-      }
-    }
+FrameResult AmphionLiveSession::StepBlock(const float *block, int fed_count,
+                                          bool eos) {
+  const auto start = std::chrono::steady_clock::now();
+  if (fed_count < kFrameSamples) {
+    FeedAudio(block + fed_count, kFrameSamples - fed_count);
   } else {
-    quiet_frames_since_reply_ = 0;
   }
-
-  res.has_frame = true;
-  res.frame_index = frame_index_;
-  const auto &cfg = engine_.config();
-  const mx::array &encoder_frame = *perc.encoder_frame; // [1024]
-
-  // Helper to resolve 3-row closed-slot control logits into an exact token ID.
-  // Theorem: when pad_logit + bias strictly exceeds max(im_start_logit,
-  // tool_open_logit) beyond bf16 rounding margin, full-vocab argmax CANNOT be
-  // im_start or tool_open (including ties where im_start_id < pad_id), and
-  // closed-slot fusion discards text_embeddings — so returning pad_token_id is
-  // bit-exact. Near ties fall through to exact full-vocab ArgmaxLogits.
-  auto resolve_closed_control = [&](const mx::array &ctrl_arr,
-                                    const mx::array &hidden_1h,
-                                    bool bias_open) -> int {
-    const float *c = ctrl_arr.data<float>();
-    const float pad_bias = bias_open ? preset_.start_pad_bias : 0.0f;
-    const float pad_v = c[0] + pad_bias;
-    const float im_v = c[1];
-    const float tool_v = c[2];
-    const float margin = std::max(1e-3f, std::abs(pad_v) * 0.02f);
-    if (pad_v > im_v + margin && pad_v > tool_v + margin) {
-      return cfg.pad_token_id;
-    }
-    const mx::array exact_tok = engine_.thinker().ArgmaxLogits(
-        hidden_1h, bias_open ? cfg.pad_token_id : -1, pad_bias);
-    mx::eval(exact_tok);
-    return exact_tok.item<int>();
-  };
-
-  // Path 0: dual-frame speculative lookahead hit (odd closed frame in ~1.8 ms).
-  const bool clean_closed = !is_open_ && !in_header_ &&
-                            !active_reply_.has_value() && !yield_consumed_ &&
-                            pending_replay_users_.empty() &&
-                            pending_inserts_.empty();
-  if (spec_next_.has_value() &&
-      spec_next_->expected_frame_index == res.frame_index && clean_closed) {
-    SpecNextFrame hit = std::move(*spec_next_);
-    spec_next_.reset();
-
-    const auto t_yld = std::chrono::steady_clock::now();
-    caches_ = std::move(hit.caches_after);
-    fusion_kv_cache_ = std::move(hit.fusion_cache_after);
-    ++position_count_;
-    if (preset_.replay_barge_in) {
-      recent_users_.push_back({res.frame_index, hit.user_embedding, true});
-      while (recent_users_.size() > kRecentUserHistoryFrames) {
-        recent_users_.pop_front();
-      }
-    }
-
-    const bool bias_open = IsBiasOpen(res.frame_index);
-    const mx::array ctrl_arr = engine_.thinker().ControlLogits(hit.hidden);
-    const mx::array y_logit = engine_.heads().ReadoutYieldLogitCached(
-        hit.hidden, encoder_frame, yield_kv_cache_,
-        /*text_frame=*/false, preset_.yield_readout);
-    const mx::array y_prob_arr = mx::sigmoid(y_logit);
-    mx::eval({ctrl_arr, y_prob_arr});
-
-    const float yield_prob = y_prob_arr.item<float>();
-    const int sampled_tok =
-        resolve_closed_control(ctrl_arr, hit.hidden, bias_open);
-    res.timing.yield_ms = ElapsedMs(t_yld);
-    res.sampled_token_id = sampled_tok;
-    res.yield_prob = yield_prob;
-
-    const auto t_burst = std::chrono::steady_clock::now();
-    res.yield_fired = AdvanceYieldDecision(yield_prob, false, false, 0);
-    if (!engine_.header_tail().empty() &&
-        sampled_tok == cfg.im_start_token_id) {
-      RunHeaderAndDecisionBurst(res);
-    } else if (sampled_tok == cfg.tool_open_token_id) {
-      RunToolBurst(res, cfg.tool_open_token_id);
-    } else {
-      FinalizeFrameTransition(res, sampled_tok);
-    }
-    res.timing.burst_ms = ElapsedMs(t_burst);
-    res.timing.total_ms = ElapsedMs(t_total);
-    return res;
-  }
-  spec_next_.reset();
-
-  // Check bias_open BEFORE entering Path 1 / Path 2 (advances last_voice_frame_
-  // identically to the standard path!).
-  const bool bias_open_now = IsBiasOpen(res.frame_index);
-  const bool header_spec_now =
-      bias_open_now || IsHeaderSpecWindow(res.frame_index);
-
-  // Path 1: speculative T=6 header co-prefill during post-speech reply window.
-  // Without co-prefill, an opening frame runs 9B twice (~42 + 46 = 88 ms > 80
-  // ms SLO); fusing slot0 + assistant header reads weights once (~52 ms).
-  if (clean_closed && header_spec_now && !engine_.header_tail().empty() &&
-      engine_.decision_with_word() &&
-      previous_token_id_ != cfg.im_start_token_id) {
-    const auto t_fuse = std::chrono::steady_clock::now();
-    const mx::array user_emb =
-        mx::reshape(engine_.heads().ProjectUser(
-                        mx::reshape(encoder_frame, {1, cfg.encoder_dim})),
-                    {1, 1, cfg.backbone.hidden_size});
-    const mx::array slot_text_emb =
-        engine_.thinker().EmbedTokenIds({previous_token_id_});
-    const mx::array closed_flag = mx::array({true}, {1, 1}, mx::bool_);
-    const mx::array fused_slot = engine_.heads().FuseCached(
-        slot_text_emb, user_emb, closed_flag, fusion_kv_cache_);
-    BandedWindowCache fuse_at_1 = fusion_kv_cache_;
-    const mx::array hdr_emb =
-        engine_.thinker().EmbedTokenIds(engine_.header_ids());
-    const mx::array fused_hdr =
-        engine_.heads().FuseOpenTextCached(hdr_emb, fusion_kv_cache_);
-    const mx::array joint_emb = mx::concatenate({fused_slot, fused_hdr}, 1);
-    res.timing.fusion_ms = ElapsedMs(t_fuse);
-
-    if (preset_.replay_barge_in) {
-      recent_users_.push_back({res.frame_index, user_emb, true});
-      while (recent_users_.size() > kRecentUserHistoryFrames) {
-        recent_users_.pop_front();
-      }
-    }
-
-    const auto t_bb = std::chrono::steady_clock::now();
-    auto ckpt = engine_.thinker().ForwardWithCheckpoint1(joint_emb, caches_);
-    const mx::array ctrl_arr =
-        engine_.thinker().ControlLogits(ckpt.first_hidden);
-    res.timing.backbone_ms = ElapsedMs(t_bb);
-
-    const auto t_yld = std::chrono::steady_clock::now();
-    const mx::array y_logit = engine_.heads().ReadoutYieldLogitCached(
-        ckpt.first_hidden, encoder_frame, yield_kv_cache_,
-        /*text_frame=*/false, preset_.yield_readout);
-    const mx::array y_prob_arr = mx::sigmoid(y_logit);
-    mx::eval({ctrl_arr, y_prob_arr, ckpt.last_hidden});
-    const float yield_prob = y_prob_arr.item<float>();
-    const int sampled_tok = resolve_closed_control(ctrl_arr, ckpt.first_hidden,
-                                                   /*bias_open=*/bias_open_now);
-    res.timing.yield_ms = ElapsedMs(t_yld);
-    res.sampled_token_id = sampled_tok;
-    res.yield_prob = yield_prob;
-
-    const auto t_burst = std::chrono::steady_clock::now();
-    res.yield_fired = AdvanceYieldDecision(yield_prob, false, false, 0);
-    if (!res.yield_fired && sampled_tok == cfg.im_start_token_id) {
-      position_count_ += static_cast<int>(joint_emb.shape(1));
-      is_open_ = true;
-      in_header_ = true;
-      const mx::array first_tok_arr = engine_.thinker().ArgmaxLogits(
-          ckpt.last_hidden, cfg.pad_token_id,
-          -std::numeric_limits<float>::infinity());
-      mx::eval(first_tok_arr);
-      EmitFirstDecisionToken(res, first_tok_arr.item<int>());
-    } else {
-      engine_.thinker().RollbackToCheckpoint1(
-          caches_, std::move(ckpt.gdn_checkpoint1),
-          static_cast<int>(joint_emb.shape(1)));
-      fusion_kv_cache_ = std::move(fuse_at_1);
-      ++position_count_;
-      if (!res.yield_fired && sampled_tok == cfg.tool_open_token_id) {
-        RunToolBurst(res, cfg.tool_open_token_id);
-      } else {
-        FinalizeFrameTransition(res, sampled_tok);
-      }
-    }
-    res.timing.burst_ms = ElapsedMs(t_burst);
-    res.timing.total_ms = ElapsedMs(t_total);
-    return res;
-  }
-
-  // Path 2: T=2 dual-frame closed-slot speculation using the second encoder
-  // frame.
-  if (clean_closed && !header_spec_now &&
-      !perception_state_.ready_frames.empty() &&
-      previous_token_id_ != cfg.im_start_token_id) {
-    const auto t_fuse = std::chrono::steady_clock::now();
-    const mx::array &next_enc = perception_state_.ready_frames.front();
-    const mx::array pair_enc =
-        mx::concatenate({mx::reshape(encoder_frame, {1, cfg.encoder_dim}),
-                         mx::reshape(next_enc, {1, cfg.encoder_dim})},
-                        0);
-    const mx::array pair_user = engine_.heads().ProjectUser(pair_enc);
-    const mx::array user0 =
-        mx::reshape(mx::slice(pair_user, {0, 0}, {1, cfg.backbone.hidden_size}),
-                    {1, 1, cfg.backbone.hidden_size});
-    const mx::array user1 =
-        mx::reshape(mx::slice(pair_user, {1, 0}, {2, cfg.backbone.hidden_size}),
-                    {1, 1, cfg.backbone.hidden_size});
-    const mx::array pad_emb =
-        engine_.thinker().EmbedTokenIds({cfg.pad_token_id});
-    const mx::array closed1 = mx::array({true}, {1, 1}, mx::bool_);
-    const mx::array fused0 =
-        engine_.heads().FuseCached(pad_emb, user0, closed1, fusion_kv_cache_);
-    BandedWindowCache fuse_at_1 = fusion_kv_cache_;
-    const mx::array fused1 =
-        engine_.heads().FuseCached(pad_emb, user1, closed1, fusion_kv_cache_);
-    BandedWindowCache fuse_at_2 = fusion_kv_cache_;
-    const mx::array joint_emb = mx::concatenate({fused0, fused1}, 1);
-    res.timing.fusion_ms = ElapsedMs(t_fuse);
-
-    if (preset_.replay_barge_in) {
-      recent_users_.push_back({res.frame_index, user0, true});
-      while (recent_users_.size() > kRecentUserHistoryFrames) {
-        recent_users_.pop_front();
-      }
-    }
-
-    const auto t_bb = std::chrono::steady_clock::now();
-    auto ckpt = engine_.thinker().ForwardWithCheckpoint1(joint_emb, caches_);
-    const mx::array ctrl_arr =
-        engine_.thinker().ControlLogits(ckpt.first_hidden);
-    res.timing.backbone_ms = ElapsedMs(t_bb);
-
-    const auto t_yld = std::chrono::steady_clock::now();
-    const mx::array y_logit = engine_.heads().ReadoutYieldLogitCached(
-        ckpt.first_hidden, encoder_frame, yield_kv_cache_,
-        /*text_frame=*/false, preset_.yield_readout);
-    const mx::array y_prob_arr = mx::sigmoid(y_logit);
-    mx::eval({ctrl_arr, y_prob_arr, ckpt.last_hidden});
-
-    // Save caches_at_2 BEFORE rolling `caches_` back to t=1 for safety!
-    auto caches_at_2 = caches_;
-    engine_.thinker().RollbackToCheckpoint1(caches_,
-                                            std::move(ckpt.gdn_checkpoint1), 2);
-    fusion_kv_cache_ = std::move(fuse_at_1);
-    ++position_count_;
-
-    const float yield_prob = y_prob_arr.item<float>();
-    const int sampled_tok = resolve_closed_control(ctrl_arr, ckpt.first_hidden,
-                                                   /*bias_open=*/bias_open_now);
-    res.timing.yield_ms = ElapsedMs(t_yld);
-    res.sampled_token_id = sampled_tok;
-    res.yield_prob = yield_prob;
-
-    const auto t_burst = std::chrono::steady_clock::now();
-    res.yield_fired = AdvanceYieldDecision(yield_prob, false, false, 0);
-    if (!res.yield_fired && sampled_tok != cfg.im_start_token_id &&
-        sampled_tok != cfg.tool_open_token_id) {
-      spec_next_ = SpecNextFrame{res.frame_index + 1, user1, ckpt.last_hidden,
-                                 std::move(caches_at_2), std::move(fuse_at_2)};
-      FinalizeFrameTransition(res, sampled_tok);
-    } else if (!res.yield_fired && !engine_.header_tail().empty() &&
-               sampled_tok == cfg.im_start_token_id) {
-      RunHeaderAndDecisionBurst(res);
-    } else if (!res.yield_fired && sampled_tok == cfg.tool_open_token_id) {
-      RunToolBurst(res, cfg.tool_open_token_id);
-    } else {
-      FinalizeFrameTransition(res, sampled_tok);
-    }
-    res.timing.burst_ms = ElapsedMs(t_burst);
-    res.timing.total_ms = ElapsedMs(t_total);
-    return res;
-  }
-
-  // Path 2: standard single-frame path (open speaking, replay, inserts).
-  const auto t_fuse = std::chrono::steady_clock::now();
-  std::vector<mx::array> input_blocks;
-
-  // 1) Pending barge-in replay frames (closed slots with pad token + user
-  // audio)
-  if (!pending_replay_users_.empty()) {
-    const mx::array replay_users = mx::concatenate(pending_replay_users_, 1);
-    const int rlen = replay_users.shape(1);
-    const std::vector<int> pads(static_cast<size_t>(rlen), cfg.pad_token_id);
-    const mx::array pad_embs = engine_.thinker().EmbedTokenIds(pads);
-    const mx::array closed = mx::ones({1, rlen}, mx::bool_);
-    input_blocks.push_back(engine_.heads().FuseCached(
-        pad_embs, replay_users, closed, fusion_kv_cache_));
-    pending_replay_users_.clear();
-  }
-
-  // 2) Pending text/tool inserts (open slots with zero user audio)
-  if (!pending_inserts_.empty()) {
-    std::vector<int> flat_ids;
-    for (const auto &m : pending_inserts_) {
-      flat_ids.insert(flat_ids.end(), m.begin(), m.end());
-    }
-    pending_inserts_.clear();
-    const mx::array ins_embs = engine_.thinker().EmbedTokenIds(flat_ids);
-    const mx::array zeros = mx::zeros_like(ins_embs);
-    const mx::array open =
-        mx::zeros({1, static_cast<int>(flat_ids.size())}, mx::bool_);
-    input_blocks.push_back(
-        engine_.heads().FuseCached(ins_embs, zeros, open, fusion_kv_cache_));
-  }
-
-  // 3) Current 80 ms frame slot
-  const int input_tok = previous_token_id_;
-  const bool consumed = yield_consumed_;
-  if (input_tok == cfg.im_start_token_id) {
-    is_open_ = true;
-  }
-  const bool is_closed_slot =
-      (!(is_open_ || consumed)) || (input_tok == cfg.pad_token_id && !consumed);
-  if (input_tok == cfg.im_end_token_id || consumed) {
-    is_open_ = false;
-  }
-  std::vector<mx::array> saved_barge = std::move(pending_barge_frames_);
-  pending_barge_frames_.clear();
-
-  const mx::array user_emb =
-      mx::reshape(engine_.heads().ProjectUser(
-                      mx::reshape(encoder_frame, {1, cfg.encoder_dim})),
-                  {1, 1, cfg.backbone.hidden_size});
-  const mx::array slot_text_emb =
-      consumed ? engine_.heads().ControlEmbedding(kYieldControlSlot)
-               : engine_.thinker().EmbedTokenIds({input_tok});
-  const mx::array closed_flag = mx::array({is_closed_slot}, {1, 1}, mx::bool_);
-  input_blocks.push_back(engine_.heads().FuseCached(
-      slot_text_emb, user_emb, closed_flag, fusion_kv_cache_));
-
-  if (preset_.replay_barge_in) {
-    recent_users_.push_back({res.frame_index, user_emb, is_closed_slot});
-    while (recent_users_.size() > kRecentUserHistoryFrames) {
-      recent_users_.pop_front();
-    }
-    if (consumed && !saved_barge.empty()) {
-      pending_replay_users_ = std::move(saved_barge);
-      pending_replay_users_.push_back(user_emb);
-    }
-  }
-
-  const mx::array step_embeds = input_blocks.size() == 1
-                                    ? input_blocks[0]
-                                    : mx::concatenate(input_blocks, 1);
-  res.timing.fusion_ms = ElapsedMs(t_fuse);
-
-  // Stage 1b: Thinker Backbone forward + exact closed-slot fast lm_head or
-  // full ArgmaxLogits (using custom FusedQ4LmHeadArgmax when 4-bit g=64).
-  const auto t_bb = std::chrono::steady_clock::now();
-  const auto fwd = engine_.thinker().ForwardLast(step_embeds, caches_,
-                                                 /*compute_logits=*/false);
-  position_count_ += step_embeds.shape(1);
-
-  const bool use_closed_fast_lm =
-      !consumed && !is_open_ && !in_header_ && !active_reply_.has_value();
-  const bool apply_pad_bias = !consumed && preset_.start_pad_bias != 0.0f &&
-                              bias_open_now && !is_open_ && !in_header_;
-
-  mx::array sampled_or_ctrl = mx::array(cfg.pad_token_id, mx::int32);
-  if (!consumed) {
-    if (use_closed_fast_lm) {
-      sampled_or_ctrl = engine_.thinker().ControlLogits(fwd.last_hidden);
-    } else {
-      sampled_or_ctrl = engine_.thinker().ArgmaxLogits(
-          fwd.last_hidden, apply_pad_bias ? cfg.pad_token_id : -1,
-          apply_pad_bias ? preset_.start_pad_bias : 0.0f);
-    }
-  }
-  res.timing.backbone_ms = ElapsedMs(t_bb);
-
-  // Stage 1c: CausalAudioYieldHead readout (SINGLE GPU sync per 80 ms frame!)
-  const auto t_yld = std::chrono::steady_clock::now();
-  const mx::array yield_logit = engine_.heads().ReadoutYieldLogitCached(
-      fwd.last_hidden, encoder_frame, yield_kv_cache_,
-      /*text_frame=*/!is_closed_slot, preset_.yield_readout);
-  const mx::array yield_prob_arr = mx::sigmoid(yield_logit);
-
-  mx::eval({sampled_or_ctrl, yield_prob_arr});
-  const float yield_prob = yield_prob_arr.item<float>();
-  int sampled_tok = cfg.pad_token_id;
-  if (!consumed) {
-    if (use_closed_fast_lm) {
-      sampled_tok = resolve_closed_control(sampled_or_ctrl, fwd.last_hidden,
-                                           apply_pad_bias);
-    } else {
-      sampled_tok = sampled_or_ctrl.item<int>();
-    }
-  }
-  res.timing.yield_ms = ElapsedMs(t_yld);
-
-  res.sampled_token_id = sampled_tok;
-  res.yield_prob = yield_prob;
-
-  // Stage 1d: Frame state machine & bursts
-  const auto t_burst = std::chrono::steady_clock::now();
-  int tok = consumed ? cfg.pad_token_id : sampled_tok;
-
-  if (active_reply_.has_value() && active_reply_->text_finished &&
-      !IsTalkerSpeakingFor(active_reply_->reply_id)) {
-    active_reply_.reset();
-  }
-  const bool speaking = IsReplySpeaking();
-  const int user_run =
-      preset_.min_user_speech_frames > 0
-          ? UserSpeechRun(res.frame_index, preset_.min_user_speech_frames)
-          : 0;
-  res.yield_fired =
-      AdvanceYieldDecision(yield_prob, speaking, consumed, user_run);
-  if (res.yield_fired) {
-    FinalizeFrameTransition(res, cfg.pad_token_id);
+  PerceptionOutput heard = engine_.perception().FinalizeBufferedBlock(
+      perception_state_, block, kFrameSamples);
+  heard.mel_ms = std::exchange(fed_mel_ms_, 0.0);
+  heard.encoder_ms = std::exchange(fed_encoder_ms_, 0.0);
+  recent_speech_.push_back(
+      {heard.is_listening_speech, heard.is_talking_over_speech});
+  ++block_count_;
+  if (recent_speech_.size() > kSpeechHistoryBlocks) {
+    recent_speech_.pop_front();
   } else {
-    if (active_reply_.has_value() && !active_reply_->text_finished &&
-        tok != cfg.pad_token_id && tok != cfg.tool_open_token_id) {
-      if (tok == cfg.im_end_token_id) {
-        active_reply_->text_finished = true;
-        res.reply_id = active_reply_->reply_id;
-        res.reply_finished = true;
-        res.reply_done_reason = "eos";
-        res.reply_text =
-            engine_.tokenizer().Decode(active_reply_->token_ids,
-                                       /*skip_special_tokens=*/true);
-        if (!IsTalkerSpeakingFor(active_reply_->reply_id)) {
-          active_reply_.reset();
-        }
-      } else {
-        active_reply_->speech_pending = false;
-        active_reply_->token_ids.push_back(tok);
-        res.reply_id = active_reply_->reply_id;
-        auto [delta, full] = AdvanceReplyText(*active_reply_);
-        res.reply_text_delta = std::move(delta);
-        res.reply_text = std::move(full);
-      }
-    }
-
-    if (!engine_.header_tail().empty() && tok == cfg.im_start_token_id &&
-        !consumed) {
-      RunHeaderAndDecisionBurst(res);
-    } else if (tok == cfg.tool_open_token_id && !consumed) {
-      RunToolBurst(res, cfg.tool_open_token_id);
-    } else {
-      FinalizeFrameTransition(res, tok);
-    }
   }
-
-  if (eos && active_reply_.has_value() && !active_reply_->text_finished) {
-    active_reply_->text_finished = true;
-    res.reply_id = active_reply_->reply_id;
-    res.reply_finished = true;
-    res.reply_done_reason = "session_end";
-    res.reply_text = engine_.tokenizer().Decode(active_reply_->token_ids, true);
-    if (!IsTalkerSpeakingFor(active_reply_->reply_id)) {
-      active_reply_.reset();
-    }
-  }
-
-  res.timing.burst_ms = ElapsedMs(t_burst);
-  res.timing.total_ms = ElapsedMs(t_total);
-  return res;
+  return StepFrame(heard, eos, start);
 }
 
 FrameResult AmphionLiveSession::FinishEos() {
-  const auto t0 = std::chrono::steady_clock::now();
-  const PerceptionOutput perc =
-      engine_.perception().DrainEos(perception_state_);
-  if (perc.encoder_frame.has_value()) {
-    return StepFrameCore(perc, /*eos=*/true, t0);
-  }
+  const auto start = std::chrono::steady_clock::now();
+  recent_speech_.push_back({});
+  ++block_count_;
+  return StepFrame(engine_.perception().DrainEos(perception_state_),
+                   /*eos=*/true, start);
+}
+
+FrameResult
+AmphionLiveSession::StepFrame(const PerceptionOutput &heard, bool eos,
+                              std::chrono::steady_clock::time_point start) {
   FrameResult res;
-  if (active_reply_.has_value() && !active_reply_->text_finished) {
-    active_reply_->text_finished = true;
-    res.reply_id = active_reply_->reply_id;
-    res.reply_finished = true;
-    res.reply_done_reason = "session_end";
-    res.reply_text = engine_.tokenizer().Decode(active_reply_->token_ids, true);
-    if (!IsTalkerSpeakingFor(active_reply_->reply_id)) {
-      active_reply_.reset();
+  res.timing.vad_ms = heard.vad_ms;
+  res.timing.mel_ms = heard.mel_ms;
+  res.timing.encoder_ms = heard.encoder_ms;
+  DropFinishedReply();
+
+  const bool is_idle = !active_reply_.has_value() && !is_open_ &&
+                       !has_yielded_ && pending_replay_users_.empty() &&
+                       pending_inserts_.empty();
+  const int reserve = static_cast<int>(engine_.header_ids().size()) + 4;
+  if (!is_idle || heard.is_listening_speech) {
+    quiet_frame_count_ = 0;
+  } else if (heard.encoder_frame.has_value()) {
+    ++quiet_frame_count_;
+  } else {
+  }
+  if (!heard.encoder_frame.has_value()) {
+    // The encoder has not caught up with the audio yet, or it has ended.
+  } else if (position_count_ + reserve >=
+             engine_.options().max_context_tokens) {
+    res.context_exhausted = true;
+    if (active_reply_.has_value() && !active_reply_->text_finished) {
+      EndReply(res, "max_patches");
+    } else {
+    }
+  } else if (engine_.options().idle_pause &&
+             quiet_frame_count_ > kIdlePauseQuietFrames) {
+    lookahead_.reset();
+    res.idle_paused = true;
+    res.frame_index = frame_index_++;
+  } else {
+    res.has_frame = true;
+    res.frame_index = frame_index_;
+    if (is_idle) {
+      StepQuietSlot(res, *heard.encoder_frame);
+    } else {
+      StepActiveSlot(res, *heard.encoder_frame);
     }
   }
+  if (eos && active_reply_.has_value() && !active_reply_->text_finished) {
+    EndReply(res, "session_end");
+  } else {
+  }
+  DropFinishedReply();
+  res.timing.total_ms = ElapsedMs(start);
   return res;
+}
+
+mx::array
+AmphionLiveSession::UserEmbedding(const mx::array &encoder_frame) const {
+  return mx::reshape(engine_.heads().ProjectUser(mx::reshape(
+                         encoder_frame, {1, engine_.config().encoder_dim})),
+                     {1, 1, engine_.config().backbone.hidden_size});
+}
+
+mx::array AmphionLiveSession::FuseClosedSlots(const mx::array &users) {
+  const int count = users.shape(1);
+  return engine_.heads().FuseCached(
+      engine_.thinker().EmbedTokenIds(
+          std::vector<int>(count, engine_.config().pad_token_id)),
+      users, mx::ones({1, count}, mx::bool_), fusion_cache_);
+}
+
+mx::array AmphionLiveSession::YieldProbability(const mx::array &hidden,
+                                               const mx::array &encoder_frame,
+                                               bool is_text_slot) {
+  return mx::sigmoid(engine_.heads().ReadoutYieldLogitCached(
+      hidden, encoder_frame, yield_cache_, is_text_slot,
+      preset_.yield_readout));
+}
+
+void AmphionLiveSession::RememberUser(int frame_index,
+                                      const mx::array &user_embedding,
+                                      bool was_closed) {
+  if (preset_.replay_barge_in) {
+    recent_users_.push_back({frame_index, user_embedding, was_closed});
+    if (recent_users_.size() > kUserHistoryFrames) {
+      recent_users_.pop_front();
+    } else {
+    }
+  } else {
+  }
+}
+
+// A quiet slot acts only on a reply or tool call start. Where pad clearly beats
+// both, that is known from three rows of the output projection; otherwise all
+// of it decides, since the token could be any other.
+int AmphionLiveSession::QuietSlotToken(const mx::array &control_logits,
+                                       const mx::array &hidden,
+                                       float pad_bias) const {
+  const float *logits = control_logits.data<float>();
+  const float pad = logits[0] + pad_bias;
+  // Three rows can round differently from the whole matrix.
+  const float margin = std::max(1e-3f, std::abs(pad) * 0.02f);
+  const int pad_token = engine_.config().pad_token_id;
+  if (pad > std::max(logits[1], logits[2]) + margin) {
+    return pad_token;
+  } else {
+    return engine_.thinker().NextToken(hidden, pad_token, pad_bias).item<int>();
+  }
+}
+
+void AmphionLiveSession::StepQuietSlot(FrameResult &res,
+                                       const mx::array &encoder_frame) {
+  const AmphionLiveConfig &config = engine_.config();
+  const ThinkerModel &thinker = engine_.thinker();
+  const float pad_bias =
+      IsBiasOpen(res.frame_index) ? preset_.start_pad_bias : 0.0f;
+  auto stage = std::chrono::steady_clock::now();
+  const auto stage_ms = [&stage] {
+    const double elapsed = ElapsedMs(stage);
+    stage = std::chrono::steady_clock::now();
+    return elapsed;
+  };
+
+  // Two slots cost the Thinker little more than one, so with this slot runs
+  // what is likely to follow: a reply's header once the user has stopped
+  // speaking, or else the next block, when its encoder frame is here already.
+  std::optional<LookaheadSlot> ready = std::exchange(lookahead_, std::nullopt);
+  std::optional<ThinkerSpeculation> speculation;
+  std::optional<mx::array> next_user;
+  BandedWindowCache fusion_after_slot;
+  mx::array hidden = encoder_frame;
+  bool ran_header = false;
+  if (ready.has_value() && ready->frame_index == res.frame_index) {
+    caches_ = std::move(ready->caches);
+    fusion_cache_ = std::move(ready->fusion_cache);
+    hidden = ready->hidden;
+    RememberUser(res.frame_index, ready->user_embedding, true);
+  } else {
+    ready.reset();
+    const mx::array user = UserEmbedding(encoder_frame);
+    RememberUser(res.frame_index, user, true);
+    std::vector<mx::array> slots = {FuseClosedSlots(user)};
+    fusion_after_slot = fusion_cache_;
+    if (ExpectsReply(res.frame_index)) {
+      slots.push_back(engine_.heads().FuseOpenTextCached(
+          thinker.EmbedTokenIds(engine_.header_ids()), fusion_cache_));
+      ran_header = true;
+    } else if (!perception_state_.ready_frames.empty()) {
+      next_user = UserEmbedding(perception_state_.ready_frames.front());
+      slots.push_back(FuseClosedSlots(*next_user));
+    } else {
+    }
+    res.timing.fusion_ms = stage_ms();
+    if (slots.size() > 1) {
+      speculation =
+          thinker.ForwardSpeculative(mx::concatenate(slots, 1), caches_);
+      hidden = speculation->first_hidden;
+    } else {
+      hidden = thinker.ForwardLast(slots[0], caches_);
+    }
+    res.timing.backbone_ms = stage_ms();
+  }
+
+  const mx::array control = thinker.ControlLogits(hidden);
+  const mx::array probability =
+      YieldProbability(hidden, encoder_frame, /*is_text_slot=*/false);
+  std::vector<mx::array> evaluated = {control, probability};
+  if (speculation.has_value()) {
+    evaluated.push_back(speculation->last_hidden);
+  } else {
+  }
+  mx::eval(evaluated);
+  res.yield_prob = probability.item<float>();
+  const int token = QuietSlotToken(control, hidden, pad_bias);
+  res.sampled_token_id = token;
+  res.timing.yield_ms = stage_ms();
+
+  ++position_count_;
+  if (ran_header && token == config.im_start_token_id) {
+    position_count_ += static_cast<int>(engine_.header_ids().size());
+    is_open_ = true;
+    ActOnFirstReplyToken(res, FirstReplyToken(speculation->last_hidden));
+  } else {
+    if (next_user.has_value() && token != config.im_start_token_id &&
+        token != config.tool_open_token_id) {
+      lookahead_ =
+          LookaheadSlot{res.frame_index + 1, *next_user,
+                        speculation->last_hidden, caches_, fusion_cache_};
+    } else {
+    }
+    if (speculation.has_value()) {
+      thinker.RollbackToFirst(*speculation, caches_);
+      fusion_cache_ = std::move(fusion_after_slot);
+    } else {
+    }
+    ActOnToken(res, token);
+  }
+  res.timing.burst_ms = stage_ms();
+}
+
+void AmphionLiveSession::StepActiveSlot(FrameResult &res,
+                                        const mx::array &encoder_frame) {
+  const AmphionLiveConfig &config = engine_.config();
+  const ThinkerModel &thinker = engine_.thinker();
+  lookahead_.reset();
+  const bool is_bias_open = IsBiasOpen(res.frame_index);
+  auto stage = std::chrono::steady_clock::now();
+  const auto stage_ms = [&stage] {
+    const double elapsed = ElapsedMs(stage);
+    stage = std::chrono::steady_clock::now();
+    return elapsed;
+  };
+
+  std::vector<mx::array> slots;
+  if (!pending_replay_users_.empty()) {
+    slots.push_back(FuseClosedSlots(
+        mx::concatenate(std::exchange(pending_replay_users_, {}), 1)));
+  } else {
+  }
+  if (!pending_inserts_.empty()) {
+    std::vector<int> ids;
+    for (const std::vector<int> &message :
+         std::exchange(pending_inserts_, {})) {
+      ids.insert(ids.end(), message.begin(), message.end());
+    }
+    slots.push_back(engine_.heads().FuseOpenTextCached(
+        thinker.EmbedTokenIds(ids), fusion_cache_));
+  } else {
+  }
+
+  // This block's slot. After a yield it carries the yield control embedding
+  // and closes the reply's message.
+  const bool has_yielded = std::exchange(has_yielded_, false);
+  const int input_token = previous_token_id_;
+  is_open_ = is_open_ || input_token == config.im_start_token_id;
+  const bool is_closed_slot =
+      !has_yielded && (!is_open_ || input_token == config.pad_token_id);
+  if (has_yielded || input_token == config.im_end_token_id) {
+    is_open_ = false;
+  } else {
+  }
+  const mx::array user = UserEmbedding(encoder_frame);
+  slots.push_back(engine_.heads().FuseCached(
+      has_yielded ? engine_.heads().ControlEmbedding(kYieldControlSlot)
+                  : thinker.EmbedTokenIds({input_token}),
+      user, mx::array({is_closed_slot}, {1, 1}, mx::bool_), fusion_cache_));
+  RememberUser(res.frame_index, user, is_closed_slot);
+  if (!pending_barge_frames_.empty()) {
+    pending_replay_users_ = std::exchange(pending_barge_frames_, {});
+    pending_replay_users_.push_back(user);
+  } else {
+  }
+  const mx::array inputs = mx::concatenate(slots, 1);
+  res.timing.fusion_ms = stage_ms();
+
+  const mx::array hidden = thinker.ForwardLast(inputs, caches_);
+  position_count_ += inputs.shape(1);
+  const bool is_pad_biased = is_bias_open && !is_open_;
+  const mx::array sampled = thinker.NextToken(
+      hidden, is_pad_biased ? config.pad_token_id : -1, preset_.start_pad_bias);
+  res.timing.backbone_ms = stage_ms();
+  const mx::array probability =
+      YieldProbability(hidden, encoder_frame, !is_closed_slot);
+  mx::eval(sampled, probability);
+  res.yield_prob = probability.item<float>();
+  // The slot after a yield is always silent.
+  const int token = has_yielded ? config.pad_token_id : sampled.item<int>();
+  res.sampled_token_id = token;
+  res.timing.yield_ms = stage_ms();
+
+  DropFinishedReply();
+  if (has_yielded || !IsReplySpeaking()) {
+    ClearYieldDecision();
+  } else {
+    res.yield_fired = AdvanceYieldDecision(
+        res.yield_prob,
+        UserSpeechRun(res.frame_index, preset_.min_user_speech_frames));
+  }
+  if (res.yield_fired) {
+    pending_barge_frames_ = CollectBargeFrames(res.frame_index);
+    EndReply(res, "yield");
+    active_reply_.reset();
+    ClearTalkerSpeaking();
+    FinishSlot(config.pad_token_id);
+    has_yielded_ = true;
+  } else {
+    ActOnToken(res, token);
+  }
+  res.timing.burst_ms = stage_ms();
 }
 
 } // namespace amphionlive
