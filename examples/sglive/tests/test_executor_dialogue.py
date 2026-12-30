@@ -259,6 +259,7 @@ def test_repeating_a_no_action_sent_claim_is_not_accepted(
             monkeypatch,
             [f"done {answer}\n", f"done {answer}\n"],
         )
+        agent.chinese = True
         agent.may_act.set()
         expected = "本次没有执行任何操作。" + answer
         assert await agent.run(task) == answer
@@ -286,6 +287,7 @@ def test_true_status_answers_still_reach_the_user(
     agent, prompts, closed = line_executor(
         monkeypatch, [f"done {answer}\n", f"done {answer}\n"]
     )
+    agent.chinese = not task.isascii()
     agent.may_act.set()
     expected = (
         "本次没有执行任何操作。" + answer
@@ -311,6 +313,66 @@ def test_repeating_a_sent_claim_in_english_uses_an_english_prefix(
     assert asyncio.run(agent.run("Send the report")) == answer
     events = [call.args[0] for call in agent.emit.await_args_list]
     assert events[-1]["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "task",
+    ["Send José the report", "Send the report, I’m running late"],
+)
+def test_an_accent_or_a_curly_apostrophe_keeps_the_english_prefix(
+    monkeypatch: pytest.MonkeyPatch, task: str
+) -> None:
+    """A request with a letter outside ASCII and no Chinese got the Chinese prefix."""
+    answer = "Sent the report."
+    agent, prompts, closed = line_executor(
+        monkeypatch, [f"done {answer}\n", f"done {answer}\n"]
+    )
+    agent.may_act.set()
+    assert asyncio.run(agent.run(task)) == answer
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert events[-1]["answer"] == "No action was performed for this request. " + answer
+
+
+@pytest.mark.parametrize(
+    "chinese,task,note,retry_note",
+    [
+        (
+            False,
+            'Session so far:\nUser: "回复这封信，说明天见"\nThe user now says: "Send the report"',
+            "No action was performed for this request. ",
+            "Trying a different approach (1/2)",
+        ),
+        (
+            True,
+            'Session so far:\nUser: "Open the inbox"\nThe user now says: "把报告发出去"',
+            "本次没有执行任何操作。",
+            "换个办法再试（1/2）",
+        ),
+    ],
+)
+def test_notes_are_in_the_language_the_session_gives(
+    monkeypatch: pytest.MonkeyPatch,
+    chinese: bool,
+    task: str,
+    note: str,
+    retry_note: str,
+) -> None:
+    """An earlier request of the session in Chinese made the notes of an English request Chinese."""
+    answer = "Sent the report."
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        ["cannot There is no Send button.\n", f"done {answer}\n", f"done {answer}\n"],
+    )
+    agent.chinese = chinese
+    agent.may_act.set()
+    assert asyncio.run(agent.run(task)) == answer
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert {
+        "type": "assistant_message",
+        "kind": "progress",
+        "text": retry_note,
+    } in events
+    assert events[-1]["answer"] == note + answer
 
 
 def chat_screen(
@@ -1776,6 +1838,7 @@ def test_retry_progress_and_failure_are_visible_and_spoken(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     agent, prompts, closed = line_executor(monkeypatch, ["cannot 找不到按钮"] * 3)
+    agent.chinese = True
     agent.may_act.set()
 
     assert asyncio.run(agent.run("继续")) is None
@@ -1810,6 +1873,7 @@ def test_retry_prompt_says_to_say_not_found_instead_of_substituting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     agent, prompts, closed = line_executor(monkeypatch, ["cannot 找不到按钮"] * 3)
+    agent.chinese = True
     agent.may_act.set()
 
     assert asyncio.run(agent.run("继续")) is None
