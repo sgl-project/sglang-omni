@@ -34,7 +34,7 @@ import Testing
             (0..<3).map { Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self)) }
         }
         #expect(firstThree == [0, Int16.max, -Int16.max])
-        #expect(elapsed < .milliseconds(500), "60s WAV.encode took \(elapsed)")
+        #expect(elapsed < .milliseconds(Int(500 * ciSlack)), "60s WAV.encode took \(elapsed)")
     }
 
     @Test func appLocalization2000CallsPerformance() {

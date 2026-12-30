@@ -1,3 +1,6 @@
+#if canImport(Accelerate)
+import Accelerate
+#endif
 import Foundation
 
 /// A finished recording: 16 kHz mono samples, written as a WAV file for
@@ -59,12 +62,33 @@ public enum WAV {
             storeU8(0x64, at: 36); storeU8(0x61, at: 37); storeU8(0x74, at: 38); storeU8(0x61, at: 39)
             storeU32(UInt32(dataBytes), at: 40)
 
-            let scale = Float(Int16.max)
+            var scale = Float(Int16.max)
             samples.withUnsafeBufferPointer { src in
+                guard let srcBase = src.baseAddress, !src.isEmpty else { return }
+                #if canImport(Accelerate) && _endian(little)
+                var lo: Float = -1
+                var hi: Float = 1
+                let chunkSize = 4_096
+                var scratch = [Float](repeating: 0, count: min(chunkSize, src.count))
+                guard let dstBase = raw.baseAddress?.advanced(by: 44).assumingMemoryBound(to: Int16.self) else { return }
+                scratch.withUnsafeMutableBufferPointer { buf in
+                    guard let work = buf.baseAddress else { return }
+                    var offset = 0
+                    while offset < src.count {
+                        let count = min(chunkSize, src.count - offset)
+                        let n = vDSP_Length(count)
+                        vDSP_vclip(srcBase.advanced(by: offset), 1, &lo, &hi, work, 1, n)
+                        vDSP_vsmul(work, 1, &scale, work, 1, n)
+                        vDSP_vfixr16(work, 1, dstBase.advanced(by: offset), 1, n)
+                        offset += count
+                    }
+                }
+                #else
                 for i in 0..<src.count {
-                    let sample = Int16((max(-1, min(1, src[i])) * scale).rounded()).littleEndian
+                    let sample = Int16((max(-1, min(1, srcBase[i])) * scale).rounded()).littleEndian
                     raw.storeBytes(of: sample, toByteOffset: 44 &+ (i &* 2), as: Int16.self)
                 }
+                #endif
             }
         }
         return out
