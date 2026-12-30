@@ -40,7 +40,7 @@ func buildSGLivePageViewState(translator *i18n.Translator, set settingsSGLiveVie
 		Key: set.Key, KeysNote: set.KeysNote, KeyProblems: set.Problems, KeysDo: set.KeysDo,
 		StopKey: set.StopKey, StopKeys: set.StopKeys, StopProblems: set.StopProblems, Model: set.Model,
 		Examples: []string{
-			translator.T("“Open Safari and look up the weather in Paris.”"),
+			i18n.PlatformFor(translator, "“Open Safari and look up the weather in Paris.”", "“Open Edge and look up the weather in Paris.”"),
 			translator.T("“Create a note with three ideas for dinner.”"),
 			translator.T("“Open the newest PDF in my Downloads folder.”"),
 		},

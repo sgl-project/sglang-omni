@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -34,9 +35,11 @@ type taskFolderScan struct {
 
 func scanTaskFolder(dir string) *taskFolderScan {
 	before := &taskFolderScan{path: filepath.Clean(dir)}
-	if path, err := filepath.EvalSymlinks(dir); err == nil {
+	if path, err := foldersnap.RealPath(dir); err == nil {
 		before.path = path
-		before.root, _ = os.Stat(path)
+		if root, err := os.Stat(path); err == nil {
+			before.root = foldersnap.KeepIdentity(root)
+		}
 		if before.root != nil && before.root.IsDir() {
 			before.files, _ = foldersnap.Look(path, taskFilesMost)
 		}
@@ -199,10 +202,10 @@ func undoTargets(dir, resolved string, steps []harness.Step, files []foldersnap.
 		if !step.Done || step.Failed || step.Denied {
 			continue
 		}
-		switch step.Tool {
-		case "bash", "apply_patch":
+		switch {
+		case harness.ShellTool(step.Tool) || step.Tool == "apply_patch":
 			return files
-		case "write", "edit":
+		case step.Tool == "write" || step.Tool == "edit":
 			var arg struct {
 				Path string `json:"file_path"`
 			}
@@ -237,7 +240,7 @@ func taskFinderOnly(root string, files []foldersnap.Change) map[string]bool {
 			continue
 		}
 		full := filepath.Join(root, filepath.FromSlash(path))
-		resolved, err := filepath.EvalSymlinks(full)
+		resolved, err := foldersnap.RealPath(full)
 		info, statErr := os.Lstat(full)
 		if err != nil || statErr != nil || resolved != full || !taskOpenable(path, info) {
 			hidden[path] = true
@@ -247,7 +250,22 @@ func taskFinderOnly(root string, files []foldersnap.Change) map[string]bool {
 }
 
 func taskOpenable(path string, info os.FileInfo) bool {
-	return info.Mode().IsRegular() && info.Mode().Perm()&0111 == 0 && !strings.EqualFold(filepath.Ext(path), ".command")
+	return info.Mode().IsRegular() && info.Mode().Perm()&0111 == 0 && !strings.EqualFold(filepath.Ext(path), ".command") && !windowsRuns(path)
+}
+
+// windowsRuns reports a file that Windows runs when it is opened, rather
+// than showing it: a program, a script or a shortcut to one. Its mode has no
+// bit that says so.
+func windowsRuns(path string) bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".msi", ".msp",
+		".scr", ".pif", ".cpl", ".hta", ".lnk", ".url", ".reg", ".inf", ".application", ".appref-ms", ".msc", ".jar", ".appx", ".msix":
+		return true
+	}
+	return false
 }
 
 var openTaskDocument = mygo.Shell.OpenPath
@@ -276,8 +294,8 @@ func (a *app) openTaskFile(id, path string) {
 	dir := item.dir
 	a.async(func() {
 		full := filepath.Join(dir, filepath.FromSlash(path))
-		root, rootErr := filepath.EvalSymlinks(dir)
-		resolved, err := filepath.EvalSymlinks(full)
+		root, rootErr := foldersnap.RealPath(dir)
+		resolved, err := foldersnap.RealPath(full)
 		info, statErr := os.Lstat(full)
 		a.post(func() {
 			if a.task(id) != item {

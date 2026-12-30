@@ -1,0 +1,18 @@
+# The helper protocol's requests (internal/helper/proto.Requests) that the
+# Windows helper does not implement (helper-windows implementedMethods), and
+# what a Windows user misses without each. internal/archtest's
+# TestWindowsHelperParity holds the two to this file:
+#
+# - A request added to the protocol for the Mac helper fails the test until
+#   helper-windows implements it or it is listed here with what Windows lacks.
+# - A request helper-windows comes to implement leaves this file.
+#
+# One request per line: the method, two spaces or more, what is missing.
+screen.window  Settings -> Permissions has no Screen Recording row (canScreen). The session's own window capture is a disabled legacy hook.
+screen.look  SGLive desktop tasks cannot see the display or the controls of the window in front.
+screen.watch  SGLive desktop tasks are not told when the user clicks, types or scrolls while they act.
+screen.follow  Keys and buttons SGLive's gateway holds down are not noted, so they are not released for it when it ends.
+screen.target  SGLive desktop tasks cannot tell what an action on a control would press.
+screen.act  SGLive desktop tasks cannot press controls on the screen.
+speech.recognize  The System dictation speech model (Apple's on-device recognizer) is not offered. Windows has no on-device recognizer to put behind it (checked 12-29 on Windows 11, zh-CN): Windows.Media.SpeechRecognition listens only to the microphone and dictates in Microsoft's cloud; OneCore SAPI's DNN engine takes a stream but has no dictation model (LoadDictation and a CFG dictation rule fail with SPERR_NOT_FOUND 0x8004503A); desktop SAPI 8.0 dictates from a stream but garbles it ("我们用 Omni。" came back as "蹦一厂里"). Local speech models do the job instead.
+speech.audio  The System dictation speech model is not offered (speech.recognize's audio; why: speech.recognize).

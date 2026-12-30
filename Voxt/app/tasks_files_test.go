@@ -4,11 +4,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
 // folderOf writes files (name to text) into the tasks folder of a.
@@ -99,18 +101,23 @@ func TestTasksFiles(t *testing.T) {
 		t.Fatal(copied)
 	}
 	openMenu(t, tt, "old-name.txt")
-	choose(t, tt, "Show in Finder")
+	choose(t, tt, i18n.Platform("Show in Finder", "Show in File Explorer"))
 	a.openTaskFile(item.id, "../elsewhere.txt")
 	a.openTaskFile(item.id, "old-name.txt")
 	if err := os.Chmod(filepath.Join(dir, "edit.txt"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	a.openTaskFile(item.id, "edit.txt")
-	if len(opened) != 2 {
+	// A mode makes no file a program on Windows (its name does: TestTaskProgramsFinderOnly).
+	launches, revealed := 2, []string{versions, filepath.Join(dir, "new-name.txt"), filepath.Join(dir, "edit.txt")}
+	if runtime.GOOS == "windows" {
+		launches, revealed = 3, revealed[:2]
+	}
+	if len(opened) != launches {
 		t.Fatalf("unexpected launches %v", opened)
 	}
 	a.showTaskFile(item.id, "../elsewhere.txt") // not in its folder: nothing
-	if !slices.Equal(shown, []string{versions, filepath.Join(dir, "new-name.txt"), filepath.Join(dir, "edit.txt")}) {
+	if !slices.Equal(shown, revealed) {
 		t.Errorf("shown in Finder: %q", shown)
 	}
 
@@ -212,7 +219,7 @@ func TestTasksConcurrentFiles(t *testing.T) {
 			switch kind {
 			case "alias":
 				link := filepath.Join(t.TempDir(), "work")
-				if err := os.Symlink(dir, link); err != nil {
+				if err := dirLink(dir, link); err != nil {
 					t.Fatal(err)
 				}
 				a.prefs.Features.TaskDir = link
@@ -280,7 +287,7 @@ func TestTaskFolderIdentityChanged(t *testing.T) {
 			root := t.TempDir()
 			selected := filepath.Join(root, "selected")
 			if kind == "alias retargeted" {
-				must(os.Symlink(t.TempDir(), selected))
+				must(dirLink(t.TempDir(), selected))
 			} else {
 				must(os.Mkdir(selected, 0700))
 			}
@@ -292,7 +299,7 @@ func TestTaskFolderIdentityChanged(t *testing.T) {
 			change(a, item, func(s *harness.Snapshot) { s.Steps = []harness.Step{{Tool: "read", Done: true}} })
 			must(os.Rename(selected, filepath.Join(root, "old")))
 			if kind == "alias retargeted" {
-				must(os.Symlink(t.TempDir(), selected))
+				must(dirLink(t.TempDir(), selected))
 			} else {
 				must(os.Mkdir(selected, 0700))
 			}
@@ -312,7 +319,7 @@ func TestTaskFolderAliasChanges(t *testing.T) {
 	a, tt, _ := newTasksApp(t)
 	dir := t.TempDir()
 	link := filepath.Join(t.TempDir(), "work")
-	if err := os.Symlink(dir, link); err != nil {
+	if err := dirLink(dir, link); err != nil {
 		t.Fatal(err)
 	}
 	a.prefs.Features.TaskDir = link
@@ -327,9 +334,16 @@ func TestTaskFolderAliasChanges(t *testing.T) {
 func TestTaskProgramsFinderOnly(t *testing.T) {
 	a, tt, _ := newTasksApp(t)
 	item := send(t, a, tt, "create programs")
-	dir := folderOf(t, a, map[string]string{"binary": "binary", "script": "#!/bin/sh\nexit 0\n", "job.command": "test"})
+	programs := map[string]string{"binary": "binary", "script": "#!/bin/sh\nexit 0\n", "job.command": "test"}
+	names := []string{"binary", "script", "job.command"}
+	if runtime.GOOS == "windows" {
+		// What Windows runs when it is opened: its name says so.
+		programs = map[string]string{"tool.exe": "MZ", "run.bat": "@echo off", "job.ps1": "exit 0", "open.lnk": "x"}
+		names = []string{"tool.exe", "run.bat", "job.ps1", "open.lnk"}
+	}
+	dir := folderOf(t, a, programs)
 	for _, name := range []string{"binary", "script"} {
-		if err := os.Chmod(filepath.Join(dir, name), 0700); err != nil {
+		if err := os.Chmod(filepath.Join(dir, name), 0700); err != nil && runtime.GOOS != "windows" {
 			t.Fatal(err)
 		}
 	}
@@ -338,8 +352,8 @@ func TestTaskProgramsFinderOnly(t *testing.T) {
 	if has(tt, "Run file") {
 		t.Fatal("task program is runnable")
 	}
-	for _, name := range []string{"binary", "script", "job.command"} {
-		if got := openMenu(t, tt, name); !slices.Equal(got, []string{"Show in Finder", "-", "Copy path", "Copy file name"}) {
+	for _, name := range names {
+		if got := openMenu(t, tt, name); !slices.Equal(got, []string{i18n.Platform("Show in Finder", "Show in File Explorer"), "-", "Copy path", "Copy file name"}) {
 			t.Errorf("%s menu %q", name, got)
 		}
 	}

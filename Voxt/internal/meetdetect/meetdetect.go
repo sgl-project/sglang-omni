@@ -47,6 +47,32 @@ var native = []struct{ bundle, app string }{
 	{"com.hnc.Discord", Discord},
 	{"Cisco-Systems.Spark", Webex},
 	{"com.webex.meetingmanager", Webex},
+	// Windows names an app by its program (WindowsKey).
+	{"zoom", Zoom},
+	{"ms-teams", Teams},
+	{"teams", Teams},
+	{"wemeetapp", Tencent},
+	{"feishu", Feishu},
+	{"lark", Feishu},
+	{"dingtalk", DingTalk},
+	{"wxwork", WeCom},
+	{"slack", Slack},
+	{"discord", Discord},
+	{"ciscocollabhost", Webex},
+	{"webex", Webex},
+	{"atmgr", Webex},
+}
+
+// WindowsKey is the id a Windows app is known by here: a meeting app's
+// program (ms-teams for ms-teams.exe), as proto.Program names it. Any other
+// app keeps its id.
+func WindowsKey(id, program string) string {
+	for _, n := range native {
+		if program != "" && n.bundle == program {
+			return program
+		}
+	}
+	return id
 }
 
 // web are the hosts of meetings held in a browser (the host itself or a

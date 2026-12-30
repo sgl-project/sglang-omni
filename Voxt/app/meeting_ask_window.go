@@ -48,7 +48,11 @@ func (a *app) syncMeetingAsk() {
 		a.ask.win = mygo.NewWindow(opts)
 	}
 	blur := floatingVibrancyStyle(meetingCardRadius, a.prefs.Overlay.Dark)
-	blur.Bottom = float64(frame.Height - layout.Pad - meetingAskFaceH) // the menu draws its own
+	if meetingAskAtBottom { // the menu draws its own, over the face or under it
+		blur.Top = float64(frame.Height - layout.Pad - meetingAskFaceH)
+	} else {
+		blur.Bottom = float64(frame.Height - layout.Pad - meetingAskFaceH)
+	}
 	a.ask.win.SetContentBounds(frame)
 	a.ask.win.SetVibrancyStyle(blur)
 	// As the meeting's overlay: a card that names the meeting is not for

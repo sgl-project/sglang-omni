@@ -59,9 +59,9 @@ type taskExample struct{ Text, Change string }
 func taskExampleList(translator *i18n.Translator) []taskExample {
 	return []taskExample{
 		{translator.T("Look up this week's weather in Beijing"), translator.T("Beijing")},
-		{translator.T("How much free disk space does this Mac have?"), ""},
+		{i18n.PlatformFor(translator, "How much free disk space does this Mac have?", "How much free disk space does this PC have?"), ""},
 		{translator.T("Write a packing list for a three-day trip and save it as a file"), translator.T("three-day trip")},
-		{translator.T("Which five apps in my Applications folder take the most space?"), ""},
+		{i18n.PlatformFor(translator, "Which five apps in my Applications folder take the most space?", "Which five apps in my Program Files folder take the most space?"), ""},
 	}
 }
 
@@ -131,6 +131,9 @@ func taskDesktopProblem(translator *i18n.Translator, err error) *taskFixViewStat
 	case harness.ErrDesktopOld:
 		return &taskFixViewState{Text: translator.T("Update DeepSeek Harness to %s to use tasks.", harness.DesktopVersion), Button: translator.T("Update Harness"), Action: taskFixUpdate, Warn: true, Progress: -1}
 	case harness.ErrDesktopUnknown:
+		if !taskPrivateCopies {
+			return &taskFixViewState{Text: translator.T("Voxt does not know this version of DeepSeek Harness. Install DeepSeek Harness %s from DeepSeek.", harness.DesktopVersion), Warn: true, Progress: -1}
+		}
 		return &taskFixViewState{Text: translator.T("Keep your version of DeepSeek Harness and install %s for Voxt only (%d MB).", harness.DesktopVersion, (harness.DownloadSize+500_000)/1_000_000), Button: translator.T("Install for Voxt"), Action: taskFixCompatible, Warn: true, Progress: -1}
 	case harness.ErrDesktopInvalid:
 		text = translator.T("Voxt could not verify DeepSeek Harness. Reinstall it from DeepSeek.")
@@ -174,7 +177,7 @@ func taskSetupBlock(translator *i18n.Translator, setup taskSetup) taskFixViewSta
 	case setup.err == errSetupDisk:
 		return taskFixViewState{Text: translator.T("DeepSeek Harness needs about %d MB of free disk.", harness.InstallSpace>>20), Button: translator.T("Free up space"), Action: taskFixStorage, Warn: true, Progress: -1}
 	case errors.Is(setup.err, harness.ErrUnsupported):
-		return taskFixViewState{Text: translator.T("DeepSeek Harness does not run on this Mac."), Warn: true, Progress: -1}
+		return taskFixViewState{Text: i18n.PlatformFor(translator, "DeepSeek Harness does not run on this Mac.", "DeepSeek Harness does not run on this PC."), Warn: true, Progress: -1}
 	case setup.err != nil:
 		return taskFixViewState{Text: translator.T("Could not set up DeepSeek Harness."), Button: retry, Action: action, Warn: true, Detail: setup.err.Error(), Progress: -1}
 	}

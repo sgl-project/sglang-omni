@@ -3,7 +3,7 @@ import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs, { lstat, mkdtemp, realpath, rm, symlink, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import test from 'node:test';
 
 import { acquireProfile } from './browser-profile.mjs';
@@ -11,14 +11,19 @@ import { launch } from './browser.mjs';
 
 const gmail = 'https://mail.google.com';
 const labels = { site: 'Site', active: 'Active', paused: 'Paused', outside: 'Outside' };
+const windows = process.platform === 'win32';
+const browserRoot = windows ? join('AppData', 'Local', 'Voxt', 'TaskBrowser') : join('Library', 'Application Support', 'Voxt', 'TaskBrowser');
 
 async function tempHome(t) {
-    const original = process.env.HOME;
+    const original = process.env.HOME, profile = process.env.USERPROFILE;
     const home = await realpath(await mkdtemp(join(tmpdir(), 'voxt-profile-test-')));
     process.env.HOME = home;
+    process.env.USERPROFILE = home; // os.homedir on Windows
     t.after(async () => {
         if (original === undefined) delete process.env.HOME;
         else process.env.HOME = original;
+        if (profile === undefined) delete process.env.USERPROFILE;
+        else process.env.USERPROFILE = profile;
         await rm(home, { recursive: true, force: true, maxRetries: 3 });
     });
     return home;
@@ -30,8 +35,8 @@ test('mailbox profiles are private, exclusive, host-scoped and separate from dis
         await assert.rejects(acquireProfile(origin), /approved site/);
     }
     const profile = await acquireProfile(gmail);
-    assert.equal(profile.dir, join(home, 'Library/Application Support/Voxt/TaskBrowser/mail.google.com'));
-    assert.equal((await lstat(profile.dir)).mode & 0o777, 0o700);
+    assert.equal(profile.dir, join(home, browserRoot, 'mail.google.com'));
+    if (!windows) assert.equal((await lstat(profile.dir)).mode & 0o777, 0o700);
     await writeFile(join(profile.dir, 'test'), 'fixture');
     await assert.rejects(acquireProfile(gmail), /busy/);
     const other = await acquireProfile('https://outlook.live.com');
@@ -45,7 +50,7 @@ test('mailbox profiles are private, exclusive, host-scoped and separate from dis
     const second = await acquireProfile(gmail);
     assert.equal(await readFile(join(second.dir, 'test'), 'utf8'), 'fixture');
     await second.release();
-    await symlink(home, join(profile.dir, '..', 'outlook.office.com'));
+    await symlink(home, join(profile.dir, '..', 'outlook.office.com'), 'junction'); // a link Windows users can make
     await assert.rejects(acquireProfile('https://outlook.office.com'), /Unsafe/);
 });
 
@@ -65,7 +70,7 @@ test('only an opted-in visible mailbox keeps its profile, and close waits for th
     ]) {
         const browser = await launch(visible, config, origin && { id: 'once:1', hosts: [new URL(origin).hostname] });
         const dir = args.find(arg => arg.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
-        assert.ok(dir.startsWith(join(home, 'Library/Application Support/Voxt/TaskBrowser') + '/'));
+        assert.ok(dir.startsWith(join(home, browserRoot) + sep));
         assert.ok(args.includes('--disk-cache-dir=' + join(dir, 'cache')));
         assert.equal(args.includes('--incognito'), !keep);
         assert.equal(args.includes('--headless=new'), !visible);

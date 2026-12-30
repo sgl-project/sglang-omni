@@ -66,6 +66,7 @@ type helperServer struct {
 	automation  *automationThread
 	hotkeys     *windowsHotkeys
 	outputAudio *windowsOutput
+	mic         *micWatch
 
 	frontMu    sync.RWMutex
 	frontCache proto.App
@@ -89,15 +90,19 @@ func implementedMethods() []string {
 		proto.MethodCaptureSystem,
 		proto.MethodHotkeyConfigure,
 		proto.MethodHotkeyStatus,
+		proto.MethodHotkeyPause,
 		proto.MethodHotkeyRecord,
 		proto.MethodHotkeyCancelRecord,
+		proto.MethodMicWatch,
 		proto.MethodOutputWatch,
 		proto.MethodOutputMute,
 		proto.MethodOutputRelease,
 		proto.MethodOutputRecover,
+		proto.MethodOutputPlaying,
 		proto.MethodTextFocus,
 		proto.MethodTextSelection,
 		proto.MethodTextPaste,
+		proto.MethodTextWaitForRestore,
 		proto.MethodClipboardImage,
 		proto.MethodTextRead,
 	}
@@ -124,6 +129,7 @@ func runHelper() error {
 	defer automation.close()
 	server.hotkeys = newWindowsHotkeys(server)
 	server.outputAudio = newWindowsOutput(server)
+	server.mic = newMicWatch(server)
 	defer server.outputAudio.close()
 
 	messages := make(chan proto.Message)
@@ -288,9 +294,21 @@ func (server *helperServer) serve(message proto.Message) {
 	case proto.MethodHotkeyCancelRecord:
 		server.hotkeys.cancelRecord()
 		server.result(message.ID, proto.Empty{})
+	case proto.MethodHotkeyPause:
+		var params proto.HotkeyPauseParams
+		if err := message.DecodeParams(&params); err != nil {
+			server.fail(message.ID, proto.CodeBadRequest, "Bad params: %v", err)
+			return
+		}
+		server.hotkeys.pause(params)
+		server.result(message.ID, proto.Empty{})
+	case proto.MethodMicWatch:
+		server.serveMicWatch(message)
 	case proto.MethodOutputWatch, proto.MethodOutputMute, proto.MethodOutputRelease, proto.MethodOutputRecover:
 		server.serveOutput(message)
-	case proto.MethodTextFocus, proto.MethodTextSelection, proto.MethodTextPaste, proto.MethodTextRead:
+	case proto.MethodOutputPlaying:
+		server.result(message.ID, othersPlayingNow())
+	case proto.MethodTextFocus, proto.MethodTextSelection, proto.MethodTextPaste, proto.MethodTextRead, proto.MethodTextWaitForRestore:
 		server.serveTextIO(message)
 	case proto.MethodClipboardImage:
 		var params proto.ClipboardImageParams

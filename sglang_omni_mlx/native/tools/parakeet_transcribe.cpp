@@ -14,11 +14,12 @@
 
 #include "common/audio.h"
 #include "common/generation.h"
+#include "common/process_exit.h"
 #include "common/transcription.h"
 #include "nlohmann/json.hpp"
 #include "parakeet/parakeet_transcriber.h"
 
-int main(int argc, char **argv) {
+int Main(int argc, char **argv) {
   std::string model_path;
   parakeet::ParakeetOptions options;
   std::vector<std::string> files;
@@ -86,4 +87,8 @@ int main(int argc, char **argv) {
     mlx::core::clear_cache();
   }
   return 0;
+}
+
+int main(int argc, char **argv) {
+  return omni_common::EndProcess(Main(argc, argv));
 }

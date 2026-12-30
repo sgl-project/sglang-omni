@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -211,6 +212,9 @@ func TestModelsPageDraftAlone(t *testing.T) {
 // built in; once a speech
 // model is downloaded, Automatic moves the features to that one.
 func TestModelsPageSystemDictation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("System dictation is macOS's: Windows has no recognizer Voxt can use (docs/windows-packaging.md)")
+	}
 	a, fs, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 1600)
 	a.dictation.SetHelper(fs) // as helperChanged does for a helper with speech.*

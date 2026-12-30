@@ -38,7 +38,7 @@ func buildOnboardingPermissions(translator *i18n.Translator, input onboardingVie
 	audio := systemAudioPermission(translator, input.SystemAudio, input.SystemAudioChecking)
 	return onboardingPermissionsViewState{
 		AskRequired: input.PermissionMic == permission.NotDetermined || !input.PermissionAccess,
-		Microphone:  microphone, Access: access, Speech: speech,
+		Microphone:  microphone, Access: access, Speech: speech, SpeechHidden: input.NoDictation,
 		SystemAudio: onboardingPermissionRowViewState{
 			Code: cmp.Or(input.SystemAudio, proto.PermNotDetermined), Text: audio.Status, OK: audio.Allowed, CanAsk: audio.Ask, CanOpen: audio.Open, AskAction: audio.PermissionID,
 			AskTooltip: translator.T("Adds Voxt to the list in System Settings"), Tip: audio.Tip, Checking: audio.Checking,

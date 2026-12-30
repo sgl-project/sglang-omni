@@ -75,6 +75,9 @@ func permissionRows(c *ui.Context, state permissionsViewState, actions permissio
 				}
 			})
 		}
+		if state.SpeechHidden {
+			return
+		}
 		row(c, "perm-speech", i18n.T("Speech recognition"), i18n.T("Only for Mac dictation"), func() {
 			permissionBadge(c, state.SpeechRecognition)
 			if state.SpeechRecognition.Ask {

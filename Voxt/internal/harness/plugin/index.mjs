@@ -28,14 +28,21 @@ export const inject = ['agents', 'permissionPresets', 'fs', 'subprocess'];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// The tool that runs a command: bash on a Mac, pwsh (PowerShell) on Windows.
+const shellTool = (name) => name === 'bash' || name === 'pwsh';
+
 // Use the same deny rules for both permission presets. Keep the SDK's
 // workspace write policy in the same profile: macOS rejects nested sandboxes.
 export function protect(ctx, roots, cwd, pluginDir) {
-  if (!Array.isArray(roots) || !roots.length || roots.some(path => !isAbsolute(path) || path === '/')) {
+  // Windows paths are case-insensitive too, with their own separator. Its
+  // commands keep to the task folder in DeepSeek's own sandbox, which takes
+  // no list of private folders: only the file tools are kept from them there.
+  const windows = process.platform === 'win32', sep = windows ? '\\' : '/';
+  if (!Array.isArray(roots) || !roots.length || roots.some(path => !isAbsolute(path) || path === '/' || windows && /^[A-Za-z]:\\?$/.test(path))) {
     throw Error('Missing private task paths');
   }
-  const dataPath = path => path.replace(/^\/System\/Volumes\/Data(?=\/|$)/i, '') || '/';
-  const key = path => dataPath(path).normalize().toLowerCase() + '/';
+  const dataPath = path => windows ? path : path.replace(/^\/System\/Volumes\/Data(?=\/|$)/i, '') || '/';
+  const key = path => dataPath(path).normalize().toLowerCase() + sep;
   const denied = roots.map(key);
   const check = path => {
     const file = key(path);
@@ -63,7 +70,8 @@ export function protect(ctx, roots, cwd, pluginDir) {
   const fs = ctx.fs;
   const workspace = realpathSync.native(cwd);
   const root = dataPath(workspace);
-  const inside = path => dataPath(path) === root || dataPath(path).startsWith(root + '/');
+  const same = windows ? path => path.toLowerCase() : path => path;
+  const inside = path => same(dataPath(path)) === same(root) || same(dataPath(path)).startsWith(same(root) + sep);
   const grants = new WeakMap();
   const dispatch = new AsyncLocalStorage();
   // Only direct, absolute invocations of a single installed tool qualify.
@@ -71,6 +79,7 @@ export function protect(ctx, roots, cwd, pluginDir) {
   const home = realpathSync.native(homedir());
   const toolDir = /^(?:bin|\.local\/bin|\.cargo\/bin|go\/bin|\.nvm\/versions\/node\/v[0-9]+\.[0-9]+\.[0-9]+\/bin|\.pyenv\/versions\/[0-9]+\.[0-9]+\.[0-9]+\/bin)$/;
   function executable(command) {
+    if (windows) return; // a home tool is a Mac's: bash runs it
     if (typeof command !== 'string' || !/^\/[\w./+-]+(?: +[\w./+=:@-]+)*$/.test(command)) return;
     const path = command.split(' ', 1)[0];
     if (!toolDir.test(relative(home, dirname(path))) || inside(path)) return;
@@ -135,7 +144,8 @@ export function protect(ctx, roots, cwd, pluginDir) {
     const current = dispatch.getStore();
     // A subagent starts inside the call that asks for it. The SDK then looks for .git in each parent folder to find
     // the project, and the subagent never runs if that fails. Allow only that stat, which returns no content.
-    const marker = name === 'stat' && basename(real) === '.git' && (root + '/').startsWith(dataPath(dirname(real)).replace(/\/?$/, '/'));
+    const parent = dataPath(dirname(real));
+    const marker = name === 'stat' && basename(real) === '.git' && same(root + sep).startsWith(same(parent.endsWith(sep) ? parent : parent + sep));
     if (current && !inside(real) && current.path !== real && !marker) {
       throw Error('Use read and request approval for this file outside the task folder.');
     }
@@ -163,6 +173,7 @@ export function protect(ctx, roots, cwd, pluginDir) {
     };
   }
 
+  if (windows) return;
   // macOS mktemp without a template ignores TMPDIR. Keep its default
   // files in the task directory without opening the user's system temp tree.
   const bin = resolve(pluginDir, 'bin');
@@ -326,7 +337,7 @@ function compactReads(messages, current, replace, step) {
         message.content[0]?.type !== 'text' || typeof message.content[0].text !== 'string') continue;
     const { text } = message.content[0];
     if (index >= current && text.length < 512) continue;
-    if (call.name === 'bash' && index < current) {
+    if (shellTool(call.name) && index < current) {
       reads.push({ index, text, kind: 'command output' });
       continue;
     }
@@ -491,7 +502,7 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
     }
   });
   const cwd = process.cwd();
-  if (process.platform === 'darwin') {
+  if (process.platform === 'darwin' || process.platform === 'win32') {
     protect(ctx, JSON.parse(readFileSync(new URL('./private.json', import.meta.url), 'utf8')), cwd, dirname(fileURLToPath(import.meta.url)));
   }
   let failed = false;
@@ -519,12 +530,12 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
   // Without the app's own backups, keep the originals in the task folder.
   if (home) recover(home);
   const kept = originals(cwd, home);
-  const changes = ({ name }) => /^(?:bash|write|edit|apply_patch|document_\w+)$/.test(name);
+  const changes = ({ name }) => shellTool(name) || /^(?:write|edit|apply_patch|document_\w+)$/.test(name);
   let active = 0;
   ctx.on('tools/pre-execute', async (exec, next) => {
     if (versions || !changes(exec)) return next();
     if (kept.failed) return { kind: 'deny', reason: `The app could not put the original of ${kept.failed} in .trash. Change nothing more and tell the user.` };
-    if (exec.name === 'bash' || exec.name.startsWith('document_')) {
+    if (shellTool(exec.name) || exec.name.startsWith('document_')) {
       const missing = kept.folder();
       const id = exec.agent?.id;
       if (missing && told.get(id) !== 'read') {
@@ -622,7 +633,7 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
       turn.whys.set(callKey(message.agent, message.call), text);
       return { ok: true };
     }
-    if (method === 'privacy') return { ok: process.platform === 'darwin' };
+    if (method === 'privacy') return { ok: process.platform === 'darwin' || process.platform === 'win32' };
     if (method === 'versions') {
       failed = false;
       versions = text === 'true';

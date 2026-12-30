@@ -263,6 +263,9 @@ func TestModelFolderBringsOtherLibraries(t *testing.T) {
 // TestTimeMachineSwitch: the switch puts the models in Time Machine and
 // takes them out; VoiceOver names it.
 func TestTimeMachineSwitch(t *testing.T) {
+	was := timeMachineHere
+	timeMachineHere = true // a Mac's
+	t.Cleanup(func() { timeMachineHere = was })
 	a, _, tt := newTestApp(t)
 	const name = "Back up models with Time Machine"
 	a.navigate("/settings/storage")
@@ -273,4 +276,21 @@ func TestTimeMachineSwitch(t *testing.T) {
 	eventually(t, "the family's models.backup on", func() bool { return a.fam.ReadBackup() })
 	clickControl(t, tt, name)
 	eventually(t, "the family's models.backup off", func() bool { return !a.fam.ReadBackup() })
+}
+
+// TestNoTimeMachineSwitch: where there is no Time Machine (Windows), Settings
+// › History and storage has no switch for it; the model folder stays.
+func TestNoTimeMachineSwitch(t *testing.T) {
+	was := timeMachineHere
+	timeMachineHere = false
+	t.Cleanup(func() { timeMachineHere = was })
+	a, _, tt := newTestApp(t)
+	a.navigate("/settings/storage")
+	frames(tt)
+	if has(tt, "Back up models with Time Machine") || a.storageSettingsModel().ShowModelBackup {
+		t.Error("the Time Machine switch shows where there is no Time Machine")
+	}
+	if !a.storageSettingsModel().CanChangeModelFolder {
+		t.Error("the model folder can no longer be changed")
+	}
 }

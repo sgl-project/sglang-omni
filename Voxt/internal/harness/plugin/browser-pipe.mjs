@@ -172,9 +172,15 @@ export function pipeDriver(child, releaseProfile, labels) {
         },
         // Chrome stops drawing a minimized window, and many pages add the rows of a
         // list only as they are drawn. A picture makes it draw. Nobody keeps it.
+        // On Windows Chrome takes no picture of a minimized window and does not
+        // answer: the page is read as it is, which where() says may be partial.
         async draw() {
             for (let i = 0, last; labels && i < 8; i++) {
-                await request('Page.captureScreenshot', { format: 'jpeg', quality: 1 });
+                const picture = request('Page.captureScreenshot', { format: 'jpeg', quality: 1 });
+                if (process.platform === 'win32') {
+                    picture.catch(() => {});
+                    if (!await Promise.race([picture.then(() => true, () => false), pause(1500).then(() => false)])) return;
+                } else await picture;
                 await pause(wait.ms / 2);
                 const length = await evaluate('document.body?.innerText.length');
                 if (i > 1 && length === last) return;

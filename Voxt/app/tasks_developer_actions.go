@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"time"
 
@@ -86,19 +85,28 @@ func (a *app) openDeveloperPath(d *developerResult, location string) {
 			// Never use Launch Services to execute a file named only by a reply.
 			a.async(func() {
 				if line != "" {
-					for _, editor := range []string{"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code", "/Applications/Cursor.app/Contents/Resources/app/bin/cursor"} {
+					for _, editor := range codeEditors(a.homeDir) {
 						if exec.Command(editor, "--goto", full+":"+line).Run() == nil {
 							return
 						}
 					}
 				}
-				if runtime.GOOS == "darwin" && exec.Command("/usr/bin/open", "-t", full).Run() == nil {
+				if openAsText(full) {
 					return
 				}
 				a.post(func() { revealInFinder(full) })
 			})
 		})
 	})
+}
+
+// windowsScript is a confirmed command as a script that runs in the task
+// folder, in a window of its own: PowerShell's, or cmd's for a batch block.
+func windowsScript(d *developerResult) (name, text string) {
+	if d.language == "cmd" || d.language == "bat" || d.language == "batch" {
+		return "Task.cmd", "@echo off\r\ncd /d \"" + d.folder + "\" || exit /b 1\r\n" + d.raw + "\r\n"
+	}
+	return "Task.ps1", "Set-Location -LiteralPath '" + strings.ReplaceAll(d.folder, "'", "''") + "' -ErrorAction Stop\r\n" + d.raw + "\r\n"
 }
 
 // Only the explicit confirmation opens Terminal. Use a private, short-lived
@@ -114,19 +122,22 @@ func terminalScript(d *developerResult) string {
 	return "#!" + shell + "\n/bin/rm -f -- \"$0\"\ncd -- '" + strings.ReplaceAll(d.folder, "'", "'\\''") + "' || exit 1\n" + d.raw + "\n"
 }
 
+// openDeveloperTerminal runs a confirmed command in a terminal window of
+// its own, from a private, short-lived script (developerScript).
 var openDeveloperTerminal = func(d *developerResult) error {
 	dir, err := os.MkdirTemp("", "Voxt-")
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(dir, "Task.command")
-	if err = os.WriteFile(path, []byte(terminalScript(d)), 0700); err == nil {
-		err = exec.Command("/usr/bin/open", "-a", "/System/Applications/Utilities/Terminal.app", path).Run()
+	name, text := developerScript(d)
+	path := filepath.Join(dir, name)
+	if err = os.WriteFile(path, []byte(text), 0o700); err == nil {
+		err = startTerminal(path, d.folder)
 	}
 	if err != nil {
-		os.RemoveAll(dir)
+		os.RemoveAll(dir) // nothing ran
 	} else {
-		time.AfterFunc(time.Minute, func() { os.RemoveAll(dir) })
+		time.AfterFunc(time.Minute, func() { os.RemoveAll(dir) }) // the shell has read it by then
 	}
 	return err
 }
@@ -137,7 +148,7 @@ func (a *app) runDeveloperCommand(d *developerResult) {
 	}
 	a.async(func() {
 		if err := openDeveloperTerminal(d); err != nil {
-			a.post(func() { a.toast(i18n.T("Could not open Terminal.")) })
+			a.post(func() { a.toast(i18n.Platform("Could not open Terminal.", "Could not open a PowerShell window.")) })
 		}
 	})
 }

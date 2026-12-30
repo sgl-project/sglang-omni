@@ -67,7 +67,7 @@ func TestTasksUndoOwnership(t *testing.T) {
 					must(os.Mkdir(a.tasksDir(), 0700))
 				case "alias":
 					a.prefs.Features.TaskDir = filepath.Join(t.TempDir(), "alias")
-					must(os.Symlink(dir, a.tasksDir()))
+					must(dirLink(dir, a.tasksDir()))
 				case "independent":
 					a.prefs.Features.TaskDir = t.TempDir()
 				}

@@ -22,9 +22,10 @@
 #include "common/audio.h"
 #include "common/generation.h"
 #include "common/layers.h"
+#include "common/process_exit.h"
 #include "nlohmann/json.hpp"
 
-int main(int argc, char **argv) {
+int Main(int argc, char **argv) {
   std::string model_path;
   cohere2_transcribe::Cohere2Options options;
   mlx::core::Dtype dtype = mlx::core::float16;
@@ -112,4 +113,8 @@ int main(int argc, char **argv) {
     std::cout << line.dump() << std::endl;
   }
   return 0;
+}
+
+int main(int argc, char **argv) {
+  return omni_common::EndProcess(Main(argc, argv));
 }

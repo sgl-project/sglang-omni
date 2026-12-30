@@ -10,6 +10,7 @@ var slideApps = map[string]string{
 	"com.apple.iWork.Keynote":  "Keynote",
 	"com.apple.Keynote":        "Keynote",
 	"com.microsoft.Powerpoint": "PowerPoint",
+	"powerpnt":                 "PowerPoint", // Windows: POWERPNT.EXE, by program
 }
 
 // SlideApps are the bundle ids mic.watch looks for a presentation in.

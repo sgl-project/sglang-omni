@@ -112,12 +112,12 @@ func taskVideoInfo(dir, path string) os.FileInfo {
 	if !filepath.IsAbs(dir) || !filepath.IsLocal(path) || filepath.Clean(path) != path {
 		return nil
 	}
-	root, err := filepath.EvalSymlinks(dir)
+	root, err := foldersnap.RealPath(dir)
 	if err != nil {
 		return nil
 	}
 	full := filepath.Join(root, path)
-	if resolved, err := filepath.EvalSymlinks(full); err != nil || resolved != full {
+	if resolved, err := foldersnap.RealPath(full); err != nil || resolved != full {
 		return nil
 	}
 	info, err := os.Lstat(full)

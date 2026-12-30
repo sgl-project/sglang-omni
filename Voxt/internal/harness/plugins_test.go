@@ -45,7 +45,7 @@ func TestPluginListNeedsMatchingCall(t *testing.T) {
 	} {
 		var reply bytes.Buffer
 		s := &Session{snap: Snapshot{State: tc.state, Steps: tc.steps}, asks: make(map[string]asked)}
-		s.askPermission(&process{conn: newConn(&reply)}, incoming{ID: json.RawMessage("1"), Params: json.RawMessage(tc.params)})
+		s.askPermission(testProcess(&reply), incoming{ID: json.RawMessage("1"), Params: json.RawMessage(tc.params)})
 		if (len(s.snap.Asks) == 1) != tc.ask || strings.Contains(reply.String(), "rejected") != tc.reject || (!tc.reject && reply.Len() != 0) {
 			t.Errorf("%+v: %s, asks %v", tc, reply.String(), s.snap.Asks)
 		}

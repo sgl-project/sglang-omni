@@ -1,5 +1,3 @@
-//go:build !windows
-
 package harness
 
 import (
@@ -9,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -93,7 +90,7 @@ func TestBackupPreservesLinks(t *testing.T) {
 	}
 	links := map[string]string{"external": external, "dir": other, "relative": "../missing", "cycle": "cycle"}
 	for name, target := range links {
-		if err := os.Symlink(target, filepath.Join(s.cfg.Dir, name)); err != nil {
+		if err := symlink(t, target, filepath.Join(s.cfg.Dir, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -127,9 +124,7 @@ func TestBackupFailsBeforePrompt(t *testing.T) {
 	dest := t.TempDir()
 	s := fake(t, func(cfg *Config) { cfg.BackupDir = dest })
 	pipe := filepath.Join(s.cfg.Dir, "pipe")
-	if err := syscall.Mkfifo(pipe, 0600); err != nil {
-		t.Fatal(err)
-	}
+	unreadable(t, pipe)
 	say(t, s, "work")
 	if n := until(t, s, "refused", rested); n.State != Failed || n.Reason != ReasonBackup || n.ID != "" || len(n.Steps) != 0 {
 		t.Fatalf("started without backup: %+v", n)
@@ -162,11 +157,11 @@ func TestBackupCancelled(t *testing.T) {
 func TestBackupLimits(t *testing.T) {
 	s := fake(t)
 	dir, dest := s.cfg.Dir, t.TempDir()
-	t.Setenv("HOME", dir)
+	setHome(t, dir)
 	if err := s.saveFolder(dest); err == nil {
 		t.Fatal("accepted the entire home folder")
 	}
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	for _, tc := range []struct {
 		dir  string
 		size int64
@@ -220,11 +215,11 @@ func TestBackupCleansOldPartials(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := tryLock(f); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(dest, ".partial-789")
-	if err := os.Symlink(active, link); err != nil {
+	if err := symlink(t, active, link); err != nil {
 		t.Fatal(err)
 	}
 	previous := makeFile("prior.zip", header, old)

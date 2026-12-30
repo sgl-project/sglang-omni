@@ -166,7 +166,7 @@ type Todo struct {
 type Step struct {
 	sessionID string // the originating session, including a helper
 	ID        string
-	Tool      string // dsh's name for it, such as "bash"
+	Tool      string // dsh's name for it, such as "bash" (ShellTool)
 	Detail    string // its main argument on one line, shortened: a label only
 	Input     string // all of its arguments, as JSON
 	Done      bool
@@ -239,3 +239,7 @@ var (
 func (c Config) confined() bool {
 	return len(c.Command) > 0 && c.Command[0] == "/usr/bin/sandbox-exec"
 }
+
+// ShellTool reports whether dsh's tool runs a command: bash on a Mac,
+// pwsh (PowerShell) on Windows. Their arguments are the same.
+func ShellTool(name string) bool { return name == "bash" || name == "pwsh" }

@@ -39,7 +39,7 @@ func TestWindowsAsksForNoSystemAudioPermission(t *testing.T) {
 
 // macWords are words that name macOS where Windows has its own: they need
 // a Windows text (i18n.Platform) on a path Windows shows.
-var macWords = regexp.MustCompile(`Keychain|menu bar|\bDock\b|Finder|System Settings|this Mac|Command\+|Globe`)
+var macWords = regexp.MustCompile(`Keychain|menu bar|\bDock\b|Finder|System Settings|this Mac|Command\+|Globe|Time Machine|Mac dictation|Safari|oMLX|%d pt`)
 
 // macOnlyTexts are the texts with macOS words that Windows never shows, and
 // why. A new one needs a Windows text, or a line here.
@@ -54,6 +54,13 @@ var macOnlyTexts = map[string]string{
 	"macOS cannot recognise your main language on this Mac. Add it in System Settings → Keyboard → Dictation, or choose another speech model.": "macOS dictation",
 	"The languages of macOS dictation that this Mac recognises on device (System Settings → Keyboard → Dictation)":                             "macOS dictation",
 	"Finder search": "macOS's branch of systemShortcutNameOn",
+	// Shown only where they apply (#6048 parity: Settings › Permissions,
+	// History and storage).
+	"Only for Mac dictation":                                           "only with System dictation (noSystemDictation)",
+	"Back up models with Time Machine":                                 "only on macOS (timeMachineHere)",
+	"Models can be downloaded again, so Time Machine leaves them out.": "only on macOS (timeMachineHere)",
+	"Models can be downloaded again, so Time Machine leaves them out. Applies to all apps that use this model library.": "only on macOS (timeMachineHere)",
+	"Or bring the signed-in page forward and start with “Use Safari” or “Use Firefox”. Approve that app when asked.":    "only with the user's Chrome (ownChromeHere), which Windows has not",
 	// fn and the Globe key: Windows never sees fn, so its presets do not
 	// work there (a separate problem).
 	"fn: matches Auralink and many Voxt 1.x setups. Watch for clashes with the Globe key and input sources.":                "fn preset",
@@ -63,22 +70,15 @@ var macOnlyTexts = map[string]string{
 	// Windows (docs/windows-packaging.md).
 	"For each eligible MOSS final pass, including re-transcription, Voxt compares remote voices on this Mac. Voiceprints may be regulated biometric data. Check local law and obtain any required consent before each meeting. Voxt does not upload or save voiceprints or compare people across meetings. Speaker numbers are saved with the transcript and may be wrong. Turning this off does not undo saved labels.": "voiceprints",
 	"Voxt will compare remote voices on this Mac. You can review the suggestions before saving. The recording, transcript text, translations and existing labels stay unchanged.":                                                                                                                                                                                                                                        "voiceprints",
-	// Speakers as they speak: a Core ML model, which Windows cannot run (a
-	// separate problem: the option is still offered there).
-	"199 MB, on this Mac. Up to eight voices": "Core ML speaker model",
-	// Vocode and SGLive: not offered on Windows (tasksRunHere, sgliveShipped).
-	"In System Settings, enable DSH Computer Use. Background Chrome does not need these permissions.": "Vocode",
-	"DeepSeek Harness does not run on this Mac.":                                                      "Vocode",
-	"DeepSeek Harness is not on this Mac yet.":                                                        "Vocode",
-	"How much free disk space does this Mac have?":                                                    "Vocode",
-	"Speak a task, and Voxt works on it in a folder on this Mac":                                      "Vocode",
-	"Let the task operate apps on this Mac?":                                                          "Vocode",
-	"If “Remember sign-ins” is on, Voxt saves the sign-in on this Mac.":                               "Vocode",
-	"Check in System Settings":                                                                        "SGLive",
+	// Speakers as they speak: the note of macOS's Core ML model; Windows
+	// shows its Sortformer's (buildMeetingSpeakersOn).
+	"199 MB, on this Mac. Up to eight voices": "macOS's branch of buildMeetingSpeakersOn",
+	// SGLive: not offered on Windows (sgliveShipped).
+	"In System Settings, enable DSH Computer Use. Background Chrome does not need these permissions.": "Windows asks no permission to control apps (NoPermissions)",
+	"Check in System Settings": "SGLive",
 	"SGLive did not start, because Voxt does not have the permission “%s”. Allow Voxt in System Settings → Privacy & Security, then try again. If that does not help, quit and reopen Voxt.":                           "SGLive",
 	"SGLive needs the permission “%s”. Allow Voxt in System Settings → Privacy & Security, and SGLive goes on by itself.":                                                                                              "SGLive",
 	"SGLive did not start, because Voxt may not record the screen. Allow Voxt in System Settings → Privacy & Security → Screen & System Audio Recording, then try again. If that does not help, quit and reopen Voxt.": "SGLive",
-	"Keep the sign-ins you make in the task browser in separate Chrome profiles on this Mac, one for each site. Each task still asks for access. Turning this off stops reuse without deleting saved data.":            "Vocode",
 	"SGLive did not start, because Voxt could not read the model's key from the Keychain.":                                                                                                                             "SGLive",
 }
 

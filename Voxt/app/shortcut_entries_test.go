@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 // TestEveryShortcutFeatureHasBothSettingsEntries checks the two places a user
@@ -90,7 +92,7 @@ func TestShortcutRecorderSkipsHiddenSearchIndex(t *testing.T) {
 	a, tt, _ := shortcutsTester(t)
 	a.settingsForm.search = "Shortcut"
 	frames(tt)
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Save a note "+uitext.HotkeyText(settings.DefaultNote))
 	if a.keyRec.ID != "note/0" || !tt.Focused("Save a note Type shortcut…") {
 		t.Errorf("the hidden search copy took the recorder: %+v, focused visible=%t", a.keyRec, tt.Focused("Save a note Type shortcut…"))
 	}
@@ -137,23 +139,24 @@ func TestFeatureShortcutEditUpdatesCentralShortcuts(t *testing.T) {
 		s.Features.Translate.Hotkeys = []settings.Hotkey{{Keys: "Control+Option+T", Trigger: settings.TriggerTap}}
 	})
 	frames(tt)
-	clickControl(t, tt, "Shortcut Right ⌥")
+	ctrlAltK := map[bool]string{false: "⌃⌥K", true: "Ctrl Alt K"}[runtime.GOOS == "windows"] // as each system writes it
+	clickControl(t, tt, "Shortcut "+map[bool]string{false: "Right ⌥", true: "Right Alt"}[runtime.GOOS == "windows"])
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyK)
 	frames(tt)
 	if got := a.settings.Get().Features.Transcribe.Hotkeys[0].Keys; got != "Control+Option+K" {
 		t.Fatalf("saved %q", got)
 	}
 	for _, row := range a.shortcutsSettingsModel().Rows {
-		if row.Feature == hotkey.Transcribe && row.KeyText != "⌃⌥K" {
-			t.Fatalf("central row after the feature-page edit = %q, want ⌃⌥K", row.KeyText)
+		if row.Feature == hotkey.Transcribe && row.KeyText != ctrlAltK {
+			t.Fatalf("central row after the feature-page edit = %q, want %q", row.KeyText, ctrlAltK)
 		}
 	}
 	a.navigate("/settings/shortcuts")
 	frames(tt)
-	if !hasExact(tt, "⌃⌥K") {
+	if !hasExact(tt, ctrlAltK) {
 		t.Fatalf("central page does not show the feature-page edit: %q", tt.Texts())
 	}
-	clickControl(t, tt, "Transcribe ⌃⌥K")
+	clickControl(t, tt, "Transcribe "+ctrlAltK)
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyT)
 	frames(tt)
 	if !hasExact(tt, "Used by Translate") {

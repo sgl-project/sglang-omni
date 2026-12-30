@@ -1,5 +1,7 @@
 package proto
 
+import "strings"
+
 // ---- permissions.* ----
 
 // PermissionsResult answers permissions.status and permissions.request.
@@ -56,6 +58,20 @@ type App struct {
 	PID      int    `json:"pid"`
 	BundleID string `json:"bundleId,omitempty"`
 	Name     string `json:"name,omitempty"`
+}
+
+// Program is the program a Windows app runs, as lists name it (chrome for
+// chrome.exe), from its path or else its Name: the Windows helper names an
+// app by a hash of its path (win32.…), which no list can hold. Empty for
+// an app of another system.
+func Program(id, name, path string) string {
+	if !strings.HasPrefix(id, "win32.") {
+		return ""
+	}
+	if path != "" {
+		name = path[strings.LastIndexAny(path, `\/`)+1:]
+	}
+	return strings.TrimSuffix(strings.ToLower(name), ".exe")
 }
 
 // ---- app.configure ----

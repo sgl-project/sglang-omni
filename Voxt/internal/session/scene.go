@@ -71,7 +71,7 @@ func (r *run) startScene() {
 	}
 	feature := string(r.req.Kind)
 	in := appctx.Context{App: target}
-	if cfg.IsBrowser == nil || !cfg.IsBrowser(target.BundleID) || cfg.URL == nil {
+	if cfg.IsBrowser == nil || !cfg.IsBrowser(appctx.BrowserKey(target.BundleID, target.Name, "")) || cfg.URL == nil {
 		r.setScene(appctx.Resolve(rules, in, feature), true)
 		return
 	}

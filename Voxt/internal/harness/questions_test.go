@@ -1,5 +1,3 @@
-//go:build !windows
-
 package harness
 
 import (
@@ -13,7 +11,7 @@ func TestInvalidQuestionsAreCancelled(t *testing.T) {
 		`{"questions":[{"id":"q","question":"City?"},{"id":"q","question":"Date?"}]}`,
 	} {
 		var w strings.Builder
-		p := &process{conn: newConn(&w)}
+		p := testProcess(&w)
 		s := New(Config{})
 		s.snap.State = Working
 		s.askQuestions(p, incoming{ID: []byte("1"), Params: []byte(body)})

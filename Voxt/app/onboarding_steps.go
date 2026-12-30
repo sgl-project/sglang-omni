@@ -146,7 +146,9 @@ func onboardingPermissionRows(c *ui.Context, state onboardingPermissionsViewStat
 	row("perm-access", i18n.T("Accessibility"), i18n.Platform("Lets Voxt type results, read the selected text and the browser tab's address, and use single keys like Right ⌥ as shortcuts.", "Lets Voxt type results, read the selected text and the browser tab's address, and use single keys like Right Alt as shortcuts."), privacyAccessibility, state.Access)
 	sectionTitle(c, i18n.T("Optional"))
 	row("perm-system-audio", i18n.T("System audio recording"), i18n.Platform("Lets Voxt record sound from other apps during a meeting. macOS asks the first time a meeting records system audio.", "Lets Voxt record sound from other apps during a meeting. No permission is needed on Windows."), privacyAudioCapture, state.SystemAudio)
-	row("perm-speech", i18n.T("Speech Recognition"), i18n.T("Needed only for System dictation."), privacySpeech, state.Speech)
+	if !state.SpeechHidden {
+		row("perm-speech", i18n.T("Speech Recognition"), i18n.T("Needed only for System dictation."), privacySpeech, state.Speech)
+	}
 	ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Margin(px(t, sp2), 0, 0, 0).Children(func() {
 		if secondaryIconButton(c.Key("perm-recheck"), icons.Refresh, i18n.T("Check again")).Label(i18n.T("Check again")).Clicked() {
 			actions.checkPermissionsAgain()

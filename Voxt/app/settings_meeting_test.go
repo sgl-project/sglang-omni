@@ -131,7 +131,7 @@ func TestMeetingShortcutRecordsInPlace(t *testing.T) {
 		t.Fatalf("saved %+v", got)
 	}
 	for _, row := range a.shortcutsSettingsModel().Rows {
-		if row.Feature == hotkey.Meeting && row.KeyText != "⌃⌥M" {
+		if row.Feature == hotkey.Meeting && row.KeyText != uitext.HotkeyText("Control+Option+M") {
 			t.Fatalf("central meeting row = %q", row.KeyText)
 		}
 	}

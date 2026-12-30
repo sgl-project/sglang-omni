@@ -1,14 +1,8 @@
-//go:build !windows
-
 package harness
 
 import (
-	"fmt"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -50,11 +44,11 @@ func TestStopOneService(t *testing.T) {
 	}
 	s.Stop()
 	until(t, s, "stopped", rested)
-	if err := s.StopService(first); err != nil || syscall.Kill(first.PID, 0) != syscall.ESRCH {
+	if err := s.StopService(first); err != nil || running(first.PID) {
 		t.Fatalf("first service did not stop: %v", err)
 	}
 	second := list(1)[0]
-	if second == first || !slices.Contains(both, second) || syscall.Kill(second.PID, 0) != nil {
+	if second == first || !slices.Contains(both, second) || !running(second.PID) {
 		t.Fatal("lost the other service")
 	}
 	say(t, s, "recall")
@@ -80,21 +74,5 @@ func TestServiceWorkers(t *testing.T) {
 	all[12] = worker
 	if got := all.subtree(tree); len(got) != 1 || got[12] != worker {
 		t.Fatal("expected only the orphaned worker")
-	}
-}
-
-func TestMarkedAppInExistingSession(t *testing.T) {
-	pid := os.Getpid()
-	sid, err := sessionID(pid)
-	if err != nil || sid <= 0 {
-		t.Fatal("test process has no session")
-	}
-	p := &process{cmd: &exec.Cmd{Process: &os.Process{Pid: pid + 1}}, dir: "test-marker", existing: map[int]bool{sid: true}}
-	line := fmt.Sprintf("%d 1 %d S Wed Dec 16 03:20:00 2026 Editor Editor %stest-marker", pid, pid, startedBy)
-	if _, ok := p.scanTable(map[int]bool{}, []byte(line))[pid]; ok {
-		t.Fatal("marker alone claimed an unrelated app")
-	}
-	if _, ok := p.scanTable(map[int]bool{sid: true}, []byte(line))[pid]; !ok {
-		t.Fatal("missed owned process")
 	}
 }

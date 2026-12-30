@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -207,6 +208,9 @@ func TestOpenWaitsForTheModels(t *testing.T) {
 }
 
 func TestOpenGivesUpWithItsContext(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in server is a shell script, and the Neural Engine is the Mac's")
+	}
 	e, _ := fake(t, "late")
 	// Reads its input, never says ready. Plain /bin/cat would take "serve"
 	// as a file name and exit, so Open could fail on the broken pipe instead.

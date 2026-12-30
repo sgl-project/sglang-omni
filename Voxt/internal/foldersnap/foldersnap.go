@@ -38,7 +38,7 @@ type Folder []entry
 // Links inside the folder are recorded, with where they point, without
 // following them.
 func Look(dir string, most int) (Folder, error) {
-	dir, err := filepath.EvalSymlinks(dir)
+	dir, err := RealPath(dir)
 	if err != nil {
 		return nil, err
 	}

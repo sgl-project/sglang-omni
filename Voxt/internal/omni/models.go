@@ -14,6 +14,9 @@ const (
 	ASRAccurate = "asr.accurate" // Qwen3-ASR 1.7B 8-bit, the default
 	ASRFast     = "asr.fast"     // Qwen3-ASR 0.6B 4-bit
 	VADSilero   = "vad.silero"   // Silero VAD v6
+	// SpeakerSortformer is Streaming Sortformer 4spk v2.1, Windows's live
+	// meeting speaker model (internal/models LiveSpeakerModel).
+	SpeakerSortformer = "speaker.sortformer"
 	// Voxt 1.x's other local speech models.
 	ASRQwen6bit     = "asr.qwen3-6bit"    // Qwen3-ASR 1.7B 6-bit
 	ASRWhisperTurbo = "asr.whisper-turbo" // Whisper Large v3 Turbo
@@ -32,6 +35,7 @@ const (
 const (
 	kindQwen3ASR   = "qwen3_asr"
 	kindSileroVAD  = "silero_vad"
+	kindSortformer = "sortformer"
 	kindXASR       = "xasr"
 	kindWhisper    = "whisper"
 	kindParakeet   = "parakeet"
@@ -57,8 +61,9 @@ type Spec struct {
 	// Languages are the language codes the model knows (lang.Match
 	// spellings); a hint outside them is not sent.
 	Languages []string
-	ASR       *ASRTuning // speech models
-	VAD       *VADTuning // Silero
+	ASR       *ASRTuning     // speech models
+	VAD       *VADTuning     // Silero
+	Speaker   *SpeakerTuning // Sortformer
 	// Binary is the server's file name beside Config.Binary ("": that
 	// one, qwen3_asr_server). Silero runs as silero_vad_server, a copy of
 	// it, so that Activity Monitor tells the voice detector from the
@@ -68,7 +73,9 @@ type Spec struct {
 
 // servedByQwen says whether qwen3_asr_server serves kind, so that a
 // runtime without Binary may run it there.
-func servedByQwen(kind string) bool { return kind == kindQwen3ASR || kind == kindSileroVAD }
+func servedByQwen(kind string) bool {
+	return kind == kindQwen3ASR || kind == kindSileroVAD || kind == kindSortformer
+}
 
 // servedByCPU reports whether cpu_asr_server serves kind directly.
 func servedByCPU(binaryName, kind string) bool {
@@ -312,6 +319,11 @@ var specs = []Spec{
 		Kind: kindSileroVAD, Binary: "silero_vad_server",
 		VAD: &VADTuning{Threshold: 0.5, MinSpeech: 250 * time.Millisecond, MinSilence: 100 * time.Millisecond, SpeechPad: 30 * time.Millisecond, Chunk: 512},
 	},
+	{
+		ID: SpeakerSortformer, Repo: "mlx-community/diar_streaming_sortformer_4spk-v2.1-fp16", Revision: "e23e6404bd9859e93edbf94a740eb1c7fc58f12e",
+		Kind: kindSortformer, Binary: "sortformer_server",
+		Speaker: &SpeakerTuning{FeedFrames: speakerFeedFrames},
+	},
 }
 
 // Models are the curated models: the speech models (recommended first),
@@ -355,6 +367,10 @@ func (s Spec) clone() Spec {
 	if s.VAD != nil {
 		v := *s.VAD
 		s.VAD = &v
+	}
+	if s.Speaker != nil {
+		v := *s.Speaker
+		s.Speaker = &v
 	}
 	return s
 }

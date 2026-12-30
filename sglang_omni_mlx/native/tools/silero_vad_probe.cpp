@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "common/audio.h"
+#include "common/process_exit.h"
 #include "nlohmann/json.hpp"
 #include "silero_vad/silero_vad.h"
 
@@ -25,7 +26,7 @@ void Write(const std::vector<float> &values,
 
 } // namespace
 
-int main(int argc, char **argv) {
+int Main(int argc, char **argv) {
   std::string model_path;
   std::filesystem::path out;
   std::map<std::string, silero_vad::TimestampOptions> profiles;
@@ -84,4 +85,8 @@ int main(int argc, char **argv) {
     }
   }
   return 0;
+}
+
+int main(int argc, char **argv) {
+  return omni_common::EndProcess(Main(argc, argv));
 }

@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
@@ -184,7 +186,7 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 			view.Where = translator.T("Outside the task folder, in your home folder") // "~" alone says nothing to most
 		}
 		view.describeFile(translator, step, args)
-	case step.Tool == "bash" && strings.TrimSpace(args.Command) != "":
+	case harness.ShellTool(step.Tool) && strings.TrimSpace(args.Command) != "":
 		view.Sentence = commandPurpose(translator, strings.Trim(args.Command, " "))
 		if d := oneLine(args.Description); d != "" {
 			view.Impact = translator.T("The task says its goal is “%s”.", requestLabel(d))
@@ -235,11 +237,32 @@ var taskRunsPlaces = []string{
 	".cargo/bin/", "go/bin/", ".nvm/versions/node/", ".pyenv/versions/",
 	".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
 	".gitconfig",
+	// Windows: the Startup folder, PowerShell's profiles, and the folders of
+	// commands that installers put on the PATH.
+	"appdata/roaming/microsoft/windows/start menu/programs/startup/", "documents/windowspowershell/", "documents/powershell/",
+	"appdata/local/microsoft/windowsapps/", "appdata/roaming/npm/", "scoop/shims/",
 }
 
 // taskRunsRoots are the same, from the root: the system's (with /etc's
-// real place) and Homebrew's.
-var taskRunsRoots = []string{"/library/", "/etc/", "/private/etc/", "/usr/local/bin/", "/opt/homebrew/bin/"}
+// real place) and Homebrew's, or Windows' own folders, the programs' and
+// the Startup folder of all users. Slashes, as filepath.ToSlash writes them.
+var taskRunsRoots = runsRoots()
+
+func runsRoots() []string {
+	if runtime.GOOS != "windows" {
+		return []string{"/library/", "/etc/", "/private/etc/", "/usr/local/bin/", "/opt/homebrew/bin/"}
+	}
+	var roots []string
+	for _, name := range []string{"SystemRoot", "ProgramFiles", "ProgramFiles(x86)"} {
+		if dir := os.Getenv(name); dir != "" {
+			roots = append(roots, strings.ToLower(filepath.ToSlash(dir))+"/")
+		}
+	}
+	if data := os.Getenv("ProgramData"); data != "" {
+		roots = append(roots, strings.ToLower(filepath.ToSlash(filepath.Join(data, "Microsoft", "Windows", "Start Menu", "Programs", "Startup")))+"/")
+	}
+	return roots
+}
 
 // taskRunsPath reports whether a file at path is run or trusted by the
 // system or another program: then a write of it has no limits either. A
@@ -267,7 +290,7 @@ func taskRunsPath(path, dir, home string) bool {
 }
 
 func taskRunsOne(path string, homes []string) bool {
-	lower := strings.ToLower(path)
+	lower := strings.ToLower(filepath.ToSlash(path))
 	if strings.Contains(lower, "/.git/hooks/") || strings.HasSuffix(lower, "/.git/config") {
 		return true
 	}
@@ -276,12 +299,16 @@ func taskRunsOne(path string, homes []string) bool {
 			return true
 		}
 	}
-	// A file that can be run already: what it gets is what runs next.
+	// A file that can be run already: what it gets is what runs next. On
+	// Windows its name says so.
+	if windowsRuns(path) {
+		return true
+	}
 	if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0o111 != 0 {
 		return true
 	}
 	for _, home := range homes {
-		rest, ok := strings.CutPrefix(lower, strings.ToLower(home)+"/")
+		rest, ok := strings.CutPrefix(lower, strings.ToLower(filepath.ToSlash(home))+"/")
 		if !ok || home == "" {
 			continue
 		}
@@ -299,7 +326,7 @@ func taskRunsOne(path string, homes []string) bool {
 func taskRealPath(path string) string {
 	rest := ""
 	for cur := filepath.Clean(path); ; cur = filepath.Dir(cur) {
-		if real, err := filepath.EvalSymlinks(cur); err == nil {
+		if real, err := foldersnap.RealPath(cur); err == nil {
 			return filepath.Join(real, rest)
 		}
 		if parent := filepath.Dir(cur); parent == cur {

@@ -16,7 +16,13 @@ func TestModels(t *testing.T) {
 		t.Fatalf("speech models %+v", asrs)
 	}
 	for _, s := range Models() {
-		if s.Repo == "" || len(s.Revision) != 40 || (s.ASR == nil) == (s.VAD == nil) {
+		tunings := 0
+		for _, set := range []bool{s.ASR != nil, s.VAD != nil, s.Speaker != nil} {
+			if set {
+				tunings++
+			}
+		}
+		if s.Repo == "" || len(s.Revision) != 40 || tunings != 1 {
 			t.Errorf("spec %+v", s)
 		}
 	}
@@ -38,6 +44,9 @@ func TestModels(t *testing.T) {
 		t.Errorf("launch args for an older server %q", args)
 	}
 	if args := strings.Join(again(VADSilero).launchArgs(true, false), " "); args != "--model-kind silero_vad" {
+		t.Errorf("launch args %q", args)
+	}
+	if args := strings.Join(again(SpeakerSortformer).launchArgs(true, false), " "); args != "--model-kind sortformer" {
 		t.Errorf("launch args %q", args)
 	}
 }

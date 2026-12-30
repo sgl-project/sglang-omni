@@ -17,6 +17,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -66,10 +67,17 @@ func services(kind local.Kind, s settings.Settings) []service {
 		return out
 	}
 	for _, id := range providers.IDs(s) {
+		if _, set := providers.Setup(s, id); id == "omlx" && !omlxHere && !set {
+			continue // a server for Macs with Apple silicon; one set up (imported from a Mac) stays
+		}
 		out = append(out, lookupService(kind, id))
 	}
 	return out
 }
+
+// omlxHere: oMLX runs language models on MLX, on Macs with Apple silicon
+// only, so elsewhere Settings › Models does not offer it. Tests replace it.
+var omlxHere = runtime.GOOS == "darwin"
 
 // lookupService is kind's service id (its id alone when unknown).
 func lookupService(kind local.Kind, id string) service {

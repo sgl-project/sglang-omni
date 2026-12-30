@@ -1,5 +1,3 @@
-//go:build !windows
-
 package harness
 
 import (
@@ -34,6 +32,9 @@ func TestVersionChain(t *testing.T) {
 			values := []string{"v0", "V1", "V2", "V3"}
 			must(os.WriteFile(file, []byte(values[0]), 0600))
 			must(os.Chmod(file, mode))
+			if info, e := os.Stat(file); e == nil {
+				mode = info.Mode().Perm() // as the system keeps it: Windows has no group bits
+			}
 			var cards []foldersnap.Undo
 			for i := 1; i < len(values); i++ {
 				s := fake(t, func(c *Config) { c.Dir = dir })
@@ -61,7 +62,8 @@ func TestVersionChain(t *testing.T) {
 			if kind == "manual content" || kind == "manual mode" {
 				want := "V3"
 				if kind == "manual mode" {
-					must(os.Chmod(file, 0600))
+					must(os.Chmod(file, otherMode))
+					t.Cleanup(func() { _ = os.Chmod(file, 0600) })
 				} else {
 					want = "XX"
 					must(os.WriteFile(file, []byte(want), 0600))

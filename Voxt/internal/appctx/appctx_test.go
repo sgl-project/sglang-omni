@@ -299,6 +299,7 @@ func TestAutoKey(t *testing.T) {
 }
 
 func TestBrowsers(t *testing.T) {
+	onMac(t)
 	custom := []settings.Browser{{BundleID: "org.example.browser", Name: "Example"}, {BundleID: "com.google.chrome"}, {BundleID: " "}, {BundleID: "net.x.y"}}
 	if !IsBrowser("com.brave.Browser", nil) || !IsBrowser("com.microsoft.edgemac", nil) || !IsBrowser("company.thebrowser.Browser", nil) {
 		t.Error("Chromium family")
@@ -319,6 +320,7 @@ func TestBrowsers(t *testing.T) {
 }
 
 func TestTreeOnDemand(t *testing.T) {
+	onMac(t)
 	ids := TreeOnDemand([]settings.Browser{{BundleID: "org.example.browser"}, {BundleID: "com.google.chrome"}})
 	for _, want := range []string{"com.google.Chrome", "com.google.Chrome.canary", "org.chromium.Chromium", "com.microsoft.edgemac",
 		"com.brave.Browser", "company.thebrowser.Browser", "company.thebrowser.dia", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",

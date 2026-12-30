@@ -94,6 +94,14 @@ func (a *app) restartHelper() {
 
 func (a *app) helperStatus() helper.Status { return a.hstatus }
 
+// noSystemDictation reports whether the ready helper cannot run System
+// dictation (speech.recognize: the Mac's recognizer), as on Windows: the
+// Speech Recognition permission is then nothing to ask for. Before the
+// helper is ready it is false, as the Mac's helper can.
+func (a *app) noSystemDictation() bool {
+	return a.hstatus.State == helper.Ready && !a.hstatus.Has(proto.MethodSpeechRecognize)
+}
+
 // helperChanged keeps the snapshot; a helper that just became ready is
 // asked what Settings → Permissions shows.
 func (a *app) helperChanged(st helper.Status) {

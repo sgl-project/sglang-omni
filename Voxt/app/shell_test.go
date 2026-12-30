@@ -377,6 +377,12 @@ func TestProblemCards(t *testing.T) {
 
 func TestPermissionsSettings(t *testing.T) {
 	a, fs, tt := newTestApp(t)
+	// The Mac's helper runs System dictation (speech.recognize), so the
+	// Speech recognition row asks for it; TestPermissionsWithoutDictation
+	// has the Windows helper's methods.
+	fs.set(helper.Status{State: helper.Ready, PID: 4242, Since: time.Now(),
+		Hello: &proto.HelloResult{Protocol: proto.Version, Version: "0.1.0", PID: 4242, Methods: append(helpertest.Methods(), proto.MethodSpeechRecognize, proto.MethodSpeechAudio)}})
+	frames(tt)
 	a.navigate("/settings/permissions")
 	frames(tt)
 	if a.shownPath() != "/settings/permissions" {
