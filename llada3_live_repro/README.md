@@ -20,7 +20,7 @@ python llada3_live_repro/repro_cancel_timeout.py --url ws://127.0.0.1:8080/v1/re
 
 With a stress client that stops on every reply chunk at 1, 12, 25 and 40 ms, 4 of 4 sessions failed, and 16 of 16 with eight concurrent sessions.
 
-Cause: `LiveSession` in `sglang_omni/models/llada3_live/realtime.py` does not override `cancel()`, so the inherited `SessionBridge.cancel` (`serve/realtime/session_bridge.py:380-393`) sends the stop to every stage with `should_preempt=True`. The append that was in flight finishes prefill and never returns a result. A cancel that only needs to silence speech can go to the Talker stage alone and without preemption, for example `control_session(..., stages=["talker"])`, which is what we use in our port.
+Cause: `LiveSession` in `sglang_omni/models/llada3_live/realtime.py` does not override `cancel()`, so the inherited `SessionBridge.cancel` (`serve/realtime/session_bridge.py:380-393`) sends the stop with `should_preempt=True`. Checked on this branch: overriding `cancel()` to send the same control without `should_preempt`, either to every stage or to the Talker stage only, removes the wedge (111 decisions after the cancel at both 5 ms and 20 ms, normal close).
 
 ## 2. Emoji in a Chinese reply reach the Talker and add a stray sound
 
