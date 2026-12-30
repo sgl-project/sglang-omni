@@ -55,6 +55,7 @@ from gateway.executor.screen import (
     WAITED_NOTE,
     NormalizedRegion,
     ScreenSample,
+    changed_blocks,
     comparable_previous,
     history_parts,
     left_line,
@@ -74,6 +75,12 @@ READ_NUMBER = (
     "field=>field.isConnected&&field.ownerDocument.hasFocus()&&field.getRootNode().activeElement===field"
     "&&field.matches('input[type=number]:read-write')?[field.value,field.ownerDocument.getSelection().toString()]:null"
 )
+HOLDS_CODE = """(field, code) => {
+    const root = field.getRootNode();
+    const boxes = [...(field.form || root).querySelectorAll('input[type=number]')];
+    const values = boxes.slice(boxes.indexOf(field)).map(box => box.value);
+    return boxes.length > 1 && values.some((_, i) => values.slice(0, i + 1).join('') === code);
+}"""
 
 # Playwright knows these names only in this case, and the model writes them in lower case too.
 BROWSER_KEYS: dict[str, str] = {
@@ -208,6 +215,12 @@ RELEASE_NUMBER_JS = """async(e,[wheel,ms])=>{
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
 DRAG_START_PX = 4
+# How long the first, second and later waits that bring nothing watch the screen for a change.
+WATCH_S = (0, 5, 10)
+WATCH_POLL_S = 0.5
+# What changed and then rests this long is news; a clock never does.
+WATCH_REST_S = 1.5
+WATCH_LEARN_S = 2.5
 PEN_SHOWN_EVERY_S = 1 / 30
 # note (Songyi Li): Allow a frame or a short timer to advance focus without a long pause on a standalone field.
 AUTO_ADVANCE_TIMEOUT_MS = 60
@@ -1203,7 +1216,15 @@ class BrowserActions:
             after = await self.answered(number.evaluate(READ_NUMBER))
             self.check_typing(page, generation)
             actual = Decimal(after[0]) if after and after[0] else None
-            if actual is None or (actual != expected and actual not in amounts):
+            if after is None and text.isdecimal():
+                # Note (Jiaxin Deng): the boxes of a one-time code pass the focus on after each digit.
+                is_entered = await self.answered(number.evaluate(HOLDS_CODE, text))
+                self.check_typing(page, generation)
+            else:
+                is_entered = actual is not None and (
+                    actual == expected or actual in amounts
+                )
+            if not is_entered:
                 raise PlaywrightError(
                     "Could not verify the amount after typing. Check the field before continuing."
                 )
@@ -1998,10 +2019,68 @@ class BrowserActions:
             await asyncio.shield(releases)
 
     async def wait_still(self) -> None:
-        """Waits until the screen stops moving (the opponent's turn is over), between 0.5 s and 3 s."""
+        """Waits until the screen stops moving; when waits before it brought nothing, first for something to happen."""
         if CLIENT or not DESKTOP:
             await asyncio.sleep(1.5)
             return
+        # Note (Jiaxin Deng): from the screen the model saw, as it may have changed while the model was writing wait. Decoded
+        # like the looks that follow, or on a Mac the JPEG encoding alone would count as a change.
+        seen = ScreenSample(self.seen.data if self.seen else await self.screenshot())
+        limit_s = WATCH_S[min(self.quiet_waits, len(WATCH_S) - 1)]
+        if limit_s:
+            happened = await self.something_happens(seen, limit_s)
+        else:
+            happened = not looks_same(await self.until_still(), seen)
+        if happened or not self.may_act.is_set():
+            self.quiet_waits = 0
+        else:
+            self.quiet_waits += 1
+
+    async def something_happens(self, last: ScreenSample, limit_s: float) -> bool:
+        """Watches the screen without the model until it changes, other than by a clock or another part that keeps moving."""
+        began_s = time.monotonic()
+        end_s = began_s + limit_s
+        told = len(self.clarifications)
+        changed_s: dict[tuple[int, int], float] = {}
+        while (
+            time.monotonic() < end_s
+            and self.may_act.is_set()
+            and not self.stopped.is_set()
+        ):
+            await asyncio.sleep(WATCH_POLL_S)
+            now = ScreenSample(await self.screenshot())
+            if len(self.clarifications) > told:
+                return True
+            elif not looks_same(now, last, 1.5):
+                await self.until_still()
+                return True
+            else:
+                now_s = time.monotonic()
+                changed = changed_blocks(last, now)
+                last = now
+            # A clock has shown itself by then, so what changes away from it is news at once.
+            if now_s - began_s >= WATCH_LEARN_S and any(
+                all(
+                    (column + x, row + y) not in changed_s
+                    for x in range(-2, 3)
+                    for y in range(-2, 3)
+                )
+                for column, row in changed
+            ):
+                return True
+            else:
+                changed_s.update(dict.fromkeys(changed, now_s))
+            for column, row in changed_s:
+                # With the blocks beside it, as a clock's next digit changes only now and then.
+                around = [(column + x, row + y) for x in (-1, 0, 1) for y in (-1, 0, 1)]
+                if now_s - max(changed_s.get(at, 0) for at in around) >= WATCH_REST_S:
+                    return True
+                else:
+                    pass
+        return False
+
+    async def until_still(self) -> ScreenSample:
+        """The screen once it rests, after 0.5 s to 3 s."""
         await asyncio.sleep(0.5)
         last = ScreenSample(await self.screenshot())
         for _ in range(10):
@@ -2009,8 +2088,9 @@ class BrowserActions:
             shot = last.next_sample(await self.screenshot())
             # Note (Jiaxin Deng): a fight's particles alone move 0.4-0.5 between two shots; an attack moves 2 or more.
             if looks_same(shot, last, 1.5):
-                return
+                return shot
             last = shot
+        return last
 
     @asynccontextmanager
     async def prefilling(self, client: httpx.AsyncClient):

@@ -11,7 +11,7 @@ import time
 from array import array
 from collections import Counter
 from collections.abc import Callable
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -3489,3 +3489,94 @@ def test_only_a_search_field_or_the_address_bar_of_a_browser_is_a_bar_field(
         return BAR[element].get(name)
 
     assert executor_checks.is_bar_field(field, read) is is_bar
+
+
+def test_decision_configuration_reaches_native_judgment_entry_points(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.executor.requests import RequestOptions
+
+    options = RequestOptions("DECISION_API_KEY", None)
+    for module in (first_words, routing):
+        monkeypatch.setattr(module, "DECISION_URL", "http://decision/v1")
+        monkeypatch.setattr(module, "DECISION_MODEL", "decision")
+        monkeypatch.setattr(module, "DECISION_REASONING", "low")
+        monkeypatch.setattr(module, "DECISION_REQUEST_OPTIONS", options)
+    judge = AsyncMock(return_value="other")
+    monkeypatch.setattr(first_words, "judge_for_task", judge)
+    monkeypatch.setattr(routing, "judge_for_task", judge)
+    route = AsyncMock(return_value={"action": "look"})
+    monkeypatch.setattr(routing, "route_request", route)
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            locked = asyncio.create_task(asyncio.sleep(0))
+            await locked
+            monkeypatch.setattr(gateway, "locked_task", lambda: locked)
+            monkeypatch.setattr(gateway, "read_early", Mock())
+            monkeypatch.setattr(gateway, "is_same_conversation", lambda: True)
+            monkeypatch.setattr(gateway, "is_typed_window", lambda: False)
+            await gateway.first_words.judge("early")
+            assert (
+                await gateway.verdict_while_waiting("answer", asked="Which?") == "other"
+            )
+            assert (
+                await gateway.verdict_while_waiting(
+                    "answer", asked="Which?", to_agent=True
+                )
+                == "other"
+            )
+            assert (
+                await gateway.verdict_while_waiting("yes", asked=routing.CONFIRM_ASKED)
+                == "other"
+            )
+            before = speech.Heard(
+                progress=None,
+                confirmation_id=0,
+                question_id=None,
+                conversation_generation=0,
+                lead=0,
+                caption=None,
+                before=None,
+                text="side talk",
+                job=asyncio.current_task(),
+            )
+            part = speech.Heard(
+                progress=None,
+                confirmation_id=0,
+                question_id=None,
+                conversation_generation=0,
+                lead=0,
+                caption=None,
+                before=before,
+                text="new words",
+                job=asyncio.current_task(),
+            )
+            gateway.routed = part
+            gateway.pending = asyncio.current_task()
+            try:
+                final = asyncio.Event()
+                final.set()
+                assert await gateway.route_during_task(
+                    "side talk new words", locked, final
+                ) == {"action": "look"}
+                await gateway.route_during_task(
+                    "resume", locked, final, resume_question=True
+                )
+            finally:
+                gateway.pending = None
+                gateway.routed = None
+
+    asyncio.run(run())
+    assert len(judge.await_args_list) == 7
+    assert all(
+        call.args[1:3] == ("http://decision/v1", "decision")
+        and call.args[8] == "low"
+        and call.kwargs["request_options"] == options
+        for call in judge.await_args_list
+    )
+    assert judge.await_args_list[1].kwargs["asked"] == "Which?"
+    assert judge.await_args_list[2].kwargs["to_agent"] is True
+    assert "to_agent" not in judge.await_args_list[3].kwargs
+    assert judge.await_args_list[-1].kwargs["resume_question"]
+    assert route.await_args.args[1:3] == (routing.EXECUTOR_URL, routing.EXECUTOR_MODEL)
