@@ -715,13 +715,16 @@ class PageChecks:
                     f"const b=up(label?.control||e,'{PLAIN_BUTTONS}');"
                     "const posts=b?.type==='submit'&&!!b.form&&(b.hasAttribute('formmethod')?b.formMethod==='post':"
                     "b.form.matches('form[method=post i]'));"
-                    f"return [posts||!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
+                    f"return [posts?'post':!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
                     f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}')),up(e,'a[href]')?.href||'',b&&[t(b),t(label),...said(b).map(s=>s||'')]]}}",
                     *(() if activates else self.pixel(action)),
                 )
             except PlaywrightError:
                 return True
             else:
+                if waits == "post":
+                    self.post_checked_at = time.monotonic()
+                    return True
                 return bool(
                     waits
                     or (labels and not is_harmless_button(labels, named))
@@ -797,6 +800,7 @@ class PageChecks:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         previous, self.retry_candidate = self.retry_candidate, None
         self.heard_out_at = None
+        self.post_checked_at = None
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
@@ -1131,18 +1135,21 @@ class PageChecks:
         return True
 
     async def hear_late_words(self) -> bool:
-        """Waits for the verdict on words that began after the check of a step that sends, deletes or pays.
+        """Waits for words that began after checking a send, deletion, payment or POST.
 
         True when it waited, as the page may have changed meanwhile. It waits once for a step: as in that check,
         words that begin during the wait do not hold the step, or talk without a pause would never let it send.
         """
         if not self.words_wait():
             return False
+        elif self.post_checked_at is not None:
+            checked_at, self.post_checked_at = self.post_checked_at, None
+            await self.hear_out(False, post_checked_at=checked_at)
         else:
             self.heard_out_at = None
             await self.hear_out(True)
-            await self.may_act.wait()
-            return True
+        await self.may_act.wait()
+        return True
 
     async def answered(self, reading: Awaitable):
         """A read of the page, given up after a second: a page that is opening a site that does not answer never returns."""

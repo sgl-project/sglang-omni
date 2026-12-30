@@ -2017,16 +2017,20 @@ def test_an_answer_to_a_question_does_not_end_the_hold_of_a_stop_that_waits(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(("line", "focus"), [(SEND, ""), ("key Enter", "message")])
+@pytest.mark.parametrize(
+    ("line", "focus"),
+    [(SEND, ""), ("key Enter", "message"), ("click 600 700 Next", "")],
+)
 def test_a_stop_that_begins_after_the_check_of_a_send_keeps_it_back(
     monkeypatch: pytest.MonkeyPatch, line: str, focus: str
 ) -> None:
-    """The check hears the words out and then reads the page. "Stop there" began in that time, and the Send went out."""
+    """A stop during the last page read came too late for Send, Enter and a POST button named Next."""
     words = "停"
     said_s, first_half, verdict = SAID[words]
 
     async def run() -> None:
-        async with session(LIST_PAGE) as (gateway, client, page):
+        markup = LIST_PAGE.replace(">Save<", ">Next<")
+        async with session(markup) as (gateway, client, page):
             talks = []
             allowed = Executor.allowed
             if focus:
@@ -2035,15 +2039,14 @@ def test_a_stop_that_begins_after_the_check_of_a_send_keeps_it_back(
                 pass
 
             async def say() -> None:
-                await feed(gateway, LOUD, said_s, CHUNK_S)
+                await feed(gateway, LOUD, said_s - CHUNK_S, CHUNK_S)
                 await feed(gateway, QUIET, 1.0, CHUNK_S)
 
             async def allowed_then_words(self, action: dict, *args, **options) -> bool:
                 is_allowed = await allowed(self, action, *args, **options)
                 if not talks:
-                    # As when the last read of the page takes 50 ms: the first sound is in before the press.
+                    await gateway.on_mic(LOUD)
                     talks.append(asyncio.create_task(say()))
-                    await asyncio.sleep(0.05)
                 else:
                     pass
                 return is_allowed

@@ -209,7 +209,18 @@ PAGE_STEP_NOTES = {
 
 Emit = Callable[[dict], Awaitable[None]]
 Confirm = Callable[[dict], Awaitable[bool]]
-HearOut = Callable[[bool], Awaitable[bool]]
+
+
+class HearOut(Protocol):
+    async def __call__(
+        self, sensitive: bool, *, post_checked_at: float | None = None
+    ) -> bool:
+        pass
+
+
+class HearsWords(Protocol):
+    def __call__(self, since: float, *, before_post: bool = False) -> bool:
+        pass
 
 
 class Ask(Protocol):
@@ -281,8 +292,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     hear_out: HearOut | None = field(default=None, init=False)
     # Whether words that began after a time are being said or wait for their verdict, and when the step checked
     # last, if it sends, deletes or pays, had the words up to then heard out: see BrowserActions.words_wait.
-    hears_words: Callable[[float], bool] | None = field(default=None, init=False)
+    hears_words: HearsWords | None = field(default=None, init=False)
     heard_out_at: float | None = field(default=None, init=False)
+    post_checked_at: float | None = field(default=None, init=False)
     untyped_dictation: tuple[tuple[int, int], list[dict]] | None = field(
         default=None, init=False
     )

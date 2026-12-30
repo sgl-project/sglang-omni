@@ -458,13 +458,15 @@ class Speech:
             if part.is_lost or self.awaits_verdict(part) or due - since < DOUBT_S
         ]
 
-    def hears_words(self, since: float) -> bool:
+    def hears_words(self, since: float, *, before_post: bool = False) -> bool:
         """Whether words that began after a time, by time.monotonic(), are being said or wait for their verdict."""
+        if before_post and time.monotonic() >= since + CAREFUL_WAIT_S:
+            return False
         parts = (self.hearing, self.routed, *self.heard)
         # Note (Jiaxin Deng): "等等，不对。" said while a Send waited for talk was judged right after it, unsure, and
         # was in no list of that wait: sent 2 of 3.
         return self.locked_task() is not None and (
-            bool(self.in_doubt(since))
+            (not before_post and bool(self.in_doubt(since)))
             or any(
                 part is not None and part.begun > since and self.awaits_verdict(part)
                 for part in parts
@@ -475,7 +477,9 @@ class Speech:
         """Whether first words hold the task, which they do until all of their part is judged or dropped."""
         return any(map(self.awaits_verdict, self.first_words.holding))
 
-    async def hear_out(self, sensitive: bool) -> bool:
+    async def hear_out(
+        self, sensitive: bool, *, post_checked_at: float | None = None
+    ) -> bool:
         """Waits once for the verdict on what has been said up to now, before a step that cannot be undone.
 
         A step that sends, deletes or pays waits for every part begun before it, however long its verdict takes: the
@@ -531,7 +535,10 @@ class Speech:
             ]
         else:
             pass
-        until = time.monotonic() + CAREFUL_WAIT_S
+        # Note (Shichang Liao): a POST checked again just before the press shares the first check's time limit.
+        until = (
+            time.monotonic() if post_checked_at is None else post_checked_at
+        ) + CAREFUL_WAIT_S
         while (
             self.speech
             and sum(map(len, self.speech[self.preroll.maxlen :])) / 2 / MIC_RATE
