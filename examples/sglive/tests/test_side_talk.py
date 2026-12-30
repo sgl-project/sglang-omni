@@ -878,6 +878,49 @@ def test_side_talk_does_not_answer_a_question(
     asyncio.run(run())
 
 
+def test_words_that_may_answer_a_question_hold_the_send_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ "先别发" was read as said to someone else while a question was open, and the Send went out after the answer."""
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            said, answers = ["先别发", "王磊"], []
+
+            async def judge(http, url, model, text, *context, **options) -> str:
+                return "unsure" if text == "先别发" else "change"
+
+            async def reply(prompt: str, step: int) -> str:
+                if step > 1:
+                    return "done"
+                question = asyncio.create_task(
+                    gateway.ask_user("发给哪个小王？", gateway.executor)
+                )
+                await until(lambda: gateway.pending_question is not None)
+                await say(gateway, 0.6, 1.0)
+                await until(lambda: client.of("ignored"))
+                # The answer may take longer than a doubt lasts.
+                await asyncio.sleep(2.5)
+                said.pop(0)
+                await say(gateway, 0.6, 1.0)
+                answers.append(await asyncio.wait_for(question, 5))
+                return SEND
+
+            gateway.transcribe = AsyncMock(side_effect=lambda *a, **k: said[0])
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(speech, "DOUBT_S", 2.0)
+            monkeypatch.setattr(routing, "judge_for_task", judge)
+            monkeypatch.setattr(
+                first_words, "judge_for_task", AsyncMock(return_value="ignore")
+            )
+            gateway.start_text("发给小王", 0)
+            await until(lambda: asked_to_resume(client) or client.of("done"))
+            assert answers == ["王磊"] and asked_to_resume(client)
+            assert not await page.evaluate("presses")
+
+    asyncio.run(run())
+
+
 def test_parts_are_judged_in_the_order_they_were_said(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

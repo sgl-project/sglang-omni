@@ -1491,6 +1491,12 @@ class Routing:
                     await self.stop("voice", since)
                     return
                 elif verdict != "change":
+                    if verdict == "unsure" and self.routed is not None:
+                        # Note (Jiaxin Deng): "先别发" was read as said to someone else, and the mail went out after the
+                        # real reply.
+                        self.doubt(self.routed)
+                    else:
+                        pass
                     await self.broadcast({"type": "ignored", "text": text})
                     return
                 else:

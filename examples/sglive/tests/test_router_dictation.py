@@ -797,9 +797,10 @@ def test_readings_that_decide_do_not_wait_for_one_that_fails_or_hangs(
     [
         ("change", "agent", "change"),
         ("change", "Agent.", "change"),
-        ("change", "other", "ignore"),
-        ("change", "not agent", "ignore"),
-        ("change", "", "ignore"),
+        ("change", "other", "unsure"),
+        ("change", "not agent", "unsure"),
+        ("change", "agent is not the addressee", "unsure"),
+        ("change", "", "unsure"),
         # Without the reading of who the words are for there is no verdict, and the question stays open.
         ("change", 503, None),
         ("change", "never", None),

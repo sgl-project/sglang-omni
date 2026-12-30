@@ -923,8 +923,8 @@ async def judge_for_task(
     """Classify words against the task and what it has asked the user, if anything.
 
     talk_before: the part heard just before these words, which was judged as talk among people.
-    to_agent: a change also needs a second reading, of who the words are said to, to name the agent. That reading
-    raises like the first when it fails, so words are never taken for a reply without it.
+    to_agent: a change also needs a second reading, of who the words are said to, to name the agent; "unsure" when it
+    does not. That reading raises like the first when it fails, so words are never taken for a reply without it.
 
     Raises ValueError when the model gives no usable verdict twice: that is not an ignore, as the words may be a stop.
     "unsure" when the words as a whole are an ignore and their last sentence is a change, or by itself a stop.
@@ -951,9 +951,10 @@ async def judge_for_task(
                 return verdict
             else:
                 words = re.findall(r"[a-z]+", (await who)[0].lower())
-                return "change" if words[:1] == ["agent"] else "ignore"
+                return "change" if words == ["agent"] else "unsure"
         finally:
             who.cancel()
+            await asyncio.gather(who, return_exceptions=True)
     else:
         pass
     earlier, last = split_last_sentence(text)
