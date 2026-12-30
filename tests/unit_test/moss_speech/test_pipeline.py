@@ -18,24 +18,17 @@ from fastapi.testclient import TestClient
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.runtime_context import get_context
-from typer.testing import CliRunner
 
-from sglang_omni.cli import app
 from sglang_omni.models.moss_speech.codec import MossSpeechCodec
 from sglang_omni.models.moss_speech.config import MossSpeechPipelineConfig
 from sglang_omni.models.moss_speech.engine_builder import MossSpeechEngineBuilder
-from sglang_omni.models.moss_speech.hf_config import (
-    MAX_CONTEXT_TOKENS,
-    MossSpeechConfig,
-)
+from sglang_omni.models.moss_speech.hf_config import MAX_CONTEXT_TOKENS
 from sglang_omni.models.moss_speech.request_builders import (
     MossSpeechState,
     RequestValidationError,
-    build_result,
     build_sglang_moss_request,
     preprocess_request,
 )
-from sglang_omni.models.moss_speech.stages import create_audio_vocoder_executor
 from sglang_omni.preprocessing.resource_connector import (
     MultiModalResourceConnector,
     global_http_connection,
@@ -43,12 +36,11 @@ from sglang_omni.preprocessing.resource_connector import (
 )
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
-from sglang_omni.serve.launcher import model_capabilities_log_summary
 from sglang_omni.serve.openai_api import create_app
+from sglang_omni.utils.imports import import_string
 from tests.unit_test.fixtures.accelerator import require_cuda
 from tests.unit_test.fixtures.moss_speech import (
     AUDIO_PAD,
-    MODALITY_PAD,
     SPEECH_CONFIG,
     SpeechClient,
     TextTokenizer,
@@ -64,7 +56,10 @@ def test_native_prompt_preserves_user_question_and_budget() -> None:
         OmniRequest(
             inputs="What is the capital of France?",
             params={"seed": 19, "max_new_tokens": 32},
-            metadata={"tts_params": {"ref_audio": audio_reference()}},
+            metadata={
+                "output_modalities": ["audio"],
+                "audio_config": {"ref_audio": audio_reference()},
+            },
         ),
         {},
     )
@@ -73,8 +68,8 @@ def test_native_prompt_preserves_user_question_and_budget() -> None:
     )
     state = MossSpeechState.from_dict(prepared.data)
     assert bytes(state.text_token_ids[:-1]).decode() == (
-        "<|im_start|>system\nYou are a helpful voice assistant. Answer the user's questions with spoken responses.<|im_end|>\n"
         "<|im_start|>user\nWhat is the capital of France?<|im_end|>\n"
+        "<|im_start|>system\nYou are a helpful assistant. Respond with spoken outputs.<|im_end|>\n"
         "<|im_start|>assistant\n"
     )
     assert state.text_token_ids[-1] == SPEECH_CONFIG.sosp_token_id
@@ -128,20 +123,24 @@ def test_remaining_context_and_explicit_budget_boundary() -> None:
         ),
         {},
     )
-    prepared = preprocess_request(payload, TextTokenizer(), config=SPEECH_CONFIG)
+    prepared = preprocess_request(
+        payload, TextTokenizer(), make_codec(), config=SPEECH_CONFIG
+    )
     state = MossSpeechState.from_dict(prepared.data)
     assert state.max_new_tokens == MAX_CONTEXT_TOKENS - state.prompt_token_count
     overhead = state.prompt_token_count - 1
     payload.request.inputs = "x" * (MAX_CONTEXT_TOKENS - overhead - 1)
-    prepared = preprocess_request(payload, TextTokenizer(), config=SPEECH_CONFIG)
+    prepared = preprocess_request(
+        payload, TextTokenizer(), make_codec(), config=SPEECH_CONFIG
+    )
     assert build_sglang_moss_request(prepared, config=SPEECH_CONFIG).max_new_tokens == 1
     payload.request.params["max_new_tokens"] = 2
     with pytest.raises(RequestValidationError, match="budget"):
-        preprocess_request(payload, TextTokenizer(), config=SPEECH_CONFIG)
+        preprocess_request(payload, TextTokenizer(), make_codec(), config=SPEECH_CONFIG)
     payload.request.params.clear()
     payload.request.inputs += "x"
     with pytest.raises(RequestValidationError, match="budget"):
-        preprocess_request(payload, TextTokenizer(), config=SPEECH_CONFIG)
+        preprocess_request(payload, TextTokenizer(), make_codec(), config=SPEECH_CONFIG)
 
 
 @pytest.mark.parametrize(
@@ -166,11 +165,11 @@ def test_unsupported_sampling_fails_before_generation(
                 OmniRequest(
                     inputs="Hello",
                     params=options,
-                    metadata={"tts_params": {"ref_audio": audio_reference()}},
                 ),
                 {},
             ),
             TextTokenizer(),
+            make_codec(),
             config=SPEECH_CONFIG,
         )
 
@@ -241,32 +240,6 @@ def test_http_reference_audio_changes_per_request_without_restarting_codec() -> 
         ]
         assert audio[0] == audio[2]
         assert audio[0] != audio[1]
-
-
-def test_native_reference_survives_result_adapter_without_reopening_source() -> None:
-    reference = audio_reference()
-    codec = make_codec()
-    prepared = preprocess_request(
-        StagePayload(
-            "reference",
-            OmniRequest(
-                inputs={
-                    "text": "Hello",
-                    "references": [
-                        {"media_type": "audio/wav", "data": reference.split(",", 1)[1]}
-                    ],
-                }
-            ),
-            {},
-        ),
-        TextTokenizer(),
-        codec,
-        config=SPEECH_CONFIG,
-    )
-    native = build_sglang_moss_request(prepared, config=SPEECH_CONFIG)
-    native.output_rows = [(MODALITY_PAD, 3), (MODALITY_PAD, 4)]
-    codec.encoder = None
-    assert codec.decode(build_result(native, config=SPEECH_CONFIG)).data["audio_data"]
 
 
 @pytest.mark.accelerator
@@ -394,17 +367,6 @@ def test_conditioning_uses_independent_token_and_speaker_resampling(
     )
 
 
-def test_stereo_reference_downmix_preserves_native_sample_rate(tmp_path: Path) -> None:
-    samples = np.random.default_rng(42).uniform(-0.2, 0.2, (4410, 2)).astype(np.float32)
-    path = tmp_path / "stereo.wav"
-    soundfile.write(path, samples, 44100, subtype="FLOAT")
-    waveform, sample_rate = MossSpeechCodec.load_speech_audio(str(path), reference=True)
-    assert sample_rate == 44100
-    torch.testing.assert_close(
-        waveform, torch.from_numpy(samples.T).mean(dim=0, keepdim=True), rtol=0, atol=0
-    )
-
-
 @pytest.mark.parametrize("sample_count", [1, 31 * 24000])
 def test_reference_duration_is_validated(tmp_path: Path, sample_count: int) -> None:
     path = tmp_path / "invalid-duration.wav"
@@ -420,38 +382,26 @@ def test_nonfinite_reference_is_rejected(tmp_path: Path) -> None:
         make_codec().encode_reference(str(path))
 
 
-def test_cli_binds_only_three_stages_and_vocoder_assets(tmp_path: Path) -> None:
-    MossSpeechConfig(
-        audio_vocab_size=16512, architectures=["MossSpeechForCausalLM"]
-    ).to_json_file(tmp_path / "config.json")
-    with patch("sglang_omni.cli.serve.launch_server") as launch:
-        result = CliRunner().invoke(
-            app,
-            [
-                "serve",
-                "--model-path",
-                str(tmp_path),
-                "--preprocessing.factory.codec_path",
-                "codec",
-                "--audio_vocoder.factory.codec_path",
-                "codec",
-            ],
-        )
-        assert result.exit_code == 0, result.output + repr(result.exception)
-        config = launch.call_args.args[0]
-        assert isinstance(config, MossSpeechPipelineConfig)
-        assert model_capabilities_log_summary(config)["reference_audio"] is True
-        assert [stage.name for stage in config.stages] == [
-            "preprocessing",
-            "ar_engine",
-            "audio_vocoder",
-        ]
-        assert config.stage_named("preprocessing").factory.codec_path == "codec"
-        assert config.stage_named("audio_vocoder").factory.codec_path == "codec"
-    with pytest.raises(ValueError, match="codec_path"):
-        create_audio_vocoder_executor(
-            model_path="unused", codec_path=None, device="cpu"
-        )
+@pytest.mark.parametrize(
+    "output_modality,terminal_stage",
+    [("text", "text_decode"), ("audio", "audio_vocoder")],
+)
+def test_text_replies_do_not_wait_for_the_vocoder(
+    output_modality: str, terminal_stage: str
+) -> None:
+    """Text replies queued behind the serial vocoder while it decoded speech."""
+    config = MossSpeechPipelineConfig(model_path="unused")
+    request = OmniRequest(inputs=[], metadata={"output_modalities": [output_modality]})
+    route = import_string(config.stage_named("ar_engine").route_fn)
+    assert route("reply", StagePayload("reply", request, {})) == [terminal_stage]
+    assert import_string(config.terminal_stages_fn)(request) == [terminal_stage]
+    assert terminal_stage in config.terminal_stages
+
+
+def test_default_kv_pool_is_not_limited_to_one_context() -> None:
+    """One context of KV for the whole engine queued requests on an idle pool."""
+    engine = MossSpeechPipelineConfig(model_path="unused").stage_named("ar_engine")
+    assert "max_total_tokens" not in engine.engine.overrides()
 
 
 @pytest.mark.parametrize("prompt_tokens,budget", [(40959, 1), (39960, 1000)])
@@ -495,5 +445,5 @@ def test_engine_accepts_bf16_spellings(dtype: str) -> None:
     overrides = {"dtype": dtype}
     builder.adjust_overrides(overrides)
     assert overrides["dtype"] == "bfloat16"
-    with pytest.raises(ValueError, match="rejects dtype"):
+    with pytest.raises(ValueError, match="requires dtype"):
         builder.adjust_overrides({"dtype": "float16"})

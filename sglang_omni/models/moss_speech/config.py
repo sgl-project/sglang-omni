@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Three-stage, non-streaming MOSS-Speech configuration."""
+"""Non-streaming MOSS-Speech pipeline with separate text and speech outputs."""
 
 from typing import ClassVar
 
@@ -12,34 +12,33 @@ from sglang_omni.config import (
     PipelineConfig,
     StageConfig,
 )
-from sglang_omni.models.moss_speech.hf_config import (
-    KV_RESERVE_TOKENS,
-    MAX_CONTEXT_TOKENS,
-)
 
 PACKAGE = "sglang_omni.models.moss_speech"
 
 
-class MossSpeechVocoderArgs(FactoryArgs):
+class MossSpeechCodecArgs(FactoryArgs):
     model_config = ConfigDict(extra="forbid")
 
     codec_path: str | None = None
 
 
-class MossSpeechVocoderStage(StageConfig):
-    factory: MossSpeechVocoderArgs = Field(default_factory=MossSpeechVocoderArgs)
+class MossSpeechCodecStage(StageConfig):
+    factory: MossSpeechCodecArgs = Field(default_factory=MossSpeechCodecArgs)
 
 
 class MossSpeechPipelineConfig(PipelineConfig):
     architecture: ClassVar[str] = "MossSpeechForCausalLM"
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
-        "preprocessing": MossSpeechVocoderStage,
+        "preprocessing": MossSpeechCodecStage,
         "ar_engine": EngineStageConfig,
-        "audio_vocoder": MossSpeechVocoderStage,
+        "audio_vocoder": MossSpeechCodecStage,
     }
     entry_stage: str | None = "preprocessing"
+    terminal_stages_fn: str | None = (
+        f"{PACKAGE}.request_builders.resolve_terminal_stages"
+    )
     stages: list[StageConfig] = [
-        MossSpeechVocoderStage(
+        MossSpeechCodecStage(
             name="preprocessing",
             process="preprocessing",
             factory_path=f"{PACKAGE}.stages.create_preprocessing_executor",
@@ -54,14 +53,20 @@ class MossSpeechPipelineConfig(PipelineConfig):
             engine=EngineArgs(
                 max_running_requests=4,
                 max_queued_requests=20,
-                max_total_tokens=MAX_CONTEXT_TOKENS + KV_RESERVE_TOKENS,
                 disable_cuda_graph=False,
             ),
             gpu=0,
             gpu_memory_fraction=0.72,
-            next="audio_vocoder",
+            next=["text_decode", "audio_vocoder"],
+            route_fn=f"{PACKAGE}.request_builders.resolve_reply_stages",
         ),
-        MossSpeechVocoderStage(
+        StageConfig(
+            name="text_decode",
+            process="preprocessing",
+            factory_path=f"{PACKAGE}.stages.create_text_decode_executor",
+            terminal=True,
+        ),
+        MossSpeechCodecStage(
             name="audio_vocoder",
             process="audio_vocoder",
             factory_path=f"{PACKAGE}.stages.create_audio_vocoder_executor",

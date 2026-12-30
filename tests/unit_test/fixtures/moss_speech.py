@@ -21,7 +21,9 @@ from sglang_omni.models.moss_speech.request_builders import (
     MossSpeechState,
     build_result,
     build_sglang_moss_request,
+    decode_text,
     preprocess_request,
+    resolve_reply_stages,
 )
 from sglang_omni.proto.request import StagePayload
 
@@ -128,7 +130,9 @@ class SpeechClient(Client):
                 (MODALITY_PAD, 4),
             ][: native.max_new_tokens]
         native.finish_reason = "length"
-        result = self.codec.decode(
-            build_result(native, config=SPEECH_CONFIG), tokenizer=TextTokenizer()
-        )
+        generated = build_result(native, config=SPEECH_CONFIG)
+        if resolve_reply_stages(request_id, generated) == ["text_decode"]:
+            result = decode_text(generated, tokenizer=TextTokenizer())
+        else:
+            result = self.codec.decode(generated)
         yield Client.default_result_builder(request_id, result.data)

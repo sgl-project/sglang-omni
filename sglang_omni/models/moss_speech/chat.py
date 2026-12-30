@@ -46,7 +46,7 @@ class ChatTurn(BaseModel):
 def chat_rows(
     inputs: object,
     tokenizer: PreTrainedTokenizerBase,
-    audio_encoder: AudioTokenEncoder | None,
+    audio_encoder: AudioTokenEncoder,
     output_modality: Literal["text", "audio"],
     config: MossSpeechConfig,
 ) -> list[list[int]]:
@@ -81,23 +81,13 @@ def chat_rows(
                 if part.type == "text" and part.text is not None and part.text.strip():
                     segments.append(part.text)
                 elif part.type == "input_audio" and part.input_audio is not None:
-                    if audio_encoder is None:
-                        raise ValueError(
-                            "Speech input requires preprocessing.factory.codec_path"
+                    segments.append(
+                        audio_encoder.encode_audio(
+                            f"data:audio/{part.input_audio.format};base64,{part.input_audio.data}"
                         )
-                    else:
-                        segments.append(
-                            audio_encoder.encode_audio(
-                                f"data:audio/{part.input_audio.format};base64,{part.input_audio.data}"
-                            )
-                        )
+                    )
                 elif part.type == "audio_url" and part.audio_url is not None:
-                    if audio_encoder is None:
-                        raise ValueError(
-                            "Speech input requires preprocessing.factory.codec_path"
-                        )
-                    else:
-                        segments.append(audio_encoder.encode_audio(part.audio_url.url))
+                    segments.append(audio_encoder.encode_audio(part.audio_url.url))
                 else:
                     raise ValueError("Chat content does not match its declared type")
         segments.append("<|im_end|>\n")

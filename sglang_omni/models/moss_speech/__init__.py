@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""MOSS-Speech text-to-speech with request-scoped reference audio."""
+"""MOSS-Speech question answering with text or speech input and output."""
 
 from sglang_omni.models.model_capabilities import ModelCapabilities
 

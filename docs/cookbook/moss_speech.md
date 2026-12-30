@@ -29,15 +29,14 @@ Run these commands from the same checkout and shell.
 
 ```bash
 hf download OpenMOSS-Team/MOSS-Speech --revision cff025bb41d8459d59abac0b5e44aba7f659ec9e --local-dir ./weights/MOSS-Speech
-hf download OpenMOSS-Team/MOSS-Speech-Codec --revision eeec733e4e1dea7da444d332d8e1621ef257414c --local-dir ./weights/MOSS-Speech-Codec
 sgl-omni serve --config examples/configs/moss_speech.yaml --model-name moss-speech --port 8008
 ```
 
-The example uses one CUDA GPU with BF16 autoregressive weights, FlashInfer attention, and decode CUDA Graphs. It sets `ar_engine.engine.max_running_requests` to 16 (C16). The model config defaults to four concurrent AR requests. The YAML sets both `preprocessing.factory.codec_path` and `audio_vocoder.factory.codec_path`. Preprocessing encodes spoken questions and voice references. The vocoder uses the same snapshot to generate audio. Set `--ar_engine.engine.disable_cuda_graph true` for eager execution.
+The example uses one CUDA GPU with BF16 autoregressive weights, FlashInfer attention, and decode CUDA Graphs. It sets `ar_engine.engine.max_running_requests` to 16 (C16). The model config defaults to four concurrent AR requests. The KV cache uses the memory left in the `ar_engine` budget, so long replies do not wait for each other. Preprocessing encodes spoken questions and voice references, and the vocoder generates audio one reply at a time. Text replies skip the vocoder. Both codec stages download `OpenMOSS-Team/MOSS-Speech-Codec` at the revision above. To use another copy, set `preprocessing.factory.codec_path` and `audio_vocoder.factory.codec_path` to a local directory or a Hugging Face repository. Set `--ar_engine.engine.disable_cuda_graph true` for eager execution.
 
 ## Send text and spoken questions
 
-For each speech reply, send `audio.ref_audio` as a data URI, an HTTP(S) URL or a server-side file path allowed by the server's media policy. Reference URLs must resolve to public addresses. HTTP(S) reference downloads are limited to 10 MiB. Use a voice clip of at most 30 seconds. The server converts it to mono at 24 kHz for the vocoder.
+For each speech reply, send `audio.ref_audio` as a data URI, an HTTP(S) URL or a server-side file path allowed by the server's media policy. Use a voice clip of at most 30 seconds. The server averages stereo questions and voice clips to mono. URLs for spoken questions and voice references must resolve to public addresses, and each download is limited to 10 MiB. Send longer questions as `input_audio` data.
 
 The offline decoder's fixed noise buffer holds 15,000 mel frames, enough for 3,750 audio tokens across the reference and the reply. The server reserves space for the reference tokens and caps speech generation at the remaining capacity. A 30-second reference uses 375 tokens, leaving up to 3,375 generation steps. Replies that reach the cap return `finish_reason="length"`. Text replies keep the model's context limit.
 

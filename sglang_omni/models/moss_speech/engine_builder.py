@@ -34,6 +34,15 @@ from sglang_omni.scheduling.engine_factory import (
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 
+REQUIRED_ENGINE_SETTINGS: dict[str, str | int | bool] = {
+    "dtype": "bfloat16",
+    "enable_torch_compile": False,
+    "disable_radix_cache": True,
+    "tp_size": 1,
+    "chunked_prefill_size": -1,
+    "trust_remote_code": False,
+}
+
 
 class RequestBuilder(Protocol):
     def __call__(self, payload: StagePayload) -> MossSpeechSGLangRequestData: ...
@@ -67,77 +76,44 @@ class MossSpeechEngineBuilder(
             return {
                 "max_running_requests": max_running_requests,
                 "attention_backend": "flashinfer",
-                "dtype": dtype,
                 "cuda_graph_max_bs": max_running_requests,
-                "enable_torch_compile": False,
-                "disable_radix_cache": True,
-                "tp_size": 1,
-                "chunked_prefill_size": -1,
-                "trust_remote_code": False,
+                **REQUIRED_ENGINE_SETTINGS,
             }
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
-        for name, value in self.generation_defaults(dtype="bfloat16").items():
-            if name in ("attention_backend", "cuda_graph_max_bs"):
-                continue
-            elif name == "dtype" and overrides.get(name) == "bf16":
-                overrides[name] = value
-            elif name in overrides and overrides[name] != value:
+        if overrides.get("dtype") == "bf16":
+            overrides["dtype"] = "bfloat16"
+        else:
+            pass
+        for name, value in REQUIRED_ENGINE_SETTINGS.items():
+            if overrides.setdefault(name, value) != value:
                 raise ValueError(
-                    f"MOSS-Speech inference rejects {name}={overrides[name]!r}"
+                    f"MOSS-Speech requires {name}={value!r}, got {overrides[name]!r}"
                 )
             else:
-                overrides[name] = value
-        if overrides.get("quantization") is not None:
-            raise ValueError("MOSS-Speech inference does not support quantization")
-        else:
-            pass
+                pass
         if overrides.get("kv_cache_dtype", "auto") not in ("auto", "bfloat16", "bf16"):
             raise ValueError("MOSS-Speech requires BF16 KV storage")
-        else:
-            pass
-        if overrides.get("dtype") not in ("bfloat16", "bf16"):
-            raise ValueError("MOSS-Speech requires BF16 model weights")
         else:
             pass
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         configuration = resolved_view(server_args)
-        problems = []
-        if configuration.enable_torch_compile:
-            problems.append("torch.compile is not supported")
-        else:
-            pass
-        if (
-            not configuration.disable_radix_cache
-            or configuration.chunked_prefill_size != -1
-        ):
-            problems.append("prefix caching and chunked prefill must be disabled")
-        else:
-            pass
-        if configuration.tp_size != 1:
-            problems.append("tensor parallel size must be one")
-        else:
-            pass
-        if configuration.dtype not in ("bfloat16", "bf16"):
-            problems.append("model dtype must be BF16")
-        else:
-            pass
         attention_backends = attention_backends_of(configuration)
         if any(
             backend not in ("torch_native", "flashinfer")
             for backend in attention_backends
         ):
-            problems.append("attention must use flashinfer or torch_native")
+            raise ValueError(
+                "MOSS-Speech requires flashinfer or torch_native attention"
+            )
         elif (
             not configuration.disable_cuda_graph
             and attention_backends[1] != "flashinfer"
         ):
-            problems.append("decode CUDA Graph requires flashinfer attention")
-        else:
-            pass
-        if problems:
-            raise ValueError(f"{self.model_name}: {', '.join(problems)}")
+            raise ValueError(
+                "MOSS-Speech decode CUDA graphs require flashinfer attention"
+            )
         else:
             pass
 

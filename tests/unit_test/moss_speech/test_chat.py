@@ -18,6 +18,7 @@ from sglang_omni.models.moss_speech.request_builders import (
     RequestValidationError,
     build_result,
     build_sglang_moss_request,
+    decode_text,
     preprocess_request,
 )
 from sglang_omni.proto.request import OmniRequest, StagePayload
@@ -57,8 +58,8 @@ def test_speech_rejects_tts_while_chat_answers_questions() -> None:
         assert response.json()["choices"][0]["message"]["content"] == "four"
 
 
-def test_speech_input_keeps_first_channel_and_native_rate(tmp_path: Path) -> None:
-    """Stereo speech input must reach token encoding at its original rate and first channel."""
+def test_speech_input_mixes_channels_at_native_rate(tmp_path: Path) -> None:
+    """A question recorded only on the right channel reached the model as silence."""
     samples = np.random.default_rng(42).uniform(-0.2, 0.2, (4410, 2)).astype(np.float32)
     path = tmp_path / "speech.wav"
     soundfile.write(path, samples, 44100, subtype="FLOAT")
@@ -68,7 +69,7 @@ def test_speech_input_keeps_first_channel_and_native_rate(tmp_path: Path) -> Non
     waveform, sample_rate = codec.encode_tokens.call_args.args
     assert sample_rate == 44100
     torch.testing.assert_close(
-        waveform, torch.from_numpy(samples.T[:1]), rtol=0, atol=0
+        waveform, torch.from_numpy(samples.T).mean(dim=0, keepdim=True)
     )
 
 
@@ -129,9 +130,7 @@ def test_chat_preserves_both_token_channels_and_output_modality(
     result = build_result(native, config=SPEECH_CONFIG)
     assert not MossSpeechState.from_dict(result.data).audio_token_ids
     if output_modality == "text":
-        codec = make_codec()
-        codec.decoder = None
-        assert codec.decode(result, tokenizer=TextTokenizer()).data["text"] == "four"
+        assert decode_text(result, tokenizer=TextTokenizer()).data["text"] == "four"
         encoder.encode_reference.assert_not_called()
     else:
         encoder.encode_reference.assert_called_once_with("voice.wav")

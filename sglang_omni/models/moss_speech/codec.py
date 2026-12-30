@@ -16,18 +16,15 @@ import onnxruntime
 import torch
 import torchaudio
 import torchaudio.compliance.kaldi as kaldi
+from huggingface_hub import snapshot_download
 from safetensors.torch import load_file
-from transformers import (
-    DynamicCache,
-    EncoderDecoderCache,
-    PreTrainedTokenizerBase,
-    WhisperFeatureExtractor,
-)
+from transformers import DynamicCache, EncoderDecoderCache, WhisperFeatureExtractor
 from transformers.dynamic_module_utils import get_class_from_dynamic_module
 
 from sglang_omni.models.moss_speech.request_builders import (
     MossSpeechState,
     RequestValidationError,
+    reply_usage,
 )
 from sglang_omni.preprocessing.base import MediaIO
 from sglang_omni.preprocessing.resource_connector import get_global_resource_connector
@@ -38,9 +35,23 @@ from sglang_omni.utils.audio import (
     decode_audio,
     decode_audio_data_uri,
 )
+from sglang_omni.utils.audio_payload import audio_waveform_payload
 
+DEFAULT_CODEC = "OpenMOSS-Team/MOSS-Speech-Codec"
+# note (XXXXRT666): the codec runs Python code from its repository, so the default stays on a reviewed revision.
+DEFAULT_CODEC_REVISION = "eeec733e4e1dea7da444d332d8e1621ef257414c"
 SAMPLE_RATE_HZ = 24000
 MAX_REFERENCE_SECONDS = 30
+
+
+def resolve_codec_directory(codec_path: str) -> str:
+    if Path(codec_path).is_dir():
+        return codec_path
+    else:
+        return snapshot_download(
+            codec_path,
+            revision=DEFAULT_CODEC_REVISION if codec_path == DEFAULT_CODEC else None,
+        )
 
 
 class MossSpeechAudioBytes(MediaIO[bytes]):
@@ -218,15 +229,12 @@ class MossSpeechCodec:
         return torch.cat(tokens)
 
     @staticmethod
-    def load_speech_audio(source: str, *, reference: bool) -> tuple[torch.Tensor, int]:
-        connector = get_global_resource_connector()
+    def load_speech_audio(source: str) -> tuple[torch.Tensor, int]:
+        """Load caller audio as one mono row at its own sample rate."""
+        connector = copy(get_global_resource_connector())
+        connector.reject_unsafe_remote_addresses = True
         scheme = urlparse(source).scheme
         if scheme in ("http", "https"):
-            if reference:
-                connector = copy(connector)
-                connector.reject_unsafe_remote_addresses = True
-            else:
-                pass
             connector.assert_url_allowed(source)
         elif scheme not in ("", "file", "data"):
             raise ValueError(f"Unsupported audio URL scheme: {scheme}")
@@ -240,32 +248,23 @@ class MossSpeechCodec:
                 source,
                 media_io,
                 timeout=audio_request_timeout(),
-                max_bytes=MAX_REFERENCE_AUDIO_BYTES if reference else None,
+                max_bytes=MAX_REFERENCE_AUDIO_BYTES,
             )
             if scheme
             else connector.load_local_path(source, media_io)
         )
-        waveform, sample_rate = decode_audio(
-            encoded,
-            source_name="reference audio" if reference else "speech input",
-            mono=False,
-        )
-        if reference and waveform.shape[0] > 1:
-            waveform = waveform.mean(dim=0, keepdim=True)
-        else:
-            pass
-        return waveform, sample_rate
+        waveform, sample_rate = decode_audio(encoded, source_name="speech")
+        return waveform.unsqueeze(0), sample_rate
 
     def encode_audio(self, source: str) -> list[int]:
-        waveform, sample_rate = self.load_speech_audio(source, reference=False)
-        return self.encode_tokens(waveform[:1], sample_rate).cpu().tolist()
+        return self.encode_tokens(*self.load_speech_audio(source)).cpu().tolist()
 
     @torch.inference_mode()
     def encode_reference(
         self, reference_audio: str
     ) -> tuple[torch.Tensor, torch.Tensor]:
         reference_waveform, reference_sample_rate = self.load_speech_audio(
-            reference_audio, reference=True
+            reference_audio
         )
         waveform = torchaudio.transforms.Resample(
             reference_sample_rate, SAMPLE_RATE_HZ
@@ -331,31 +330,9 @@ class MossSpeechCodec:
         )
 
     @torch.inference_mode()
-    def decode(
-        self, payload: StagePayload, *, tokenizer: PreTrainedTokenizerBase | None = None
-    ) -> StagePayload:
+    def decode(self, payload: StagePayload) -> StagePayload:
         state = MossSpeechState.from_dict(payload.data)
-        usage = {
-            "prompt_tokens": state.prompt_token_count,
-            "completion_tokens": state.completion_token_count,
-            "total_tokens": state.prompt_token_count + state.completion_token_count,
-        }
-        if state.output_modality == "text":
-            assert tokenizer is not None
-            return StagePayload(
-                payload.request_id,
-                payload.request,
-                {
-                    "text": tokenizer.decode(
-                        state.output_text_token_ids, skip_special_tokens=True
-                    )
-                    .replace("<|empty|>", ".")
-                    .replace("<|end_empty|>", ":"),
-                    "finish_reason": state.finish_reason,
-                    "usage": usage,
-                },
-            )
-        elif not state.audio_codes:
+        if not state.audio_codes:
             raise RequestValidationError(
                 "Generation ended before producing audio; increase max_new_tokens or retry"
             )
@@ -398,10 +375,11 @@ class MossSpeechCodec:
             payload.request_id,
             payload.request,
             {
-                "audio_data": waveform.tolist(),
-                "sample_rate": SAMPLE_RATE_HZ,
+                **audio_waveform_payload(
+                    waveform, sample_rate=SAMPLE_RATE_HZ, modality="audio"
+                ),
                 "finish_reason": state.finish_reason,
-                "usage": usage,
+                "usage": reply_usage(state),
             },
         )
 

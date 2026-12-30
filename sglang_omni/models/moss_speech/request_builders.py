@@ -26,11 +26,10 @@ from sglang_omni.models.moss_speech.hf_config import (
     MossSpeechConfig,
 )
 from sglang_omni.models.moss_speech.sampling import MossSamplingParams
-from sglang_omni.proto.request import StagePayload
+from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.pipeline_state import DeclarativeStateBase, wire
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 
-SPOKEN_RESPONSE_PROMPT = "You are a helpful voice assistant. Answer the user's questions with spoken responses."
 # note (BraveBeter): Flow shares 15,000 mel frames between the reference
 # and reply, with four frames per audio token.
 MAX_FLOW_AUDIO_TOKENS = 15_000 // 4
@@ -70,21 +69,6 @@ class VoiceOptions(BaseModel):
     ref_audio: str | None = Field(default=None, min_length=1)
 
 
-class AudioReference(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    audio_path: str | None = Field(default=None, min_length=1)
-    data: str | None = Field(default=None, min_length=1)
-    media_type: str = "audio/wav"
-
-
-class SpeechPrompt(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    text: str
-    references: list[AudioReference] = Field(min_length=1, max_length=1)
-
-
 @dataclass(kw_only=True)
 class MossSpeechState(DeclarativeStateBase):
     text_token_ids: list[int] = wire(default_factory=list, codec="list")
@@ -115,18 +99,32 @@ class MossSpeechSGLangRequestData(SGLangARRequestData):
     seen_tokens: torch.Tensor | None = None
 
 
+def requested_modalities(request: OmniRequest) -> list[str]:
+    return request.metadata.get("output_modalities") or ["text"]
+
+
+def resolve_terminal_stages(request: OmniRequest) -> list[str]:
+    """Text replies skip the vocoder, which decodes one spoken reply at a time."""
+    if "audio" in requested_modalities(request):
+        return ["audio_vocoder"]
+    else:
+        return ["text_decode"]
+
+
+def resolve_reply_stages(request_id: str, output: StagePayload) -> list[str]:
+    """Route a finished generation; request_id is required by the routing interface."""
+    return resolve_terminal_stages(output.request)
+
+
 def preprocess_request(
     payload: StagePayload,
     tokenizer: PreTrainedTokenizerBase,
-    audio_encoder: AudioTokenEncoder | None = None,
+    audio_encoder: AudioTokenEncoder,
     *,
     config: MossSpeechConfig,
 ) -> StagePayload:
     request = payload.request
-    is_chat = isinstance(request.inputs, list)
-    output_modalities = request.metadata.get("output_modalities") or (
-        ["text"] if is_chat else ["audio"]
-    )
+    output_modalities = requested_modalities(request)
     if request.metadata.get("task") == "tts":
         raise RequestValidationError(
             "MOSS-Speech answers questions. Use /v1/chat/completions for spoken replies."
@@ -143,9 +141,7 @@ def preprocess_request(
         parameters = SpeechParameters.model_validate(
             {name: value for name, value in request.params.items() if value is not None}
         )
-        voice_config = request.metadata.get(
-            "audio_config", request.metadata.get("tts_params", {})
-        )
+        voice_config = request.metadata.get("audio_config", {})
         if isinstance(voice_config, dict) and "format" in voice_config:
             voice_config = {
                 ("response_format" if name == "format" else name): value
@@ -155,46 +151,11 @@ def preprocess_request(
             pass
         voice_options = VoiceOptions.model_validate(voice_config)
         reference_audio = voice_options.ref_audio
-        if is_chat:
-            conversation = request.inputs
-        elif isinstance(request.inputs, str):
-            text = request.inputs
-        else:
-            prompt = SpeechPrompt.model_validate(request.inputs)
-            text = prompt.text
-            reference = prompt.references[0]
-            if reference.audio_path is not None and reference.data is None:
-                prompt_reference_audio = reference.audio_path
-            elif reference.data is not None and reference.audio_path is None:
-                prompt_reference_audio = (
-                    f"data:{reference.media_type};base64,{reference.data}"
-                )
-            else:
-                raise RequestValidationError("Provide one reference audio source")
-            if (
-                reference_audio is not None
-                and reference_audio != prompt_reference_audio
-            ):
-                raise RequestValidationError("Conflicting reference audio sources")
-            else:
-                reference_audio = prompt_reference_audio
-        if not is_chat:
-            if not text.strip():
-                raise RequestValidationError("A text prompt must not be empty")
-            else:
-                conversation = [
-                    {
-                        "role": "system",
-                        "content": (
-                            SPOKEN_RESPONSE_PROMPT
-                            if output_modalities == ["audio"]
-                            else "You are a helpful assistant. Respond with text outputs."
-                        ),
-                    },
-                    {"role": "user", "content": text},
-                ]
-        else:
-            pass
+        conversation = (
+            [{"role": "user", "content": request.inputs}]
+            if isinstance(request.inputs, str)
+            else request.inputs
+        )
         if output_modalities == ["audio"] and (
             reference_audio is None or not reference_audio.strip()
         ):
@@ -248,12 +209,7 @@ def preprocess_request(
         max_new_tokens=max_new_tokens,
     )
     if state.output_modality == "audio":
-        if audio_encoder is None:
-            raise RequestValidationError(
-                "Speech output requires preprocessing.factory.codec_path"
-            )
-        else:
-            assert reference_audio is not None
+        assert reference_audio is not None
         try:
             state.reference_waveform, state.reference_tokens = (
                 audio_encoder.encode_reference(reference_audio)
@@ -352,3 +308,27 @@ def build_result(
     state.text_token_ids = []
     state.audio_token_ids = []
     return StagePayload(payload.request_id, payload.request, state.to_dict())
+
+
+def reply_usage(state: MossSpeechState) -> dict[str, int]:
+    return {
+        "prompt_tokens": state.prompt_token_count,
+        "completion_tokens": state.completion_token_count,
+        "total_tokens": state.prompt_token_count + state.completion_token_count,
+    }
+
+
+def decode_text(
+    payload: StagePayload, *, tokenizer: PreTrainedTokenizerBase
+) -> StagePayload:
+    state = MossSpeechState.from_dict(payload.data)
+    text = tokenizer.decode(state.output_text_token_ids, skip_special_tokens=True)
+    return StagePayload(
+        payload.request_id,
+        payload.request,
+        {
+            "text": text.replace("<|empty|>", ".").replace("<|end_empty|>", ":"),
+            "finish_reason": state.finish_reason,
+            "usage": reply_usage(state),
+        },
+    )
