@@ -7,6 +7,7 @@ import re
 from typing import TYPE_CHECKING
 
 import httpx
+from gateway import config
 from gateway.config import settings
 from gateway.executor.actions import RISKY
 from gateway.executor.task_speech import QUOTE, TaskSpeech, sentences
@@ -160,6 +161,9 @@ class FirstWords(AsrPartials):
         else:
             gateway.hearing.partial = text
         if gateway.locked_task() is None or not gateway.may_go_on():
+            return
+        elif config.settings.duplex_guard:
+            # Note (Zihao Wang): defer unverified partials until utterance closure and addressee verification in route_utterance.
             return
         elif is_stop(text):
             self.hold(gateway.hearing, text)

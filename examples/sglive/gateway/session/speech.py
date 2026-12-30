@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
+from gateway import config
 from gateway.config import settings
 from gateway.executor.executor import Executor, ScreenPrefill
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
@@ -854,6 +855,15 @@ class Speech:
             pass
         if self.microphone_held:
             return
+        elif config.settings.duplex_guard:
+            reference_pcm = (
+                self.playback_reference_queue.popleft()
+                if self.playback_reference_queue
+                else None
+            )
+            pcm = self.duplex_guard.echo_filter.process_pcm(pcm, reference_pcm)
+        else:
+            pass
         seconds = len(pcm) / 2 / MIC_RATE
         rms = level(pcm)
         self.quiet_s = 0.0 if rms >= VAD_RMS else self.quiet_s + seconds

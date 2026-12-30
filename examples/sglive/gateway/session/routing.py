@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 import anthropic
 import httpx
+from gateway import config
 from gateway.bar.state import BarProcess
 from gateway.config import settings
 from gateway.executor.browser import TextTooLong, press_shortcut, released_on_cancel
@@ -38,6 +39,7 @@ from gateway.router import (
     route_request,
     shortcut_key,
 )
+from gateway.session.duplex_guard import LEARNED_SENTENCES, GuardMode
 from gateway.session.failures import (
     error_code,
     failure_log_line,
@@ -1332,6 +1334,90 @@ class Routing:
         from_text: bool = False,
         answer_only: bool = False,
     ) -> None:
+        if config.settings.duplex_guard and not from_text:
+            pending_confirm = self.pending_confirm
+            pending_question = self.pending_question
+            confirm_open = bool(
+                pending_confirm is not None and not pending_confirm.done()
+            )
+            question_open = bool(
+                pending_question is not None and not pending_question.done()
+            )
+            task_active = self.locked_task() is not None
+            audio_pcm = self.pending_audio or b"".join(self.speech)
+            if task_active or confirm_open or question_open:
+                if not final.is_set():
+                    await final.wait()
+                    if self.pending is not asyncio.current_task():
+                        return
+                    else:
+                        pass
+                else:
+                    pass
+                mode: GuardMode = (
+                    "confirm"
+                    if confirm_open
+                    else ("question" if question_open else "task")
+                )
+                task_context = " ".join(self.task_words) or (self.task_text or "")
+                decision = await self.duplex_guard.evaluate_utterance(
+                    self.http,
+                    task_context=task_context,
+                    transcript=text,
+                    audio_pcm=audio_pcm,
+                    mode=mode,
+                    executor_base_url=EXECUTOR_URL,
+                    executor_model=EXECUTOR_MODEL,
+                )
+                confirm_changed = confirm_open and (
+                    pending_confirm is not self.pending_confirm
+                    or pending_confirm.done()
+                )
+                question_changed = question_open and (
+                    pending_question is not self.pending_question
+                    or pending_question.done()
+                )
+                if (
+                    self.pending is not asyncio.current_task()
+                    or confirm_changed
+                    or question_changed
+                ):
+                    return
+                elif not decision.allow_interrupt:
+                    if (
+                        self.executor is not None
+                        and not self.composing
+                        and not confirm_open
+                        and not question_open
+                    ):
+                        self.executor.may_act.set()
+                        if self.executor.may_act.speech is not None:
+                            self.executor.may_act.speech.preview = ""
+                            self.executor.may_act.speech.waiting_for_words = False
+                        else:
+                            pass
+                    else:
+                        pass
+                    await self.broadcast(
+                        {"type": "ignored", "text": text, "reason": decision.reason}
+                    )
+                    return
+                else:
+                    pass
+            elif (
+                audio_pcm
+                and self.duplex_guard.speaker_session is not None
+                and self.duplex_guard.voiceprint_count < LEARNED_SENTENCES
+            ):
+                await self.duplex_guard.enroll_pcm(audio_pcm)
+                if self.pending is not asyncio.current_task():
+                    return
+                else:
+                    pass
+            else:
+                pass
+        else:
+            pass
         recovery = self.pending_question if self.resume_question else None
         stopping = is_stop(text)
         if (

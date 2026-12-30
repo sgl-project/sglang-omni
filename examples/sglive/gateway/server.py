@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import json
 import sys
+import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -14,6 +15,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
+from gateway import config
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor.browser import height_above_page
@@ -122,6 +124,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     started = False
     try:
         warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
+        if config.settings.duplex_guard:
+            # Note (Zihao Wang): load the 28 MB speaker model in a daemon thread so SGLive can quit during download.
+            threading.Thread(target=gateway.duplex_guard.load, daemon=True).start()
+        else:
+            pass
         if CLIENT:
             gateway.tabs = Tabs([ClientScreen(gateway.broadcast)])
         elif DESKTOP:

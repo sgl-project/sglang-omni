@@ -136,6 +136,11 @@ class Settings(BaseModel):
         description="include microphone transcripts in the next vision request during local screen tasks with the line executor",
         json_schema_extra={"group": "voice"},
     )
+    duplex_guard: bool = Field(
+        default=False,
+        description="gate mid-task, confirmation, and question speech with echo cancellation, short-burst CAM++ speaker checks, and a one-token addressee check",
+        json_schema_extra={"group": "voice"},
+    )
     polish_requests: bool = option(
         False,
         "voice",

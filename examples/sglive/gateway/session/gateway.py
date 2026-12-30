@@ -22,12 +22,15 @@ from gateway.executor.options import DESKTOP, DUMP_DIR, MACOS, STYLE
 from gateway.executor.requests import DIRECT_LOOPBACK, LOG_PREFIX, is_own_server
 from gateway.model_profiles import model_profile
 from gateway.session.bar_control import BarControl
+from gateway.session.duplex_guard import DuplexGuard
 from gateway.session.failures import ending_sentence, stopped_at
 from gateway.session.first_words import FirstWords
 from gateway.session.front import REQUEST_ID, Front
 from gateway.session.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
 from gateway.session.memory import EventKind, SessionMemory, action_words
 from gateway.session.options import (
+    EXECUTOR_MODEL,
+    EXECUTOR_URL,
     ROOT,
     TTS_BASE_URL,
     TTS_MODEL,
@@ -353,6 +356,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.listen_ahead = ListenAhead(self) if ahead else None
         self.partials = AsrPartials(self, self.listen_ahead) if ahead else None
         self.first_words = FirstWords(self)
+        self.duplex_guard = DuplexGuard(
+            executor_base_url=EXECUTOR_URL, executor_model=EXECUTOR_MODEL
+        )
+        self.playback_reference_queue: collections.deque[bytes] = collections.deque()
 
     def build_tts(self) -> SpeechSynthesizer | None:
         if not TTS_BASE_URL:
