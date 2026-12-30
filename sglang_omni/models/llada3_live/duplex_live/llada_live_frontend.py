@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 from array import array
 from datetime import date, datetime
 from pathlib import Path
@@ -48,6 +49,8 @@ from sglang_omni.scheduling.sglang_backend.request_data import (
     session_prefill_rows,
 )
 from sglang_omni.scheduling.types import SchedulerRequest
+
+logger = logging.getLogger(__name__)
 
 PCM16_SCALE = 32768
 SYSTEM_PREFILL = "system_prefill"
@@ -246,6 +249,12 @@ class LLaDA3LiveAdapter(ARSessionAdapter):
                 engine.attributes,
                 engine.tokenizer.decode,
             )
+            if parsed["protocol_errors"]:
+                logger.warning(
+                    f"LLaDA3.0-Live session {sid} chunk broke the duplex protocol: {parsed['protocol_errors']}"
+                )
+            else:
+                pass
             parsed["delegations"] = [
                 {"id": f"{payload.request_id}:{index}", "content": goal}
                 for index, goal in enumerate(parsed["delegations"])
