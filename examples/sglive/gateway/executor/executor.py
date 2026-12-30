@@ -69,7 +69,6 @@ from gateway.executor.options import (
     DESKTOP,
     DUMP_DIR,
     MACOS,
-    NOTES,
     STYLE,
     VIEWPORT,
     dump,
@@ -571,6 +570,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         async with (
             client_context as client,
             self.drawing(),
+            self.conversation(client),
             self.prefilling(client),
             self.reading(),
             AsyncExitStack() as frame_scope,
@@ -1298,7 +1298,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                     return None
                 # Read with the screenshot: a click earlier in the reply may have replaced the page the note is about.
-                if NOTES:
+                if self.takes_notes:
                     left_page, left_label = noted_page, label
                     if CLIENT:
                         title = look.title or self.page.url
@@ -1798,7 +1798,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             continue
                         # A goto or an open that starts the request leaves nothing worth a note.
                         if (
-                            NOTES
+                            self.takes_notes
                             and (
                                 (
                                     action["action"] == "tab"
@@ -3045,6 +3045,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             ),
                         }
                     )
+                elif self.kept_screens:
+                    self.keep_turn(sample, calls)
                 if CLICK_SEQUENCE_HINT and len(results) > communication_results:
                     count = len(results) - communication_results
                     if (

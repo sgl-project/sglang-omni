@@ -143,8 +143,8 @@ def script_models(
     async def deltas(
         self, client, image: str, text: str, system: str = ""
     ) -> AsyncIterator[str]:
-        self.turns = getattr(self, "turns", 0) + 1
-        yield await reply(text, self.turns)
+        self.scripted_steps = getattr(self, "scripted_steps", 0) + 1
+        yield await reply(text, self.scripted_steps)
 
     async def route_request(http, url, model, text, *context, **options) -> dict:
         return {"action": (routes or {}).get(text, "look")}

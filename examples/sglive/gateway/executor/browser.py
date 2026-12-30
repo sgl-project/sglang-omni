@@ -18,7 +18,7 @@ from typing import Literal, Protocol
 
 import httpx
 from gateway import config
-from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, MACOS, NOTES, STYLE
+from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.page_scripts import (
     ANNOTATE_JS,
     ANY_OPEN_SELECT_JS,
@@ -2116,7 +2116,7 @@ class BrowserActions:
             note
             and DESKTOP
             and not CLIENT
-            and NOTES
+            and self.takes_notes
             and self.metrics
             and self.metrics[-1].action["action"] == "click"
         ):

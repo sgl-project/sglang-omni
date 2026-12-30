@@ -85,7 +85,7 @@ jobs:
           python -m pytest -rs tests/test_request_ids.py tests/test_client_screen.py \
             tests/test_client_risk.py "${gateway_tests[@]}" tests/test_desktop_stop.py \
             tests/test_shipped_packages.py tests/test_turn_timeline.py \
-            tests/test_front_frames.py tests/test_speaker.py
+            tests/test_front_frames.py tests/test_speaker.py tests/test_kept_screens.py
 
   sglive-browser-guards:
     needs: [playback-test]
