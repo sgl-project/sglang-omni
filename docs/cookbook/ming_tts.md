@@ -98,7 +98,7 @@ Measured on one socket of a two-socket Intel Xeon 6980P (AMX BF16) with PyTorch 
 | 131 characters | 9.3 s | 5.24 s (4.83–5.48) | 0.55 (0.54–0.56) |
 | 131 characters, streaming | 9.6 s | 5.71 s (5.48–5.80), first audio after 1.43 s | 0.59 (0.57–0.60) |
 
-Eight concurrent short requests finished within 5.0 s and produced 25 s of audio. English and Chinese speech and English voice cloning were checked by transcribing the output with Whisper-large-v3; no listening test or WER benchmark was run on CPU.
+One or two requests at a time each finish faster than real time. At four they take about as long as the audio, and at eight each takes longer than its audio, though total throughput keeps rising. See the [CPU benchmark](#intel-xeon-cpu) for throughput and WER.
 
 ## Synthesizing Speech
 
@@ -286,6 +286,25 @@ Streaming playback continuity:
 | reference | ZH | 2020 | 0 | 0.0000 | 0.0000 | 100.00% | 100.00% | 100.00% |
 
 `N/A` means that a request returned one PCM payload, so it had no inter-payload seam to score. Every scored slice has zero P95 and P99 measured playback underrun.
+
+### Intel Xeon CPU
+
+Measured with voice cloning on one socket of a two-socket Xeon 6980P, with the software and checkpoint revision listed under [Intel CPU](#intel-cpu), on a host shared with other jobs. The [benchmark command](#benchmarking) works unchanged against the CPU server; the subsets were chosen with `--max-samples` and `--sample-offset`.
+
+| Mode | Lang | Concurrency | Samples | Failed | Corpus WER/CER | RTF Mean | Latency Mean (s) | First Audio Mean (s) | Audio s/s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Non-streaming | EN | 1 | 24 | 0 | - | 0.77 | 3.86 | - | 1.30 |
+| Non-streaming | EN | 2 | 24 | 0 | - | 0.79 | 3.92 | - | 2.46 |
+| Non-streaming | EN | 4 | 24 | 0 | - | 1.07 | 5.21 | - | 3.44 |
+| Non-streaming | EN | 8 | 200 | 0 | 0.81% | 1.70 | 7.19 | - | 4.69 |
+| Non-streaming | ZH | 8 | 200 | 0 | 0.63% | 1.60 | 9.19 | - | 4.94 |
+| Streaming | EN | 1 | 16 | 0 | - | 0.72 | 3.31 | 1.56 | 1.41 |
+| Streaming | EN | 8 | 100 | 0 | 1.69% | 1.71 | 8.08 | 6.96 | 4.51 |
+
+- One of the 200 Chinese clips came back almost silent and accounts for most of that CER. The same request produced normal speech in three later attempts.
+- A single stream fell up to 0.22 s behind playback, so buffer about a quarter of a second before playing. At concurrency 8 the first audio took about 7 s, and more than half of the streams arrived as one chunk.
+- Scoring ran on a CPU Qwen3-ASR server, started with `SGLANG_USE_CPU_ENGINE=1`. Chinese scoring also needs `uv pip install zhon`, which the CPU install does not include.
+- No listening test was run on CPU.
 
 ## Apple Silicon: native MLX
 
