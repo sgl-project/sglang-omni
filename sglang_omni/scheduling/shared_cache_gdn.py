@@ -216,7 +216,7 @@ def run_shared_cache_gdn_step(
     conv_kernel = int(conv_weights.shape[1])
     key_dim = num_k_heads * head_k_dim
     value_dim = num_v_heads * head_v_dim
-    w_f = conv_weights.to(device=device, dtype=torch.float32).unsqueeze(1)
+    w_f = conv_weights.to(device=device, dtype=torch.float32)
     bias_f = (
         conv_bias.to(device=device, dtype=torch.float32)
         if conv_bias is not None
@@ -274,15 +274,19 @@ def run_shared_cache_gdn_step(
         else:
             conv_state = conv_src.to(device=device, dtype=torch.float32)
 
-        # 3. Causal depthwise 1D convolution.
+        # 3. Causal depthwise 1D convolution (pure tensor ops for Ascend NPU compatibility).
         x_req = mixed_qkv[start:end].to(torch.float32).transpose(0, 1)  # [conv_dim, t_req]
         if conv_kernel > 1:
             conv_in = torch.cat([conv_state[:, -(conv_kernel - 1) :], x_req], dim=-1)
         else:
             conv_in = x_req
-        conv_out = F.conv1d(
-            conv_in.unsqueeze(0), w_f, bias=bias_f, groups=conv_dim
-        ).squeeze(0)  # [conv_dim, t_req]
+        conv_out = torch.zeros(
+            (conv_dim, t_req), dtype=torch.float32, device=device
+        )
+        for k_idx in range(conv_kernel):
+            conv_out = conv_out + conv_in[:, k_idx : k_idx + t_req] * w_f[:, k_idx : k_idx + 1]
+        if bias_f is not None:
+            conv_out = conv_out + bias_f.unsqueeze(-1)
         write_to.linear_conv_state[layer_id] = update_rolling_conv_state(
             conv_state, x_req
         ).to(orig_dtype)

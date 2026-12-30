@@ -121,10 +121,13 @@ class SharedCacheBlock:
         self.ref_count: int = 0
         # Multimodal mRoPE span override (None -> equals num_tokens).
         self.mrope_span_override: Optional[int] = None
-        # Gated DeltaNet (Qwen3.5) per-linear-layer block state.
+        # Gated DeltaNet (Qwen3.5/Qwen4) per-linear-layer block state.
         self._gdn_state_cache: GDNStateCache = GDNStateCache()
         self.linear_affine: GDNStateDict = GDNStateDict(self._gdn_state_cache)
         self.linear_conv_state: GDNStateDict = GDNStateDict(self._gdn_state_cache)
+        # Per-block PLE side states (Qwen4): n-gram context tail & short-conv tail.
+        self.ple_ngram_state: Optional[torch.Tensor] = None
+        self.ple_short_conv_state: Optional[torch.Tensor] = None
 
     def invalidate_gdn_state(self) -> None:
         self._gdn_state_cache.prepared = None
@@ -227,6 +230,8 @@ class SharedCacheBlock:
         self.mrope_span_override = None
         self.linear_affine.clear()
         self.linear_conv_state.clear()
+        self.ple_ngram_state = None
+        self.ple_short_conv_state = None
         self.invalidate_gdn_state()
         return freed_pages
 
@@ -666,6 +671,14 @@ class SharedCacheScheduler:
             merged.linear_conv_state.update(conv)
         if left.mrope_span_override is not None or right.mrope_span_override is not None:
             merged.mrope_span_override = left.mrope_span + right.mrope_span
+        if right.ple_ngram_state is not None:
+            merged.ple_ngram_state = right.ple_ngram_state.clone()
+        elif left.ple_ngram_state is not None:
+            merged.ple_ngram_state = left.ple_ngram_state.clone()
+        if right.ple_short_conv_state is not None:
+            merged.ple_short_conv_state = right.ple_short_conv_state.clone()
+        elif left.ple_short_conv_state is not None:
+            merged.ple_short_conv_state = left.ple_short_conv_state.clone()
         return merged
 
     def append_block(
@@ -685,6 +698,14 @@ class SharedCacheScheduler:
         right_tokens_snap = list(right.token_ids)
         right_affine_snap = {k: (a.clone(), b.clone()) for k, (a, b) in right.linear_affine.items()}
         right_conv_snap = {k: c.clone() for k, c in right.linear_conv_state.items()}
+        right_ple_ngram_snap = (
+            right.ple_ngram_state.clone() if right.ple_ngram_state is not None else None
+        )
+        right_ple_conv_snap = (
+            right.ple_short_conv_state.clone()
+            if right.ple_short_conv_state is not None
+            else None
+        )
         right_span_snap = right.mrope_span
         right_has_mrope_override = right.mrope_span_override is not None
 
@@ -724,6 +745,10 @@ class SharedCacheScheduler:
             # left.append_with_pages already added n_right when left had override
             base_span = (left.mrope_span_override - n_right) if left.mrope_span_override is not None else n_left
             left.mrope_span_override = base_span + right_span_snap
+        if right_ple_ngram_snap is not None:
+            left.ple_ngram_state = right_ple_ngram_snap
+        if right_ple_conv_snap is not None:
+            left.ple_short_conv_state = right_ple_conv_snap
         return left
 
     def available_kv_tokens(self) -> int:
@@ -1133,12 +1158,49 @@ class SharedCacheScheduler:
                 setattr(obj, attr_name, orig_val)
 
     def _make_forward_batch(
-        self, input_ids: torch.Tensor, positions: torch.Tensor, out_cache_loc: torch.Tensor, n_tokens: int
+        self,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        out_cache_loc: torch.Tensor,
+        n_tokens: int,
+        *,
+        plan: Optional[_SharedCacheStepPlan] = None,
     ):
+        has_ple = bool(getattr(self.model.model, "has_ple", False))
+        # Ensure PLE valid-mask never mistakes physical slot 0 for padding.
+        fb_out_cache_loc = torch.ones_like(out_cache_loc) if has_ple else out_cache_loc
         if self.device.type != "cpu":
             try:
                 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
                 from sglang.srt.model_executor.forward_mode import ForwardMode
+
+                if plan is not None and plan.gdn_requests:
+                    req_lens = [end - start for start, end, _, _ in plan.gdn_requests]
+                    is_decode = not plan.use_causal_self
+                    mode = ForwardMode.DECODE if is_decode else ForwardMode.EXTEND
+                    batch_size = len(req_lens)
+                    req_pool_indices = torch.arange(
+                        1, batch_size + 1, dtype=torch.int64, device=self.device
+                    )
+                    seq_lens = torch.tensor(req_lens, dtype=torch.int64, device=self.device)
+                    return ForwardBatch(
+                        forward_mode=mode,
+                        batch_size=batch_size,
+                        input_ids=input_ids,
+                        req_pool_indices=req_pool_indices,
+                        seq_lens=seq_lens,
+                        out_cache_loc=fb_out_cache_loc,
+                        seq_lens_sum=int(sum(req_lens)),
+                        global_num_tokens_cpu=[n_tokens],
+                        global_num_tokens_for_logprob_cpu=[n_tokens],
+                        is_extend_in_batch=not is_decode,
+                        seq_lens_cpu=torch.tensor(req_lens, dtype=torch.int64),
+                        extend_seq_lens=None if is_decode else seq_lens,
+                        extend_seq_lens_cpu=None if is_decode else req_lens,
+                        extend_num_tokens=None if is_decode else n_tokens,
+                        positions=positions,
+                        num_token_non_padded=torch.tensor([n_tokens], dtype=torch.int32, device=self.device),
+                    )
 
                 return ForwardBatch(
                     forward_mode=ForwardMode.EXTEND,
@@ -1146,7 +1208,7 @@ class SharedCacheScheduler:
                     input_ids=input_ids,
                     req_pool_indices=torch.zeros((n_tokens,), dtype=torch.int64, device=self.device),
                     seq_lens=torch.ones((n_tokens,), dtype=torch.int64, device=self.device),
-                    out_cache_loc=out_cache_loc,
+                    out_cache_loc=fb_out_cache_loc,
                     seq_lens_sum=n_tokens,
                     global_num_tokens_cpu=[n_tokens],
                     global_num_tokens_for_logprob_cpu=[n_tokens],
@@ -1172,7 +1234,7 @@ class SharedCacheScheduler:
             input_ids=input_ids,
             req_pool_indices=torch.zeros((n_tokens,), dtype=torch.int64, device=self.device),
             seq_lens=torch.ones((n_tokens,), dtype=torch.int64, device=self.device),
-            out_cache_loc=out_cache_loc,
+            out_cache_loc=fb_out_cache_loc,
             seq_lens_sum=n_tokens,
             global_num_tokens_cpu=[n_tokens],
             global_num_tokens_for_logprob_cpu=[n_tokens],
@@ -1181,6 +1243,81 @@ class SharedCacheScheduler:
             positions=positions,
             num_token_non_padded=torch.tensor([n_tokens], dtype=torch.int32, device=self.device),
         )
+
+    @contextlib.contextmanager
+    def _ple_forward_context(self, plan: _SharedCacheStepPlan, fb: Any):
+        """Provide ForwardContext and per-block PLE side-state isolation for Qwen4."""
+        has_ple = bool(getattr(self.model.model, "has_ple", False))
+        if not has_ple or self.device.type == "cpu":
+            yield
+            return
+
+        from sglang.srt.mem_cache.ple_state_pool import NGRAM_PART, SHORT_CONV_PART
+        from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
+
+        stub_backend = types.SimpleNamespace(
+            token_to_kv_pool=self.kv_pool,
+            req_to_token_pool=self.req_to_token_pool,
+            forward_state_slots=lambda seq_count, _=None: types.SimpleNamespace(
+                working=torch.arange(1, seq_count + 1, dtype=torch.int32, device=self.device)
+            ),
+        )
+        router = self.kv_pool.layer_router
+        ngram_pool = router.part_view(NGRAM_PART)
+        conv_pool = router.part_view(SHORT_CONV_PART)
+
+        # Seed per-request PLE slots 1..B from block state before forward
+        for i, (start, end, ctx_blocks, write_to) in enumerate(plan.gdn_requests):
+            t_req = end - start
+            slot_idx = torch.tensor([i + 1], dtype=torch.long, device=self.device)
+            write_in_ctx = any(b is write_to for b in ctx_blocks)
+
+            if ngram_pool.enabled:
+                src_ng = None
+                if write_to.ple_ngram_state is not None and (
+                    write_in_ctx or write_to.num_tokens > t_req
+                ):
+                    src_ng = write_to.ple_ngram_state
+                else:
+                    for blk in reversed(ctx_blocks):
+                        if blk.ple_ngram_state is not None:
+                            src_ng = blk.ple_ngram_state
+                            break
+                if src_ng is not None:
+                    ngram_pool.set_context(slot_idx, src_ng.unsqueeze(0))
+                else:
+                    ngram_pool.reset_slots(slot_idx)
+
+            if conv_pool.enabled:
+                src_cv = None
+                if write_to.ple_short_conv_state is not None and (
+                    write_in_ctx or write_to.num_tokens > t_req
+                ):
+                    src_cv = write_to.ple_short_conv_state
+                else:
+                    for blk in reversed(ctx_blocks):
+                        if blk.ple_short_conv_state is not None:
+                            src_cv = blk.ple_short_conv_state
+                            break
+                if src_cv is not None:
+                    conv_pool.conv_state[:, i + 1].copy_(
+                        src_cv.to(
+                            device=conv_pool.conv_state.device,
+                            dtype=conv_pool.conv_state.dtype,
+                        )
+                    )
+                else:
+                    conv_pool.reset_slots(slot_idx)
+
+        with forward_context(ForwardContext(attn_backend=stub_backend), forward_batch=fb):
+            yield
+
+        # Read back updated PLE states after _commit_ple_batch succeeded
+        for i, (_, _, _, write_to) in enumerate(plan.gdn_requests):
+            if ngram_pool.enabled:
+                write_to.ple_ngram_state = ngram_pool.context[i + 1].clone()
+            if conv_pool.enabled:
+                write_to.ple_short_conv_state = conv_pool.conv_state[:, i + 1].clone()
 
     def _run_model_forward(
         self,
@@ -1191,8 +1328,14 @@ class SharedCacheScheduler:
     ) -> torch.Tensor:
         input_ids = input_ids_cpu.to(device=self.device, dtype=torch.int64)
         positions = torch.zeros_like(input_ids)
-        fb = self._make_forward_batch(input_ids, positions, plan.out_cache_loc, plan.num_q_tokens)
-        with torch.inference_mode(), self._hook_qwen3_moe_attention(plan):
+        fb = self._make_forward_batch(
+            input_ids, positions, plan.out_cache_loc, plan.num_q_tokens, plan=plan
+        )
+        with (
+            torch.inference_mode(),
+            self._hook_qwen3_moe_attention(plan),
+            self._ple_forward_context(plan, fb),
+        ):
             kwargs: Dict[str, Any] = dict(
                 input_ids=input_ids,
                 positions=positions,
