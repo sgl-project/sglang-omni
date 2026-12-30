@@ -165,8 +165,7 @@ def create_talker_scheduler(
         model=model,
         codec_vocab_size=codec_vocab_size,
         codec_eos_id=model.codec_eos_id,
-        tts_bos_token_id=tokenizer.convert_tokens_to_ids("<|tts_bos|>"),
-        tts_eos_token_id=tokenizer.convert_tokens_to_ids("<|tts_eos|>"),
+        tokenizer=tokenizer,
     )
 
     return OmniScheduler(

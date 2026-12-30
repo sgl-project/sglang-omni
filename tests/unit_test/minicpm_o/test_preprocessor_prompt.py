@@ -341,6 +341,7 @@ def test_speech_request_prefills_its_text() -> None:
         state,
         tts_bos_token_id=151703,
         tts_eos_token_id=151704,
+        unspoken_token_ids=torch.empty(0, dtype=torch.long),
     )
     assert span["tts_token_ids"].tolist() == [100, 101]
     torch.testing.assert_close(
@@ -371,6 +372,7 @@ def test_talker_span_accepts_contiguous_and_row_list_hidden_states() -> None:
             speech_state_with_hidden(published),
             tts_bos_token_id=151703,
             tts_eos_token_id=151704,
+            unspoken_token_ids=torch.empty(0, dtype=torch.long),
         )
         assert span["tts_token_ids"].tolist() == [100, 101]
         torch.testing.assert_close(span["tts_hidden"], hidden_states)
@@ -382,6 +384,7 @@ def test_talker_span_rejects_hidden_states_without_rows() -> None:
             speech_state_with_hidden(torch.zeros(4)),
             tts_bos_token_id=151703,
             tts_eos_token_id=151704,
+            unspoken_token_ids=torch.empty(0, dtype=torch.long),
         )
 
 
@@ -421,6 +424,7 @@ def build_speech_talker_request(talker_params: dict[str, int]) -> SGLangARReques
         codec_eos_id=63,
         tts_bos_token_id=151703,
         tts_eos_token_id=151704,
+        unspoken_token_ids=torch.empty(0, dtype=torch.long),
         params={**result.request.params, **talker_params},
     )
 

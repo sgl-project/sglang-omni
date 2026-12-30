@@ -9,7 +9,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import torch
+from transformers import PreTrainedTokenizerBase
 
+from sglang_omni.models.minicpm_o.hf_config import is_qwen3_5_moe_backbone
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.request_builders import resolve_sampling_seed
 from sglang_omni.models.minicpm_o.routing import TALKER_STAGE, payload_with_state
@@ -29,8 +31,9 @@ def build_talker_request(
     *,
     tts_bos_token_id: int,
     tts_eos_token_id: int,
+    unspoken_token_ids: torch.Tensor,
 ) -> dict[str, torch.Tensor]:
-    """Pair speech-span token ids with captured hidden states at the same positions."""
+    """Pair spoken token ids with captured hidden states at the same positions."""
     prompt = state.prompt or {}
     input_ids = prompt.get("input_ids")
     prompt_ids = (
@@ -98,7 +101,8 @@ def build_talker_request(
 
     tokens = torch.tensor(full_sequence[start:end], dtype=torch.long)
     hidden = hidden_states[start - hidden_base : end - hidden_base]
-    return {"tts_token_ids": tokens, "tts_hidden": hidden}
+    is_spoken = ~torch.isin(tokens, unspoken_token_ids)
+    return {"tts_token_ids": tokens[is_spoken], "tts_hidden": hidden[is_spoken]}
 
 
 @dataclass(kw_only=True)
@@ -118,6 +122,7 @@ def build_sglang_talker_request(
     codec_eos_id: int,
     tts_bos_token_id: int,
     tts_eos_token_id: int,
+    unspoken_token_ids: torch.Tensor,
     params: Mapping[str, object],
     request_id: str | None = None,
 ) -> SGLangARRequestData:
@@ -131,6 +136,7 @@ def build_sglang_talker_request(
         state,
         tts_bos_token_id=tts_bos_token_id,
         tts_eos_token_id=tts_eos_token_id,
+        unspoken_token_ids=unspoken_token_ids,
     )
     tts_token_ids = span["tts_token_ids"]
     empty_span = tts_token_ids.numel() == 0
@@ -201,13 +207,30 @@ def make_talker_scheduler_adapters(
     model: MiniCPMOTalkerForCausalLM,
     codec_vocab_size: int,
     codec_eos_id: int,
-    tts_bos_token_id: int,
-    tts_eos_token_id: int,
+    tokenizer: PreTrainedTokenizerBase,
 ) -> tuple[
     Callable[[StagePayload], SGLangARRequestData],
     Callable[[SGLangARRequestData], StagePayload],
 ]:
     """Build StagePayload <-> scheduler adapters for the sglang talker."""
+    tts_bos_token_id = tokenizer.convert_tokens_to_ids("<|tts_bos|>")
+    tts_eos_token_id = tokenizer.convert_tokens_to_ids("<|tts_eos|>")
+    if is_qwen3_5_moe_backbone(model.config):
+        # note (ratish): this checkpoint's talker has not been heard on blank tokens.
+        unspoken_token_ids = torch.empty(0, dtype=torch.long)
+    else:
+        # note (ratish): the talker voices a made-up sound for blank tokens such as a line break; the single space is silent to it and keeps numbers apart.
+        token_texts = tokenizer.batch_decode(
+            [[token_id] for token_id in range(len(tokenizer))]
+        )
+        unspoken_token_ids = torch.tensor(
+            [
+                token_id
+                for token_id, text in enumerate(token_texts)
+                if text.isspace() and text != " "
+            ],
+            dtype=torch.long,
+        )
 
     @torch.no_grad()
     def request_builder(payload: StagePayload) -> SGLangARRequestData:
@@ -219,6 +242,7 @@ def make_talker_scheduler_adapters(
             codec_eos_id=codec_eos_id,
             tts_bos_token_id=tts_bos_token_id,
             tts_eos_token_id=tts_eos_token_id,
+            unspoken_token_ids=unspoken_token_ids,
             params=payload.request.params or {},
             request_id=payload.request_id,
         )
