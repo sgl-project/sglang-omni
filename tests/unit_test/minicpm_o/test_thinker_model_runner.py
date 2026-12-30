@@ -908,6 +908,7 @@ def test_the_thinker_stage_wires_the_minicpm_o_5_5_dspark_draft(
     )
     assert built[-1]["speculative_draft_model_revision"] == draft_revision
     assert built[-1]["context_length"] == 32768 + 32
+    assert built[-1]["max_running_requests"] == 32
 
 
 @pytest.mark.parametrize(
