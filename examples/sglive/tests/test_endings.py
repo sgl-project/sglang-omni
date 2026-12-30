@@ -377,6 +377,28 @@ def test_a_user_who_takes_over_at_the_limit_gets_no_partial_result(
     assert asyncio.run(agent.partial_result(None, "Find the price", [])) is None
 
 
+def test_a_user_who_speaks_at_the_limit_still_gets_the_partial_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, _, _ = line_executor(monkeypatch, [])
+    patch_all(monkeypatch, "executor", "CLIENT", True)
+    patch_all(monkeypatch, "executor", "PARTIAL_RESULT_TIMEOUT_S", 0.5)
+    page = Mock(look=AsyncMock(return_value=SimpleNamespace(image=b"screen")))
+    monkeypatch.setattr(Executor, "page", page)
+
+    async def deltas(client, image, text, system=""):
+        yield "Lamp $90"
+
+    monkeypatch.setattr(agent, "deltas", deltas)
+
+    async def run() -> str | None:
+        agent.may_act.clear()
+        asyncio.get_running_loop().call_later(1, agent.may_act.set)
+        return await agent.partial_result(None, "Find the price", [])
+
+    assert asyncio.run(run()) == "Lamp $90"
+
+
 @pytest.mark.parametrize("task", ["找最贵的商品", "Find the highest price"])
 def test_a_partial_result_reads_as_unfinished_now_and_later(task: str) -> None:
     async def run() -> tuple[str, str]:

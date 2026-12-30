@@ -443,15 +443,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         """What the model can tell once the steps are used up; None if the user ended the task."""
         result = ""
         try:
+            await asyncio.sleep(browser.SETTLE_S)
+            # Note (Jiaxin Deng): Outside the timeout, because this waits while the user speaks.
+            look = await self.look_at_client() if CLIENT else None
+            if CLIENT and look is None:
+                return None
             async with asyncio.timeout(PARTIAL_RESULT_TIMEOUT_S):
-                await asyncio.sleep(browser.SETTLE_S)
-                if CLIENT:
-                    look = await self.look_at_client()
-                    if look is None:
-                        return None
-                    shot = look.image
-                else:
-                    shot = await self.screenshot()
+                shot = await self.screenshot() if look is None else look.image
                 self.remind_before_leaving = False
                 text = await self.step_text(task, history, controls=())
                 if self.chinese:
