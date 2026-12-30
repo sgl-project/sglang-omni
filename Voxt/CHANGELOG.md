@@ -90,6 +90,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Selected-text translation stays in the small overlay**: with live text in lines, reading a selection no longer opens a wrapped live preview before translation starts.
 - **SGLive** stays open when an earlier settings change finishes saving after you open the bar. Screen sharing consent applies only to the model you chose.
 - SGLive now clears its permission reminder when you grant access or close the bar, even if you pressed the shortcut again while waiting.
+- **Rewrite keeps requested input-tag templates** (#4358): an explicit request for a template keeps its tags, while explanations and ordinary answers lose echoed wrappers. Earlier turns do not decide the current request.
 - **Scroll back in the live preview**: the preview starts with one line of space and expands smoothly to eight lines by default. The status above the transcript is centered after you stop recording. Hover over longer text to see and drag the scrollbar. New words wait below while you read earlier lines.
 - **Use transcript is back on the recording bar**: while AI polish runs, the bar offers Use transcript, which uses the recognised words immediately and cancels the in-flight model request. The answer card shares the same action, and the delayed × is unchanged.
 - **The current task stays in view** when you reopen a folded card with more tabs than fit.
@@ -231,6 +232,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **首页“模型”卡片的文字不再被按钮挤掉**：“下载推荐模型”这样的长按钮在旁边放不下时，会移到模型名称下面。以前窗口较窄时，它会盖住两个模型的名称。
 - **SGLive** 连续更改设置后立即打开悬浮条，先前的设置保存完毕时不再关闭悬浮条。屏幕共享授权只对你选定的模型生效。
 - 即使等待授权时再次按下快捷键，SGLive 也会在你授权或关闭悬浮条后撤下权限提示。
+- **改写保留本轮明确要求的输入标签模板**（#4358）：要求生成模板时保留对应标签；仅询问含义或改写普通文字时移除回显的外层标签，不沿用上一轮的模板要求。
 - **转录预览可以回看前文**：打开时就为第一行留好位置，之后平滑展开，默认最多八行。停止录音后，“转录中”和“翻译中”在预览上方居中。文字超出时，移入正文即可看到并拖动滚动条。向上翻看时，新文字不会把你带回底部。
 - **录音条恢复“用识别原文”**：AI 润色时，录音条立即提供“用识别原文”，点击后直接使用识别文字并取消正在进行的模型请求。回答卡使用同一个操作，延迟出现的 × 保持不变。
 - **重新展开任务卡片时，当前任务的标签会回到视野内**，不用再横向滚动找它。
