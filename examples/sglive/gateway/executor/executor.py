@@ -192,8 +192,6 @@ class ScreenPrefill(FramePrefill):
 
 
 SENT_NOTE = "   (it happened and cannot be undone)"
-# The words of the request in a task that also holds the session so far.
-CURRENT_REQUEST = re.compile(r'.*The user now (?:says|asks): "(.*?)"\n\(', re.DOTALL)
 SAYS_SENT = re.compile(
     r"\b(?:sent|submitted|replied)\b|已经?(?:发送|发出|回复|提交|發送|回覆)|(?:发送|發送|提交)(?:了|成功)",
     re.I,
@@ -293,6 +291,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     hear_out: HearOut | None = field(default=None, init=False)
     # A send, deletion, payment or POST can still be stopped during the final page read.
     hears_words: HearsWords | None = field(default=None, init=False)
+    # Whether the request is in Chinese. The task also holds the session so far, so the session says it.
+    chinese: bool = field(default=False, init=False)
     heard_out_at: SpeechCheck | None = field(default=None, init=False)
     untyped_dictation: tuple[tuple[int, int], list[dict]] | None = field(
         default=None, init=False
@@ -435,11 +435,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     async def run(self, task: str) -> str | Ignored | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         deferred_progress: list[str] = []
-        # An earlier request of the session may be in another language.
-        request = CURRENT_REQUEST.match(task)
-        chinese = any(
-            "\u4e00" <= char <= "\u9fff" for char in (request[1] if request else task)
-        )
 
         async def accept() -> None:
             if self.accept_request is not None:
@@ -1775,12 +1770,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             last_screen_result = ""
                             retry_note = (
                                 f"换个办法再试（{give_up_retries}/2）"
-                                if chinese
+                                if self.chinese
                                 else f"Trying a different approach ({give_up_retries}/2)"
                             )
                             history_note = (
                                 f"progress 上一次失败：{failure_note}。请换办法重试（{give_up_retries}/2）。找不到就说找不到，不要拿相近的代替。"
-                                if chinese
+                                if self.chinese
                                 else f"progress The previous attempt failed: {failure_note}. Try a different approach ({give_up_retries}/2). If the target is not found, say so instead of substituting a similar target."
                             )
                             history.append(history_note)
@@ -1905,7 +1900,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 answer = action.get("answer") or guessed
                                 prefix = (
                                     "本次没有执行任何操作。"
-                                    if chinese
+                                    if self.chinese
                                     else "No action was performed for this request. "
                                 )
                                 await self.emit(
@@ -3034,6 +3029,7 @@ async def main() -> None:
         tabs.watch(page.context)
         runner = Executor(args.base_url, args.model, tabs, emit, confirm, ask=ask)
         runner.may_act.set()
+        runner.chinese = any("\u4e00" <= char <= "\u9fff" for char in args.task)
         await runner.run(args.task)
         print(
             "FORM STATE:",
