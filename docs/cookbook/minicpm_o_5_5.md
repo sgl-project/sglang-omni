@@ -16,18 +16,18 @@ MiniCPM-o 5.5 uses the example configurations under `examples/configs/minicpm_o5
 
 ## Speculative decoding
 
-MiniCPM-o 5.5 simplex chat can use the [VL-only DSpark draft](https://huggingface.co/openbmb/MiniCPM-o-5_5-VL-only-DSpark) for text and vision prompts. This draft is for simplex chat only: it is not for full-duplex sessions or speech output, and it does not apply to MiniCPM-o 4.5. It stays off by default because it has not been validated on GPU. The draft revision is pinned in `sglang_omni/speculative/draft_registry.py`.
+MiniCPM-o 5.5 simplex chat can use the [VL-only DSpark draft](https://huggingface.co/openbmb/MiniCPM-o-5_5-VL-only-DSpark) for text and vision prompts. This draft is for simplex chat, not full-duplex sessions, and it does not apply to MiniCPM-o 4.5. It stays off by default because it has not been validated on GPU. The draft revision is pinned in `sglang_omni/speculative/draft_registry.py`.
 
-Start a simplex chat server with the draft:
+Start a simplex text chat server with the draft:
 
 ```bash
 sgl-omni serve --config examples/configs/minicpm_o5_5_chat_dspark.yaml --port 8000
 ```
 
-Or pass the draft to a simplex chat server on the command line. The engine fills the pinned revision for this draft path:
+Or pass the draft to a simplex text chat server on the command line. `--text-only` selects the text-output variant. The engine fills the pinned revision for this draft path:
 
 ```bash
-sgl-omni serve --model-path openbmb/MiniCPM-o-5_5 --port 8000 \
+sgl-omni serve --model-path openbmb/MiniCPM-o-5_5 --text-only --port 8000 \
   --thinker.engine.speculative_algorithm DSPARK \
   --thinker.engine.speculative_draft_model_path openbmb/MiniCPM-o-5_5-VL-only-DSpark
 ```
