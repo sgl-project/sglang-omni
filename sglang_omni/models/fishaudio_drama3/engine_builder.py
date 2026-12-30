@@ -13,7 +13,10 @@ from sglang.srt.environ import envs
 from sglang.srt.layers.attention.hybrid_linear_attn_backend import (
     HybridLinearAttnBackend,
 )
-from sglang.srt.layers.quantization import QUANTIZATION_METHODS
+from sglang.srt.layers.quantization import (
+    CPU_QUANTIZATION_METHODS,
+    QUANTIZATION_METHODS,
+)
 from sglang.srt.mem_cache.memory_pool import HybridLinearKVPool
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.models.registry import ModelRegistry
@@ -81,11 +84,12 @@ from sglang_omni.scheduling.engine_factory import (
     SGLangGenerationEngineBuilder,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 
 FISH_OMNI_ARCHITECTURE = "FishOmniModel"
 # The tower re-plans this backend's metadata for its first frame.
-ATTENTION_BACKEND = "triton"
+ATTENTION_BACKEND = "intel_amx" if current_platform.is_cpu() else "triton"
 PREFILL_CUDA_GRAPH_MAX_TOKENS = 2048
 DECODE_STEPS_BETWEEN_PREFILLS = 4
 
@@ -162,8 +166,9 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
         """Register the classes the checkpoint names; the directory is the contract."""
         AutoConfig.register(FishOmniConfig.model_type, FishOmniConfig, exist_ok=True)
         ModelRegistry.models[FISH_OMNI_ARCHITECTURE] = Drama3ForCausalLM
-        QUANTIZATION_METHODS[QUANTIZATION_METHOD] = ExpertFp8Config
-        QUANTIZATION_METHODS[INT4_QUANTIZATION_METHOD] = ExpertDenseInt4Config
+        for quantization_methods in (QUANTIZATION_METHODS, CPU_QUANTIZATION_METHODS):
+            quantization_methods[QUANTIZATION_METHOD] = ExpertFp8Config
+            quantization_methods[INT4_QUANTIZATION_METHOD] = ExpertDenseInt4Config
         install_tuned_moe_configs()
         # note (ratish): the linear backend reads both when the stage builds it; the flag is written even when off because its default follows another flag.
         envs.SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND.set(
@@ -191,6 +196,16 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         overrides.setdefault("page_size", 1)
         overrides.setdefault("tp_size", self.tp_size)
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = (
+                int(overrides["max_running_requests"]) * self.context_length
+            )
+        else:
+            pass
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         attention_backends = {

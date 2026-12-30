@@ -50,7 +50,7 @@ PYTHON=$(which python) scripts/xpu/install_xpu.sh --check
 PYTHON=$(which python) scripts/xpu/install_xpu.sh
 ```
 
-Pick extras with `--extras` (comma-separated). `[eval]` adds SeedTTS/WER tools and tests; `[all]` is an alias. See [Fun-CosyVoice3](#fun-cosyvoice3-text-to-speech-single-xpu), [Zonos2](#zonos2-moe-tts-single-xpu), [Audar-TTS](#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu), and [Haru](#haru-full-duplex-speech-to-speech-single-xpu) for their optional dependencies, and [Fish Audio S2-Pro](#fish-audio-s2-pro-text-to-speech-single-xpu) and [Fish Audio Drama 3](#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel) for packages that install outside the manifest.
+Pick extras with `--extras` (comma-separated). `[eval]` adds SeedTTS/WER tools and tests; `[all]` is an alias. See [Fun-CosyVoice3](#fun-cosyvoice3-text-to-speech-single-xpu), [Zonos2](#zonos2-moe-tts-single-xpu), and [Audar-TTS](#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu) for their optional dependencies, and [Fish Audio S2-Pro](#fish-audio-s2-pro-text-to-speech-single-xpu) and [Fish Audio Drama 3](#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel) for packages that install outside the manifest.
 
 ```bash
 scripts/xpu/install_xpu.sh --extras eval           # core + SeedTTS/WER eval + tests
@@ -939,8 +939,7 @@ Preset voices, streaming and the other request fields follow the
 
 ### Haru (full-duplex speech-to-speech, single XPU)
 
-Haru needs the `[haru]` extra (`haru-speech==0.1.1`). Install it through the helper above, not
-with `pip install -e ".[haru]"`, which would resolve the CUDA project file. Only Haru-4B is
+Haru needs no extra packages beyond the core install from the helper above. Only Haru-4B is
 validated on XPU; Haru-122B-A10B-Preview needs about 247 GB of weights. On XPU the stage pins
 `mem_fraction_static` to 0.85, because a 24 GB card cannot hold SGLang's automatic activation
 reserve. Leave `--codec_backend` at `auto`, which picks the torch codec here: `triton` replays
@@ -948,10 +947,6 @@ CUDA graphs, so off CUDA the stage fails at startup. A long character card is bo
 session-open deadline rather than by memory — an 8k-character card prefills in about 6 s, while
 a 28k-character card overruns the fixed 30 s session-open deadline, which no flag raises, and
 the session closes with `session_open_timeout`.
-
-```bash
-scripts/xpu/install_xpu.sh --extras haru
-```
 
 **Launch**
 
@@ -1028,7 +1023,7 @@ hf download fishaudio/drama-3
 
 The second command covers what the codec loader imports and lets pip keep the protobuf the rest of the XPU stack already uses. `descript-audiotools` also declares `ipython` and `matplotlib`, which only its notebook and plotting helpers import, so they are left out.
 
-The 37.0 GiB of engine weights do not fit one 24 GB card, so the single-GPU configuration in the cookbook needs tensor parallelism here. Four ranks hold 9.69 GiB of weights each, measured on Arc Pro B60, which leaves room for the KV cache at the stock `tts_engine` memory fraction. The vocoder needs a larger share than its 0.15 default: 0.15 of a 24 GB card is 3.59 GiB, and after 2.90 GiB of weights and graphs that leaves 371 padded frames per decode, fewer than one `max_new_tokens=2048` request, so the stage refuses to start. The `drama-3-int4` checkpoint is CUDA-only because GPTQ-Marlin has no XPU kernel.
+The 37.0 GiB of engine weights do not fit one 24 GB card, so the single-GPU configuration in the cookbook needs tensor parallelism here. Four ranks hold 9.69 GiB of weights each, measured on Arc Pro B60, which leaves room for the KV cache at the stock `tts_engine` memory fraction. The vocoder needs a larger share than its 0.15 default: 0.15 of a 24 GB card is 3.59 GiB, and after 2.90 GiB of weights and graphs that leaves 371 padded frames per decode, fewer than one `max_new_tokens=2048` request, so the stage refuses to start. The `drama-3-int4` checkpoint does not run on XPU, because its int4 weights have no XPU kernel; it runs on CUDA and on [Intel CPU](../cookbook/fishaudio_drama3/platforms.md#intel-cpu).
 
 **Launch**
 

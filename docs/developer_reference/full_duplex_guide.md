@@ -24,7 +24,7 @@ Then add what the strategy needs:
 | Native: MiniCPM-o | `uv pip install onnx einops` (the `minicpm-o` extra) | `hf download openbmb/MiniCPM-o-4_5` |
 | Native: PersonaPlex / Moshi | `pyloudnorm`, only for PersonaPlex recorded voice prompts | `hf download nvidia/personaplex-7b-v1` (gated) or `hf download kyutai/moshiko-pytorch-bf16` / `kyutai/moshika-pytorch-bf16` (open) |
 | Native: Nemotron VoiceChat | None | `hf download nvidia/NVIDIA-NemotronLabs-VoiceChat-11B` (the tokenizer comes from `nvidia/NVIDIA-Nemotron-Nano-9B-v2`; see [Nemotron VoiceChat](../cookbook/nemotron_voicechat.md)) |
-| Native: Haru | `haru-speech==0.1.1` (the `haru` extra) | `hf download higurashi-ai/Haru-4B` or `hf download higurashi-ai/Haru-122B-A10B-Preview` (see [Haru](../cookbook/haru.md)) |
+| Native: Haru | None | `hf download higurashi-ai/Haru-4B` or `hf download higurashi-ai/Haru-122B-A10B-Preview` (see [Haru](../cookbook/haru.md)) |
 | Native: AmphionLive-1.0 | None | `hf download AmphionLive/AmphionLive-1.0-9B` (or `4B`, `1.7B`) and `AmphionLive/AmphionLive-1.0-Talker`, exported with `scripts/export_amphionlive.py` (see [AmphionLive-1.0](../cookbook/amphionlive.md)) |
 | Turn-based: Fish Realtime1-Mini | S2-Pro codec dependencies | [Fish Audio Realtime1-Mini](../cookbook/fishaudio_realtime1_mini.md) |
 | Turn-based: Qwen3-Omni | None | `hf download Qwen/Qwen3-Omni-30B-A3B-Instruct` |
@@ -226,10 +226,9 @@ The whole session is one response, and every unit brings 80 ms of agent audio, s
 
 ### Native Full Duplex: Haru
 
-[Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B) and [Haru-122B-A10B-Preview](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview) serve full-duplex conversations on `/v1/realtime`; [Haru](../cookbook/haru.md) covers installation, options, and benchmarks. On Linux with CUDA, install the Haru extra and start the realtime server (`--model-path` also accepts a local checkpoint directory):
+[Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B) and [Haru-122B-A10B-Preview](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview) serve full-duplex conversations on `/v1/realtime`; [Haru](../cookbook/haru.md) covers installation, options, and benchmarks. On Linux with CUDA, start the realtime server (`--model-path` also accepts a local checkpoint directory):
 
 ```bash
-uv pip install --prerelease=allow -e '.[haru]'
 # Haru-4B on one GPU
 sgl-omni serve --model-path higurashi-ai/Haru-4B --enable-realtime --port 8000
 # Haru-122B-A10B-Preview on four 80 GB GPUs (TP=4)
