@@ -99,6 +99,10 @@ type Request struct {
 	// selection and the instruction), for Generation.ThinkOffUnder; 0:
 	// unknown.
 	InputChars int
+	// Prediction supplies an OpenAI Predicted Output hint (e.g. raw dictation
+	// wrapped in <output>...</output>) to accelerate speculative decoding on
+	// supported OpenAI chat models (gpt-4.1*, gpt-4o*). Ignored on other models.
+	Prediction string
 	// warmUp: the request only reads the prompt (Prefill): one output token.
 	warmUp bool
 

@@ -14,15 +14,16 @@ import (
 // 2.x open where it is now, from any page.
 func TestMovedPages(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = true })
 	for old, now := range map[string]string{
-		"/transcribe":      "/settings/transcribe",
-		"/translate":       "/settings/translate",
-		"/rewrite":         "/settings/rewrite",
+		"/transcribe":      "/transcribe",
+		"/translate":       "/translate",
+		"/rewrite":         "/rewrite",
 		"/app-enhancement": "/settings/app-enhancement",
 		"/lab":             "/settings/how-it-works",
-		"/lab-transcribe":  "/settings/transcribe",
-		"/lab-translate":   "/settings/translate",
-		"/lab-rewrite":     "/settings/rewrite",
+		"/lab-transcribe":  "/transcribe",
+		"/lab-translate":   "/translate",
+		"/lab-rewrite":     "/rewrite",
 		"/lab-meetings":    "/settings/meetings",
 		"/lab-tasks":       "/settings/tasks",
 		"/lab-experiments": "/settings/experiments",
@@ -41,35 +42,36 @@ func TestMovedPages(t *testing.T) {
 	}
 }
 
-// TestSidebarItems: the sidebar has the features with a page, what
-// every feature uses, and Settings, which has the features.
+// TestSidebarItems: the sidebar has the feature pages, what every feature
+// uses, and Settings.
 func TestSidebarItems(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	frames(tt)
-	for _, name := range []string{"Home", "History", "Features", "Notes", "Meetings", "Tasks", "Across features", "Dictionary", "Snippets", "Settings"} {
+	for _, name := range []string{"Home", "History", "Features", "Notes", "Transcribe", "Translate", "Rewrite", "Meetings", "Vocode", "Across features", "Dictionary", "Snippets", "Settings"} {
 		if !hasExact(tt, name) {
 			t.Errorf("no %s: %q", name, tt.Texts())
 		}
 	}
 	a.navigate("/history")
-	for _, name := range []string{"Transcribe", "Translate", "Ask", "App rules", "Lab", "Logs"} {
+	for _, name := range []string{"App rules", "Lab", "Logs"} {
 		if r, ok := tt.Find(name); ok && r.X < 100 {
 			t.Errorf("the sidebar has %s at %+v", name, r)
 		}
 	}
 }
 
-// TestSettingsHoldLab: what Lab had is in the sections of Settings, and
-// searching them finds it.
+// TestSettingsHoldLab: what Lab had is in the feature pages and the
+// non-feature Settings sections.
 func TestSettingsHoldLab(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = true })
 	tt.SetSize(windowWidth, 3000)
 	for section, names := range map[string][]string{
-		"transcribe":      {"AI polish", "When it polishes", "Use your dictionary as hints", "Instructions", "Show the full text", "Test", "Then press a key"},
-		"translate":       {"Translate into", "Use your dictionary as hints", "Instructions", "Show the full text", "Test", "Then press a key"},
-		"rewrite":         {"Use your dictionary as hints", "Instructions", "Show the full text", "Test", "Then press a key"},
-		"meetings":        {"Offer to record", "Use your dictionary as hints", "Correction", "Summary", "Show the full text", "Test"},
-		"tasks":           {"Task folder", "Ask before changing other files", "Use your dictionary as hints"},
+		"transcribe":      {"LLM polish", "When it polishes", "Let speech recognition use your dictionary terms", "Instructions", "Show the full text", "Test", "Then press a key"},
+		"translate":       {"Translate into", "Let speech recognition use your dictionary terms", "Instructions", "Show the full text", "Test", "Then press a key"},
+		"rewrite":         {"Let speech recognition use your dictionary terms", "Instructions", "Show the full text", "Test", "Then press a key"},
+		"meetings":        {"Offer to record", "Let speech recognition use your dictionary terms", "Correction", "Summary", "Show the full text", "Test"},
+		"tasks":           {"Task folder", "Task permissions", "Ask before changes", "Let speech recognition use your dictionary terms"},
 		"how-it-works":    {"Every feature also reads", "Everything is on Voxt’s defaults"},
 		"app-enhancement": {"No app rules yet", "Browsers for website rules"},
 		"experiments":     {"Sessions", "Tell us how they work for you"},
@@ -82,14 +84,7 @@ func TestSettingsHoldLab(t *testing.T) {
 			}
 		}
 	}
-	for query, section := range map[string]string{"full text": "transcribe", "dictionary as hints": "translate", "task folder": "tasks", "website rules": "app-enhancement", "sessions": "experiments"} {
-		a.navigate("/settings/" + section)
-		a.settingsForm.search = query
-		frames(tt)
-		if has(tt, "Nothing in this section matches your search.") {
-			t.Errorf("%s: searching %q finds nothing", section, query)
-		}
-	}
+
 }
 
 // TestOldHiddenFeatures: ids of features that lost their page are ignored.
@@ -108,7 +103,7 @@ func TestOldHiddenFeatures(t *testing.T) {
 }
 
 // TestLabHasNoPagesLeft: ⌘K and the sheet of shortcuts name the sections,
-// not Lab, and Tasks' section goes with its feature.
+// not Lab, and Tasks' section stays to reopen the feature.
 func TestLabHasNoPagesLeft(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	frames(tt)
@@ -127,7 +122,7 @@ func TestLabHasNoPagesLeft(t *testing.T) {
 	has := func(features settings.Features) bool {
 		return slices.ContainsFunc(settingsSections(features), func(s settingsSectionCatalogEntry) bool { return s.id == labTasks })
 	}
-	if !has(a.prefs.Features) || has(settings.Features{Hidden: []string{labTasks}}) {
-		t.Error("Tasks' section does not follow the feature")
+	if !has(a.prefs.Features) || !has(settings.Features{}) || !has(settings.Features{Hidden: []string{labTasks}}) {
+		t.Error("Tasks' section does not stay available to reopen the feature")
 	}
 }

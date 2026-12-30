@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -103,13 +104,19 @@ func TestGatewayRuns(t *testing.T) {
 }
 
 // TestGatewayLogsFailedRequests: while it runs, the log gets why a request failed,
-// without a secret, and nothing else that the gateway writes.
+// without a secret, and who turned the microphone on, and nothing else that the
+// gateway writes.
 func TestGatewayLogsFailedRequests(t *testing.T) {
-	logged := make(chan string, 8)
+	logged, mic := make(chan string, 8), make(chan string, 8)
 	fake := sglivetest.NewGateway(t, sglivetest.ModeFails)
 	r := startGateway(t, Gateway{Program: fake.Program, Log: func(level, message string) {
-		if level == "warning" {
+		switch level {
+		case "warning":
 			logged <- message
+		case "debug":
+			if strings.HasPrefix(message, micChange) {
+				mic <- message
+			}
 		}
 	}})
 	select {
@@ -123,6 +130,10 @@ func TestGatewayLogsFailedRequests(t *testing.T) {
 	r.Stop()
 	if len(logged) > 0 {
 		t.Errorf("also logged %q", <-logged)
+	}
+	// It came before the failed request, on the same stream.
+	if len(mic) != 1 || <-mic != micChange+"Voxt turns it on" {
+		t.Error("the microphone line is not in the log once")
 	}
 }
 
@@ -140,7 +151,11 @@ func TestGatewayEnds(t *testing.T) {
 	}
 	r = startGateway(t, Gateway{Program: fake.Program})
 	fake.Crash(t, fake.Runs(t)[1])
-	if err := r.Wait(); !errors.Is(err, ErrEnded) || !strings.Contains(err.Error(), "killed") {
+	how := "killed"
+	if runtime.GOOS == "windows" {
+		how = "exit status 1"
+	}
+	if err := r.Wait(); !errors.Is(err, ErrEnded) || !strings.Contains(err.Error(), how) {
 		t.Errorf("a crash: %v", err)
 	}
 }
@@ -268,6 +283,9 @@ func TestFindGateway(t *testing.T) {
 		t.Errorf("found %s", g.Program)
 	}
 	program := filepath.Join(resources, "sglive", "bin", "python3.12")
+	if runtime.GOOS == "windows" {
+		program = filepath.Join(resources, "sglive", "python.exe")
+	}
 	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
 		t.Fatal(err)
 	}

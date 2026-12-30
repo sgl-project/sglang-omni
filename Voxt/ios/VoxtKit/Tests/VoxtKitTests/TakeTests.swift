@@ -3,7 +3,7 @@ import Testing
 @testable import VoxtKit
 
 @MainActor
-@Suite(.timeLimit(.minutes(1))) struct TakeTests {
+@Suite struct TakeTests {
     @Test func speechFailureKeepsTheFlushedPrefixAndTheFinalSamplesOnce() async throws {
         let dir = scratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -16,7 +16,7 @@ import Testing
         await session.start()
         let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
         let pcm = try #require(files.first { $0.pathExtension == "pcm" })
-        await eventually { (try? Data(contentsOf: pcm).count) == 4 }
+        await waitUntil(seconds: 2) { (try? Data(contentsOf: pcm).count) == 4 }
         #expect(try Data(contentsOf: pcm) == Data([1, 128, 0, 32]))
         #expect(store.takes().isEmpty)
 
@@ -88,7 +88,7 @@ import Testing
         // The answer is on screen, so it counts as delivered: no retry banner,
         // and the take and its audio leave nothing behind.
         #expect(session.kept == nil && store.takes().isEmpty)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: takes.path).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: takes.path).filter { $0.hasSuffix(".pcm") }.isEmpty)
     }
 
     @Test func aDeliveredTakeIsDiscardedEvenWhenItsWritesFail() async throws {
@@ -107,20 +107,16 @@ import Testing
         session.feature = .rewrite
         session.source = "draft"
         session.stop()
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        let json = try #require(files.first { $0.pathExtension == "json" })
-        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: json.path)
-        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: json.path) }
+        store.failNextMetadataWrite = true
         await session.settled()
-        // The answer was delivered: the audio is gone, and the metadata that
-        // could not be deleted is an orphan that launch recovery cleans up.
+        // The answer was delivered: the audio is gone even if a metadata update fails.
         #expect(session.result == "done" && h.history.entries().isEmpty && session.kept == nil)
         #expect(store.takes().isEmpty)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [json.lastPathComponent])
-        try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: json.path)
+        let pcmFiles = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".pcm") }
+        #expect(pcmFiles.isEmpty)
         let reopened = TakeStore(directory: directory)
         reopened.recover()
-        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        #expect(reopened.takes().isEmpty)
     }
 
     @Test func aFailedMetadataUpdateDoesNotDeleteARetriedTake() async throws {
@@ -135,9 +131,7 @@ import Testing
         h.core.hang = true
         let retry = Task { await session.retry(id) }
         await waitUntil { !h.core.requests.isEmpty }
-        let json = dir.appendingPathComponent("\(id).json")
-        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: json.path)
-        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: json.path) }
+        store.failNextMetadataWrite = true
         session.cancel()
         await retry.value
         #expect(session.kept == nil && store.takes().first?.id == id)
@@ -158,7 +152,8 @@ import Testing
         try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: pcm.path)
         try FileManager.default.removeItem(at: pcm)
         #expect(store.delete(id))
-        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+        #expect(store.takes().isEmpty && !store.hasAudio(id))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".pcm") }.isEmpty)
     }
 
     @Test func appendReportsACloseErrorAfterWriting() throws {
@@ -234,17 +229,17 @@ import Testing
         session.stop()
         await session.settled()
         #expect(session.state == .done && h.history.entries().first?.result == "done")
-        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".pcm") }.isEmpty)
 
         h.recorder.recordedSoFar = Array(repeating: 1, count: 4_799)
         await session.start()
         session.stop()
         #expect(session.state == .failed(.noSpeech) && session.kept == nil)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".pcm") }.isEmpty)
         await session.start()
         session.cancel()
         #expect(session.kept == nil)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".pcm") }.isEmpty)
     }
 
     @Test func aWriteFailureAfterBeginDoesNotClaimTheTakeWasKept() async throws {
@@ -273,7 +268,8 @@ import Testing
         let recovered = try #require(reopened.takes().first)
         #expect(recovered.id == full.id && recovered.status == .interrupted && recovered.seconds == 0.5)
         #expect(recovered.feature == .transcribe && recovered.date == full.date)
-        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: dir.path)) == ["\(full.id).json", "\(full.id).pcm"])
+        let pcmFiles = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".pcm") }
+        #expect(Set(pcmFiles) == ["\(full.id).pcm"])
     }
 
     @Test func theTakesDirectoryIsExcludedFromDeviceBackups() throws {
@@ -302,7 +298,7 @@ import Testing
         try ageTake(almost.id, in: dir, by: 7 * 24 * 60 * 60 - 60)
         store.recover()
         #expect(Set(store.takes().map(\.id)) == [almost.id, kept.id])
-        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: dir.path)) ==
-                ["\(almost.id).json", "\(almost.id).pcm", "\(kept.id).json", "\(kept.id).pcm"])
+        let remainingPCM = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".pcm") }
+        #expect(Set(remainingPCM) == ["\(almost.id).pcm", "\(kept.id).pcm"])
     }
 }

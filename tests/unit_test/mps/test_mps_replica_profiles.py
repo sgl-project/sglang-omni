@@ -173,6 +173,11 @@ def test_every_example_is_a_profile_at_its_replica_count(monkeypatch) -> None:
                 f"processes.{process_name}.replica_devices": [0] * num_replicas
                 for process_name in profile.replicated_processes
             },
+            **{
+                f"processes.{process_name}.fill_requests": profile.fill_requests
+                for process_name in profile.replicated_processes
+                if profile.fill_requests is not None
+            },
         }
         expected = apply_engine_writes(model_default(profile), writes)
         assert diff_configs(expected, measured) == [], example.name
@@ -287,6 +292,24 @@ def test_each_gpu_serves_its_own_measured_count(
             decision.writes[f"processes.{process}.num_replicas"] == profile.num_replicas
         )
     apply_engine_writes(model_default(profile), decision.writes)
+
+
+def test_a_split_frontend_runs_on_the_detected_gpu(mps_host) -> None:
+    """Qwen3-TTS preprocessing declares no GPU, so its profile places it with the other stages."""
+    profile = profile_for("Qwen/Qwen3-TTS-12Hz-1.7B-Base", H200)
+    argv = ["--tts-engine.gpu", "2", "--vocoder.gpu", "2"]
+    manager = ConfigManager(model_default(profile))
+    config = manager.merge_config(manager.parse_extra_args(argv))
+
+    decision = decide_replica_profile(
+        config,
+        user_patches=cli_patches(manager.config, argv),
+        device_info=FakeDeviceInfo(idle_h200()),
+        mps_client=FakeMpsClient(),
+    )
+
+    assert decision.writes["stages.preprocessing.gpu"] == 2
+    assert decision.writes["processes.frontend.replica_devices"] == [2, 2]
 
 
 def test_moss_td_keeps_its_own_config_on_an_h100(mps_host) -> None:

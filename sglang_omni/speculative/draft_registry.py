@@ -55,9 +55,9 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         model_path="Zyphra/ZONOS3-Small",
         stage="tts_engine",
         algorithm="DFLASH",
-        draft_model_path="wilsonzheng0327/Zonos3-Small-DFlash2-draft",
-        draft_model_revision="f576061e9e490446af5a94b2ee04cb9061f77f20",
-        license=None,
+        draft_model_path="wilsonzheng0327/ZONOS3-Small-dflash2",
+        draft_model_revision="81052abcfb41881212deb3f85bc241a9ee4968e8",
+        license="apache-2.0",
     ),
     PinnedDraft(
         model_path="inclusionAI/Ming-3.0-asr-tiny",
@@ -221,6 +221,15 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         algorithm="DSPARK",
         draft_model_path="Qun1023/MiniCPM-o-4_5-talker-DSpark",
         draft_model_revision="1d326f960fa604f78f97f9bf739a80a22bcb82cb",
+        license="apache-2.0",
+    ),
+    # note (MayDomine): the VL-only draft is for simplex chat and has not been validated on GPU, so it stays off by default.
+    PinnedDraft(
+        model_path="openbmb/MiniCPM-o-5_5",
+        stage="thinker",
+        algorithm="DSPARK",
+        draft_model_path="openbmb/MiniCPM-o-5_5-VL-only-DSpark",
+        draft_model_revision="efff87e91521f08351929323db606f89cfd15f85",
         license="apache-2.0",
     ),
     PinnedDraft(

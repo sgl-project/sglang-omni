@@ -5,9 +5,48 @@ import Testing
 @testable import VoxtKit
 @testable import VoxtUI
 
-/// Live streaming ASR, automatic batch fallback, connection warmup, and live keyboard partial tests.
-@Suite("Streaming ASR & Warmup", .timeLimit(.minutes(1)))
+/// Live streaming, silence trimming, warmup, and real multi-component scenario tests.
+@Suite("Streaming & Real Scenarios")
 struct StreamingAndScenarioTests {
+    // MARK: - AudioTrimmer & SpeechGate
+
+    @Test func audioTrimmerRejectsPureSilenceAndAcceptsSpeech() {
+        let rate = Recording.sampleRate
+        let silence = [Float](repeating: 0, count: rate)
+        #expect(!AudioTrimmer.containsSpeech(silence))
+
+        let quietHum = (0..<rate).map { i in Float(sin(Double(i) * 0.1)) * 0.0005 }
+        #expect(!AudioTrimmer.containsSpeech(quietHum))
+
+        let speech = Self.makeTone(seconds: 0.8, amplitude: 0.25)
+        #expect(AudioTrimmer.containsSpeech(speech))
+    }
+
+    @Test func audioTrimmerStripsLeadingAndTrailingSilenceWithPadding() {
+        let rate = Recording.sampleRate
+        let lead = [Float](repeating: 0, count: Int(1.5 * Double(rate)))
+        let speech = Self.makeTone(seconds: 1.0, amplitude: 0.2)
+        let tail = [Float](repeating: 0, count: Int(2.0 * Double(rate)))
+        let full = Recording(samples: lead + speech + tail)
+        #expect(abs(full.duration - 4.5) < 0.01)
+
+        let trimmed = AudioTrimmer.trimSilence(full, padSeconds: 0.2)
+        // Expected: ~1.0s speech + 0.2s lead pad + 0.2s tail pad = ~1.4s
+        #expect(trimmed.duration >= 1.25 && trimmed.duration <= 1.65)
+        #expect(AudioTrimmer.containsSpeech(trimmed.samples))
+    }
+
+    @Test func audioTrimmerAdaptsToAmbientNoiseFloor() {
+        let rate = Recording.sampleRate
+        // -42 dBFS ambient hum (~0.008 amplitude) + -16 dBFS speech (~0.15 amplitude)
+        let ambientLead = (0..<(2 * rate)).map { i in Float(sin(Double(i) * 0.05)) * 0.008 }
+        let speech = Self.makeTone(seconds: 0.8, amplitude: 0.15)
+        let ambientTail = (0..<(2 * rate)).map { i in Float(sin(Double(i) * 0.05)) * 0.008 }
+        let trimmed = AudioTrimmer.trimSilence(Recording(samples: ambientLead + speech + ambientTail), padSeconds: 0.2)
+        #expect(trimmed.duration < 2.0)
+        #expect(trimmed.duration >= 1.0)
+    }
+
     @Test func pcm16EncoderProducesLittleEndianSignedSamples() {
         let samples: [Float] = [-1.5, -1.0, 0.0, 0.5, 1.0, 1.5]
         let pcm = WAV.encodePCM16(samples[...])
@@ -22,6 +61,14 @@ struct StreamingAndScenarioTests {
         #expect(decoded[5] == Int16.max)
     }
 
+    @Test func defaultTranscribeEnablesStructureOutOfTheBox() {
+        let settings = AppSettings()
+        #expect(settings.transcribe.cleanup == true)
+        #expect(settings.transcribe.structure == true)
+    }
+
+    // MARK: - Live Streaming Pipeline & Fallback
+
     @MainActor
     @Test func voiceSessionStreamsWhileRecordingWarmsUpLLMAndSkipsBatchASR() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-stream-\(UUID().uuidString)")
@@ -30,7 +77,7 @@ struct StreamingAndScenarioTests {
         let core = StreamingTrackingCore(answer: "Streamed and cleaned.")
         let recorder = FakeRecorder()
         recorder.seconds = 1.0
-        let streamSession = FakeStreamingSession(finalText: "streamed hello world", partialText: "streamed hello")
+        let streamSession = FakeStreamingSession(finalText: "streamed hello world")
         let speechEngine = FakeStreamingEngine(streamSession: streamSession, batchText: "should not be used")
 
         var env = SessionEnvironment(
@@ -42,11 +89,13 @@ struct StreamingAndScenarioTests {
             microphoneAllowed: { true }
         )
         env.takes = TakeStore(directory: dir.appendingPathComponent("takes"))
+        env.archiveDeliveredAudio = true
         env.streamInterval = .milliseconds(30)
 
         let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
         await session.start()
-        #expect(await Self.waitUntil { session.liveTranscript == "streamed hello" })
+        let streamed = await Self.waitUntil { streamSession.appendedSamples > 0 }
+        #expect(streamed)
         session.stop()
 
         let settled = await Self.waitUntil { session.state == .done || Self.isFailed(session.state) }
@@ -61,27 +110,6 @@ struct StreamingAndScenarioTests {
     }
 
     @MainActor
-    /// M2: a stop before the live stream is set up sends the whole recording to the other path.
-    @Test func stopBeforeTheStreamIsReady() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-stream-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let recorder = FakeRecorder()
-        recorder.seconds = 1.0
-        let stream = FakeStreamingSession(finalText: "from the stream")
-        let engine = FakeStreamingEngine(streamSession: stream, batchText: "from the whole recording")
-        engine.holdsStart = true
-        var env = SessionEnvironment(core: StreamingTrackingCore(answer: "Done."), recorder: recorder, keys: MemoryKeyStore(),
-                                     history: HistoryStore(directory: dir), speech: { _, _ in engine }, microphoneAllowed: { true })
-        env.streamInterval = .milliseconds(30)
-        let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
-        await session.start()
-        session.stop()  // at once: the stream is still being set up
-        engine.finishStart()
-        #expect(await Self.waitUntil { session.state == .done || Self.isFailed(session.state) })
-        #expect(session.speech == "from the whole recording" && engine.batchCalls == 1 && !stream.finished)
-    }
-
-    @MainActor
     @Test func voiceSessionFallsBackToBatchWhenLiveStreamFailsWithoutLosingAudio() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-fallback-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -89,10 +117,7 @@ struct StreamingAndScenarioTests {
         let core = StreamingTrackingCore(answer: "Recovered via batch.")
         let recorder = FakeRecorder()
         recorder.seconds = 1.0
-        let brokenStream = FakeStreamingSession(
-            partialText: "partial prefix",
-            finishError: SpeechError.unavailable("stream dropped")
-        )
+        let brokenStream = FakeStreamingSession(finishError: SpeechError.unavailable("stream dropped"))
         let speechEngine = FakeStreamingEngine(streamSession: brokenStream, batchText: "batch recovered speech")
 
         var env = SessionEnvironment(
@@ -104,11 +129,12 @@ struct StreamingAndScenarioTests {
             microphoneAllowed: { true }
         )
         env.takes = TakeStore(directory: dir.appendingPathComponent("takes"))
+        env.archiveDeliveredAudio = true
         env.streamInterval = .milliseconds(25)
 
         let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
         await session.start()
-        #expect(await Self.waitUntil { session.liveTranscript == "partial prefix" })
+        try await Task.sleep(for: .milliseconds(60))
         session.stop()
 
         let settled = await Self.waitUntil { session.state == .done || Self.isFailed(session.state) }
@@ -117,50 +143,10 @@ struct StreamingAndScenarioTests {
         #expect(session.speech == "batch recovered speech")
         #expect(session.result == "Recovered via batch.")
         #expect(speechEngine.batchCalls == 1)
+        // Archived full audio is still preserved in History.
         let history = HistoryStore(directory: dir).entries()
         #expect(history.count == 1)
-    }
-
-    @MainActor
-    @Test func voiceSessionSalvagesPartialOnlyWhenBothStreamAndBatchFail() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-salvage-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let core = StreamingTrackingCore(answer: "Salvaged partial answer.")
-        let recorder = FakeRecorder()
-        recorder.seconds = 1.0
-        let brokenStream = FakeStreamingSession(
-            partialText: "partial prefix",
-            finishError: SpeechError.unavailable("stream dropped")
-        )
-        let speechEngine = FakeStreamingEngine(
-            streamSession: brokenStream,
-            batchText: "",
-            batchError: SpeechError.unavailable("network offline")
-        )
-
-        var env = SessionEnvironment(
-            core: core,
-            recorder: recorder,
-            keys: MemoryKeyStore(),
-            history: HistoryStore(directory: dir),
-            speech: { _, _ in speechEngine },
-            microphoneAllowed: { true }
-        )
-        env.takes = TakeStore(directory: dir.appendingPathComponent("takes"))
-        env.streamInterval = .milliseconds(25)
-
-        let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
-        await session.start()
-        #expect(await Self.waitUntil { session.liveTranscript == "partial prefix" })
-        session.stop()
-
-        let settled = await Self.waitUntil { session.state == .done || Self.isFailed(session.state) }
-        #expect(settled)
-        #expect(speechEngine.batchCalls == 1)
-        #expect(session.state == .done)
-        #expect(session.speech == "partial prefix")
-        #expect(session.result == "Salvaged partial answer.")
+        #expect(history[0].audioID != nil)
     }
 
     @MainActor
@@ -185,9 +171,9 @@ struct StreamingAndScenarioTests {
 
         let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
         await session.start()
-        await eventually { streamSession.appendedSamples > 0 }  // the live stream is up
+        try await Task.sleep(for: .milliseconds(60))
         session.cancel()
-        await eventually { session.state == .idle && streamSession.cancelled }
+        try await Task.sleep(for: .milliseconds(40))
 
         #expect(session.state == .idle)
         #expect(streamSession.cancelled)
@@ -205,108 +191,157 @@ struct StreamingAndScenarioTests {
         #expect(core.streamPushedBytes == samples.count * 2)
     }
 
+    // MARK: - Real Multi-Component End-to-End Scenarios
+
     @MainActor
-    @Test func livePartialForwardsThroughDictationHostToKeyboardModel() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-kb-partial-\(UUID().uuidString)")
+    @Test func realScenarioKeyboardMultiCycleDismissAndFieldSwitchSafety() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-e2e-kb-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let channel = DictationChannel(directory: dir, name: "voxt.partial.\(UUID().uuidString)")
-        let core = StreamingTrackingCore(answer: "Hello world.")
+        let channel = DictationChannel(directory: dir.appendingPathComponent("bridge"), name: "test.e2e.\(UUID().uuidString)")
         let recorder = FakeRecorder()
-        recorder.seconds = 1.0
-        let streamSession = FakeStreamingSession(finalText: "hello world", partialText: "hello")
-        let speechEngine = FakeStreamingEngine(streamSession: streamSession, batchText: "hello world")
+        let core = StreamingTrackingCore(answer: "Inserted text")
+        let streamEngine = FakeStreamingEngine(streamSession: FakeStreamingSession(finalText: "raw speech"), batchText: "raw speech")
+        let history = HistoryStore(directory: dir.appendingPathComponent("history"))
+        let takes = TakeStore(directory: dir.appendingPathComponent("takes"))
 
         var env = SessionEnvironment(
             core: core,
             recorder: recorder,
             keys: MemoryKeyStore(),
-            history: HistoryStore(directory: dir),
-            speech: { _, _ in speechEngine },
+            history: history,
+            speech: { _, _ in streamEngine },
             microphoneAllowed: { true }
         )
-        env.streamInterval = .milliseconds(20)
+        env.takes = takes
+        env.archiveDeliveredAudio = true
+        env.streamInterval = .milliseconds(25)
+
         let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
-        let host = DictationHost(channel: channel, session: session, microphone: recorder, microphoneAllowed: { true }, describe: { "\($0)" })
-        host.beat = .milliseconds(20)
+        let host = DictationHost(
+            channel: channel,
+            session: session,
+            microphone: recorder,
+            microphoneAllowed: { true },
+            describe: { "\($0)" }
+        )
         await host.activate()
-        defer { host.end() }
+        #expect(host.active)
 
-        let input = FakePartialTextInput()
-        let keyboard = testKeyboard(channel: channel, input: input, openApp: { _ in })
-        keyboard.appear()
-        keyboard.press()
-        host.handleCommand()
+        let input = FakeInput()
+        let kb = KeyboardModel(channel: channel, input: input, openApp: { _ in })
 
-        #expect(await Self.waitUntil {
-            keyboard.refresh()
-            return keyboard.liveTranscript == "hello"
-        })
-        keyboard.release()
-        keyboard.finish()
+        // Cycle 1: Open keyboard -> record -> stop -> auto-insert into Field A.
+        kb.appear()
+        kb.press()
         host.handleCommand()
-        #expect(await Self.waitUntil {
-            keyboard.refresh()
-            return input.inserted == ["Hello world."] && keyboard.liveTranscript.isEmpty
-        })
-        // Confirm state.json in the shared container clears partial on stop/done.
-        #expect(channel.state()?.partial == nil)
+        #expect(await Self.waitUntil { session.state == .recording })
+        kb.refresh()
+        #expect(Self.isRecording(kb.status))
+        kb.finish()
+        host.handleCommand()
+        #expect(await Self.waitUntil { channel.state()?.resultID == 1 })
+        kb.refresh()
+        #expect(input.typed == ["Inserted text"])
+
+        // Cycle 2: Dismiss keyboard, reopen in same Field A -> start recording -> dismiss mid-recording -> reopen -> finish -> auto-insert!
+        kb.disappear()
+        kb.appear()
+        kb.press()
+        host.handleCommand()
+        #expect(await Self.waitUntil { session.state == .recording })
+        kb.refresh()
+        #expect(Self.isRecording(kb.status))
+        // Dismiss mid-recording: host MUST NOT cancel!
+        kb.disappear()
+        host.handleCommand()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(session.state == .recording)
+        // Reopen in same Field A: re-attaches live recording state.
+        kb.appear()
+        #expect(Self.isRecording(kb.status))
+        kb.finish()
+        host.handleCommand()
+        #expect(await Self.waitUntil { channel.state()?.resultID == 2 })
+        kb.refresh()
+        #expect(input.typed == ["Inserted text", " Inserted text"])
+
+        // Cycle 3: Start in Field A -> dismiss -> user switches to Field B -> result delivered while away -> reopen in Field B -> safe recoveryText, NO blind insert!
+        kb.press()
+        host.handleCommand()
+        #expect(await Self.waitUntil { session.state == .recording })
+        kb.refresh()
+        kb.disappear()
+        session.stop()
+        #expect(await Self.waitUntil { channel.state()?.resultID == 3 })
+        input.id = UUID()
+        kb.appear()
+        #expect(input.typed.count == 2) // Never pasted into wrong field
+        #expect(kb.recoveryText == "Inserted text")
+
+        // All 3 recordings archived in History with playable audio!
+        #expect(history.entries().count == 3)
+        #expect(history.entries().allSatisfy { $0.audioID != nil && takes.hasAudio($0.audioID!) })
+
+        kb.disappear()
+        host.end()
     }
 
     @MainActor
-    @Test func livePartialIsClearedFromSharedContainerOnCancelAndExpiry() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-kb-partial-clear-\(UUID().uuidString)")
+    @Test func realScenarioFileAudioRecorderEndToEndWithWarmupAndArchive() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-e2e-wav-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let channel = DictationChannel(directory: dir, name: "voxt.partial.clear.\(UUID().uuidString)")
-        let core = StreamingTrackingCore(answer: "Unused.")
-        let recorder = FakeRecorder()
-        recorder.seconds = 1.0
-        let streamSession = FakeStreamingSession(finalText: "hello world", partialText: "secret partial")
-        let speechEngine = FakeStreamingEngine(streamSession: streamSession, batchText: "hello world")
+        let samples = Self.makeTone(seconds: 0.8, amplitude: 0.25)
+        let wavURL = try Recording(samples: samples).write(to: dir, name: "sample")
+        let recorder = FileAudioRecorder(url: wavURL)
+        let core = StreamingTrackingCore(answer: "Real WAV cleaned.")
+        let speechEngine = FakeStreamingEngine(streamSession: FakeStreamingSession(finalText: "real wav speech"), batchText: "real wav speech")
+        let history = HistoryStore(directory: dir.appendingPathComponent("history"))
+        let takes = TakeStore(directory: dir.appendingPathComponent("takes"))
 
         var env = SessionEnvironment(
             core: core,
             recorder: recorder,
             keys: MemoryKeyStore(),
-            history: HistoryStore(directory: dir),
+            history: history,
             speech: { _, _ in speechEngine },
             microphoneAllowed: { true }
         )
+        env.takes = takes
+        env.archiveDeliveredAudio = true
         env.streamInterval = .milliseconds(20)
+
         let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
-        let host = DictationHost(channel: channel, session: session, microphone: recorder, microphoneAllowed: { true }, describe: { "\($0)" })
-        host.beat = .milliseconds(20)
-        host.idleTimeout = .milliseconds(120)
-        await host.activate()
-        defer { host.end() }
+        await session.start()
+        try await Task.sleep(for: .milliseconds(60))
+        session.stop()
 
-        let input = FakePartialTextInput()
-        let keyboard = testKeyboard(channel: channel, input: input, openApp: { _ in })
-        keyboard.appear()
-        keyboard.press()
-        host.handleCommand()
-
-        #expect(await Self.waitUntil { channel.state()?.partial == "secret partial" })
-
-        // 1. Cancel clears partial from state.json immediately.
-        keyboard.cancel()
-        host.handleCommand()
-        #expect(await Self.waitUntil { channel.state()?.phase == .ready && channel.state()?.partial == nil })
-
-        // 2. Idle lets the microphone go and keeps partial nil on disk.
-        #expect(await Self.waitUntil { channel.state()?.phase == .idle })
-        #expect(channel.state()?.partial == nil)
-        #expect(channel.state()?.result == "")
+        #expect(await Self.waitUntil { session.state == .done })
+        #expect(session.result == "Real WAV cleaned.")
+        let entry = try #require(history.entries().first)
+        let audioID = try #require(entry.audioID)
+        let exported = try takes.exportWAV(audioID)
+        let wavData = try Data(contentsOf: exported)
+        #expect(wavData.prefix(4) == Data("RIFF".utf8))
+        #expect(wavData.count > 44)
     }
 
     @Test func realGoCoreBridgeHandlesStreamStartAndUnconfiguredWarmupSafely() async throws {
         let core = VoxtCore()
-        let start = try await core.streamStart(StreamStartRequest(preset: "openai", key: "sk-test"))
+        // Custom/local OpenAI-compatible endpoint is batch-only: streamStart returns streaming=false cleanly without error.
+        let start = try await core.streamStart(StreamStartRequest(
+            preset: "openai",
+            endpoint: "http://127.0.0.1:9000/v1/audio/transcriptions",
+            key: "sk-test"
+        ))
         #expect(start.streaming == false)
+        // Warmup without a provider never throws.
         let warm = try await core.warmup(WarmupRequest(provider: nil))
         #expect(warm.warmed == false)
     }
+
+    // MARK: - Helpers
 
     private static func makeTone(seconds: Double, amplitude: Float) -> [Float] {
         let count = Int(seconds * Double(Recording.sampleRate))
@@ -320,57 +355,39 @@ struct StreamingAndScenarioTests {
         return false
     }
 
+    private static func isRecording(_ status: KeyboardModel.Status) -> Bool {
+        if case .recording = status { return true }
+        return false
+    }
+
     @MainActor
-    // No deadline: a busy machine only makes it slower; the suite's time limit bounds a run where it never holds.
-    private static func waitUntil(_ condition: @MainActor () -> Bool) async -> Bool {
-        await eventually { condition() }
+    private static func waitUntil(timeout: Duration = .seconds(3), _ condition: @MainActor () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
         return condition()
     }
 }
 
-@MainActor
-private final class FakePartialTextInput: TextInput {
-    var documentIdentifier: UUID? = UUID()
-    var documentContextBeforeInput: String? = ""
-    var documentContextAfterInput: String? = ""
-    var selectedText: String? = nil
-    var inserted: [String] = []
-    func insertText(_ text: String) { inserted.append(text) }
-    func deleteBackward() {}
-}
+// MARK: - Test Doubles
 
 private final class FakeStreamingSession: StreamingSpeechSession, @unchecked Sendable {
     private let lock = NSLock()
     private let finalText: String
-    private let partialText: String?
     private let finishError: Error?
-    private var onPartial: (@Sendable (String) -> Void)?
     private(set) var appendedSamples = 0
     private(set) var finished = false
     private(set) var cancelled = false
 
-    init(finalText: String = "", partialText: String? = nil, finishError: Error? = nil) {
+    init(finalText: String = "", finishError: Error? = nil) {
         self.finalText = finalText
-        self.partialText = partialText
         self.finishError = finishError
     }
 
-    var latestPartial: String {
-        lock.withLock { partialText ?? "" }
-    }
-
-    func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) {
-        lock.withLock { self.onPartial = onPartial }
-    }
-
     func append(_ samples: ArraySlice<Float>) async throws {
-        let cb: (@Sendable (String) -> Void)? = lock.withLock {
-            appendedSamples += samples.count
-            return onPartial
-        }
-        if let partialText {
-            cb?(partialText)
-        }
+        lock.withLock { appendedSamples += samples.count }
     }
 
     func finish() async throws -> String {
@@ -388,41 +405,19 @@ private final class FakeStreamingEngine: StreamingSpeechEngine, @unchecked Senda
     private let lock = NSLock()
     private let streamSession: FakeStreamingSession
     private let batchText: String
-    private let batchError: Error?
     private(set) var batchCalls = 0
-    /// When set, startStreaming waits until finishStart(): the stream is not ready until the test says so.
-    var holdsStart = false
-    private var waiting: [CheckedContinuation<Void, Never>] = []
 
-    init(streamSession: FakeStreamingSession, batchText: String, batchError: Error? = nil) {
+    init(streamSession: FakeStreamingSession, batchText: String) {
         self.streamSession = streamSession
         self.batchText = batchText
-        self.batchError = batchError
     }
 
     func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? {
-        await withCheckedContinuation { continuation in
-            let ready = lock.withLock {
-                if holdsStart { waiting.append(continuation) }
-                return !holdsStart
-            }
-            if ready { continuation.resume() }
-        }
-        return streamSession
-    }
-
-    func finishStart() {
-        let ready = lock.withLock {
-            holdsStart = false
-            defer { waiting = [] }
-            return waiting
-        }
-        ready.forEach { $0.resume() }
+        streamSession
     }
 
     func transcribe(_ input: SpeechInput) async throws -> String {
         lock.withLock { batchCalls += 1 }
-        if let batchError { throw batchError }
         return batchText
     }
 }

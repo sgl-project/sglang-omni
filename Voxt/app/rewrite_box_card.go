@@ -255,7 +255,9 @@ func boxStopSquare(c *ui.Context, label, tip string, listening bool) bool {
 func boxComposer(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
 	k := tok(c.Theme())
 	heard := state.VoiceLive && local.text == "" && state.VoiceLine != "" // what is being said
-	ui.Column(c.Key("box-composer")).Shrink(0).Radius(vRadiusGroup).Background(k.Field).Border(hairline, k.PopLine).Padding(0, 0, 6, 0).Children(func() {
+	ui.Column(c.Key("box-composer")).DrawOver(func(_ *ui.Painter, r ui.Rect) {
+		local.fit.composerBottom = r.Y + r.H
+	}).Shrink(0).Radius(vRadiusGroup).Background(k.Field).Border(hairline, k.PopLine).Padding(0, 0, 6, 0).Children(func() {
 		ui.Box(c).Shrink(0).Children(func() {
 			editor := state
 			shown := ""
@@ -284,9 +286,9 @@ func boxComposer(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxAct
 				boxAdd(c, actions, local)
 			}
 			if !writing && !state.Recording && !state.VoiceLive {
-				label, tip, icon := i18n.T("Speak"), withKeys(i18n.T("Speak"), state.SpeakKeys), icons.LineAsk
+				label, tip, icon := i18n.T("Speak"), withKeys(i18n.T("Speak"), state.SpeakKeys), icons.VoxtRewrite
 				if state.Card != nil && state.Card.CanFollowUp {
-					label, tip, icon = i18n.T("Ask about this"), state.Card.FollowTooltip, icons.LineAsk
+					label, tip, icon = i18n.T("Ask about this"), state.Card.FollowTooltip, icons.VoxtRewrite
 				}
 				if voiceIconButton(c.Key("box-mic"), label, tip, icon, state.CanSpeak) {
 					actions.speak()
@@ -382,6 +384,10 @@ func boxMore(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions
 				local.moreOpen = false
 				actions.removeSelection()
 			}
+			if canClearSessions(state.Sessions) && menuRow(c.Key("clear-sessions"), i18n.T("Clear all sessions…"), "", false, true) {
+				local.moreOpen = false
+				actions.card.askClearSessions()
+			}
 			if menuRow(c.Key("box-reset-place"), i18n.T("Reset position"), "", false, false) {
 				local.moreOpen = false
 				actions.resetPlace()
@@ -394,12 +400,12 @@ func boxMore(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions
 // card's recording can still switch it is the mode chip, Tab.
 func boxModeIcon(c *ui.Context, canSwitch bool, switchMode func()) {
 	if !canSwitch {
-		voiceModeTile(c, icons.LineAsk, i18n.X("voice feature", "Ask"))
+		voiceModeTile(c, icons.VoxtRewrite, i18n.T("Rewrite"))
 		return
 	}
 	button := ui.ButtonBase(c.Key("box-mode")).Radius(vRadiusControl).Shrink(0).Label(i18n.T("Switch mode"))
 	if tooltip(c, button, withKeys(i18n.T("Switch mode"), "Tab")).Children(func() {
-		voiceModeTile(c, icons.LineAsk, i18n.X("voice feature", "Ask"))
+		voiceModeTile(c, icons.VoxtRewrite, i18n.T("Rewrite"))
 	}).Clicked() {
 		switchMode()
 	}
@@ -419,22 +425,27 @@ func boxMenuButton(c *ui.Context, key, label string, icon icons.Icon) ui.Element
 
 // boxFitMeasure is how the card's face grows to its content (no
 // empty room): each paint, how high each scroll is drawn and how high
-// what it holds is; the face's height plus what they hold beyond what
-// they show is the height the content asks for.
+// what it holds is, and how far fixed rows push the composer past the
+// face's foot. The face's height plus what they hold beyond what they
+// show and past that foot is the height the content asks for.
 type boxFitMeasure struct {
-	turns, inputs struct{ shown, held float32 }
-	posted        float32 // the last height asked for
+	turns, inputs  struct{ shown, held float32 }
+	composerBottom float32
+	posted         float32 // the last height asked for
 }
 
 // begin starts a paint's measure: a scroll not drawn holds nothing.
 func (m *boxFitMeasure) begin() {
 	m.turns.shown, m.turns.held, m.inputs.shown, m.inputs.held = 0, 0, 0, 0
+	m.composerBottom = 0
 }
 
-// end takes the face's drawn height and asks for the height its content
+// end takes the face's drawn rectangle and asks for the height its content
 // wants when that changed.
-func (m *boxFitMeasure) end(face float32, fit func(float32)) {
-	want := face + (m.turns.held - m.turns.shown) + (m.inputs.held - m.inputs.shown)
+func (m *boxFitMeasure) end(face ui.Rect, fit func(float32)) {
+	contentBottom := face.Y + face.H - (layout.CardPadY - layout.Border)
+	overflow := max(float32(0), m.composerBottom-contentBottom)
+	want := face.H + overflow + (m.turns.held - m.turns.shown) + (m.inputs.held - m.inputs.shown)
 	if fit == nil || want <= 0 || abs32(want-m.posted) < 1 {
 		return
 	}

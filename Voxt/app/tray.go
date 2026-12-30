@@ -71,7 +71,7 @@ func (a *app) applyTray() {
 	// while recording it has a dot.
 	t, err := mygo.NewTray(mygo.TrayOptions{Icon: trayicon.Icon(live), IconIsTemplate: true, ToolTip: a.trayToolTip()})
 	if err != nil {
-		a.toast(i18n.T("Could not create the menu bar icon: %v", err))
+		a.toast(i18n.Platform("Could not create the menu bar icon: %v", "Could not create the tray icon: %v", err))
 		return
 	}
 	a.tray, a.trayLive = t, live

@@ -149,7 +149,7 @@ func transferReason(s string) string {
 func transferLabel(c transfer.Change) string {
 	switch c.Label {
 	case "features.rewrite.prompt":
-		return i18n.T("Ask prompt")
+		return i18n.T("Rewrite prompt")
 	case "features.transcribe.prompt":
 		return i18n.T("Transcription prompt")
 	case "features.translate.prompt":
@@ -174,6 +174,7 @@ func (a *app) transferViewState() *settingsTransferViewState {
 		return nil
 	}
 	s := &settingsTransferViewState{Expanded: x.expanded, Busy: x.busy, Warning: x.warning, Enabled: x.config.Enabled, Status: x.status,
+		LegacyImport: x.legacyPath != "", NeedsPassword: x.needsPassword,
 		RetryStop: x.stopPending, Last: x.last, Folder: x.config.Folder, Mode: transferModeLabel(x.config.Mode), Selected: len(x.config.Sections) > 0}
 	if s.Status == "" {
 		if s.Enabled {

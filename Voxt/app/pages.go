@@ -66,16 +66,31 @@ func (a *app) pageShown(path string) {
 		a.loadNotes() // notes_page.go
 	case tasksPath:
 		a.tasksShown() // tasks_runtime.go
+		a.checkTaskComputer(false)
 	case sglivePath:
 		a.leaveHiddenPage() // sglive_page_controller.go
+	case "/transcribe", "/translate", "/rewrite", "/how-it-works":
+		a.loadGlossaryTerms() // feature_page.go
 	case "/meetings":
 		a.dropMeetingDetail()
-		a.loadMeetings() // meetings_page.go
+		a.loadMeetings()
 	}
 }
 
 // page builds one page of the sidebar.
 func (a *app) page(c *uiContext, p navPage) {
+	if _, ok := featurePageSection(p.path); ok {
+		if p.path == "/meetings" && a.mv.detail != nil {
+			a.prepareMeetingsPage()
+			model := a.meetingsPageModel(time.Now())
+			meetingsPage(c, &model, a, &a.mvUI)
+			meetingDeleteDialog(c, &a.mvUI, a)
+			meetingContextSheet(c, &model, a, &a.mvUI.context)
+			return
+		}
+		a.showFeaturePage(c)
+		return
+	}
 	switch p.path {
 	case "/home":
 		a.prepareHomePage()
@@ -107,17 +122,17 @@ func (a *app) page(c *uiContext, p navPage) {
 		model := a.snippetsPageModel()
 		snippetsPage(c, &model, a, &a.snipUI)
 		return
+	case "/notes":
+		a.prepareNotesPage()
+		model := a.notesPageModel(time.Now())
+		notesPage(c, &model, a, &a.nvUI)
+		return
 	case "/meetings":
 		a.prepareMeetingsPage()
 		model := a.meetingsPageModel(time.Now())
 		meetingsPage(c, &model, a, &a.mvUI)
 		meetingDeleteDialog(c, &a.mvUI, a)
 		meetingContextSheet(c, &model, a, &a.mvUI.context)
-		return
-	case "/notes":
-		a.prepareNotesPage()
-		model := a.notesPageModel(time.Now())
-		notesPage(c, &model, a, &a.nvUI)
 		return
 	case sglivePath:
 		model := a.sglivePageModel()

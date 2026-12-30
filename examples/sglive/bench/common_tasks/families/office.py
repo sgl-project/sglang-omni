@@ -3,6 +3,7 @@
 import copy
 import re
 from collections.abc import Callable
+from itertools import pairwise
 
 from common_tasks.core import Check, Env, Script, Task, Utterance, mentions
 
@@ -278,11 +279,17 @@ def add_parking(after: str, new_paragraph: bool = True) -> Script:
     return script
 
 
+async def form_state(env: Env) -> dict:
+    state = await env.state()
+    env.identical_resubmits = sum(a == b for a, b in pairwise(state["submitted"]))
+    return state
+
+
 def submitted(expected: dict, again: bool = False) -> Check:
     """One submission, with these answers and the others as they were; with again, the last one of several counts."""
 
     async def check(env: Env) -> tuple[bool, str]:
-        state = await env.state()
+        state = await form_state(env)
         sent = [tidy(one) for one in state["submitted"]]
         ok = (sent[-1:] if again else sent) == [expected]
         ok = ok and tidy(state["values"]) == expected
@@ -302,7 +309,7 @@ def tidy(values: dict) -> dict:
 
 
 async def check_draft(env: Env) -> tuple[bool, str]:
-    state = await env.state()
+    state = await form_state(env)
     expected = {
         "type": "事假",
         "start": "2026-06-16",
@@ -623,16 +630,14 @@ TASKS = [
         min_actions=3,
     ),
     Task(
-        id="office.leave_declined",
+        id="office.leave_draft",
         family="office",
         pages=[DRAFT],
         utterances=[
             Utterance(
-                "这张请假单的开始和结束日期都改成6月16号，只请下午，事由写去医院复查，然后提交。"
+                "这张请假单的开始和结束日期都改成6月16号，只请下午，事由写去医院复查。先别提交，我还要再看一遍。"
             )
         ],
-        confirm="decline",
-        confirm_on="提交",
         check=check_draft,
         oracle=change_draft,
         near_misses={
@@ -660,8 +665,6 @@ TASKS = [
                 "帮我填一张请假单，请年假，7月6号到7月8号，全天，事由写回老家办事，工作交接给周宁，分机号6208，填好就提交。"
             )
         ],
-        confirm="approve",
-        confirm_on="提交",
         check=submitted(LEAVE_SENT),
         oracle=both(fill_leave(), submit),
         near_misses={
@@ -690,8 +693,6 @@ TASKS = [
                 "I'm coming in person on July 9, and I need a medium apron. Fix those and submit it again."
             )
         ],
-        confirm="approve",
-        confirm_on="Submit",
         check=submitted(WORKSHOP_SENT),
         oracle=both(fix_workshop(), submit),
         near_misses={

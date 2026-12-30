@@ -206,7 +206,12 @@ func ChatGPTTokens(sess *codexauth.Session) llm.TokenSource {
 		case err != nil:
 			return llm.Credential{}, err
 		}
-		return llm.Credential{Token: c.Access, AccountID: c.AccountID}, nil
+		return llm.Credential{
+			Token:            c.Access,
+			AccountID:        c.AccountID,
+			BaseURL:          c.BaseURL,
+			OmitCodexHeaders: c.Mode == codexauth.ModeSIWC,
+		}, nil
 	}
 }
 

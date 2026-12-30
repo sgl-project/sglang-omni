@@ -15,9 +15,9 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from multiprocessing.context import SpawnProcess
-from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Event
 from pathlib import Path
+from queue import Queue
 from typing import Literal, Protocol, TypeAlias, TypedDict
 
 import pytest
@@ -413,7 +413,9 @@ async def pipeline(
         replica_topology=topology,
         session_route=(lambda: names) if is_chained else None,
     )
-    events = ctx.Queue()
+    # note (Yanchuan): The manager holds an event before put returns. A multiprocessing.Queue leaves the write to a thread, so events of two processes could arrive in another order than they happened.
+    manager = await asyncio.to_thread(ctx.Manager)
+    events = manager.Queue()
     processes = []
     await coordinator.start()
     loop = asyncio.create_task(coordinator.run_completion_loop())
@@ -451,8 +453,9 @@ async def pipeline(
             if process.is_alive():
                 process.kill()
                 process.join()
+        await asyncio.to_thread(manager.shutdown)
+        for process in processes:
             assert process.exitcode == process.expected_exitcode
-        events.close()
 
 
 def operation_metadata(

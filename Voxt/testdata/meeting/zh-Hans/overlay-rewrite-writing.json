@@ -37,7 +37,7 @@
     "card": {
       "id": "shot29",
       "kind": "rewrite",
-      "title": "提问",
+      "title": "改写",
       "target_name": "Slack",
       "thinking": {},
       "size_step": 0,
@@ -104,7 +104,8 @@
       "radius": 16,
       "margin": 96,
       "show_time": false,
-      "live_lines": false
+      "live_lines": false,
+      "reading_font": "Charter, Songti SC"
     }
   }
 }
