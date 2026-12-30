@@ -159,6 +159,7 @@ class SharedRealtimeSession:
                             pass
                         audio_payload = encoder.encode(event.pcm)
                         if not audio_payload:
+                            del envelope, event, audio_payload
                             continue
                         else:
                             pass
@@ -206,7 +207,7 @@ class SharedRealtimeSession:
             else:
                 pass
             self.runtime.output_buffer.sent(envelope)
-            del envelope, server_event
+            del envelope, server_event, event
         close_reason = self.runtime.close_reason
         assert close_reason is not None
         if close_reason in (CLOSE_REASON_CLIENT_CLOSED, CLOSE_REASON_DISCONNECT):
