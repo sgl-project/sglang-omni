@@ -1993,6 +1993,7 @@ class BrowserActions:
             async with self.number_field_held():
                 # Chromium can deliver the wheel before mouse.wheel returns.
                 frame = None if DESKTOP else await self.held(SCROLL_FRAME_JS)
+                check_dispatch(self.dispatch_permission)
                 await self.page.mouse.wheel(0, dy)
             if frame is None:
                 return

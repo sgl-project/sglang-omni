@@ -666,6 +666,7 @@ def test_a_press_armed_during_speech_stays_blocked_when_the_task_resumes() -> No
     [
         {"action": "drag", "x": 500, "y": 500, "to_x": 600, "to_y": 600},
         {"action": "long_press", "x": 500, "y": 500, "ms": 30},
+        {"action": "scroll", "x": 500, "y": 500, "dy": 300},
         {"action": "select", "x": 500, "y": 500, "option": "Second"},
         {"action": "key", "key": "Escape"},
         {"action": "key", "key": "Control+f"},
