@@ -18,11 +18,19 @@ func (c taskCardWindow) minFace() (int, int) {
 	if c.prefs.Features.SessionsOn {
 		w = layout.AnswerW
 	}
+	// Keep room for recipients and the message above the fixed send controls,
+	// including while dragging and when restoring a smaller saved size.
+	if item := c.task(c.panel.current); item != nil && len(item.snap.Asks) > 0 {
+		ask := item.snap.Asks[0]
+		if ask.Mail != nil || ask.Step.Tool == "send_mail" || ask.Step.Tool == "send_email" {
+			return w, 540
+		}
+	}
 	// Setup and consent need room even when the user saved a small draft.
 	if !c.prefs.Features.TaskTold || c.tasks.missing || c.tasks.noKey || c.tasks.setup.busy || c.tasks.problem != nil {
 		return w, 480
 	}
-	if c.panel.current != "" {
+	if c.panel.current != "" || c.sharedSessionFace() {
 		return w, 360
 	}
 	h := panelDraftH

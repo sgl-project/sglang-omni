@@ -14,7 +14,7 @@
       {
         "id": "general",
         "title": "通用",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -64,7 +64,7 @@
       {
         "id": "transcribe",
         "title": "转录",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -294,22 +294,24 @@
           "feature": "task",
           "index": 0,
           "while_recording": false,
-          "title": "说出任务",
+          "title": "Vocode",
           "icon": "transcribe",
-          "key_text": "未设置",
-          "trigger_text": "",
+          "key_text": "⌃⌥C",
+          "hint": "按一次开始录音，再按一次结束并查看任务草稿",
+          "trigger_text": "点按",
           "trigger": 0,
+          "triggers": true,
           "key": {
             "id": "task/0",
-            "label": "说出任务",
-            "text": "未设置"
+            "label": "Vocode",
+            "text": "⌃⌥C"
           },
           "second": {
             "id": "task/0/second",
-            "label": "快捷键 1: 说出任务",
-            "text": "未设置"
+            "label": "快捷键 1: Vocode",
+            "text": "⌃⌥C"
           },
-          "has_shortcut": false,
+          "has_shortcut": true,
           "needs_accessibility": false,
           "problems": null
         },

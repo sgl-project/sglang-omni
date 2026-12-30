@@ -37,14 +37,16 @@ type Features struct {
 	// when it was off, turns on.
 	TasksOn bool `json:"tasksOn"`
 	// TaskComputer exposes the optional tool, without granting app access.
-	TaskExtension    bool `json:"taskExtension,omitempty"`
-	TaskRememberMail bool `json:"taskRememberMail,omitempty"`
 	TaskComputer     bool `json:"taskComputer,omitempty"`
+	TaskRememberMail bool `json:"taskRememberMail,omitempty"`
+	// TaskAccount is the browser for sites that need the user's account:
+	// TaskAccountChrome, or a browser of Voxt's for anything else.
+	TaskAccount string `json:"taskAccount,omitempty"`
 	// TaskCapsule keeps a floating status visible after folding a task.
 	TaskCapsule bool `json:"taskCapsule,omitempty"`
 	// Task speaks a task for DeepSeek Harness (the Tasks page): a
 	// Transcribe session whose text waits there for the user to send it.
-	// Tap, double tap or long press. Empty keys (the default) turn it off.
+	// Tap, double tap or long press. Empty keys turn it off.
 	Task Hotkey `json:"task,omitzero"`
 	// TaskDir is the folder tasks work in ("": ~/Voxt Tasks).
 	TaskDir        string    `json:"taskDir,omitempty"`
@@ -300,6 +302,22 @@ type AppEnhancement struct {
 type Browser struct {
 	BundleID string `json:"bundleID"`
 	Name     string `json:"name,omitempty"`
+}
+
+// TaskAccountChrome opens the sites that need an account in the user's own
+// Chrome, through the Voxt extension.
+const TaskAccountChrome = "chrome"
+
+// migrateTaskAccount reads the switch for that extension, taskExtension.
+func migrateTaskAccount(data []byte, f *Features) {
+	var doc struct {
+		Features struct {
+			TaskExtension bool `json:"taskExtension"`
+		} `json:"features"`
+	}
+	if f.TaskAccount == "" && json.Unmarshal(data, &doc) == nil && doc.Features.TaskExtension {
+		f.TaskAccount = TaskAccountChrome
+	}
 }
 
 // migrateReturnFinishes keeps the Return switch Transcribe had before it

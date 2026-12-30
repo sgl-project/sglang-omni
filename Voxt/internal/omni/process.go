@@ -55,8 +55,9 @@ type readyEvent struct {
 // spawn starts the server for spec's model in dir, verifying the
 // speculative draft in draft ("" none); the channel gets its first event
 // (or closes when stdout ends without one).
-// cacheLimit: pass spec's --cache-limit-mb (the binary knows it).
-func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process, <-chan readyEvent, error) {
+// cacheLimit: pass spec's --cache-limit-mb (the binary knows it);
+// keepResident: pass --keep-weights-resident, the same.
+func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit, keepResident bool) (*process, <-chan readyEvent, error) {
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return nil, nil, fmt.Errorf("no model directory %s", dir)
 	}
@@ -64,17 +65,17 @@ func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process,
 		"--model-directory", shortPath(dir), "--startup-timeout-s", ftoa(cfg.StartTimeout.Seconds())}
 	bin := cfg.Binary
 	if spec.Binary != "" {
-		// A runtime without Silero's copy (built before it, or sglang's
-		// own build) runs it on qwen3_asr_server; the other kinds need
-		// their own server.
+		// A runtime without Silero's copy (built before it, sglang's own
+		// build, or a pure-CPU cpu_asr_server build) runs it on the base
+		// server; the other kinds need their own server.
 		switch b := serverPath(filepath.Dir(cfg.Binary), spec.Binary); {
 		case exists(b):
 			bin = b
-		case !servedByQwen(spec.Kind):
+		case !servedByQwen(spec.Kind) && !servedByCPU(filepath.Base(cfg.Binary), spec.Kind):
 			return nil, nil, fmt.Errorf("the speech runtime has no %s (it was built without this model's server)", spec.Binary)
 		}
 	}
-	args = append(args, spec.launchArgs(cacheLimit)...)
+	args = append(args, spec.launchArgs(cacheLimit, keepResident)...)
 	if draft != "" {
 		args = append(args, "--draft-model-path", shortPath(draft))
 		if spec.Kind == kindQwen3ASR || spec.Kind == kindMoss {
@@ -246,20 +247,20 @@ func serverEnv(env []string, binary string) []string {
 	return append(out, platformEnv(env, binary)...)
 }
 
-// knowsCacheLimit runs cfg.Binary with an invalid --cache-limit-mb: a
-// server that knows the flag refuses its value ("--cache-limit-mb must
-// …"), an older one the flag itself ("unknown argument"), both before
-// loading anything. Anything else (no answer in 10 s, a binary that does
-// not run) counts as not knowing it: the launch says what is wrong.
-func knowsCacheLimit(cfg Config) bool {
+// knowsFlag runs cfg.Binary with a value that flag never takes: a server
+// that knows the flag refuses the value ("--cache-limit-mb must …"), an
+// older one the flag itself ("unknown argument"), both before loading
+// anything. Anything else (no answer in 10 s, a binary that does not
+// run) counts as not knowing it: the launch says what is wrong.
+func knowsFlag(cfg Config, flag, invalid string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, shortPath(cfg.Binary), "--model-kind", kindQwen3ASR,
-		"--model-directory", os.DevNull, "--cache-limit-mb", "-2")
+		"--model-directory", os.DevNull, flag, invalid)
 	cmd.Env = append(serverEnv(os.Environ(), cfg.Binary), cfg.Env...)
 	noWindow(cmd)
 	out, _ := cmd.CombinedOutput()
-	return strings.Contains(string(out), "--cache-limit-mb must")
+	return strings.Contains(string(out), flag+" must")
 }
 
 // tail keeps the last lines a process wrote on stderr, to say why it

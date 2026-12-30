@@ -14,7 +14,7 @@
       {
         "id": "general",
         "title": "General",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -64,7 +64,7 @@
       {
         "id": "transcribe",
         "title": "Transcribe",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -335,6 +335,29 @@
                 ]
               }
             ]
+          },
+          {
+            "key": "model-asr.xasr",
+            "rows": [
+              {
+                "id": "asr.xasr",
+                "kind": "asr",
+                "name": "X-ASR Zipformer (int8, CPU)",
+                "default": false,
+                "installed": false,
+                "size_text": "173.6 MB download",
+                "status_text": "Not downloaded",
+                "languages": "Chinese and English · CPU only, no custom vocabulary",
+                "actions": [
+                  {
+                    "kind": "download",
+                    "model_id": "asr.xasr",
+                    "label": "Download",
+                    "accessibility_label": "Download X-ASR Zipformer (int8, CPU)"
+                  }
+                ]
+              }
+            ]
           }
         ],
         "llm": null,
@@ -371,7 +394,8 @@
               "label": "Until Voxt quits",
               "value": "quit"
             }
-          ]
+          ],
+          "offers_keep_resident": true
         },
         "delete": {},
         "network": {
@@ -665,57 +689,23 @@
         "kind": "llm",
         "groups": [
           {
-            "key": "remote-here",
-            "title": "On this Mac",
-            "caption": "Free, and the text stays on this Mac.",
-            "cards": [
-              {
-                "kind": "llm",
-                "id": "ollama",
-                "account": "llm.ollama",
-                "name": "Ollama",
-                "model": "qwen3",
-                "where": "",
-                "configured": false,
-                "status": "neutral",
-                "status_text": "Not set up",
-                "key_text": "…",
-                "key_status": "neutral"
-              },
-              {
-                "kind": "llm",
-                "id": "omlx",
-                "account": "llm.omlx",
-                "name": "oMLX",
-                "model": "Model not chosen",
-                "where": "",
-                "configured": false,
-                "missing": "model",
-                "status": "neutral",
-                "status_text": "Not set up",
-                "key_text": "…",
-                "key_status": "neutral"
-              },
-              {
-                "kind": "llm",
-                "id": "lmstudio",
-                "account": "llm.lmstudio",
-                "name": "LM Studio",
-                "model": "Model not chosen",
-                "where": "",
-                "configured": false,
-                "missing": "model",
-                "status": "neutral",
-                "status_text": "Not set up",
-                "key_text": "…",
-                "key_status": "neutral"
-              }
-            ]
-          },
-          {
             "key": "remote-online",
             "title": "Online services",
             "cards": [
+              {
+                "kind": "llm",
+                "id": "custom",
+                "account": "llm.custom",
+                "name": "Custom (OpenAI-compatible)",
+                "model": "Model not chosen",
+                "where": "",
+                "configured": false,
+                "missing": "endpoint",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
               {
                 "kind": "llm",
                 "id": "anthropic",
@@ -749,7 +739,7 @@
                 "id": "openai",
                 "account": "llm.openai",
                 "name": "OpenAI",
-                "model": "gpt-5.4-mini",
+                "model": "gpt-4.1-mini",
                 "where": "",
                 "configured": false,
                 "missing": "key",
@@ -777,7 +767,7 @@
                 "id": "openrouter",
                 "account": "llm.openrouter",
                 "name": "OpenRouter",
-                "model": "openai/gpt-5.4-mini",
+                "model": "openai/gpt-4.1-mini",
                 "where": "",
                 "configured": false,
                 "missing": "key",
@@ -945,7 +935,7 @@
                 "id": "together",
                 "account": "llm.together",
                 "name": "Together AI",
-                "model": "deepseek-ai/DeepSeek-V3",
+                "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
                 "where": "",
                 "configured": false,
                 "missing": "key",
@@ -995,16 +985,50 @@
                 "status_text": "Not set up",
                 "key_text": "…",
                 "key_status": "neutral"
+              }
+            ]
+          },
+          {
+            "key": "remote-here",
+            "title": "On this Mac",
+            "caption": "Free, and the text stays on this Mac.",
+            "cards": [
+              {
+                "kind": "llm",
+                "id": "ollama",
+                "account": "llm.ollama",
+                "name": "Ollama",
+                "model": "qwen3",
+                "where": "",
+                "configured": false,
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
               },
               {
                 "kind": "llm",
-                "id": "custom",
-                "account": "llm.custom",
-                "name": "Custom (OpenAI-compatible)",
+                "id": "omlx",
+                "account": "llm.omlx",
+                "name": "oMLX",
                 "model": "Model not chosen",
                 "where": "",
                 "configured": false,
-                "missing": "endpoint",
+                "missing": "model",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "lmstudio",
+                "account": "llm.lmstudio",
+                "name": "LM Studio",
+                "model": "Model not chosen",
+                "where": "",
+                "configured": false,
+                "missing": "model",
                 "status": "neutral",
                 "status_text": "Not set up",
                 "key_text": "…",

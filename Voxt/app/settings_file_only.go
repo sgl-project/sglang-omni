@@ -74,7 +74,7 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 		{"tuning.clean.headAsks", translator.T("Most sends per recording (Fastest)"), "", &clean.HeadAsks},
 		{"tuning.clean.headKeep", translator.T("Requests kept running (Fastest)"), "", &clean.HeadKeep},
 		{"tuning.clean.liveMaxTerms", translator.T("Largest dictionary for cleaning up while you speak"), "", &clean.LiveMaxTerms},
-		{"tuning.clean.liveOnLocalLLM", translator.T("Clean up while you speak with a model on this Mac"), "", &clean.LiveOnLocalLLM},
+		{"tuning.clean.liveOnLocalLLM", i18n.PlatformFor(translator, "Clean up while you speak with a model on this Mac", "Clean up while you speak with a model on this PC"), "", &clean.LiveOnLocalLLM},
 
 		{"tuning.meeting.correctThinking", translator.T("Thinking for the correction"), "", &meeting.CorrectThinking},
 		{"features.meeting.noAutoSummary", translator.T("Leave the meeting summary to you"), "", &s.Features.Meeting.NoAutoSummary},
@@ -84,7 +84,7 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 		{"tuning.meeting.summaryLive", translator.T("Summary while recording"), "", &meeting.SummaryLive},
 		{"tuning.meeting.summaryLiveMinutes", translator.T("Minutes per part while recording"), mins, &meeting.SummaryLiveMinutes},
 		{"tuning.meeting.afterStop", translator.T("Work only after the meeting ends"), "", &meeting.AfterStop},
-		{"tuning.meeting.overlapOnLocalLLM", translator.T("Correct during the final pass with a model on this Mac"), "", &meeting.OverlapOnLocalLLM},
+		{"tuning.meeting.overlapOnLocalLLM", i18n.PlatformFor(translator, "Correct during the final pass with a model on this Mac", "Correct during the final pass with a model on this PC"), "", &meeting.OverlapOnLocalLLM},
 	}
 }
 

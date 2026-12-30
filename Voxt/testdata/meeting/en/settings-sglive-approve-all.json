@@ -14,7 +14,7 @@
       {
         "id": "general",
         "title": "General",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -64,7 +64,7 @@
       {
         "id": "transcribe",
         "title": "Transcribe",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -173,7 +173,7 @@
         "text": "⌃⌥S"
       },
       "problems": null,
-      "steps": 25,
+      "steps": 50,
       "approve_all": true,
       "keys_do": "Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off.",
       "stop_key": {

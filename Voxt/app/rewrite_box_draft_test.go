@@ -65,7 +65,8 @@ func TestSessionDraftClicks(t *testing.T) {
 	if !strings.Contains(first, "first") || !strings.Contains(first, "paragraph") {
 		t.Fatal(first)
 	}
-	a.newSession()
+	click(t, b, "New session")
+	click(t, b, "New rewrite")
 	frames(b)
 	if a.boxTextContent() != "" {
 		t.Fatal("new session inherited input")

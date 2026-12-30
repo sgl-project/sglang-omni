@@ -27,6 +27,8 @@ func (a *app) labModel() *labViewState {
 		names[feature] = labModels{ASR: asr.Name, LLM: llm.Name}
 	}
 	names[settings.HideMeetings] = names[hotkey.Meeting]
+	names[labNotes] = names[hotkey.Transcribe]
+	names[labSGLive] = labModels{ASR: names[hotkey.Transcribe].ASR, LLM: a.sgliveLabModel()}
 	names[labTasks] = labModels{ASR: names[hotkey.Transcribe].ASR, LLM: a.taskModelDisplayLabel(a.prefs.Features.TaskModel)}
 	folder := homeShort(a.tasksDir(), a.homeDir)
 	unused := a.speechContextUnused()
@@ -37,6 +39,16 @@ func (a *app) labModel() *labViewState {
 		a.lab.viewKey = key
 	}
 	return &a.lab.view
+}
+
+// sgliveLabModel uses the Apply to dialog's selection of SGLive's gateway
+// model. SGLive has no Automatic choice: its recognizer is Transcribe's.
+func (a *app) sgliveLabModel() string {
+	model := a.prefs.Features.SGLive.Model
+	if model.Provider == "" {
+		return ""
+	}
+	return pictureModelLabel(model)
 }
 
 func (a *app) revertLabChange(id string) {

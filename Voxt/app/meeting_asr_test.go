@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -377,6 +378,9 @@ func TestMeetingTrackASRWiresVADModel(t *testing.T) {
 }
 
 func TestMeetingLiveSpeakersKeepSelectedASR(t *testing.T) {
+	if !liveSpeakersOn(runtime.GOOS) {
+		t.Skip("live speaker labels run on macOS only (TestMeetingSpeakersOnWindows)")
+	}
 	a, _, _ := newTestApp(t)
 	backend := &meetingGateLocal{stream: true}
 	a.local = backend

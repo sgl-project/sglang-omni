@@ -191,10 +191,7 @@ def test_legacy_metrics_stage_label_provenance(
     assert f"'old'  <- {source_name}" in history
     assert ("(resolved to None)" in history) == enable_metrics
     assert history.strip() in invoke("resolve", "--show", "provenance")
-    if is_yaml:
-        assert headline in invoke("explain")
-    else:
-        pass
+    assert headline in invoke("explain")
 
 
 @pytest.fixture
@@ -432,6 +429,25 @@ class TestExplain:
 
         assert result.exit_code == 0, output_of(result)
         assert f"{fraction} = 0.55  <- yaml file" in result.stdout
+
+    def test_without_a_path_it_lists_dotted_overrides(
+        self, runner: CliRunner, config_file: Path, stage: str, fraction: str
+    ) -> None:
+        """Omitting the path used to consume the first dotted flag as the query."""
+        result = runner.invoke(
+            config_app,
+            [
+                "explain",
+                "--config",
+                str(config_file),
+                f"--{stage}.engine.mem_fraction_static",
+                "0.5",
+            ],
+        )
+
+        assert result.exit_code == 0, output_of(result)
+        assert "model_path = 'dummy'  <- yaml file" in result.stdout
+        assert f"{fraction} = 0.5  <- cli dotted (command line)" in result.stdout
 
     def test_a_top_level_file_value_names_the_file(self, runner, tmp_path, base_config):
         """model_path written at the file's top level is the file's write,

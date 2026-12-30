@@ -3,6 +3,7 @@ package meeting
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -407,6 +408,12 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 	}
 	if seg.Source == SourceSystem && seg.Speaker == "" && !m.snap.SpeakerFailed {
 		seg.Speaker, _ = m.acoustic.labelFor(seg.Start, seg.End)
+	}
+	// Retire only this track's stale preview. Cloning keeps earlier snapshots unchanged.
+	if m.snap.Live[seg.Source] != "" {
+		live := maps.Clone(m.snap.Live)
+		delete(live, seg.Source)
+		m.snap.Live = live
 	}
 	idx := m.segIdx
 	m.segIdx++

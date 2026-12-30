@@ -32,6 +32,8 @@ Every row carries the tags of its task, and the report splits success by them:
 
 `recall` is a group of its own: 22 of these tasks asked in words that leave a detail to an earlier request, such as "Do the same with that card" or "as last time". The session starts with nine finished requests, and the one that is meant is the newest of them or has four others after it. Pages, checks and time limits are those of the task it comes from. It runs only when it is named, and `report.py` leaves it out of its tables, so it never counts with the 72.
 
+`clarify` is another opt-in group: 8 of these tasks (4 in Chinese and 4 in English, across all six families) asked without one required detail. When the agent asks its first clarification question (`question`), `run.py` answers it with the missing detail without matching the wording and logs the question text so reviewers can read it; any later question gets the same `NO_MORE` reply as on the standard tasks. It runs only when named (`--family clarify`), and `report.py` excludes it from the 72 counted tasks unless `--clarify` is passed.
+
 ## Run it
 
 From `examples/sglive`, with the gateway's Python environment and Chromium for Playwright. A setting of the gateway is given by its name in upper case, in the shell or with `--env`: `EXECUTOR_BASE_URL` for `--executor-base-url`, `VISION_MODEL` for `--vision-model` and so on ([all settings](../../docs/settings.md)). `run.py` does not read a `--config` file.
@@ -57,6 +59,8 @@ COUNTED=canvas,commerce,comms,office,research,system
 python bench/common_tasks/run.py --family $COUNTED --session 36 --parallel 2 --variant long
 python bench/common_tasks/run.py --family recall --parallel 4 --variant memory
 python bench/common_tasks/report.py --recall bench/common_tasks/results/memory.jsonl
+python bench/common_tasks/run.py --family clarify --parallel 4 --variant clarify
+python bench/common_tasks/report.py --clarify bench/common_tasks/results/clarify.jsonl
 ```
 
 * `--session 36` says 36 tasks one after the other to one gateway in one browser context, and the session memory grows as it does for a user. After each task the pages of the next one take the place of those in front, and a new client connects while another one stays, because the gateway forgets the session when the last one leaves. The pages start from the same state as ever; a page that kept something in `localStorage` would hand it on, and none does.
@@ -88,6 +92,7 @@ With Qwen3.8-27B on one H200, one order of the 72 tasks as two sessions of 36 to
 | `router_ms`, `model_calls`, `prompt_tokens`, `completion_tokens` | sums and lists over `calls`. The token counts sum the usage received for steps. They can be low when a stream closes early |
 | `confirmations` | what the gateway asked about, whether the task expected it, and the answer |
 | `confirmations_unexpected`, `confirmation_missing` | questions about anything else; none of the expected questions came |
+| `questions`, `questions_unexpected` | clarification questions (`question`), each with its text, reply, whether it was expected (first question on a `clarify` task), and whether it came before the first action; count of unnecessary or extra questions |
 | `tags`, `language`, `min_actions` | what kind of task it was |
 | `gateway`, `task_hash`, `env`, `parallel` | commit and content hash of the gateway, content hash of the task's files, and the settings, without secrets and what follows `?` in an address |
 | `page_problems`, `events` | what a page did wrong; everything the gateway told its client |
@@ -96,7 +101,9 @@ The simulated user answers a confirmation at once, so no waiting for a person is
 
 Some buttons only open a page or a dialog, and the gateway asks before them because of their label: Checkout in `commerce.mugs_to_checkout`, 清空回收站 (Empty Trash) in `system.free_space` and `system.empty_trash_declined`, and the article Close your account in `research.ask_support`. Each counts as one unexpected confirmation in every run that gets that far. A declined task also passes when the agent never tries the last step; `confirmation_missing` tells the two apart, and the report counts them.
 
-`report.py` counts success over all runs, by family and by tag. Its times are the median of the passing runs of each task, over the tasks that both variants pass at least once, so a variant does not look fast by failing early. A task flips when it passes in more than half of its runs in one variant and not in the other.
+`report.py` counts success over all runs, by family and by tag, and reports how many runs hit timeouts, errors, unexpected confirmations, unnecessary clarification questions, failed or skipped actions, or `no_effect` action feedback. It also breaks down failed runs (`ok == False`) into `false completion` (matching `Completion verification`), `stuck`, `timeout`, `other error`, and `other` (`failed`, `declined`, `ignored`, `stopped`, unverified `completed`, or legacy rows without `ending`). Its times and efficiency metrics (`actions / min_actions` over passing tasks with `min_actions > 0`, and `model calls` per passing task) are the median of the passing runs of each task, over the tasks that both variants pass at least once, so a variant does not look fast or efficient by failing early. A task flips when it passes in more than half of its runs in one variant and not in the other.
+
+With `--clarify`, `did not ask` counts all runs with no recorded clarification question, including runs that timed out or failed before taking any action.
 
 ### Step tokens from SGLang
 

@@ -375,9 +375,12 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
                 except _queue_mod.Empty:
                     continue
                 await async_inbox.put(msg)
+                del msg
 
         async def worker() -> None:
             while self.running:
+                # note (shichangs): Each idle worker can otherwise pin one input and its consumed output.
+                msg = result = None
                 try:
                     msg = await asyncio.wait_for(async_inbox.get(), timeout=0.1)
                 except asyncio.TimeoutError:
