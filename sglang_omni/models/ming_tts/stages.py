@@ -377,7 +377,12 @@ def create_audio_decode_executor(
         )
     else:
         pass
-    device_info = get_gpu_device_info(resolved_device.index or 0)
+    if resolved_device.type == "cpu":
+        total_memory_bytes = None
+    else:
+        total_memory_bytes = get_gpu_device_info(
+            resolved_device.index
+        ).total_memory_bytes
     pre_process_bytes = process_memory_bytes(resolved_device)
 
     checkpoint_dir = _resolve_checkpoint(model_path)
@@ -455,20 +460,18 @@ def create_audio_decode_executor(
         process_budget_bytes = None
         if process_fraction is None:
             memory_verification = "not_requested"
-        elif post_process_bytes is None or device_info.total_memory_bytes is None:
+        elif post_process_bytes is None or total_memory_bytes is None:
             memory_verification = "unavailable"
             logger.warning(
                 "ming_tts_audio_decode_memory stage=audio_decode "
                 "memory_verification=unavailable process_post_bytes=%s "
                 "device_total_bytes=%s process_fraction=%s",
                 post_process_bytes,
-                device_info.total_memory_bytes,
+                total_memory_bytes,
                 process_fraction,
             )
         else:
-            process_budget_bytes = int(
-                device_info.total_memory_bytes * process_fraction
-            )
+            process_budget_bytes = int(total_memory_bytes * process_fraction)
             if post_process_bytes > process_budget_bytes:
                 raise RuntimeError(
                     "Ming-Omni-TTS audio decode process GPU memory exceeds its "

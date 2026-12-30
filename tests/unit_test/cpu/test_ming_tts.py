@@ -306,6 +306,7 @@ def test_cpu_audio_decode_stage_streams_and_decodes_float32(
             "latent_dim": LATENT_SIZE,
         },
     )
+    monkeypatch.setattr(stages, "get_gpu_device_info", None)
     monkeypatch.setattr(stages, "_resolve_checkpoint", lambda model_path: model_path)
     monkeypatch.setattr(
         stages,
