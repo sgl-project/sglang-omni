@@ -170,6 +170,13 @@ NOTE_RULE = (
 CHECK_DONE = """done   NOT CONFIRMED YET: do not trust the actions above, a click can miss, a field can ignore the text, a setting can stay as it was. First write one short line for each name, number, choice and condition in the request, in this form:
 - WHAT WAS ASKED | WHAT THE SCREENSHOT SHOWS NOW | ANSWER
 ANSWER is yes or no. Similar is no. Not visible is no, unless it was sent or submitted and the screenshot confirms that; never send or create anything twice. Only for a question of the user it can also be not given: the page that should have the fact does not say it, and telling the user so is the answer. If no line says no, end with the line done ANSWER. After a no, end with the action lines that put it right, or if you cannot, with done and what is missing"""
+OUT_OF_STEPS = (
+    "You worked on the user's request on a screen and ran out of steps before it was finished. Tell the user as I, "
+    "in the language of the request, what was found or done so far, with the exact names and numbers, and what was not "
+    "checked or done yet. Use only the Notes, the actions and the screenshot; leave out what they do not show, and say "
+    "so when a fact was not written down. This is a partial result: never word it as the final answer. "
+    "Reply with one or two plain sentences, without commands or Markdown."
+)
 NO_LIST_NOTE = "\nYour last reply had no such lines, so nothing in it was done. Write the lines first"
 UNFINISHED_LIST = """
 Your last reply ended after this list, so nothing was done:

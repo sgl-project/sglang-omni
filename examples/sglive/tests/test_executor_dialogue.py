@@ -96,7 +96,7 @@ def line_executor(
     closed = [asyncio.Event() for _ in range(len(replies))]
 
     async def deltas(
-        client: httpx.AsyncClient, image: str, text: str
+        client: httpx.AsyncClient, image: str, text: str, system: str = ""
     ) -> AsyncIterator[str]:
         index = len(prompts)
         prompts.append(text)

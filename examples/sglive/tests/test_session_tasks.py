@@ -140,7 +140,9 @@ def script_models(
 ) -> None:
     """The executor's model answers with reply(prompt, step); the router looks at the screen unless routes says otherwise."""
 
-    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+    async def deltas(
+        self, client, image: str, text: str, system: str = ""
+    ) -> AsyncIterator[str]:
         self.turns = getattr(self, "turns", 0) + 1
         yield await reply(text, self.turns)
 

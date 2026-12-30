@@ -951,7 +951,7 @@ class BrowserActions:
         jpeg, self.browser_zoom = await capture_viewport(self.page, 2000)
         return jpeg
 
-    async def screenshot(self) -> bytes:
+    async def screenshot(self, may_stop_loading: bool = True) -> bytes:
         if MACOS:
             generation = self.page.screen_stream.generation
             if self.page.screen_stream.generation == generation:
@@ -970,7 +970,11 @@ class BrowserActions:
                     await self.tabs.reopen()
                 else:
                     await asyncio.sleep(0.2)
-        if self.accept_request is None and await self.stop_loading():
+        if (
+            may_stop_loading
+            and self.accept_request is None
+            and await self.stop_loading()
+        ):
             self.load_stopped = True
         else:
             pass

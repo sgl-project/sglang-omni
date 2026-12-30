@@ -429,8 +429,13 @@ def test_terminal_verification_at_the_action_limit(
             draft_text += "done prior answer\n"
         elif case in ("failed", "uncertain"):
             draft_text += "click 40 40 broken\n"
+        so_far = "Checked so far\n"
         run = Run(
-            [FIRST, second, terminal] if case == "plain" else [FIRST, terminal],
+            (
+                [FIRST, second, terminal]
+                if case == "plain"
+                else [FIRST, terminal, so_far]
+            ),
             draft=Reply(draft_text),
         )
         if case in ("failed", "uncertain"):
@@ -469,7 +474,9 @@ def test_terminal_verification_at_the_action_limit(
             assert [event["drafted"] for event in run.actions] == [False] + [True] * (
                 len(run.actions) - 1
             )
-        assert len(run.bodies) == (2 if case in ("wait", "failed", "uncertain") else 3)
+        is_looked_at = case not in ("wait", "failed", "uncertain")
+        is_summed_up = case not in ("done", "unconfirmed", "plain", "stopped")
+        assert len(run.bodies) == 2 + is_looked_at + is_summed_up
         assert not run.confirm.await_count
         assert all(call.args[0].get("x") != 30 for call in snap.await_args_list)
         done = run.events("done")
@@ -490,6 +497,9 @@ def test_terminal_verification_at_the_action_limit(
         else:
             assert answer is None
             assert done[0]["status"] == "stuck"
+            assert done[0]["partial_result"] == (
+                "Checked so far" if is_looked_at else ""
+            )
 
     asyncio.run(check())
 
