@@ -44,7 +44,7 @@ hf download mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16 \
   --model-name Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice --port 8000
 ```
 
-For 1.7B, use the same runtime with the following checkpoint and model name.
+For 1.7B, use the same runtime with the following checkpoint and model name. Reliable [style control](../qwen3_tts.md#customvoice) through `instructions` requires this checkpoint.
 
 ```bash
 hf download mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16 \
@@ -66,6 +66,15 @@ The [CustomVoice request](../../basic_usage/tts.md#curl) works with the native m
 - A request not finished `--request-timeout-s` (default 600) seconds after it arrives, time in the queue included, is cancelled: it returns 504, or its stream ends early. A client that disconnects cancels its request.
 - A request body over 1 MiB returns 413.
 
-### Original 0.6B measurements
+### Performance on Apple Silicon
 
-Measured on an Apple M5 MacBook (24 GB), warm: 0.46 s from launch to a healthy `/health`, 0.22 s (p50) to the first streamed audio, real-time factor 0.50 over 17 requests, and a peak memory footprint of 5.6 GB for a 5 s utterance and 13.2 GB for a 20 s one. The peak is the speech decoder's float32 upsampling over a 300-frame chunk, as in mlx-audio. Transcribed back with Qwen3-ASR-0.6B, 10 English sentences give 0% WER and 5 Chinese sentences 0% CER. With the same seed and MLX build, its audio codes are bit-identical to mlx-audio 0.5.8's Qwen3-TTS on all 22 requests compared, in both the CUDA server's prompt layout and mlx-audio's own; so is its 16-bit PCM up to 72 frames (5.8 s), beyond which the decoder's 72-frame sliding window, which the CUDA vocoder applies and mlx-audio does not, changes the samples. Mac CI checks six seeded requests' codes (English, Chinese, Japanese, Korean, the Beijing dialect speaker, and a `max_new_tokens` cap) against `sglang_omni_mlx/native/ci/model_golden/qwen3-tts-12hz-0.6b-customvoice.json`.
+The server quantizes the talker's layers to 8 bits and the code predictor's to 4 when it loads the checkpoint; `--full-precision` keeps the BF16 weights. Measured warm on an Apple M4 (32 GB), one request at a time, with short English sentences. The peak memory footprint is that of `qwen3_tts_synthesize`, from a 4 to 6 s utterance to a 35 to 59 s one.
+
+| Checkpoint | Weights | First streamed audio (p50) | Real-time factor (p50) | Peak memory footprint |
+| --- | --- | --- | --- | --- |
+| 0.6B | Quantized at load (default) | 0.16 s | 0.32 | 2.6 to 2.8 GB |
+| 0.6B | `--full-precision` | 0.32 s | 0.67 | 2.9 to 3.2 GB |
+| 1.7B | Quantized at load (default) | 0.24 s | 0.47 | 4.3 GB |
+| 1.7B | `--full-precision` | 0.47 s | 0.97 | 5.0 to 5.3 GB |
+
+`check_model_golden.py` checks six seeded requests' codes per checkpoint (English, Chinese, Japanese, Korean, the Beijing dialect speaker, and a `max_new_tokens` cap) against `sglang_omni_mlx/native/ci/model_golden/qwen3-tts-12hz-{0.6b,1.7b}-customvoice.json`. It needs the checkpoints, so Mac CI does not run it.
