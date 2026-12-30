@@ -87,7 +87,7 @@ def test_the_capsule_has_a_steady_state_above_the_request() -> None:
             "麦克风已断开",
         ),
         ([{"type": "speech_started"}], "正在听"),
-        ([TASK, {"type": "speech_started"}], "正在听"),
+        ([TASK, {"type": "speech_started"}], "正在思考"),
         ([TASK, {"type": "user_text", "text": "进度怎么样"}], "进度怎么样"),
         ([{"type": "phase", "phase": "routing"}], "正在思考"),
         ([TASK, {"type": "confirm_request", "action": SEND}], "等待确认"),
