@@ -68,7 +68,6 @@ class LLaDA3LiveThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
         return {
             "attention_backend": "triton",
             "chunked_prefill_size": 512,
-            "cuda_graph_bs": [1, 2, 4, 8],
             "disable_cuda_graph": False,
             "disable_overlap_schedule": True,
             "disable_priority_preemption": True,
