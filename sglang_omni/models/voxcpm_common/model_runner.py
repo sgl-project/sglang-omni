@@ -23,6 +23,7 @@ from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
 from sglang_omni.utils.audio_payload import audio_waveform_payload
+from sglang_omni.utils.device import device_guard, has_device_streams
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,7 @@ class VoxCPMModelRunner(ModelRunner):
             pass
         capacity = int(self.model.model.state_pool.capacity)
         device = self.model.model.state_pool.feedback.device
+        self.device = device
         use_pin_memory = device.type == "cuda"
         self.rows_host = torch.empty(
             capacity, dtype=torch.long, pin_memory=use_pin_memory
@@ -116,12 +118,13 @@ class VoxCPMModelRunner(ModelRunner):
         for host_free_event in self.ring_host_free:
             host_free_event.set()
         if device.type != "cpu":
-            device_module = torch.get_device_module(device)
-            self.ring_vae_done: list[torch.Event] = [
-                device_module.Event() for _ in range(AUDIO_RING_SLOT_COUNT)
-            ]
-            self.diff_done_event: torch.Event | None = device_module.Event()
-            self.vae_inputs_copied_event: torch.Event | None = device_module.Event()
+            with device_guard(device):
+                device_module = torch.get_device_module(device)
+                self.ring_vae_done: list[torch.Event] = [
+                    device_module.Event() for _ in range(AUDIO_RING_SLOT_COUNT)
+                ]
+                self.diff_done_event: torch.Event | None = device_module.Event()
+                self.vae_inputs_copied_event: torch.Event | None = device_module.Event()
         else:
             self.ring_vae_done = []
             self.diff_done_event = None
@@ -153,6 +156,10 @@ class VoxCPMModelRunner(ModelRunner):
         del runtime
 
     def emit_audio_loop(self) -> None:
+        if has_device_streams(self.device):
+            torch.get_device_module(self.device).set_device(self.device)
+        else:
+            pass
         while True:
             queued_item = self.emit_queue.get()
             if isinstance(queued_item, threading.Event):

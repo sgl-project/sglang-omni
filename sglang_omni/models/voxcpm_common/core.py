@@ -30,7 +30,8 @@ from sglang_omni.models.voxcpm_common.payload_types import DEFAULT_V1_PREFIX_PAT
 from sglang_omni.models.voxcpm_common.state_pool import VoxCPMRequestStatePool
 from sglang_omni.models.voxcpm_common.streaming_vae import BatchedStreamingVAEDecoder
 from sglang_omni.platforms import current_platform
-from sglang_omni.platforms.device_graph import ReplayableGraph
+from sglang_omni.platforms.device_graph import DeviceGraphBackend, ReplayableGraph
+from sglang_omni.utils.device import device_guard
 from sglang_omni.utils.json import JsonValue
 from sglang_omni.vendor.sglang.layers import (
     MergedColumnParallelLinear,
@@ -1632,7 +1633,12 @@ class VoxCPMCore(nn.Module):
         if not buckets:
             return
         else:
-            pass
+            with device_guard(device):
+                self.capture_diffusion_graphs(buckets, device, backend)
+
+    def capture_diffusion_graphs(
+        self, buckets: list[int], device: torch.device, backend: DeviceGraphBackend
+    ) -> None:
         dtype = self.state_pool.feedback.dtype
         steps = int(self.feat_decoder.inference_timesteps)
         device_module = torch.get_device_module(device)

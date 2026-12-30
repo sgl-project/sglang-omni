@@ -10,6 +10,7 @@ import torch
 
 from sglang_omni.models.voxcpm_common.audio_vae import AudioVAE
 from sglang_omni.platforms.device_graph import DeviceGraphBackend, ReplayableGraph
+from sglang_omni.utils.device import device_guard
 
 logger = logging.getLogger(__name__)
 
@@ -113,20 +114,29 @@ class AudioVAEGraphRunner:
     ) -> None:
         self.arena = arena
         self.batch_sizes = sorted({int(size) for size in batch_sizes if int(size) > 0})
-        device = arena.storage.device
-        dtype = arena.storage.dtype
-        device_module = torch.get_device_module(device)
-        self.device_module = device_module
-        self.stream = device_module.Stream(device=device)
-        self.pool = backend.graph_pool_handle()
+        self.device = arena.storage.device
+        self.device_module = torch.get_device_module(self.device)
         self.graphs: dict[int, AudioVAEGraphEntry] = {}
+        with device_guard(self.device):
+            self.stream = self.device_module.Stream(device=self.device)
+            self.pool = backend.graph_pool_handle()
+            self.capture_graphs(backend, latent_dim, patch_size, audio_sample_count)
 
+    def capture_graphs(
+        self,
+        backend: DeviceGraphBackend,
+        latent_dim: int,
+        patch_size: int,
+        audio_sample_count: int,
+    ) -> None:
+        device = self.device
+        dtype = self.arena.storage.dtype
         for batch_size in reversed(self.batch_sizes):
             latents_buffer = torch.zeros(
                 (batch_size, latent_dim, patch_size), device=device, dtype=dtype
             )
             slot_buffer = torch.full(
-                (batch_size,), arena.spare_slot, device=device, dtype=torch.long
+                (batch_size,), self.arena.spare_slot, device=device, dtype=torch.long
             )
             pcm16_buffer = torch.empty(
                 (batch_size, audio_sample_count), device=device, dtype=torch.int16
@@ -147,18 +157,18 @@ class AudioVAEGraphRunner:
                     .to(torch.int16)
                 )
 
-            self.stream.wait_stream(device_module.current_stream(device))
-            with device_module.stream(self.stream):
+            self.stream.wait_stream(self.device_module.current_stream(device))
+            with self.device_module.stream(self.stream):
                 for _ in range(3):
                     run_step()
             self.stream.synchronize()
-            arena.reset_all()
+            self.arena.reset_all()
             with backend.capture(
                 pool=self.pool, stream=self.stream, thread_local_errors=True
             ) as graph:
                 run_step()
             self.stream.synchronize()
-            arena.reset_all()
+            self.arena.reset_all()
             self.graphs[batch_size] = AudioVAEGraphEntry(
                 graph=graph,
                 latents_bct=latents_buffer,
@@ -178,7 +188,7 @@ class AudioVAEGraphRunner:
         return self.graphs[bucket]
 
     def reset_slot(self, slot_index: int) -> None:
-        with self.device_module.stream(self.stream):
+        with device_guard(self.device), self.device_module.stream(self.stream):
             self.arena.reset_slot(slot_index)
 
 

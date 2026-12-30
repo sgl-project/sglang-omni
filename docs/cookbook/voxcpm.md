@@ -1,6 +1,6 @@
 # VoxCPM speech synthesis
 
-VoxCPM 1.0, 1.5 and 2 support text-to-speech and voice continuation on one GPU. VoxCPM2 also supports voice cloning without a transcript.
+VoxCPM 1.0, 1.5 and 2 support text-to-speech and voice continuation on a single GPU or across multiple GPUs using process replicas. VoxCPM2 also supports voice cloning without a transcript.
 
 | Version | Config path | Output sample rate | Cloning mode |
 | --- | --- | --- | --- |
@@ -21,6 +21,59 @@ sgl-omni serve --config examples/configs/voxcpm2.yaml --host 127.0.0.1 --port 80
 ```
 
 Run one server at a time. To pin a checkpoint, set model_path in a copy of the configuration to the local snapshot directory. On CUDA, VoxCPM 1.5 and 2 compile the local encoder and diffusion decoder at startup. VoxCPM 1.0 uses the original unfused path to avoid repeated speech. Full prefill CUDA Graph and engine-wide torch.compile are not supported. Custom CFM step counts use eager execution when they differ from the captured default.
+
+## Multi-GPU deployment
+
+One server can route concurrent requests to independent copies of the pipeline. Each replica runs CPU preprocessing and a complete TTS engine in one process. A request stays on that replica through its last audio chunk. Each GPU must fit a full model, its KV cache and the audio decoder. VoxCPM requires `tp_size=1` and does not support CUDA IPC weight sharing.
+
+### Launch two replicas
+
+Unset `MASTER_PORT` so each worker can claim its own distributed initialization port. Choose one of these commands. Clients use the same speech endpoint as for a single GPU.
+
+```bash
+unset MASTER_PORT
+export CUDA_VISIBLE_DEVICES=0,1
+
+# VoxCPM 1.0
+sgl-omni serve --config examples/configs/voxcpm1_replica2.yaml --port 8000
+
+# VoxCPM 1.5
+sgl-omni serve --config examples/configs/voxcpm_replica2.yaml --port 8000
+
+# VoxCPM 2
+sgl-omni serve --config examples/configs/voxcpm2_replica2.yaml --port 8000
+```
+
+The entries in `replica_devices: [0, 1]` index the visible devices in order. With `CUDA_VISIBLE_DEVICES=2,5`, replica 0 uses physical GPU 2 and replica 1 uses physical GPU 5. Keep the YAML unchanged.
+
+### Choose the replica count and routing policy
+
+Start from a single-GPU config and supply one visible device index per replica. This example serves VoxCPM2 on four GPUs.
+
+```bash
+unset MASTER_PORT
+CUDA_VISIBLE_DEVICES=0,1,2,3 sgl-omni serve --config examples/configs/voxcpm2.yaml \
+  --processes.pipeline.num_replicas 4 \
+  --processes.pipeline.replica_devices 0,1,2,3
+```
+
+Use the default round-robin routing to maximize throughput at higher concurrency (`c >= 4`). For one request at a time (`c = 1`), add `--processes.pipeline.fill_requests 4` to keep requests on a warm replica and reuse its process-local speaker reference cache.
+
+With this fill-first setting, the coordinator sends one initial request to each replica, then picks the first replica with fewer than four unfinished requests. If all replicas have reached the threshold, it chooses the least loaded.
+
+### Share one GPU
+
+To colocate two replicas, repeat the device index and set `gpu_memory_fraction` (`mem_fraction_static`) per replica. This budgets model weights and the KV cache. Allow about 1.4 GiB more per VoxCPM2 replica for runtime workspaces, AudioVAE buffers and CUDA graphs allocated after the KV cache.
+
+The [CUDA MPS](../basic_usage/mps_dp.md) example uses `0.45` per replica for GPUs with 32–48 GB or more. On a 24 GB GPU such as the RTX 4090, start with `0.35` to `0.36` per replica.
+
+```bash
+unset MASTER_PORT
+CUDA_VISIBLE_DEVICES=0 sgl-omni serve --config examples/configs/voxcpm2.yaml \
+  --processes.pipeline.num_replicas 2 \
+  --processes.pipeline.replica_devices 0,0 \
+  --tts_engine.gpu_memory_fraction 0.45 --mps auto
+```
 
 ## Speech requests
 
