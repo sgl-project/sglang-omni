@@ -100,7 +100,12 @@ func TestKeyRecorderNamesTheOtherApp(t *testing.T) {
 // Every way out ends the recording and keeps the keys; Delete clears them.
 func TestKeyRecorderLeaves(t *testing.T) {
 	for name, leave := range map[string]func(a *app, tt *ui.Tester, later func(time.Duration)){
-		"timeout":     func(_ *app, _ *ui.Tester, later func(time.Duration)) { later(keysTimeout) },
+		"timeout": func(_ *app, _ *ui.Tester, later func(time.Duration)) { later(keysTimeout) },
+		"rejected key": func(_ *app, tt *ui.Tester, later func(time.Duration)) {
+			tt.Key(0, ui.KeyK)
+			frames(tt)
+			later(keysTimeout)
+		},
 		"other page":  func(a *app, _ *ui.Tester, _ func(time.Duration)) { a.navigate("/home") },
 		"its button":  func(_ *app, tt *ui.Tester, _ func(time.Duration)) { _ = tt.Click("Type shortcut…") },
 		"another key": func(_ *app, tt *ui.Tester, _ func(time.Duration)) { _ = tt.Click("Second keys and press style") },
@@ -109,6 +114,10 @@ func TestKeyRecorderLeaves(t *testing.T) {
 		clickControl(t, tt, "Save a note Right ⌘")
 		leave(a, tt, later)
 		frames(tt)
+		later(keysTimeout)
+		if hasExact(tt, "No shortcut received. Click the shortcut to try again.") != (name == "timeout") {
+			t.Errorf("%s: unexpected timeout notice state", name)
+		}
 		if a.keyRec.ID != "" || noteKeys(a) != settings.DefaultNote {
 			t.Errorf("%s: %+v, saved %q", name, a.keyRec, noteKeys(a))
 		}
@@ -298,4 +307,34 @@ func TestKeyRecorderUIInputEquivalence(t *testing.T) {
 	}
 	checks++
 	t.Logf("%d UI-input checks matched hotkey.Parse canonicalization", checks)
+}
+
+// The local deadline and the helper's timeout can arrive in either order.
+func TestKeyRecorderTimeout(t *testing.T) {
+	original := shortcutFilters
+	t.Cleanup(func() { shortcutFilters = original })
+	shortcutFilters = func() []string { return []string{"Example Input"} }
+	for _, first := range []string{"helper", "timer"} {
+		t.Run(first, func(t *testing.T) {
+			a, fs, _ := newTestApp(t)
+			a.hotkeys = proto.HotkeyStatus{Installed: true, Accessibility: true}
+			var expire func()
+			a.laterHook = func(d time.Duration, fn func()) {
+				if d == keysTimeout {
+					expire = fn
+				}
+			}
+			fs.handlers[proto.MethodHotkeyRecord] = func(json.RawMessage) (any, error) {
+				if first == "timer" {
+					expire()
+				}
+				return nil, proto.Errorf(proto.CodeTimeout, "timed out")
+			}
+			a.recordKeys("note/0")
+			expire()
+			if a.keyRec.ID != "" || noteKeys(a) != settings.DefaultNote || len(a.toasts) != 1 || !strings.Contains(a.toasts[0], "Example Input") {
+				t.Fatalf("recorder %q, binding %q, notices %q", a.keyRec.ID, noteKeys(a), a.toasts)
+			}
+		})
+	}
 }

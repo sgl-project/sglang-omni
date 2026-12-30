@@ -10,6 +10,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
@@ -47,7 +48,7 @@ func (a *app) listenForKeys() {
 	turn, press := a.keyRec.turn, a.keyRec.Press
 	a.later(keysTimeout, func() {
 		if turn == a.keyRec.turn && press == a.keyRec.Press {
-			a.stopKeys()
+			a.keysTimedOut()
 		}
 	})
 	if a.keyRec.Window {
@@ -64,11 +65,43 @@ func (a *app) listenForKeys() {
 			a.pressKeys(chord.String(), err == nil)
 		case errors.As(err, &problem) && problem.Code == proto.CodePermissionDenied:
 			a.keyRec.Window = true
+		case errors.As(err, &problem) && problem.Code == proto.CodeTimeout:
+			a.keysTimedOut()
 		case errors.As(err, &problem) && problem.Code == proto.CodeCancelled:
 			a.listenForKeys() // the cancel of an earlier recording came after this one began
 		default:
 			a.stopKeys()
 		}
+	})
+}
+
+var shortcutFilters = macx.ShortcutFilters
+
+// Both the app and the helper have a deadline. Stop first so the other
+// callback is stale and the old binding works while we look up candidates.
+func (a *app) keysTimedOut() {
+	heard, window := a.keyRec.Press != 0, a.keyRec.Window
+	a.stopKeys()
+	if heard {
+		return // a rejected key already got its own explanation
+	}
+	turn := a.keyRec.turn
+	a.async(func() {
+		var names []string
+		if !window {
+			names = shortcutFilters()
+		}
+		a.post(func() {
+			if a.keyRec.turn != turn {
+				return
+			}
+			if len(names) > 0 {
+				apps := strings.Join(names[:min(2, len(names))], ", ")
+				a.toast(i18n.T("No shortcut received. Check for conflicts with %s.", apps))
+			} else {
+				a.toast(i18n.T("No shortcut received. Click the shortcut to try again."))
+			}
+		})
 	})
 }
 
