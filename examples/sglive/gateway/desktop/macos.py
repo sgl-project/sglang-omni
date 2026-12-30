@@ -1366,6 +1366,8 @@ class DesktopPage:
     ) -> bool:
         """Whether the text went into a field that the page rebuilt after the approval."""
         element = ax.focus(target.pid)
+        if expected_text_focus is None:
+            approved_focus = element
         ax.check_input(element, for_typing=True)
         if expected_text_focus is None:
             approved_focus = element

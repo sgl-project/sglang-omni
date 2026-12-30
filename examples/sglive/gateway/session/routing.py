@@ -12,6 +12,7 @@ import anthropic
 import httpx
 from gateway.bar.state import BarProcess
 from gateway.config import settings
+from gateway.desktop import macos
 from gateway.executor.browser import TextTooLong, press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
@@ -2723,6 +2724,15 @@ class Routing:
         if MACOS and focus is None and await page.page_ready(target):
             # The browser had no focus to read when the user began to speak. Input since then changes the target.
             focus = page.focus(target)
+            if macos.is_chromium(target.pid) and kind in ("type", "type_text"):
+                deadline = time.monotonic() + 0.3
+                while (
+                    focus is not None
+                    and not await page.is_text_field(focus)
+                    and time.monotonic() < deadline
+                ):
+                    await asyncio.sleep(0.02)
+                    focus = page.focus(target)
         if not await self.executor.allowed(action, target, focus, None, self.dictating):
             return
         started = time.perf_counter()
