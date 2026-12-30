@@ -1277,5 +1277,10 @@
 "Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "Schalter wirken sofort in dieser App und der Voxt-Tastatur. Nur in privaten Testbuilds verfügbar.";
 "UI Lab" = "UI Lab";
 "Wave orb" = "Wellenkugel";
-"Keeps the main voice button centered without jumping while the top bar steps aside for scrollable live text or a calm non-realtime listening notice." = "Hält die Haupttaste mittig fixiert, während die obere Leiste Platz für scrollbaren Live-Text oder eine ruhige Anzeige macht.";
 "When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled." = "Dauert die Überarbeitung länger als 2,5 Sekunden, erscheint ein Direktweg zum Rohtext. Erneutes Überarbeiten nach Fehlern ist immer aktiv.";
+
+"Full-pad glass" = "Vollflächen-Glas";
+"Glass style" = "Glasstil";
+"Tactile press" = "Druckglas";
+"Liquid Glass" = "Liquid Glass";
+"Compare the tactile press-down glass with native iOS 26 Liquid Glass across both streaming and non-streaming recording." = "Vergleicht das eindrückbare Glas mit dem nativen iOS 26 Liquid Glass beim Streaming und ohne Streaming.";

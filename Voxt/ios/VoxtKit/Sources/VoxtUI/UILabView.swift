@@ -33,13 +33,30 @@ struct UILabView: View {
                 Picker(L("Keyboard recording"), selection: $model.uiLab.keyboardRecordingUX) {
                     Text(L("Original")).tag(UILabKeyboardRecordingUX.legacy)
                     Text(L("Wave orb")).tag(UILabKeyboardRecordingUX.waveOrb)
+                    Text(L("Full-pad glass")).tag(UILabKeyboardRecordingUX.fullPad)
                 }
                 .accessibilityIdentifier("uiLab.keyboardUX")
+
+                Picker(
+                    L("Glass style"),
+                    selection: Binding(
+                        get: { model.uiLab.glassStyle },
+                        set: { newStyle in
+                            VoxtHaptics.selection()
+                            model.uiLab.glassStyle = newStyle
+                            model.uiLab.keyboardRecordingUX = .fullPad
+                        }
+                    )
+                ) {
+                    Text(L("Tactile press")).tag(UILabKeyboardGlassStyle.tactile)
+                    Text(L("Liquid Glass")).tag(UILabKeyboardGlassStyle.liquidGlass)
+                }
+                .accessibilityIdentifier("uiLab.glassStyle")
             } header: {
                 VoxtSectionHeader(L("Keyboard recording"))
                     .textCase(nil)
             } footer: {
-                Text(L("Keeps the main voice button centered without jumping while the top bar steps aside for scrollable live text or a calm non-realtime listening notice."))
+                Text(L("Compare the tactile press-down glass with native iOS 26 Liquid Glass across both streaming and non-streaming recording."))
                     .voxtText(.footnote)
                     .foregroundStyle(theme.colors.textSecondary.color)
             }

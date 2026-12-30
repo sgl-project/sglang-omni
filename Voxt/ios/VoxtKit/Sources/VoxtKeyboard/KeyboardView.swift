@@ -80,7 +80,26 @@ public struct KeyboardView: View {
 
     public var body: some View {
         Group {
-            if usesTopReclaimLayout, model.status != .off, model.status != .needsFullAccess {
+            if model.uiLab.keyboardRecordingUX == .fullPad, model.status != .off, model.status != .needsFullAccess {
+                #if os(iOS)
+                KeyboardFullPadView(
+                    model: model,
+                    showsNextKeyboard: showsNextKeyboard,
+                    nextKeyboard: nextKeyboard,
+                    returnKeyTitle: returnKeyTitle,
+                    returnKeyProminent: returnKeyProminent,
+                    makeNextKeyboardButton: makeNextKeyboardButton
+                )
+                #else
+                KeyboardFullPadView(
+                    model: model,
+                    showsNextKeyboard: showsNextKeyboard,
+                    nextKeyboard: nextKeyboard,
+                    returnKeyTitle: returnKeyTitle,
+                    returnKeyProminent: returnKeyProminent
+                )
+                #endif
+            } else if usesTopReclaimLayout, model.status != .off, model.status != .needsFullAccess {
                 topReclaimKeyboardBody
             } else {
                 VStack(spacing: 0) {
@@ -2266,9 +2285,10 @@ private struct KeyboardLiveTranscriptView: View {
 #if os(iOS)
 /// Hosts a real `UIButton` wired to `UIInputViewController.handleInputModeList(from:with:)`
 /// so long-pressing the globe key opens the native iOS keyboard switcher.
-private struct NativeNextKeyboardKey: UIViewRepresentable {
+struct NativeNextKeyboardKey: UIViewRepresentable {
     let accessibilityLabel: String
     let height: CGFloat
+    var transparentGlass: Bool = false
     let makeButton: () -> UIButton
     @Environment(\.voxtTheme) private var theme
 
@@ -2300,11 +2320,17 @@ private struct NativeNextKeyboardKey: UIViewRepresentable {
         let config = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
         button.setImage(UIImage(systemName: "globe", withConfiguration: config), for: .normal)
         button.tintColor = UIColor(theme.colors.textPrimary.color)
-        button.backgroundColor = UIColor(theme.colors.keySurface.color)
-        button.layer.cornerRadius = height / 2
-        button.layer.cornerCurve = .continuous
-        button.layer.borderWidth = VoxtBorder.hairline
-        button.layer.borderColor = UIColor(theme.colors.chromeHairline.color).cgColor
+        if transparentGlass {
+            button.backgroundColor = .clear
+            button.layer.borderWidth = 0
+            button.layer.borderColor = UIColor.clear.cgColor
+        } else {
+            button.backgroundColor = UIColor(theme.colors.keySurface.color)
+            button.layer.cornerRadius = height / 2
+            button.layer.cornerCurve = .continuous
+            button.layer.borderWidth = VoxtBorder.hairline
+            button.layer.borderColor = UIColor(theme.colors.chromeHairline.color).cgColor
+        }
     }
 }
 #endif

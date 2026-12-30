@@ -1277,5 +1277,10 @@
 "Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "切り替えはこのアプリと Voxt キーボードに即座に反映されます。プライベートテスト版のみで利用できます。";
 "UI Lab" = "UI Lab";
 "Wave orb" = "ウェーブ球";
-"Keeps the main voice button centered without jumping while the top bar steps aside for scrollable live text or a calm non-realtime listening notice." = "録音中はメインボタンを中央に固定したまま、上部バーを空けてスクロール可能な文字や待機案内を表示します。";
 "When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled." = "整形が 2.5 秒を超えると原文をそのまま使うボタンを表示します。失敗後の再整形は常に有効です。";
+
+"Full-pad glass" = "全面ガラス";
+"Glass style" = "ガラスの質感";
+"Tactile press" = "押し込みガラス";
+"Liquid Glass" = "Liquid Glass";
+"Compare the tactile press-down glass with native iOS 26 Liquid Glass across both streaming and non-streaming recording." = "ストリーミングと非ストリーミングの両方で、押し込みガラスと iOS 26 の Liquid Glass を比較できます。";

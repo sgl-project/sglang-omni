@@ -1332,16 +1332,25 @@ public struct LiveActivityCommand: Codable, Equatable, Sendable {
 public enum UILabKeyboardRecordingUX: String, Codable, Equatable, Sendable, CaseIterable {
     case legacy
     case waveOrb
+    case fullPad
 
     public init(from decoder: Decoder) throws {
         let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? "legacy"
         switch raw {
+        case "fullPad":
+            self = .fullPad
         case "waveOrb", "waveCapsule", "canvas", "ribbon", "liveCaptions":
             self = .waveOrb
         default:
             self = .legacy
         }
     }
+}
+
+/// Private UI Lab switch comparing tactile press-down glass against native iOS 26 Liquid Glass.
+public enum UILabKeyboardGlassStyle: String, Codable, Equatable, Sendable, CaseIterable {
+    case tactile
+    case liquidGlass
 }
 
 /// Private UI Lab switch retained for backwards Codable compatibility.
@@ -1354,6 +1363,7 @@ public enum UILabTranscriptPacing: String, Codable, Equatable, Sendable, CaseIte
 /// Defaults to `.classic` so standard builds and eval suites keep identical baseline behavior.
 public struct UILabConfig: Codable, Equatable, Sendable {
     public var keyboardRecordingUX: UILabKeyboardRecordingUX
+    public var glassStyle: UILabKeyboardGlassStyle
     public var transcriptPacing: UILabTranscriptPacing
     public var slowPolishSkipEnabled: Bool
     public var polishFailRepolishEnabled: Bool
@@ -1361,22 +1371,44 @@ public struct UILabConfig: Codable, Equatable, Sendable {
 
     public init(
         keyboardRecordingUX: UILabKeyboardRecordingUX = .legacy,
+        glassStyle: UILabKeyboardGlassStyle = .tactile,
         transcriptPacing: UILabTranscriptPacing = .instant,
         slowPolishSkipEnabled: Bool = false,
         polishFailRepolishEnabled: Bool = true,
         designFoundationV2: Bool = false
     ) {
         self.keyboardRecordingUX = keyboardRecordingUX
+        self.glassStyle = glassStyle
         self.transcriptPacing = transcriptPacing
         self.slowPolishSkipEnabled = slowPolishSkipEnabled
         self.polishFailRepolishEnabled = polishFailRepolishEnabled
         self.designFoundationV2 = designFoundationV2
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case keyboardRecordingUX
+        case glassStyle
+        case transcriptPacing
+        case slowPolishSkipEnabled
+        case polishFailRepolishEnabled
+        case designFoundationV2
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.keyboardRecordingUX = try container.decodeIfPresent(UILabKeyboardRecordingUX.self, forKey: .keyboardRecordingUX) ?? .legacy
+        self.glassStyle = try container.decodeIfPresent(UILabKeyboardGlassStyle.self, forKey: .glassStyle) ?? .tactile
+        self.transcriptPacing = try container.decodeIfPresent(UILabTranscriptPacing.self, forKey: .transcriptPacing) ?? .instant
+        self.slowPolishSkipEnabled = try container.decodeIfPresent(Bool.self, forKey: .slowPolishSkipEnabled) ?? false
+        self.polishFailRepolishEnabled = try container.decodeIfPresent(Bool.self, forKey: .polishFailRepolishEnabled) ?? true
+        self.designFoundationV2 = try container.decodeIfPresent(Bool.self, forKey: .designFoundationV2) ?? false
+    }
+
     public static let classic = UILabConfig()
 
     public static let dreamPreset = UILabConfig(
         keyboardRecordingUX: .waveOrb,
+        glassStyle: .tactile,
         transcriptPacing: .instant,
         slowPolishSkipEnabled: true,
         polishFailRepolishEnabled: true,

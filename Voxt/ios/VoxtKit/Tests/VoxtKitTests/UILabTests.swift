@@ -337,4 +337,56 @@ import VoxtBridge
         #expect(!model.asrStreamsPartials)
         #expect(!model.supportsRealtimeLiveCaptions)
     }
+
+    @Test func fullPadGlassConfigAndLegacyMigrationRoundTrip() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ui-lab-fullpad-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let channel = DictationChannel(directory: dir, name: "test.voxt.uilab.fullpad")
+        let cfg = UILabConfig(keyboardRecordingUX: .fullPad, glassStyle: .liquidGlass)
+        #expect(cfg.isAnyExperimentActive)
+        try channel.setUILabConfig(cfg)
+
+        let loaded = channel.uiLabConfig()
+        #expect(loaded.keyboardRecordingUX == .fullPad)
+        #expect(loaded.glassStyle == .liquidGlass)
+
+        let tactileCfg = UILabConfig(keyboardRecordingUX: .fullPad, glassStyle: .tactile)
+        try channel.setUILabConfig(tactileCfg)
+        #expect(channel.uiLabConfig().glassStyle == .tactile)
+
+        // Legacy persisted JSON without glassStyle must default cleanly to .tactile
+        let legacyJSON = Data(#"{"keyboardRecordingUX":"fullPad","transcriptPacing":"instant","slowPolishSkipEnabled":true,"polishFailRepolishEnabled":true,"designFoundationV2":true}"#.utf8)
+        let migrated = try JSONDecoder().decode(UILabConfig.self, from: legacyJSON)
+        #expect(migrated.keyboardRecordingUX == .fullPad)
+        #expect(migrated.glassStyle == .tactile)
+    }
+
+    @Test func fullPadKeyboardObeysUnifiedLanguageDirectionAAndDualGlassContract() throws {
+        let viewURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // VoxtKitTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // VoxtKit
+            .appendingPathComponent("Sources/VoxtKeyboard/KeyboardFullPadView.swift")
+        let source = try String(contentsOf: viewURL, encoding: .utf8)
+
+        #expect(source.contains(".tactile"))
+        #expect(source.contains(".liquidGlass"))
+        #expect(source.contains(".voxtGlass("))
+        #expect(source.contains("VoxtGlassContainer"))
+        #expect(source.contains("VoxtSiriWave.ribbonPaths("))
+        #expect(source.contains("accessibilityReduceMotion"))
+        #expect(source.contains("scrollEdgeEffectHidden(true, for: .all)") || source.contains("voxtDisableScrollEdgeEffects()"))
+        #expect(!source.contains("VoxtRecordingDot("))
+        #expect(!source.contains("VoxtStatusDot("))
+        #expect(!source.contains(".blur("))
+        #expect(!source.contains("·"))
+        #expect(!source.contains("•"))
+        #expect(source.contains("model.selectAudioInput("))
+        #expect(source.contains("Back to bottom"))
+        #expect(!source.contains("@ObservedObject var model: KeyboardModel"))
+        #expect(source.contains("@GestureState"))
+        #expect(source.contains("model.isConnectingMic"))
+    }
 }

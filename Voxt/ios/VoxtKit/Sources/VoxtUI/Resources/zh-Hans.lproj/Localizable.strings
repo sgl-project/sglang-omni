@@ -1277,5 +1277,10 @@
 "Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "开关会立即同步到主应用和 Voxt 键盘，仅在私人测试版中提供。";
 "UI Lab" = "UI Lab";
 "Wave orb" = "银黑波球";
-"Keeps the main voice button centered without jumping while the top bar steps aside for scrollable live text or a calm non-realtime listening notice." = "主按钮全程居中不动，说话时顶栏让位放可滚动的实时文字，非实时接口安静提示。";
 "When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled." = "整理超过 2.5 秒时提供直取原文入口。整理失败后的一键重新整理已默认开启。";
+
+"Full-pad glass" = "全板玻璃";
+"Glass style" = "玻璃质感";
+"Tactile press" = "压平玻璃";
+"Liquid Glass" = "液态玻璃";
+"Compare the tactile press-down glass with native iOS 26 Liquid Glass across both streaming and non-streaming recording." = "在流式和非流式录音下，实时对比上一版压平玻璃和原生 iOS 26 液态玻璃。";
