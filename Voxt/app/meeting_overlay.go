@@ -49,6 +49,7 @@ type meetingOverlayFaceStyle struct {
 	palette  string
 	font     string
 	dark     bool // note (luojiaxuan): settings.Overlay.Dark
+	scale    float64
 }
 
 func meetingOverlayContent(
