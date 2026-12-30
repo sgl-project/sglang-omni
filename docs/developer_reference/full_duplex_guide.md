@@ -1922,7 +1922,7 @@ With `turn_end_judge`, each of those pauses also asks a chat service whether the
 | `language` | string | `""` | Sent as the `language` hint when set. |
 | `response_format` | `verbose_json` or `json` | `verbose_json` | `verbose_json` reports the language heard in each utterance; `json` suits a service without it and reports none. |
 | `api_key_env` | string | `OPENAI_API_KEY` | As above. |
-| `extra_body` | object | `{}` | Additional multipart form fields beyond the ones the request sets, such as `prompt`, `keyterms`, `temperature`, or `return_no_speech_prob`. Booleans are sent as `true` / `false`, lists and mappings as JSON strings, and `null` values are omitted. |
+| `extra_body` | object | `{}` | Additional multipart form fields beyond the ones the request sets, such as `prompt`, `keyterms`, `keyterms[]`, `temperature`, or `return_no_speech_prob`. Booleans are sent as `true` / `false`, lists on `[]`-suffixed keys as repeated form fields, other lists and mappings as JSON strings, and `null` values are omitted. |
 | `timeout_s` | number > 0 | `120` | The request timeout, also of the judge's request. |
 | `turn_end_judge` | mapping or `null` | `null` | The judge asked at each pause, with the fields below; `null` asks none. |
 
@@ -2257,7 +2257,7 @@ Each rule is followed by the error it raises.
 - Only one of `heard_asr_url` and `heard_asr_model` — `heard_asr_url and heard_asr_model go together`.
 - `method: asr` without them — `the asr method needs heard_asr_url and heard_asr_model`.
 - `heard_asr_url` with `method: sentence` — `heard_asr_url belongs to the asr and forced methods`.
-- `extra_body` sets `model`, `messages`, `stream`, `max_tokens`, `temperature`, `tools`, `tool_choice` or `continue_final_message` on `openai_chat` or `turn_end_judge`, `model`, `voice`, `input`, `response_format`, `sample_rate`, `stream`, `language` or `references` on `openai_speech`, or `file`, `model`, `language`, `response_format` or `stream` on `openai_transcription` or `speaker_transcription` — `extra_body cannot set [...]`.
+- `extra_body` sets `model`, `messages`, `stream`, `max_tokens`, `temperature`, `tools`, `tool_choice` or `continue_final_message` on `openai_chat` or `turn_end_judge`, `model`, `voice`, `speaker`, `input`, `response_format`, `stream_format`, `sample_rate`, `stream`, `language` or `references` on `openai_speech`, or `file`, `model`, `language`, `response_format` or `stream` on `openai_transcription` or `speaker_transcription` — `extra_body cannot set [...]`.
 - A `turn_end_judge` whose node is not the source of a `speech.pause.complete` control edge into the `vad` node, or that edge from a node without a `turn_end_judge` — `nodes [...] set turn_end_judge, but the vad node takes speech.pause.complete on a control edge from [...]; each needs the other`.
 - A `dialog` `language` that is not one of the `supported_languages` of an `openai_speech` node with `language: auto`, also when an open frame or a `configure` sets either — `language '<language>' of node '<name>' is not one of the supported_languages of node '<name>': [...]`.
 - `temperature` outside 0 to 2, a non-positive `max_tokens`, `max_sentence_words`, `max_history_chars`, `max_text_chars` or `timeout_s`, or a negative `tail_ms` or `sentence_pause_ms` — a pydantic range error naming the field.

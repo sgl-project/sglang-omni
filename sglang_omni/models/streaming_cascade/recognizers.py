@@ -359,6 +359,19 @@ async def discard(work: PauseWork | None) -> None:
         pass
 
 
+def encode_multipart_form_scalar(field_value: object) -> str:
+    if isinstance(field_value, bool):
+        return "true" if field_value else "false"
+    elif isinstance(field_value, str):
+        return field_value
+    elif isinstance(field_value, (int, float)):
+        return str(field_value)
+    elif isinstance(field_value, (list, dict)):
+        return json.dumps(field_value)
+    else:
+        return str(field_value)
+
+
 async def request_transcription(
     client: httpx.AsyncClient,
     base_url: str,
@@ -371,23 +384,25 @@ async def request_transcription(
     extra_body: Mapping[str, object] | None = None,
 ) -> httpx.Response:
     """POST signed 16-bit PCM as a WAV file to the /audio/transcriptions endpoint of the OpenAI-compatible service at base_url."""
-    form_data = with_language(
-        {"model": model, "response_format": response_format}, language
+    form_data: dict[str, str | list[str]] = dict(
+        with_language({"model": model, "response_format": response_format}, language)
     )
     if extra_body:
         for field_name, field_value in extra_body.items():
             if field_value is None:
                 pass
-            elif isinstance(field_value, bool):
-                form_data[field_name] = "true" if field_value else "false"
-            elif isinstance(field_value, str):
-                form_data[field_name] = field_value
-            elif isinstance(field_value, (int, float)):
-                form_data[field_name] = str(field_value)
-            elif isinstance(field_value, (list, dict)):
-                form_data[field_name] = json.dumps(field_value)
+            elif field_name.endswith("[]") and isinstance(field_value, list):
+                repeated = [
+                    encode_multipart_form_scalar(element)
+                    for element in field_value
+                    if element is not None
+                ]
+                if repeated:
+                    form_data[field_name] = repeated
+                else:
+                    pass
             else:
-                form_data[field_name] = str(field_value)
+                form_data[field_name] = encode_multipart_form_scalar(field_value)
     else:
         pass
     return await client.post(

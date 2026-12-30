@@ -117,8 +117,10 @@ SPEECH_REQUEST_FIELDS = frozenset(
     {
         "model",
         "voice",
+        "speaker",
         "input",
         "response_format",
+        "stream_format",
         "sample_rate",
         "stream",
         "language",

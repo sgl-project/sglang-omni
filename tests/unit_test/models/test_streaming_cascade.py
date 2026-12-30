@@ -5324,18 +5324,19 @@ def test_node_stages_admit_max_sessions_and_refuse_the_next(flags, admitted):
             dialog.close_session(session, dialog.open_sessions[session])
 
 
-def parse_multipart_form_fields(request: httpx.Request) -> dict[str, str]:
+def parse_multipart_form_entries(request: httpx.Request) -> list[tuple[str, str]]:
     content_type = request.headers["content-type"]
     boundary = content_type.split("boundary=")[1].strip()
-    fields: dict[str, str] = {}
+    entries: list[tuple[str, str]] = []
     for part in request.content.split(f"--{boundary}".encode("utf-8")):
         if b'name="' not in part or b"filename=" in part:
             pass
         else:
             header_bytes, _, body_bytes = part.partition(b"\r\n\r\n")
             name = header_bytes.decode("utf-8").split('name="', 1)[1].split('"', 1)[0]
-            fields[name] = body_bytes.removesuffix(b"\r\n").decode("utf-8")
-    return fields
+            value = body_bytes.removesuffix(b"\r\n").decode("utf-8")
+            entries.append((name, value))
+    return entries
 
 
 @pytest.mark.parametrize(
@@ -5343,6 +5344,8 @@ def parse_multipart_form_fields(request: httpx.Request) -> dict[str, str]:
     [
         ("openai_speech", "stream", False),
         ("openai_speech", "voice", "other"),
+        ("openai_speech", "speaker", "other"),
+        ("openai_speech", "stream_format", "sse"),
         ("openai_speech", "sample_rate", 16000),
         ("openai_speech", "references", []),
         ("openai_transcription", "model", "other"),
@@ -5435,14 +5438,15 @@ async def test_openai_speech_merges_extra_body_into_request_and_isolates_session
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("fake_speaker_model")
 async def test_transcription_recognizers_encode_extra_body_into_multipart_form() -> (
     None
 ):
-    captured_forms: list[dict[str, str]] = []
-    pcm_bytes = np.zeros(1600, dtype="<i2").tobytes()
+    captured_entries: list[list[tuple[str, str]]] = []
+    pcm_bytes = speaker_audio(1000, 100)
 
     async def handle_transcription(request: httpx.Request) -> httpx.Response:
-        captured_forms.append(parse_multipart_form_fields(request))
+        captured_entries.append(parse_multipart_form_entries(request))
         return httpx.Response(200, json={"text": "hello world", "language": "English"})
 
     asr = OpenAITranscriptionRecognizer(
@@ -5452,6 +5456,7 @@ async def test_transcription_recognizers_encode_extra_body_into_multipart_form()
             extra_body={
                 "prompt": "Keywords: SGLang",
                 "keyterms": ["SGLang", "Voxt"],
+                "keyterms[]": ["SGLang", "Voxt", None],
                 "return_no_speech_prob": True,
                 "return_word_timestamps": False,
                 "temperature": 0.0,
@@ -5482,27 +5487,36 @@ async def test_transcription_recognizers_encode_extra_body_into_multipart_form()
         await asr.close()
         await speaker_asr.close()
 
+    asr_fields = dict(captured_entries[0])
+    speaker_fields = dict(captured_entries[1])
+    repeated_keyterms = [
+        value for name, value in captured_entries[0] if name == "keyterms[]"
+    ]
+
     assert (
-        captured_forms[0]["prompt"] == "Keywords: SGLang"
+        asr_fields["prompt"] == "Keywords: SGLang"
     ), "string extra_body values must be sent as multipart form fields"
-    assert json.loads(captured_forms[0]["keyterms"]) == [
+    assert json.loads(asr_fields["keyterms"]) == [
         "SGLang",
         "Voxt",
-    ], "list extra_body values must be JSON-encoded for /audio/transcriptions"
+    ], "plain list extra_body values must be JSON-encoded for /audio/transcriptions"
+    assert repeated_keyterms == [
+        "SGLang",
+        "Voxt",
+    ], "[]-suffixed list extra_body values must be sent as repeated multipart fields"
     assert (
-        captured_forms[0]["return_no_speech_prob"] == "true"
-        and captured_forms[0]["return_word_timestamps"] == "false"
+        asr_fields["return_no_speech_prob"] == "true"
+        and asr_fields["return_word_timestamps"] == "false"
     ), "boolean extra_body values must serialize as lowercase true/false"
     assert (
-        captured_forms[0]["temperature"] == "0.0"
-        and captured_forms[0]["beam_width"] == "4"
+        asr_fields["temperature"] == "0.0" and asr_fields["beam_width"] == "4"
     ), "numeric extra_body values must serialize as strings"
     assert (
-        "omitted" not in captured_forms[0]
+        "omitted" not in asr_fields
     ), "None extra_body entries must be omitted from multipart form data"
     assert (
-        json.loads(captured_forms[1]["keyterms"]) == ["SGLang"]
-        and captured_forms[1]["temperature"] == "0.2"
+        json.loads(speaker_fields["keyterms"]) == ["SGLang"]
+        and speaker_fields["temperature"] == "0.2"
     ), "speaker_transcription must forward its extra_body fields to /audio/transcriptions"
 
 
