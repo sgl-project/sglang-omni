@@ -2,6 +2,8 @@ package compose
 
 import (
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -46,71 +48,155 @@ func inputShare(seg, in string) float64 {
 	return float64(hit) / float64(len(s)-1)
 }
 
-// writtenNumber is a number as the clean-up writes it, with a short unit: the
-// spoken text has it in words ("下午三点半" → "15:30", "五百毫秒" → "500ms").
-var writtenNumber = regexp.MustCompile(`\p{Nd}+\s?(?:[a-zA-Z]{1,4}\b|\p{Han})?`)
-
-// explained is how a model quotes or points at a number that it changed
-// (“三点半” → “15:30”): a remark, no cleaned text.
-var explained = regexp.MustCompile(`["“”„«»「」『』→⇒]|['‘>=]\s*\p{Nd}`)
-
-// spokenNumber reports whether a sentence is the cleaned text of a spoken
-// number: without its digits, it is mostly the input's words.
-func spokenNumber(sentence, in string) bool {
-	if explained.MatchString(sentence) {
-		return false
-	}
-	hit, all := 0.0, 0.0
-	for i, words := range writtenNumber.Split(sentence, -1) {
-		f := folded(words)
-		if pairs := float64(len([]rune(f)) - 1); pairs > 0 {
-			hit, all = hit+pairs*inputShare(f, in), all+pairs
-		} else if i == 0 && !strings.Contains(in, f) {
-			all++ // a single character before the number is a word (注：), after it a unit (°C)
+// ownNumber reports whether a sentence that is mostly a number, which the
+// clean-up writes in digits, is cleaned text: its other words are the input's,
+// but for a unit (23 kg), and its number was said besides those that the text
+// next to it has (kept). The answer to a dictated question has a number that
+// nobody said, and a remark repeats one of the text.
+func ownNumber(sentence, in string, said, kept []string) bool {
+	foreign := 0.0
+	for _, words := range writtenDigits.Split(sentence, -1) {
+		if f := folded(words); f != "" {
+			foreign += float64(len([]rune(f))-1) * (1 - inputShare(f, in))
 		}
 	}
-	return hit >= 0.65*all
-}
-
-// besideSpan reports whether the sentence before the cleaned text's span, or
-// after it, belongs to it: a short connector (嗯, OK), or a number that was
-// spoken there. When the span has the input's words at that end already, the
-// number is the model's: its answer to a dictated question, or a remark.
-func besideSpan(seg, in string, span []string, after bool) bool {
-	if len([]rune(folded(seg))) < 4 {
-		return true
-	}
-	if !spokenNumber(seg, in) {
+	if foreign > 3 {
 		return false
 	}
-	text := strings.Join(span, "")
-	if after {
-		last := strings.TrimSpace(text)
-		question := strings.HasSuffix(last, "?") || strings.HasSuffix(last, "？")
-		below := strings.HasSuffix(text, "\n")
-		switch {
-		case !question && !below:
-			return true // the text goes on
-		case question && below, strings.HasSuffix(text, "\n\n") && strings.HasSuffix(digits(text), digits(seg)):
-			return false // an answer, or the text's last number once more
+	before := spoken(said, kept)
+	for _, own := range []string{sentence, twelveHour(sentence)} {
+		if number := inRow(numbers(own)); number != "" && spoken(said, append(kept, number)) > before {
+			return true
 		}
 	}
-	said, kept := []rune(in), []rune(folded(text))
-	n := min(len(said), len(kept), 8)
-	if after {
-		said, kept = said[len(said)-n:], kept[len(kept)-n:]
-	}
-	return inputShare(string(said[:n]), string(kept[:n])) < 0.5
+	return false
 }
 
-// digits is the digits of s.
-func digits(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsDigit(r) {
+// spoken counts the written numbers that were said, each said one only once. It
+// begins with the longest, and with those said in one word: 415 can also have
+// been said as "four one five".
+func spoken(said, written []string) (found int) {
+	said, written = slices.Clone(said), slices.Clone(written)
+	slices.SortStableFunc(written, func(a, b string) int { return len(b) - len(a) })
+next:
+	for _, number := range written {
+		if i := slices.Index(said, number); i >= 0 {
+			said[i] = ""
+			found++
+			continue
+		}
+		for i := range said {
+			run := ""
+			for j := i; j < len(said) && said[j] != "" && len(run) < len(number); j++ {
+				if run += strings.TrimSuffix(said[j], "0"); j > i && run == number {
+					clear(said[i : j+1])
+					found++
+					continue next
+				}
+			}
+		}
+	}
+	return found
+}
+
+// inRow is the digits of numbers that stand in a row.
+func inRow(numbers []string) string {
+	if len(numbers) == 1 {
+		return numbers[0]
+	}
+	return strings.ReplaceAll(strings.Join(numbers, ""), "0", "")
+}
+
+var (
+	writtenDigits = regexp.MustCompile(`[0-9]+`)
+	afternoon     = regexp.MustCompile(`\b(?:1[3-9]|2[0-3])\s?[:点點时時]`)
+	// numberWord is a number in digits, a word, or a character of another script.
+	numberWord = regexp.MustCompile(`[0-9]+(?:,[0-9]{3})*(?:\s?(?:[百千万萬亿億]|hundred|thousand|million|billion))?|\p{Latin}+|[^\s-]`)
+)
+
+// twelveHour is text with 15:30 as 3:30, which can have been said for it.
+func twelveHour(text string) string {
+	return afternoon.ReplaceAllStringFunc(text, func(clock string) string {
+		hour, _ := strconv.Atoi(clock[:2])
+		return strconv.Itoa(hour-12) + clock[2:]
+	})
+}
+
+// numeral is the value of the number words. Numbers said in other languages
+// than English, Chinese and Japanese are not known here.
+var numeral = func() map[string]int {
+	words := map[string]int{"幺": 1, "两": 2, "兩": 2, "十": 10, "百": 100, "千": 1000, "万": 1e4, "萬": 1e4, "亿": 1e8, "億": 1e8,
+		"hundred": 100, "thousand": 1000, "million": 1e6, "billion": 1e9}
+	for i, word := range strings.Fields("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen") {
+		words[word] = i + 1
+	}
+	for i, word := range strings.Fields("twenty thirty forty fifty sixty seventy eighty ninety") {
+		words[word] = 10*i + 20
+	}
+	for i, word := range strings.Split("一二三四五六七八九", "") {
+		words[word] = i + 1
+	}
+	return words
+}()
+
+// spokenForms says in number words what is said without them.
+var spokenForms = []struct {
+	said   *regexp.Regexp
+	number string
+}{
+	{regexp.MustCompile(`half past (\w+)`), "$1 thirty"},
+	{regexp.MustCompile(`quarter past (\w+)`), "$1 fifteen"},
+	{regexp.MustCompile(`and a half`), "five"},
+	{regexp.MustCompile(`([点點时時])半`), "${1}三十,"},
+	{regexp.MustCompile(`([点點])一刻`), "${1}十五,"},
+	{regexp.MustCompile(`([点點])三刻`), "${1}四十五,"},
+	{regexp.MustCompile(`([一二两兩三四五六七八九十百]\p{Han})半`), "${1}五"}, // 一个半
+	{regexp.MustCompile(`百分之`), " "},
+	{regexp.MustCompile(`(?m)^\s*[0-9]{1,2}[.)、]($|[^0-9])`), "$1"}, // the mark of a list item is no number
+}
+
+// numbers is the numbers of text, each as its digits without the zeros: "twelve
+// hundred fifty", "一千二百五" and "1,250" are all 125. Only 10, 100 and so on
+// keep one zero, to tell them from the one of "one second" and 一下.
+func numbers(text string) (all []string) {
+	text = strings.ToLower(text)
+	for _, form := range spokenForms {
+		text = form.said.ReplaceAllString(text, form.number)
+	}
+	add := func(number string) {
+		digits := strings.Map(func(r rune) rune {
+			if r < '1' || r > '9' {
+				return -1
+			}
 			return r
+		}, number)
+		if digits == "1" && strings.TrimLeft(number, "0") != "1" {
+			digits = "10"
 		}
-		return -1
-	}, s)
+		if digits != "" {
+			all = append(all, digits)
+		}
+	}
+	n := 0 // the number so far
+	for _, word := range numberWord.FindAllString(text, -1) {
+		value := numeral[word]
+		switch {
+		case value >= 100 || word == "十": // twelve hundred, 二十
+			low := n % value
+			n += max(low, 1)*value - low
+		case value > 0 && (n%100 == 0 || n%10 == 0 && value < 10): // one hundred twenty, twenty four
+			n += value
+		case n%100 == 0 && (word == "and" || word == "零"): // one hundred and five, 一百零五
+		default:
+			add(strconv.Itoa(n))
+			n = value
+			if value == 0 {
+				add(word)
+			}
+		}
+	}
+	add(strconv.Itoa(n))
+	return all
 }
 
 // sentences splits s after each sentence end (。！？!?, a newline, or "."
@@ -135,7 +221,7 @@ func sentences(s string) []string {
 // cleanedSpan is s from the first to the last sentence of the cleaned
 // text: a sentence whose folded bigrams mostly occur in the folded
 // input, with short connectors (嗯, OK) and spoken numbers next to such
-// a sentence included (besideSpan). The clean-up's built-in contract
+// a sentence included (ownNumber). The clean-up's built-in contract
 // allows only the cleaned text, so what a noncompliant model writes
 // around it — its deliberation about the edits — is dropped; the
 // sentences between the anchors stay, since a clean-up may reword one
@@ -145,8 +231,8 @@ func sentences(s string) []string {
 // has not reached the final text yet — the caller then keeps the text
 // as it is.
 // shortcut: deliberation quoting a whole input sentence anchors that
-// sentence too, and a reworded first or last sentence can fall outside the
-// span (每月5日 for 每个月五号); both are rare next to the reported leak.
+// sentence too, and a heavily reworded first or last sentence can fall
+// outside the span; both are rare next to the reported leak.
 func cleanedSpan(s, input string) (string, bool) {
 	in := folded(input)
 	if len([]rune(in)) < 2 {
@@ -189,11 +275,19 @@ func cleanedSpan(s, input string) (string, bool) {
 	if first < 0 {
 		return "", false
 	}
-	for first > 0 && besideSpan(segs[first-1], in, segs[first:last+1], false) {
-		first--
+	said, kept := numbers(input), numbers(twelveHour(strings.Join(segs[first:last+1], "")))
+	beside := func(seg string) bool {
+		if len([]rune(folded(seg))) >= 4 && !ownNumber(seg, in, said, kept) {
+			return false
+		}
+		kept = append(kept, numbers(twelveHour(seg))...)
+		return true
 	}
-	for last+1 < len(segs) && besideSpan(segs[last+1], in, segs[first:last+1], true) {
+	for last+1 < len(segs) && beside(segs[last+1]) {
 		last++
+	}
+	for first > 0 && beside(segs[first-1]) {
+		first--
 	}
 	return strings.TrimSpace(strings.Join(segs[first:last+1], "")), true
 }
@@ -219,8 +313,9 @@ func deliberating(s, input string) bool {
 	if len([]rune(in)) < 2 || markupInput(input) {
 		return false
 	}
+	said := numbers(input)
 	for _, seg := range sentences(s) {
-		if f := folded(seg); terminated(seg) && len([]rune(f)) >= 8 && inputShare(f, in) < 0.5 && !spokenNumber(seg, in) {
+		if f := folded(seg); terminated(seg) && len([]rune(f)) >= 8 && inputShare(f, in) < 0.5 && !ownNumber(seg, in, said, nil) {
 			return true
 		}
 	}

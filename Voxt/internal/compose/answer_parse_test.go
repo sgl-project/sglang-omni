@@ -230,28 +230,44 @@ func TestCleanOutput(t *testing.T) {
 
 // TestNumbersInDigitsWithoutTags: the clean-up writes spoken numbers in
 // digits, which the input does not have. In an answer without the tags, a
-// first or last sentence that is mostly a number is the cleaned text all the
-// same, and so are the items of a list. What the model says about the numbers
-// is not, nor is the number with which it answers a dictated question.
+// first or last sentence that is mostly a number is cleaned text all the same,
+// and so are the items of a list. What the model says about the numbers is not,
+// nor is the number with which it answers a dictated question.
 func TestNumbersInDigitsWithoutTags(t *testing.T) {
 	for _, tc := range []struct{ in, out string }{
 		{"the server is back up. call me at four one five, five five five, zero one three two", "The server is back up. Call me at 415-555-0132."},
+		{"please call the help line. eight hundred, five five five, zero one nine nine", "Please call the help line. 800-555-0199."},
+		{"here is my number. four one five, five five five, zero one three two", "Here is my number.\n\n415-555-0132."},
+		{"our internet is fast now. five hundred megabits per second", "Our internet is fast now. 500 Mbps."},
+		{"take ibuprofen. four hundred milligrams", "Take ibuprofen. 400 mg."},
+		{"can we meet tomorrow? half past nine", "Can we meet tomorrow? 9:30 AM."},
+		{"what's the budget five thousand", "What's the budget?\n5000."},
+		{"how long is the hike two and a half miles", "How long is the hike? 2.5 miles."},
 		{"明天的会改时间了。改到下午三点半。", "明天的会改时间了。改到 15:30。"},
+		{"牙医约在周五。四点二十。", "牙医约在周五。16:20。"},
+		{"车到站了。二十点十五。", "车到站了。20:15。"},
 		{"新电脑到了。一共嗯花了一万两千五百块。", "新电脑到了。一共花了 12500 块。"},
 		{"这个月销量又涨了。涨了百分之二十七。", "这个月销量又涨了。涨了 27%。"},
 		{"门禁密码换了。是四七二九。", "门禁密码换了。是 4729。"},
 		{"我到家了。我住十二楼三号。", "我到家了。我住 12 楼 3 号。"},
 		{"接口变慢了。延迟是五百毫秒。", "接口变慢了。延迟是 500ms。"},
 		{"孩子发烧了。体温三十九度二。", "孩子发烧了。体温 39.2°C。"},
-		{"our internet is fast now. five hundred megabits per second", "Our internet is fast now. 500 Mbps."},
+		{"二战是哪年结束的，一九四五年", "二战是哪年结束的？1945 年。"},
+		{"這台多少錢兩萬", "這台多少錢？20000。"},
+		{"会議の時間が変わりました。十時半です", "会議の時間が変わりました。10:30です。"},
 		{"下午两点半开会。记得带上签好的合同。", "14:30 开会。记得带上签好的合同。"},
 		{"十月一号到七号放假。出门记得提前订票。", "10 月 1 日至 7 日放假。出门记得提前订票。"},
 		{"call me at four one five, five five five, zero one three two. the server is back up", "Call me at 415-555-0132. The server is back up."},
-		{"please call the help line. eight hundred, five five five, zero one nine nine", "Please call the help line. 800-555-0199."},
-		{"here is my number. four one five, five five five, zero one three two", "Here is my number.\n\n415-555-0132."},
-		{"这台冰箱的价格是一千二百五十元。定金一百二十五元。", "这台冰箱的价格是 1250 元。\n\n定金 125 元。"},
-		{"can we meet tomorrow? nine am", "Can we meet tomorrow? 9:00 AM."},
+		// The text beside the number has one that looks like it.
+		{"这台冰箱的价格是一千二百五十元。定金二百五十元。", "这台冰箱的价格是 1250 元。\n\n定金 250 元。"},
+		{"the last one changed. it's four one one seven", "The last 1 changed. It's 4117."},
+		{"two numbers for you. four one five five five five oh one three two. four one five five five five oh one nine nine", "Two numbers for you. 415-555-0132. 415-555-0199."},
+		// Lists.
 		{"明天要买可乐五瓶、苹果两个、牛肉两斤。", "明天要买：\n- 可乐 5 瓶\n- 苹果 2 个\n- 牛肉 2 斤"},
+		{"牛奶十五盒，鸡蛋五个，面粉五袋", "牛奶 15 盒\n\n鸡蛋 5 个\n\n面粉 5 袋"},
+		{"这三个月的电费三百二、四百一十五、二百九十八", "这三个月的电费：\n1. 320 元\n2. 415 元\n3. 298 元"},
+		{"backup codes are four four one nine two, seven zero three one eight, and nine two two six five", "Backup codes are:\n- 44192\n- 70318\n- 92265"},
+		{"write these down one hundred and fifty dollars ten dollars five hundred dollars fifteen hundred dollars one thousand dollars one hundred and five dollars", "Write these down:\n$150\n$10.00\n$500\n$1,500\n$1,000\n$105"},
 	} {
 		if got := CleanOutput(tc.out, tc.in, false); got != tc.out {
 			t.Errorf("CleanOutput(%q) = %q, want it whole", tc.out, got)
@@ -268,31 +284,110 @@ func TestNumbersInDigitsWithoutTags(t *testing.T) {
 		t.Errorf("the draft of a finished remark = %q, want none", got)
 	}
 	for _, tc := range []struct{ in, out, want string }{
+		// Remarks.
 		{"嗯明天的会改到下午三点半", "明天的会改到 15:30。\n\n修改说明：\n- “下午三点半”写成了“15:30”\n- 删除了 1 个语气词", "明天的会改到 15:30。"},
 		{"嗯明天的会改到下午三点半", "明天的会改到 15:30。\n（注：“下午三点半”已改为“15:30”。）", "明天的会改到 15:30。"},
-		{"嗯明天的会改到下午三点半", "明天的会改到 15:30。\n“下午三点半” → “15:30”", "明天的会改到 15:30。"},
-		{"嗯明天的会改到下午三点半", "明天的会改到 15:30。\n“下午三点半”改为 15:30。", "明天的会改到 15:30。"},
-		{"嗯明天的会改到下午三点半", "明天的会改到 15:30。\n三点半 → 15:30", "明天的会改到 15:30。"},
+		{"嗯明天的会改到下午三点半", "明天的会改到 15:30。\n下午三点半 → 15:30", "明天的会改到 15:30。"},
+		{"嗯明天的会改到下午三点半", "明天的会改到 15:30。\n下午三点半即 15:30。", "明天的会改到 15:30。"},
 		{"嗯明天的会改到下午三点半", "明天的会改到 15:30。\n注：15:30。", "明天的会改到 15:30。"},
+		{"会议时间改了嗯下午三点半", "会议时间改了，15:30。15:30 是下午。", "会议时间改了，15:30。"},
+		{"呃会议改到周四下午三点", "会议改到周四 15:00。\n（下午 3:00）", "会议改到周四 15:00。"},
+		{"呃会议改时间了。下午三点", "会议改时间了。15:00。\n（下午 3:00）", "会议改时间了。15:00。"},
+		{"今天要做三件事第一买牛奶第二买鸡蛋第三给妈妈打电话", "今天要做三件事：\n1. 买牛奶\n2. 买鸡蛋\n3. 给妈妈打电话\n按 3 项列表整理。", "今天要做三件事：\n1. 买牛奶\n2. 买鸡蛋\n3. 给妈妈打电话"},
+		{"um the dentist moved me to ten no eleven twenty", "The dentist moved me to 11:20.\n11:20.", "The dentist moved me to 11:20."},
 		{"um call me at nine forty please", "I wrote the time as 9:40 and removed 1 filler word.\nCall me at 9:40 please.", "Call me at 9:40 please."},
-		{"um call me at nine forty please", "Call me at 9:40 please.\nI removed 1 filler word and wrote 2 numbers in digits.", "Call me at 9:40 please."},
-		{"um the train leaves at two", "The train leaves at 14:00.\ntwo -> 14:00", "The train leaves at 14:00."},
-		{"um the train leaves at two", "The train leaves at 14:00.\ntwo = 14:00", "The train leaves at 14:00."},
-		{"um the train leaves at two", "The train leaves at 14:00.\n'two': '14:00'", "The train leaves at 14:00."},
-		{"um the train leaves at two", "The train leaves at 14:00.\n2 corrections.", "The train leaves at 14:00."},
-		{"uh let's move the review to three thirty", "Let's move the review to 3:30.\n\n1 filler removed.", "Let's move the review to 3:30."},
-		{"嗯明天下午的会议改到两点半", "明天下午的会议改到 14:30。\n\n两点半即 14:30。", "明天下午的会议改到 14:30。"},
 		{"um call me at nine forty please", "9:40 AM.\nCall me at 9:40 please.", "Call me at 9:40 please."},
-		{"帮我查一下新中国是哪年成立的", "帮我查一下新中国是哪年成立的？\n1949 年。", "帮我查一下新中国是哪年成立的？"},
-		{"um we took a lot of pictures near the harbour. how tall is mount everest", "We took a lot of pictures near the harbour. How tall is Mount Everest?\n8,849 m.", "We took a lot of pictures near the harbour. How tall is Mount Everest?"},
-		{"when did world war two end", "When did World War II end?\n\n1945.", "When did World War II end?"},
+		{"so call me when you get this. my number is four one five five five five oh one three two", "Number is 415-555-0132.\nSo call me when you get this. My number is 415-555-0132.", "So call me when you get this. My number is 415-555-0132."},
+		{"um the train leaves at two", "The train leaves at 14:00.\n'two': '14:00'", "The train leaves at 14:00."},
+		{"uh let's move the review to three thirty", "Let's move the review to 3:30.\n\n1 filler removed.", "Let's move the review to 3:30."},
+		{"um the server is back up", "The server is back up. 1 edit.", "The server is back up."},
+		{"呃服务器恢复了", "服务器恢复了。100 字。", "服务器恢复了。"},
+		{"我有三个问题嗯第一个是预算", "我有三个问题。第一个是预算。已改 3 处。", "我有三个问题。第一个是预算。"},
+		// Answers.
+		{"when did world war two end", "When did World War II end? 1945.", "When did World War II end?"},
+		{"when was the magna carta signed say it in one sentence", "When was the Magna Carta signed?\n\n1215.", "When was the Magna Carta signed?"},
+		{"how deep is lake baikal i'm not sure", "How deep is Lake Baikal? 1,642 m.", "How deep is Lake Baikal?"},
+		{"what year did the berlin wall fall hold on one second", "What year did the Berlin Wall fall? 1000.", "What year did the Berlin Wall fall?"},
 		{"what is twelve hundred times three", "What is 1,200 times 3?\n3,600.", "What is 1,200 times 3?"},
-		{"一英里是多少米你知道吗", "一英里是多少米？\n\n1609 米。", "一英里是多少米？"},
-		{"新中国是哪年成立的", "新中国是哪年成立的？1949 年。", "新中国是哪年成立的？"},
+		{"what's fifteen hundred times six sorry times eight", "What's 1500 times 8? 12,000.", "What's 1500 times 8?"},
+		{"um we took a lot of pictures near the harbour. how tall is mount everest", "We took a lot of pictures near the harbour. How tall is Mount Everest?\n8,849 m.", "We took a lot of pictures near the harbour. How tall is Mount Everest?"},
+		{"新中国是哪年成立的你帮我查一下", "新中国是哪年成立的？1949 年。", "新中国是哪年成立的？"},
+		{"明朝是哪一年灭亡的我想了半天", "明朝是哪一年灭亡的？\n\n1644 年。", "明朝是哪一年灭亡的？"},
+		{"一公里是多少米你帮我算一下", "一公里是多少米？\n1000 米。", "一公里是多少米？"},
+		{"in welchem jahr fiel die berliner mauer äh", "In welchem Jahr fiel die Berliner Mauer? 1989.", "In welchem Jahr fiel die Berliner Mauer?"},
 	} {
 		if got := CleanOutput(tc.out, tc.in, false); got != tc.want {
 			t.Errorf("CleanOutput(%q) = %q, want %q", tc.out, got, tc.want)
 		}
+	}
+}
+
+// TestNumbers: a number is the same however it is said or written, all but its
+// zeros.
+func TestNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		want  string
+		texts []string
+	}{
+		{"125", []string{"$1,250", "twelve hundred fifty", "one thousand two hundred and fifty", "一千二百五", "一千二百五十"}},
+		{"15", []string{"105", "a hundred and five", "一百零五"}},
+		{"24", []string{"24", "Twenty-Four", "二十四"}},
+		{"26", []string{"26,000", "twenty six thousand", "两万六千", "兩萬六"}},
+		{"10", []string{"1,000", "ten", "a hundred", "十", "一百", "1 亿", "一亿", "一億", "one million", "1 billion", "one billion"}},
+		{"1", []string{"1 h", "one second", "帮我看一下"}},
+		{"3 3", []string{"3:30", "three thirty", "half past three", "三点半", "三點半", "三時半"}},
+		{"3 15", []string{"3:15", "quarter past three", "三点一刻", "三點一刻"}},
+		{"3 45", []string{"3:45", "three forty five", "三点三刻", "三點三刻"}},
+		{"2 5", []string{"2.5", "two and a half", "两个半", "二点五"}},
+		{"27", []string{"27%", "twenty seven percent", "百分之二十七"}},
+		{"1 3 8", []string{"one three eight", "幺三八"}},
+		{"2 4", []string{"twenty, four", "二十、四"}},
+		{"2 27", []string{"twenty twenty seven"}},
+		{"10 5", []string{"ten and five"}},
+		{"3 3 11", []string{"三点半十一点"}},
+		{"3 15 10", []string{"三点一刻十点"}},
+		{"3 45 10", []string{"三点三刻十点"}},
+		{"3 12", []string{"1. 牛奶 3 盒\n2. 鸡蛋 12 个"}},
+		{"", []string{"zero", "someone often weighs it", "2."}},
+	} {
+		for _, text := range tc.texts {
+			if got := strings.Join(numbers(text), " "); got != tc.want {
+				t.Errorf("numbers(%q) = %q, want %q", text, got, tc.want)
+			}
+		}
+	}
+}
+
+// TestSpoken: a said number counts for one written number only, in one word or
+// in parts.
+func TestSpoken(t *testing.T) {
+	for _, tc := range []struct {
+		said, written string
+		want          int
+	}{
+		{"4 1 5 15", "415 15", 2},
+		{"15", "15 15", 1},
+		{"4 1 1 7 1", "1 4117", 2}, // four one one seven, one
+		{"10 5 15", "15 10 5", 3},  // ten, five, fifteen
+		{"10 5", "15", 1},          // 一万零五百
+		{"4 15 7", "15 47", 1},
+		{"10", "1", 0},
+		{"1", "10", 0},
+	} {
+		said, written := strings.Fields(tc.said), strings.Fields(tc.written)
+		if got := spoken(said, written); got != tc.want {
+			t.Errorf("spoken(%q, %q) = %d, want %d", tc.said, tc.written, got, tc.want)
+		}
+		if strings.Join(said, " ") != tc.said || strings.Join(written, " ") != tc.written {
+			t.Errorf("spoken(%q, %q) changed its arguments to %q, %q", tc.said, tc.written, said, written)
+		}
+	}
+}
+
+func TestTwelveHour(t *testing.T) {
+	const text = "13:05, 14 点, 15点, 19時, 23:59, 12:00, 24:00, 9:15, 115:30"
+	if got, want := twelveHour(text), "1:05, 2 点, 3点, 7時, 11:59, 12:00, 24:00, 9:15, 115:30"; got != want {
+		t.Errorf("twelveHour(%q) = %q, want %q", text, got, want)
 	}
 }
 
