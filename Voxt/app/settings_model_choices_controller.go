@@ -30,5 +30,5 @@ func meetingModelChoice(meeting settingsMeetingViewState) modelChoiceViewState {
 	asr := menu(meeting.ASRSelected, meeting.ASRDisabled, meeting.ASROptions)
 	asr.Note = meeting.ASRNote
 	return modelChoiceViewState{Feature: settings.HideMeetings, ASR: asr, LLM: llm,
-		ASRLabel: i18n.T("Speech model for meetings"), LLMLabel: i18n.T("AI service for meetings")}
+		ASRLabel: i18n.T("Speech model for meetings"), LLMLabel: i18n.T("LLM service for meetings")}
 }

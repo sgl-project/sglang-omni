@@ -210,7 +210,8 @@ def test_an_error_during_the_hold_releases_the_key(
         ("ArrowRight+Space", "#send", True),
         ("Enter+d", "#send", True),
         ("Enter+Space", "#text", True),
-        ("Delete", None, True),
+        ("Delete", None, False),
+        ("Shift+Delete", None, True),
         ("ArrowRight+Space", None, False),
         ("ArrowRight+d", "#send", False),
     ],
@@ -255,11 +256,13 @@ def test_only_the_exact_form_is_a_command(monkeypatch: pytest.MonkeyPatch) -> No
         assert actions.is_command(line)
     for line in ("hold on 5", "hold the key", "hold ArrowRight 0.8", "hold d"):
         assert not actions.is_command(line)
-    # The Windows prompt does not offer it and its keyboard cannot hold a key.
+    # Both Windows and macOS desktop support hold; client-screen mode does not.
     patch_all(monkeypatch, "executor", "DESKTOP", True)
-    assert not actions.is_command("hold d 800")
+    assert actions.is_command("hold d 800")
     patch_all(monkeypatch, "executor", "MACOS", True)
     assert actions.is_command("hold d 800")
+    patch_all(monkeypatch, "executor", "CLIENT", True)
+    assert not actions.is_command("hold d 800")
 
 
 def test_the_tool_call_is_the_same_action() -> None:

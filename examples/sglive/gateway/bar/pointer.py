@@ -6,10 +6,13 @@ import time
 
 import AppKit
 import Quartz
+from gateway.bar.colors import COLORS, components
+from gateway.bar.fonts import bar_font
 from gateway.bar.state import (
     GLASS_OPACITY,
     STEP_HEIGHT,
     STEP_WIDTH,
+    TEXT_SIZE,
     BarView,
     CursorMotion,
     Rectangle,
@@ -140,7 +143,7 @@ def marker_location(
 
 
 class StepLine:
-    """The current step in one line beside the agent's pointer."""
+    """The current step in one line beside the pointer."""
 
     def __init__(self, collection_behavior: int) -> None:
         self.panel = click_through_panel((STEP_WIDTH, STEP_HEIGHT), collection_behavior)
@@ -148,12 +151,16 @@ class StepLine:
         background.setWantsLayer_(True)
         background.layer().setCornerRadius_(STEP_HEIGHT / 2)
         background.layer().setBackgroundColor_(
-            Quartz.CGColorCreateSRGB(28 / 255, 28 / 255, 30 / 255, GLASS_OPACITY)
+            Quartz.CGColorCreateSRGB(*components(COLORS.face), GLASS_OPACITY)
         )
         self.label = AppKit.NSTextField.labelWithString_("")
         self.label.setAccessibilityElement_(False)
-        self.label.setFont_(AppKit.NSFont.systemFontOfSize_(13.5))
-        self.label.setTextColor_(AppKit.NSColor.whiteColor())
+        self.label.setFont_(bar_font(TEXT_SIZE))
+        self.label.setTextColor_(
+            AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(
+                *components(COLORS.text), 1
+            )
+        )
         self.label.setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
         background.addSubview_(self.label)
         self.text = ""
@@ -205,6 +212,12 @@ class StepLine:
                 pass
         else:
             pass
+
+
+def user_pointer() -> tuple[float, float]:
+    """Where the user has the pointer now, as Quartz counts it."""
+    point = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+    return point.x, point.y
 
 
 class AgentPointerOverlay:
@@ -294,7 +307,11 @@ class AgentPointerOverlay:
             self.set_pressed(False)
             self.place_cursor(None)
             return
-        if point_changed or view.pointer_press_count:
+        if view.is_drawing:
+            # Note (Jiaxin Deng): the pen comes in small steps, and an animation for each would trail far behind it.
+            self.motion = None
+            self.place_cursor(cursor_point)
+        elif point_changed or view.pointer_press_count:
             self.pending_press_count = view.pointer_press_count
             self.approach(cursor_point)
 

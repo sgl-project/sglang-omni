@@ -19,30 +19,49 @@ def in_simplified(text: str) -> str:
     return text.translate(TO_SIMPLIFIED)
 
 
+OWN_NAME = r"(?:s\.?[ \t]*g\.?[ \t]*live(?![a-z0-9_])|小助手)"
+# 急停, 停下来 and "stop it|now" stop like the other words, only as the whole last sentence: "不要停下来，继续玩", "让音乐停下来"
+# and "Don't stop now" are no stop here.
 STOP_WORDS = re.compile(
-    r"^\W*(?:(?:停|停下|停住|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|(?a:\bstop (?:it|now)\b)",
+    r"^\W*(?:(?:急?停|停下来?|停住|停止|别动|等等|等一下|stop(?: it| now)?|halt)\W*)+$",
     re.IGNORECASE,
 )
 # Note (Jiaxin Deng): "Okay, stop playing for me" reached the router, which let the game run on. These stop only as the whole
 # last sentence, after an optional filler, so "Stop playing music" and "输入停一下" are still requests.
 STOP_SENTENCE = re.compile(
-    r"(?:(?:ok(?:ay)?|please|hey|so|now|no|好[了的]?|不?对|不是|行了|可以了|够了|嗯|啊|哎|喂|诶|那|你)\W*)*"
-    r"(?:stop(?: (?:playing|doing (?:that|it)|that|everything|the game)(?: for me)?)?"
+    r"(?:(?:ok(?:ay)?|please|请|hey|so|now|no|好[了的]?|不?对|不是|行了|可以了|够了|嗯|啊|哎|喂|诶|那|你)\W*)*"
+    r"(?:stop(?: (?:playing|doing (?:that|it)|that|it(?: now)?|now|everything|the game)(?: for me)?)?"
     r"(?:[\s,，]+please)?|halt|停|停下|停止"
     r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下)"
-    r"|(?:你们|大家|两个人?|俩人?)*(?:全部?|都|快|赶紧|赶快|马上|立刻|立即|先)*(?:停|停下|停住|停止|停手|停一下)[吧啊呀]?"
+    r"|(?:你们|大家|两个人?|俩人?)*(?:全部?|都|快|紧?急|赶紧|赶快|马上|立刻|立即|先)*(?:停|停下来?|停住|停止|停手|停一下)[吧啊呀]?"
     r"|住手|(?:别|不要)[点按]了)",
     re.IGNORECASE,
 )
 # Note (Jiaxin Deng): ASR can return "停" and "停一下" as "听" and "听一下". Only the whole utterance counts, because
 # "打开第一首歌。听一下。" ends in a real request.
 MISHEARD_STOP = re.compile(r"\W*(?:听(?:一下)?\W*)+")
+MIC_CHECK = re.compile(
+    r"\s*(?:(?P<name>s\.?[ \t]*g\.?[ \t]*live|小助手)[\s,，、。.!！:：]*)?"
+    r"(?:(?P<chinese>你?(?:还?在|(?:能|可以)?听得?[到见]"
+    r"(?:我(?:说话|讲话|的声音)?了?|(?P<followup>了))?)吗)"
+    r"|can you hear (?:me|my voice)|is my mic(?:rophone)? working|are you (?:still )?there)[\s?？。.!！]*",
+    re.IGNORECASE,
+)
 YES_WORD = (
     r"(?:确认(?:发送)?|确定|是的|好的|ok(?:ay)?|yes(?:,? send it)?|confirm|go ahead)"
 )
 # note (Wilson Zheng): people say yes twice, as in "Yes. Go ahead."; any other word, or a comma at the end, still declines.
 YES_WORDS = re.compile(
     rf"\s*{YES_WORD}(?:[\s，,。.!！]*{YES_WORD})*[\s。.!！]*", re.IGNORECASE
+)
+# Note (Jiaxin Deng): ASR writes the question "都确认？" as "都确认。", so short words like these approve nothing.
+APPROVES_ALL = re.compile(
+    r"[\s，,。.!！]*(?:(?:好的?|嗯|行|可以|请|ok(?:ay)?|yes)[\s，,。.!！]*)?(?:(?:后面|接下来|之后|以后|剩下)的?[\s，,。.!！]*)?"
+    r"(?:我(?:都|全部|全都)(?:确认|批准|允许|同意)|我(?:确认|批准|允许|同意)(?:一切|全部|所有)(?:操作)?"
+    r"|(?:都)?(?:不用|不要|别)(?:再?问我|再(?:找|让|跟)我确认)"
+    r"|I (?:approve|confirm) (?:all|everything)(?: of (?:it|them))?|(?:do not|don['’]t) ask(?: me)?(?: again)?)"
+    r"(?:了|吧|啦)*[\s，,。.!！]*",
+    re.IGNORECASE,
 )
 QUESTION_FILLER = re.compile(
     r"[\s，,。.!！？?；;:：]*(?:(?:嗯+|呃+|啊+|那个|uh+|um+|hmm+)[\s，,。.!！？?；;:：]*)+",
@@ -123,16 +142,33 @@ def only_vocabulary(text: str) -> bool:
     return len(parts) >= 2 and all(part in terms for part in parts)
 
 
+def split_last_sentence(text: str) -> tuple[str, str]:
+    """What was said before the last sentence, empty for a single one, and the last sentence."""
+    starts = [
+        match.end() for match in re.finditer(r"[.!?。！？](?!\d)\s*(?=.*\w)", text)
+    ]
+    cut = starts[-1] if starts else 0
+    return text[:cut].strip(), text[cut:].strip()
+
+
 def is_stop(text: str) -> bool:
     """A stop command, as the whole text or its last sentence: "停。改搜 vLLM。" is a new request."""
     text = in_simplified(text)
-    sentences = [
-        part.strip() for part in re.split(r"(?<=[.!?。！？])\s*", text) if part.strip()
-    ]
-    return bool(MISHEARD_STOP.fullmatch(text)) or any(
-        STOP_WORDS.search(sentence)
-        or STOP_SENTENCE.fullmatch(sentence.rstrip(".!?。！？ "))
-        for sentence in [text, *sentences[-1:]]
+    parts = re.split(r"(?<=[.!?。！？])\s*", text)
+    sentences = [text, *[part.strip() for part in parts if part.strip()][-1:]]
+    # Note (Jiaxin Deng): the model took "Lunch is in the fridge. SGLive, stop." for side talk as a whole.
+    for name in [*re.finditer(OWN_NAME, text, re.IGNORECASE)][-1:]:
+        lead = re.split(r"[^\w\s']", text[: name.start()])[-1]
+        sentences.append(f"{lead} {text[name.end() :]}".strip(" ,，.。!！、:："))
+    return bool(MISHEARD_STOP.fullmatch(text)) or any(map(says_stop, sentences))
+
+
+def says_stop(sentence: str) -> bool:
+    """Whether a sentence, or every part of it between commas, is a stop: "先停一下，别点了"."""
+    sentence = sentence.rstrip(".!?。！？ ")
+    return any(
+        all(STOP_WORDS.search(part) or STOP_SENTENCE.fullmatch(part) for part in parts)
+        for parts in ([sentence], re.split(r"[,，、]\s*", sentence))
     )
 
 

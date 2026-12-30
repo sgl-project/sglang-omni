@@ -8,10 +8,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-func (a *app) overlaySize(mode overlayMode) (width, height int, exact bool) {
-	if mode == ovAnswer {
-		return a.cardSize()
-	}
+func (a *app) overlaySize(_ overlayMode) (width, height int, exact bool) {
 	return a.sessionOverlaySize(&a.ov.projection.view)
 }
 
@@ -25,12 +22,20 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 	if a.measure == nil {
 		a.measure = a.ovText
 	}
+	var previewCard *sessionCardViewState
+	if (state.Mode == ovRecording || state.Mode == ovWorking) && state.Pill.Kind != "" {
+		kind := state.Pill.Kind
+		frame := a.cardFrame(kind)
+		if _, picked := a.prefs.Features.CardSizes[kind]; picked || frame.W > 0 {
+			previewCard = &sessionCardViewState{Kind: kind, SizeStep: a.prefs.Features.CardSize(kind), Frame: frame}
+		}
+	}
 	model := sessionOverlayLayoutFor(state, sessionOverlayLayoutInput{
 		Measure:  a.measure,
 		WorkArea: a.ov.area,
 		Overlay: sessionOverlayLayoutStyle{
 			Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin,
-			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines, Dark: overlay.Dark, Black: a.prefs.Appearance.Theme == settings.ThemeBlack,
+			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines, HideLiveText: overlay.HideLiveText, Dark: overlay.Dark, Black: a.prefs.Appearance.Theme == settings.ThemeBlack,
 			ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font),
 		},
 		Memory: sessionOverlayLayoutMemory{
@@ -40,6 +45,8 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 		PreviewHeights: a.sessionOverlayPreviewHeights(state),
 		Reveal:         a.ov.reveal,
 		Resizing:       a.ov.resize.edges != 0 && a.ov.resize.key == recordingSizeKey,
+		StablePreview:  usesRecordingPreview(a.sess),
+		PreviewCard:    previewCard,
 	})
 	a.ov.live = liveFace{id: model.LiveID, w: model.LiveWidth, h: model.LiveHeight, faceW: model.LiveFaceW}
 	a.ov.stream.h = model.StreamHeight
@@ -121,5 +128,5 @@ func (a *app) overlayDisplay() (mygo.Rectangle, string) {
 }
 
 func (a *app) cardSize() (width, height int, exact bool) {
-	return a.sessionOverlaySize(&a.ov.projection.view)
+	return a.overlaySize(ovAnswer)
 }

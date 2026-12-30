@@ -6,17 +6,22 @@ import asyncio
 import collections
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 import httpx
 from gateway.config import settings
 from gateway.executor.requests import (
+    MODEL_TIMING,
     executor_headers,
+    model_call,
     request_key,
     screen_upload,
     sse_lines,
     sse_payload,
+    with_call_id,
 )
+from gateway.tool_calls import action_choices
 
 # Send a screenshot taken while a click settles. A step that would send the same request then uses the finished reply, and one with the same screenshot only decodes.
 DRAFT_STEPS = settings.draft_steps
@@ -47,7 +52,8 @@ def carries_text(line: str) -> bool:
         except json.JSONDecodeError:
             return False
     return not data.get("error") and any(
-        (choice.get("delta") or {}).get("content") for choice in data.get("choices", [])
+        (choice.get("delta") or {}).get("content")
+        for choice in action_choices(data.get("choices", []))
     )
 
 
@@ -65,7 +71,7 @@ def finished(lines: list[str]) -> bool:
     reasons = [
         choice.get("finish_reason")
         for data in chunks
-        for choice in data.get("choices", [])
+        for choice in action_choices(data.get("choices", []))
     ]
     return reasons[-1:] == ["stop"] and not any(data.get("error") for data in chunks)
 
@@ -81,12 +87,22 @@ class DraftReply:
         self.writing: asyncio.Task[None] | None = None
         self.has_text = asyncio.Event()
         self.has_news = asyncio.Event()
+        self.outcome: str | None = None
+        self.origin = "post_action"
+        self.report: Callable[..., None] = lambda state, reason=None: None
+
+    def finish(self, state: str, reason: str | None = None) -> None:
+        if self.outcome is None:
+            self.outcome = state
+            self.report(state, reason)
 
     def add(self, line: str) -> None:
         self.lines.append(line)
         self.has_news.set()
         if not self.has_text.is_set() and carries_text(line):
             self.has_text.set()
+            if self.origin == "post_action":
+                self.report("first_text")
         else:
             pass
 
@@ -138,18 +154,44 @@ class FramePrefill:
     frames_at_s = PREFILL_AT_S
     waits_for_still_page = False
 
-    def warm(self, body: dict, *, retry_until: float | None = None) -> None:
+    def warm(
+        self,
+        body: dict,
+        *,
+        retry_until: float | None = None,
+        origin: str = "post_action",
+    ) -> None:
         """Sends a request early, in place of the one before it, whose screen has changed since."""
         key = request_key(body)
-        if key in self.inflight or key in self.warmed:
+        if key in self.inflight or key in self.replies or key in self.warmed:
             return
         else:
             # The server would count the request that this one replaces as load.
             is_replacing = any(reply.is_sent for reply in self.replies.values())
             self.close()
         reply = self.replies[key] = DraftReply()
+        reply.origin = origin
+
+        def report(state: str, reason: str | None = None) -> None:
+            asyncio.create_task(
+                self.emit(
+                    {
+                        "type": "draft_timing",
+                        "state": state,
+                        "origin": origin,
+                        "request_key": key.hex(),
+                        "reason": reason,
+                    }
+                )
+            )
+
+        reply.report = report
+        if self.drafts or origin == "listen_prefill":
+            report("scheduled")
         reply.writing = self.inflight[key] = asyncio.create_task(
-            self.send(key, body, reply, is_replacing, retry_until=retry_until)
+            self.send(
+                key, body, reply, is_replacing, retry_until=retry_until, origin=origin
+            )
         )
 
     async def busy(self) -> bool:
@@ -192,6 +234,7 @@ class FramePrefill:
         is_replacing: bool,
         *,
         retry_until: float | None = None,
+        origin: str = "post_action",
     ) -> None:
         try:
             # Note (Jiaxin Deng): on a shared server a prefill delays the steps of every session more than it saves.
@@ -220,31 +263,75 @@ class FramePrefill:
                     return
             else:
                 pass
-            draft.is_sent = True
-            self.sent += 1
             # Streamed, so closing the connection aborts a cancelled prefill on the server.
             async with (
                 screen_upload(self.emit),
-                self.client.stream(
+                (
+                    model_call(
+                        ("draft" if origin == "post_action" else origin)
+                        if self.drafts
+                        else "listen_prefill"
+                    )
+                    if self.drafts or origin == "listen_prefill"
+                    else nullcontext()
+                ) as call_id,
+            ):
+                draft.is_sent = True
+                self.sent += 1
+                if self.drafts or origin == "listen_prefill":
+                    draft.report("sent")
+                async with self.client.stream(
                     "POST",
                     f"{self.base_url}/chat/completions",
-                    json=body if self.drafts else {**body, "max_tokens": 1},
+                    json=(
+                        with_call_id(
+                            body if self.drafts else {**body, "max_tokens": 1},
+                            call_id,
+                            self.base_url,
+                        )
+                        if call_id is not None
+                        else {**body, "max_tokens": 1}
+                    ),
                     headers=executor_headers(self.key_variable),
-                ) as reply,
-            ):
-                reply.raise_for_status()
-                async for raw in sse_lines(reply):
-                    draft.add(raw)
+                ) as reply:
+                    reply.raise_for_status()
+                    async for raw in sse_lines(reply):
+                        draft.add(raw)
+                        timing = MODEL_TIMING.get()
+                        if timing is not None and carries_text(raw):
+                            timing.text_received()
+                        payload = sse_payload(raw)
+                        if call_id is not None and payload.startswith("{"):
+                            timing = MODEL_TIMING.get()
+                            usage = json.loads(payload).get("usage")
+                            if timing is not None and usage:
+                                timing.usage = usage
             self.warmed.append(key)
+            if self.drafts and origin == "post_action":
+                draft.report("completed")
         except httpx.HTTPError as error:
             draft.error = error
         finally:
             draft.end()
+            if origin == "listen_prefill":
+                draft.finish(
+                    "cancelled"
+                    if asyncio.current_task().cancelling()
+                    else (
+                        "discarded" if draft.error or not draft.is_sent else "completed"
+                    )
+                )
             # Note (Jiaxin Deng): the server also sends [DONE] after an error or an abort.
             if self.replies.get(key) is draft and not (
                 self.drafts and finished(draft.lines)
             ):
                 self.replies.pop(key)
+                if self.drafts:
+                    draft.finish(
+                        "cancelled"
+                        if asyncio.current_task().cancelling()
+                        else "discarded"
+                    )
             else:
                 pass
             if self.inflight.get(key) is asyncio.current_task():
@@ -252,23 +339,51 @@ class FramePrefill:
             else:
                 pass
 
-    async def claim(self, body: dict) -> bool:
+    async def claim(self, body: dict, *, wait_for_text: bool = True) -> bool:
         """Called before a step sends body: waits for the first text of its own draft and cancels the rest, which nobody will read."""
         key = request_key(body)
+        pending = self.replies.get(key)
+        if (
+            not wait_for_text
+            and pending is not None
+            and pending.origin == "post_action"
+            and not pending.is_sent
+        ):
+            pending.finish("cancelled", "admission_not_exercised")
+            self.close()
+            return False
         own = self.inflight.pop(key, None)
         draft = self.replies.get(key)
+        was_warmed = key in self.warmed
+        if draft is not None and (self.drafts or own is not None):
+            self.replies.pop(key)
         self.close()
+        if draft is not None and self.drafts:
+            self.replies[key] = draft
         if own is None or draft is None:
-            return key in self.warmed
+            return was_warmed or (draft is not None and self.drafts)
         else:
             self.inflight[key] = own
-        await draft.has_text.wait()
+            self.replies[key] = draft
+        if wait_for_text:
+            await draft.has_text.wait()
         return key in self.warmed or key in self.replies
 
     def take(self, body: dict) -> DraftReply | None:
         """The reply to exactly this request, which may still be coming, or None; the others are dropped."""
         replies, self.replies = self.replies, {}
         reply = replies.get(request_key(body))
+        if self.drafts:
+            for key, other in replies.items():
+                if other is not reply:
+                    other.finish(
+                        "cancelled" if not other.is_ended else "discarded",
+                        "request_mismatch",
+                    )
+                    if task := self.inflight.pop(key, None):
+                        task.cancel()
+            if reply is not None and reply.is_sent:
+                reply.finish("adopted")
         if reply is None:
             self.close()
         else:
@@ -276,6 +391,9 @@ class FramePrefill:
         return reply
 
     def close(self) -> None:
+        for draft in self.replies.values():
+            if self.drafts or draft.origin == "listen_prefill":
+                draft.finish("discarded" if draft.is_ended else "cancelled")
         for frame_key, task in self.inflight.items():
             task.cancel()
             # Note (Yanyadua): cancellation before the first turn skips the finally block in send.
@@ -285,6 +403,9 @@ class FramePrefill:
             else:
                 pass
         self.inflight.clear()
+        self.replies.clear()
+        if self.drafts:
+            self.warmed.clear()
 
 
 class HostedDraft(FramePrefill):

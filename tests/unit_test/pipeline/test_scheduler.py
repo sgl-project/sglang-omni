@@ -27,7 +27,9 @@ import pytest
 import sglang.srt.managers.scheduler as sglang_scheduler_module
 import sglang.srt.managers.scheduler_components.batch_result_processor as batch_result_processor_module
 import sglang.srt.managers.scheduler_components.request_retirer as request_retirer_module
+import sglang.srt.observability.metrics_collector as metrics_collector_module
 import torch
+from prometheus_client import CollectorRegistry, Histogram
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.environ import envs
 from sglang.srt.managers.io_struct import AbortReq
@@ -677,6 +679,43 @@ def test_event_loops_run_without_autograd(loop_name: str) -> None:
 
     assert grad_modes == [False]
     assert torch.is_grad_enabled()
+
+
+@pytest.mark.parametrize("loop_name", ["event_loop_normal", "event_loop_async_decode"])
+def test_event_loops_release_synchronous_result_before_idle(loop_name: str) -> None:
+    """The last synchronous step kept its reporting tokens alive while the scheduler waited."""
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.running = True
+    scheduler.pause_state = PauseState()
+    scheduler.enable_overlap = False
+    scheduler.async_pending = None
+    scheduler.async_prefill = False
+    scheduler.model_runner = None
+    scheduler.process_admin_requests = lambda: None
+    scheduler.drain_ready_requests = lambda: None
+    scheduler.self_check_during_idle = lambda: None
+    scheduler.self_check_during_busy = lambda: None
+    request = multimodal_prefill_request("release", [1])
+    prefill = ScheduleBatch(reqs=[request], forward_mode=ForwardMode.EXTEND)
+    scheduler.get_next_batch_to_run = iter([prefill, None]).__next__
+    scheduler.run_batch = lambda batch: scheduler.make_batch_result(
+        ModelRunnerOutput(outputs={}, next_token_ids=torch.tensor([7]))
+    )
+    consumed_tokens: list[weakref.ReferenceType[torch.Tensor]] = []
+
+    def consume(batch: ScheduleBatch, result: GenerationBatchResult) -> None:
+        assert batch is prefill
+        assert result.next_token_ids.item() == 7
+        consumed_tokens.append(weakref.ref(result.next_token_ids))
+
+    def idle() -> None:
+        assert len(consumed_tokens) == 1
+        assert consumed_tokens[0]() is None
+        scheduler.running = False
+
+    scheduler.process_batch_result = consume
+    scheduler.sleep_during_idle = idle
+    getattr(scheduler, loop_name)()
 
 
 def test_normal_event_loop_uses_request_build_aware_idle_sleep(monkeypatch) -> None:
@@ -1411,6 +1450,67 @@ def admission_req(rid: str, token_ids: list[int]) -> SimpleNamespace:
     )
 
 
+def test_single_row_request_records_phase_latencies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed single-row prefill exports processing and forward latencies."""
+    scheduler, _, _ = enqueue_limit_scheduler(monkeypatch)
+    registry = CollectorRegistry()
+    collector_type = metrics_collector_module.SchedulerMetricsCollector
+    collector = collector_type.__new__(collector_type)
+    collector.labels = {"omni_stage": "asr"}
+    collector.queue_time = Histogram(
+        "sglang:queue_time_seconds",
+        "Waiting time",
+        labelnames=("omni_stage",),
+        registry=registry,
+    )
+    collector.per_stage_req_latency_seconds = Histogram(
+        "sglang:per_stage_req_latency_seconds",
+        "Request phase latency",
+        labelnames=("omni_stage", "stage"),
+        registry=registry,
+    )
+    scheduler.metrics_collector = collector
+    payload = StagePayload(
+        request_id="asr-request", request=OmniRequest(inputs={}), data={}
+    )
+    request = Req(
+        rid=payload.request_id,
+        origin_input_text="",
+        origin_input_ids=[1, 2],
+        sampling_params=SamplingParams(max_new_tokens=3),
+        vocab_size=128,
+    )
+    request_data = SGLangARRequestData(req=request, enforce_request_limits=False)
+    time_stats = request.time_stats
+    received_seconds = time_stats.scheduler_recv_time
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "perf_counter", lambda: received_seconds + 0.001)
+        scheduler.enqueue_built_request(payload, False, request_data)
+    assert list(scheduler.waiting_queue) == [request]
+    time_stats.set_forward_entry_time(received_seconds + 0.003)
+    time_stats.set_prefill_finished_time(received_seconds + 0.009)
+
+    assert (
+        registry.get_sample_value(
+            "sglang:per_stage_req_latency_seconds_count",
+            {"omni_stage": "asr", "stage": "request_process"},
+        )
+        == 1
+    )
+    assert (
+        registry.get_sample_value(
+            "sglang:per_stage_req_latency_seconds_count",
+            {"omni_stage": "asr", "stage": "prefill_forward"},
+        )
+        == 1
+    )
+    assert registry.get_sample_value(
+        "sglang:queue_time_seconds_sum", {"omni_stage": "asr"}
+    ) == pytest.approx(0.002)
+
+
 def test_enqueue_built_request_honors_max_queued_requests(monkeypatch) -> None:
     scheduler, events, aborts = enqueue_limit_scheduler(monkeypatch)
 
@@ -1980,6 +2080,54 @@ def test_omni_scheduler_custom_runner_stamps_upstream_launch_metadata() -> None:
     assert async_batch.after_idle_gap is False
     assert scheduler.processed_tokens_counter == 7
     assert async_batch.reqs[0].inflight_steps == 1
+
+
+@pytest.mark.parametrize(
+    ("forward_mode", "streamed"),
+    [(ForwardMode.EXTEND, ["req-new"]), (ForwardMode.DECODE, [])],
+)
+def test_a_launched_prefill_streams_what_needs_no_host_read(
+    forward_mode: ForwardMode, streamed: list[str]
+) -> None:
+    class FakeModelRunner:
+        def execute_launch(self, sched_output):
+            return SimpleNamespace()
+
+        def requests_streaming_at_launch(self, sched_output):
+            return sched_output.requests[:1]
+
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.model_runner = FakeModelRunner()
+    scheduler.outbox = Queue()
+    scheduler.aborted_request_ids = set()
+    scheduler.first_emit_done = set()
+    scheduler.session_bridge = None
+    scheduler.stream_output_builder = lambda rid, data, output: [
+        SimpleNamespace(request_id=rid, type="stream")
+    ]
+    scheduler.prefill_start_done = set()
+    scheduler.forward_ct = 0
+    scheduler._sched_idled = False  # noqa: leading-underscore  # production name
+    scheduler.processed_tokens_counter = 0
+    bind_step_launch(scheduler)
+    batch = launchable_batch(
+        reqs=[
+            SimpleNamespace(
+                rid=rid, omni_data=SimpleNamespace(req=object()), inflight_steps=0
+            )
+            for rid in ("req-new", "req-running")
+        ],
+        is_prefill_only=False,
+        is_extend_in_batch=False,
+        extend_num_tokens=5,
+        spec_algorithm=SpeculativeAlgorithm.NONE,
+        forward_mode=forward_mode,
+        chunked_req=None,
+    )
+
+    scheduler.run_batch_launch(batch)
+
+    assert [message.request_id for message in scheduler.outbox.queue] == streamed
 
 
 def test_a_failed_lookahead_step_leaves_no_step_in_flight() -> None:
@@ -5790,7 +5938,8 @@ def test_an_abort_cancels_a_queued_early_request_build(monkeypatch) -> None:
 def allow_weight_updates(scheduler: OmniScheduler, update_weights_from_disk) -> None:
     scheduler.tp_size = 1
     scheduler.model_worker = SimpleNamespace(
-        update_weights_from_disk=update_weights_from_disk
+        weight_update_blocked_reason=lambda: None,
+        update_weights_from_disk=update_weights_from_disk,
     )
     scheduler.admin_lock = threading.Lock()
     scheduler.session_bridge = None
@@ -6576,6 +6725,55 @@ def test_spec_overlap_orders_launch_consumption_and_shared_reads(
     assert events == expected
     assert not scheduler.result_queue
     assert shared_reader.shared_read_done_event is None
+
+
+@pytest.mark.parametrize(
+    "early_prefill, drain_minimum",
+    [(False, 1), (True, 1), (False, 2)],
+    ids=["overlap", "early-prefill", "drain-small-prefill"],
+)
+def test_spec_overlap_releases_consumed_batches_before_idle(
+    monkeypatch: pytest.MonkeyPatch,
+    spec_overlap_scheduler: OmniScheduler,
+    early_prefill: bool,
+    drain_minimum: int,
+) -> None:
+    """Consumed prefill and synchronous decode snapshots and results stayed live while idle."""
+    monkeypatch.setenv("SGLANG_DISABLE_OVERLAP_AFTER_PREFILL", str(int(early_prefill)))
+    scheduler = spec_overlap_scheduler
+    scheduler.prefill_drain_below_batch_size = drain_minimum
+    scheduler.async_decode_min_batch_size = 2
+    request = multimodal_prefill_request("release", [1])
+    batches = [
+        ScheduleBatch(
+            reqs=[request],
+            forward_mode=mode,
+            spec_algorithm=SpeculativeAlgorithm.DFLASH,
+            forward_iter=index,
+        )
+        for index, mode in enumerate([ForwardMode.EXTEND, ForwardMode.DECODE])
+    ]
+    snapshots: list[weakref.ReferenceType[ScheduleBatch]] = []
+    results: list[weakref.ReferenceType[GenerationBatchResult]] = []
+
+    def consume(batch: ScheduleBatch, result: GenerationBatchResult) -> None:
+        assert result.next_token_ids.item() == batch.forward_iter == len(results)
+        snapshots.append(weakref.ref(batch))
+        results.append(weakref.ref(result))
+
+    def idle() -> None:
+        assert len(results) == 2
+        assert all(snapshot() is None for snapshot in snapshots)
+        assert all(result() is None for result in results)
+        scheduler.running = False
+
+    scheduler.get_next_batch_to_run = iter([*batches, None]).__next__
+    scheduler.run_batch = lambda batch: GenerationBatchResult(
+        next_token_ids=torch.tensor([batch.forward_iter])
+    )
+    scheduler.process_batch_result = consume
+    scheduler.sleep_during_idle = idle
+    scheduler.event_loop_spec_overlap()
 
 
 @pytest.mark.parametrize(
