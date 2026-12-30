@@ -196,6 +196,7 @@ override-dependencies = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 markers = [
+    "docs_review_exhaustive: exhaustive docs review scoring checks with synthetic findings",
     "benchmark: performance benchmark tests (may require GPU and long runtime)",
     "tts_stage(name): select an in-file TTS benchmark CI stage",
     "accelerator: requires accelerator hardware",
