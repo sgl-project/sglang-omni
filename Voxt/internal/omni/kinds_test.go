@@ -343,7 +343,7 @@ func TestMossDiarize(t *testing.T) {
 		t.Fatalf("segments %+v", res.Segments)
 	}
 	finals := f.records("final")
-	if len(finals) != 1 || finals[0].Samples != 65*16000 || finals[0].Fields["prompt"] != "the instruction Hotwords: Zephyria" || finals[0].Fields["independent_chunks"] != "" || finals[0].Fields["language"] != "en" {
+	if len(finals) != 1 || finals[0].Samples != 65*16000 || finals[0].Fields["prompt"] != "the instruction Hotwords: Zephyria" || finals[0].Fields["independent_chunks"] != "" || finals[0].Fields["prime_plain_text"] != "" || finals[0].Fields["language"] != "en" {
 		t.Errorf("finals %+v", finals)
 	}
 }
@@ -372,7 +372,7 @@ func TestMossLongAudioPrompt(t *testing.T) {
 		}
 	}
 	finals := f.records("final")
-	if len(finals) != 2 || finals[0].Fields["prompt"] != mossPlain+" Hotwords: Zephyria" || finals[1].Fields["prompt"] != mossDiarizePrompt+" Hotwords: Zephyria" {
+	if len(finals) != 2 || finals[0].Fields["prompt"] != mossPlain+" Hotwords: Zephyria" || finals[0].Fields["prime_plain_text"] != "true" || finals[1].Fields["prompt"] != mossDiarizePrompt+" Hotwords: Zephyria" || finals[1].Fields["prime_plain_text"] != "" {
 		t.Errorf("finals %+v", finals)
 	}
 }
@@ -412,7 +412,7 @@ func TestWithInstruction(t *testing.T) {
 	if _, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: tone(time.Second, 0.3), Format: "pcm", SampleRate: 16000}); err != nil {
 		t.Fatal(err)
 	}
-	if finals := f.records("final"); len(finals) != 1 || finals[0].Fields["prompt"] != "another task" {
+	if finals := f.records("final"); len(finals) != 1 || finals[0].Fields["prompt"] != "another task" || finals[0].Fields["prime_plain_text"] != "" {
 		t.Errorf("finals %+v", finals)
 	}
 	if got := again(ASRMoss).ASR.Instruction; !strings.Contains(got, "plain text") {

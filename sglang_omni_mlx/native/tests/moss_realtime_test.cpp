@@ -546,6 +546,46 @@ void TestTimingLines() {
   std::cout << "TestTimingLines ok\n";
 }
 
+void TestSessionUpdatePrimePlainText() {
+  VirtualClock clock;
+  omni_server::TranscriptionWorker worker([] {}, [] {});
+  std::mutex options_mutex;
+  std::vector<bool> seen_prime_flags;
+  const auto transcribe = [&](const std::vector<float> &,
+                              const moss::MossOptions &options,
+                              const std::atomic<bool> &) {
+    {
+      std::lock_guard<std::mutex> lock(options_mutex);
+      seen_prime_flags.push_back(options.prime_plain_text);
+    }
+    omni_common::TranscriptionResult result;
+    result.text = "text";
+    return result;
+  };
+  for (const bool enable_prime : {false, true}) {
+    seen_prime_flags.clear();
+    Events events;
+    const auto session = std::make_shared<moss::MossRealtimeSession>(
+        worker, transcribe, events.Sender(), [&clock] { return clock.Now(); });
+    session->Handle({{"type", "session.update"},
+                     {"session", {{"prime_plain_text", enable_prime}}}});
+    session->Handle(AppendMessage(kGateSamples));
+    std::atomic<bool> done{false};
+    std::thread stop_thread([&] {
+      session->Handle({{"type", "transcription.done"}});
+      done.store(true);
+    });
+    DriveToDone(clock, done);
+    stop_thread.join();
+    Require(!seen_prime_flags.empty(), "session must decode at least once");
+    for (const bool flag : seen_prime_flags) {
+      Require(flag == enable_prime,
+              "decoded windows must carry session.update's prime_plain_text");
+    }
+  }
+  std::cout << "TestSessionUpdatePrimePlainText ok\n";
+}
+
 } // namespace
 
 // A silent track with a few notification chimes came back as tags counting
@@ -572,6 +612,7 @@ int main() {
     TestShortStopDropsCancelledPreviewResult();
     TestFullWindowDropsCancelledPreviewResult();
     TestTimingLines();
+    TestSessionUpdatePrimePlainText();
   } catch (const std::exception &error) {
     std::cerr << "moss_realtime_test failed: " << error.what() << "\n";
     return 1;

@@ -46,6 +46,9 @@ struct MossOptions {
   // Realtime: decode the samples as one window that starts this far into the
   // session, without chunking or padding.
   std::optional<double> window_offset_seconds;
+  // Prefills [S01] to reduce unwanted translation of short Mandarin and
+  // mixed Mandarin-English dictation, paired with tag-aware guess encoding.
+  bool prime_plain_text = false;
 };
 
 // One request of a batch: its audio, options and cancel flag.
@@ -79,7 +82,8 @@ public:
                      const std::optional<std::string> &prompt,
                      const std::atomic<bool> &cancel) const;
   std::vector<int> PromptIds(int audio_token_count,
-                             const std::optional<std::string> &prompt) const;
+                             const std::optional<std::string> &prompt,
+                             bool prime_plain_text = false) const;
   // Whether the request can decode together with others: one chunk, without
   // a guessed text, which a request keeps by decoding alone.
   bool CanBatch(const std::vector<float> &samples,
@@ -180,6 +184,7 @@ private:
   // Written by PrefillWindow and taken by EncodePrompt, both on the worker's
   // one thread.
   mutable std::optional<PrefilledWindow> prefilled_window_;
+  int speaker_tag_open_id_ = -1;
 };
 
 // One request the worker may decode together with others. Called alone it
@@ -203,6 +208,11 @@ omni_server::BatchRunner BatchableTranscriptionRunner();
 // Throws std::invalid_argument for a prompt with more than one audio
 // placeholder, so the server can reject it before decoding.
 void ValidatePrompt(const std::optional<std::string> &prompt);
+
+// Splits guessed text for a speaker-prefixed plain-text prompt around [S<digit>
+// boundaries (with a leading space for ASCII starts) so re-encoding emits
+// MOSS's native [S token id rather than BPE-merged punctuation+bracket pairs.
+std::vector<std::string> SplitPlainTextGuessPieces(std::string_view text);
 
 // Whether text holds timestamp and speaker tags alone, whole or cut: the
 // decoder counting them up over sound that is not speech.

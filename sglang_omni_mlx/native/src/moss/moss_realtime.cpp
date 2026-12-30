@@ -58,9 +58,14 @@ void MossRealtimeSession::UpdateSession(const nlohmann::json &session) {
     SendError("invalid_request_error", "invalid_prompt", error.what());
     return;
   }
+  const nlohmann::json prime_value =
+      session.value("prime_plain_text", nlohmann::json());
+  const bool prime_plain_text =
+      prime_value.is_boolean() && prime_value.get<bool>();
   {
     std::lock_guard<std::mutex> lock(mutex_);
     prompt_ = prompt;
+    prime_plain_text_ = prime_plain_text;
   }
   Send({{"type", "transcription_session.updated"}});
 }
@@ -103,6 +108,7 @@ omni_server::Transcription MossRealtimeSession::TranscriptionOf(
                                             : kPreviewTokensPerSecond)));
   MossOptions options;
   options.prompt = prompt_;
+  options.prime_plain_text = prime_plain_text_;
   options.window_offset_seconds =
       static_cast<double>(decode->start_sample) / kSampleRate;
   // Note (Dayuxiaoshui): Voxt's Swift session always applied both stops.

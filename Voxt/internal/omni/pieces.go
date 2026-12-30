@@ -135,7 +135,8 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 		} else if sent, ok := s.a.speechOnly(s.ctx, piece); ok {
 			padded := padPiece(sent, &t)
 			req := finalRequest{pcm: padded, language: language, context: s.a.contextFor(b.context, padded),
-				maxTokens: t.tokenBudget(asr.Duration(sent, sampleRate)), layout: t.AudioLayout, independentChunks: s.a.wantsPlainText()}
+				maxTokens: t.tokenBudget(asr.Duration(sent, sampleRate)), layout: t.AudioLayout,
+				independentChunks: s.a.wantsPlainText(), primePlainText: s.a.primePlainText(padded)}
 			r, err = transcribe(s.ctx, s.l, req, s.a.rt.cfg.StallTimeout)
 			if err == nil {
 				r.text = s.a.trimEcho(s.ctx, s.l, req, s.a.plainText(r.text), r.length, b.terms)

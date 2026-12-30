@@ -53,6 +53,7 @@ private:
   TranscribeFn transcribe_;
   ClockFn clock_;
   std::optional<std::string> prompt_;
+  bool prime_plain_text_ = false;
   // When the last preview or full window's final started.
   std::optional<std::chrono::steady_clock::time_point> last_decode_time_;
   std::vector<std::string> committed_texts_;

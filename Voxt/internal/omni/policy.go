@@ -275,6 +275,14 @@ func (a *ASR) contextFor(context string, pcm []byte) string {
 	return mossDiarizePrompt + strings.TrimPrefix(context, mossPlain)
 }
 
+// primePlainText says whether a Final request of pcm uses MOSS's speaker-prefix
+// priming: short plain-text requests (<= 30 s) only. Longer audio uses
+// mossDiarizePrompt (contextFor), and diarization or custom instructions do not
+// prime.
+func (a *ASR) primePlainText(pcm []byte) bool {
+	return a.wantsPlainText() && len(pcm) <= mossWindowBytes
+}
+
 // mossCut is a tag the token budget or the loop stop ended before its bracket
 // closed.
 var mossCut = regexp.MustCompile(`\[[S\d.,]*$`)

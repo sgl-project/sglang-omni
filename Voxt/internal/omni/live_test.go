@@ -277,6 +277,35 @@ func TestMossFinalGuess(t *testing.T) {
 	}
 }
 
+// TestMossFinalGuessKeepsTags: MOSS partials are stripped for display while
+// guessed_text keeps the preview's tags so the Final pass can verify them.
+func TestMossFinalGuessKeepsTags(t *testing.T) {
+	f := newFake(t, omnitest.Opts{LiveMarkup: true}, withServers(t, "moss_transcribe_diarize_server"))
+	st, err := f.asr(t, ASRMoss).Open(context.Background(), asr.StreamRequest{SampleRate: 16000, Lang: "zh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Send(tone(500*time.Millisecond, 0.3)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-st.Events():
+		if strings.ContainsAny(ev.Text, "[]") {
+			t.Fatalf("partial %q must strip MOSS tags", ev.Text)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no partial")
+	}
+	if err := st.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, st)
+	finals := f.records("final")
+	if len(finals) != 1 || !strings.Contains(finals[0].Fields["guessed_text"], "[") {
+		t.Errorf("finals %+v, want unstripped tags in guessed_text", finals)
+	}
+}
+
 // TestLiveResult: with LiveResult the live socket's whole text is the
 // result and no Final runs: the second pass over the whole recording made
 // every dictation wait (#3644 FB7). When the socket ends without the text,

@@ -191,6 +191,7 @@ func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text str
 	}
 	plainReq := req
 	plainReq.context = ""
+	plainReq.primePlainText = false
 	plainReq.known.guessAutoLanguage = false
 	plain, err := transcribe(ctx, l, plainReq, a.rt.cfg.StallTimeout)
 	noSpeechChecked, silent := false, false

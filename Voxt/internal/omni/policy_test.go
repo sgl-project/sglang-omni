@@ -217,6 +217,18 @@ func TestPlainText(t *testing.T) {
 	if got := (&ASR{spec: again(ASRAccurate)}).plainText(raw); got != raw {
 		t.Errorf("another model's text changed: %q", got)
 	}
+	if !moss.primePlainText(make([]byte, mossWindowBytes)) {
+		t.Errorf("short plain-text MOSS request must enable prime_plain_text")
+	}
+	if moss.primePlainText(make([]byte, mossWindowBytes+2)) {
+		t.Errorf("MOSS request over 30 s must not enable prime_plain_text")
+	}
+	if moss.WithInstruction("").primePlainText(make([]byte, 16000)) {
+		t.Errorf("MOSS diarization must not enable prime_plain_text")
+	}
+	if (&ASR{spec: again(ASRAccurate)}).primePlainText(make([]byte, 16000)) {
+		t.Errorf("non-MOSS model must not enable prime_plain_text")
+	}
 }
 
 func TestAssembler(t *testing.T) {

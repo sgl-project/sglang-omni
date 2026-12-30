@@ -364,7 +364,7 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 		}
 		req := finalRequest{pcm: chunkPCM, language: language, context: a.contextFor(b.context, chunkPCM),
 			maxTokens: t.tokenBudget(asr.Duration(chunkPCM, sampleRate)), layout: t.AudioLayout, known: start,
-			preview: start.early, independentChunks: a.wantsPlainText()}
+			preview: start.early, independentChunks: a.wantsPlainText(), primePlainText: a.primePlainText(chunkPCM)}
 		r, err := transcribeTimed(ctx, l, req, a.rt.cfg.StallTimeout, requestID)
 		if err != nil {
 			return "", "", err

@@ -92,5 +92,18 @@ int main() {
   Require(moss::OffsetTimestampTags("[0.50][S01]see [1] and [2,25]", 60.0) ==
               "[60.50][S01]see [1] and [62.25]",
           "a chunk's offset moves its timestamps, not a bare reference");
+
+  Require(moss::SplitPlainTextGuessPieces("I am here,[S01] said he.") ==
+              std::vector<std::string>{" I am here,", "[S", "01] said he."},
+          "ASCII starts gain a leading space and [S01] splits cleanly");
+  Require(moss::SplitPlainTextGuessPieces("这里。 [S02]You?") ==
+              std::vector<std::string>{"这里。 ", "[S", "02]You?"},
+          "CJK starts keep no leading space and [S02] splits cleanly");
+  Require(moss::SplitPlainTextGuessPieces("see [Speaker]") ==
+              std::vector<std::string>{" see [S", "peaker]"},
+          "non-digit [S text is not split as a speaker tag");
+  Require(moss::SplitPlainTextGuessPieces("[S01]Hello") ==
+              std::vector<std::string>{"[S", "01]Hello"},
+          "text starting with a bracket gains no leading space");
   return 0;
 }

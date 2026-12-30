@@ -306,6 +306,9 @@ func realtime(o Opts, w http.ResponseWriter, r *http.Request) {
 					fields[k] = v
 				}
 			}
+			if v, ok := ev.Session["prime_plain_text"].(bool); ok && v {
+				fields["prime_plain_text"] = "true"
+			}
 			send(map[string]any{"type": "transcription_session.updated", "session_id": "fake-session"})
 			stalled = o.LiveStall
 		case "input_audio_buffer.append":

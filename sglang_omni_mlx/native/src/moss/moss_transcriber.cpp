@@ -39,6 +39,7 @@ namespace {
 constexpr const char *kAudioPad = "<|audio_pad|>";
 constexpr const char *kAudioStart = "<|audio_start|>";
 constexpr const char *kAudioEnd = "<|audio_end|>";
+constexpr const char *kPlainSpeakerPrefix = "[S01]";
 constexpr const char *kDefaultPrompt =
     "Transcribe the audio into text. Start each segment with the start "
     "timestamp and speaker label ([S01], [S02], [S03], ...), write the "
@@ -294,6 +295,42 @@ MossTranscriber::MossTranscriber(const std::filesystem::path &model_directory,
         processor.value("enable_time_marker", enable_time_marker_);
   } else {
   }
+  const std::vector<int> speaker_open_ids = tokenizer_.Encode("[S");
+  if (speaker_open_ids.size() == 1) {
+    speaker_tag_open_id_ = speaker_open_ids[0];
+  } else {
+  }
+}
+
+std::vector<std::string> SplitPlainTextGuessPieces(std::string_view text) {
+  std::string normalized(text);
+  if (!normalized.empty() && static_cast<unsigned char>(normalized[0]) < 0x80 &&
+      normalized[0] != ' ' && normalized[0] != '[') {
+    normalized.insert(normalized.begin(), ' ');
+  } else {
+  }
+  std::vector<std::string> pieces;
+  size_t pos = 0;
+  while (pos < normalized.size()) {
+    const size_t hit = normalized.find("[S", pos);
+    if (hit == std::string::npos) {
+      pieces.push_back(normalized.substr(pos));
+      break;
+    } else if (hit + 2 < normalized.size() &&
+               std::isdigit(static_cast<unsigned char>(normalized[hit + 2])) !=
+                   0) {
+      if (hit > pos) {
+        pieces.push_back(normalized.substr(pos, hit - pos));
+      } else {
+      }
+      pieces.push_back("[S");
+      pos = hit + 2;
+    } else {
+      pieces.push_back(normalized.substr(pos, hit + 2 - pos));
+      pos = hit + 2;
+    }
+  }
+  return pieces;
 }
 
 std::vector<int> MossTranscriber::AudioSpanIds(int audio_token_count) const {
@@ -352,7 +389,8 @@ void MossTranscriber::WarmKernels() const {
 
 std::vector<int>
 MossTranscriber::PromptIds(int audio_token_count,
-                           const std::optional<std::string> &prompt) const {
+                           const std::optional<std::string> &prompt,
+                           bool prime_plain_text) const {
   ValidatePrompt(prompt);
   const std::string instruction =
       StripUnicodeWhitespace(prompt.value_or("")).empty()
@@ -364,7 +402,9 @@ MossTranscriber::PromptIds(int audio_token_count,
           : "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n"
             "<|im_start|>user\n" +
                 std::string(kAudioStart) + kAudioPad + kAudioEnd + "\n" +
-                instruction + "<|im_end|>\n<|im_start|>assistant\n";
+                instruction + "<|im_end|>\n<|im_start|>assistant\n" +
+                (prime_plain_text ? std::string(kPlainSpeakerPrefix)
+                                  : std::string());
   const size_t pad = rendered.find(kAudioPad);
   const std::string after =
       rendered.substr(pad + std::string(kAudioPad).size());
@@ -476,8 +516,9 @@ MossTranscriber::PromptEmbeddings(std::span<const float> samples,
 MossTranscriber::ChunkPrompt
 MossTranscriber::EncodePrompt(const std::vector<float> &samples,
                               const MossOptions &options) const {
-  const std::vector<int> prompt_ids = PromptIds(
-      AudioTokenCount(static_cast<int>(samples.size())), options.prompt);
+  const std::vector<int> prompt_ids =
+      PromptIds(AudioTokenCount(static_cast<int>(samples.size())),
+                options.prompt, options.prime_plain_text);
   const auto begins_with = [](const auto &whole, const auto &beginning) {
     return beginning.size() <= whole.size() &&
            std::equal(beginning.begin(), beginning.end(), whole.begin());
@@ -664,7 +705,21 @@ MossTranscriber::TranscribeChunk(const std::vector<float> &samples,
   };
   DraftStatistics draft_statistics;
   if (draft_.has_value()) {
-    std::vector<int> guessed_ids = tokenizer_.Encode(options.guessed_text);
+    std::vector<int> guessed_ids;
+    if (options.prime_plain_text && speaker_tag_open_id_ >= 0 &&
+        !options.guessed_text.empty()) {
+      for (const std::string &piece :
+           SplitPlainTextGuessPieces(options.guessed_text)) {
+        if (piece == "[S") {
+          guessed_ids.push_back(speaker_tag_open_id_);
+        } else {
+          const std::vector<int> ids = tokenizer_.Encode(piece);
+          guessed_ids.insert(guessed_ids.end(), ids.begin(), ids.end());
+        }
+      }
+    } else {
+      guessed_ids = tokenizer_.Encode(options.guessed_text);
+    }
     guessed_ids.resize(
         std::min(guessed_ids.size(), static_cast<size_t>(max_new_tokens)));
     draft_statistics = draft_->Decode(

@@ -15,7 +15,8 @@
 // audio likely holds, which only saves time), prefill_only (transcribe nothing;
 // the 30 s window the audio begins with is kept for the next request that
 // begins with it), preview (the request may be given up, and leaves that window
-// for the next one too), stream and include_generation_metadata.
+// for the next one too), prime_plain_text (prefills [S01] for short
+// plain-text dictation), stream and include_generation_metadata.
 #include <memory>
 #include <stdexcept>
 
@@ -70,6 +71,8 @@ public:
         asr_service::TextField(form, "guessed_text").value_or("");
     options.keeps_prefilled_window =
         omni_common::FormFlag(asr_service::TextField(form, "preview"));
+    options.prime_plain_text =
+        omni_common::FormFlag(asr_service::TextField(form, "prime_plain_text"));
     if (transcriber_.CanBatch(samples, options)) {
       return moss::BatchableTranscription{&transcriber_, std::move(samples),
                                           std::move(options)};
