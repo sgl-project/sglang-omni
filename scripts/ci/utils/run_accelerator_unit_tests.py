@@ -324,8 +324,16 @@ def execute_dual_gpu_run(
     runner_module: str | None,
     junit_directory: Path | None,
     extra_pytest_arguments: Sequence[str],
+    require_dual_gpu: bool = False,
 ) -> int:
     """Run two shards across visible GPUs and follow with multi_gpu tests."""
+    if len(gpu_identifiers) < 2 and require_dual_gpu:
+        print(
+            "Error: CI accelerator run requires at least 2 visible GPUs so "
+            f"multi_gpu tests are not silently skipped (visible={list(gpu_identifiers)!r}).",
+            file=sys.stderr,
+        )
+        return 2
     shared_claim_directory = claim_directory()
     full_cpuset = os.environ.get("OMNI_CI_CPUSET", "").strip()
     if len(gpu_identifiers) >= 2:
@@ -467,7 +475,19 @@ def parse_arguments(
         type=Path,
         default=None,
     )
+    parser.add_argument(
+        "--require-dual-gpu",
+        action="store_true",
+        help="Fail closed instead of falling back to single-GPU mode when fewer than two GPUs are visible.",
+    )
     return parser.parse_known_args(list(argv) if argv is not None else None)
+
+
+def _is_ci_environment() -> bool:
+    for variable_name in ("CI", "GITHUB_ACTIONS"):
+        if os.environ.get(variable_name, "").strip().lower() in ("1", "true", "yes"):
+            return True
+    return False
 
 
 def main() -> int:
@@ -482,6 +502,7 @@ def main() -> int:
         directory = Path(trace_root) / f"attempt-{int(attempt)}"
         directory.mkdir(parents=True)
         os.environ["OMNI_GPU_TRACE_DIR"] = str(directory)
+    require_dual_gpu = arguments.require_dual_gpu or _is_ci_environment()
     status = execute_dual_gpu_run(
         python_executable=python_executable,
         gpu_identifiers=gpu_identifiers,
@@ -489,6 +510,7 @@ def main() -> int:
         runner_module=arguments.runner_module,
         junit_directory=arguments.junit_directory,
         extra_pytest_arguments=extra_pytest_arguments,
+        require_dual_gpu=require_dual_gpu,
     )
     if trace_root and status == 0:
         with (Path(trace_root) / "completed").open("x") as stream:

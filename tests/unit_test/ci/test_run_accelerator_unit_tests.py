@@ -359,3 +359,71 @@ def test_execute_dual_gpu_run_contracts(
             pass
     else:
         assert not (records_directory / "multi_gpu.json").exists()
+
+
+@pytest.mark.parametrize("gpu_identifiers", [("0",), ()])
+def test_execute_dual_gpu_run_fails_closed_when_dual_gpu_required(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    gpu_identifiers: tuple[str, ...],
+) -> None:
+    overlay_directory = tmp_path / "overlay"
+    overlay_directory.mkdir()
+    records_directory = tmp_path / "records"
+    write_recording_runner_modules(
+        overlay_directory=overlay_directory,
+        records_directory=records_directory,
+        failing_partition_identifier=None,
+        multi_gpu_exit_code=0,
+    )
+    monkeypatch.setenv("PYTHONPATH", str(overlay_directory))
+    monkeypatch.setenv(CLAIM_DIR_ENV, str(tmp_path / "claims"))
+
+    return_code = execute_dual_gpu_run(
+        python_executable=sys.executable,
+        gpu_identifiers=list(gpu_identifiers),
+        partition_model_path=DEFAULT_PARTITION_MODEL_PATH,
+        runner_module=None,
+        junit_directory=None,
+        extra_pytest_arguments=[],
+        require_dual_gpu=True,
+    )
+
+    captured = capsys.readouterr()
+    assert return_code == 2
+    assert "requires at least 2 visible GPUs" in captured.err
+    assert not (records_directory / "shard_0.json").exists()
+    assert not (records_directory / "multi_gpu.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("env_overrides", "argv"),
+    [
+        ({"CI": "true"}, ["run_accelerator_unit_tests"]),
+        ({"GITHUB_ACTIONS": "true"}, ["run_accelerator_unit_tests"]),
+        ({}, ["run_accelerator_unit_tests", "--require-dual-gpu"]),
+    ],
+)
+def test_main_fails_closed_on_single_gpu_in_ci_or_with_flag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    env_overrides: dict[str, str],
+    argv: list[str],
+) -> None:
+    from scripts.ci.utils.run_accelerator_unit_tests import main
+
+    for key in ("CI", "GITHUB_ACTIONS", "OMNI_GPU_TRACE_ROOT"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env_overrides.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setenv(CLAIM_DIR_ENV, str(tmp_path / "claims"))
+    monkeypatch.setattr(sys, "argv", argv)
+
+    return_code = main()
+
+    captured = capsys.readouterr()
+    assert return_code == 2
+    assert "requires at least 2 visible GPUs" in captured.err
