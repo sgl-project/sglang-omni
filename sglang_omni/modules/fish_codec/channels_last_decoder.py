@@ -245,8 +245,9 @@ class ChannelsLastDecoder:
     def __init__(self, codec: DAC, *, dtype: torch.dtype) -> None:
         if triton is None:
             raise RuntimeError(
-                "the channels-last codec decoder needs Triton; set "
-                "stages.vocoder.factory.decode_dtype to float32 to decode without it"
+                "the channels-last codec decoder needs Triton; to decode without it, set "
+                "stages.vocoder.factory.decode_dtype to float32 for Drama 3 or "
+                "stages.vocoder.factory.window_cuda_graphs to false for S2-Pro"
             )
         else:
             pass

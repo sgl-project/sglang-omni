@@ -56,7 +56,7 @@ A streamed request decodes its audio in windows of codec frames (21.5 frames per
 
 To decode in float32 without these graphs, start the server with `--vocoder.factory.window_cuda_graphs false`. The first window then holds 40 frames and every later one 45, as on platforms other than CUDA: without the graphs, shorter windows cause gaps in playback under concurrent load.
 
-`stream_stride`, `stream_followup_stride_ramp` and `stream_followup_stride` under `--vocoder.factory` set the frame counts of the first window, the windows after it and all later ones.
+`stream_stride`, `stream_followup_stride_ramp` and `stream_followup_stride` under `--vocoder.factory` set the frame counts of the first window, the windows after it and all later ones, for example `--vocoder.factory.stream_followup_stride_ramp '[24, 32]'`.
 
 ### Async Decode
 

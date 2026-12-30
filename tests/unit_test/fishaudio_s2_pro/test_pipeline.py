@@ -23,6 +23,7 @@ from sglang.srt.arg_groups.overrides import resolution_result
 from sglang.srt.runtime_context import get_context, get_exec, publish
 from sglang.srt.sampling.sampling_params import SamplingParams
 
+from sglang_omni.config.manager import ConfigManager
 from sglang_omni.models.fishaudio_s2_pro import stages as s2pro_stages
 from sglang_omni.models.fishaudio_s2_pro.config import S2ProPipelineConfig
 from sglang_omni.models.fishaudio_s2_pro.fish_speech.tokenizer import (
@@ -93,6 +94,23 @@ def cuda_platform_for_engine_builder_tests(
             is_xpu=lambda: False,
         ),
     )
+
+
+def test_fish_vocoder_options_are_read_from_the_command_line() -> None:
+    """An undeclared option reached the vocoder as text, and the text "false" counts as true."""
+    config = ConfigManager(S2ProPipelineConfig(model_path="model")).merge_config(
+        [
+            ("vocoder.factory.window_cuda_graphs", "false"),
+            ("vocoder.factory.stream_stride", "12"),
+            ("vocoder.factory.stream_followup_stride_ramp", "[24, 32]"),
+        ]
+    )
+
+    assert config.stage_named("vocoder").factory.model_dump(exclude_none=True) == {
+        "window_cuda_graphs": False,
+        "stream_stride": 12,
+        "stream_followup_stride_ramp": (24, 32),
+    }
 
 
 def test_fish_config_state_and_tokenizer_prompt_contracts() -> None:
