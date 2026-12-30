@@ -78,9 +78,11 @@ hidden="$(find "$stage" -mindepth 1 -name '.*')"
 [[ -z "$hidden" ]] || { echo "mygo would leave out: $hidden" >&2; exit 1; }
 long="$(cd "$stage" && find . -type f | grep -E '.{130}' || true)"
 [[ -z "$long" ]] || { echo "too long for an installation directory of 120 characters: $long" >&2; exit 1; }
+# Importing comtypes.client creates this package before the gateway can
+# select in-memory interface generation. Include the empty marker up front.
+mkdir -p "$packages/comtypes/gen"
+: > "$packages/comtypes/gen/__init__.py"
 "$stage/python.exe" -I -B "$(cygpath -m "$ROOT/scripts/sglive/check_windows.py")"
-# comtypes writes the interfaces of this computer's Windows here; the user's computer writes its own.
-rm -rf "$packages/comtypes/gen"
 rm -rf "$OUT"
 mkdir -p "$(dirname "$OUT")"
 mv "$stage" "$OUT"

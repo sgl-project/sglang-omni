@@ -6,14 +6,13 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import stat
 import subprocess
 import tempfile
 import zipfile
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "windows-amd64"
@@ -194,9 +193,17 @@ def assemble(args, work, stage, generic, env):
     # current Windows microphone module, on top of the pinned interpreter.
     gateway = ROOT.parent / "examples/sglive/gateway"
     prefix = "sglive/Lib/site-packages/gateway/"
+    # Never ship COM wrappers from the build computer. The empty marker
+    # lets comtypes import the package without writing to the installation.
+    gen = "sglive/Lib/site-packages/comtypes/gen/"
     sources += [
-        (n, p) for n, p in inputs(args.sglive, "sglive/") if not n.startswith(prefix)
+        (n, p)
+        for n, p in inputs(args.sglive, "sglive/")
+        if not n.startswith((prefix, gen))
     ]
+    marker = work / "comtypes_gen.py"
+    marker.write_bytes(b"")
+    sources.append((gen + "__init__.py", marker))
     for path in sorted(gateway.rglob("*")):
         if not path.is_file() or path.suffix not in {".py", ".txt"}:
             continue

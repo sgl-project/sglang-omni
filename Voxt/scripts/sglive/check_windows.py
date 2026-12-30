@@ -1,7 +1,7 @@
 """Checks that an SGLive runtime for Windows works where it is. scripts/build-sglive-windows.sh runs it with its Python.
 
-Everything that --desktop needs loads, and the gateway starts, says so, and ends with its input. It shows no window
-and no microphone, reads no screen and hooks no key: stand-ins take the place of what does.
+Everything that --desktop needs loads, and the gateway starts, says so, and ends with its input. It shows no window,
+opens no microphone, reads no screen and hooks no key. Stand-ins take the place of what does.
 """
 
 import json
@@ -112,6 +112,10 @@ def read_line(gateway: subprocess.Popen[bytes]) -> str:
 
 
 def main() -> None:
+    gen = Path(sys.prefix, "Lib/site-packages/comtypes/gen")
+    marker = gen / "__init__.py"
+    if not marker.is_file() or marker.stat().st_size:
+        sys.exit("missing or nonempty comtypes package marker")
     subprocess.run(command("-c", LOAD), env=environment(), check=True)
     for package in Path(sys.prefix, "Lib/site-packages").glob("*.dist-info"):
         if not any(
@@ -136,6 +140,8 @@ def main() -> None:
         "--bar-theme",
         "black",
     )
+    if set(gen.iterdir()) != {marker} or marker.stat().st_size:
+        sys.exit("loading UI Automation modified the installed runtime")
 
 
 if __name__ == "__main__":
