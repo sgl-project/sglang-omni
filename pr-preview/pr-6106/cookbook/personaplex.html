@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 29, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 30, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit 683a257bde44. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit efc04aef4b97. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -667,9 +667,9 @@
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server configuration</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#running-the-offline-example">Running the offline example</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serving-over-http">Serving over HTTP</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-ability">Native Full-Duplex Ability</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#full-duplex">Full duplex</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#kyutai-moshi">Kyutai Moshi</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#request-parameters">Request parameters</a><ul class="pst-show_toc_level nav section-nav flex-column">
@@ -702,7 +702,7 @@
   <section class="tex2jax_ignore mathjax_ignore" id="personaplex">
 <h1>PersonaPlex<a class="headerlink" href="#personaplex" title="Link to this heading">#</a></h1>
 <p><a class="reference external" href="https://huggingface.co/nvidia/personaplex-7b-v1">nvidia/personaplex-7b-v1</a> is a 7B full-duplex speech-to-speech model built on <a class="reference external" href="https://arxiv.org/abs/2410.00037">Moshi</a>: every 80 ms it reads one text token and 16 <a class="reference external" href="https://huggingface.co/kyutai/mimi">Mimi</a> codes (8 for what it says, 8 for what it hears) and writes the next frame. A voice prompt and a <code class="docutils literal notranslate"><span class="pre">&lt;system&gt;</span></code> role prompt set the persona, and the model decides for itself when to speak; there is no VAD.</p>
-<p>SGLang-Omni serves it two ways: an <strong>offline</strong> pipeline (one recording of the caller’s side in, the agent’s reply as text and 24 kHz audio of the same length out) and a <strong>session</strong> variant that holds live full-duplex sessions over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> (<a class="reference external" href="https://github.com/sgl-project/sglang-omni/issues/1909">#1909</a>).</p>
+<p>SGLang-Omni serves it two ways: an <strong>offline</strong> pipeline (one recording of the caller’s side in, the agent’s reply as text and 24 kHz audio of the same length out) and a <strong>session</strong> variant that holds live full-duplex sessions over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> (see <a class="reference internal" href="#full-duplex"><span class="std std-ref">Full duplex</span></a>).</p>
 <section id="prerequisites">
 <h2>Prerequisites<a class="headerlink" href="#prerequisites" title="Link to this heading">#</a></h2>
 <p>The checkpoint is gated; accept the license on the model page and log in (<code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">auth</span> <span class="pre">login</span></code>), then:</p>
@@ -710,10 +710,33 @@
 </pre></div>
 </div>
 <p>It ships the 7B weights, the Mimi codec, the SentencePiece text model and <code class="docutils literal notranslate"><span class="pre">voices.tgz</span></code>, which is unpacked into <code class="docutils literal notranslate"><span class="pre">voices/</span></code> next to the checkpoint on first use, or into the temp directory when that folder cannot be written. Recorded voice prompts (<code class="docutils literal notranslate"><span class="pre">--voice</span> <span class="pre">some.wav</span></code>) also need <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">pyloudnorm</span></code>; the packaged <code class="docutils literal notranslate"><span class="pre">.pt</span></code> voices do not.</p>
-<p>Everything runs on one GPU. On an H200 the LM engine reserves <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.3</span></code> and the two Mimi instances stay under 1 GB each. This value is a fraction of total device memory, so a smaller-memory device can need a higher fraction to fit the model weights.</p>
+<p>On a GPU, everything runs on one device. On an H200 the LM engine reserves <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.3</span></code> and the two Mimi instances stay under 1 GB each. This value is a fraction of total device memory, so a smaller-memory device can need a higher fraction to fit the model weights. On CPU, the LM has no default memory fraction; see <a class="reference internal" href="#intel-cpu"><span class="std std-ref">Intel CPU</span></a>.</p>
 <p>The Mimi encoder stage loads only its encoding path, and Code2Wav loads only its
 decoding path. Both retain the codebooks and quantizer projections their path
 needs, reducing the combined FP32 codec weights and buffers by about 302 MiB.</p>
+<p><span id="serving-over-http"></span></p>
+</section>
+<section id="server-configuration">
+<h2>Server configuration<a class="headerlink" href="#server-configuration" title="Link to this heading">#</a></h2>
+<p>The default pipeline answers one recording per request on <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/generate</span></code> and <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/chat/completions</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>nvidia/personaplex-7b-v1<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>Run the following check in another terminal. Wait for HTTP 200, which means the server reports ready. Send the request below to check inference.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/health
+</pre></div>
+</div>
+<p>Send the recording as the <code class="docutils literal notranslate"><span class="pre">prompt</span></code> of <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/generate</span></code> (a path, URL or <code class="docutils literal notranslate"><span class="pre">data:</span></code> URI, with <code class="docutils literal notranslate"><span class="pre">&quot;return_logprob&quot;:</span> <span class="pre">false</span></code>), or as the single entry of <code class="docutils literal notranslate"><span class="pre">audios</span></code> in <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/chat/completions</span></code> with <code class="docutils literal notranslate"><span class="pre">&quot;modalities&quot;:</span> <span class="pre">[&quot;text&quot;,</span> <span class="pre">&quot;audio&quot;]</span></code>; the reply audio comes back base64-encoded as WAV. Options with no request field of their own go under <code class="docutils literal notranslate"><span class="pre">stage_params</span></code>: <code class="docutils literal notranslate"><span class="pre">voice</span></code> and <code class="docutils literal notranslate"><span class="pre">text_prompt</span></code> under <code class="docutils literal notranslate"><span class="pre">preprocessing</span></code>, <code class="docutils literal notranslate"><span class="pre">audio_temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">audio_top_k</span></code> and <code class="docutils literal notranslate"><span class="pre">seed</span></code> under <code class="docutils literal notranslate"><span class="pre">lm</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-s<span class="w"> </span>localhost:8000/v1/chat/completions<span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">'{</span>
+<span class="s1">  "model": "nvidia/personaplex-7b-v1",</span>
+<span class="s1">  "messages": [{"role": "user", "content": ""}],</span>
+<span class="s1">  "audios": ["/path/to/caller.wav"],</span>
+<span class="s1">  "modalities": ["text", "audio"],</span>
+<span class="s1">  "stage_params": {"preprocessing": {"voice": "NATM1"}, "lm": {"audio_temperature": 0.8}}</span>
+<span class="s1">}'</span>
+</pre></div>
+</div>
+<p>For live conversations, use the <code class="docutils literal notranslate"><span class="pre">session</span></code> variant in <a class="reference internal" href="#full-duplex"><span class="std std-ref">Full duplex</span></a>.</p>
 </section>
 <section id="running-the-offline-example">
 <h2>Running the offline example<a class="headerlink" href="#running-the-offline-example" title="Link to this heading">#</a></h2>
@@ -733,26 +756,11 @@ needs, reducing the combined FP32 codec weights and buffers by about 302 MiB.</p
 <li><p>The reply text is the model’s inner monologue with the frame markers (<code class="docutils literal notranslate"><span class="pre">PAD</span></code>, <code class="docutils literal notranslate"><span class="pre">EPAD</span></code>, <code class="docutils literal notranslate"><span class="pre">BOS</span></code>, <code class="docutils literal notranslate"><span class="pre">EOS</span></code>) removed.</p></li>
 </ul>
 <p>For Intel GPUs, follow the <a class="reference internal" href="../other_platforms/installation_xpu.html#personaplex-speech-to-speech-single-xpu"><span class="std std-ref">PersonaPlex XPU recipe</span></a>. For Intel CPUs, see <a class="reference internal" href="#intel-cpu"><span class="std std-ref">Intel CPU</span></a>.</p>
+<p><span id="native-full-duplex-ability"></span></p>
 </section>
-<section id="serving-over-http">
-<h2>Serving over HTTP<a class="headerlink" href="#serving-over-http" title="Link to this heading">#</a></h2>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>nvidia/personaplex-7b-v1<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
-</pre></div>
-</div>
-<p>Send the recording as the <code class="docutils literal notranslate"><span class="pre">prompt</span></code> of <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/generate</span></code> (a path, URL or <code class="docutils literal notranslate"><span class="pre">data:</span></code> URI, with <code class="docutils literal notranslate"><span class="pre">&quot;return_logprob&quot;:</span> <span class="pre">false</span></code>), or as the single entry of <code class="docutils literal notranslate"><span class="pre">audios</span></code> in <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/chat/completions</span></code> with <code class="docutils literal notranslate"><span class="pre">&quot;modalities&quot;:</span> <span class="pre">[&quot;text&quot;,</span> <span class="pre">&quot;audio&quot;]</span></code>; the reply audio comes back base64-encoded as WAV. Options with no request field of their own go under <code class="docutils literal notranslate"><span class="pre">stage_params</span></code>: <code class="docutils literal notranslate"><span class="pre">voice</span></code> and <code class="docutils literal notranslate"><span class="pre">text_prompt</span></code> under <code class="docutils literal notranslate"><span class="pre">preprocessing</span></code>, <code class="docutils literal notranslate"><span class="pre">audio_temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">audio_top_k</span></code> and <code class="docutils literal notranslate"><span class="pre">seed</span></code> under <code class="docutils literal notranslate"><span class="pre">lm</span></code>.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-s<span class="w"> </span>localhost:8000/v1/chat/completions<span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">'{</span>
-<span class="s1">  "model": "nvidia/personaplex-7b-v1",</span>
-<span class="s1">  "messages": [{"role": "user", "content": ""}],</span>
-<span class="s1">  "audios": ["/path/to/caller.wav"],</span>
-<span class="s1">  "modalities": ["text", "audio"],</span>
-<span class="s1">  "stage_params": {"preprocessing": {"voice": "NATM1"}, "lm": {"audio_temperature": 0.8}}</span>
-<span class="s1">}'</span>
-</pre></div>
-</div>
-</section>
-<section id="native-full-duplex-ability">
-<h2>Native Full-Duplex Ability<a class="headerlink" href="#native-full-duplex-ability" title="Link to this heading">#</a></h2>
-<p>PersonaPlex also serves live full-duplex voice sessions on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> with its <code class="docutils literal notranslate"><span class="pre">session</span></code> variant. Launching, settings and the protocol are in <a class="reference internal" href="../developer_reference/full_duplex_guide.html#native-full-duplex-personaplex"><span class="std std-ref">Full-Duplex Guide</span></a>.</p>
+<section id="full-duplex">
+<h2>Full duplex<a class="headerlink" href="#full-duplex" title="Link to this heading">#</a></h2>
+<p>The <code class="docutils literal notranslate"><span class="pre">session</span></code> variant holds live full-duplex voice sessions on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>. It is for live sessions only: send recordings over <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/generate</span></code> and <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/chat/completions</span></code> to the default pipeline in <a class="reference internal" href="#server-configuration"><span class="std std-ref">Server configuration</span></a>. It refuses to start without <code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code>. Its launch command, settings and protocol are in the <a class="reference internal" href="../developer_reference/full_duplex_guide.html#native-full-duplex-personaplex"><span class="std std-ref">Full-Duplex Guide</span></a>. A session can choose only a packaged voice; see <a class="reference internal" href="#known-limitations"><span class="std std-ref">Known limitations</span></a>.</p>
 </section>
 <section id="kyutai-moshi">
 <h2>Kyutai Moshi<a class="headerlink" href="#kyutai-moshi" title="Link to this heading">#</a></h2>
@@ -761,7 +769,7 @@ needs, reducing the combined FP32 codec weights and buffers by about 302 MiB.</p
 <section id="intel-cpu">
 <h2>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h2>
 <p>PersonaPlex and Moshi run on Intel Xeon CPUs with AMX, and refuse to start without it. Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> as in the <a class="reference internal" href="../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation guide</span></a>; no extra packages are needed. A manual install also needs the <a class="reference internal" href="../other_platforms/installation_cpu.html#preload"><span class="std std-ref">tcmalloc and Intel OpenMP preload</span></a>.</p>
-<p>Serve recordings over HTTP, with the requests of <a class="reference internal" href="#serving-over-http"><span class="std std-ref">Serving over HTTP</span></a>:</p>
+<p>Serve recordings over HTTP, with the requests of <a class="reference internal" href="#server-configuration"><span class="std std-ref">Server configuration</span></a>:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>nvidia/personaplex-7b-v1<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
@@ -803,6 +811,7 @@ needs, reducing the combined FP32 codec weights and buffers by about 302 MiB.</p
 </section>
 <section id="request-parameters">
 <h2>Request parameters<a class="headerlink" href="#request-parameters" title="Link to this heading">#</a></h2>
+<p>These parameters apply to recordings, offline or over HTTP. For <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> sessions, see <a class="reference internal" href="#full-duplex"><span class="std std-ref">Full duplex</span></a>.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
 <tr class="row-odd"><th class="head"><p>Parameter</p></th>
@@ -898,6 +907,7 @@ The fixed caller-frame budget still determines the number of generated frames.</
 <li><p>Streaming Mimi decode follows <code class="docutils literal notranslate"><span class="pre">--code2wav.factory.chunk_ramp_frames</span></code> (default <code class="docutils literal notranslate"><span class="pre">[1,</span> <span class="pre">4]</span></code>: the first frame alone, then four at a time; a finished stream flushes its shorter remainder). Ready requests whose chunks share a width decode in one batched step of up to <code class="docutils literal notranslate"><span class="pre">max_batch_size</span></code> (default 8), each at its own decode position. <code class="docutils literal notranslate"><span class="pre">num_decode_slots</span></code> resident decode states default to the LM’s effective <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code>, and a smaller explicit value is rejected; a stream that finds every slot taken while another stream’s tail drains waits for the next free slot, so sustained overload is not bounded by this queue.</p></li>
 <li><p>The temporal attention window follows the streaming ring, including the masked oldest slot once its 3000-position cache fills. Boundary tests check this rule; they do not measure long-input audio quality.</p></li>
 <li><p>Radix caching stays off: the stage refuses <code class="docutils literal notranslate"><span class="pre">--lm.engine.disable_radix_cache</span> <span class="pre">false</span></code> at startup. The prompt ids do not identify the voice, so a radix hit could reuse another voice’s prompt KV.</p></li>
+<li><p>Over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>, <code class="docutils literal notranslate"><span class="pre">sglang.voice</span></code> must be one of the packaged voices listed by <code class="docutils literal notranslate"><span class="pre">/v1/realtime/capabilities</span></code>. A custom <code class="docutils literal notranslate"><span class="pre">.pt</span></code> file, a recording or an empty string works only as the deployment <code class="docutils literal notranslate"><span class="pre">--voice</span></code>.</p></li>
 </ul>
 </section>
 <section id="cuda">
@@ -921,13 +931,20 @@ The fixed caller-frame budget still determines the number of generated frames.</
 <section id="intel-xpu">
 <h3>Intel XPU<a class="headerlink" href="#intel-xpu" title="Link to this heading">#</a></h3>
 <ul class="simple">
-<li><p>On Intel XPU the backbone’s decode step and all 8 Depformer steps replay XPU graphs, with the same buckets and the same flags to disable them as on CUDA.</p></li>
+<li><p>On Intel XPU the backbone’s decode step and all 8 Depformer steps replay XPU graphs, with the same buckets and the same flags to disable them as on CUDA. Mimi decode replays the same graph ladder as on CUDA.</p></li>
+<li><p>In a live session on Intel XPU, a unit’s one-position extend replays the backbone’s decode graph, and Mimi encode replays one graph per session. <code class="docutils literal notranslate"><span class="pre">--lm.engine.disable_cuda_graph</span> <span class="pre">true</span></code> runs the backbone and the Depformer eagerly, too slow for the 80 ms frame clock.</p></li>
 </ul>
 </section>
 </section>
 <section id="tests">
 <h2>Tests<a class="headerlink" href="#tests" title="Link to this heading">#</a></h2>
-<p><code class="docutils literal notranslate"><span class="pre">tests/unit_test/personaplex/</span></code> runs on CPU without weights: the delayed timeline, chunked Mimi against whole-sequence Mimi, the depformer, checkpoint weight routing, the model-runner hooks, the streaming codec stage, the checkpoint shim, preprocessing and voice unpacking, and request lowering.</p>
+<p><code class="docutils literal notranslate"><span class="pre">tests/unit_test/personaplex/</span></code> runs on CPU without weights: the delayed timeline, chunked Mimi against whole-sequence Mimi, the depformer, checkpoint weight routing, the model-runner hooks, the streaming codec stage, the checkpoint shim, preprocessing and voice unpacking, and request lowering. The session path is covered mainly by:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">test_realtime.py</span></code> checks what the <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> deployment grants, that a session is one response, and the events a WebSocket session streams.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">test_lm_session.py</span></code> steps a session unit by unit through the LM session adapter and compares it with the offline request.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">test_session_hooks.py</span></code> checks the per-session codec state of the stages around the LM, batched decode, and the start-up warm-up.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">test_stages.py</span></code> checks the session stage route, its per-stage overlap on CPU, synchronous decode, that the stages around the LM hold <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> conversations while the LM gets <code class="docutils literal notranslate"><span class="pre">max_sessions</span> <span class="pre">+</span> <span class="pre">1</span></code> slots, and that fewer LM slots are rejected.</p></li>
+</ul>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pytest<span class="w"> </span>tests/unit_test/personaplex/<span class="w"> </span>-q
 </pre></div>
 </div>
@@ -1003,9 +1020,9 @@ python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> <
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server configuration</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#running-the-offline-example">Running the offline example</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serving-over-http">Serving over HTTP</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-ability">Native Full-Duplex Ability</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#full-duplex">Full duplex</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#kyutai-moshi">Kyutai Moshi</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#request-parameters">Request parameters</a><ul class="pst-show_toc_level nav section-nav flex-column">
@@ -1057,7 +1074,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 29, 2026.
+  Last updated on Dec 30, 2026.
   <br/>
 </p>
   </div>

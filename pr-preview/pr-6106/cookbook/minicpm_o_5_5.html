@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 29, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 30, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit 683a257bde44. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit efc04aef4b97. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -666,6 +666,7 @@
             </div>
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding">Speculative decoding</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#full-duplex-agent-fc">Full-duplex Agent (FC)</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server configuration</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fc-session-and-tool-flow">FC session and tool flow</a></li>
@@ -688,7 +689,7 @@
   <section class="tex2jax_ignore mathjax_ignore" id="minicpm-o-5-5">
 <span id="minicpm-o-55"></span><h1>MiniCPM-o 5.5<a class="headerlink" href="#minicpm-o-5-5" title="Link to this heading">#</a></h1>
 <p><a class="reference external" href="https://huggingface.co/openbmb/MiniCPM-o-5_5">MiniCPM-o 5.5</a> is a native full-duplex omni-modal agent model from OpenBMB with a 35B-A3B MoE hybrid backbone. It accepts text, images, audio, and video, and responds with text or speech. In one continuous full-duplex stream it can reason, speak, and call tools. It supports the same chat, text-to-speech, and full-duplex endpoints as <a class="reference internal" href="minicpm_o_4_5.html"><span class="std std-doc">MiniCPM-o 4.5</span></a>, and its Omni Agent checkpoints add the full-duplex Agent (FC) tool-calling protocol.</p>
-<p>Installation requirements, chat requests, <a class="reference internal" href="minicpm_o_4_5.html#text-to-speech"><span class="std std-ref">Text to speech</span></a>, and the continuous-stream <a class="reference internal" href="minicpm_o_4_5.html#full-duplex"><span class="std std-ref">Full duplex</span></a> protocol are the same as for MiniCPM-o 4.5. See the <a class="reference internal" href="minicpm_o_4_5.html"><span class="std std-doc">MiniCPM-o 4.5 cookbook</span></a> for those sections. The <a class="reference internal" href="minicpm_o_4_5.html#realtime-venus-checkpoints"><span class="std std-ref">Realtime-Venus checkpoints</span></a> and the speculative decoding drafts in that cookbook are for MiniCPM-o 4.5 only and do not apply to MiniCPM-o 5.5.</p>
+<p>Installation requirements, chat requests, <a class="reference internal" href="minicpm_o_4_5.html#text-to-speech"><span class="std std-ref">Text to speech</span></a>, and the continuous-stream <a class="reference internal" href="minicpm_o_4_5.html#full-duplex"><span class="std std-ref">Full duplex</span></a> protocol are the same as for MiniCPM-o 4.5. See the <a class="reference internal" href="minicpm_o_4_5.html"><span class="std std-doc">MiniCPM-o 4.5 cookbook</span></a> for those sections. The <a class="reference internal" href="minicpm_o_4_5.html#realtime-venus-checkpoints"><span class="std std-ref">Realtime-Venus checkpoints</span></a> and the speculative decoding drafts in that cookbook are for MiniCPM-o 4.5 only and do not apply to MiniCPM-o 5.5. MiniCPM-o 5.5 has its own <a class="reference internal" href="#speculative-decoding"><span class="std std-ref">speculative decoding draft</span></a>.</p>
 <p>MiniCPM-o 5.5 uses the example configurations under <code class="docutils literal notranslate"><span class="pre">examples/configs/minicpm_o5_5_*.yaml</span></code>. The hybrid backbone needs about 72 GB for BF16 weights and cannot restore its linear-attention state from the radix cache, so the single-GPU configurations target a large-memory GPU, the TP=2 configurations spread the thinker across 2x H100 80GB servers, and every configuration disables the radix cache. Replace each <code class="docutils literal notranslate"><span class="pre">model_path</span></code> placeholder with the local MiniCPM-o 5.5 checkpoint directory before launching.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
@@ -700,18 +701,37 @@
 <tr class="row-even"><td><p>Chat (text output)</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">examples/configs/minicpm_o5_5_chat.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">examples/configs/minicpm_o5_5_chat_tp2.yaml</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p>Text to speech</p></td>
+<tr class="row-odd"><td><p>Chat with DSpark draft</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">examples/configs/minicpm_o5_5_chat_dspark.yaml</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p>Text to speech</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">examples/configs/minicpm_o5_5_speech.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">examples/configs/minicpm_o5_5_speech_tp2.yaml</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p>Native full duplex</p></td>
+<tr class="row-odd"><td><p>Native full duplex</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">examples/configs/minicpm_o5_5_session.yaml</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p>Full-duplex Agent (FC)</p></td>
+<tr class="row-even"><td><p>Full-duplex Agent (FC)</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">examples/configs/minicpm_o5_5_duplex_fc.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">examples/configs/minicpm_o5_5_duplex_fc_tp2.yaml</span></code></p></td>
 </tr>
 </tbody>
 </table>
 </div>
+<section id="speculative-decoding">
+<h2>Speculative decoding<a class="headerlink" href="#speculative-decoding" title="Link to this heading">#</a></h2>
+<p>MiniCPM-o 5.5 simplex chat can use the <a class="reference external" href="https://huggingface.co/openbmb/MiniCPM-o-5_5-VL-only-DSpark">VL-only DSpark draft</a> for text and vision prompts. This draft is for simplex chat, not full-duplex sessions, and it does not apply to MiniCPM-o 4.5. It stays off by default because it has not been validated on GPU. The draft revision is pinned in <code class="docutils literal notranslate"><span class="pre">sglang_omni/speculative/draft_registry.py</span></code>.</p>
+<p>Start a simplex text chat server with the draft:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/configs/minicpm_o5_5_chat_dspark.yaml<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>Or pass the draft to a simplex text chat server on the command line. <code class="docutils literal notranslate"><span class="pre">--text-only</span></code> selects the text-output variant. The engine fills the pinned revision for this draft path:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-5_5<span class="w"> </span>--text-only<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.engine.speculative_algorithm<span class="w"> </span>DSPARK<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.engine.speculative_draft_model_path<span class="w"> </span>openbmb/MiniCPM-o-5_5-VL-only-DSpark
+</pre></div>
+</div>
+<p>The draft has a 15-token block and verifies 16 tokens per step, so the thinker reserves 32 extra KV slots per request. Speculative thinker decoding turns mixed chunk off. The draft weights and its KV cache also need GPU memory beside the target model: on a single GPU, lower <code class="docutils literal notranslate"><span class="pre">--thinker.engine.max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">--thinker.engine.max_running_requests</span></code> if the server runs out of memory. To serve without the draft, add <code class="docutils literal notranslate"><span class="pre">--thinker.engine.disable_speculative_decoding</span> <span class="pre">true</span></code>.</p>
+<p>Add <code class="docutils literal notranslate"><span class="pre">&quot;return_spec_tokens_details&quot;:</span> <span class="pre">true</span></code> to a chat request to get the acceptance statistics in <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code>.</p>
+</section>
 <section id="full-duplex-agent-fc">
 <h2>Full-duplex Agent (FC)<a class="headerlink" href="#full-duplex-agent-fc" title="Link to this heading">#</a></h2>
 <p>In the continuous-stream full-duplex protocol in the <a class="reference internal" href="minicpm_o_4_5.html#full-duplex"><span class="std std-ref">MiniCPM-o 4.5 cookbook</span></a>, the model listens and speaks in one-second units, and on Realtime-Venus checkpoints it can hand a task to the client with the built-in <code class="docutils literal notranslate"><span class="pre">delegate</span></code> call. MiniCPM-o 5.5 Omni Agent checkpoints add a tool-calling loop to the same endpoint with the FC slot protocol. In each one-second unit the thinker writes a spoken slot and a non-spoken slot; a tool call written in the non-spoken slot is executed by the client, and its output is fed into a later unit.</p>
@@ -1029,6 +1049,7 @@
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding">Speculative decoding</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#full-duplex-agent-fc">Full-duplex Agent (FC)</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server configuration</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fc-session-and-tool-flow">FC session and tool flow</a></li>
@@ -1070,7 +1091,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 29, 2026.
+  Last updated on Dec 30, 2026.
   <br/>
 </p>
   </div>
