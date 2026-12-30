@@ -99,7 +99,7 @@ export function taskBrowser(driver, visible, hosts, own = false) {
             return 'The page moved away from the site of this sign-in, which can have expired. If it is needed, use sign_in with ' + url.origin + url.pathname + ' . Otherwise tell the user.';
         if (loginURL(current) && (!loginURL(url) || current.origin !== url.origin || current.search !== url.search))
             return 'The page moved to a sign-in page at ' + current.origin + '. Do not read it. ' + needsSignIn(url);
-        if (hosts && signInData(current))
+        if (signInData(current))
             return 'The address of the page holds sign-in data. Open ' + current.origin + current.pathname + ' instead.';
         if (visible && current.origin !== approvedOrigin) return 'The page is now at ' + current.href + ' . Open that exact URL to use it.';
         return 'The page is now at ' + current.href + ' . Use that exact URL to read it.';
@@ -195,7 +195,7 @@ export function taskBrowser(driver, visible, hosts, own = false) {
             if (signInHost.test(new URL(href).hostname) && !(hosts && holds(url))) throw Error('Do not read sign-in pages. ' + needsSignIn(url));
             const read = await page('read', { url: url.href, account: !!hosts, plain: !!was?.plain });
             // A letter can hold a link that signs in.
-            if (hosts) read.page.controls = read.page.controls.filter((c) => !c.href || !signInData(new URL(c.href)));
+            read.page.controls = read.page.controls.filter((c) => !c.href || !signInData(new URL(c.href)));
             ({ page: seen, stamp } = read);
             const after = await driver.where();
             if (seen) seen.incomplete = !!(seen.truncated || seen.longer || after.hidden);

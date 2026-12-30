@@ -159,6 +159,10 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Vocode browser tests
+        if: matrix.shard == 'rest'
+        run: node --test chrome-extension/extension.test.mjs internal/harness/plugin/*.test.mjs
+
       - name: Go tests of the app's package, one shard
         if: matrix.shard != 'rest'
         run: |
