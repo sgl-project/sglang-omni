@@ -17,11 +17,14 @@ from sglang_omni.config.schema import (
 PACKAGE = "sglang_omni.models.llada3_live"
 ARCHITECTURE = "LLaDA3LiveForConditionalGeneration"
 THINKER_STAGE = "thinker"
+TALKER_STAGE = "talker"
 # The reference session's cache capacity: about 47 tokens per second of a silent call.
 CONTEXT_LENGTH = 32_768
 INPUT_SAMPLE_RATE_HZ = 16_000
 OUTPUT_SAMPLE_RATE_HZ = 24_000
 NATIVE_UNIT_MILLISECONDS = 400
+# The Talker captures its opening graphs for up to eight streams at once.
+MAX_SESSIONS = 8
 # The tool a delegation tag names in the release's protocol: the client runs the goal as a background task.
 DELEGATION_FUNCTION = "start_task"
 # {"state": str, "text": str, "attributes": [str], "turn_eos": bool, "delegation_started": bool, "delegations": [str]}; the Thinker's decision for one input chunk
@@ -36,8 +39,17 @@ def stages() -> list[StageConfig]:
             gpu=0,
             factory_path=f"{PACKAGE}.engine.create_thinker_executor",
             factory=FactoryArgs(dtype="bfloat16"),
+            next=TALKER_STAGE,
+        ),
+        StageConfig(
+            name=TALKER_STAGE,
+            process=TALKER_STAGE,
+            gpu=1,
+            # Note (Junnan Li): The Talker's session and batching threads compute on whichever device is current, so its process must see this stage's GPU alone.
+            allow_child_processes=True,
+            factory_path=f"{PACKAGE}.speech.create_talker_executor",
             terminal=True,
-        )
+        ),
     ]
 
 
@@ -52,17 +64,20 @@ class LLaDA3LivePipelineConfig(PipelineConfig):
     }
 
     stages: list[StageConfig] = Field(default_factory=stages)
-    # The reference deployment serves eight synchronized calls.
-    max_sessions: int = Field(default=8, ge=1)
+    max_sessions: int = Field(default=MAX_SESSIONS, ge=1, le=MAX_SESSIONS)
+    # The release's gateway keeps the reply audio a client has not confirmed playing within 400 ms.
+    max_output_lead_ms: float = Field(default=400, gt=0)
     system_prompt_date: date | None = None
     "The Beijing date each call's system prompt states; unset, the day the call opens."
 
     def stage_factory_kwargs(self, stage_name: str) -> Mapping[str, object]:
-        assert stage_name == THINKER_STAGE
-        return {
-            "max_sessions": self.max_sessions,
-            "system_prompt_date": self.system_prompt_date,
-        }
+        if stage_name == THINKER_STAGE:
+            return {
+                "max_sessions": self.max_sessions,
+                "system_prompt_date": self.system_prompt_date,
+            }
+        else:
+            return {"max_sessions": self.max_sessions}
 
 
 EntryClass = LLaDA3LivePipelineConfig

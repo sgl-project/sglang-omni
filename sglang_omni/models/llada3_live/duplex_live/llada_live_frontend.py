@@ -205,29 +205,6 @@ class LLaDA3LiveAdapter(LLaDA3LiveResultAdapter, ARSessionAdapter):
             spoken.pop(sid, None)
         return delta
 
-    def flush(self, identity, data):
-        meta = data.model_inputs["meta"]
-        if meta.get("mode") == "system_prefill":
-            return ()
-        result = self.result(identity, data).data
-        seq = meta["seq"]
-        return (
-            TimedChunk(
-                "text",
-                seq * 400,
-                400,
-                seq,
-                {
-                    "state": result["state"],
-                    "text": result["spoken_text"],
-                    "attributes": result["attributes"],
-                    "turn_eos": result["turn_eos"],
-                    "delegation_started": result["delegation_started"],
-                    "delegations": [d["content"] for d in result["delegations"]],
-                },
-            ),
-        )
-
 
 class LLaDA3LiveRunner(ModelRunner):
     def __init__(self, worker, processor, engine):
