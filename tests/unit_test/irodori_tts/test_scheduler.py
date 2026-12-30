@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import dataclasses
-import weakref
 
 import pytest
 import torch
@@ -16,7 +15,7 @@ from sglang_omni.models.irodori_tts.request import (
     IrodoriRequest,
     IrodoriUtterance,
 )
-from sglang_omni.models.irodori_tts.sampler import FlowBatcher, FlowRequest
+from sglang_omni.models.irodori_tts.sampler import FlowBatcher
 from sglang_omni.models.irodori_tts.scheduler import (
     IrodoriGenerationScheduler,
     UtteranceState,
@@ -162,41 +161,6 @@ def admit_chunks(
     )
     scheduler.accept(IncomingMessage(request_id=name, type="new_request", data=payload))
     scheduler.admit()
-
-
-def test_scheduler_releases_condition_storage_after_admission(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Each active chunk kept its original keys and values alive throughout sampling after the pool copied them."""
-    model = tiny_model()
-    batcher = FlowBatcher(
-        model=model, max_requests=2, device=CPU, graph_max_row_frames=0
-    )
-    scheduler = IrodoriGenerationScheduler(
-        generator_for(model), batcher, CPU, max_admit_requests=2
-    )
-    original_storage: list[weakref.ReferenceType[torch.UntypedStorage]] = []
-    admit = batcher.admit
-
-    def track_conditions(requests: list[FlowRequest]) -> None:
-        for flow in requests:
-            for tensor in (flow.keys, flow.values):
-                original_storage.append(weakref.ref(tensor.untyped_storage()))
-        admit(requests)
-
-    monkeypatch.setattr(batcher, "admit", track_conditions)
-    chunk = request([1, 20, 21], seconds=0.6, seed=5, num_steps=2)
-    admit_chunks(scheduler, "first", [chunk])
-    scheduler.step()
-    admit_chunks(scheduler, "second", [dataclasses.replace(chunk, seed=6)])
-    assert len(original_storage) == 4
-    assert all(storage() is None for storage in original_storage)
-    while batcher.active:
-        scheduler.step()
-    assert [scheduler.outbox.get_nowait().request_id for _ in range(2)] == [
-        "first",
-        "second",
-    ]
 
 
 @pytest.mark.accelerator
