@@ -26,6 +26,7 @@ def main() -> None:
     parser.add_argument("--reverse", action="store_true")
     parser.add_argument("--disable-tf32", action="store_true")
     parser.add_argument("--emulate-precision-casts", action="store_true")
+    parser.add_argument("--no-fold-weight-norm", action="store_true")
     arguments = parser.parse_args()
     shapes = tuple(
         tuple(int(dimension) for dimension in shape.split(":"))
@@ -61,6 +62,10 @@ def main() -> None:
         {name.removeprefix("generator."): value for name, value in weights.items()},
         strict=True,
     )
+    if not arguments.no_fold_weight_norm:
+        hift.remove_weight_norm()
+    else:
+        pass
     eager_body = hift.decode_body
     compiled_body = torch.compile(
         eager_body,
@@ -167,6 +172,7 @@ def main() -> None:
                 "reverse": arguments.reverse,
                 "cudnn_allow_tf32": torch.backends.cudnn.allow_tf32,
                 "emulate_precision_casts": arguments.emulate_precision_casts,
+                "fold_weight_norm": not arguments.no_fold_weight_norm,
                 "capture_shapes": capture_shapes,
                 "capture_seconds": startup_seconds,
                 "additional_reserved_bytes": reserved_bytes,

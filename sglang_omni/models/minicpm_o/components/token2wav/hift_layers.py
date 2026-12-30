@@ -48,14 +48,44 @@ class Snake(nn.Module):
             self.alpha = nn.Parameter(torch.ones(in_features) * alpha)
         self.alpha.requires_grad = alpha_trainable
         self.no_div_by_zero = 1e-09
+        self.register_buffer("cached_alpha", None, persistent=False)
+        self.register_buffer("cached_inv_alpha", None, persistent=False)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        alpha = self.alpha.unsqueeze(0).unsqueeze(-1)
-        if self.alpha_logscale:
-            alpha = torch.exp(alpha)
+    def prepare_for_inference(self) -> None:
+        """Cache reshaped alpha and its reciprocal for inference forward passes."""
+        with torch.no_grad():
+            alpha = self.alpha.detach().unsqueeze(0).unsqueeze(-1)
+            if self.alpha_logscale:
+                alpha = torch.exp(alpha)
+            else:
+                pass
+            self.cached_alpha = alpha
+            self.cached_inv_alpha = 1.0 / (alpha + self.no_div_by_zero)
+
+    def train(self, mode: bool = True) -> Snake:
+        if mode:
+            self.cached_alpha = None
+            self.cached_inv_alpha = None
         else:
             pass
-        x = x + 1.0 / (alpha + self.no_div_by_zero) * torch.pow(torch.sin(x * alpha), 2)
+        return super().train(mode)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if (
+            not self.training
+            and self.cached_alpha is not None
+            and self.cached_inv_alpha is not None
+        ):
+            alpha = self.cached_alpha
+            inv_alpha = self.cached_inv_alpha
+        else:
+            alpha = self.alpha.unsqueeze(0).unsqueeze(-1)
+            if self.alpha_logscale:
+                alpha = torch.exp(alpha)
+            else:
+                pass
+            inv_alpha = 1.0 / (alpha + self.no_div_by_zero)
+        x = x + inv_alpha * torch.pow(torch.sin(x * alpha), 2)
         return x
 
 

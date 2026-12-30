@@ -26,12 +26,14 @@ import torch.nn.functional as F
 from scipy.signal import get_window
 from torch.nn import Conv1d, ConvTranspose1d
 from torch.nn.utils.parametrizations import weight_norm
+from torch.nn.utils.parametrize import is_parametrized, remove_parametrizations
 
 from sglang_omni.models.minicpm_o.components.token2wav.hift_cuda_graph import (
     HiftBodyCudaGraphRunner,
 )
 from sglang_omni.models.minicpm_o.components.token2wav.hift_layers import (
     ResBlock,
+    Snake,
     SourceModuleHnNSF2,
     init_weights,
     masked,
@@ -230,6 +232,21 @@ class HiFTGenerator(nn.Module):
         self.noise_generator: torch.Generator | None = None
         self.body_graph_runner: HiftBodyCudaGraphRunner | None = None
 
+    def remove_weight_norm(self) -> int:
+        """Fold all weight_norm parametrizations and cache Snake reciprocals for inference."""
+        removed = 0
+        for module in self.modules():
+            if is_parametrized(module, "weight"):
+                remove_parametrizations(module, "weight", leave_parametrized=True)
+                removed += 1
+            else:
+                pass
+            if isinstance(module, Snake):
+                module.prepare_for_inference()
+            else:
+                pass
+        return removed
+
     def stft(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         with default_stream_for_cufft(x.device) as caller_stream:
             spec = torch.stft(
@@ -271,7 +288,7 @@ class HiFTGenerator(nn.Module):
         if self.body_graph_runner is None:
             magnitude, phase = self.decode_body(x, s_stft)
         else:
-            magnitude, phase = self.body_graph_runner.run(x, s_stft)
+            magnitude, phase = self.body_graph_runner.run(x, s_stft, clone=False)
         x = self.istft(magnitude, phase)
         x = torch.clamp(x, -self.audio_limit, self.audio_limit)
         return x

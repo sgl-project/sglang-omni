@@ -105,7 +105,11 @@ class HiftBodyCudaGraphRunner:
         self.graphs = graphs
 
     def run(
-        self, mel: torch.Tensor, source_spectrum: torch.Tensor
+        self,
+        mel: torch.Tensor,
+        source_spectrum: torch.Tensor,
+        *,
+        clone: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         batch_size, mel_channels, mel_frames = mel.shape
         capture_shape = min(
@@ -133,8 +137,15 @@ class HiftBodyCudaGraphRunner:
         ):
             return self.decode_body(mel, source_spectrum)
         else:
-            captured.mel.zero_()
-            captured.source_spectrum.zero_()
+            exact_shape = (
+                batch_size == captured.mel.shape[0]
+                and mel_frames == captured.mel.shape[2]
+            )
+            if not exact_shape:
+                captured.mel.zero_()
+                captured.source_spectrum.zero_()
+            else:
+                pass
             captured.mel[:batch_size, :, :mel_frames].copy_(mel)
             captured.source_spectrum[:batch_size, :, :spectrum_frames].copy_(
                 source_spectrum
@@ -142,7 +153,9 @@ class HiftBodyCudaGraphRunner:
             captured.frame_lengths.fill_(mel_frames)
             captured.graph.replay()
             # note (MayDomine): crop before iSTFT so its window envelope ends at the real tail.
-            return (
-                captured.magnitude[:batch_size, :, :spectrum_frames].clone(),
-                captured.phase[:batch_size, :, :spectrum_frames].clone(),
-            )
+            magnitude = captured.magnitude[:batch_size, :, :spectrum_frames]
+            phase = captured.phase[:batch_size, :, :spectrum_frames]
+            if clone:
+                return magnitude.clone(), phase.clone()
+            else:
+                return magnitude, phase
