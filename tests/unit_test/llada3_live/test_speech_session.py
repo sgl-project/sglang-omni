@@ -33,6 +33,7 @@ from sglang_omni.proto.streams import (
 from sglang_omni.scheduling.session import SessionContext
 
 FRAME_SAMPLES = 1920
+SPEECH_LEAD_MS = 800
 
 
 class FakeInput:
@@ -114,11 +115,15 @@ def decision(
 
 
 class Call:
-    def __init__(self, service: FakeService | None = None) -> None:
+    def __init__(
+        self,
+        service: FakeService | None = None,
+        speech_lead_ms: float = SPEECH_LEAD_MS,
+    ) -> None:
         self.service = service or FakeService()
         self.chunks: list[TimedChunk] = []
         self.errors: list[BaseException] = []
-        self.session = SpeechSession(self.service)
+        self.session = SpeechSession(self.service, speech_lead_ms)
         self.session.emit = self.chunks.append
         self.session.fail = self.errors.append
         self.session.start()
@@ -247,6 +252,32 @@ async def test_second_client_stop_keeps_the_turn_muted() -> None:
 
 
 @pytest.mark.asyncio
+async def test_frames_wait_until_the_reply_has_played_to_within_the_lead(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every synthesized frame left at once, so a reply longer than about two minutes overran the session's output budget."""
+    waits: list[float] = []
+    sleep = asyncio.sleep
+
+    async def record(delay: float) -> None:
+        if delay > 0:
+            waits.append(delay)
+        await sleep(0)
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: 100.0)
+    monkeypatch.setattr(asyncio, "sleep", record)
+    call = Call(speech_lead_ms=160)
+    await call.step(state="response", tokens=(1,), text="好", turn_eos=True)
+    for _ in range(5):
+        call.service.frame(0)
+    call.service.done(0)
+    await settle()
+    assert waits == pytest.approx([0.08, 0.16])
+    assert len([chunk for chunk in call.chunks if chunk.modality == AUDIO]) == 5
+    await call.session.close()
+
+
+@pytest.mark.asyncio
 async def test_delegation_closes_the_speech_and_calls_on_the_same_reply() -> None:
     call = Call()
     await call.step(
@@ -283,7 +314,7 @@ async def test_reply_that_ends_inside_a_character_releases_its_stream() -> None:
 
 
 def test_hooks_publish_each_decision_on_its_append() -> None:
-    hooks = SpeechHooks(FakeService())
+    hooks = SpeechHooks(FakeService(), SPEECH_LEAD_MS)
     identity = SessionIdentity("call", 1)
     read: list[TimedChunk] = []
     appended: list[TimedChunk] = []

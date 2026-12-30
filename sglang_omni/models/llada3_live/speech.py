@@ -15,6 +15,7 @@ import numpy as np
 from sglang_omni.models.llada3_live.config import (
     DECISION_FORMAT,
     DELEGATION_FUNCTION,
+    NATIVE_UNIT_MILLISECONDS,
     OUTPUT_SAMPLE_RATE_HZ,
     component_directory,
 )
@@ -77,6 +78,7 @@ class Reply:
     turn: int
     open_stream_count: int = 0
     sample_count: int = 0
+    first_frame_at: float | None = None
     is_closed: bool = False
     is_done_sent: bool = False
     speech_error: str | None = None
@@ -91,8 +93,9 @@ def control_chunk(kind: str, turn: int, **fields: object) -> TimedChunk:
 class SpeechSession:
     """One call's speech, by the rules of the release's server (Harness.speak): a reply's first tokens open a stream, the end of its turn or a delegation closes the stream's input, and the model's listen or the client's stop drops what has not been played."""
 
-    def __init__(self, service: MTPSpeech) -> None:
+    def __init__(self, service: MTPSpeech, speech_lead_ms: float) -> None:
         self.service = service
+        self.speech_lead_ms = speech_lead_ms
         # The scheduler attaches both as it opens the session, before any chunk.
         self.emit: ChunkEmitter
         self.fail: OutputFailure
@@ -360,7 +363,20 @@ class SpeechSession:
                     await self.service.cancel(speech.id)
 
     async def read(self, speech: Speech, reply: Reply, epoch: int) -> None:
+        loop = asyncio.get_running_loop()
         while (event := await speech.events.get())["type"] == "audio":
+            start_ms = reply.sample_count * 1000 / OUTPUT_SAMPLE_RATE_HZ
+            if epoch != self.epoch:
+                pass
+            elif reply.first_frame_at is None:
+                reply.first_frame_at = loop.time()
+            else:
+                # note (Junnan Li): The Talker synthesizes faster than a client plays. A frame leaves once the reply has played to within the lead of it, so the unplayed audio of a long reply waits in the Talker's own bounded queue and not in the session's output budget.
+                await asyncio.sleep(
+                    reply.first_frame_at
+                    + (start_ms - self.speech_lead_ms) / 1000
+                    - loop.time()
+                )
             if epoch == self.epoch:
                 samples = np.frombuffer(
                     base64.b64decode(event["pcm_f32_base64"]), dtype="<f4"
@@ -368,7 +384,7 @@ class SpeechSession:
                 self.emit(
                     TimedChunk(
                         AUDIO,
-                        reply.sample_count * 1000 / OUTPUT_SAMPLE_RATE_HZ,
+                        start_ms,
                         len(samples) * 1000 / OUTPUT_SAMPLE_RATE_HZ,
                         0,
                         np.clip(samples * PCM16_SCALE, -PCM16_SCALE, PCM16_SCALE - 1)
@@ -410,8 +426,9 @@ class SpeechSession:
 class SpeechHooks(SessionHooks):
     """The Talker's sessions on one I/O loop: the Talker's service is asyncio over its own synthesis threads."""
 
-    def __init__(self, service: MTPSpeech) -> None:
+    def __init__(self, service: MTPSpeech, speech_lead_ms: float) -> None:
         self.service = service
+        self.speech_lead_ms = speech_lead_ms
         self.sessions: dict[SessionIdentity, SpeechSession] = {}
         self.loop = asyncio.new_event_loop()
         threading.Thread(
@@ -422,7 +439,9 @@ class SpeechHooks(SessionHooks):
         asyncio.run_coroutine_threadsafe(coroutine, self.loop).result()
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        self.sessions[session_identity] = SpeechSession(self.service)
+        self.sessions[session_identity] = SpeechSession(
+            self.service, self.speech_lead_ms
+        )
 
     def attach_output_stream(
         self, session_identity: SessionIdentity, emit: ChunkEmitter
@@ -496,6 +515,7 @@ def create_talker_executor(
     model_path: str,
     *,
     max_sessions: int,
+    max_output_lead_ms: float,
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
@@ -506,6 +526,7 @@ def create_talker_executor(
         device=str(resolve_concrete_device(device, gpu_id)),
         slots=max_sessions,
     )
-    hooks = SpeechHooks(service)
+    # note (Junnan Li): One chunk more than the coordinator lets out ahead of playback, so the pacer always has the next frames in hand.
+    hooks = SpeechHooks(service, max_output_lead_ms + NATIVE_UNIT_MILLISECONDS)
     hooks.call(service.start())
     return SessionScheduler(hooks, max_open_sessions=max_sessions)

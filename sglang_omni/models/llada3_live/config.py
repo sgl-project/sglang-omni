@@ -95,7 +95,10 @@ class LLaDA3LivePipelineConfig(PipelineConfig):
                 "system_prompt_date": self.system_prompt_date,
             }
         else:
-            return {"max_sessions": self.max_sessions}
+            return {
+                "max_sessions": self.max_sessions,
+                "max_output_lead_ms": self.max_output_lead_ms,
+            }
 
 
 EntryClass = LLaDA3LivePipelineConfig
