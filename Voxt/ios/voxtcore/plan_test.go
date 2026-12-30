@@ -207,6 +207,7 @@ func TestResolveASRPlanProviderSpecificsAndRPC(t *testing.T) {
 		byID[p.ID] = p
 	}
 	if !byID["soniox"].SupportsContext || byID["soniox"].BatchCodec != "m4a" ||
+		byID["soniox"].RestEndpoint != "https://api.soniox.com/v1" ||
 		byID["siliconflow"].SupportsContext || byID["siliconflow"].BatchCodec != "m4a" ||
 		!byID["aliyun"].SupportsContext || byID["aliyun"].BatchCodec != "wav" {
 		t.Fatalf("speech.presets capabilities wrong: soniox=%+v siliconflow=%+v aliyun=%+v",
@@ -339,5 +340,98 @@ func TestTranscribeAcceptsM4AFileDirectly(t *testing.T) {
 	}
 	if gotContentType != "audio/mp4" && gotContentType != "application/octet-stream" {
 		t.Fatalf("uploaded content-type = %q", gotContentType)
+	}
+}
+
+func TestResolveASRPlanRejectsEmptyPreset(t *testing.T) {
+	if _, err := ResolveASRPlan(ASRPlanRequest{}); err == nil {
+		t.Fatalf("expected error for empty ASR preset")
+	}
+}
+
+func TestResolveASRPlanSpeechTransportAcrossProviders(t *testing.T) {
+	// 1. Default ("") NEVER enables HTTP SSE; MOSS, OpenAI proxy, and custom default to batch.
+	mossDefault, err := ResolveASRPlan(ASRPlanRequest{Preset: "moss"})
+	if err != nil {
+		t.Fatalf("moss default plan: %v", err)
+	}
+	if mossDefault.ResponseStream || mossDefault.FormFields["stream"] != "" || mossDefault.ResolvedTransport != "batch" {
+		t.Fatalf("moss default should stay batch (no SSE): %+v", mossDefault)
+	}
+	if strings.Join(mossDefault.SupportedTransports, ",") != "sse,batch" {
+		t.Fatalf("moss supportedTransports = %v, want [sse batch]", mossDefault.SupportedTransports)
+	}
+
+	// 2. Explicit "sse" enables HTTP SSE on MOSS and custom endpoints.
+	mossSSE, err := ResolveASRPlan(ASRPlanRequest{Preset: "moss", SpeechTransport: "sse"})
+	if err != nil {
+		t.Fatalf("moss sse plan: %v", err)
+	}
+	if !mossSSE.ResponseStream || mossSSE.FormFields["stream"] != "true" || !strings.Contains(mossSSE.Headers["Accept"], "text/event-stream") || mossSSE.ResolvedTransport != "sse" {
+		t.Fatalf("moss sse plan should enable HTTP SSE stream: %+v", mossSSE)
+	}
+	customSSE, err := ResolveASRPlan(ASRPlanRequest{
+		Preset:          "custom",
+		Endpoint:        "https://relay.example.com/v1",
+		Model:           "custom-stt-v2",
+		SpeechTransport: "sse",
+	})
+	if err != nil {
+		t.Fatalf("custom sse: %v", err)
+	}
+	if !customSSE.ResponseStream || customSSE.FormFields["stream"] != "true" {
+		t.Fatalf("custom sse override failed: %+v", customSSE)
+	}
+
+	// 3. OpenAI whisper-1 & gpt-4o-mini-transcribe expose all 3 transports; explicit batch disables RealtimeURL.
+	oaiWhisper, err := ResolveASRPlan(ASRPlanRequest{Preset: "openai", Model: "whisper-1"})
+	if err != nil {
+		t.Fatalf("openai whisper-1 plan: %v", err)
+	}
+	if strings.Join(oaiWhisper.SupportedTransports, ",") != "websocket,sse,batch" || oaiWhisper.RealtimeURL == "" || oaiWhisper.ResolvedTransport != "websocket" || oaiWhisper.ResponseStream {
+		t.Fatalf("openai whisper-1 default plan mismatch: %+v", oaiWhisper)
+	}
+	oaiBatch, err := ResolveASRPlan(ASRPlanRequest{Preset: "openai", Model: "gpt-4o-mini-transcribe", SpeechTransport: "batch"})
+	if err != nil {
+		t.Fatalf("openai batch plan: %v", err)
+	}
+	if oaiBatch.RealtimeURL != "" || oaiBatch.ResponseStream || oaiBatch.ResolvedTransport != "batch" {
+		t.Fatalf("openai batch plan should disable WS & SSE: %+v", oaiBatch)
+	}
+	liveFalse := false
+	oaiLiveOff, err := ResolveASRPlan(ASRPlanRequest{Preset: "openai", Model: "gpt-4o-mini-transcribe", LiveStreaming: &liveFalse})
+	if err != nil {
+		t.Fatalf("openai liveStreaming=false: %v", err)
+	}
+	if oaiLiveOff.RealtimeURL != "" || oaiLiveOff.ResolvedTransport != "batch" {
+		t.Fatalf("openai liveStreaming=false should resolve to batch: %+v", oaiLiveOff)
+	}
+
+	// 4. Soniox explicit batch disables Stream.
+	sxBatch, err := ResolveASRPlan(ASRPlanRequest{Preset: "soniox", SpeechTransport: "batch"})
+	if err != nil {
+		t.Fatalf("soniox batch: %v", err)
+	}
+	if sxBatch.Stream || sxBatch.ResolvedTransport != "batch" || strings.Join(sxBatch.SupportedTransports, ",") != "websocket,batch" {
+		t.Fatalf("soniox batch mismatch: %+v", sxBatch)
+	}
+}
+
+func TestSpeechRequestCarriesSpeechTransport(t *testing.T) {
+	req := SpeechRequest{
+		Path:            "/tmp/test.wav",
+		Preset:          "moss",
+		SpeechTransport: "sse",
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal SpeechRequest: %v", err)
+	}
+	var decoded SpeechRequest
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal SpeechRequest: %v", err)
+	}
+	if decoded.SpeechTransport != "sse" {
+		t.Fatalf("expected decoded SpeechTransport=sse, got %q", decoded.SpeechTransport)
 	}
 }

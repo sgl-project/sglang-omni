@@ -21,17 +21,14 @@ const (
 	realtimeFinishWait   = 4 * time.Second
 )
 
-// SupportsRealtime reports whether an OpenAI-compatible endpoint and model
-// can use the Realtime transcription API. A credential is checked separately.
+// SupportsRealtime reports whether endpoint and model support OpenAI's
+// Realtime Transcription WebSocket API.
 func SupportsRealtime(endpoint, model string) bool {
-	u, err := url.Parse(endpoint)
-	if err != nil {
+	u, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil || !strings.EqualFold(u.Hostname(), "api.openai.com") {
 		return false
 	}
-	if strings.ToLower(u.Hostname()) != "api.openai.com" {
-		return false
-	}
-	switch model {
+	switch strings.TrimSpace(model) {
 	case "gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1":
 		return true
 	default:
@@ -40,10 +37,7 @@ func SupportsRealtime(endpoint, model string) bool {
 }
 
 func (c *Client) supportsRealtime() bool {
-	if c.stream != nil && !*c.stream {
-		return false
-	}
-	if c.Basic || strings.TrimSpace(c.key) == "" {
+	if (c.stream != nil && !*c.stream) || c.DisableRealtime || c.Basic || strings.TrimSpace(c.key) == "" {
 		return false
 	}
 	if c.realtimeEndpoint != "" {

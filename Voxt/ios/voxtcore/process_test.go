@@ -119,6 +119,24 @@ func TestTranscribeEmptyCleanupReturnsNoText(t *testing.T) {
 	}
 }
 
+func TestTranscribeHonorsBasicCleanupFalse(t *testing.T) {
+	f, p := serveChat(t, "hello there")
+	basicOff := false
+	res, err := Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "hello there", MainLanguage: "en",
+		Feature: Feature{Cleanup: true, BasicCleanup: &basicOff, Prompt: "custom rule"}, Provider: p,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Profile, "cleanup") {
+		t.Fatalf("expected cleanup disabled in profile when BasicCleanup=false, got %q", res.Profile)
+	}
+	if len(f.calls()) != 1 {
+		t.Fatalf("expected 1 LLM call for custom prompt, got %d", len(f.calls()))
+	}
+}
+
 func TestDictionaryAliasesApplyDeterministically(t *testing.T) {
 	glossary := []Term{{Term: "Voxt", Aliases: []string{"vox"}}}
 	// Transcribe without cleanup still replaces aliases.

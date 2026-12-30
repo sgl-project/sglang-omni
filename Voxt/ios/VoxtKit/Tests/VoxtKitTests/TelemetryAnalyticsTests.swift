@@ -167,18 +167,9 @@ import Testing
         #expect(h1.utteranceGapCounts["1-5m"] == 1)
         #expect(h1.utteranceGapCounts["5-10m"] == 1)
         #expect(h1.buckets.count == 12)
-        let hasSpeechProvider = h1.providerBreakdown.contains {
-            $0.role == "speech" && $0.provider == "Qwen3-ASR 1.7B" && $0.count == 6
-        }
-        let hasLanguageProvider = h1.providerBreakdown.contains {
-            $0.role == "language" && $0.provider == "OpenAI" && $0.errorCount == 1
-        }
-        let hasCompileStage = h1.stageBreakdown.contains {
-            $0.stage == "ane_compile" && $0.batteryDrainPct == 2.0
-        }
-        #expect(hasSpeechProvider)
-        #expect(hasLanguageProvider)
-        #expect(hasCompileStage)
+        #expect(h1.providerBreakdown.contains(where: { $0.role == "speech" && $0.provider == "Qwen3-ASR 1.7B" && $0.count == 6 }))
+        #expect(h1.providerBreakdown.contains(where: { $0.role == "language" && $0.provider == "OpenAI" && $0.errorCount == 1 }))
+        #expect(h1.stageBreakdown.contains(where: { $0.stage == "ane_compile" && $0.batteryDrainPct == 2.0 }))
 
         for window in TelemetryTimeWindow.allCases {
             let s = TelemetryAnalytics.summarize(runs: runs, window: window, now: now)
@@ -505,5 +496,237 @@ import Testing
         #expect(recovered?.idleUnloadSec == 300)
         // Consumed once only.
         #expect(recorder.consumeInterruptedBackgroundResidency() == nil)
+    }
+
+    @Test func breakdownPersistsInSQLiteAndMigratesCleanly() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-breakdown-db-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try DiagnosticsStore(url: dir.appendingPathComponent("diag.sqlite"))
+        let bd = PerformanceStageBreakdown(
+            pathKind: .remote,
+            dspEngine: "swift_hpf_norm",
+            dspMs: 8,
+            asrMs: 7600,
+            llmMs: 2000,
+            asrSubStages: [
+                .init(kind: .encode, ms: 42),
+                .init(kind: .asrConnect, ms: 185),
+                .init(kind: .asrUpload, ms: 310),
+                .init(kind: .asrServerWait, ms: 6900),
+                .init(kind: .asrReceive, ms: 163),
+            ],
+            llmSubStages: [
+                .init(kind: .llmConnect, ms: 0, state: "reused"),
+                .init(kind: .llmFirstToken, ms: 640),
+                .init(kind: .llmStream, ms: 1360),
+            ],
+            uploadBytes: 49_152,
+            audioCodec: "M4A",
+            asrConnectionReused: false,
+            llmConnectionReused: true
+        )
+        store.recordTelemetryRun(.init(
+            stage: "utterance",
+            speechProvider: "moss-transcribe-diarize-pro",
+            llmProvider: "gpt-5.4-mini",
+            totalMs: 9608,
+            dspMs: 8,
+            asrMs: 7600,
+            llmMs: 2000,
+            success: true,
+            breakdown: bd
+        ))
+        let loaded = store.queryTelemetryRuns()
+        #expect(loaded.count == 1)
+        #expect(loaded[0].breakdown == bd)
+        #expect(loaded[0].dspMs == 8)
+    }
+
+    @Test func aggregateBreakdownSupportsAvgAndArbitraryPercentilesWhileCountsStayInvariant() {
+        let now = Date()
+        var runs: [DiagnosticsStore.TelemetryRun] = []
+        for i in 1...10 {
+            let asrWait = i * 100
+            let llmStream = i * 50
+            let bd = PerformanceStageBreakdown(
+                pathKind: .remote,
+                dspEngine: "swift_hpf_norm",
+                dspMs: 8,
+                asrMs: asrWait + 100,
+                llmMs: llmStream + 100,
+                asrSubStages: [
+                    .init(kind: .encode, ms: 20),
+                    .init(kind: .asrConnect, ms: i <= 8 ? 0 : 100, state: i <= 8 ? "reused" : nil),
+                    .init(kind: .asrUpload, ms: 50),
+                    .init(kind: .asrServerWait, ms: asrWait),
+                    .init(kind: .asrReceive, ms: 30),
+                ],
+                llmSubStages: [
+                    .init(kind: .llmConnect, ms: 0, state: "reused"),
+                    .init(kind: .llmFirstToken, ms: 100),
+                    .init(kind: .llmStream, ms: llmStream),
+                ],
+                asrConnectionReused: i <= 8,
+                llmConnectionReused: true
+            )
+            runs.append(.init(
+                timestamp: now.addingTimeInterval(Double(-i * 60)),
+                stage: "utterance",
+                speechProvider: "moss",
+                llmProvider: "openai",
+                totalMs: 8 + asrWait + 100 + llmStream + 100,
+                dspMs: 8,
+                asrMs: asrWait + 100,
+                llmMs: llmStream + 100,
+                success: i != 10,
+                errorCategory: i == 10 ? "asr" : nil,
+                breakdown: bd
+            ))
+        }
+        // Add one local ANE run to prove remote/local partitioning.
+        runs.append(.init(
+            timestamp: now.addingTimeInterval(-30),
+            stage: "utterance",
+            speechProvider: "Qwen3-ASR 0.6B",
+            llmProvider: "Qwen3-4B",
+            totalMs: 2400,
+            dspMs: 18,
+            asrMs: 580,
+            llmMs: 1800,
+            success: true,
+            modelLoadMs: 380,
+            wasColdLoad: true,
+            breakdown: PerformanceStageBreakdown(
+                pathKind: .local,
+                dspEngine: "go_rnnoise",
+                dspMs: 18,
+                asrMs: 580,
+                llmMs: 1800,
+                asrSubStages: [
+                    .init(kind: .asrLoad, ms: 0, state: "warm"),
+                    .init(kind: .asrAcousticEncode, ms: 210),
+                    .init(kind: .asrPrefill, ms: 110),
+                    .init(kind: .asrDecode, ms: 260),
+                ],
+                llmSubStages: [
+                    .init(kind: .llmSwapLoad, ms: 410),
+                    .init(kind: .llmPrefill, ms: 320),
+                    .init(kind: .llmDecode, ms: 1070),
+                ],
+                asrColdLoad: true,
+                llmSwapLoad: true,
+                tokPerSec: 28.4
+            )
+        ))
+
+        let avgRemote = TelemetryAnalytics.aggregateBreakdown(runs: runs, window: .hour1, pathKind: .remote, stat: .avg, now: now)
+        let p50Remote = TelemetryAnalytics.aggregateBreakdown(runs: runs, window: .hour1, pathKind: .remote, stat: .percentile(50), now: now)
+        let p83Remote = TelemetryAnalytics.aggregateBreakdown(runs: runs, window: .hour1, pathKind: .remote, stat: .percentile(83), now: now)
+        let p99Remote = TelemetryAnalytics.aggregateBreakdown(runs: runs, window: .hour1, pathKind: .remote, stat: .percentile(99), now: now)
+        let localAgg = TelemetryAnalytics.aggregateBreakdown(runs: runs, window: .hour1, pathKind: .local, stat: .percentile(50), now: now)
+
+        #expect(avgRemote?.runCount == 10)
+        #expect(p50Remote?.runCount == 10)
+        #expect(p83Remote?.runCount == 10)
+        #expect(p99Remote?.runCount == 10)
+        #expect(avgRemote?.errorCount == 1)
+        #expect(p99Remote?.errorCount == 1)
+        #expect(avgRemote?.breakdown.asrSubStages.first(where: { $0.kind == .asrServerWait })?.ms == 550)
+        let p50Wait = p50Remote?.breakdown.asrSubStages.first(where: { $0.kind == .asrServerWait })?.ms ?? 0
+        let p83Wait = p83Remote?.breakdown.asrSubStages.first(where: { $0.kind == .asrServerWait })?.ms ?? 0
+        let p99Wait = p99Remote?.breakdown.asrSubStages.first(where: { $0.kind == .asrServerWait })?.ms ?? 0
+        #expect(p50Wait < p83Wait && p83Wait <= p99Wait)
+        #expect(p99Wait == 991)
+        #expect(localAgg?.runCount == 1)
+        #expect(localAgg?.coldLoadCount == 1)
+        #expect(localAgg?.swapLoadCount == 1)
+        #expect(localAgg?.breakdown.dspEngine == "go_rnnoise")
+    }
+
+    @MainActor
+    @Test func pendingKeyboardItemPreservesDSPAndBreakdownIntoHistoryAndTelemetry() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-kb-bd-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let groupDir = dir.appendingPathComponent("group")
+        try FileManager.default.createDirectory(at: groupDir, withIntermediateDirectories: true)
+
+        let channel = DictationChannel(directory: groupDir, name: "group.voxt.kb.bd")
+        let bd = PerformanceStageBreakdown(
+            pathKind: .remote,
+            dspEngine: "swift_hpf_norm",
+            dspMs: 8,
+            asrMs: 7600,
+            llmMs: 2000,
+            asrSubStages: [.init(kind: .asrServerWait, ms: 6900)],
+            llmSubStages: [.init(kind: .llmFirstToken, ms: 640)],
+            uploadBytes: 49_152,
+            audioCodec: "M4A"
+        )
+        let item = PendingKeyboardHistoryItem(
+            date: Date(),
+            feature: .transcribe,
+            speech: "hello",
+            result: "Hello.",
+            seconds: 2.0,
+            totalMs: 9608,
+            dspMs: 8,
+            asrMs: 7600,
+            llmMs: 2000,
+            speechProvider: "moss",
+            llmProvider: "openai",
+            speechModel: "moss-transcribe-diarize-pro",
+            llmModel: "gpt-5.4-mini",
+            breakdown: bd
+        )
+        let data = try JSONEncoder().encode(item)
+        let roundTripped = try JSONDecoder().decode(PendingKeyboardHistoryItem.self, from: data)
+        #expect(roundTripped.dspMs == 8)
+        #expect(roundTripped.breakdown == bd)
+
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir,
+            saveDelay: .zero,
+            channel: channel,
+            microphoneAllowed: { true }
+        )
+        DiagnosticsLog.shared.clearTelemetryRuns()
+        channel.appendPendingHistory(roundTripped, pcm16: nil)
+        model.ingestPendingKeyboardHistory()
+        let imported = try #require(model.history.first { $0.id == item.id })
+        #expect(imported.metrics?.dspMs == 8)
+        #expect(imported.metrics?.breakdown == bd)
+        let recordedRun = try #require(model.telemetryRuns(for: .hour1).first { $0.id == item.id })
+        #expect(recordedRun.dspMs == 8)
+        #expect(recordedRun.breakdown == bd)
+    }
+
+    @Test func providerBreakdownComputesAccurateP50AndP95() throws {
+        let now = Date()
+        let runs: [DiagnosticsStore.TelemetryRun] = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000].map { ms in
+            DiagnosticsStore.TelemetryRun(
+                timestamp: now.addingTimeInterval(-60),
+                source: "keyboard_direct",
+                stage: "utterance",
+                speechProvider: "moss",
+                llmProvider: "openai",
+                totalMs: ms + 200,
+                asrMs: ms,
+                llmMs: 200,
+                success: true,
+                memoryMode: "remote"
+            )
+        }
+        let summary = TelemetryAnalytics.summarize(runs: runs, window: .hour1, now: now)
+        let speech = try #require(summary.providerBreakdown.first { $0.role == "speech" && $0.provider == "moss" })
+        #expect(speech.avgMs == 550)
+        #expect(speech.p50Ms == 600)
+        #expect(speech.p95Ms == 1000)
+        let llm = try #require(summary.providerBreakdown.first { $0.role == "language" && $0.provider == "openai" })
+        #expect(llm.p50Ms == 200)
+        #expect(llm.p95Ms == 200)
     }
 }

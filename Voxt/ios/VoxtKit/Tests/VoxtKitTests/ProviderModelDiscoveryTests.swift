@@ -943,4 +943,82 @@ import Testing
         #expect(!model.suggestedLanguageModels(for: metaUpdated).contains("plain-name-embed"))
         #expect(model.unclassifiedModels(for: metaUpdated).contains("plain-name-embed"))
     }
+
+    @MainActor
+    @Test func disablingAllModelsKeepsEnabledCountZeroAcrossPersistence() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-zero-enabled-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let defaults = UserDefaults(suiteName: "voxt-zero-enabled-\(UUID().uuidString)")!
+
+        let core = SpeechFallbackTestCore(
+            presetList: [],
+            speechPresetList: [
+                SpeechPreset(
+                    id: "moss",
+                    name: "MOSS",
+                    endpoint: "https://api.mosi.cn/v1/audio/transcriptions",
+                    restEndpoint: "https://api.mosi.cn/v1",
+                    models: ["moss-transcribe-diarize-pro", "moss-transcribe-diarize-flash-2026-09-02"],
+                    defaultModel: "moss-transcribe-diarize-pro"
+                ),
+            ],
+            failSpeechFor: { _ in nil }
+        )
+        let model = AppModel(core: core, keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, defaults: defaults, microphoneAllowed: { true })
+        await model.loadCatalogues()
+
+        let mossEntry = try #require(AIProviderCatalog.allEntries().first(where: { $0.id == "moss" }))
+        let (mossAcct, _) = model.createProviderAccount(for: mossEntry, apiKey: "sk-moss")
+        #expect(model.enabledModelCount(for: mossAcct) == 2)
+
+        model.setModelEnabled(false, modelID: "moss-transcribe-diarize-pro", accountID: mossAcct.id)
+        let afterOne = try #require(model.configuredProviderAccounts.first(where: { $0.id == mossAcct.id }))
+        #expect(model.enabledModelCount(for: afterOne) == 1)
+
+        model.setModelEnabled(false, modelID: "moss-transcribe-diarize-flash-2026-09-02", accountID: mossAcct.id)
+        let afterZero = try #require(model.configuredProviderAccounts.first(where: { $0.id == mossAcct.id }))
+        #expect(afterZero.enabledModels.isEmpty)
+        #expect(afterZero.hasCuratedEnabledModels == true)
+        #expect(model.enabledModelCount(for: afterZero) == 0)
+        #expect(model.enabledModelIDSet(for: afterZero).isEmpty)
+        #expect(model.resolvedAccountCatalog(for: afterZero).enabledCount == 0)
+
+        // JSON round-trip preserves explicitly emptied catalog across relaunch.
+        let encoded = try JSONEncoder().encode(afterZero)
+        let decoded = try JSONDecoder().decode(ProviderAccount.self, from: encoded)
+        #expect(decoded.enabledModels.isEmpty)
+        #expect(decoded.hasCuratedEnabledModels == true)
+        #expect(model.enabledModelCount(for: decoded) == 0)
+
+        // Re-enabling one model brings enabled count back to 1.
+        model.setModelEnabled(true, modelID: "moss-transcribe-diarize-pro", accountID: mossAcct.id)
+        let afterOneAgain = try #require(model.configuredProviderAccounts.first(where: { $0.id == mossAcct.id }))
+        #expect(model.enabledModelCount(for: afterOneAgain) == 1)
+
+        // Legacy JSON lacking hasCuratedEnabledModels with empty enabledModels keeps starter defaults.
+        let legacyJSON = #"{"id":"moss","providerID":"moss","supportsSpeech":true,"supportsLanguage":false,"enabledModels":[]}"#.data(using: .utf8)!
+        let legacy = try JSONDecoder().decode(ProviderAccount.self, from: legacyJSON)
+        #expect(legacy.hasCuratedEnabledModels == false)
+        #expect(model.enabledModelCount(for: legacy) == 2)
+    }
+
+    @Test func parsesTranscribeCapabilityInModelsMetadata() {
+        let json = """
+        {"data":[
+          {"id":"moss-transcribe-diarize-pro","type":"audio","sub_type":"speech-to-text","capabilities":{"transcribe":true,"diarize":true}},
+          {"id":"custom-realtime-asr","capabilities":{"transcribe":true}},
+          {"id":"plain-asr","sub_type":"asr"},
+          {"id":"bare-model"}
+        ]}
+        """.data(using: .utf8)!
+
+        let parsed = ProviderModelDiscovery.parseModelsWithMetadata(json)
+        let byID = Dictionary(uniqueKeysWithValues: parsed.map { ($0.id, $0) })
+
+        #expect(byID["moss-transcribe-diarize-pro"]?.capability == .speech)
+        #expect(byID["custom-realtime-asr"]?.capability == .speech)
+        #expect(byID["plain-asr"]?.capability == .speech)
+        #expect(byID["bare-model"]?.capability == .unclassified)
+    }
 }

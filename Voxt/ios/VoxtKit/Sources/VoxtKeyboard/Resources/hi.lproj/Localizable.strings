@@ -5,7 +5,6 @@
 "Cancel" = "रद्द करें";
 "Compile %@ in Voxt" = "Voxt में %@ कंपाइल करें";
 "Connecting mic…" = "माइक कनेक्ट हो रहा है…";
-"Copy" = "कॉपी करें";
 "Delete" = "हटाएँ";
 "Discard?" = "त्यागें?";
 "Dismiss" = "बंद करें";
@@ -15,6 +14,7 @@
 "History" = "इतिहास";
 "Hold to speak, or tap to keep going" = "बोलने के लिए दबाए रखें, या जारी रखने के लिए टैप करें";
 "Insert" = "डालें";
+"Insert Last" = "पिछला डालें";
 "Keep recording" = "रिकॉर्डिंग जारी रखें";
 "Mic closes after %d min idle. Tap to open Voxt" = "%d मिनट निष्क्रिय रहने पर माइक बंद हो गया। Voxt खोलने के लिए टैप करें";
 "Mic closes after each take. Tap to open Voxt" = "हर रिकॉर्डिंग के बाद माइक बंद हो जाता है। Voxt खोलने के लिए टैप करें";
@@ -32,7 +32,6 @@
 "Send" = "भेजें";
 "Settings → General → Keyboard → Keyboards → Voxt" = "सेटिंग → सामान्य → कीबोर्ड → कीबोर्ड → Voxt";
 "Speak" = "बोलें";
-"Tap to cancel" = "रद्द करने के लिए टैप करें";
 "Tap to finish" = "समाप्त करने के लिए टैप करें";
 "Tap to speak" = "बोलने के लिए टैप करें";
 "Tap to start and stop, or hold to speak and release to finish." = "शुरू और बंद करने के लिए टैप करें, या बोलने के लिए दबाए रखें और समाप्त करने के लिए छोड़ें।";
@@ -44,3 +43,24 @@
 "Undo" = "पूर्ववत करें";
 "Update" = "अपडेट";
 "Your recording is saved." = "आपकी रिकॉर्डिंग सहेजी गई है।";
+
+"On-device speech runs in Voxt. Tap to open" = "डिवाइस पर आवाज़ Voxt में चलती है। खोलने हेतु टैप करें";
+"Tap to open Voxt to start voice" = "आवाज़ शुरू करने के लिए Voxt खोलें";
+
+"Polishing…" = "सँवार रहे हैं…";
+"Finishing previous…" = "पिछला पूरा हो रहा है…";
+"Inserted raw text (polish failed)" = "मूल टेक्स्ट जोड़ा गया (सुधार विफल)";
+
+"Re-polish" = "फिर सुधारें";
+"Use raw text" = "मूल टेक्स्ट लें";
+"Listening…" = "सुन रहा है…";
+"Listening, polishes when finished" = "सुन रहा है, समाप्त होने पर सुधार होगा";
+"Automatic" = "स्वतः";
+"Microphone" = "माइक्रोफ़ोन";
+
+"Tap anywhere to speak" = "बोलने के लिए कहीं भी टैप करें";
+"Tap anywhere to finish" = "समाप्त करने के लिए कहीं भी टैप करें";
+"Back to bottom" = "नीचे लौटें";
+"Connection dropped. Tap Retry." = "कनेक्शन बीच में टूट गया। पुनः प्रयास करें।";
+"Couldn't reach server. Tap Retry." = "सर्वर से जुड़ नहीं सके। पुनः प्रयास करें।";
+"Request timed out. Tap Retry." = "समय समाप्त हो गया। पुनः प्रयास करें।";

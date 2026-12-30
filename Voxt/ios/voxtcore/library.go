@@ -85,6 +85,7 @@ type LibraryDict struct {
 	Enabled       bool   `json:"enabled"`
 	SpeechContext string `json:"speechContext,omitempty"`
 	Notes         string `json:"notes,omitempty"`
+	NotesOff      bool   `json:"notesOff,omitempty"`
 	Terms         []Term `json:"terms,omitempty"`
 }
 
@@ -139,13 +140,13 @@ func WriteLibrary(ctx context.Context, path string, l Library) error {
 
 func libraryOf(lib datadir.PortableLibrary) Library {
 	p := lib.Settings
+	basicCleanup := p.Transcribe.Cleanup
 	out := Library{
 		MainLanguage: p.MainLanguage, OtherLanguages: p.OtherLanguages,
 		// The iPhone's clean-up switch is whether the language model runs
-		// at all, and then it always cleans up. The Mac's Enhance runs it
-		// for any of clean-up, structure or a prompt; with all three off
-		// it has nothing to do, so the iPhone's stays off.
-		Transcribe:     Feature{Cleanup: p.Transcribe.Enhance && (p.Transcribe.Cleanup || p.Transcribe.Structure || p.Transcribe.Prompt != ""), Structure: p.Transcribe.Structure, Prompt: p.Transcribe.Prompt, OmitTrailingPeriod: p.Transcribe.OmitTrailingPeriod, ChineseSpacing: p.Transcribe.ChineseSpacing},
+		// at all, while BasicCleanup preserves the Mac's built-in clean-up
+		// rules toggle losslessly across round-trips.
+		Transcribe:     Feature{Cleanup: p.Transcribe.Enhance && (p.Transcribe.Cleanup || p.Transcribe.Structure || p.Transcribe.Prompt != ""), BasicCleanup: &basicCleanup, Structure: p.Transcribe.Structure, Prompt: p.Transcribe.Prompt, OmitTrailingPeriod: p.Transcribe.OmitTrailingPeriod, ChineseSpacing: p.Transcribe.ChineseSpacing},
 		Translate:      Feature{Cleanup: p.Translate.Cleanup, Prompt: p.Translate.Prompt},
 		TargetLanguage: p.Translate.Target,
 		Rewrite:        Feature{Cleanup: p.Rewrite.Cleanup, Prompt: p.Rewrite.Prompt},
@@ -153,6 +154,7 @@ func libraryOf(lib datadir.PortableLibrary) Library {
 			Enabled:       p.Dictionary.Enabled,
 			SpeechContext: p.Dictionary.SpeechContext,
 			Notes:         p.Dictionary.Notes,
+			NotesOff:      p.Dictionary.NotesOff,
 		},
 	}
 	usable := slices.DeleteFunc(slices.Clone(p.LLM), func(pr settings.Provider) bool {
@@ -182,6 +184,7 @@ func libraryOf(lib datadir.PortableLibrary) Library {
 			Model:             a.Model,
 			AppID:             a.AppID,
 			RecognitionPrompt: a.RecognitionPrompt,
+			SpeechTransport:   a.SpeechTransport,
 		})
 		moveKey(&out.Keys, lib.Keys, speechAccount(a.ID), "asr."+a.ID)
 	}
@@ -198,6 +201,7 @@ func libraryOf(lib datadir.PortableLibrary) Library {
 			Model:             a.Model,
 			AppID:             a.AppID,
 			RecognitionPrompt: a.RecognitionPrompt,
+			SpeechTransport:   a.SpeechTransport,
 		}
 	} else {
 		out.Skipped = append(out.Skipped, SkippedLocalASR)
@@ -233,15 +237,20 @@ func libraryOf(lib datadir.PortableLibrary) Library {
 }
 
 func portableOf(l Library) datadir.PortableLibrary {
+	macCleanup := true
+	if l.Transcribe.BasicCleanup != nil {
+		macCleanup = *l.Transcribe.BasicCleanup
+	}
 	p := settings.Portable{
 		MainLanguage: l.MainLanguage, OtherLanguages: l.OtherLanguages,
-		Transcribe: settings.PortableFeature{Enhance: l.Transcribe.Cleanup, Cleanup: true, Structure: l.Transcribe.Structure, Prompt: l.Transcribe.Prompt, OmitTrailingPeriod: l.Transcribe.OmitTrailingPeriod, ChineseSpacing: l.Transcribe.ChineseSpacing},
+		Transcribe: settings.PortableFeature{Enhance: l.Transcribe.Cleanup, Cleanup: macCleanup, Structure: l.Transcribe.Structure, Prompt: l.Transcribe.Prompt, OmitTrailingPeriod: l.Transcribe.OmitTrailingPeriod, ChineseSpacing: l.Transcribe.ChineseSpacing},
 		Translate:  settings.PortableFeature{Cleanup: l.Translate.Cleanup, Prompt: l.Translate.Prompt, Target: l.TargetLanguage},
 		Rewrite:    settings.PortableFeature{Cleanup: l.Rewrite.Cleanup, Prompt: l.Rewrite.Prompt},
 		Dictionary: settings.PortableDictText{
 			Enabled:       l.Dictionary.Enabled,
 			SpeechContext: l.Dictionary.SpeechContext,
 			Notes:         l.Dictionary.Notes,
+			NotesOff:      l.Dictionary.NotesOff,
 		},
 	}
 	for _, m := range l.LanguageModels {
@@ -264,6 +273,7 @@ func portableOf(l Library) datadir.PortableLibrary {
 				Model:             s.Model,
 				AppID:             s.AppID,
 				RecognitionPrompt: s.RecognitionPrompt,
+				SpeechTransport:   s.SpeechTransport,
 			})
 		}
 	}
@@ -277,6 +287,7 @@ func portableOf(l Library) datadir.PortableLibrary {
 			Model:             s.Model,
 			AppID:             s.AppID,
 			RecognitionPrompt: s.RecognitionPrompt,
+			SpeechTransport:   s.SpeechTransport,
 		})
 		p.Transcribe.ASR, p.Translate.ASR, p.Rewrite.ASR = s.Preset, s.Preset, s.Preset
 	}

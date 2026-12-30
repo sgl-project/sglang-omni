@@ -805,7 +805,6 @@ public enum LocalInstall {
         /// APP-02: the 4B on its own thread, checked against manifest.json and attached only if `models` are still the
         /// ones in use. Call with `lock` held.
         private func startCleanup(_ models: LocalModels, folder: URL, explicit: Bool = false) {
-            let choice = self.choice
             if explicit && cleanup == .unusable { cleanup = .out }
             if cleanup == .attached, !models.cleans {  // taking turns: its load failed in a take
                 cleanup = .out
@@ -848,7 +847,7 @@ public enum LocalInstall {
             cleanup = .loading
             generation += 1
             loadInFlight = true
-            let mine = generation, recognition = recognition
+            let mine = generation, choice = choice, recognition = recognition
             LocalEngines.update { $0.cleanup = .loading; $0.loadedCleanup = choice }
             Thread.detachNewThread { [self] in
                 // how the load ended, traced once the flag is down: a request that follows the trace may load again
@@ -917,16 +916,26 @@ public enum LocalInstall {
         /// `cleanup` the 4B follows on its own thread; without, a 4B already there stays. Another clean-up choice starts
         /// over: the model in memory goes first, and its failures say nothing about the new one.
         func models(folder: URL, cleanup wanted: Bool, _ choice: LocalCleanupChoice = .qwen3_4B, _ recognition: LocalRecognitionChoice = .qwen3_06B, takesTurns: Bool = LocalEngines.littleMemory, unloadsAfterUse: Bool = false) throws -> LocalModels {
-            try lock.withLock {
+            // Evict any incompatible loaded model outside `lock` strictly before loading the replacement
+            // so `OutsideRecognition.wait` never blocks under `Cache.lock` AND `unload()` always completes
+            // before the next `load()` or error return.
+            let evictedBeforeLoad: LocalModels? = lock.withLock {
+                var evicted: LocalModels?
                 if let l = loaded, l.models.takesTurns != takesTurns || l.models.unloadsAfterUse != unloadsAfterUse {  // the other mode starts over with the same files
+                    evicted = l.models
                     generation += 1
+                    suppressAsyncLetGo = true
                     (loaded, rejected, cleanup) = (nil, nil, .out)
+                    suppressAsyncLetGo = false
                     LocalEngines.update { if $0.cleanup == .ready || $0.cleanup == .loading { $0.cleanup = .released(.idle) } }
                 }
                 if choice != self.choice || recognition != self.recognition {
+                    if let l = loaded { evicted = l.models }
                     (self.choice, self.recognition) = (choice, recognition)
                     generation += 1
+                    suppressAsyncLetGo = true
                     (loaded, rejected, failure, cleanupFailure, cleanup) = (nil, nil, nil, nil, .out)
+                    suppressAsyncLetGo = false
                     if !installing() {
                         LocalEngines.update {
                             $0.cleanup = refused() ?? LocalInstall.onDisk(LocalInstall.status(folder, choice), choice.parts)
@@ -934,6 +943,10 @@ public enum LocalInstall {
                         }
                     }
                 }
+                return evicted
+            }
+            evictedBeforeLoad?.letGo()
+            return try lock.withLock {
                 // the 1.7B's own engine checks its files; here only whether they are there
                 let asrPrint = recognition == .qwen3_17B ? "1.7B \(outsideInstalled())" : LocalInstall.fingerprint(folder, [LocalInstall.asr])  // only the ASR's own files reload it
                 let print = asrPrint + ";" + LocalInstall.fingerprint(folder, choice.parts)  // a 4B that arrived since, or a replaced package, is looked at

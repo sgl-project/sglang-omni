@@ -3,17 +3,20 @@
 # Verifies that:
 #   1. Launching Voxt with keyboard.ready=true brings DictationHost to phase=ready in foreground.
 #   2. Switching away to another app (backgrounding Voxt) keeps phase=ready and actively advances
-#      the App Group heartbeat (aliveUntil) for >=5s — preventing silent-audio suspension regressions.
+#      the App Group heartbeat (aliveUntil) for >=11s (spanning the 8s idleBeat) — preventing silent-audio suspension regressions.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=xcode-cache-flags.sh
+source "$ROOT/scripts/xcode-cache-flags.sh"
 SIM_UDID="${SIM_UDID:-$(xcrun simctl list devices booted | awk -F '[()]' '/Booted/{print $2; exit}')}"
 if [ -z "$SIM_UDID" ]; then
   echo "ERROR: no booted iOS Simulator found. Boot one before running verify-sim-dictation.sh." >&2
   exit 1
 fi
 
-DD="${VOXT_SIM_DD:-${TMPDIR:-/tmp}/voxt-sim-dd}"
+DD="${VOXT_SIM_DD:-$(voxt_default_derived_data sim-dictation)}"
+voxt_print_xcode_cache_summary "$DD"
 BUILD_LOG="${TMPDIR:-/tmp}/voxt-sim-dictation-build.log"
 mkdir -p "$DD"
 
@@ -23,6 +26,7 @@ if ! xcodebuild \
   -configuration Debug \
   -destination "platform=iOS Simulator,id=$SIM_UDID" \
   -derivedDataPath "$DD" \
+  "${VOXT_XCODE_CACHE_FLAGS[@]}" \
   build >"$BUILD_LOG" 2>&1; then
   echo "FAIL: Simulator build failed (tail of $BUILD_LOG):" >&2
   tail -n 60 "$BUILD_LOG" >&2 || true
@@ -63,7 +67,7 @@ fi
 
 T1="$(python3 -c "import json; d=json.load(open('$STATE_FILE')); print(d['phase'], d['aliveUntil'])")"
 xcrun simctl launch "$SIM_UDID" com.apple.Preferences >/dev/null
-sleep 5
+sleep 11
 T2="$(python3 -c "import json; d=json.load(open('$STATE_FILE')); print(d['phase'], d['aliveUntil'])")"
 
 python3 - "$T1" "$T2" <<'PY'
@@ -71,7 +75,7 @@ import sys
 p1, a1 = sys.argv[1].split()
 p2, a2 = sys.argv[2].split()
 delta = float(a2) - float(a1)
-print(f"[verify-sim-dictation] foreground={p1} ({a1}) -> background+5s={p2} ({a2}) delta={delta:+.2f}s")
+print(f"[verify-sim-dictation] foreground={p1} ({a1}) -> background+11s={p2} ({a2}) delta={delta:+.2f}s")
 assert p1 == "ready", f"FAIL: expected phase=ready in foreground, got {p1}"
 assert p2 == "ready", f"FAIL: expected phase=ready in background, got {p2}"
 assert delta > 1.5, f"FAIL: background heartbeat stalled (delta={delta:.2f}s)"

@@ -190,17 +190,21 @@ struct UIContractEvalTests {
     @Test func historyPerformanceCardUsesPureMonochromeRowsAndShowsLLMModel() throws {
         let history = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("HistoryView.swift"), encoding: .utf8)
         let cardStart = try #require(history.range(of: "private struct HistoryPerformanceCard: View"))
-        let cardSlice = history[cardStart.lowerBound..<history.index(cardStart.lowerBound, offsetBy: min(4500, history.distance(from: cardStart.lowerBound, to: history.endIndex)))]
-        #expect(cardSlice.contains("metrics.llmModel"))
-        #expect(cardSlice.contains("stageRow("))
-        #expect(!cardSlice.contains("Circle()"))
-        #expect(!cardSlice.contains("Color.blue"))
-        #expect(!cardSlice.contains("Color.teal"))
-        #expect(!cardSlice.contains("Color.orange"))
-        #expect(!cardSlice.contains("Color.amber"))
-        #expect(!cardSlice.contains("Text(verbatim: path)"))
-        #expect(cardSlice.contains("localizedPathLabel("))
-        #expect(cardSlice.contains("stageRow(label: \"DSP\", ms: metrics.dspMs, emptyText: L(\"Off\"))"))
+        let cardSlice = history[cardStart.lowerBound..<history.index(cardStart.lowerBound, offsetBy: min(400, history.distance(from: cardStart.lowerBound, to: history.endIndex)))]
+        #expect(cardSlice.contains("PerformanceStageBreakdownCard("))
+
+        let unified = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("PerformanceStageBreakdownCard.swift"), encoding: .utf8)
+        #expect(unified.contains("metrics.llmModel"))
+        #expect(unified.contains("stageRow("))
+        #expect(!unified.contains("Circle()"))
+        #expect(!unified.contains("Color.blue"))
+        #expect(!unified.contains("Color.teal"))
+        #expect(!unified.contains("Color.orange"))
+        #expect(!unified.contains("Color.amber"))
+        #expect(!unified.contains("Text(verbatim: path)"))
+        #expect(unified.contains("localizedPathLabel("))
+        #expect(unified.contains("label: \"DSP\""))
+        #expect(unified.contains("emptyText: L(\"Off\")"))
 
         let statusBarURL = Self.iosDirectoryURL().appendingPathComponent("VoxtKit/Sources/VoxtDesign/Components/VoxtStatusBar.swift")
         let statusBar = try String(contentsOf: statusBarURL, encoding: .utf8)
@@ -254,6 +258,115 @@ struct UIContractEvalTests {
         #expect(picker.contains("Other models from provider (%d)"))
         #expect(picker.contains("Enable uncategorized model?"))
         #expect(picker.contains("Enable anyway"))
-        #expect(picker.contains("your and your provider's discretion"))
+        #expect(picker.contains("Enable it only if you know what it does."))
+        #expect(!picker.contains("provider's discretion"))
+    }
+
+    @Test func historyAndDeveloperTelemetryShareUnifiedBreakdownCardAndCanonicalExportJump() throws {
+        let uiDir = Self.uiSourcesURL()
+        let history = try String(contentsOf: uiDir.appendingPathComponent("HistoryView.swift"), encoding: .utf8)
+        let telemetry = try String(contentsOf: uiDir.appendingPathComponent("DeveloperTelemetryView.swift"), encoding: .utf8)
+        let card = try String(contentsOf: uiDir.appendingPathComponent("PerformanceStageBreakdownCard.swift"), encoding: .utf8)
+
+        #expect(history.contains("PerformanceStageBreakdownCard("))
+        #expect(telemetry.contains("PerformanceStageBreakdownCard("))
+        #expect(telemetry.contains("performance.stat.p50"))
+        #expect(telemetry.contains("performance.stat.p95"))
+        #expect(telemetry.contains("performance.openExportSettings"))
+        #expect(!telemetry.contains("performance.stat.scrubber"))
+        #expect(!telemetry.contains("ScrollView(.horizontal"))
+        #expect(!telemetry.contains("exportDiagnosticBundle("))
+        #expect(card.contains("PerformanceStageBreakdown"))
+        #expect(!card.contains("·"))
+        #expect(!card.contains("•"))
+        #expect(!card.contains("—"))
+    }
+
+    @Test func transparentOffStateCaptionOnDeviceWarningAndRetryRedirectContracts() throws {
+        let uiDir = Self.uiSourcesURL()
+        let kbView = try String(contentsOf: uiDir.deletingLastPathComponent().appendingPathComponent("VoxtKeyboard/KeyboardView.swift"), encoding: .utf8)
+        let picker = try String(contentsOf: uiDir.appendingPathComponent("ModelPickerSheet.swift"), encoding: .utf8)
+        let history = try String(contentsOf: uiDir.appendingPathComponent("HistoryView.swift"), encoding: .utf8)
+        let appModel = try String(contentsOf: uiDir.appendingPathComponent("AppModel.swift"), encoding: .utf8)
+
+        #expect(kbView.contains("model.closedByIdleTimeout"))
+        #expect(kbView.contains("model.inKeyboardMicPausedForLocalSpeech"))
+        #expect(kbView.contains("On-device speech runs in Voxt. Tap to open"))
+        #expect(kbView.contains("Tap to open Voxt to start voice"))
+
+        #expect(picker.contains("pendingLocalPauseConfirm"))
+        #expect(picker.contains("Use on-device speech in Voxt app?"))
+        #expect(picker.contains("Runs in Voxt app instead of inside the keyboard"))
+
+        #expect(appModel.contains("func retry(_ take: Take) async -> HistoryEntry?"))
+        #expect(history.contains("let created = await model.retry(take)"))
+        #expect(history.contains("model.pendingHistoryDeepLink = .recording(created.id)"))
+    }
+
+    @Test func voiceViewShowsAlwaysVisibleModeSwitcherAndInModeClear() throws {
+        let uiDir = Self.uiSourcesURL()
+        let voice = try String(contentsOf: uiDir.appendingPathComponent("VoiceView.swift"), encoding: .utf8)
+
+        #expect(voice.contains("VoxtSegmentedControl("))
+        #expect(voice.contains("\"voice.feature.transcribe\""))
+        #expect(voice.contains("\"voice.feature.translate\""))
+        #expect(voice.contains("\"voice.feature.rewrite\""))
+        #expect(voice.contains("isEnabled: !session.isBusy"))
+        #expect(!voice.contains("moreToolbarMenu"))
+        #expect(!voice.contains("\"voice.more\""))
+        #expect(!voice.contains("resetToTranscribe()"))
+        #expect(voice.contains("session.switchFeature(to:"))
+        #expect(voice.contains("session.clearCurrentMode()"))
+        #expect(voice.contains("session.$resultFeature"))
+        #expect(voice.contains("session.showsResultForCurrentFeature"))
+        #expect(voice.contains("session.activeFailureForCurrentFeature"))
+    }
+
+    @Test func keyboardRecoverySinglePreviewPillAndUnifiedRetryContracts() throws {
+        let kbDir = Self.iosDirectoryURL().appendingPathComponent("VoxtKit/Sources/VoxtKeyboard")
+        let kbView = try String(contentsOf: kbDir.appendingPathComponent("KeyboardView.swift"), encoding: .utf8)
+        let kbModel = try String(contentsOf: kbDir.appendingPathComponent("KeyboardModel.swift"), encoding: .utf8)
+
+        #expect(kbView.contains("\"keyboard.recovery.insert\""))
+        #expect(kbView.contains("\"keyboard.recovery.dismiss\""))
+        #expect(kbView.contains(".lineLimit(1)"))
+        #expect(kbView.contains(".truncationMode(.tail)"))
+        #expect(kbView.contains("compactRecoveryPreview("))
+        #expect(!kbView.contains("K(\"Copy\")"))
+
+        #expect(kbModel.contains("peekPendingInKeyboardResult"))
+        #expect(kbModel.contains("peekRetryableInKeyboardTake"))
+    }
+
+    @Test func speechTransportAdvancedPickerAndKeyboardOptionAContracts() throws {
+        let uiDir = Self.uiSourcesURL()
+        let kbDir = uiDir.deletingLastPathComponent().appendingPathComponent("VoxtKeyboard")
+
+        let providers = try String(contentsOf: uiDir.appendingPathComponent("ProvidersHubView.swift"), encoding: .utf8)
+        #expect(providers.contains("\"provider.detail.speechTransportMode\""))
+        #expect(providers.contains("\"provider.detail.advanced\""))
+        #expect(providers.contains("\"Change recognition mode?\""))
+        #expect(providers.contains("\"Automatic (%@)\""))
+        #expect(providers.contains("speechTransportExplanation"))
+        #expect(!providers.contains("model.settings.developer.enabled, supportedSpeechTransports"))
+        #expect(providers.contains(".pickerStyle(.menu)"))
+        #expect(providers.contains("ContinuousClock.now"))
+
+        let kbView = try String(contentsOf: kbDir.appendingPathComponent("KeyboardView.swift"), encoding: .utf8)
+        #expect(kbView.contains("model.$rawSpeech"))
+        #expect(kbView.contains("K(\"Polishing…\")"))
+        #expect(kbView.contains("\"keyboard.processing.streamPreview\""))
+        #expect(kbView.contains("if model.showSlowPolishSkip && model.canUseRawNow"))
+    }
+
+    @Test func processingCapsuleIsInertAntiCancelContract() throws {
+        let kbDir = Self.iosDirectoryURL().appendingPathComponent("VoxtKit/Sources/VoxtKeyboard")
+        let kbView = try String(contentsOf: kbDir.appendingPathComponent("KeyboardView.swift"), encoding: .utf8)
+        let start = try #require(kbView.range(of: "private func processingCapsule(")?.lowerBound)
+        let end = try #require(kbView.range(of: "private var offStage", range: start..<kbView.endIndex)?.lowerBound)
+        let capsuleBody = String(kbView[start..<end])
+        #expect(!capsuleBody.contains("model.cancelProcessing()"))
+        #expect(!kbView.contains("Text(K(\"Tap to cancel\"))"))
+        #expect(kbView.contains("processingCancelButton"))
     }
 }

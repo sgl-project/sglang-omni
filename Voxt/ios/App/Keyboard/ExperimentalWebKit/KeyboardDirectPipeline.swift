@@ -27,11 +27,12 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
     private var speculativeDebounceTask: Task<Void, Never>?
     private var onPartial: (@MainActor (String) -> Void)?
     private var onRawSpeech: (@MainActor (String) -> Void)?
+    private var onPolishDegraded: (@MainActor (String) -> Void)?
     private var onInputDevice: (@MainActor (String?) -> Void)?
     private var onStarted: (@MainActor () -> Void)?
     private var onNoisyEnvironment: (@MainActor () -> Void)?
     private var onAvailabilityChanged: (@MainActor () -> Void)?
-    private var streamHighPass = PCM16HighPassFilter(sampleRate: 16_000, cutoffHz: 100)
+    private var streamHighPass = PCM16ButterworthHPF(sampleRate: 16_000, cutoffHz: 140)
     private var liveNoiseMonitor = LiveNoiseMonitor()
     private var activeConfig: ExperimentalKeyboardMicConfig?
     private var activeLLMKey: String = ""
@@ -60,13 +61,26 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let feature: DictationFeature
         let config: ExperimentalKeyboardMicConfig
         let stopAt: ContinuousClock.Instant
+        let dspMs: Int?
+        let dspEngine: String?
         let asrMs: Int
+        let asrSubStages: [PerformanceSubStageMetric]
+        let uploadBytes: Int?
+        let audioCodec: String?
+        let asrConnectionReused: Bool?
         let channelRef: DictationChannel?
         let skipFailureHistorySave: Bool
         let startBatteryPct: Int?
         let startBatteryCharging: Bool
         let startResidentMB: Double?
         let onComplete: @MainActor (Result<String, Error>) -> Void
+    }
+
+    private final class StreamDeltaFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        func set(_ next: Bool) { lock.withLock { value = next } }
+        func get() -> Bool { lock.withLock { value } }
     }
 
     private final class PendingRawSlot: @unchecked Sendable {
@@ -174,7 +188,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         startResidentMB: Double?,
         endBatteryPct: Int?,
         endBatteryCharging: Bool,
-        detail: String? = nil
+        detail: String? = nil,
+        breakdown: PerformanceStageBreakdown? = nil
     ) {
         let endResident = currentResidentMB()
         let charging = startBatteryCharging || endBatteryCharging
@@ -207,7 +222,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             peakResidentMB: peakMB,
             thermalState: currentThermalState(),
             memoryMode: "remote",
-            detail: detail
+            detail: detail,
+            breakdown: breakdown
         ))
     }
 
@@ -242,6 +258,10 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         onRawSpeech = handler
     }
 
+    func setPolishDegradedHandler(_ handler: (@MainActor (String) -> Void)?) {
+        onPolishDegraded = handler
+    }
+
     @discardableResult
     func useRawNow() -> Bool {
         guard let ctx = pendingRawSlot.takeForUseRaw() else { return false }
@@ -263,6 +283,18 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 return v > 0 ? v : nil
             }()
             let thermal = Self.currentThermalState()
+            let rawBreakdown = PerformanceStageBreakdown(
+                pathKind: .remote,
+                dspEngine: ctx.dspEngine,
+                dspMs: ctx.dspMs,
+                asrMs: ctx.asrMs,
+                llmMs: nil,
+                asrSubStages: ctx.asrSubStages,
+                llmSubStages: [],
+                uploadBytes: ctx.uploadBytes,
+                audioCodec: ctx.audioCodec,
+                asrConnectionReused: ctx.asrConnectionReused
+            )
             let historyItem = PendingKeyboardHistoryItem(
                 date: Date(),
                 feature: ctx.feature,
@@ -271,6 +303,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 warning: "",
                 seconds: Double(rawDurMs) / 1000.0,
                 totalMs: totalStopMs,
+                dspMs: ctx.dspMs,
                 asrMs: ctx.asrMs,
                 llmMs: nil,
                 speechProvider: Self.speechProviderLabel(for: ctx.config),
@@ -284,7 +317,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 batteryCharging: charging,
                 residentMB: endResident,
                 peakResidentMB: peakMB,
-                thermalState: thermal
+                thermalState: thermal,
+                breakdown: rawBreakdown
             )
             Self.recordDirectTelemetry(
                 channel: ctx.channelRef,
@@ -293,6 +327,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 feature: ctx.feature,
                 audioDurationMs: rawDurMs,
                 totalMs: totalStopMs,
+                dspMs: ctx.dspMs,
                 asrMs: ctx.asrMs,
                 llmMs: nil,
                 success: true,
@@ -300,7 +335,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 startBatteryCharging: ctx.startBatteryCharging,
                 startResidentMB: ctx.startResidentMB,
                 endBatteryPct: endBat.percent,
-                endBatteryCharging: endBat.charging
+                endBatteryCharging: endBat.charging,
+                breakdown: rawBreakdown
             )
             ctx.channelRef?.appendKeyboardDiagnostic(
                 event: "kb.webkit.use_raw",
@@ -329,6 +365,51 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
 
     func setNoisyEnvironmentHandler(_ handler: (@MainActor () -> Void)?) {
         onNoisyEnvironment = handler
+    }
+
+    func availableAudioInputs() -> [AudioInputOption] {
+        capture.availableAudioInputs()
+    }
+
+    func setAvailableInputsHandler(_ handler: (@MainActor ([AudioInputOption]) -> Void)?) {
+        capture.setAvailableInputsHandler(handler)
+    }
+
+    func switchAudioInput(
+        to option: AudioInputOption?,
+        completion: @escaping @MainActor (Result<String?, Error>) -> Void
+    ) {
+        let pref = option.map {
+            PreferredAudioInput(uid: $0.id, name: $0.name, isBuiltIn: $0.isBuiltIn)
+        }
+        try? channel?.setPreferredAudioInput(pref, for: capture.availableAudioInputs())
+        let wasCapturing = capture.isCapturing
+        capture.switchInput(to: option) { [weak self] result in
+            guard let self else {
+                completion(result)
+                return
+            }
+            switch result {
+            case .success(let label):
+                if wasCapturing {
+                    self.streamHighPass.reset()
+                    self.realtimeStreamer?.resetAudioFrontEnd()
+                    self.liveNoiseMonitor.reset()
+                    self.channel?.appendKeyboardDiagnostic(
+                        event: "kb.webkit.input_switched",
+                        detail: "to=\(label ?? "auto") midRecording=true"
+                    )
+                    self.onInputDevice?(label)
+                }
+                completion(.success(label))
+            case .failure(let error):
+                self.channel?.appendKeyboardDiagnostic(
+                    event: "kb.webkit.input_switch_failed",
+                    detail: "err=\(error.localizedDescription)"
+                )
+                completion(.failure(error))
+            }
+        }
     }
 
     func onKeyboardDismiss() {
@@ -440,6 +521,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             }
         }
 
+        capture.preferredInput = channel?.resolvedPreferredAudioInput(for: capture.availableAudioInputs())
         streamHighPass.reset()
         liveNoiseMonitor.reset()
         let bat = Self.currentBatterySample()
@@ -572,6 +654,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 self.pendingRawSlot.reset()
                 let rawSlot = self.pendingRawSlot
                 let rawHandler = self.onRawSpeech
+                let partialHandler = self.onPartial
+                let degradedHandler = self.onPolishDegraded
                 self.inFlight = Task.detached(priority: .userInitiated) {
                     await Self.runFinishPipeline(
                         pcm16: pcm16,
@@ -592,7 +676,9 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                         startBatteryCharging: batBeforeCharging,
                         startResidentMB: resBeforeMB,
                         pendingRawSlot: rawSlot,
+                        onPartial: partialHandler,
                         onRawSpeech: rawHandler,
+                        onPolishDegraded: degradedHandler,
                         onComplete: onComplete
                     )
                 }
@@ -627,6 +713,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             let rawDurMs = (pcm16.count / 2) * 1000 / 16_000
             let batBefore = Self.currentBatterySample()
             let resBeforeMB = Self.currentResidentMB()
+            let degradedHandler = onPolishDegraded
             inFlight = Task.detached(priority: .userInitiated) {
                 let llmKey: String
                 if !Self.isDeviceLocalAccount(config.llmKeyAccount), (!cachedLLMKey.isEmpty || config.llmKeyOptional) {
@@ -668,6 +755,16 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 }()
                 let translateFailed = (feature == .translate && res.status != "ok")
                 let llmRan = (reportedLlmMs != nil)
+                let liveBreakdown = PerformanceStageBreakdown(
+                    pathKind: .remote,
+                    dspEngine: nil,
+                    dspMs: nil,
+                    asrMs: nil,
+                    llmMs: reportedLlmMs,
+                    asrSubStages: [],
+                    llmSubStages: llmRan ? (res.httpMetrics?.subStages(isLLM: true) ?? []) : [],
+                    llmConnectionReused: llmRan ? res.httpMetrics?.reusedConnection : nil
+                )
                 let historyItem = PendingKeyboardHistoryItem(
                     date: Date(),
                     feature: feature,
@@ -688,7 +785,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     batteryCharging: charging,
                     residentMB: endResident,
                     peakResidentMB: peakMB,
-                    thermalState: thermal
+                    thermalState: thermal,
+                    breakdown: liveBreakdown
                 )
                 Self.recordDirectTelemetry(
                     channel: channelRef,
@@ -703,7 +801,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     startBatteryCharging: batBefore.charging,
                     startResidentMB: resBeforeMB,
                     endBatteryPct: endBat.percent,
-                    endBatteryCharging: endBat.charging
+                    endBatteryCharging: endBat.charging,
+                    breakdown: liveBreakdown
                 )
                 // Strictly write-before-onComplete for dismiss durability; O(1) move from active spool when no carriedPrefix.
                 channelRef?.appendPendingHistory(
@@ -713,12 +812,41 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 )
                 if translateFailed {
                     let message = warningText.isEmpty ? "Translation failed (\(res.status))" : warningText
+                    channelRef?.clearInKeyboardProcessing()
+                    if !pcm16.isEmpty {
+                        channelRef?.saveRetryableInKeyboardTake(
+                            RetryableInKeyboardTake(
+                                id: historyItem.id,
+                                feature: feature,
+                                documentID: nil,
+                                errorMessage: message,
+                                liveTranscript: trimmedLive
+                            ),
+                            pcm16: pcm16
+                        )
+                    }
                     await MainActor.run {
                         onComplete(.failure(PipelineError.httpStatus(502, message)))
                     }
                     return
                 }
-                await MainActor.run { onComplete(.success(finalText)) }
+                let transcribePolishDegraded = (feature == .transcribe && config.transcribeCleanup && !warningText.isEmpty)
+                let degradedNote = transcribePolishDegraded ? "Inserted raw text (polish failed)" : nil
+                channelRef?.clearRetryableInKeyboardTake()
+                channelRef?.clearInKeyboardProcessing()
+                if !finalText.isEmpty {
+                    channelRef?.savePendingInKeyboardResult(PendingInKeyboardResult(
+                        text: finalText,
+                        documentID: nil,
+                        note: degradedNote
+                    ))
+                }
+                await MainActor.run {
+                    if transcribePolishDegraded {
+                        degradedHandler?(warningText)
+                    }
+                    onComplete(.success(finalText))
+                }
             }
             return true
         }
@@ -728,6 +856,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         pendingRawSlot.reset()
         let rawSlot = pendingRawSlot
         let rawHandler = onRawSpeech
+        let partialHandler = onPartial
+        let degradedHandler = onPolishDegraded
         inFlight = Task.detached(priority: .userInitiated) {
             await Self.runFinishPipeline(
                 pcm16: pcm16,
@@ -749,11 +879,62 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 startBatteryCharging: batBefore.charging,
                 startResidentMB: resBeforeMB,
                 pendingRawSlot: rawSlot,
+                onPartial: partialHandler,
                 onRawSpeech: rawHandler,
+                onPolishDegraded: degradedHandler,
                 onComplete: onComplete
             )
         }
         return true
+    }
+
+    func repolishRawText(
+        _ rawText: String,
+        onComplete: @escaping @MainActor (Result<String, Error>) -> Void
+    ) -> Bool {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let config = channel?.experimentalMicConfig() else {
+            return false
+        }
+        let cachedLLM = cachedKeys[config.llmKeyAccount] ?? ""
+        Task.detached(priority: .userInitiated) {
+            let activityDone = Self.beginExpiringActivity(reason: "voxt.keyboard.repolish")
+            defer { activityDone.signal() }
+            let llmKey: String
+            if !Self.isDeviceLocalAccount(config.llmKeyAccount), (!cachedLLM.isEmpty || config.llmKeyOptional) {
+                llmKey = cachedLLM
+            } else {
+                llmKey = (Self.readKeychainKey(account: config.llmKeyAccount) ?? cachedLLM)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let res = await Self.maybeProcessLLM(
+                speech: trimmed,
+                feature: .transcribe,
+                config: config,
+                apiKey: llmKey
+            )
+            let cleaned = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            await MainActor.run {
+                if res.status == "ok" && !cleaned.isEmpty {
+                    onComplete(.success(cleaned))
+                } else {
+                    onComplete(.failure(PipelineError.httpStatus(502, "Polish failed (\(res.status))")))
+                }
+            }
+        }
+        return true
+    }
+
+    nonisolated private static func beginExpiringActivity(reason: String) -> DispatchSemaphore {
+        let done = DispatchSemaphore(value: 0)
+        ProcessInfo.processInfo.performExpiringActivity(withReason: reason) { expired in
+            if expired {
+                done.signal()
+                return
+            }
+            _ = done.wait(timeout: .now() + 30)
+        }
+        return done
     }
 
     nonisolated private static func runFinishPipeline(
@@ -776,9 +957,13 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         startBatteryCharging: Bool = false,
         startResidentMB: Double? = nil,
         pendingRawSlot: PendingRawSlot? = nil,
+        onPartial: (@MainActor (String) -> Void)? = nil,
         onRawSpeech: (@MainActor (String) -> Void)? = nil,
+        onPolishDegraded: (@MainActor (String) -> Void)? = nil,
         onComplete: @escaping @MainActor (Result<String, Error>) -> Void
     ) async {
+        let activityDone = beginExpiringActivity(reason: "VoxtInKeyboardFinish")
+        defer { activityDone.signal() }
         let speechKey: String
         if !cachedSpeechKey.isEmpty || config.speechKeyOptional {
             speechKey = cachedSpeechKey
@@ -817,6 +1002,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 wsMs = outcome.wsConnectMs
                 turns = outcome.completedTurns
                 fallbackReason = outcome.fallbackReason
+                gainDB = outcome.appliedGainDB
                 if let streamed = outcome.text, !streamed.isEmpty {
                     streamedResult = Self.joinTranscripts(carriedTranscript, streamed)
                     path = hasResumedPrefix ? "realtime_resumed" : "realtime"
@@ -836,8 +1022,17 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             }
 
             var deferredStatsTask: Task<PCM16Stats, Never>?
+            var dspMs: Int?
+            var dspEngine: String?
+            var asrNetworkStart = asrStart
+            var asrSubStages: [PerformanceSubStageMetric] = []
+            var uploadBytes: Int?
+            var asrConnectionReused: Bool?
             if realtimeResolved {
                 rawTranscript = streamedResult
+                if wsMs >= 0 {
+                    asrSubStages = [PerformanceSubStageMetric(kind: .asrConnect, ms: wsMs)]
+                }
                 // Overlap acoustic stats with LLM call; awaited strictly BEFORE appendPendingHistory & onComplete.
                 deferredStatsTask = Task.detached(priority: .utility) {
                     Self.analyzePCM16(pcm16, sampleRate: 16_000)
@@ -846,37 +1041,71 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 try Task.checkCancellation()
                 // Full-buffer 100 Hz high-pass filter + single-pass acoustic analysis & soft normalization
                 // runs strictly off @MainActor and ONLY when batch upload is actually needed.
+                let dspStart = ContinuousClock.now
                 let filteredPCM = PCM16HighPassFilter.filter(pcm16, sampleRate: 16_000, cutoffHz: 100)
                 let stats = Self.analyzePCM16(filteredPCM, sampleRate: 16_000)
                 audioStats = stats
                 let (normalizedPCM, appliedGainDB) = Self.normalizePCM16(filteredPCM, sampleRate: 16_000, precomputed: stats)
                 gainDB = appliedGainDB
+                dspMs = max(1, Self.elapsedMs(since: dspStart))
+                dspEngine = "swift_hpf_norm"
                 channelRef?.appendKeyboardDiagnostic(
                     event: "kb.webkit.audio",
-                    detail: "\(stats.summary) rawMs=\(rawDurMs) startMs=\(startDelayMs) gainDB=\(String(format: "%+.1f", gainDB)) hpf=100Hz\(hasResumedPrefix ? " resumed=true" : "")"
+                    detail: "\(stats.summary) rawMs=\(rawDurMs) startMs=\(startDelayMs) dspMs=\(dspMs ?? 0) gainDB=\(String(format: "%+.1f", gainDB)) hpf=100Hz\(hasResumedPrefix ? " resumed=true" : "")"
                 )
+                asrNetworkStart = ContinuousClock.now
+                let encodeStart = ContinuousClock.now
                 let encoded = Self.encodeBatchAudio(pcm16: normalizedPCM, config: config)
+                let encodeMs = Self.elapsedMs(since: encodeStart)
+                uploadBytes = encoded.data.count
                 uploadKB = max(1, encoded.data.count / 1024)
                 audioCodec = encoded.format
-                rawTranscript = try await Self.transcribe(
+                let asrMetrics = HTTPStageMetricsCollector()
+                var didStreamSSE = false
+                let transcribed = try await Self.transcribe(
                     audio: encoded.data,
                     fileName: encoded.fileName,
                     contentType: encoded.contentType,
                     config: config,
-                    apiKey: speechKey
+                    apiKey: speechKey,
+                    metricsCollector: asrMetrics,
+                    onPartialDelta: { partial in
+                        didStreamSSE = true
+                        if let onPartial {
+                            await MainActor.run {
+                                onPartial(partial)
+                            }
+                        }
+                    }
                 )
+                rawTranscript = transcribed.text
+                if transcribed.streamed {
+                    didStreamSSE = true
+                }
+                if let snap = asrMetrics.snapshot() {
+                    asrConnectionReused = snap.reusedConnection
+                    if let sent = snap.uploadBytes, sent > 0 { uploadBytes = sent }
+                    asrSubStages = snap.subStages(encodeMs: encodeMs, isLLM: false)
+                } else {
+                    asrSubStages = [PerformanceSubStageMetric(kind: .encode, ms: encodeMs)]
+                }
                 if activeStreamer != nil {
-                    path = hasResumedPrefix ? "batch_resumed" : "batch_fallback(\(fallbackReason ?? "empty"))"
+                    path = hasResumedPrefix
+                        ? (didStreamSSE ? "batch_stream_resumed" : "batch_resumed")
+                        : (didStreamSSE ? "batch_stream_fallback(\(fallbackReason ?? "empty"))" : "batch_fallback(\(fallbackReason ?? "empty"))")
+                } else if didStreamSSE {
+                    path = hasResumedPrefix ? "batch_stream_resumed" : "batch_stream"
                 } else if hasResumedPrefix {
                     path = "batch_resumed"
                 }
             }
 
             let transcript = Self.applyDictionaryAliases(rawTranscript, entries: config.dictionaryAliases)
-            let asrMs = Self.elapsedMs(since: asrStart)
+            let asrMs = Self.elapsedMs(since: asrNetworkStart)
             try Task.checkCancellation()
 
-            if !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let willRunLLM = (feature == .translate) || config.transcribeCleanup
+            if willRunLLM, !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 pendingRawSlot?.set(PendingRawContext(
                     transcript: transcript,
                     pcm16: pcm16,
@@ -884,7 +1113,13 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     feature: feature,
                     config: config,
                     stopAt: stopAt,
+                    dspMs: dspMs,
+                    dspEngine: dspEngine,
                     asrMs: asrMs,
+                    asrSubStages: asrSubStages,
+                    uploadBytes: uploadBytes,
+                    audioCodec: audioCodec,
+                    asrConnectionReused: asrConnectionReused,
                     channelRef: channelRef,
                     skipFailureHistorySave: skipFailureHistorySave,
                     startBatteryPct: startBatteryPct,
@@ -899,6 +1134,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             var cleaned: String
             let llmStatus: String
             let resolvedModel: String
+            var llmHTTPMetrics: HTTPStageTimingSnapshot?
             var headStart = "miss"
             if let activeSpeculative {
                 switch await activeSpeculative.resolveOrPrefix(finalText: transcript) {
@@ -918,6 +1154,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                         cleaned = smartRes.text
                         llmStatus = smartRes.status
                         resolvedModel = smartRes.model
+                        llmHTTPMetrics = smartRes.httpMetrics
                         headStart = "smart_\(smartRes.mode)"
                     } else {
                         let res = await Self.maybeProcessLLM(
@@ -929,6 +1166,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                         cleaned = res.text
                         llmStatus = res.status
                         resolvedModel = res.model
+                        llmHTTPMetrics = res.httpMetrics
                         headStart = "smart_fallback"
                     }
                 case .none:
@@ -941,6 +1179,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     cleaned = res.text
                     llmStatus = res.status
                     resolvedModel = res.model
+                    llmHTTPMetrics = res.httpMetrics
                 }
             } else {
                 let res = await Self.maybeProcessLLM(
@@ -952,6 +1191,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 cleaned = res.text
                 llmStatus = res.status
                 resolvedModel = res.model
+                llmHTTPMetrics = res.httpMetrics
             }
             cleaned = Self.applyTranscribeFormatting(cleaned, feature: feature, config: config)
             let llmMs = Self.elapsedMs(since: llmStart)
@@ -965,7 +1205,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 audioStats = stats
                 channelRef?.appendKeyboardDiagnostic(
                     event: "kb.webkit.audio",
-                    detail: "\(stats.summary) rawMs=\(rawDurMs) startMs=\(startDelayMs) gainDB=+0.0 hpf=stream\(hasResumedPrefix ? " resumed=true" : "")"
+                    detail: "\(stats.summary) rawMs=\(rawDurMs) startMs=\(startDelayMs) gainDB=\(String(format: "%+.1f", gainDB)) hpf=140Hz_bw4_stream\(hasResumedPrefix ? " resumed=true" : "")"
                 )
             }
             channelRef?.appendKeyboardDiagnostic(
@@ -1000,6 +1240,19 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 return v > 0 ? v : nil
             }()
             let thermal = Self.currentThermalState()
+            let runBreakdown = PerformanceStageBreakdown(
+                pathKind: .remote,
+                dspEngine: dspEngine,
+                dspMs: dspMs,
+                asrMs: asrMs,
+                llmMs: reportedLlmMs,
+                asrSubStages: asrSubStages,
+                llmSubStages: llmRan ? (llmHTTPMetrics?.subStages(isLLM: true) ?? []) : [],
+                uploadBytes: uploadBytes,
+                audioCodec: audioCodec,
+                asrConnectionReused: asrConnectionReused,
+                llmConnectionReused: llmRan ? llmHTTPMetrics?.reusedConnection : nil
+            )
             let historyItem = PendingKeyboardHistoryItem(
                 date: Date(),
                 feature: feature,
@@ -1010,6 +1263,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 noiseFloorDB: audioStats?.p10FloorDB,
                 speechLevelDB: audioStats?.p90SpeechDB,
                 totalMs: totalStopMs,
+                dspMs: dspMs,
                 asrMs: asrMs,
                 llmMs: reportedLlmMs,
                 speechProvider: Self.speechProviderLabel(for: config),
@@ -1023,7 +1277,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 batteryCharging: charging,
                 residentMB: endResident,
                 peakResidentMB: peakMB,
-                thermalState: thermal
+                thermalState: thermal,
+                breakdown: runBreakdown
             )
             Self.recordDirectTelemetry(
                 channel: channelRef,
@@ -1032,6 +1287,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 feature: feature,
                 audioDurationMs: rawDurMs,
                 totalMs: totalStopMs,
+                dspMs: dspMs,
                 asrMs: asrMs,
                 llmMs: reportedLlmMs,
                 success: true,
@@ -1039,7 +1295,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 startBatteryCharging: startBatteryCharging,
                 startResidentMB: startResidentMB,
                 endBatteryPct: endBat.percent,
-                endBatteryCharging: endBat.charging
+                endBatteryCharging: endBat.charging,
+                breakdown: runBreakdown
             )
             if let pendingRawSlot, !pendingRawSlot.tryClaimCompletion() {
                 return
@@ -1053,13 +1310,44 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
 
             if translateFailed {
                 let message = warningText.isEmpty ? "Translation failed (\(llmStatus))" : warningText
+                channelRef?.clearInKeyboardProcessing()
+                if !pcm16.isEmpty {
+                    channelRef?.saveRetryableInKeyboardTake(
+                        RetryableInKeyboardTake(
+                            id: historyItem.id,
+                            feature: feature,
+                            documentID: nil,
+                            errorMessage: message,
+                            liveTranscript: carriedTranscript
+                        ),
+                        pcm16: pcm16
+                    )
+                }
                 await MainActor.run {
                     onComplete(.failure(PipelineError.httpStatus(502, message)))
                 }
             } else {
-                await MainActor.run { onComplete(.success(cleaned)) }
+                let transcribePolishDegraded = (feature == .transcribe && config.transcribeCleanup && !warningText.isEmpty)
+                let degradedNote = transcribePolishDegraded ? "Inserted raw text (polish failed)" : nil
+                channelRef?.clearRetryableInKeyboardTake()
+                channelRef?.clearInKeyboardProcessing()
+                // Persist before invoking onComplete so a deallocated VC never drops the answer.
+                if !cleaned.isEmpty {
+                    channelRef?.savePendingInKeyboardResult(PendingInKeyboardResult(
+                        text: cleaned,
+                        documentID: nil,
+                        note: degradedNote
+                    ))
+                }
+                await MainActor.run {
+                    if transcribePolishDegraded {
+                        onPolishDegraded?(warningText)
+                    }
+                    onComplete(.success(cleaned))
+                }
             }
         } catch is CancellationError {
+            channelRef?.clearInKeyboardProcessing()
             activeStreamer?.cancel()
             activeSpeculative?.cancelAll()
             return
@@ -1067,6 +1355,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             if let pendingRawSlot, !pendingRawSlot.tryClaimCompletion() {
                 return
             }
+            channelRef?.clearInKeyboardProcessing()
             activeStreamer?.cancel()
             activeSpeculative?.cancelAll()
             let totalStopMs = Self.elapsedMs(since: stopAt)
@@ -1140,6 +1429,18 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 )
                 channelRef?.appendPendingHistory(failedItem, pcm16: pcm16)
             }
+            if !pcm16.isEmpty {
+                channelRef?.saveRetryableInKeyboardTake(
+                    RetryableInKeyboardTake(
+                        id: failedID,
+                        feature: feature,
+                        documentID: nil,
+                        errorMessage: errMessage,
+                        liveTranscript: carriedTranscript
+                    ),
+                    pcm16: pcm16
+                )
+            }
             await MainActor.run { onComplete(.failure(surfacedError)) }
         }
     }
@@ -1199,15 +1500,17 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 completedRaw: completeSentences,
                 isFinalHint: false,
                 cleanFull: { raw in
-                    await Self.maybeProcessLLM(speech: raw, feature: .transcribe, config: config, apiKey: llmKey)
+                    let r = await Self.maybeProcessLLM(speech: raw, feature: .transcribe, config: config, apiKey: llmKey)
+                    return (r.text, r.status, r.model)
                 },
                 cleanSmartDelta: { settled, delta in
-                    await Self.maybeProcessSmartIncrementalLLM(
+                    let r = await Self.maybeProcessSmartIncrementalLLM(
                         alreadyCleaned: settled,
                         rawDelta: delta,
                         config: config,
                         apiKey: llmKey
                     )
+                    return (r.text, r.status, r.model, r.mode)
                 }
             )
         }
@@ -1375,16 +1678,16 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         rawDelta: String,
         config: ExperimentalKeyboardMicConfig,
         apiKey: String
-    ) async -> (text: String, status: String, model: String, mode: String) {
+    ) async -> (text: String, status: String, model: String, mode: String, httpMetrics: HTTPStageTimingSnapshot?) {
         guard config.transcribeCleanup else {
-            return (joinCleaned(alreadyCleaned, rawDelta), "cleanup_off", "none", "off")
+            return (joinCleaned(alreadyCleaned, rawDelta), "cleanup_off", "none", "off", nil)
         }
         guard config.llmKeyOptional || !apiKey.isEmpty else {
-            return (joinCleaned(alreadyCleaned, rawDelta), "no_key", "none", "no_key")
+            return (joinCleaned(alreadyCleaned, rawDelta), "no_key", "none", "no_key", nil)
         }
         let plan = resolveExecutionPlan(for: config)
         guard let plan, !plan.endpoint.isEmpty, !plan.model.isEmpty else {
-            return (joinCleaned(alreadyCleaned, rawDelta), "no_config", config.llmModel, "no_config")
+            return (joinCleaned(alreadyCleaned, rawDelta), "no_config", config.llmModel, "no_config", nil)
         }
         let model = plan.model
 
@@ -1417,6 +1720,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         }
 
         let userContent = "<already_cleaned>\n\(boundedCleaned)\n</already_cleaned>\n<input>\n\(rawDelta)\n</input>"
+        let metricsCollector = HTTPStageMetricsCollector()
         do {
             let raw = try await UniversalLLMExecutor.shared.execute(
                 plan: plan,
@@ -1428,32 +1732,34 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 onRotatedSecret: { rotated in
                     Self.writeKeychainKey(account: config.llmKeyAccount, value: rotated)
                 },
-                session: Self.ephemeralSession
+                session: Self.ephemeralSession,
+                taskDelegate: metricsCollector
             )
+            let snap = metricsCollector.snapshot()
             let baseClean = boundedCleaned.trimmingCharacters(in: .whitespacesAndNewlines)
             if let rep = extractSemanticTag(raw, tag: "replace"), !rep.isEmpty {
-                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: rep), "ok", model, "replace")
+                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: rep), "ok", model, "replace", snap)
             }
             if let para = extractSemanticTag(raw, tag: "append_paragraph"), !para.isEmpty {
                 let updated = baseClean + "\n\n" + para
-                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "para")
+                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "para", snap)
             }
             if let line = extractSemanticTag(raw, tag: "append_line"), !line.isEmpty {
                 let updated = baseClean + "\n" + line
-                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "line")
+                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "line", snap)
             }
             if let app = extractSemanticTag(raw, tag: "append"), !app.isEmpty {
                 let updated = joinCleaned(baseClean, app)
-                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "append")
+                return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "append", snap)
             }
             let fallback = extractOutputTag(raw)
             guard !fallback.isEmpty else {
-                return (joinCleaned(alreadyCleaned, rawDelta), "empty_output", model, "empty")
+                return (joinCleaned(alreadyCleaned, rawDelta), "empty_output", model, "empty", snap)
             }
             let updated = joinCleaned(baseClean, fallback)
-            return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "append")
+            return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "append", snap)
         } catch {
-            return (joinCleaned(alreadyCleaned, rawDelta), "err:\(error.localizedDescription.prefix(60))", model, "err")
+            return (joinCleaned(alreadyCleaned, rawDelta), "err:\(error.localizedDescription.prefix(60))", model, "err", metricsCollector.snapshot())
         }
     }
 
@@ -1616,25 +1922,62 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         return URLSession(configuration: cfg)
     }()
 
-    /// Executes an idempotent POST with an automatic 1× fresh-socket retry on transient
-    /// mobile HTTP/2 keep-alive drops (`NSURLErrorNetworkConnectionLost` -1005) or
-    /// zombie half-open sockets that stall past the first-attempt timeout.
+    /// Executes an idempotent POST with bounded same-model fresh-socket retries on transient
+    /// mobile HTTP/2 keep-alive drops (`NSURLErrorNetworkConnectionLost` -1005), zombie
+    /// half-open sockets, and retryable HTTP 429 / 5xx (including incomplete chunked reads).
     nonisolated private static func performRequestWithRetry(
         _ request: URLRequest,
-        firstAttemptTimeout: TimeInterval = 8
+        firstAttemptTimeout: TimeInterval = 8,
+        taskDelegate: (any URLSessionTaskDelegate)? = nil
     ) async throws -> (Data, URLResponse) {
-        var first = request
-        first.timeoutInterval = min(request.timeoutInterval, firstAttemptTimeout)
-        do {
-            return try await ephemeralSession.data(for: first)
-        } catch let err as URLError where isTransientSocketError(err) {
-            let freshCfg = URLSessionConfiguration.ephemeral
-            freshCfg.waitsForConnectivity = false
-            freshCfg.timeoutIntervalForRequest = request.timeoutInterval
-            let freshSession = URLSession(configuration: freshCfg)
-            defer { freshSession.finishTasksAndInvalidate() }
-            return try await freshSession.data(for: request)
+        let maxRetries = 2
+        for attempt in 0...maxRetries {
+            let isFirst = (attempt == 0)
+            let sessionToUse: URLSession
+            let ownsSession: Bool
+            var req = request
+            if isFirst {
+                sessionToUse = ephemeralSession
+                ownsSession = false
+                req.timeoutInterval = min(request.timeoutInterval, firstAttemptTimeout)
+            } else {
+                let freshCfg = URLSessionConfiguration.ephemeral
+                freshCfg.waitsForConnectivity = false
+                freshCfg.timeoutIntervalForRequest = request.timeoutInterval
+                sessionToUse = URLSession(configuration: freshCfg)
+                ownsSession = true
+            }
+            defer {
+                if ownsSession {
+                    sessionToUse.finishTasksAndInvalidate()
+                }
+            }
+            do {
+                let (data, response) = try await sessionToUse.data(for: req, delegate: taskDelegate)
+                if let http = response as? HTTPURLResponse,
+                   !(200..<300).contains(http.statusCode),
+                   attempt < maxRetries {
+                    let msg = String(data: data.prefix(4096), encoding: .utf8) ?? ""
+                    let detail = UniversalLLMExecutor.extractHTTPErrorDetail(from: msg)
+                    if TransientHTTPRetry.isRetryableHTTPStatus(http.statusCode, detail: detail),
+                       let delayNs = TransientHTTPRetry.delayNanoseconds(
+                           attempt: attempt + 1,
+                           retryAfterHeader: http.value(forHTTPHeaderField: "Retry-After")
+                       ) {
+                        try await Task.sleep(nanoseconds: delayNs)
+                        continue
+                    }
+                }
+                return (data, response)
+            } catch let err as URLError where isTransientSocketError(err) && attempt < maxRetries {
+                if attempt >= 1,
+                   let delayNs = TransientHTTPRetry.delayNanoseconds(attempt: attempt, retryAfterHeader: nil) {
+                    try await Task.sleep(nanoseconds: delayNs)
+                }
+                continue
+            }
         }
+        preconditionFailure("performRequestWithRetry loop must return or throw on final attempt")
     }
 
     nonisolated private static func isTransientSocketError(_ error: URLError) -> Bool {
@@ -1896,7 +2239,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         wav: Data,
         model: String,
         config: ExperimentalKeyboardMicConfig,
-        apiKey: String
+        apiKey: String,
+        metricsCollector: HTTPStageMetricsCollector? = nil
     ) async throws -> String {
         let plan = config.asrPlan
         let dataURI = "data:audio/wav;base64,\(wav.base64EncodedString())"
@@ -1972,7 +2316,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        let (data, response) = try await performRequestWithRetry(req, firstAttemptTimeout: 20)
+        let (data, response) = try await performRequestWithRetry(req, firstAttemptTimeout: 20, taskDelegate: metricsCollector)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             let msg = String(data: data.prefix(4096), encoding: .utf8) ?? "HTTP \(status)"
@@ -2003,17 +2347,20 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         fileName: String,
         contentType: String,
         config: ExperimentalKeyboardMicConfig,
-        apiKey: String
-    ) async throws -> String {
+        apiKey: String,
+        metricsCollector: HTTPStageMetricsCollector? = nil,
+        onPartialDelta: (@Sendable (String) async -> Void)? = nil
+    ) async throws -> (text: String, streamed: Bool) {
         let plan = config.asrPlan
         if plan?.transport == "ws_soniox" || (plan == nil && config.speechPreset.lowercased() == "soniox") {
-            return try await transcribeSonioxAsync(
+            let text = try await transcribeSonioxAsync(
                 audio: audio,
                 fileName: fileName,
                 contentType: contentType,
                 config: config,
                 apiKey: apiKey
             )
+            return (text, false)
         }
         let model: String
         if let planModel = plan?.model, !planModel.isEmpty {
@@ -2035,21 +2382,14 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             throw PipelineError.badEndpoint
         }
         if plan?.transport == "http_chat_audio" || url.path.lowercased().hasSuffix("/chat/completions") {
-            return try await transcribeChatAudio(url: url, wav: audio, model: model, config: config, apiKey: apiKey)
+            let text = try await transcribeChatAudio(url: url, wav: audio, model: model, config: config, apiKey: apiKey, metricsCollector: metricsCollector)
+            return (text, false)
         }
         let isBasic = plan?.basic ?? (config.speechPreset.lowercased() == "zhipu")
         let langHeader = (plan?.languageHeader?.isEmpty == false)
             ? plan?.languageHeader
             : (url.path.lowercased().hasSuffix("/speech_to_text") ? "language" : nil)
         let isMiniMax = langHeader != nil
-        let boundary = "VoxtBoundary-\(UUID().uuidString)"
-        var body = Data()
-        body.reserveCapacity(audio.count + 2048)
-        func addField(_ name: String, _ value: String) {
-            body.append(contentsOf: "--\(boundary)\r\n".utf8)
-            body.append(contentsOf: "Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8)
-            body.append(contentsOf: "\(value)\r\n".utf8)
-        }
         var isoLang: String?
         if let lang = config.speechLanguage, !lang.isEmpty {
             let iso = lang.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? lang
@@ -2057,101 +2397,122 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 isoLang = iso.lowercased()
             }
         }
-        if let planFields = plan?.formFields, !planFields.isEmpty {
-            for key in planFields.keys.sorted() {
-                if let value = planFields[key] {
-                    addField(key, value)
-                }
+        let lowerModel = model.lowercased()
+        let isMOSSHosted = (url.host?.lowercased().hasSuffix("mosi.cn") == true)
+            || (!lowerModel.contains("/") && (lowerModel.hasPrefix("moss-transcribe-diarize-pro")
+                || lowerModel.hasPrefix("moss-transcribe-diarize-flash")
+                || lowerModel == "moss-transcribe-diarize"))
+        let shouldAttemptStream: Bool = {
+            guard !isBasic else { return false }
+            if let plan {
+                return plan.responseStream || plan.formFields?["stream"] == "true"
             }
-        } else {
-            addField("model", model)
-            if !isBasic {
-                addField("response_format", "json")
-            }
-            if !isMiniMax {
-                if !isBasic, let isoLang {
-                    addField("language", isoLang)
-                }
-                var promptParts: [String] = []
-                if config.speechLanguage == nil || config.speechLanguage?.isEmpty == true {
-                    if config.mainLanguage.lowercased().hasPrefix("zh") {
-                        promptParts.append("使用简体中文记录，保留口述中的英文专有名词。")
-                    } else {
-                        promptParts.append("Transcribe accurately in English.")
-                    }
-                }
-                if !config.dictionaryTerms.isEmpty {
-                    promptParts.append(config.dictionaryTerms.joined(separator: ", "))
-                }
-                let notes = compactDictionaryNotes(config.dictionaryNotes, maxChars: 360)
-                if !notes.isEmpty {
-                    promptParts.append(notes)
-                }
-                let lowerModel = model.lowercased()
-                let isMOSSHosted = (url.host?.lowercased().hasSuffix("mosi.cn") == true)
-                    || (!lowerModel.contains("/") && (lowerModel.hasPrefix("moss-transcribe-diarize-pro")
-                        || lowerModel.hasPrefix("moss-transcribe-diarize-flash")
-                        || lowerModel == "moss-transcribe-diarize"))
-                let skipPrompt = isMOSSHosted || (lowerModel.contains("gpt-4o") && lowerModel.contains("diarize"))
-                if isMOSSHosted {
-                    var seen = Set<String>()
-                    var terms: [String] = []
-                    for raw in config.dictionaryTerms {
-                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { continue }
-                        let clipped = String(trimmed.prefix(30)).trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !clipped.isEmpty, seen.insert(clipped).inserted else { continue }
-                        terms.append(clipped)
-                        if terms.count >= 20 { break }
-                    }
-                    if !terms.isEmpty, let data = try? JSONSerialization.data(withJSONObject: terms),
-                       let jsonStr = String(data: data, encoding: .utf8) {
-                        addField("keyterms", jsonStr)
-                    }
-                } else if !promptParts.isEmpty && !skipPrompt {
-                    let prompt = promptParts.joined(separator: " ").prefix(600)
-                    addField("prompt", String(prompt))
-                }
-            }
-        }
-        body.append(contentsOf: "--\(boundary)\r\n".utf8)
-        body.append(contentsOf: "Content-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\n".utf8)
-        body.append(contentsOf: "Content-Type: \(contentType)\r\n\r\n".utf8)
-        body.append(audio)
-        body.append(contentsOf: "\r\n--\(boundary)--\r\n".utf8)
+            return config.speechTransport == .sse
+        }()
 
-        var req = URLRequest(url: url, timeoutInterval: 25)
-        req.httpMethod = "POST"
-        if let plan {
-            for (k, v) in plan.resolvedHeaders(apiKey: apiKey) where k.lowercased() != "content-type" {
-                req.setValue(v, forHTTPHeaderField: k)
+        func buildMultipartRequest(useStream: Bool) -> URLRequest {
+            let boundary = "VoxtBoundary-\(UUID().uuidString)"
+            var body = Data()
+            body.reserveCapacity(audio.count + 2048)
+            func addField(_ name: String, _ value: String) {
+                body.append(contentsOf: "--\(boundary)\r\n".utf8)
+                body.append(contentsOf: "Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8)
+                body.append(contentsOf: "\(value)\r\n".utf8)
             }
-        } else {
-            if let langHeader, let isoLang {
-                req.setValue(isoLang, forHTTPHeaderField: langHeader)
+            if let planFields = plan?.formFields, !planFields.isEmpty {
+                for key in planFields.keys.sorted() {
+                    if key == "stream" && !useStream { continue }
+                    if let value = planFields[key] {
+                        addField(key, value)
+                    }
+                }
+                if useStream && planFields["stream"] == nil {
+                    addField("stream", "true")
+                }
+            } else {
+                addField("model", model)
+                if !isBasic {
+                    addField("response_format", "json")
+                    if useStream {
+                        addField("stream", "true")
+                    }
+                }
+                if !isMiniMax {
+                    if !isBasic, let isoLang {
+                        addField("language", isoLang)
+                    }
+                    var promptParts: [String] = []
+                    if config.speechLanguage == nil || config.speechLanguage?.isEmpty == true {
+                        if config.mainLanguage.lowercased().hasPrefix("zh") {
+                            promptParts.append("使用简体中文记录，保留口述中的英文专有名词。")
+                        } else {
+                            promptParts.append("Transcribe accurately in English.")
+                        }
+                    }
+                    if !config.dictionaryTerms.isEmpty {
+                        promptParts.append(config.dictionaryTerms.joined(separator: ", "))
+                    }
+                    let notes = compactDictionaryNotes(config.dictionaryNotes, maxChars: 360)
+                    if !notes.isEmpty {
+                        promptParts.append(notes)
+                    }
+                    let skipPrompt = isMOSSHosted || (lowerModel.contains("gpt-4o") && lowerModel.contains("diarize"))
+                    if isMOSSHosted {
+                        var seen = Set<String>()
+                        var terms: [String] = []
+                        for raw in config.dictionaryTerms {
+                            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trimmed.isEmpty else { continue }
+                            let clipped = String(trimmed.prefix(30)).trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !clipped.isEmpty, seen.insert(clipped).inserted else { continue }
+                            terms.append(clipped)
+                            if terms.count >= 20 { break }
+                        }
+                        if !terms.isEmpty, let data = try? JSONSerialization.data(withJSONObject: terms),
+                           let jsonStr = String(data: data, encoding: .utf8) {
+                            addField("keyterms", jsonStr)
+                        }
+                    } else if !promptParts.isEmpty && !skipPrompt {
+                        let prompt = promptParts.joined(separator: " ").prefix(600)
+                        addField("prompt", String(prompt))
+                    }
+                }
             }
-            if !apiKey.isEmpty {
-                req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-            }
-        }
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        req.httpBody = body
+            body.append(contentsOf: "--\(boundary)\r\n".utf8)
+            body.append(contentsOf: "Content-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\n".utf8)
+            body.append(contentsOf: "Content-Type: \(contentType)\r\n\r\n".utf8)
+            body.append(audio)
+            body.append(contentsOf: "\r\n--\(boundary)--\r\n".utf8)
 
-        let uploadTimeout: TimeInterval = audio.count > 256_000 ? 15 : 8
-        let (data, response) = try await performRequestWithRetry(req, firstAttemptTimeout: uploadTimeout)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else {
-            let msg = String(data: data.prefix(4096), encoding: .utf8) ?? ""
-            if (400..<500).contains(status) && matchesSilenceSubstrings(msg, plan: plan) {
-                throw PipelineError.emptyTranscript
+            var req = URLRequest(url: url, timeoutInterval: useStream ? 60 : 25)
+            req.httpMethod = "POST"
+            if let plan {
+                for (k, v) in plan.resolvedHeaders(apiKey: apiKey) where k.lowercased() != "content-type" {
+                    if k.lowercased() == "accept" { continue }
+                    req.setValue(v, forHTTPHeaderField: k)
+                }
+            } else {
+                if let langHeader, let isoLang {
+                    req.setValue(isoLang, forHTTPHeaderField: langHeader)
+                }
+                if !apiKey.isEmpty {
+                    req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+                }
             }
-            throw PipelineError.httpStatus(status, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
+            req.setValue(
+                useStream ? "text/event-stream, application/json, text/plain" : "application/json, text/plain",
+                forHTTPHeaderField: "Accept"
+            )
+            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+            return req
         }
-        let rawBody = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let rawText: String
-        if !rawBody.hasPrefix("{") {
-            rawText = rawBody
-        } else {
+
+        func decodeStandardReply(_ data: Data) throws -> String {
+            let rawBody = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !rawBody.hasPrefix("{") {
+                return rawBody
+            }
             struct ASRSegment: Decodable { var text: String? }
             struct ASRReply: Decodable {
                 var text: String?
@@ -2160,19 +2521,128 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             let decoded = try JSONDecoder().decode(ASRReply.self, from: data)
             let direct = decoded.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !direct.isEmpty {
-                rawText = direct
-            } else if let segs = decoded.segments, !segs.isEmpty {
-                rawText = segs
+                return direct
+            }
+            if let segs = decoded.segments, !segs.isEmpty {
+                return segs
                     .compactMap { $0.text?.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
                     .joined(separator: " ")
-            } else {
-                rawText = ""
             }
+            return ""
         }
-        let text = stripPostTagsIfNeeded(rawText, model: model, planRegex: plan?.postStripRegex)
+
+        func performMultipartAttempt(useStream: Bool) async throws -> (text: String, streamed: Bool) {
+            let req = buildMultipartRequest(useStream: useStream)
+            if useStream {
+                var first = req
+                first.timeoutInterval = 30
+                let deltaFlag = StreamDeltaFlag()
+                let executeStreamAttempt: @Sendable (URLSession) async throws -> (text: String, streamed: Bool) = { session in
+                    let (bytes, response) = try await session.bytes(for: first, delegate: metricsCollector)
+                    let httpResp = response as? HTTPURLResponse
+                    let status = httpResp?.statusCode ?? 0
+                    let respCT = (httpResp?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                    if !(200..<300).contains(status) {
+                        var errData = Data()
+                        for try await byte in bytes {
+                            errData.append(byte)
+                            if errData.count >= 4096 { break }
+                        }
+                        let msg = String(data: errData, encoding: .utf8) ?? ""
+                        if (400..<500).contains(status) && matchesSilenceSubstrings(msg, plan: plan) {
+                            throw PipelineError.emptyTranscript
+                        }
+                        throw PipelineError.httpStatus(status, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
+                    }
+                    if respCT.contains("text/event-stream") {
+                        var parser = OpenAITranscriptionSSEParser()
+                        for try await line in bytes.lines {
+                            if let partial = try parser.feed(line: line), !partial.isEmpty {
+                                let cleaned = stripPostTagsIfNeeded(partial, model: model, planRegex: plan?.postStripRegex)
+                                if !cleaned.isEmpty {
+                                    deltaFlag.set(true)
+                                    await onPartialDelta?(cleaned)
+                                }
+                            }
+                        }
+                        return (parser.finalText(), true)
+                    }
+                    var fullData = Data()
+                    for try await byte in bytes {
+                        fullData.append(byte)
+                        if fullData.count >= 8 * 1024 * 1024 { break }
+                    }
+                    let trimmed = String(data: fullData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if trimmed.hasPrefix("data:") || trimmed.hasPrefix("event:") {
+                        var parser = OpenAITranscriptionSSEParser()
+                        for line in trimmed.components(separatedBy: .newlines) {
+                            if let partial = try parser.feed(line: line), !partial.isEmpty {
+                                let cleaned = stripPostTagsIfNeeded(partial, model: model, planRegex: plan?.postStripRegex)
+                                if !cleaned.isEmpty {
+                                    deltaFlag.set(true)
+                                    await onPartialDelta?(cleaned)
+                                }
+                            }
+                        }
+                        return (parser.finalText(), true)
+                    }
+                    return (try decodeStandardReply(fullData), false)
+                }
+                do {
+                    return try await executeStreamAttempt(ephemeralSession)
+                } catch let err as URLError where !deltaFlag.get() && isTransientSocketError(err) {
+                    let freshCfg = URLSessionConfiguration.ephemeral
+                    freshCfg.waitsForConnectivity = false
+                    freshCfg.timeoutIntervalForRequest = first.timeoutInterval
+                    let freshSession = URLSession(configuration: freshCfg)
+                    defer { freshSession.finishTasksAndInvalidate() }
+                    return try await executeStreamAttempt(freshSession)
+                } catch let err as PipelineError where !deltaFlag.get() {
+                    if case .httpStatus(let code, let detail) = err,
+                       TransientHTTPRetry.isRetryableHTTPStatus(code, detail: detail),
+                       let delayNs = TransientHTTPRetry.delayNanoseconds(attempt: 1, retryAfterHeader: nil) {
+                        try await Task.sleep(nanoseconds: delayNs)
+                        let freshCfg = URLSessionConfiguration.ephemeral
+                        freshCfg.waitsForConnectivity = false
+                        freshCfg.timeoutIntervalForRequest = first.timeoutInterval
+                        let freshSession = URLSession(configuration: freshCfg)
+                        defer { freshSession.finishTasksAndInvalidate() }
+                        return try await executeStreamAttempt(freshSession)
+                    }
+                    throw err
+                } catch let err as OpenAITranscriptionSSEParser.StreamError where !deltaFlag.get() {
+                    if TransientHTTPRetry.isRetryableStreamErrorMessage(err.message),
+                       let delayNs = TransientHTTPRetry.delayNanoseconds(attempt: 1, retryAfterHeader: nil) {
+                        try await Task.sleep(nanoseconds: delayNs)
+                        let freshCfg = URLSessionConfiguration.ephemeral
+                        freshCfg.waitsForConnectivity = false
+                        freshCfg.timeoutIntervalForRequest = first.timeoutInterval
+                        let freshSession = URLSession(configuration: freshCfg)
+                        defer { freshSession.finishTasksAndInvalidate() }
+                        return try await executeStreamAttempt(freshSession)
+                    }
+                    throw err
+                }
+            }
+
+            let uploadTimeout: TimeInterval = audio.count > 256_000 ? 15 : 8
+            let (data, response) = try await performRequestWithRetry(req, firstAttemptTimeout: uploadTimeout, taskDelegate: metricsCollector)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(status) else {
+                let msg = String(data: data.prefix(4096), encoding: .utf8) ?? ""
+                if (400..<500).contains(status) && matchesSilenceSubstrings(msg, plan: plan) {
+                    throw PipelineError.emptyTranscript
+                }
+                throw PipelineError.httpStatus(status, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
+            }
+            return (try decodeStandardReply(data), false)
+        }
+
+        let attempt = try await performMultipartAttempt(useStream: shouldAttemptStream)
+        let text = stripPostTagsIfNeeded(attempt.text, model: model, planRegex: plan?.postStripRegex)
         guard !text.isEmpty else { throw PipelineError.emptyTranscript }
-        return text
+        return (text, attempt.streamed)
     }
 
     /// Seamless fallback for Soniox when WebSocket streaming drops, races, or resumes across
@@ -2385,13 +2855,13 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         apiKey: String,
         predictionOverride: String? = nil,
         onDelta: (@Sendable (String) -> Void)? = nil
-    ) async -> (text: String, status: String, model: String) {
+    ) async -> (text: String, status: String, model: String, httpMetrics: HTTPStageTimingSnapshot?) {
         let shouldRun = (feature == .translate) || config.transcribeCleanup
-        guard shouldRun else { return (speech, "cleanup_off", "none") }
-        guard config.llmKeyOptional || !apiKey.isEmpty else { return (speech, "no_key", "none") }
+        guard shouldRun else { return (speech, "cleanup_off", "none", nil) }
+        guard config.llmKeyOptional || !apiKey.isEmpty else { return (speech, "no_key", "none", nil) }
         guard let plan = resolveExecutionPlan(for: config),
               !plan.endpoint.isEmpty, !plan.model.isEmpty else {
-            return (speech, "no_config", config.llmModel)
+            return (speech, "no_config", config.llmModel, nil)
         }
         let model = plan.model
 
@@ -2407,6 +2877,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         } else {
             prediction = nil
         }
+        let metricsCollector = HTTPStageMetricsCollector()
         do {
             let livePreviewBridge: (@Sendable (String) -> Void)?
             if let onDelta {
@@ -2429,13 +2900,15 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 onRotatedSecret: { rotated in
                     Self.writeKeychainKey(account: config.llmKeyAccount, value: rotated)
                 },
-                session: Self.ephemeralSession
+                session: Self.ephemeralSession,
+                taskDelegate: metricsCollector
             )
+            let snap = metricsCollector.snapshot()
             let extracted = extractOutputTag(raw)
-            guard !extracted.isEmpty else { return (speech, "empty_output", model) }
-            return (extracted, "ok", model)
+            guard !extracted.isEmpty else { return (speech, "empty_output", model, snap) }
+            return (extracted, "ok", model, snap)
         } catch {
-            return (speech, "err:\(String(error.localizedDescription.prefix(400)))", model)
+            return (speech, "err:\(String(error.localizedDescription.prefix(400)))", model, metricsCollector.snapshot())
         }
     }
 

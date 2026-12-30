@@ -1,4 +1,5 @@
 import Foundation
+import VoxtBridge
 
 /// A Voxt library file's settings as the core reads them (ios/voxtcore/
 /// library.go): the macOS app's Settings → Storage export, or this app's.
@@ -6,18 +7,21 @@ import Foundation
 public struct Library: Codable, Equatable, Sendable {
     public struct FeatureSettings: Codable, Equatable, Sendable {
         public var cleanup = false
+        public var basicCleanup: Bool? = nil
         public var structure: Bool? = nil
         public var prompt: String? = nil
         public var omitTrailingPeriod: Bool? = nil
         public var chineseSpacing: String? = nil
         public init(
             cleanup: Bool = false,
+            basicCleanup: Bool? = nil,
             structure: Bool? = nil,
             prompt: String? = nil,
             omitTrailingPeriod: Bool? = nil,
             chineseSpacing: String? = nil
         ) {
             self.cleanup = cleanup
+            self.basicCleanup = basicCleanup
             self.structure = structure
             self.prompt = prompt
             self.omitTrailingPeriod = omitTrailingPeriod
@@ -28,11 +32,19 @@ public struct Library: Codable, Equatable, Sendable {
         public var enabled = true
         public var speechContext: String? = nil
         public var notes: String? = nil
+        public var notesOff: Bool? = nil
         public var terms: [Term]? = nil
-        public init(enabled: Bool = true, speechContext: String? = nil, notes: String? = nil, terms: [Term]? = nil) {
+        public init(
+            enabled: Bool = true,
+            speechContext: String? = nil,
+            notes: String? = nil,
+            notesOff: Bool? = nil,
+            terms: [Term]? = nil
+        ) {
             self.enabled = enabled
             self.speechContext = speechContext
             self.notes = notes
+            self.notesOff = notesOff
             self.terms = terms
         }
     }
@@ -87,6 +99,7 @@ public extension AppSettings {
         l.otherLanguages = general.otherLanguages
         l.transcribe = .init(
             cleanup: transcribe.cleanup,
+            basicCleanup: transcribe.basicCleanup,
             structure: transcribe.structure,
             prompt: transcribe.prompt,
             omitTrailingPeriod: transcribe.omitTrailingPeriod,
@@ -122,7 +135,8 @@ public extension AppSettings {
                 endpoint: speech.endpoint,
                 model: speech.model,
                 appID: speech.appID,
-                recognitionPrompt: activeSP.recognitionPrompt.isEmpty ? nil : activeSP.recognitionPrompt
+                recognitionPrompt: activeSP.recognitionPrompt.isEmpty ? nil : activeSP.recognitionPrompt,
+                speechTransport: activeSP.speechTransport?.wireValue
             )
             if !activeSP.id.isEmpty {
                 if let idx = exportedSpeech.firstIndex(where: { $0.id == activeSP.id }) {
@@ -139,7 +153,8 @@ public extension AppSettings {
                     endpoint: $0.endpoint,
                     model: $0.model,
                     appID: $0.appID,
-                    recognitionPrompt: $0.recognitionPrompt.isEmpty ? nil : $0.recognitionPrompt
+                    recognitionPrompt: $0.recognitionPrompt.isEmpty ? nil : $0.recognitionPrompt,
+                    speechTransport: $0.speechTransport?.wireValue
                 )
             }
         }
@@ -148,6 +163,7 @@ public extension AppSettings {
             enabled: dictionary.enabled,
             speechContext: dictionary.speechContext.isEmpty ? nil : dictionary.speechContext,
             notes: dictionary.notes,
+            notesOff: dictionary.notesOff ? true : nil,
             terms: dictionary.terms
         )
         l.snippets = snippets
@@ -204,6 +220,7 @@ public extension AppSettings {
         let importedSpacing = l.transcribe.chineseSpacing.flatMap { ChineseSpacingMode.parse($0) }
         transcribe = FeatureSettings(
             cleanup: l.transcribe.cleanup,
+            basicCleanup: l.transcribe.basicCleanup ?? transcribe.basicCleanup,
             structure: l.transcribe.structure ?? transcribe.structure,
             prompt: filled(l.transcribe.prompt) ?? transcribe.prompt,
             omitTrailingPeriod: l.transcribe.omitTrailingPeriod ?? transcribe.omitTrailingPeriod,
@@ -244,7 +261,11 @@ public extension AppSettings {
                     endpoint: endpoint,
                     model: s.model ?? "",
                     appID: s.appID ?? "",
-                    recognitionPrompt: s.recognitionPrompt ?? ""
+                    recognitionPrompt: s.recognitionPrompt ?? "",
+                    speechTransport: s.speechTransport.flatMap {
+                        let t = SpeechTransport.normalized($0)
+                        return t == .automatic ? nil : t
+                    }
                 ),
                 activate: false
             )
@@ -256,7 +277,11 @@ public extension AppSettings {
                 endpoint: endpoint,
                 model: s.model ?? "",
                 appID: s.appID ?? "",
-                recognitionPrompt: s.recognitionPrompt ?? ""
+                recognitionPrompt: s.recognitionPrompt ?? "",
+                speechTransport: s.speechTransport.flatMap {
+                    let t = SpeechTransport.normalized($0)
+                    return t == .automatic ? nil : t
+                }
             )
             let hasImportedSpeechKey = hasKey(KeyAccount.speech(s.preset))
             if hasImportedSpeechKey {
@@ -273,6 +298,9 @@ public extension AppSettings {
         dictionary.enabled = l.dictionary.enabled
         dictionary.speechContext = filled(l.dictionary.speechContext) ?? dictionary.speechContext
         dictionary.notes = filled(l.dictionary.notes) ?? dictionary.notes
+        if let notesOff = l.dictionary.notesOff {
+            dictionary.notesOff = notesOff
+        }
         for t in l.dictionary.terms ?? [] {
             let key = t.term.trimmingCharacters(in: .whitespaces).lowercased()
             guard !key.isEmpty else { continue }

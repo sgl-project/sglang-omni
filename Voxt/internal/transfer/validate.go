@@ -186,7 +186,12 @@ func portableProvider(ns string, p settings.Provider) (settings.Provider, bool) 
 		if !slices.Contains([]string{"", "messages", "responses", "chat"}, p.APIFormat) {
 			return settings.Provider{}, false
 		}
-	} else if ns != "asr" {
+		p.SpeechTransport = ""
+	} else if ns == "asr" {
+		if !slices.Contains([]string{"", "websocket", "sse", "batch"}, p.SpeechTransport) {
+			return settings.Provider{}, false
+		}
+	} else {
 		return settings.Provider{}, false
 	}
 	if p.Endpoint != "" && !safeEndpoint(p.Endpoint) || !safeEndpoint(endpoint(ns, p)) {

@@ -31,6 +31,7 @@ public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
     @Binding public var selection: Value
     public var style: VoxtSegmentedStyle
     public var isEnabled: Bool
+    public var fillsWidth: Bool
     public var onSelect: ((Value) -> Void)?
 
     @Namespace private var thumbNamespace
@@ -42,12 +43,14 @@ public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
         selection: Binding<Value>,
         style: VoxtSegmentedStyle = .pill,
         isEnabled: Bool = true,
+        fillsWidth: Bool = false,
         onSelect: ((Value) -> Void)? = nil
     ) {
         self.options = options
         self._selection = selection
         self.style = style
         self.isEnabled = isEnabled
+        self.fillsWidth = fillsWidth
         self.onSelect = onSelect
     }
 
@@ -70,10 +73,6 @@ public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
                     .background(
                         Capsule()
                             .fill(theme.isDark ? Color(white: 0.12, opacity: 0.88) : Color.white.opacity(0.92))
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
                     )
                     .shadow(
                         color: Color.black.opacity(theme.isDark ? 0.34 : 0.06),
@@ -114,7 +113,7 @@ public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
             )
             .padding(.horizontal, isGlass ? 13 : 12)
             .padding(.vertical, 6)
-            .frame(minHeight: isGlass ? 31 : 30)
+            .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: isGlass ? 31 : 30)
             .background {
                 if active {
                     Capsule()

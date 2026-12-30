@@ -621,6 +621,7 @@ struct CodexAccountDetailView: View {
 
                 if let statusMessage {
                     VoxtNotice(tone: statusIsError ? .error : .neutral, message: statusMessage)
+                        .accessibilityIdentifier("provider.detail.statusMessage")
                 }
             } footer: {
                 Text(L("ChatGPT sign-in powers text cleanup, translation, and summaries. Speech transcription uses on-device or a speech provider."))
@@ -804,6 +805,9 @@ struct ProviderAccountDetailView: View {
     @State private var selectedRegion: AIProviderRegion? = nil
     @State private var supportsSpeech = false
     @State private var supportsLanguage = true
+    @State private var speechTransport: SpeechTransport = .automatic
+    @State private var pendingSpeechTransport: SpeechTransport? = nil
+    @State private var transportOptions = SpeechTransportsResult(supported: [], defaultLive: "batch", defaultBatch: "batch")
     @State private var showAdvanced = false
     @State private var showManualPaste = false
     @State private var manualCallback = ""
@@ -922,6 +926,7 @@ struct ProviderAccountDetailView: View {
                         .autocorrectionDisabled()
                         .urlKeyboard()
                         .disabled(providersLocked)
+                        .accessibilityIdentifier("provider.detail.llmBaseURL")
                     if supportsLanguage {
                         TextField(L("Model ID (e.g. gpt-4.1-mini)"), text: $defaultModelID)
                             .noAutoCap()
@@ -931,14 +936,17 @@ struct ProviderAccountDetailView: View {
                     }
                     Toggle(L("Language models"), isOn: $supportsLanguage)
                         .disabled(providersLocked)
+                        .accessibilityIdentifier("provider.detail.supportsLanguage")
                     Toggle(L("Speech models"), isOn: $supportsSpeech)
                         .disabled(providersLocked)
+                        .accessibilityIdentifier("provider.detail.supportsSpeech")
                     if supportsSpeech {
                         TextField(L("Speech endpoint (optional, defaults to Base URL)"), text: $speechEndpoint)
                             .noAutoCap()
                             .autocorrectionDisabled()
                             .urlKeyboard()
                             .disabled(providersLocked)
+                            .accessibilityIdentifier("provider.detail.customSpeechEndpoint")
                     }
                 }
 
@@ -1034,6 +1042,7 @@ struct ProviderAccountDetailView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .noAutoCap()
                                 .autocorrectionDisabled()
+                                .disablePasswordPrompt()
                                 .disabled(providersLocked)
                                 .accessibilityIdentifier("provider.detail.apiKey")
                         } else {
@@ -1042,6 +1051,7 @@ struct ProviderAccountDetailView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .noAutoCap()
                                 .autocorrectionDisabled()
+                                .disablePasswordPrompt()
                                 .disabled(providersLocked)
                                 .accessibilityIdentifier("provider.detail.apiKey")
                         }
@@ -1078,24 +1088,39 @@ struct ProviderAccountDetailView: View {
                 }
 
                 if !isCustom {
-                    DisclosureGroup(L("Advanced"), isExpanded: $showAdvanced) {
+                    DisclosureGroup(isExpanded: $showAdvanced) {
                         if entry?.llmPresetID != nil {
                             TextField(L("Custom LLM base URL (optional)"), text: $llmBaseURL)
                                 .noAutoCap()
                                 .autocorrectionDisabled()
                                 .urlKeyboard()
+                                .accessibilityIdentifier("provider.detail.llmBaseURL")
                         }
                         if entry?.speechPresetID != nil {
                             TextField(L("Custom speech endpoint (optional)"), text: $speechEndpoint)
                                 .noAutoCap()
                                 .autocorrectionDisabled()
                                 .urlKeyboard()
+                                .accessibilityIdentifier("provider.detail.speechEndpoint")
                         }
                         if entry?.speechPresetID == "doubao" {
                             TextField(L("App ID (optional)"), text: $appID)
                                 .noAutoCap()
                                 .autocorrectionDisabled()
                         }
+                        if supportedSpeechTransports.count >= 2 {
+                            speechTransportPicker
+                        }
+                    } label: {
+                        Text(L("Advanced"))
+                            .accessibilityIdentifier("provider.detail.advanced")
+                    }
+                } else if supportsSpeech, supportedSpeechTransports.count >= 2 {
+                    DisclosureGroup(isExpanded: $showAdvanced) {
+                        speechTransportPicker
+                    } label: {
+                        Text(L("Advanced"))
+                            .accessibilityIdentifier("provider.detail.advanced")
                     }
                 }
 
@@ -1122,6 +1147,7 @@ struct ProviderAccountDetailView: View {
                         }
                         .buttonStyle(.voxt(.secondary, size: .compact))
                         .disabled(testing || (supportsDualRegion && selectedRegion == nil))
+                        .accessibilityIdentifier("provider.detail.testConnection")
                     }
                 }
 
@@ -1143,6 +1169,7 @@ struct ProviderAccountDetailView: View {
 
                 if let statusMessage {
                     VoxtNotice(tone: statusIsError ? .error : .neutral, message: statusMessage)
+                        .accessibilityIdentifier("provider.detail.statusMessage")
                 }
 
                 if didSaveSuccessfully && !statusIsError, let account = liveAccount {
@@ -1288,6 +1315,7 @@ struct ProviderAccountDetailView: View {
                         confirmRemove = true
                     }
                     .disabled(providersLocked)
+                    .accessibilityIdentifier("provider.detail.remove")
                 } footer: {
                     if providersLocked, let notice = model.managedOrganizationNotice {
                         Text(notice)
@@ -1313,6 +1341,11 @@ struct ProviderAccountDetailView: View {
                     appID = existing.appID
                     supportsSpeech = existing.supportsSpeech
                     supportsLanguage = existing.supportsLanguage
+                    if let slotID = model.speechSlotID(for: existing) ?? (existing.providerID == "custom" && existing.supportsSpeech ? existing.id : nil) {
+                        speechTransport = model.settings.savedSpeechTransport(forSlotID: slotID)
+                    } else {
+                        speechTransport = .automatic
+                    }
                     apiKey = providersLocked ? "" : model.accountKey(for: existing)
                     if existing.providerID == "custom" {
                         let resolvedModel = model.resolvedTestLanguageModelID(for: existing)
@@ -1347,7 +1380,7 @@ struct ProviderAccountDetailView: View {
                 // Returning from Manage models: refresh model only if draft is empty or no longer enabled,
                 // without clobbering unsaved edits to URL, label, or API key.
                 let draftModel = defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-                if draftModel.isEmpty || (!fresh.enabledModels.isEmpty && !fresh.enabledModels.contains(draftModel)) {
+                if draftModel.isEmpty || (fresh.usesExplicitEnabledModels && !fresh.enabledModels.contains(draftModel)) {
                     let resolvedModel = model.resolvedTestLanguageModelID(for: fresh)
                     defaultModelID = resolvedModel
                     initialSavedModelID = resolvedModel
@@ -1373,6 +1406,19 @@ struct ProviderAccountDetailView: View {
             }
             Button(L("Cancel"), role: .cancel) {}
         }
+        .task(id: speechTransportQueryKey) {
+            guard supportsSpeech, let slotID = speechTransportSlotID else {
+                transportOptions = SpeechTransportsResult(supported: [], defaultLive: "batch", defaultBatch: "batch")
+                return
+            }
+            let canonical = SavedProviderProfile.canonicalPreset(for: slotID)
+            let activeModel = liveAccount.map { model.resolvedTestSpeechModelID(for: $0) } ?? defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            transportOptions = await model.speechTransports(
+                preset: canonical,
+                endpoint: speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
+                model: activeModel
+            )
+        }
         .alert(L("Save changes?"), isPresented: $showSaveAfterTestAlert) {
             Button(L("Save")) {
                 save()
@@ -1380,6 +1426,25 @@ struct ProviderAccountDetailView: View {
             Button(L("Not now"), role: .cancel) {}
         } message: {
             Text(L("Connection succeeded. Save these updated settings?"))
+        }
+        .alert(
+            L("Change recognition mode?"),
+            isPresented: Binding(
+                get: { pendingSpeechTransport != nil },
+                set: { if !$0 { pendingSpeechTransport = nil } }
+            )
+        ) {
+            Button(L("Change mode")) {
+                if let pending = pendingSpeechTransport {
+                    applySpeechTransport(pending)
+                }
+                pendingSpeechTransport = nil
+            }
+            Button(L("Cancel"), role: .cancel) {
+                pendingSpeechTransport = nil
+            }
+        } message: {
+            Text(L("Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur."))
         }
         .sheet(item: $postSavePickerSheet) { target in
             switch target {
@@ -1477,6 +1542,15 @@ struct ProviderAccountDetailView: View {
                     model.setCustomPrimaryModelID(cleanModel, for: existing.id, replacing: initialSavedModelID)
                     initialSavedModelID = cleanModel
                 }
+                if supportsSpeech, let slotID = model.speechSlotID(for: existing) ?? (isCustom ? existing.id : nil) {
+                    model.setSpeechTransport(
+                        speechTransport,
+                        forSlotID: slotID,
+                        preset: SavedProviderProfile.canonicalPreset(for: slotID),
+                        endpoint: existing.effectiveSpeechEndpoint,
+                        appID: existing.appID
+                    )
+                }
                 let base = entry?.keyOptional == true ? L("Saved.") : L("Saved to Keychain.")
                 didSaveSuccessfully = true
                 statusIsError = false
@@ -1497,6 +1571,15 @@ struct ProviderAccountDetailView: View {
                 statusIsError = true
                 statusMessage = L("Couldn't save key (%d).", Int(err))
             } else {
+                if supportsSpeech, speechTransport != .automatic, let slotID = model.speechSlotID(for: created) {
+                    model.setSpeechTransport(
+                        speechTransport,
+                        forSlotID: slotID,
+                        preset: SavedProviderProfile.canonicalPreset(for: slotID),
+                        endpoint: created.effectiveSpeechEndpoint,
+                        appID: created.appID
+                    )
+                }
                 didSaveSuccessfully = true
                 statusIsError = false
                 statusMessage = postSaveStatusMessage(base: L("Saved to Keychain."), account: model.configuredProviderAccounts.first(where: { $0.id == created.id }) ?? created)
@@ -1520,6 +1603,15 @@ struct ProviderAccountDetailView: View {
                 if !cleanModel.isEmpty {
                     model.setCustomPrimaryModelID(cleanModel, for: created.id)
                     initialSavedModelID = cleanModel
+                }
+                if supportsSpeech, speechTransport != .automatic {
+                    model.setSpeechTransport(
+                        speechTransport,
+                        forSlotID: created.id,
+                        preset: SavedProviderProfile.canonicalPreset(for: created.id),
+                        endpoint: created.effectiveSpeechEndpoint,
+                        appID: created.appID
+                    )
                 }
                 didSaveSuccessfully = true
                 statusIsError = false
@@ -1764,11 +1856,109 @@ struct ProviderAccountDetailView: View {
         return cleanBase.isEmpty ? nil : cleanBase
     }
 
+    private var speechTransportSlotID: String? {
+        if let account = liveAccount {
+            return model.speechSlotID(for: account) ?? (isCustom && supportsSpeech ? account.id : nil)
+        }
+        return entry?.speechPresetID
+    }
+
+    private var speechTransportQueryKey: String {
+        let slot = speechTransportSlotID ?? ""
+        let ep = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeModel = liveAccount.map { model.resolvedTestSpeechModelID(for: $0) } ?? defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(supportsSpeech)|\(slot)|\(ep)|\(activeModel)"
+    }
+
+    private var supportedSpeechTransports: [SpeechTransport] {
+        transportOptions.supported.compactMap { raw in
+            let parsed = SpeechTransport.normalized(raw)
+            return parsed == .automatic ? nil : parsed
+        }
+    }
+
+    private var resolvedAutomaticTransport: SpeechTransport {
+        let raw = model.settings.developer.liveStreamingEnabled ? transportOptions.defaultLive : transportOptions.defaultBatch
+        let parsed = SpeechTransport.normalized(raw)
+        return parsed == .automatic ? .batch : parsed
+    }
+
+    private var speechTransportBinding: Binding<SpeechTransport> {
+        Binding(
+            get: { speechTransport },
+            set: { newValue in
+                guard newValue != speechTransport else { return }
+                if newValue == .automatic {
+                    applySpeechTransport(.automatic)
+                } else {
+                    pendingSpeechTransport = newValue
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var speechTransportPicker: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Picker(L("Recognition mode"), selection: speechTransportBinding) {
+                Text(String(format: L("Automatic (%@)"), speechTransportTitle(resolvedAutomaticTransport))).tag(SpeechTransport.automatic)
+                ForEach(supportedSpeechTransports, id: \.self) { mode in
+                    Text(speechTransportTitle(mode)).tag(mode)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("provider.detail.speechTransportMode")
+            Text(speechTransportExplanation)
+                .voxtText(.caption)
+                .foregroundStyle(theme.colors.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var speechTransportExplanation: String {
+        switch speechTransport {
+        case .automatic:
+            if supportedSpeechTransports.contains(.websocket) {
+                return L("Uses live recognition when available, otherwise uploads after stopping.")
+            }
+            return L("Uploads once after stopping by default.")
+        case .websocket:
+            return L("Recognizes as you speak for the lowest delay.")
+        case .sse:
+            return L("Streams text back after you stop speaking.")
+        case .batch:
+            return L("Returns the full text once after you stop speaking.")
+        }
+    }
+
+    private func applySpeechTransport(_ newValue: SpeechTransport) {
+        speechTransport = newValue
+        guard !isHydrating, let slotID = speechTransportSlotID else { return }
+        let canonical = SavedProviderProfile.canonicalPreset(for: slotID)
+        model.setSpeechTransport(
+            newValue,
+            forSlotID: slotID,
+            preset: canonical,
+            endpoint: speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
+            appID: appID.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+
+    private func speechTransportTitle(_ mode: SpeechTransport) -> String {
+        switch mode {
+        case .automatic: return L("Automatic")
+        case .websocket: return L("Live while speaking")
+        case .sse: return L("Stream after stopping")
+        case .batch: return L("Single response after stopping")
+        }
+    }
+
     private func testConnection() async {
         guard let account = liveAccount else { return }
         testing = true
         statusMessage = nil
         defer { testing = false }
+        let startedAt = ContinuousClock.now
         let draftKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = (providersLocked && draftKey.isEmpty) ? model.accountKey(for: account) : draftKey
         let cleanLLMURL = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1823,6 +2013,7 @@ struct ProviderAccountDetailView: View {
                     key: key.isEmpty ? nil : key,
                     appID: cleanAppID.isEmpty ? nil : cleanAppID,
                     accountID: account.id,
+                    speechTransport: speechTransport.wireValue,
                     allowAutoSwitch: false
                 )
                 speechOutcome = .success(outcome)
@@ -1832,8 +2023,10 @@ struct ProviderAccountDetailView: View {
         }
 
         let evaluated = AppModel.evaluateDualConnectionTest(languageResult: languageOutcome, speechResult: speechOutcome)
+        let elapsed = startedAt.duration(to: .now)
+        let elapsedMs = max(1, Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000))
         statusIsError = evaluated.isError
-        statusMessage = evaluated.message
+        statusMessage = evaluated.isError ? evaluated.message : "\(evaluated.message) (\(elapsedMs) ms)"
         if Self.shouldPromptToSaveAfterTest(
             testSucceeded: !evaluated.isError,
             providersLocked: providersLocked,
@@ -1871,7 +2064,6 @@ private struct NeutralRegionSelector: View {
             regionCard(.china, title: L("China Mainland"))
             regionCard(.international, title: L("International"))
         }
-        .accessibilityIdentifier(accessibilityPrefix)
     }
 
     @ViewBuilder
@@ -2020,20 +2212,25 @@ struct AddProviderAccountSheet: View {
                                 .noAutoCap()
                                 .autocorrectionDisabled()
                                 .urlKeyboard()
+                                .accessibilityIdentifier("providers.add.baseURL")
                         }
                         if isCustom {
                             if supportsLanguage {
                                 TextField(L("Model ID (e.g. gpt-4.1-mini)"), text: $modelID)
                                     .noAutoCap()
                                     .autocorrectionDisabled()
+                                    .accessibilityIdentifier("providers.add.modelID")
                             }
                             Toggle(L("Language models"), isOn: $supportsLanguage)
+                                .accessibilityIdentifier("providers.add.supportsLanguage")
                             Toggle(L("Speech models"), isOn: $supportsSpeech)
+                                .accessibilityIdentifier("providers.add.supportsSpeech")
                             if supportsSpeech {
                                 TextField(L("Speech endpoint (optional)"), text: $speechEndpoint)
                                     .noAutoCap()
                                     .autocorrectionDisabled()
                                     .urlKeyboard()
+                                    .accessibilityIdentifier("providers.add.speechEndpoint")
                             }
                         }
                         if selectedEntry?.speechPresetID == "doubao" {
@@ -2131,6 +2328,7 @@ struct AddProviderAccountSheet: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .noAutoCap()
                                         .autocorrectionDisabled()
+                                        .disablePasswordPrompt()
                                         .accessibilityIdentifier("providers.add.apiKey")
                                 } else {
                                     SecureField(addKeyPlaceholder, text: $apiKey)
@@ -2138,6 +2336,7 @@ struct AddProviderAccountSheet: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .noAutoCap()
                                         .autocorrectionDisabled()
+                                        .disablePasswordPrompt()
                                         .accessibilityIdentifier("providers.add.apiKey")
                                 }
                                 if !apiKey.isEmpty {
@@ -2183,12 +2382,14 @@ struct AddProviderAccountSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L("Cancel")) { dismiss() }
                         .disabled(busy)
+                        .accessibilityIdentifier("providers.add.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isCodex ? L("Sign in") : L("Save")) {
                         submit()
                     }
                     .disabled(busy || !canSubmit)
+                    .accessibilityIdentifier("providers.add.save")
                 }
             }
             .onAppear {
@@ -2385,5 +2586,16 @@ struct AddProviderAccountSheet: View {
                 }
             }
         }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func disablePasswordPrompt() -> some View {
+        #if os(iOS)
+        textContentType(.oneTimeCode)
+        #else
+        self
+        #endif
     }
 }

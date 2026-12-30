@@ -112,7 +112,6 @@
 "Also available in your providers" = "आपके प्रदाताओं में भी उपलब्ध";
 "Also use this OpenAI key for speech recognition" = "वाक् पहचान के लिए भी यही OpenAI कुंजी उपयोग करें";
 "An export is already running." = "एक एक्सपोर्ट पहले से चल रहा है।";
-"ANE compile" = "ANE कंपाइल";
 "Anonymize personal info" = "व्यक्तिगत जानकारी अज्ञात करें";
 "Another app is using the microphone, such as a call. Try again when it ends." = "कोई दूसरा ऐप या कॉल माइक्रोफ़ोन उपयोग कर रहा है। उसके समाप्त होने पर पुनः प्रयास करें।";
 "Another download is in progress" = "एक अन्य डाउनलोड प्रगति पर है";
@@ -144,7 +143,6 @@
 "Ask my recent voice memory in Voxt" = "Voxt में हाल की वॉइस मेमोरी से पूछें";
 "Ask Recent Voxt Voice Memory" = "हालिया Voxt वॉइस मेमोरी से पूछें";
 "Ask Siri directly" = "सीधे Siri से कहें";
-"Audio DSP" = "ऑडियो DSP";
 "Audio recording" = "ऑडियो रिकॉर्डिंग";
 "Audio recordings" = "ऑडियो रिकॉर्डिंग";
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "ऑडियो खंड ऑन-डिवाइस मॉडल की सीमा से अधिक लंबा है। छोटा क्लिप या रिमोट स्पीच मॉडल आज़माएं।";
@@ -156,15 +154,11 @@
 "Auto-send failed for %d connector(s)." = "%d कनेक्टर पर स्वतः भेजना विफल रहा।";
 "Auto-space English & numbers" = "अंग्रेज़ी और अंकों के आगे-पीछे स्पेस";
 "Available" = "उपलब्ध";
-"Avg / P95 latency" = "औसत / P95 विलंबता";
-"Background Jetsam" = "बैकग्राउंड मेमोरी समाप्ति";
 "Background mic" = "बैकग्राउंड माइक";
 "Background mic host" = "Background mic host";
 "Background mic ready — switch back to speak" = "बैकग्राउंड माइक तैयार — बोलने के लिए वापस जाएँ";
 "Background standby" = "बैकग्राउंड प्रतीक्षा";
 "Base URL, https://…/v1" = "बेस URL, https://…/v1";
-"Battery" = "बैटरी";
-"Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "बैटरी खपत केवल अनप्लग्ड रन गिनती है। पूरा डेटा इसी iPhone पर रहता है और डायग्नोस्टिक्स ZIP में performance_metrics.json के रूप में एक्सपोर्ट होता है।";
 "Bearer token" = "Bearer टोकन";
 "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "दोनों लोड रहने पर: सुधार जल्दी शुरू होता है, पर ज़्यादा मेमोरी लगती है और iOS Voxt को बंद कर सकता है।";
 "Brand owners" = "ब्रांड स्वामी";
@@ -177,7 +171,6 @@
 "Built-in system prompts" = "बिल्ट-इन सिस्टम प्रॉम्प्ट";
 "By provider and API" = "प्रोवाइडर और API के अनुसार";
 "By scenario" = "परिस्थिति के अनुसार";
-"By stage" = "चरण के अनुसार";
 "Cancel" = "रद्द करें";
 "Cancelled" = "रद्द किया गया";
 "Cannot record right in the keyboard" = "सीधे कीबोर्ड में रिकॉर्ड नहीं किया जा सकता";
@@ -415,7 +408,6 @@
 "Extended" = "विस्तारित";
 "Failed to load" = "लोड नहीं हो सका";
 "failed to load" = "लोड नहीं हो सका";
-"Failures" = "Failures";
 "Fair" = "हल्का गर्म";
 "Fast" = "तेज़";
 "Fast streaming" = "रियल-टाइम स्ट्रीमिंग";
@@ -546,7 +538,6 @@
 "Last 30 min" = "पिछले 30 मिनट";
 "Last 5 min" = "पिछले 5 मिनट";
 "Last ANE run" = "पिछला ANE रन";
-"Latency" = "विलंबता";
 "Latency, error rates, memory, and battery impact" = "विलंबता, त्रुटि दर, मेमोरी और बैटरी प्रभाव";
 "Later" = "बाद में";
 "Latest" = "नवीनतम";
@@ -595,10 +586,8 @@
 "Memory mode, download source, and run history" = "मेमोरी मोड, डाउनलोड स्रोत और इतिहास";
 "Memory strategy (1 model)" = "Memory strategy (1 model)";
 "Memory strategy (2 models)" = "Memory strategy (2 models)";
-"Memory warning" = "मेमोरी चेतावनी";
 "Merged with existing items; nothing on this iPhone is erased." = "मौजूदा आइटम के साथ मर्ज किया गया; इस iPhone से कुछ भी नहीं मिटाया जाता।";
 "Merges today's notes into one digest" = "आज के नोट्स को एक सारांश में जोड़ता है";
-"Metric" = "मीट्रिक";
 "Microphone" = "माइक्रोफ़ोन";
 "missing" = "मौजूद नहीं";
 "Model" = "मॉडल";
@@ -613,9 +602,7 @@
 "Model downloads are not available in this build." = "इस बिल्ड में मॉडल डाउनलोड उपलब्ध नहीं हैं।";
 "Model ID" = "मॉडल ID";
 "Model ID (e.g. gpt-4.1-mini)" = "मॉडल ID (जैसे gpt-4.1-mini)";
-"Model load" = "मॉडल लोड";
 "Model unavailable" = "मॉडल उपलब्ध नहीं है";
-"Model unload" = "मॉडल अनलोड";
 "Models" = "मॉडल";
 "Models / Language cleanup" = "Models / Language cleanup";
 "Models / Providers" = "Models / Providers";
@@ -656,7 +643,6 @@
 "No matching records." = "कोई मिलते-जुलते रिकॉर्ड नहीं मिले।";
 "No matching repositories." = "कोई मिलती-जुलती रिपॉज़िटरी नहीं मिली।";
 "No matching settings." = "कोई मिलती-जुलती सेटिंग नहीं।";
-"No runs recorded in this window." = "इस अवधि में कोई रिकॉर्ड नहीं मिला।";
 "No saved audio in selected items" = "चुने गए आइटम में कोई सहेजा गया ऑडियो नहीं";
 "No speech model is selected yet." = "अभी कोई स्पीच मॉडल चुना नहीं गया है।";
 "No speech models are enabled for this provider yet." = "इस प्रदाता के लिए अभी कोई स्पीच मॉडल सक्षम नहीं है।";
@@ -1090,8 +1076,7 @@
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "मॉडल लोड नहीं हो सके। पुनः प्रयास करें; बार-बार विफल होने पर मॉडल फिर से कॉपी करें।";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "मॉडल Voxt के इस संस्करण से मेल नहीं खाते। पुराने मॉडल फ़ोल्डर हटाएँ, फिर इस संस्करण के मॉडल कॉपी करें।";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "मॉडल पूरी तरह कॉपी नहीं हुए। उन्हें फिर से कॉपी करें और कॉपी पूरी होने तक प्रतीक्षा करें।";
-"Thermal states" = "थर्मल स्थिति";
-"These uncategorized models may not fit your intended use and may or may not work. Using them is at your and your provider's discretion." = "ये अवर्गीकृत मॉडल आपके इच्छित उपयोग के लिए उपयुक्त नहीं हो सकते हैं और काम कर भी सकते हैं या बिल्कुल नहीं भी। इनका उपयोग आपके और आपके प्रदाता के विवेक पर है।";
+"These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "ये अवर्गीकृत मॉडल आपकी ज़रूरत के अनुरूप न हों और यहाँ काम न भी करें। इन्हें तभी चालू करें जब आप जानते हों कि ये किसलिए हैं।";
 "Thinking…" = "सोच रहा है…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Voxt के साथ परीक्षित थर्ड-पार्टी ओपन मॉडल, सीधे Hugging Face से डाउनलोड किए जाते हैं।";
 "Third-party trademarks" = "तृतीय-पक्ष ट्रेडमार्क";
@@ -1107,7 +1092,6 @@
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "इससे सभी %d ट्रांसक्रिप्ट, सारांश और सहेजी गई रिकॉर्डिंग हट जाएंगी। आपके कुल वॉइस आंकड़े सुरक्षित रहेंगे।";
 "Time range" = "समय सीमा";
 "Time saved" = "बचाया गया समय";
-"Time window" = "समय सीमा";
 "Timed out waiting for the recording transcript to finish." = "रिकॉर्डिंग ट्रांसक्रिप्ट पूरा होने की प्रतीक्षा का समय समाप्त हो गया।";
 "Today" = "आज";
 "Todoist projects" = "Todoist प्रोजेक्ट";
@@ -1116,7 +1100,6 @@
 "Too noisy — open Voxt for noise cancel" = "अधिक शोर — नॉइज़ कैंसल के लिए Voxt खोलें";
 "Total" = "कुल";
 "Total runs" = "कुल रन";
-"Total utterance" = "कुल उच्चारण";
 "Trademarks" = "ट्रेडमार्क";
 "Transcribe" = "ट्रांसक्राइब";
 "Transcribe system prompt" = "ट्रांसक्राइब सिस्टम प्रॉम्प्ट";
@@ -1150,7 +1133,6 @@
 "Unload RAM now" = "अभी RAM खाली करें";
 "Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s." = "Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s.";
 "Unloads right after each dictation to save memory; next dictation warms up briefly." = "Unloads right after each dictation to save memory; next dictation warms up briefly.";
-"Unplugged battery drain" = "अनप्लग्ड बैटरी खपत";
 "Unsupported" = "असमर्थित";
 "Unsupported language model API: %@" = "असमर्थित भाषा मॉडल API: %@";
 "Unsupported language model auth: %@" = "असमर्थित भाषा मॉडल प्रमाणीकरण: %@";
@@ -1222,9 +1204,83 @@
 "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "आपकी वर्तमान स्पीच सेवा (%@) सीधे कीबोर्ड में रिकॉर्डिंग का समर्थन नहीं करती। इसे चालू करने के लिए समर्थित रिमोट स्पीच सेवा पर स्विच करें।";
 "Your existing custom endpoint for a saved API key stays protected and will not be overwritten." = "सहेजी गई API कुंजी के लिए आपका मौजूदा कस्टम एंडपॉइंट सुरक्षित रहेगा और ओवरराइट नहीं होगा।";
 "Your language model stayed as-is because the Mac used a sign-in model." = "आपका भाषा मॉडल वैसा ही रहा क्योंकि Mac साइन-इन मॉडल उपयोग कर रहा था।";
-"Your provider did not declare what %@ is for. It may not fit your intended use and may or may not work. Using it is at your and your provider's discretion." = "आपके प्रदाता ने घोषित नहीं किया है कि %@ किसलिए है। यह आपके इच्छित उपयोग के लिए उपयुक्त नहीं हो सकता है और काम कर भी सकता है या बिल्कुल नहीं भी। इसका उपयोग आपके और आपके प्रदाता के विवेक पर है।";
+"Your provider did not declare what %@ is for. It may not fit what you need and might not work here. Enable it only if you know what it does." = "आपके प्रदाता ने %@ का उपयोग घोषित नहीं किया है। यह आपकी ज़रूरत के अनुरूप न हो और यहाँ काम न भी करे। इसे तभी चालू करें जब आप जानते हों कि यह किसलिए है।";
 "Your rules" = "आपके नियम";
 "Your speech recognition setting stayed as-is because the Mac used an on-device model." = "आपकी वाक् पहचान सेटिंग वैसी ही रही क्योंकि Mac ऑन-डिवाइस मॉडल उपयोग कर रहा था।";
 "Your transcripts appear here." = "आपके ट्रांसक्रिप्ट यहाँ दिखाई देंगे।";
 "Your voice snapshot" = "आपका वॉइस सारांश";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“हाय करेन, अम्म, 4B का हीटर मंगलवार को बंद हो गया, उह, क्या इस हफ़्ते किसी को भेज सकती हैं? थैंक्स”";
+
+"%d cold loads" = "%d कोल्ड लोड";
+"100Hz high-pass + gain norm (Swift)" = "100Hz हाई-पास + गेन नॉर्म (Swift)";
+"Acoustic encode" = "ध्वनि एन्कोड";
+"Avg" = "औसत";
+"Choose time range and privacy options before exporting" = "निर्यात से पहले समय सीमा और गोपनीयता चुनें";
+"Cold load" = "कोल्ड लोड";
+"Cold loads" = "कोल्ड लोड";
+"Decode" = "डिकोड";
+"Encode" = "एन्कोड";
+"First token" = "पहला टोकन";
+"Full P50 to P99 metrics and raw per-run breakdowns stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "पूर्ण P50 से P99 आँकड़े और कच्चे विवरण केवल इस iPhone पर रहते हैं और performance_metrics.json में निर्यात होते हैं।";
+"Go to export settings" = "निर्यात सेटिंग्स पर जाएँ";
+"Load model" = "मॉडल लोड";
+"On-device (%d)" = "डिवाइस पर (%d)";
+"Prefill" = "प्रीफ़िल";
+"RNNoise denoise (Go local)" = "RNNoise नॉइज़ कम करें (Go)";
+"Receive" = "प्राप्त करें";
+"Remote (%d)" = "रिमोट (%d)";
+"Reused" = "पुनः उपयोग";
+"Server wait" = "सर्वर प्रतीक्षा";
+"Slow P95" = "धीमा P95";
+"Stage breakdown" = "चरण विवरण";
+"Stream" = "स्ट्रीम";
+"Swap load" = "स्वैप लोड";
+"Thermal warning" = "ताप चेतावनी";
+"Typical / Slow tail" = "सामान्य / धीमा";
+"Typical P50" = "सामान्य P50";
+"Upload" = "अपलोड";
+"Warm" = "तैयार";
+
+"Runs in Voxt app instead of inside the keyboard" = "कीबोर्ड के बजाय Voxt ऐप में चलता है";
+"Switch anyway" = "फिर भी बदलें";
+"Use on-device speech in Voxt app?" = "Voxt ऐप में डिवाइस पर आवाज़ उपयोग करें?";
+"iOS limits on-device speech to the Voxt app. Switching pauses in-keyboard recording and resumes it automatically if you switch back to a cloud speech model." = "iOS डिवाइस पर आवाज़ को Voxt ऐप तक सीमित रखता है। बदलने से कीबोर्ड रिकॉर्डिंग रुकेगी और क्लाउड मॉडल पर लौटते ही स्वतः फिर चालू होगी।";
+
+"Recognition mode" = "पहचान मोड";
+"Automatic" = "स्वतः";
+"Live while speaking" = "बोलते समय लाइव";
+"Stream after stopping" = "रुकने के बाद स्ट्रीम";
+"Single response after stopping" = "रुकने के बाद एक बार उत्तर";
+
+"Change recognition mode?" = "पहचान मोड बदलें?";
+"Change mode" = "मोड बदलें";
+"Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur." = "वास्तविक समर्थन, विलंबता और स्थिरता आपके प्रदाता पर निर्भर करती है। इस मोड को बदलने से अपेक्षित परिणाम न मिलने की संभावना हो सकती है, और सर्वर व्यवहार पर Voxt का नियंत्रण सीमित है। समस्या होने पर अपने प्रदाता के दस्तावेज़ या सहायता से संपर्क करें।";
+
+"Automatic (%@)" = "स्वचालित (%@)";
+"Uses live recognition when available, otherwise uploads after stopping." = "उपलब्ध होने पर लाइव पहचान करता है, वरना रुकने के बाद अपलोड करता है।";
+"Uploads once after stopping by default." = "डिफ़ॉल्ट रूप से रुकने के बाद एक बार अपलोड करता है।";
+"Recognizes as you speak for the lowest delay." = "बोलते समय पहचान करता है, सबसे कम देरी के लिए।";
+"Streams text back after you stop speaking." = "रुकने के बाद अपलोड कर पाठ धीरे-धीरे लौटाता है।";
+"Returns the full text once after you stop speaking." = "रुकने के बाद एक बार अपलोड कर पूरा पाठ लौटाता है।";
+"Personal dictionary" = "व्यक्तिगत शब्दकोश";
+
+"Design foundation" = "डिज़ाइन आधार";
+"Design foundation V2" = "डिज़ाइन आधार V2";
+"Enable all Track 2 experiments" = "सभी Track 2 प्रयोग चालू करें";
+"Enables tabular digits, frameless icons, calibrated semantic red, high-contrast dark capsules, collision-safe top bar layout, and pure status recording pills." = "समान चौड़ाई के अंक, बिना फ़्रेम वाले आइकन, संतुलित लाल रंग, उच्च-कंट्रास्ट डार्क कैप्सूल, बिना टकराव वाला शीर्ष बार और शुद्ध स्थिति रिकॉर्डिंग पिल चालू करता है।";
+"Keyboard recording" = "कीबोर्ड रिकॉर्डिंग";
+"Original" = "मूल";
+"Polishing & recovery" = "सुधार और पुनर्प्राप्ति";
+"Private testing" = "निजी परीक्षण";
+"Reset to defaults" = "डिफ़ॉल्ट पर रीसेट करें";
+"Slow polish raw shortcut" = "धीमे सुधार पर मूल टेक्स्ट शॉर्टकट";
+"Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "बदलाव तुरंत इस ऐप और Voxt कीबोर्ड पर लागू होते हैं। केवल निजी परीक्षण बिल्ड में उपलब्ध।";
+"UI Lab" = "UI Lab";
+"Wave orb" = "वेव ऑर्ब";
+"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled." = "सुधार में 2.5 सेकंड से अधिक लगने पर मूल टेक्स्ट का शॉर्टकट दिखता है। विफलता के बाद फिर सुधारना अब हमेशा चालू है।";
+
+"Full-pad glass" = "फ़ुल-पैड ग्लास";
+"Glass style" = "ग्लास शैली";
+"Tactile press" = "टैक्टाइल प्रेस";
+"Liquid Glass" = "Liquid Glass";
+"Compare the tactile press-down glass with native iOS 26 Liquid Glass across both streaming and non-streaming recording." = "स्ट्रीमिंग और नॉन-स्ट्रीमिंग दोनों रिकॉर्डिंग में टैक्टाइल ग्लास और iOS 26 Liquid Glass की तुलना करें।";

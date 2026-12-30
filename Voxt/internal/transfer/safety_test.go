@@ -272,3 +272,41 @@ func checkDirectoryAlias(t *testing.T, alias, cloud string) {
 		t.Fatal("aliased sync folder", err)
 	}
 }
+
+func TestSpeechTransportSyncWithoutReapproval(t *testing.T) {
+	// Valid values pass for asr, cleared for llm, invalid rejected.
+	for _, valid := range []string{"", "websocket", "sse", "batch"} {
+		p, ok := portableProvider("asr", settings.Provider{ID: "moss", SpeechTransport: valid})
+		if !ok || p.SpeechTransport != valid {
+			t.Fatalf("asr SpeechTransport=%q: ok=%v got=%q", valid, ok, p.SpeechTransport)
+		}
+	}
+	if _, ok := portableProvider("asr", settings.Provider{ID: "moss", SpeechTransport: "bogus"}); ok {
+		t.Fatal("invalid SpeechTransport must be rejected")
+	}
+	llmP, ok := portableProvider("llm", settings.Provider{ID: "openai", SpeechTransport: "sse"})
+	if !ok || llmP.SpeechTransport != "" {
+		t.Fatalf("llm SpeechTransport must be cleared: ok=%v got=%q", ok, llmP.SpeechTransport)
+	}
+
+	// Changing speechTransport alone does NOT trigger confirm-endpoint / credential-bound.
+	db := sampleDB(t)
+	edit(t, db, func(d *Data) {
+		set(t, d, "providers.asr", []settings.Provider{{ID: "moss", Model: "moss-transcribe-diarize-pro"}})
+	})
+	before := mustRead(t, db)
+	fresh := before.Clone()
+	set(t, &fresh, "providers.asr", []settings.Provider{{ID: "moss", Model: "moss-transcribe-diarize-pro", SpeechTransport: "sse"}})
+	doc := exported(t, fresh, Source{Sections: []string{Services}})
+	p := previewed(t, before, doc, Options{Sections: doc.Sections})
+	if !p.Changed() || p.blocked() {
+		t.Fatalf("speechTransport change should apply without re-approval: %+v", p.Changes)
+	}
+	if _, err := Commit(t.Context(), db, p); err != nil {
+		t.Fatal(err)
+	}
+	moved := as[[]settings.Provider]([]byte(option(mustRead(t, db), "providers.asr")))[0]
+	if moved.SpeechTransport != "sse" {
+		t.Fatalf("got SpeechTransport=%q, want sse", moved.SpeechTransport)
+	}
+}

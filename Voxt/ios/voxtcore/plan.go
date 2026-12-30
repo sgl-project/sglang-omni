@@ -15,6 +15,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/soniox"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 const (
@@ -39,7 +40,9 @@ type ASRPlanRequest struct {
 	Language      string   `json:"language,omitempty"`
 	LanguageHints []string `json:"languageHints,omitempty"`
 	Prompt        string   `json:"prompt,omitempty"`
-	Terms         []Term   `json:"terms,omitempty"`
+	Terms           []Term `json:"terms,omitempty"`
+	SpeechTransport string `json:"speechTransport,omitempty"`
+	LiveStreaming   *bool  `json:"liveStreaming,omitempty"`
 	// Key is accepted for request-shape compatibility but NEVER copied into the plan.
 	Key string `json:"key,omitempty"`
 }
@@ -53,11 +56,14 @@ type ASRContext struct {
 // ResolvedASRPlan is a deterministic, secret-free (< 3 KB JSON) wire plan
 // compiled from Go's declarative speech presets and provider routing rules.
 type ResolvedASRPlan struct {
-	Preset            string            `json:"preset"`
-	Model             string            `json:"model"`
-	AsyncModel        string            `json:"asyncModel,omitempty"`
-	Transport         string            `json:"transport"`
-	Stream            bool              `json:"stream"`
+	Preset              string            `json:"preset"`
+	Model               string            `json:"model"`
+	AsyncModel          string            `json:"asyncModel,omitempty"`
+	Transport           string            `json:"transport"`
+	Stream              bool              `json:"stream"`
+	ResponseStream      bool              `json:"responseStream,omitempty"`
+	SupportedTransports []string          `json:"supportedTransports,omitempty"`
+	ResolvedTransport   string            `json:"resolvedTransport,omitempty"`
 	Endpoint          string            `json:"endpoint"`
 	RestBaseURL       string            `json:"restBaseURL,omitempty"`
 	RealtimeURL       string            `json:"realtimeURL,omitempty"`
@@ -81,7 +87,7 @@ type ResolvedASRPlan struct {
 func ResolveASRPlan(req ASRPlanRequest) (ResolvedASRPlan, error) {
 	presetID := strings.TrimSpace(req.Preset)
 	if presetID == "" {
-		presetID = openai.ID
+		return ResolvedASRPlan{}, asr.Errorf("", asr.KindConfig, "speech service is required")
 	}
 	pr, ok := providers.LookupSpeech(presetID)
 	if !ok {
@@ -100,6 +106,10 @@ func ResolveASRPlan(req ASRPlanRequest) (ResolvedASRPlan, error) {
 		KeyOptional:     pr.KeyOptional,
 	}
 	rawEP := strings.TrimSpace(req.Endpoint)
+	sp := settings.Provider{ID: pr.ID, Endpoint: rawEP, Model: model, SpeechTransport: req.SpeechTransport}
+	liveEnabled := req.LiveStreaming == nil || *req.LiveStreaming
+	plan.SupportedTransports = providers.SpeechTransports(sp)
+	plan.ResolvedTransport = providers.ResolveSpeechTransport(sp, liveEnabled)
 	switch pr.ID {
 	case soniox.ID:
 		return resolveSonioxPlan(plan, pr, rawEP, req)
@@ -127,7 +137,7 @@ func resolveSonioxPlan(plan ResolvedASRPlan, pr providers.Speech, rawEP string, 
 	if err != nil {
 		return ResolvedASRPlan{}, err
 	}
-	plan.Transport, plan.Stream, plan.Endpoint = "ws_soniox", true, u.String()
+	plan.Transport, plan.Stream, plan.Endpoint = "ws_soniox", plan.ResolvedTransport != providers.SpeechTransportBatch, u.String()
 	plan.RestBaseURL = sonioxRestBaseURL(u, pr.RESTEndpoint)
 	plan.AsyncModel = sonioxAsyncModel(plan.Model)
 	plan.Headers = map[string]string{"Authorization": "Bearer " + apiKeyPlaceholder}
@@ -296,6 +306,11 @@ func resolveOpenAICompatPlan(plan ResolvedASRPlan, pr providers.Speech, rawEP st
 	miniMax := openai.IsMiniMaxEndpoint(plan.Endpoint)
 	if !pr.Basic {
 		fields["response_format"] = "json"
+		if !miniMax && plan.ResolvedTransport == providers.SpeechTransportSSE {
+			plan.ResponseStream = true
+			headers["Accept"] = "text/event-stream, application/json, text/plain"
+			fields["stream"] = "true"
+		}
 	}
 	isoLang := openai.ISOLanguage(req.Language)
 	if miniMax {
@@ -325,11 +340,8 @@ func resolveOpenAICompatPlan(plan ResolvedASRPlan, pr providers.Speech, rawEP st
 			plan.Prompt, fields["prompt"] = p, p
 		}
 	}
-	if pr.ID == openai.ID && !pr.Basic && strings.EqualFold(u.Hostname(), "api.openai.com") {
-		switch plan.Model {
-		case "gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1":
-			plan.RealtimeURL = "wss://api.openai.com/v1/realtime?intent=transcription"
-		}
+	if plan.ResolvedTransport == providers.SpeechTransportWebSocket && pr.ID == openai.ID && !pr.Basic && openai.SupportsRealtime(plan.Endpoint, plan.Model) {
+		plan.RealtimeURL = "wss://api.openai.com/v1/realtime?intent=transcription"
 	}
 	plan.Headers, plan.FormFields = headers, fields
 	return plan, nil

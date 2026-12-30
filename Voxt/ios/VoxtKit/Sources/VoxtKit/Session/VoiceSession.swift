@@ -307,9 +307,10 @@ public struct SessionEnvironment: Sendable {
                 return LocalEngines.speech(settings.effectiveLocalSpeech)
             case .remote:
                 let canonicalPreset = SavedProviderProfile.canonicalPreset(for: settings.speech.preset)
+                let transport = settings.savedSpeechTransport(forSlotID: settings.speech.preset).wireValue
                 return RemoteSpeechEngine(core: core, preset: canonicalPreset, endpoint: settings.speech.endpoint,
                                           model: settings.speech.model, key: keys.key(KeyAccount.speech(settings.speech.preset)),
-                                          appID: settings.speech.appID, scratch: scratch)
+                                          appID: settings.speech.appID, speechTransport: transport, scratch: scratch)
             }
         }
     }
@@ -357,6 +358,14 @@ public struct SessionEnvironment: Sendable {
 public final class VoiceSession: ObservableObject {
     @Published public private(set) var state = SessionState.idle {
         didSet {
+            switch state {
+            case .done, .failed:
+                resultFeature = feature
+            case .idle:
+                resultFeature = nil
+            case .starting, .recording, .paused, .recognizing, .composing:
+                break
+            }
             // M2: a memory warning held back during the take lets go of the models once it ends, on every path.
             TakeLog.shared?.moved(to: state, speech: settings().speech, feature: feature, seconds: latestRecordingSeconds, outcome: local)
             if Self.busy(oldValue) && !isBusy { LocalEngines.takeEnded() }
@@ -389,6 +398,10 @@ public final class VoiceSession: ObservableObject {
     @Published public private(set) var lastResumeError: String?
     @Published public private(set) var lastResumeProblem: SessionProblem?
     @Published public private(set) var activeInputDevice: String?
+    @Published public private(set) var availableInputs: [AudioInputOption] = []
+    @Published public private(set) var preferredInputID: String?
+    public var resolvePreferredAudioInput: (([AudioInputOption]) -> PreferredAudioInput?)?
+    public var onPreferredAudioInputChanged: ((PreferredAudioInput?, [AudioInputOption]) -> Void)?
     private var telemetryStartBatteryPct: Int?
     private var telemetryStartBatteryCharging: Bool = false
     private var telemetryStartResidentMB: Double?
@@ -408,8 +421,11 @@ public final class VoiceSession: ObservableObject {
     public private(set) var local: LocalOutcome?
     @Published public private(set) var turns: [CoreTurn] = []
     @Published public var feature: Feature
+    /// Which mode produced the current `.done` or `.failed` state, so switching modes stays non-destructive.
+    @Published public private(set) var resultFeature: Feature?
     /// The text Translate or Rewrite works on when it is typed or pasted.
     @Published public var source = ""
+    private var draftSources: [Feature: String] = [:]
 
     /// The settings a session starts with (read when it starts its steps).
     public var settings: () -> AppSettings
@@ -665,6 +681,79 @@ public final class VoiceSession: ObservableObject {
         env = environment
         self.feature = feature
         self.settings = settings
+        self.availableInputs = environment.recorder.availableAudioInputs
+        self.preferredInputID = environment.recorder.preferredInputUID
+        environment.recorder.setInputRouteChangeHandler { [weak self] deviceName, inputs in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.availableInputs != inputs {
+                    self.availableInputs = inputs
+                }
+                if self.state == .recording || self.state == .starting {
+                    if self.activeInputDevice != deviceName {
+                        self.activeInputDevice = deviceName
+                    }
+                    return
+                }
+                // Strategy A: reconcile per-external-device preference when idle so leaving
+                // Tesla for AirPods automatically returns to Automatic (nil), and returning
+                // to Tesla automatically re-applies the saved iPhone Microphone override.
+                if let resolver = self.resolvePreferredAudioInput {
+                    let desired = resolver(inputs)?.uid
+                    if desired != self.preferredInputID {
+                        self.preferredInputID = desired
+                        _ = try? await self.env.recorder.switchInput(to: desired)
+                    }
+                }
+            }
+        }
+    }
+
+    public func refreshAudioInputs() {
+        let inputs = env.recorder.availableAudioInputs
+        if availableInputs != inputs {
+            availableInputs = inputs
+        }
+        let pref = env.recorder.preferredInputUID
+        if preferredInputID != pref {
+            preferredInputID = pref
+        }
+    }
+
+    /// Switches the active microphone input (`nil` = Automatic), including mid-recording,
+    /// without dropping captured audio. Errors leave the active recording uninterrupted.
+    public func selectAudioInput(_ uid: String?) async {
+        let normalized = (uid?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? uid?.trimmingCharacters(in: .whitespacesAndNewlines)
+            : nil
+        do {
+            let switchedName = try await env.recorder.switchInput(to: normalized)
+            preferredInputID = normalized
+            availableInputs = env.recorder.availableAudioInputs
+            if state == .recording || state == .starting {
+                activeInputDevice = switchedName
+            }
+            let pref: PreferredAudioInput? = normalized.map { targetUID in
+                let matched = availableInputs.first(where: { $0.id == targetUID })
+                return PreferredAudioInput(
+                    uid: targetUID,
+                    name: matched?.name ?? switchedName,
+                    isBuiltIn: matched?.isBuiltIn ?? (targetUID == "__builtin__")
+                )
+            }
+            onPreferredAudioInputChanged?(pref, availableInputs)
+            env.diagnostics.record(.session, "session.input.switched", fields: [
+                "uid": normalized ?? "auto",
+                "name": switchedName ?? "none",
+                "recording": state == .recording ? "true" : "false",
+            ])
+        } catch {
+            env.diagnostics.record(.session, "session.input.switch_failed", fields: [
+                "uid": normalized ?? "auto",
+                "err": error.localizedDescription,
+            ])
+            refreshAudioInputs()
+        }
     }
 
     public var isBusy: Bool { Self.busy(state) }
@@ -1637,6 +1726,56 @@ public final class VoiceSession: ObservableObject {
         }
     }
 
+    /// Switches between Transcribe, Translate, and Rewrite without discarding an existing result or draft.
+    public func switchFeature(to next: Feature) {
+        guard !isBusy, next != feature else { return }
+        draftSources[feature] = source
+        feature = next
+        source = draftSources[next] ?? ""
+    }
+
+    /// Clears draft text, turns, and any result belonging to the active mode while staying in that mode.
+    public func clearCurrentMode() {
+        guard !isBusy else { return }
+        source = ""
+        draftSources[feature] = ""
+        if feature == .rewrite {
+            turns = []
+        }
+        if resultFeature == nil || resultFeature == feature {
+            clearConversation()
+        }
+    }
+
+    /// Whether the current `.done` result belongs to the active mode and should be shown on screen.
+    public var showsResultForCurrentFeature: Bool {
+        state == .done && !result.isEmpty && (resultFeature == nil || resultFeature == feature)
+    }
+
+    /// The failure notice belonging to the active mode, if any.
+    public var activeFailureForCurrentFeature: SessionProblem? {
+        guard case .failed(let problem) = state,
+              resultFeature == nil || resultFeature == feature else {
+            return nil
+        }
+        return problem
+    }
+
+    /// Whether the active mode currently has a result, error, typed source, or rewrite turns to clear.
+    public var hasClearableContentForCurrentFeature: Bool {
+        if showsResultForCurrentFeature || activeFailureForCurrentFeature != nil {
+            return true
+        }
+        switch feature {
+        case .transcribe:
+            return false
+        case .translate:
+            return !source.isEmpty
+        case .rewrite:
+            return !source.isEmpty || !turns.isEmpty
+        }
+    }
+
     /// Forgets a Rewrite conversation.
     public func clearConversation() {
         turns = []
@@ -1840,7 +1979,20 @@ public final class VoiceSession: ObservableObject {
         liveStream = nil
         liveStreamFailed = false
         streamSent = 0
-        guard env.enableLiveStreaming && snapshot.developer.liveStreamingEnabled,
+        let allowLiveStream: Bool = {
+            if snapshot.speech.engine == .remote {
+                let transport = snapshot.savedSpeechTransport(forSlotID: snapshot.speech.preset)
+                if transport == .sse || transport == .batch {
+                    return false
+                }
+                if transport == .automatic && !snapshot.developer.liveStreamingEnabled {
+                    return false
+                }
+                return true
+            }
+            return snapshot.developer.liveStreamingEnabled
+        }()
+        guard env.enableLiveStreaming && allowLiveStream,
               let streamingEngine = env.speech(snapshot, env.keys) as? StreamingSpeechEngine else {
             return
         }
@@ -2353,6 +2505,38 @@ public final class VoiceSession: ObservableObject {
                 let configured = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
                 return configured.isEmpty ? llmLabel : configured
             }()
+            let breakdownPathKind: PerformancePathKind = (settings.speech.engine == .local || settings.speech.engine == .onDevice) ? .local : .remote
+            let breakdownASRSubStages: [PerformanceSubStageMetric] = {
+                guard let aneRun else { return [] }
+                var rows: [PerformanceSubStageMetric] = []
+                if let loadMs = aneRun.loadMs, loadMs > 0 {
+                    rows.append(PerformanceSubStageMetric(kind: .asrLoad, ms: loadMs, state: aneRun.wasColdLoad ? nil : "warm"))
+                } else if !aneRun.wasColdLoad {
+                    rows.append(PerformanceSubStageMetric(kind: .asrLoad, ms: 0, state: "warm"))
+                }
+                if let encodeMs = aneRun.encodeMs {
+                    rows.append(PerformanceSubStageMetric(kind: .asrAcousticEncode, ms: encodeMs))
+                }
+                if let prefillMs = aneRun.prefillMs {
+                    rows.append(PerformanceSubStageMetric(kind: .asrPrefill, ms: prefillMs))
+                }
+                if let decodeMs = aneRun.decodeMs {
+                    rows.append(PerformanceSubStageMetric(kind: .asrDecode, ms: decodeMs))
+                }
+                return rows
+            }()
+            let breakdown = PerformanceStageBreakdown(
+                pathKind: breakdownPathKind,
+                dspEngine: dspMs != nil ? "go_rnnoise" : nil,
+                dspMs: dspMs,
+                asrMs: asrMs,
+                llmMs: reportedLlmMs,
+                asrSubStages: breakdownASRSubStages,
+                llmSubStages: [],
+                asrColdLoad: aneRun?.wasColdLoad,
+                tokPerSec: aneRun?.tokPerSec,
+                rtf: aneRun?.rtf
+            )
             let entryMetrics = HistoryPerformanceMetrics(
                 totalMs: stopToDoneMs,
                 dspMs: dspMs,
@@ -2366,7 +2550,8 @@ public final class VoiceSession: ObservableObject {
                 tokPerSec: aneRun?.tokPerSec,
                 rtf: aneRun?.rtf,
                 ttftMs: aneRun?.ttftMs,
-                chunks: aneRun?.chunks
+                chunks: aneRun?.chunks,
+                breakdown: breakdown
             )
             let endBat = TelemetryAnalytics.currentBatterySample()
             let endResident = TelemetryAnalytics.currentResidentMB()
@@ -2400,7 +2585,8 @@ public final class VoiceSession: ObservableObject {
                 wasColdLoad: aneRun?.wasColdLoad ?? false,
                 memoryMode: Self.telemetryMemoryMode(for: settings.speech),
                 idleUnloadSec: Self.telemetryIdleUnloadSec(for: settings.speech),
-                detail: localRunDetail
+                detail: localRunDetail,
+                breakdown: breakdown
             ))
             result = answer.text
             title = answer.title ?? ""
@@ -2555,6 +2741,42 @@ public final class VoiceSession: ObservableObject {
         }
         elapsedRecordedSeconds = 0
         state = .done
+    }
+
+    /// Re-runs LLM cleanup on the raw transcript of the last degraded result and publishes
+    /// the refreshed output through `.done` without overwriting the user's text field.
+    public func repolishLastResult() {
+        let raw = speech.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isBusy, !raw.isEmpty else { return }
+        let snap = effectiveSettingsSnapshot()
+        let currentFeature = feature
+        let request = Self.request(feature: currentFeature, speech: raw, source: source, turns: turns, settings: snap, keys: env.keys)
+        state = .composing
+        work = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let answer = try await LocalSwitchCore.$speech.withValue(snap.speech) {
+                    try await self.env.core.process(request)
+                }
+                guard !Task.isCancelled else { return }
+                if let rotated = answer.rotatedKey, !rotated.isEmpty {
+                    try? self.env.keys.setKey(rotated, for: KeyAccount.languageModel(snap.languageModel.preset))
+                }
+                let trimmed = answer.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.result = trimmed.isEmpty ? raw : trimmed
+                self.warning = answer.degraded == true ? (answer.warning ?? "") : ""
+                self.warningField = answer.degraded == true ? (answer.warningField ?? "") : ""
+                self.local = answer.local
+                self.state = .done
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.result = raw
+                self.warning = error.localizedDescription
+                self.warningField = ""
+                self.local = nil
+                self.state = .done
+            }
+        }
     }
 
     /// Ends in problem, unless the session was cancelled meanwhile.
@@ -3008,6 +3230,7 @@ public final class VoiceSession: ObservableObject {
                 try WAV.encode(prepared.samples, sampleRate: Recording.sampleRate).write(to: wavURL)
             }.value
             let canonicalPreset = SavedProviderProfile.canonicalPreset(for: snapshot.speech.preset)
+            let transport = snapshot.savedSpeechTransport(forSlotID: snapshot.speech.preset).wireValue
             let req = SpeechRequest(
                 path: wavURL.path,
                 preset: canonicalPreset.isEmpty ? nil : canonicalPreset,
@@ -3018,7 +3241,8 @@ public final class VoiceSession: ObservableObject {
                 language: speechLanguage(for: snapshot),
                 languageHints: Self.speechLanguageHints(for: snapshot),
                 prompt: Self.speechPrompt(for: snapshot, resolvedLanguage: speechLanguage(for: snapshot)),
-                terms: snapshot.activeTerms
+                terms: snapshot.activeTerms,
+                speechTransport: transport
             )
             let res = try await env.core.diarize(req)
             let text = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3045,6 +3269,7 @@ public final class VoiceSession: ObservableObject {
             let override = settings.developer.transcribeSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
             request.feature = CoreFeature(
                 cleanup: f.cleanup,
+                basicCleanup: f.basicCleanup,
                 structure: f.structure,
                 prompt: f.prompt,
                 systemOverride: override.isEmpty ? nil : override,

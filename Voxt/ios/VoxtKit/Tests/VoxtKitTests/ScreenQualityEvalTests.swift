@@ -29,6 +29,10 @@ import AppKit
         iosDirectoryURL().appendingPathComponent("VoxtKit/Sources/VoxtDesign")
     }
 
+    private static func keyboardSourcesURL() -> URL {
+        iosDirectoryURL().appendingPathComponent("VoxtKit/Sources/VoxtKeyboard")
+    }
+
     private static func swiftFiles(under root: URL) -> [URL] {
         guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else {
             return []
@@ -114,6 +118,7 @@ import AppKit
             "DiagnosticsSettings.swift",
             "DiagnosticsViews.swift",
             "OpenSourceLicensesView.swift",
+            "PerformanceStageBreakdownCard.swift",
             "VoxtDesignCatalogView.swift",
             "OnDeviceAdvancedDiagnosticsView.swift",
         ]
@@ -131,7 +136,7 @@ import AppKit
         ]
         // Also allow telemetry inside OnDeviceAdvancedDiagnosticsView struct if nested in SettingsView.swift.
         var violations: [String] = []
-        for url in Self.swiftFiles(under: Self.uiSourcesURL()) {
+        for url in Self.swiftFiles(under: Self.uiSourcesURL()) + Self.swiftFiles(under: Self.keyboardSourcesURL()) {
             let name = url.lastPathComponent
             if allowedFiles.contains(name) { continue }
             let raw = try String(contentsOf: url, encoding: .utf8)
@@ -173,7 +178,7 @@ import AppKit
             "VoxtSegmentedControl.swift",
             "VoxtInputField.swift",
         ]
-        let roots = [Self.uiSourcesURL(), Self.designSourcesURL()]
+        let roots = [Self.uiSourcesURL(), Self.designSourcesURL(), Self.keyboardSourcesURL()]
         var violations: [String] = []
         for root in roots {
             for url in Self.swiftFiles(under: root) {
@@ -211,6 +216,88 @@ import AppKit
             }
         }
         #expect(violations.isEmpty, "Non-monochrome green chrome in local-model views:\n\(violations.joined(separator: "\n"))")
+    }
+
+    // MARK: - Invariant 13: Keyboard Design Constitution & Zero-Jump Continuity
+
+    @Test func evalKeyboardDesignConstitutionInvariant13() throws {
+        let kbText = try String(contentsOf: Self.keyboardSourcesURL().appendingPathComponent("KeyboardView.swift"), encoding: .utf8)
+        let dictationText = try String(contentsOf: Self.iosDirectoryURL().appendingPathComponent("VoxtKit/Sources/VoxtBridge/Dictation.swift"), encoding: .utf8)
+        let chromeText = try String(contentsOf: Self.designSourcesURL().appendingPathComponent("Components/VoxtKeyboardChrome.swift"), encoding: .utf8)
+        let segmentedText = try String(contentsOf: Self.designSourcesURL().appendingPathComponent("Components/VoxtSegmentedControl.swift"), encoding: .utf8)
+
+        func slice(from startMarker: String, to endMarker: String, in text: String) -> String? {
+            guard let start = text.range(of: startMarker) else { return nil }
+            let rest = text[start.lowerBound...]
+            if let end = rest.range(of: endMarker, range: rest.index(after: rest.startIndex)..<rest.endIndex) {
+                return String(rest[..<end.lowerBound])
+            }
+            return String(rest)
+        }
+
+        // 1. Live transcript MUST disable iOS 26/27 automatic ScrollView edge blur, forbid .blur(,
+        //    and gate any pure-alpha top fade .mask strictly on `isOverflowing`.
+        guard let transcriptBody = slice(from: "private struct KeyboardLiveTranscriptView: View", to: "#if os(iOS)", in: kbText) else {
+            Issue.record("KeyboardLiveTranscriptView missing from KeyboardView.swift")
+            return
+        }
+        #expect(transcriptBody.contains("scrollEdgeEffectHidden(true, for: .all)") || kbText.contains("scrollEdgeEffectHidden(true, for: .all)"), "KeyboardLiveTranscriptView must disable iOS 26/27 automatic ScrollView edge blur")
+        #expect(!transcriptBody.contains(".blur("), "KeyboardLiveTranscriptView must NEVER blur live transcript text")
+        if transcriptBody.contains(".mask") {
+            #expect(transcriptBody.contains("if isOverflowing {"), "KeyboardLiveTranscriptView top fade .mask must be strictly gated on isOverflowing so 1–2 line takes stay 100% crisp")
+        }
+
+        // 2. pausedWhileClosedPill MUST NOT nest capsules inside capsules.
+        guard let pausedBody = slice(from: "private var pausedWhileClosedPill: some View", to: "private func dictionarySuggestionPill", in: kbText) else {
+            Issue.record("pausedWhileClosedPill missing from KeyboardView.swift")
+            return
+        }
+        #expect(!pausedBody.contains("Capsule()"), "pausedWhileClosedPill must be a flat borderless row with zero nested capsules")
+        #expect(!pausedBody.contains(".strokeBorder("), "pausedWhileClosedPill must not draw border strokes")
+
+        // 3. No shape collapse between Idle (78×78 circle) and Recording/Processing.
+        #expect(!dictationText.contains("case waveCapsule"), "UILabKeyboardRecordingUX must not expose shape-collapsing waveCapsule")
+        #expect(!kbText.contains("useCapsule"), "topReclaimKeyboardBody must keep identical 78×78 circle geometry across Idle/Recording/Processing")
+
+        // 4. topReclaimDock MUST use true-centering ZStack and ZERO VoxtStatusPill / VoxtRecordingDot.
+        guard let dockBody = slice(from: "private func topReclaimDock(", to: "private var listeningCancelButton:", in: kbText) else {
+            Issue.record("topReclaimDock missing from KeyboardView.swift")
+            return
+        }
+        #expect(dockBody.contains("ZStack {"), "topReclaimDock must center status/undo via ZStack, not asymmetric HStack spacers")
+        #expect(!dockBody.contains("VoxtStatusPill("), "topReclaimDock must not wrap live status in a bordered VoxtStatusPill")
+        #expect(!dockBody.contains("VoxtRecordingDot("), "topReclaimDock must not render a decorative status dot")
+
+        // 5. Borderless keyboard chrome (no harsh hairline strokeBorder on dock keys or glass segmented switcher).
+        #expect(!chromeText.contains("overlay(shape.strokeBorder("), "VoxtKeyboardChrome dock keys must stay borderless")
+        guard let glassCase = slice(from: "case .glass:", to: "private func segmentButton", in: segmentedText) else {
+            Issue.record("case .glass missing from VoxtSegmentedControl.swift")
+            return
+        }
+        #expect(!glassCase.contains(".strokeBorder("), "VoxtSegmentedControl .glass style must stay borderless")
+
+        // 6. Real breathing margin between live transcript bottom and primary orb (incl. outer halo).
+        guard let bodySlice = slice(from: "private var topReclaimKeyboardBody: some View", to: "private func topReclaimUpperZone(", in: kbText) else {
+            Issue.record("topReclaimKeyboardBody missing from KeyboardView.swift")
+            return
+        }
+        func extractCGFloat(pattern: String, in text: String) -> CGFloat? {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let range = Range(match.range(at: 1), in: text),
+                  let value = Double(text[range]) else { return nil }
+            return CGFloat(value)
+        }
+        let upperHeight = extractCGFloat(pattern: #"topReclaimUpperZone\([^\n]*\)\s*\.frame\(height:\s*([0-9.]+)\)"#, in: bodySlice)
+        let upperTop = extractCGFloat(pattern: #"topReclaimUpperZone\([^\n]*\)\s*\.frame\(height:\s*[0-9.]+\)\s*\.padding\(\.top,\s*([0-9.]+)\)"#, in: bodySlice)
+        let orbTop = extractCGFloat(pattern: #"\.padding\(\.top,\s*([0-9.]+)\)\s*//"#, in: bodySlice.components(separatedBy: "topReclaimIdleOrb").last ?? "")
+        if let upperHeight, let upperTop, let orbTop {
+            #expect(upperHeight <= 60, "topReclaimUpperZone height must stay <= 60 pt (2 crisp lines + overflow fade zone), got \(upperHeight) pt")
+            let gapToOrbCore = orbTop - (upperTop + upperHeight)
+            #expect(gapToOrbCore >= 24, "Live transcript bottom must leave >= 24 pt clear margin to primary orb core (got \(gapToOrbCore) pt)")
+        } else {
+            Issue.record("Could not parse topReclaimUpperZone / orb top geometry in topReclaimKeyboardBody (upperHeight=\(String(describing: upperHeight)), upperTop=\(String(describing: upperTop)), orbTop=\(String(describing: orbTop)))")
+        }
     }
 
     // MARK: - Invariant 5: Real SwiftUI layout, height/density budgets & visual PNG audit

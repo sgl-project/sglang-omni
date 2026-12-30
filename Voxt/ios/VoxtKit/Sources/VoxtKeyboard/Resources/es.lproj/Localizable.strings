@@ -5,7 +5,6 @@
 "Cancel" = "Cancelar";
 "Compile %@ in Voxt" = "Compilar %@ en Voxt";
 "Connecting mic…" = "Conectando micrófono…";
-"Copy" = "Copiar";
 "Delete" = "Eliminar";
 "Discard?" = "¿Descartar?";
 "Dismiss" = "Cerrar";
@@ -15,6 +14,7 @@
 "History" = "Historial";
 "Hold to speak, or tap to keep going" = "Mantén pulsado para hablar o toca para seguir";
 "Insert" = "Insertar";
+"Insert Last" = "Insertar último";
 "Keep recording" = "Seguir grabando";
 "Mic closes after %d min idle. Tap to open Voxt" = "El micro se cierra tras %d min inactivo. Toca para abrir Voxt";
 "Mic closes after each take. Tap to open Voxt" = "El micro se cierra tras cada toma. Toca para abrir Voxt";
@@ -32,7 +32,6 @@
 "Send" = "Enviar";
 "Settings → General → Keyboard → Keyboards → Voxt" = "Ajustes → General → Teclado → Teclados → Voxt";
 "Speak" = "Hablar";
-"Tap to cancel" = "Toca para cancelar";
 "Tap to finish" = "Toca para finalizar";
 "Tap to speak" = "Toca para hablar";
 "Tap to start and stop, or hold to speak and release to finish." = "Toca para iniciar y detener, o mantén pulsado para hablar y suelta para finalizar.";
@@ -44,3 +43,24 @@
 "Undo" = "Deshacer";
 "Update" = "Actualizar";
 "Your recording is saved." = "Tu grabación se ha guardado.";
+
+"On-device speech runs in Voxt. Tap to open" = "La voz local se inicia en Voxt. Toca para abrir";
+"Tap to open Voxt to start voice" = "Toca para abrir Voxt e iniciar voz";
+
+"Polishing…" = "Puliendo…";
+"Finishing previous…" = "Terminando la anterior…";
+"Inserted raw text (polish failed)" = "Texto original insertado (el pulido falló)";
+
+"Re-polish" = "Pulir de nuevo";
+"Use raw text" = "Usar original";
+"Listening…" = "Escuchando…";
+"Listening, polishes when finished" = "Escuchando, se ajusta al terminar";
+"Automatic" = "Automático";
+"Microphone" = "Micrófono";
+
+"Tap anywhere to speak" = "Toca en cualquier lugar para hablar";
+"Tap anywhere to finish" = "Toca en cualquier lugar para terminar";
+"Back to bottom" = "Volver abajo";
+"Connection dropped. Tap Retry." = "Se cortó la conexión. Toca Reintentar.";
+"Couldn't reach server. Tap Retry." = "No se pudo conectar al servidor. Toca Reintentar.";
+"Request timed out. Tap Retry." = "Tiempo agotado. Toca Reintentar.";

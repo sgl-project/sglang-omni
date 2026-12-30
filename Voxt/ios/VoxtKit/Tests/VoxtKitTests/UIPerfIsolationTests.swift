@@ -191,6 +191,7 @@ import VoxtBridge
 
         #expect(rawNotifications >= 30)
         #expect(structuralNotifications == 0)
+        #expect(observer.revision == 0)
 
         // Structural change (live partial transcript) notifies immediately.
         try channel.publish(
@@ -198,6 +199,7 @@ import VoxtBridge
         )
         model.refresh()
         #expect(structuralNotifications == 1)
+        #expect(observer.revision == 1)
     }
 
     // MARK: - VoiceSession level-tick isolation (0 parent invalidations across 50 level ticks)

@@ -17,7 +17,8 @@ import (
 const (
 	MethodLanguages      = "languages"
 	MethodPresets        = "presets"
-	MethodSpeechPresets  = "speech.presets"
+	MethodSpeechPresets    = "speech.presets"
+	MethodSpeechTransports = "speech.transports"
 	MethodProcess        = "process"
 	MethodTestProvider   = "provider.test"
 	MethodTestSpeech     = "speech.test"
@@ -218,6 +219,12 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 		return Presets(), nil
 	case MethodSpeechPresets:
 		return SpeechPresets(), nil
+	case MethodSpeechTransports:
+		var req SpeechTransportsRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return SpeechTransports(req), nil
 	case MethodProcess:
 		var req ProcessRequest
 		if err := decode(params, &req); err != nil {
@@ -377,7 +384,9 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 	case MethodCodexAuthStart:
 		var req CodexAuthStartRequest
 		if len(params) > 0 {
-			_ = json.Unmarshal(params, &req)
+			if err := decode(params, &req); err != nil {
+				return nil, err
+			}
 		}
 		return codexAuthStart(req, c.httpClient())
 	case MethodCodexAuthWait:
@@ -394,7 +403,11 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 		return codexAuthExchange(ctx, req, c.httpClient())
 	case MethodCodexAuthCancel:
 		var req CodexAuthCancelRequest
-		_ = json.Unmarshal(params, &req)
+		if len(params) > 0 {
+			if err := decode(params, &req); err != nil {
+				return nil, err
+			}
+		}
 		codexAuthCancel(req)
 		return struct{}{}, nil
 	case MethodCodexAuthStatus:
@@ -423,7 +436,11 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 		return providerAuthExchange(ctx, req, c.httpClient())
 	case MethodProviderAuthCancel:
 		var req ProviderAuthCancelRequest
-		_ = json.Unmarshal(params, &req)
+		if len(params) > 0 {
+			if err := decode(params, &req); err != nil {
+				return nil, err
+			}
+		}
 		providerAuthCancel(req)
 		return struct{}{}, nil
 	case MethodMCPOAuthStart:
@@ -452,7 +469,11 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 		return mcpOAuthRefresh(ctx, req, c.httpClient())
 	case MethodMCPOAuthCancel:
 		var req MCPOAuthCancelRequest
-		_ = json.Unmarshal(params, &req)
+		if len(params) > 0 {
+			if err := decode(params, &req); err != nil {
+				return nil, err
+			}
+		}
 		mcpOAuthCancel(req)
 		return struct{}{}, nil
 	case MethodMCPToolsList:

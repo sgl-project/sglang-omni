@@ -24,6 +24,7 @@ private final class FakeInKeyboardBackend: InKeyboardVoiceBackend {
     var inputDeviceHandler: (@MainActor (String?) -> Void)?
     var startedHandler: (@MainActor () -> Void)?
     var partialHandler: (@MainActor (String) -> Void)?
+    var rawSpeechHandler: (@MainActor (String) -> Void)?
     var noisyEnvironmentHandler: (@MainActor () -> Void)?
     var capturedPCM = Data()
     var prependedPCM = Data()
@@ -39,6 +40,9 @@ private final class FakeInKeyboardBackend: InKeyboardVoiceBackend {
     }
     func setPartialHandler(_ handler: (@MainActor (String) -> Void)?) {
         partialHandler = handler
+    }
+    func setRawSpeechHandler(_ handler: (@MainActor (String) -> Void)?) {
+        rawSpeechHandler = handler
     }
     func setNoisyEnvironmentHandler(_ handler: (@MainActor () -> Void)?) {
         noisyEnvironmentHandler = handler
@@ -925,5 +929,96 @@ struct InKeyboardFallbackTests {
         let legacy = try JSONDecoder().decode(ExperimentalKeyboardMicConfig.self, from: Data(legacyJSON.utf8))
         #expect(legacy.otherLanguages.isEmpty)
         #expect(legacy.resolvedLanguageHints == ["zh"])
+    }
+
+    @Test func inKeyboardFailurePersistsRetryableTakeAcrossReloadAndRetriesInKeyboard() {
+        let channel = DictationChannel(directory: scratchDirectory(), name: "test.ikb.retry.\(UUID().uuidString)")
+        let input = FakeInput()
+        let pcm = Data(repeating: 0x12, count: 24_000)
+
+        let backend1 = FakeInKeyboardBackend()
+        backend1.isAvailable = true
+        backend1.capturedPCM = pcm
+
+        let m1 = KeyboardModel(channel: channel, input: input, openApp: { _ in }, inKeyboardBackend: backend1)
+        m1.appear()
+        m1.press()
+        m1.release()
+        m1.finish()
+        backend1.completeHandler?(.failure(NSError(domain: "test", code: 504, userInfo: [NSLocalizedDescriptionKey: "MOSS timeout"])))
+
+        #expect(m1.status == .failed("MOSS timeout"))
+        #expect(m1.saved != nil)
+        let persisted = channel.peekRetryableInKeyboardTake()
+        #expect(persisted != nil)
+        #expect(persisted?.pcm16 == pcm)
+        #expect(persisted?.take.errorMessage == "MOSS timeout")
+
+        // Simulate extension kill & reload: Retry button stays visible via persisted take!
+        let backend2 = FakeInKeyboardBackend()
+        backend2.isAvailable = true
+        let m2 = KeyboardModel(channel: channel, input: input, openApp: { _ in }, inKeyboardBackend: backend2)
+        m2.appear()
+        #expect(m2.saved != nil)
+        #expect(m2.status == .failed("MOSS timeout"))
+
+        // Tapping Retry re-runs in-keyboard transcribeInterruptedPCM (NOT Route A .retry command).
+        m2.retry()
+        #expect(backend2.transcribeInterruptedCount == 1)
+        #expect(backend2.lastInterruptedPCM == pcm)
+        #expect(channel.command() == nil)
+        #expect(m2.status == .processing(translating: false))
+
+        // On retry success, text is delivered and persisted retryable take is cleared.
+        backend2.completeHandler?(.success("Recovered from MOSS retry."))
+        #expect(input.typed == ["Recovered from MOSS retry."])
+        #expect(m2.saved == nil)
+        #expect(m2.status == .ready)
+        #expect(channel.peekRetryableInKeyboardTake() == nil)
+
+        // Pressing mic after another failure starts a fresh recording without blocking and clears retryable take.
+        backend2.capturedPCM = pcm
+        m2.press()
+        #expect(backend2.startCount == 1)
+        m2.release()
+        m2.finish()
+        backend2.completeHandler?(.failure(NSError(domain: "test", code: 500, userInfo: [NSLocalizedDescriptionKey: "Temporary error"])))
+        #expect(m2.saved != nil)
+        #expect(channel.peekRetryableInKeyboardTake() != nil)
+
+        m2.press()
+        #expect(m2.isRecording)
+        #expect(m2.saved == nil)
+        #expect(channel.peekRetryableInKeyboardTake() == nil)
+    }
+
+    @Test func processingStageStreamsPartialDeltasAndTransitionsToPolishingOnRawSpeech() {
+        let channel = DictationChannel(directory: scratchDirectory(), name: "test.ikb.stream.\(UUID().uuidString)")
+        let input = FakeInput()
+        let backend = FakeInKeyboardBackend()
+        backend.isAvailable = true
+        let model = KeyboardModel(channel: channel, input: input, openApp: { _ in }, inKeyboardBackend: backend)
+        model.appear()
+        model.press()
+        model.release()
+        model.finish()
+        #expect(model.status == .processing(translating: false))
+
+        // While ASR is streaming SSE deltas, liveTranscript updates and rawSpeech stays empty.
+        backend.partialHandler?("现在应该可以了")
+        #expect(model.liveTranscript == "现在应该可以了")
+        #expect(model.rawSpeech.isEmpty)
+        #expect(!model.canUseRawNow)
+
+        // When ASR finishes and LLM cleanup starts, rawSpeech populates.
+        backend.rawSpeechHandler?("现在应该可以了，我来试一试。")
+        #expect(model.rawSpeech == "现在应该可以了，我来试一试。")
+        #expect(model.canUseRawNow)
+
+        // On completion both clear cleanly.
+        backend.completeHandler?(.success("现在应该可以了，我来试一试。"))
+        #expect(model.liveTranscript.isEmpty)
+        #expect(model.rawSpeech.isEmpty)
+        #expect(model.status == .ready)
     }
 }

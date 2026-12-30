@@ -183,7 +183,7 @@ public struct RootView: View {
                 }
             }
         }
-        .voxtThemed()
+        .voxtThemed(foundationV2: model.uiLab.designFoundationV2)
         .environment(\.locale, model.uiLocale)
         .background(
             Color.clear
@@ -203,29 +203,29 @@ public struct RootView: View {
             switch sheet {
             case .appUpdate(let release):
                 AppUpdateDetailsSheet(model: model, release: release)
-                    .voxtThemed()
+                    .voxtThemed(foundationV2: model.uiLab.designFoundationV2)
             case .featureOnboarding(let items):
                 FeatureOnboardingSheet(model: model, items: items)
-                    .voxtThemed()
+                    .voxtThemed(foundationV2: model.uiLab.designFoundationV2)
             case .libraryImport(let library, let filename):
                 LibraryImportSheet(
                     model: model,
                     library: library,
                     filename: filename
                 )
-                .voxtThemed()
+                .voxtThemed(foundationV2: model.uiLab.designFoundationV2)
             case .reselectSpeech:
                 ActiveSpeechPickerSheet(
                     model: model,
                     headerNotice: L("Select a configured speech model before recording, or switch to Apple Speech.")
                 )
-                    .voxtThemed()
+                    .voxtThemed(foundationV2: model.uiLab.designFoundationV2)
             case .reselectLanguage:
                 ActiveLanguagePickerSheet(
                     model: model,
                     headerNotice: L("Select a configured language model before recording, or turn off cleanup.")
                 )
-                    .voxtThemed()
+                    .voxtThemed(foundationV2: model.uiLab.designFoundationV2)
             }
         }
         .onChange(of: model.requestedRootTab) { _, next in

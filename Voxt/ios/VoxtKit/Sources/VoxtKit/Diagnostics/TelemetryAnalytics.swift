@@ -68,6 +68,7 @@ public struct TelemetryProviderMetrics: Codable, Equatable, Sendable, Identifiab
     public let errorCount: Int
     public let errorRate: Double
     public let avgMs: Int?
+    public let p50Ms: Int?
     public let p95Ms: Int?
     public let batteryDrainPct: Double
     public let avgPeakMB: Double?
@@ -114,6 +115,24 @@ public struct TelemetryExportPayload: Codable, Equatable, Sendable {
     public let summary24h: TelemetrySummary
     public let summary7d: TelemetrySummary
     public let runs: [DiagnosticsStore.TelemetryRun]
+}
+
+/// Aggregated timing breakdown sharing the exact `PerformanceStageBreakdown` schema
+/// used by single-entry History cards so both screens render one unified component.
+public struct PerformanceAggregatedBreakdown: Equatable, Sendable {
+    public let pathKind: PerformancePathKind
+    public let statMode: PerformanceStatMode
+    public let totalMs: Int
+    public let breakdown: PerformanceStageBreakdown
+    public let runCount: Int
+    public let errorCount: Int
+    public let errorRate: Double
+    public let avgTotalMs: Int?
+    public let p99TotalMs: Int?
+    public let connectionReuseRate: Double?
+    public let coldLoadCount: Int
+    public let swapLoadCount: Int
+    public let avgTokPerSec: Double?
 }
 
 /// Pure, deterministic telemetry aggregation engine powering both Developer Options
@@ -256,6 +275,7 @@ public enum TelemetryAnalytics {
                 errorCount: errs,
                 errorRate: group.isEmpty ? 0 : Double(errs) / Double(group.count),
                 avgMs: averageInt(durs),
+                p50Ms: percentile(durs, p: 0.50),
                 p95Ms: percentile(durs, p: 0.95),
                 batteryDrainPct: group.reduce(0.0) { $0 + unpluggedDrain(for: $1) },
                 avgPeakMB: averageDouble(group.compactMap(\.peakResidentMB))
@@ -274,6 +294,7 @@ public enum TelemetryAnalytics {
                 errorCount: errs,
                 errorRate: group.isEmpty ? 0 : Double(errs) / Double(group.count),
                 avgMs: averageInt(durs),
+                p50Ms: percentile(durs, p: 0.50),
                 p95Ms: percentile(durs, p: 0.95),
                 batteryDrainPct: group.reduce(0.0) { $0 + unpluggedDrain(for: $1) },
                 avgPeakMB: averageDouble(group.compactMap(\.peakResidentMB))
@@ -485,7 +506,159 @@ public enum TelemetryAnalytics {
             peakResidentMB: item.peakResidentMB,
             thermalState: item.thermalState ?? "nominal",
             memoryMode: item.memoryMode ?? "remote",
-            detail: failedError.map { String($0.prefix(120)) }
+            detail: failedError.map { String($0.prefix(120)) },
+            breakdown: item.breakdown
         ))
+    }
+
+    public static func inferredPathKind(for run: DiagnosticsStore.TelemetryRun) -> PerformancePathKind {
+        if let kind = run.breakdown?.pathKind {
+            return kind
+        }
+        let lower = run.speechProvider.lowercased()
+        if lower.contains("qwen3-asr") || lower.contains("apple speech") || lower.contains("ane") || run.memoryMode == "turns" || run.memoryMode == "together" || run.memoryMode == "single_asr" {
+            return .local
+        }
+        return .remote
+    }
+
+    private static func aggregateMetric(_ values: [Int], mode: PerformanceStatMode) -> Int? {
+        guard !values.isEmpty else { return nil }
+        switch mode {
+        case .avg:
+            return averageInt(values)
+        case .percentile(let raw):
+            let p = Double(min(max(raw, 50), 99)) / 100.0
+            let sorted = values.sorted()
+            if sorted.count == 1 { return sorted[0] }
+            let pos = p * Double(sorted.count - 1)
+            let lo = Int(floor(pos))
+            let hi = Int(ceil(pos))
+            if lo == hi { return sorted[lo] }
+            let frac = pos - Double(lo)
+            let interp = Double(sorted[lo]) + frac * Double(sorted[hi] - sorted[lo])
+            return Int(interp.rounded())
+        }
+    }
+
+    /// Aggregates a time window's utterance runs into the shared `PerformanceStageBreakdown`
+    /// structure for either `.remote` or `.local` paths under any `PerformanceStatMode`.
+    public static func aggregateBreakdown(
+        runs: [DiagnosticsStore.TelemetryRun],
+        window: TelemetryTimeWindow,
+        pathKind: PerformancePathKind,
+        stat: PerformanceStatMode,
+        now: Date = Date()
+    ) -> PerformanceAggregatedBreakdown? {
+        let cutoff = window.cutoffDate(from: now)
+        let scoped = runs.filter {
+            $0.stage == "utterance"
+                && $0.timestamp >= cutoff
+                && $0.timestamp <= now.addingTimeInterval(60)
+                && inferredPathKind(for: $0) == pathKind
+        }
+        guard !scoped.isEmpty else { return nil }
+
+        let runCount = scoped.count
+        let errorCount = scoped.filter { !$0.success }.count
+        let errorRate = Double(errorCount) / Double(runCount)
+
+        let totalValues = scoped.compactMap(\.totalMs).filter { $0 >= 0 }
+        let dspValues = scoped.compactMap { $0.breakdown?.dspMs ?? $0.dspMs }.filter { $0 >= 0 }
+        let asrValues = scoped.compactMap { $0.breakdown?.asrMs ?? $0.asrMs }.filter { $0 >= 0 }
+        let llmValues = scoped.compactMap { $0.breakdown?.llmMs ?? $0.llmMs }.filter { $0 >= 0 }
+
+        func aggregateSubStages(
+            from extract: (PerformanceStageBreakdown) -> [PerformanceSubStageMetric],
+            order: [PerformanceSubStageKind]
+        ) -> [PerformanceSubStageMetric] {
+            var buckets: [PerformanceSubStageKind: [Int]] = [:]
+            var reusedCount: [PerformanceSubStageKind: Int] = [:]
+            var warmCount: [PerformanceSubStageKind: Int] = [:]
+            for run in scoped {
+                guard let bd = run.breakdown else { continue }
+                for sub in extract(bd) {
+                    buckets[sub.kind, default: []].append(sub.ms)
+                    if sub.state == "reused" { reusedCount[sub.kind, default: 0] += 1 }
+                    if sub.state == "warm" { warmCount[sub.kind, default: 0] += 1 }
+                }
+            }
+            // Graceful fallback for legacy local runs that have modelLoadMs without breakdown JSON.
+            if pathKind == .local, buckets[.asrLoad] == nil {
+                let legacyLoads = scoped.compactMap(\.modelLoadMs).filter { $0 >= 0 }
+                if !legacyLoads.isEmpty {
+                    buckets[.asrLoad] = legacyLoads
+                }
+            }
+            var result: [PerformanceSubStageMetric] = []
+            for kind in order {
+                guard let vals = buckets[kind], let value = aggregateMetric(vals, mode: stat) else { continue }
+                let state: String?
+                if value == 0 && (reusedCount[kind] ?? 0) == vals.count {
+                    state = "reused"
+                } else if value == 0 && (warmCount[kind] ?? 0) == vals.count {
+                    state = "warm"
+                } else {
+                    state = nil
+                }
+                result.append(PerformanceSubStageMetric(kind: kind, ms: value, state: state))
+            }
+            return result
+        }
+
+        let asrOrder = pathKind == .remote ? PerformanceSubStageKind.remoteASROrder : PerformanceSubStageKind.localASROrder
+        let llmOrder = pathKind == .remote ? PerformanceSubStageKind.remoteLLMOrder : PerformanceSubStageKind.localLLMOrder
+        let asrSubs = aggregateSubStages(from: \.asrSubStages, order: asrOrder)
+        let llmSubs = aggregateSubStages(from: \.llmSubStages, order: llmOrder)
+
+        let dspEngine: String? = {
+            let engines = scoped.compactMap { $0.breakdown?.dspEngine }
+            if engines.contains("swift_hpf_norm") && !engines.contains("go_rnnoise") { return "swift_hpf_norm" }
+            if engines.contains("go_rnnoise") { return "go_rnnoise" }
+            return engines.first
+        }()
+
+        let reuseFlags: [Bool] = scoped.flatMap { run -> [Bool] in
+            var out: [Bool] = []
+            if let a = run.breakdown?.asrConnectionReused { out.append(a) }
+            if let l = run.breakdown?.llmConnectionReused { out.append(l) }
+            return out
+        }
+        let reuseRate: Double? = reuseFlags.isEmpty ? nil : Double(reuseFlags.filter { $0 }.count) / Double(reuseFlags.count)
+        let coldLoadCount = scoped.filter { $0.breakdown?.asrColdLoad == true || $0.wasColdLoad }.count
+        let swapLoadCount = scoped.filter { $0.breakdown?.llmSwapLoad == true }.count
+        let tpsValues = scoped.compactMap { $0.breakdown?.tokPerSec }.filter { $0 > 0 }
+        let avgTps = averageDouble(tpsValues)
+
+        let aggDSP = aggregateMetric(dspValues, mode: stat)
+        let aggASR = aggregateMetric(asrValues, mode: stat)
+        let aggLLM = aggregateMetric(llmValues, mode: stat)
+        let aggTotal = aggregateMetric(totalValues, mode: stat) ?? ((aggDSP ?? 0) + (aggASR ?? 0) + (aggLLM ?? 0))
+
+        let breakdown = PerformanceStageBreakdown(
+            pathKind: pathKind,
+            dspEngine: dspEngine,
+            dspMs: aggDSP,
+            asrMs: aggASR,
+            llmMs: aggLLM,
+            asrSubStages: asrSubs,
+            llmSubStages: llmSubs,
+            tokPerSec: avgTps
+        )
+        return PerformanceAggregatedBreakdown(
+            pathKind: pathKind,
+            statMode: stat,
+            totalMs: aggTotal,
+            breakdown: breakdown,
+            runCount: runCount,
+            errorCount: errorCount,
+            errorRate: errorRate,
+            avgTotalMs: averageInt(totalValues),
+            p99TotalMs: aggregateMetric(totalValues, mode: .percentile(99)),
+            connectionReuseRate: reuseRate,
+            coldLoadCount: coldLoadCount,
+            swapLoadCount: swapLoadCount,
+            avgTokPerSec: avgTps
+        )
     }
 }

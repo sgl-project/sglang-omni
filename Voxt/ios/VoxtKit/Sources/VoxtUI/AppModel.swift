@@ -82,6 +82,29 @@ private final class CodexRotationBridge: @unchecked Sendable {
 /// session.
 @MainActor
 public final class AppModel: ObservableObject {
+    /// True strictly in private UI Lab testing builds (`VoxtUILabEnabled = true` in Info.plist)
+    /// so public testers never see unreleased experiment toggles.
+    public static var isUILabPinnedInInfoPlist: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "VoxtUILabEnabled") as? Bool == true
+    }
+
+    public static var isUILabAvailable: Bool {
+        #if DEBUG
+        return true
+        #else
+        return isUILabPinnedInInfoPlist
+        #endif
+    }
+
+    private var isLoadingUILab = false
+
+    @Published public var uiLab: UILabConfig = .classic {
+        didSet {
+            guard !isLoadingUILab, uiLab != oldValue else { return }
+            try? channel?.setUILabConfig(uiLab)
+        }
+    }
+
     @Published public var settings: AppSettings {
         willSet {
             if newValue.general.language != settings.general.language {
@@ -569,6 +592,11 @@ public final class AppModel: ObservableObject {
             TelemetryAnalytics.recordInterruptedBackgroundRun(killedBG)
         }
         try? channel?.setLanguage(loaded.general.language)
+        if let channel {
+            isLoadingUILab = true
+            uiLab = channel.uiLabConfig()
+            isLoadingUILab = false
+        }
         // Fall back to Apple Speech if a restored backup selected Qwen3-ASR ANE on an unsupported device.
         if loaded.speech.engine == .onDevice,
            loaded.speech.effectiveLocalModel == .qwen3ASR17BANE,
@@ -649,6 +677,19 @@ public final class AppModel: ObservableObject {
             }
         }
         keyboard.onHistoryChange = session.onHistoryChange
+        session.resolvePreferredAudioInput = { [weak channel] inputs in
+            channel?.resolvedPreferredAudioInput(for: inputs)
+        }
+        keyboard.resolvePreferredAudioInput = session.resolvePreferredAudioInput
+        session.onPreferredAudioInputChanged = { [weak channel] pref, inputs in
+            try? channel?.setPreferredAudioInput(pref, for: inputs)
+        }
+        keyboard.onPreferredAudioInputChanged = session.onPreferredAudioInputChanged
+        if let savedInput = channel?.resolvedPreferredAudioInput(for: recorder.availableAudioInputs), let uid = savedInput.uid {
+            Task { [weak recorder] in
+                _ = try? await recorder?.switchInput(to: uid)
+            }
+        }
         session.microphoneBusy = { [weak keyboard] in keyboard?.isUsingMicrophone ?? false }
         keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
         codexRotationBridge.bind(model: self, preset: loaded.languageModel.preset)
@@ -1867,10 +1908,12 @@ public final class AppModel: ObservableObject {
         refreshSummaryState(resetPagination: resetPagination)
     }
 
-    /// Runs a saved take again and reloads History.
-    func retry(_ take: Take) async {
-        guard retryingID == nil else { return }
+    /// Runs a saved take again, reloads History, and returns the created entry when successful.
+    @discardableResult
+    func retry(_ take: Take) async -> HistoryEntry? {
+        guard retryingID == nil else { return nil }
         dictation?.forget(take.id)
+        let beforeIDs = Set(historyStore.entries().map(\.id))
         retryingID = take.id
         if settings.speech.engine == .local, LocalEngines.prepare?(preparedSpeech) == true {
             for _ in 0..<1200 {
@@ -1884,6 +1927,12 @@ public final class AppModel: ObservableObject {
         await retrying.retry(take.id)
         retryingID = nil
         reloadHistory()
+        guard !unsent.contains(where: { $0.id == take.id }) else {
+            return nil
+        }
+        let entries = historyStore.entries()
+        return entries.first(where: { $0.audioID == take.id })
+            ?? entries.first(where: { !beforeIDs.contains($0.id) })
     }
 
     /// Deletes saved takes and reloads History.
@@ -2033,8 +2082,12 @@ public final class AppModel: ObservableObject {
     }
 
     func telemetrySummary(for window: TelemetryTimeWindow) -> TelemetrySummary {
-        let runs = DiagnosticsLog.shared.queryTelemetryRuns(since: window.cutoffDate(), limit: 5000)
+        let runs = telemetryRuns(for: window)
         return TelemetryAnalytics.summarize(runs: runs, window: window)
+    }
+
+    func telemetryRuns(for window: TelemetryTimeWindow) -> [DiagnosticsStore.TelemetryRun] {
+        DiagnosticsLog.shared.queryTelemetryRuns(since: window.cutoffDate(), limit: 5000)
     }
 
     func clearTelemetryRuns() {
@@ -3818,7 +3871,8 @@ public final class AppModel: ObservableObject {
                     speechEngine: speechLabel,
                     llmProvider: entry.item.llmProvider ?? "",
                     llmModel: llmModel,
-                    path: "keyboard_direct"
+                    path: "keyboard_direct",
+                    breakdown: entry.item.breakdown
                 )
             }
             var audioID: UUID?
@@ -4089,9 +4143,7 @@ public final class AppModel: ObservableObject {
                 : settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines))
             : ""
         let resolvedSpeechModel: String = speechConfigured
-            ? (settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? (sp?.defaultModel ?? "")
-                : settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines))
+            ? settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
             : ""
         let resolvedLLMBase: String = llmConfigured
             ? (settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -4099,9 +4151,7 @@ public final class AppModel: ObservableObject {
                 : settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines))
             : ""
         let resolvedLLMModel: String = llmConfigured
-            ? (settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? (lp?.defaultModel ?? "")
-                : settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines))
+            ? settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
             : ""
         let speechLang: String? = settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
         let terms = settings.activeTerms.map(\.term)
@@ -4154,6 +4204,7 @@ public final class AppModel: ObservableObject {
             dictionaryAliases: aliases,
             dictionaryNotes: settings.activeNotes ?? "",
             liveStreamingEnabled: settings.developer.liveStreamingEnabled,
+            speechTransport: settings.savedSpeechTransport(forSlotID: settings.speech.preset),
             speculativeHeadStartEnabled: settings.developer.speculativeHeadStartEnabled,
             predictedOutputsEnabled: settings.developer.predictedOutputsEnabled,
             archiveAudio: true,
@@ -4171,6 +4222,7 @@ public final class AppModel: ObservableObject {
         // (<1 ms local cgo calls) so the zero-Go keyboard stays 100% byte-for-byte identical
         // to desktop/Route A templates and wire protocols.
         let snapshotCfg = cfg
+        let savedTransport = settings.savedSpeechTransport(forSlotID: settings.speech.preset).wireValue
         let planRequest: SpeechPlanRequest? = (settings.speech.engine == .remote && speechConfigured && !speechCanonical.isEmpty)
             ? SpeechPlanRequest(
                 preset: speechCanonical,
@@ -4180,7 +4232,9 @@ public final class AppModel: ObservableObject {
                 language: speechLang,
                 languageHints: VoiceSession.speechLanguageHints(for: settings),
                 prompt: VoiceSession.speechPrompt(for: settings, resolvedLanguage: speechLang),
-                terms: settings.activeTerms
+                terms: settings.activeTerms,
+                speechTransport: savedTransport,
+                liveStreaming: settings.developer.liveStreamingEnabled
             )
             : nil
         let llmPlanRequest: LLMPlanRequest? = (llmConfigured && !llmCanonical.isEmpty)
@@ -4271,12 +4325,35 @@ public final class AppModel: ObservableObject {
                 return settings.speech.localCleanupModel.name
             }
             if settings.speech.engine == .localANE {
-                return isActiveLanguageModelConfigured ? (settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? llmDisplayName : settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)) : L("Not configured")
+                guard isActiveLanguageModelConfigured else { return L("Not configured") }
+                let id = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                return id.isEmpty ? L("Not configured") : id
             }
         }
         guard isActiveLanguageModelConfigured else { return L("Not configured") }
         let id = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        return id.isEmpty ? llmDisplayName : id
+        return id.isEmpty ? L("Not configured") : id
+    }
+
+    /// Concrete model ID for Settings rows (zero fallback to preset defaultModel or provider name).
+    public var speechModelShortValue: String {
+        switch settings.speech.engine {
+        case .onDevice:
+            switch settings.speech.effectiveLocalModel {
+            case .appleSpeech:
+                return L("Apple Speech")
+            case .qwen3ASR17BANE:
+                return L("Qwen3-ASR 1.7B (ANE)")
+            }
+        case .localANE:
+            return L("Qwen3-ASR 1.7B (ANE)")
+        case .local:
+            return settings.speech.localRecognition.name
+        case .remote:
+            guard isActiveSpeechModelConfigured else { return L("Not configured") }
+            let id = settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return id.isEmpty ? L("Not configured") : id
+        }
     }
 
     /// Short display label for the currently selected speech recognition engine.
@@ -4395,6 +4472,9 @@ public final class AppModel: ObservableObject {
         public var speechSkippedNote: String?
         public var termCount: Int
         public var snippetCount: Int
+        public var hasPersonalDictionaryNotes: Bool
+        public var hasSpeechContext: Bool
+        public var dictionarySummary: String
         public var totalKeysInFile: Int
         public var newKeysCount: Int
         public var existingKeysPreservedCount: Int
@@ -4534,6 +4614,27 @@ public final class AppModel: ObservableObject {
         let newKeys = fileKeys.filter { !hasKey($0.key) }.count
         let preservedKeys = fileKeys.count - newKeys
 
+        let termCount = library.dictionary.terms?.count ?? 0
+        let snippetCount = library.snippets?.count ?? 0
+        let hasPersonalDictionaryNotes = !(library.dictionary.notes ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasSpeechContext = !(library.dictionary.speechContext ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var summaryParts: [String] = []
+        if termCount > 0 {
+            summaryParts.append(termCount == 1 ? L("1 term") : L("%d terms", termCount))
+        }
+        if hasPersonalDictionaryNotes {
+            summaryParts.append(L("Personal dictionary"))
+        }
+        if hasSpeechContext {
+            summaryParts.append(L("Speech context"))
+        }
+        if snippetCount > 0 {
+            summaryParts.append(snippetCount == 1 ? L("1 snippet") : L("%d snippets", snippetCount))
+        }
+        let dictionarySummary: String = summaryParts.isEmpty
+            ? L("%@, %@", L("%d terms", 0), L("%d snippets", 0))
+            : summaryParts.joined(separator: ", ")
+
         return LibraryPreview(
             languageModelName: llmName,
             languageModelDetail: llmDetail,
@@ -4541,8 +4642,11 @@ public final class AppModel: ObservableObject {
             speechName: speechName,
             speechDetail: speechDetail,
             speechSkippedNote: speechSkipped,
-            termCount: library.dictionary.terms?.count ?? 0,
-            snippetCount: library.snippets?.count ?? 0,
+            termCount: termCount,
+            snippetCount: snippetCount,
+            hasPersonalDictionaryNotes: hasPersonalDictionaryNotes,
+            hasSpeechContext: hasSpeechContext,
+            dictionarySummary: dictionarySummary,
             totalKeysInFile: fileKeys.count,
             newKeysCount: newKeys,
             existingKeysPreservedCount: preservedKeys,

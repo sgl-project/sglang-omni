@@ -15,6 +15,9 @@ public struct Qwen3ASRANERunSummary: Equatable, Sendable {
     public let ttftMs: Int?
     public let loadMs: Int?
     public let wasColdLoad: Bool
+    public let encodeMs: Int?
+    public let prefillMs: Int?
+    public let decodeMs: Int?
 
     public init(
         path: String,
@@ -23,7 +26,10 @@ public struct Qwen3ASRANERunSummary: Equatable, Sendable {
         rtf: Double?,
         ttftMs: Int?,
         loadMs: Int? = nil,
-        wasColdLoad: Bool = false
+        wasColdLoad: Bool = false,
+        encodeMs: Int? = nil,
+        prefillMs: Int? = nil,
+        decodeMs: Int? = nil
     ) {
         self.path = path
         self.chunks = chunks
@@ -32,6 +38,9 @@ public struct Qwen3ASRANERunSummary: Equatable, Sendable {
         self.ttftMs = ttftMs
         self.loadMs = loadMs
         self.wasColdLoad = wasColdLoad
+        self.encodeMs = encodeMs
+        self.prefillMs = prefillMs
+        self.decodeMs = decodeMs
     }
 }
 
@@ -554,7 +563,10 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
                     rtf: rtf,
                     ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil,
                     loadMs: totalLoadMs > 0 ? Int(totalLoadMs.rounded()) : nil,
-                    wasColdLoad: anyColdLoad
+                    wasColdLoad: anyColdLoad,
+                    encodeMs: totalEncMs > 0 ? Int(totalEncMs.rounded()) : nil,
+                    prefillMs: totalPrefillMs > 0 ? Int(totalPrefillMs.rounded()) : nil,
+                    decodeMs: totalDecodeMs > 0 ? Int(totalDecodeMs.rounded()) : nil
                 ))
                 Task { @MainActor in
                     let batteryAfter = Self.sampleBatteryState()
@@ -746,7 +758,10 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
             rtf: batchRTF,
             ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil,
             loadMs: totalLoadMs > 0 ? Int(totalLoadMs.rounded()) : nil,
-            wasColdLoad: anyColdLoad
+            wasColdLoad: anyColdLoad,
+            encodeMs: totalEncMs > 0 ? Int(totalEncMs.rounded()) : nil,
+            prefillMs: totalPrefillMs > 0 ? Int(totalPrefillMs.rounded()) : nil,
+            decodeMs: totalDecodeMs > 0 ? Int(totalDecodeMs.rounded()) : nil
         ))
         store.markCompiled()
         guard !joined.isEmpty else {

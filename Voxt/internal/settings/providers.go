@@ -46,6 +46,10 @@ type Provider struct {
 	// custom services only): "" chat completions, "responses" the Responses
 	// API, "messages" Anthropic's Messages API.
 	APIFormat string `json:"apiFormat,omitempty"`
+	// SpeechTransport is a remote speech service's transport preference:
+	// "" automatic (realtime websocket if supported and live streaming is on,
+	// else batch), "websocket", "sse" (HTTP multipart stream=true), or "batch".
+	SpeechTransport string `json:"speechTransport,omitempty"`
 }
 
 // Generation is a language model setup's request settings, the fields of

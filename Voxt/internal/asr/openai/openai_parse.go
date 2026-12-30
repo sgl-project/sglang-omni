@@ -1,7 +1,9 @@
 package openai
 
 import (
+	"bufio"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -42,6 +44,154 @@ func parseChatCompletions(raw []byte) (asr.Result, error) {
 		return asr.Result{Text: strings.TrimSpace(b.String())}, nil
 	}
 	return asr.Result{}, nil
+}
+
+// parseSSEStream parses OpenAI-compatible and MOSS `/v1/audio/transcriptions`
+// Server-Sent Events (`task.created`, `transcript.text.delta`,
+// `transcript.segment.done`, `transcript.text.segment`, `transcript.text.done`,
+// `[DONE]`, and `error`).
+func parseSSEStream(r io.Reader, keepDiarize bool) (asr.Result, error) {
+	type sseSegment struct {
+		Start   float64 `json:"start"`
+		End     float64 `json:"end"`
+		Speaker string  `json:"speaker"`
+		Text    string  `json:"text"`
+	}
+	type sseEvent struct {
+		Type     string          `json:"type"`
+		Delta    string          `json:"delta"`
+		Text     *string         `json:"text"`
+		Language string          `json:"language"`
+		Duration float64         `json:"duration"`
+		Speaker  string          `json:"speaker"`
+		Start    float64         `json:"start"`
+		End      float64         `json:"end"`
+		Segments []sseSegment    `json:"segments"`
+		MetaInfo *struct {
+			AudioDurationS float64 `json:"audio_duration_s"`
+		} `json:"meta_info"`
+		Error json.RawMessage `json:"error"`
+	}
+
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), 4<<20)
+
+	var deltaBuf strings.Builder
+	var segs []sseSegment
+	var doneText *string
+	var doneSegments []sseSegment
+	var lang string
+	var duration float64
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, ":") || strings.HasPrefix(line, "event:") || strings.HasPrefix(line, "id:") || strings.HasPrefix(line, "retry:") {
+			continue
+		}
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" {
+			continue
+		}
+		if payload == "[DONE]" {
+			break
+		}
+		var ev sseEvent
+		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+			continue
+		}
+		if ev.Type == "error" || (len(ev.Error) > 0 && string(ev.Error) != "null") {
+			code, msg := asr.ErrorBody([]byte(payload))
+			if msg == "" {
+				msg = asr.Clip(payload, 200)
+			}
+			return asr.Result{}, asr.HTTPError(ID, http.StatusBadGateway, code, msg)
+		}
+		switch ev.Type {
+		case "transcript.text.delta":
+			if ev.Delta != "" {
+				deltaBuf.WriteString(ev.Delta)
+			}
+		case "transcript.segment.done", "transcript.text.segment":
+			if ev.Text != nil {
+				segs = append(segs, sseSegment{
+					Start:   ev.Start,
+					End:     ev.End,
+					Speaker: ev.Speaker,
+					Text:    *ev.Text,
+				})
+			}
+		case "transcript.text.done":
+			doneText = ev.Text
+			if len(ev.Segments) > 0 {
+				doneSegments = ev.Segments
+			}
+			if ev.Language != "" {
+				lang = ev.Language
+			}
+			if ev.Duration > 0 {
+				duration = ev.Duration
+			} else if ev.MetaInfo != nil && ev.MetaInfo.AudioDurationS > 0 {
+				duration = ev.MetaInfo.AudioDurationS
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return asr.Result{}, &asr.Error{Kind: asr.KindNetwork, Provider: ID, Detail: "reading SSE stream", Err: err, Retryable: true}
+	}
+
+	rawSegments := doneSegments
+	if len(rawSegments) == 0 {
+		rawSegments = segs
+	}
+
+	var text string
+	switch {
+	case doneText != nil && strings.TrimSpace(*doneText) != "":
+		text = *doneText
+	case deltaBuf.Len() > 0:
+		text = deltaBuf.String()
+	case len(rawSegments) > 0:
+		parts := make([]string, 0, len(rawSegments))
+		for _, sg := range rawSegments {
+			if t := strings.TrimSpace(sg.Text); t != "" {
+				parts = append(parts, t)
+			}
+		}
+		text = strings.Join(parts, " ")
+	}
+
+	var outSegs []asr.SpeakerSegment
+	if keepDiarize {
+		if len(rawSegments) > 0 {
+			outSegs = make([]asr.SpeakerSegment, 0, len(rawSegments))
+			for _, sg := range rawSegments {
+				cleanText := strings.TrimSpace(stripMOSSDiarizeTags(sg.Text))
+				if cleanText == "" {
+					continue
+				}
+				startDur := time.Duration(max(sg.Start, 0) * float64(time.Second))
+				endDur := time.Duration(max(sg.End, sg.Start) * float64(time.Second))
+				outSegs = append(outSegs, asr.SpeakerSegment{
+					Start:   startDur,
+					End:     endDur,
+					Speaker: strings.TrimSpace(sg.Speaker),
+					Text:    cleanText,
+				})
+			}
+		} else if parsed := parseInlineMOSSSegments(text); len(parsed) > 0 {
+			outSegs = parsed
+		}
+	}
+
+	return asr.Result{
+		Text:     strings.TrimSpace(text),
+		Lang:     lang,
+		Duration: time.Duration(duration * float64(time.Second)),
+		Segments: outSegs,
+	}, nil
 }
 
 // parse reads {"text": …} (with "language" and "duration" in the

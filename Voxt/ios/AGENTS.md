@@ -1,5 +1,15 @@
 # Voxt iOS Development, Principles & Release Gate
 
+## Vision, Mission, Core Experience & Discipline
+
+- **Vision — *Everything vocal. You only speak.*** Everything around voice evolves from Voxt to enable and unblock productivity everywhere: from instant dictation and meetings/summaries to open connectors (Notion, Linear, GitHub, Slack, Feishu/Lark, Jira, Custom MCP) and future user-owned, user-trained voice models.
+- **Mission — *Open Context Tool* (*Speak as you think. Your context follows everywhere.*)** Capture thought and speech openly across surfaces, let context flow freely to any tool or agent via open protocols and portable libraries, and keep models and data owned by the user with zero account lock-in.
+- **Core Experience**:
+  - **Calm Trust**: zero-anxiety reliability across capture, backgrounding, routes, and errors.
+  - **Native Restraint**: never leave users bewildered, confused, or overwhelmed.
+  - **Seamless Flow**: context follows naturally across devices, tools, and workflows.
+- **Ongoing Discipline (not Mission) — *Contain Complexity***: Absorb acoustic, network, model, and protocol complexity inside the system so growing capability always feels effortless. Never mistake minimalism for the Mission or amputate core context capabilities.
+
 ## Product-Need Chain (言之有物铁律)
 
 Every UI element, interaction change, or code addition MUST trace through an unbroken four-link chain:
@@ -7,7 +17,7 @@ Every UI element, interaction change, or code addition MUST trace through an unb
 1. **Action** — What concrete change are we making?
 2. **Specific Problem** — What observable user pain or failure does it fix?
 3. **Real User Need** — Why do users actually need this solved (not just a symptom or workaround)?
-4. **Voxt Mission & Vision** — How does it serve calm, accurate, privacy-respecting voice input that follows the user everywhere?
+4. **Voxt Vision & Mission** — How does it advance *Everything vocal* and Voxt as an *Open Context Tool* while preserving Calm Trust, Native Restraint, and Seamless Flow?
 
 If any link is missing, **do not build it** and **do not leave legacy UI behind**.
 
@@ -55,6 +65,8 @@ If any link is missing, **do not build it** and **do not leave legacy UI behind*
    - Never silently switch a user's chosen model, speech engine, provider, or mode when an abnormal error occurs (deprecated/404 model, unsupported model, network/EOF failure, missing permission, uncompiled model).
    - Unless the UI explicitly shows the switch (or the user explicitly triggers/confirms it), fail loudly with (a) what went wrong (exact model/service and cause) and (b) the concrete action to fix it (e.g., which model to switch to and where).
    - Silent fallback is only acceptable for transparent transport recovery of the *exact same* user-chosen model (e.g., live stream drop -> batch retry of the same recording/model) or one-time migration of prior-build data corruption.
+13. **Design Constitution & Zero-Jump Spatial Continuity Gate**: Every UI proposal and preview must pass a 100% pre-check against `Voxt/PRODUCT.md` and this document before being shown or coded: zero nested cards inside the `248 pt` keyboard; single persistent primary control identity (`Δx = 0, Δy = 0, Δdiameter = 0` across `Idle -> Recording -> Processing -> Done`); top-leading natural reading with overflow-only top fade; honest capability separation between realtime and non-realtime (batch/MOSS) models with zero 0.3 s preview flashes; zero-latency visual softness (settled prefix stays razor-sharp, only newly arrived tail ink-settles); unclobberable `>= 44 pt` Undo after every verified insertion; strict monochrome with one filled primary `ink` action and Liquid Glass only on floating controls.
+14. **Mandatory Real iOS Simulator UI/UX Enforcement Gate**: Every UI/UX change (including new `*View.swift` files, new `UILabKeyboardRecordingUX` or `UILabKeyboardGlassStyle` cases, layout edits, gestures, and visual styling) MUST pass the FULL real iOS Simulator XCUITest suite (`test0KeyboardInteractiveStateMachine` + `test0KeyboardVisualAndGeometryAudit` with the `58 pt` system Globe-bar bottom-seam pixel audit + exported screenshots) via `./Voxt/ios/scripts/ios-gate.sh --full-ui` on the exact tree before committing (`pre-commit`), pushing (`pre-push`), archiving TestFlight, or reporting done. String-grep unit tests alone (`source.contains(...)`) NEVER satisfy UI/UX verification.
 
 ## Mandatory 4-Step Feature Workflow
 

@@ -44,7 +44,11 @@ type Client struct {
 	stream               *bool
 	http                 *http.Client
 	// Basic sends file, model and prompt only (Zhipu GLM-ASR).
-	Basic              bool
+	Basic bool
+	// ResponseStream sends `stream=true` and parses SSE events on HTTP multipart transcription.
+	ResponseStream bool
+	// DisableRealtime turns off Realtime WebSocket streaming even when supported.
+	DisableRealtime    bool
 	Sleep              func(time.Duration)
 	realtimeEndpoint   string        // test override for the Realtime WebSocket URL
 	realtimeFinishWait time.Duration // test override for the Finish wait ceiling
@@ -184,14 +188,15 @@ func (c *Client) transcribeWithFormat(ctx context.Context, req asr.FileRequest, 
 	if len(audio) > MaxBytes {
 		return asr.Result{}, asr.Errorf(ID, asr.KindAudio, "the recording is %d MB, over the 25 MB limit", len(audio)>>20)
 	}
-	body, ctype, keyterms, err := c.buildBody(audio, name, req, responseFormat)
+	useStream := c.shouldUseHTTPStream()
+	body, ctype, keyterms, err := c.buildBody(audio, name, req, responseFormat, useStream)
 	if err != nil {
 		return asr.Result{}, &asr.Error{Kind: asr.KindProtocol, Provider: ID, Detail: "request body", Err: err}
 	}
 	start := time.Now()
 	var res asr.Result
 	for attempt := 1; ; attempt++ {
-		res, err = c.post(ctx, body, ctype, req, keyterms, keepDiarize)
+		res, err = c.post(ctx, body, ctype, req, keyterms, keepDiarize, useStream)
 		e, _ := err.(*asr.Error)
 		if err == nil || attempt >= 2 || e == nil || !e.Retryable || ctx.Err() != nil {
 			break
@@ -208,12 +213,16 @@ func (c *Client) transcribeWithFormat(ctx context.Context, req asr.FileRequest, 
 	return res, nil
 }
 
-func (c *Client) buildBody(audio []byte, name string, req asr.FileRequest, responseFormat string) ([]byte, string, bool, error) {
+func (c *Client) shouldUseHTTPStream() bool {
+	return c.ResponseStream && !c.Basic && !IsChatCompletionsEndpoint(c.endpoint) && !IsMiniMaxEndpoint(c.endpoint)
+}
+
+func (c *Client) buildBody(audio []byte, name string, req asr.FileRequest, responseFormat string, useStream bool) ([]byte, string, bool, error) {
 	if IsChatCompletionsEndpoint(c.endpoint) {
 		body, ctype, err := c.chatAudioBody(audio, name, req)
 		return body, ctype, false, err
 	}
-	return c.form(audio, name, req, responseFormat)
+	return c.form(audio, name, req, responseFormat, useStream)
 }
 
 func (c *Client) chatAudioBody(audio []byte, name string, req asr.FileRequest) ([]byte, string, error) {
@@ -243,7 +252,7 @@ func (c *Client) chatAudioBody(audio []byte, name string, req asr.FileRequest) (
 // prompt that would replace its instruction. MOSS takes the hints as
 // keyterms (true: the body has them), or, from a server that ignores
 // them, in a prompt after its instruction.
-func (c *Client) form(audio []byte, name string, req asr.FileRequest, responseFormat string) ([]byte, string, bool, error) {
+func (c *Client) form(audio []byte, name string, req asr.FileRequest, responseFormat string, useStream bool) ([]byte, string, bool, error) {
 	var b bytes.Buffer
 	b.Grow(len(audio) + 1024)
 	w := multipart.NewWriter(&b)
@@ -263,6 +272,9 @@ func (c *Client) form(audio []byte, name string, req asr.FileRequest, responseFo
 			rf = "json"
 		}
 		fields = append(fields, [2]string{"response_format", rf})
+		if useStream {
+			fields = append(fields, [2]string{"stream", "true"})
+		}
 	}
 	if lang := isoLanguage(req.Lang); lang != "" && !c.Basic && !miniMax {
 		fields = append(fields, [2]string{"language", lang})
@@ -301,7 +313,7 @@ func (c *Client) form(audio []byte, name string, req asr.FileRequest, responseFo
 }
 
 // post sends the request; keyterms says the body carries them.
-func (c *Client) post(ctx context.Context, body []byte, ctype string, req asr.FileRequest, keyterms, keepDiarize bool) (asr.Result, error) {
+func (c *Client) post(ctx context.Context, body []byte, ctype string, req asr.FileRequest, keyterms, keepDiarize, useStream bool) (asr.Result, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 120*time.Second)
@@ -312,7 +324,11 @@ func (c *Client) post(ctx context.Context, body []byte, ctype string, req asr.Fi
 		return asr.Result{}, &asr.Error{Kind: asr.KindConfig, Provider: ID, Detail: "bad endpoint", Err: err}
 	}
 	hr.Header.Set("Content-Type", ctype)
-	hr.Header.Set("Accept", "application/json, text/plain")
+	if useStream {
+		hr.Header.Set("Accept", "text/event-stream, application/json, text/plain")
+	} else {
+		hr.Header.Set("Accept", "application/json, text/plain")
+	}
 	if c.key != "" {
 		hr.Header.Set("Authorization", "Bearer "+c.key)
 	}
@@ -327,11 +343,11 @@ func (c *Client) post(ctx context.Context, body []byte, ctype string, req asr.Fi
 		return asr.Result{}, asr.NetError(ctx, ID, err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return asr.Result{}, asr.NetError(ctx, ID, err)
-	}
 	if resp.StatusCode/100 != 2 {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		if err != nil {
+			return asr.Result{}, asr.NetError(ctx, ID, err)
+		}
 		code, msg := asr.ErrorBody(raw)
 		if msg == "" {
 			msg = resp.Status
@@ -340,6 +356,18 @@ func (c *Client) post(ctx context.Context, body []byte, ctype string, req asr.Fi
 			return asr.Result{}, nil // silence: StepFun 400 "no speech found"
 		}
 		return asr.Result{}, asr.HTTPError(ID, resp.StatusCode, code, msg)
+	}
+	respCT := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(respCT, "text/event-stream") {
+		return parseSSEStream(resp.Body, keepDiarize)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return asr.Result{}, asr.NetError(ctx, ID, err)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if useStream && (bytes.HasPrefix(trimmed, []byte("data:")) || bytes.HasPrefix(trimmed, []byte("event:"))) {
+		return parseSSEStream(bytes.NewReader(raw), keepDiarize)
 	}
 	// shortcut: this request went without hotwords; resend it with the
 	// prompt if one lost request per endpoint and run turns out to matter.

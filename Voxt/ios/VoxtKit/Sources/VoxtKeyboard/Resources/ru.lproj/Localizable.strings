@@ -5,7 +5,6 @@
 "Cancel" = "Отмена";
 "Compile %@ in Voxt" = "Скомпилировать %@ в Voxt";
 "Connecting mic…" = "Подключение микрофона…";
-"Copy" = "Скопировать";
 "Delete" = "Удалить";
 "Discard?" = "Отменить?";
 "Dismiss" = "Закрыть";
@@ -15,6 +14,7 @@
 "History" = "История";
 "Hold to speak, or tap to keep going" = "Удерживайте, чтобы говорить, или нажмите для записи";
 "Insert" = "Вставить";
+"Insert Last" = "Вставить прошлое";
 "Keep recording" = "Продолжать запись";
 "Mic closes after %d min idle. Tap to open Voxt" = "Микрофон выключается через %d мин простоя. Нажмите, чтобы открыть Voxt";
 "Mic closes after each take. Tap to open Voxt" = "Микрофон выключается после каждой записи. Нажмите, чтобы открыть Voxt";
@@ -32,7 +32,6 @@
 "Send" = "Отправить";
 "Settings → General → Keyboard → Keyboards → Voxt" = "Настройки → Основные → Клавиатура → Клавиатуры → Voxt";
 "Speak" = "Говорить";
-"Tap to cancel" = "Нажмите для отмены";
 "Tap to finish" = "Нажмите, чтобы завершить";
 "Tap to speak" = "Нажмите, чтобы говорить";
 "Tap to start and stop, or hold to speak and release to finish." = "Нажмите для старта и стопа или удерживайте во время речи и отпустите для завершения.";
@@ -44,3 +43,24 @@
 "Undo" = "Отменить";
 "Update" = "Обновление";
 "Your recording is saved." = "Ваша запись сохранена.";
+
+"On-device speech runs in Voxt. Tap to open" = "Локальная речь запускается в Voxt. Нажмите";
+"Tap to open Voxt to start voice" = "Нажмите, чтобы открыть Voxt для диктовки";
+
+"Polishing…" = "Обработка…";
+"Finishing previous…" = "Завершаем предыдущее…";
+"Inserted raw text (polish failed)" = "Вставлен исходный текст (сбой обработки)";
+
+"Re-polish" = "Повторить";
+"Use raw text" = "Исходный текст";
+"Listening…" = "Слушаю…";
+"Listening, polishes when finished" = "Слушаю, обработка после завершения";
+"Automatic" = "Авто";
+"Microphone" = "Микрофон";
+
+"Tap anywhere to speak" = "Нажмите в любом месте, чтобы говорить";
+"Tap anywhere to finish" = "Нажмите в любом месте для завершения";
+"Back to bottom" = "Вниз";
+"Connection dropped. Tap Retry." = "Соединение прервалось. Нажмите Повторить.";
+"Couldn't reach server. Tap Retry." = "Сервер недоступен. Нажмите Повторить.";
+"Request timed out. Tap Retry." = "Время ожидания истекло. Нажмите Повторить.";

@@ -54,7 +54,7 @@ struct SettingsView: View {
 
     private var showAISection: Bool {
         Self.showsAISection(query: query)
-            || matches(model.speechDisplayName, llmShortValue)
+            || matches(model.speechDisplayName, model.speechModelShortValue, llmShortValue)
     }
 
     private var showIntegrationsSection: Bool {
@@ -94,6 +94,24 @@ struct SettingsView: View {
                 Section {
                     VoxtEmptyState(symbol: "magnifyingglass", title: L("No matching settings."))
                         .listRowBackground(Color.clear)
+                }
+            }
+
+            if AppModel.isUILabPinnedInInfoPlist && (query.isEmpty || matches(L("UI Lab"), "ui lab", "lab", "track 2", "实验", "预览")) {
+                Section {
+                    NavigationLink {
+                        UILabView(model: model)
+                    } label: {
+                        VoxtSettingRow(
+                            symbol: "slider.horizontal.3",
+                            title: L("UI Lab"),
+                            value: model.uiLab.isAnyExperimentActive ? L("Active") : L("Original")
+                        )
+                    }
+                    .accessibilityIdentifier("settings.uiLab")
+                } header: {
+                    VoxtSectionHeader(L("Private testing"))
+                        .textCase(nil)
                 }
             }
 
@@ -179,7 +197,7 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings.providers")
                     }
 
-                    if matches(L("Speech models"), model.speechDisplayName, "asr", "whisper", "soniox", "语音") {
+                    if matches(L("Speech models"), model.speechDisplayName, model.speechModelShortValue, "asr", "whisper", "soniox", "语音") {
                         let locked = model.isScopeLocked(.speechModel)
                         Button {
                             VoxtHaptics.selection()
@@ -189,7 +207,7 @@ struct SettingsView: View {
                                 VoxtSettingRow(
                                     title: L("Speech models"),
                                     subtitle: query.isEmpty ? nil : L("Models / Speech recognition"),
-                                    value: model.speechDisplayName
+                                    value: model.speechModelShortValue
                                 )
                                 Image(systemName: locked ? "lock.fill" : "chevron.up.chevron.down")
                                     .font(.system(size: 11, weight: .semibold))
@@ -398,6 +416,15 @@ struct SettingsView: View {
             if query.isEmpty && model.settings.developer.enabled {
                 #if DEBUG
                 Section {
+                    NavigationLink {
+                        UILabView(model: model)
+                    } label: {
+                        VoxtSettingRow(
+                            symbol: "slider.horizontal.3",
+                            title: L("UI Lab"),
+                            value: model.uiLab.isAnyExperimentActive ? L("Active") : L("Original")
+                        )
+                    }
                     NavigationLink {
                         VoxtDesignCatalogView()
                     } label: {

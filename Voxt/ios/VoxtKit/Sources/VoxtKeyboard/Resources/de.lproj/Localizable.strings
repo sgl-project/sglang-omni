@@ -5,7 +5,6 @@
 "Cancel" = "Abbrechen";
 "Compile %@ in Voxt" = "%@ in Voxt kompilieren";
 "Connecting mic…" = "Mikrofon wird verbunden…";
-"Copy" = "Kopieren";
 "Delete" = "Löschen";
 "Discard?" = "Verwerfen?";
 "Dismiss" = "Schließen";
@@ -15,6 +14,7 @@
 "History" = "Verlauf";
 "Hold to speak, or tap to keep going" = "Zum Sprechen halten oder zum Fortfahren tippen";
 "Insert" = "Einfügen";
+"Insert Last" = "Letztes einfügen";
 "Keep recording" = "Weiter aufnehmen";
 "Mic closes after %d min idle. Tap to open Voxt" = "Mikrofon schließt nach %d Min. Inaktivität. Tippen, um Voxt zu öffnen";
 "Mic closes after each take. Tap to open Voxt" = "Mikrofon schließt nach jeder Aufnahme. Tippen, um Voxt zu öffnen";
@@ -32,7 +32,6 @@
 "Send" = "Senden";
 "Settings → General → Keyboard → Keyboards → Voxt" = "Einstellungen → Allgemein → Tastatur → Tastaturen → Voxt";
 "Speak" = "Sprechen";
-"Tap to cancel" = "Zum Abbrechen tippen";
 "Tap to finish" = "Zum Beenden tippen";
 "Tap to speak" = "Zum Sprechen tippen";
 "Tap to start and stop, or hold to speak and release to finish." = "Tippen zum Starten und Stoppen oder zum Sprechen gedrückt halten und loslassen.";
@@ -44,3 +43,24 @@
 "Undo" = "Widerrufen";
 "Update" = "Update";
 "Your recording is saved." = "Deine Aufnahme ist gesichert.";
+
+"On-device speech runs in Voxt. Tap to open" = "Lokale Sprache startet in Voxt. Tippen zum Öffnen";
+"Tap to open Voxt to start voice" = "Tippen, um Voxt für Sprache zu öffnen";
+
+"Polishing…" = "Wird verfeinert…";
+"Finishing previous…" = "Vorherige wird fertiggestellt…";
+"Inserted raw text (polish failed)" = "Rohtext eingefügt (Überarbeitung fehlgeschlagen)";
+
+"Re-polish" = "Erneut glätten";
+"Use raw text" = "Rohtext nutzen";
+"Listening…" = "Hört zu…";
+"Listening, polishes when finished" = "Hört zu, überarbeitet nach dem Ende";
+"Automatic" = "Automatisch";
+"Microphone" = "Mikrofon";
+
+"Tap anywhere to speak" = "Beliebig tippen zum Sprechen";
+"Tap anywhere to finish" = "Zum Beenden beliebig tippen";
+"Back to bottom" = "Nach unten";
+"Connection dropped. Tap Retry." = "Verbindung unterbrochen. Tippe auf Wiederholen.";
+"Couldn't reach server. Tap Retry." = "Server nicht erreichbar. Tippe auf Wiederholen.";
+"Request timed out. Tap Retry." = "Zeitüberschreitung. Tippe auf Wiederholen.";

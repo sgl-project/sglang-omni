@@ -52,6 +52,8 @@ public struct SavedProviderProfile: Codable, Equatable, Identifiable, Sendable {
     public var appID: String
     /// Opaque preservation of macOS per-provider recognitionPrompt for lossless `.voxtlibrary` round-trips.
     public var recognitionPrompt: String
+    /// Optional per-provider speech transport override (`nil` = `.automatic`).
+    public var speechTransport: SpeechTransport?
 
     public init(
         id: String,
@@ -60,7 +62,8 @@ public struct SavedProviderProfile: Codable, Equatable, Identifiable, Sendable {
         endpoint: String = "",
         model: String = "",
         appID: String = "",
-        recognitionPrompt: String = ""
+        recognitionPrompt: String = "",
+        speechTransport: SpeechTransport? = nil
     ) {
         let normalizedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
         self.id = normalizedID
@@ -74,10 +77,23 @@ public struct SavedProviderProfile: Codable, Equatable, Identifiable, Sendable {
         self.model = model
         self.appID = appID
         self.recognitionPrompt = recognitionPrompt
+        self.speechTransport = speechTransport
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, preset, label, endpoint, model, appID, recognitionPrompt
+        case id, preset, label, endpoint, model, appID, recognitionPrompt, speechTransport, speechTransportMode
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(preset, forKey: .preset)
+        try c.encode(label, forKey: .label)
+        try c.encode(endpoint, forKey: .endpoint)
+        try c.encode(model, forKey: .model)
+        try c.encode(appID, forKey: .appID)
+        try c.encode(recognitionPrompt, forKey: .recognitionPrompt)
+        try c.encodeIfPresent(speechTransport, forKey: .speechTransport)
     }
 
     public init(from decoder: Decoder) throws {
@@ -93,6 +109,13 @@ public struct SavedProviderProfile: Codable, Equatable, Identifiable, Sendable {
         self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
         self.appID = try c.decodeIfPresent(String.self, forKey: .appID) ?? ""
         self.recognitionPrompt = try c.decodeIfPresent(String.self, forKey: .recognitionPrompt) ?? ""
+        if let decoded = try c.decodeIfPresent(SpeechTransport.self, forKey: .speechTransport) {
+            self.speechTransport = decoded == .automatic ? nil : decoded
+        } else if let legacy = try c.decodeIfPresent(SpeechTransport.self, forKey: .speechTransportMode) {
+            self.speechTransport = legacy == .automatic ? nil : legacy
+        } else {
+            self.speechTransport = nil
+        }
     }
 
     /// Returns true when `id` is `"custom"` or `"custom-N"` (N >= 2, canonical integer),
@@ -200,8 +223,10 @@ public struct ProviderAccount: Codable, Equatable, Identifiable, Sendable {
     public var capabilities: [String]
     /// Non-secret credential reference (separates `synced_vault` vs `device_local`).
     public var credentialRef: ProviderCredentialRef?
-    /// Curated enabled model IDs for Layer 2 -> Layer 3 filtering (empty = smart starter defaults).
+    /// Curated enabled model IDs for Layer 2 -> Layer 3 filtering (empty = smart starter defaults unless `hasCuratedEnabledModels` is true).
     public var enabledModels: [String]
+    /// True once the user has explicitly curated `enabledModels` (including disabling every model).
+    public var hasCuratedEnabledModels: Bool
     /// User-added custom model IDs for this provider instance.
     public var customModelIDs: [String]
     /// Unknown string metadata preserved verbatim across cross-platform round-trips.
@@ -221,6 +246,7 @@ public struct ProviderAccount: Codable, Equatable, Identifiable, Sendable {
         capabilities: [String]? = nil,
         credentialRef: ProviderCredentialRef? = nil,
         enabledModels: [String] = [],
+        hasCuratedEnabledModels: Bool = false,
         customModelIDs: [String] = [],
         unknownFields: [String: String]? = nil
     ) {
@@ -245,6 +271,7 @@ public struct ProviderAccount: Codable, Equatable, Identifiable, Sendable {
         }
         self.credentialRef = credentialRef
         self.enabledModels = enabledModels
+        self.hasCuratedEnabledModels = hasCuratedEnabledModels
         self.customModelIDs = customModelIDs
         self.unknownFields = unknownFields
     }
@@ -255,10 +282,15 @@ public struct ProviderAccount: Codable, Equatable, Identifiable, Sendable {
         return providerID == "custom" ? llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines) : ""
     }
 
+    /// True once the user has explicitly curated `enabledModels` (including disabling every model).
+    public var usesExplicitEnabledModels: Bool {
+        hasCuratedEnabledModels || !enabledModels.isEmpty
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, providerID, label, llmBaseURL, speechEndpoint, appID, email, accountUID
         case supportsSpeech, supportsLanguage, capabilities, credentialRef
-        case enabledModels, customModelIDs, unknownFields
+        case enabledModels, hasCuratedEnabledModels, customModelIDs, unknownFields
     }
 
     public init(from decoder: Decoder) throws {
@@ -284,6 +316,7 @@ public struct ProviderAccount: Codable, Equatable, Identifiable, Sendable {
         }
         credentialRef = try c.decodeIfPresent(ProviderCredentialRef.self, forKey: .credentialRef)
         enabledModels = try c.decodeIfPresent([String].self, forKey: .enabledModels) ?? []
+        hasCuratedEnabledModels = try c.decodeIfPresent(Bool.self, forKey: .hasCuratedEnabledModels) ?? false
         customModelIDs = try c.decodeIfPresent([String].self, forKey: .customModelIDs) ?? []
         unknownFields = try c.decodeIfPresent([String: String].self, forKey: .unknownFields)
     }
@@ -330,12 +363,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public struct FeatureSettings: Codable, Equatable, Sendable {
         public init(
             cleanup: Bool = true,
+            basicCleanup: Bool = true,
             structure: Bool = false,
             prompt: String = "",
             omitTrailingPeriod: Bool = false,
             chineseSpacing: ChineseSpacingMode = .latin
         ) {
             self.cleanup = cleanup
+            self.basicCleanup = basicCleanup
             self.structure = structure
             self.prompt = prompt
             self.omitTrailingPeriod = omitTrailingPeriod
@@ -343,18 +378,21 @@ public struct AppSettings: Codable, Equatable, Sendable {
         }
 
         public var cleanup = true
+        /// Preserves macOS's built-in clean-up rules toggle across `.voxtlibrary` round-trips.
+        public var basicCleanup = true
         public var structure = false
         public var prompt = ""
         public var omitTrailingPeriod = false
         public var chineseSpacing: ChineseSpacingMode = .latin
 
         enum CodingKeys: String, CodingKey {
-            case cleanup, structure, prompt, omitTrailingPeriod, chineseSpacing
+            case cleanup, basicCleanup, structure, prompt, omitTrailingPeriod, chineseSpacing
         }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.cleanup = try c.decodeIfPresent(Bool.self, forKey: .cleanup) ?? true
+            self.basicCleanup = try c.decodeIfPresent(Bool.self, forKey: .basicCleanup) ?? true
             self.structure = try c.decodeIfPresent(Bool.self, forKey: .structure) ?? false
             self.prompt = try c.decodeIfPresent(String.self, forKey: .prompt) ?? ""
             self.omitTrailingPeriod = try c.decodeIfPresent(Bool.self, forKey: .omitTrailingPeriod) ?? false
@@ -572,12 +610,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var speechContext = ""
         /// Markdown notes for the language model (never sent to ASR).
         public var notes = ""
+        /// Preserves macOS's `Dictionary.NotesOff` toggle across `.voxtlibrary` round-trips.
+        public var notesOff = false
         public var terms: [Term] = []
         /// Opt-in Advanced mode toggle (reveals multi-provider profiles, speech context, notes).
         public var advancedEnabled = false
 
         enum CodingKeys: String, CodingKey {
-            case enabled, speechContext, notes, terms, advancedEnabled
+            case enabled, speechContext, notes, notesOff, terms, advancedEnabled
         }
 
         public init(from decoder: Decoder) throws {
@@ -585,6 +625,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
             self.speechContext = try c.decodeIfPresent(String.self, forKey: .speechContext) ?? ""
             self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+            self.notesOff = try c.decodeIfPresent(Bool.self, forKey: .notesOff) ?? false
             self.terms = try c.decodeIfPresent([Term].self, forKey: .terms) ?? []
             self.advancedEnabled = try c.decodeIfPresent(Bool.self, forKey: .advancedEnabled) ?? false
         }
@@ -838,7 +879,8 @@ public extension AppSettings {
             endpoint: speech.endpoint,
             model: speech.model,
             appID: speech.appID,
-            recognitionPrompt: existing?.recognitionPrompt ?? ""
+            recognitionPrompt: existing?.recognitionPrompt ?? "",
+            speechTransport: existing?.speechTransport
         )
     }
 
@@ -879,6 +921,9 @@ public extension AppSettings {
             if updated.recognitionPrompt.isEmpty && !savedSpeechServices[idx].recognitionPrompt.isEmpty {
                 updated.recognitionPrompt = savedSpeechServices[idx].recognitionPrompt
             }
+            if updated.speechTransport == nil && savedSpeechServices[idx].speechTransport != nil {
+                updated.speechTransport = savedSpeechServices[idx].speechTransport
+            }
             savedSpeechServices[idx] = updated
         } else {
             savedSpeechServices.append(profile)
@@ -886,6 +931,11 @@ public extension AppSettings {
         if activate {
             applyActiveSpeechProfile(profile)
         }
+    }
+
+    /// Returns the saved transport override for a speech slot (`.automatic` when unset).
+    public func savedSpeechTransport(forSlotID slotID: String) -> SpeechTransport {
+        savedSpeechServices.first(where: { $0.id == slotID })?.speechTransport ?? .automatic
     }
 
     /// Switches active speech service to an existing saved profile by `id` in one call,
@@ -1232,7 +1282,8 @@ public extension AppSettings {
                     if providerID == "custom", !providerAccounts[idx].customModelIDs.contains(savedModel) {
                         providerAccounts[idx].customModelIDs.append(savedModel)
                     }
-                    if !providerAccounts[idx].enabledModels.isEmpty,
+                    if !providerAccounts[idx].hasCuratedEnabledModels,
+                       !providerAccounts[idx].enabledModels.isEmpty,
                        !providerAccounts[idx].enabledModels.contains(savedModel) {
                         providerAccounts[idx].enabledModels.append(savedModel)
                     }
@@ -1248,7 +1299,8 @@ public extension AppSettings {
                     if providerID == "custom", !providerAccounts[idx].customModelIDs.contains(savedModel) {
                         providerAccounts[idx].customModelIDs.append(savedModel)
                     }
-                    if !providerAccounts[idx].enabledModels.isEmpty,
+                    if !providerAccounts[idx].hasCuratedEnabledModels,
+                       !providerAccounts[idx].enabledModels.isEmpty,
                        !providerAccounts[idx].enabledModels.contains(savedModel) {
                         providerAccounts[idx].enabledModels.append(savedModel)
                     }

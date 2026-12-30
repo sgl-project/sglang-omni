@@ -5,7 +5,6 @@
 "Cancel" = "キャンセル";
 "Compile %@ in Voxt" = "Voxt で %@ をコンパイル";
 "Connecting mic…" = "マイクに接続中…";
-"Copy" = "コピー";
 "Delete" = "削除";
 "Discard?" = "破棄しますか？";
 "Dismiss" = "閉じる";
@@ -15,6 +14,7 @@
 "History" = "履歴";
 "Hold to speak, or tap to keep going" = "長押しで話す、またはタップで続けて録音";
 "Insert" = "挿入";
+"Insert Last" = "前回を挿入";
 "Keep recording" = "閉じても録音を続ける";
 "Mic closes after %d min idle. Tap to open Voxt" = "%d 分間の無操作でマイクを閉じました。タップして Voxt を開く";
 "Mic closes after each take. Tap to open Voxt" = "発話後にマイクを自動で閉じます。タップして Voxt を開く";
@@ -32,7 +32,6 @@
 "Send" = "送信";
 "Settings → General → Keyboard → Keyboards → Voxt" = "設定 → 一般 → キーボード → キーボード → Voxt";
 "Speak" = "話す";
-"Tap to cancel" = "タップしてキャンセル";
 "Tap to finish" = "タップして終了";
 "Tap to speak" = "タップして話す";
 "Tap to start and stop, or hold to speak and release to finish." = "タップで開始・終了、または長押しで話して離すと終了します。";
@@ -44,3 +43,24 @@
 "Undo" = "取り消す";
 "Update" = "アップデート";
 "Your recording is saved." = "録音を保存しました。";
+
+"On-device speech runs in Voxt. Tap to open" = "端末内音声は Voxt で起動します。タップして開く";
+"Tap to open Voxt to start voice" = "タップして Voxt を開き音声を開始";
+
+"Polishing…" = "整形中…";
+"Finishing previous…" = "前の音声を処理中…";
+"Inserted raw text (polish failed)" = "原文をそのまま挿入しました（整形に失敗）";
+
+"Re-polish" = "再整形";
+"Use raw text" = "原文を使用";
+"Listening…" = "聞き取り中…";
+"Listening, polishes when finished" = "聞き取り中、完了後に自動で整形します";
+"Automatic" = "自動";
+"Microphone" = "マイク";
+
+"Tap anywhere to speak" = "どこでもタップして話す";
+"Tap anywhere to finish" = "どこでもタップして終了";
+"Back to bottom" = "一番下へ戻る";
+"Connection dropped. Tap Retry." = "接続が途中で切れました。再試行してください";
+"Couldn't reach server. Tap Retry." = "サーバーに接続できません。再試行してください";
+"Request timed out. Tap Retry." = "タイムアウトしました。再試行してください";

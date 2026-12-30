@@ -1,4 +1,5 @@
 import Foundation
+import VoxtBridge
 import VoxtKit
 
 @MainActor
@@ -390,7 +391,9 @@ extension AppModel {
                 label: updated.label,
                 endpoint: effectiveEP,
                 model: existingModel,
-                appID: updated.appID
+                appID: updated.appID,
+                recognitionPrompt: existing?.recognitionPrompt ?? "",
+                speechTransport: existing?.speechTransport
             )
             settings.upsertSavedSpeechService(profile, activate: false)
             if settings.speech.preset == speechSlot {
@@ -403,6 +406,41 @@ extension AppModel {
         syncExperimentalKeyboardMicConfig()
         objectWillChange.send()
         return firstError
+    }
+
+    /// Queries Go core for the driver-supported transports for a remote speech setup.
+    public func speechTransports(preset: String, endpoint: String = "", model: String = "") async -> SpeechTransportsResult {
+        let canonical = SavedProviderProfile.canonicalPreset(for: preset)
+        guard !canonical.isEmpty else {
+            return SpeechTransportsResult(supported: [], defaultLive: "batch", defaultBatch: "batch")
+        }
+        return (try? await core.speechTransports(SpeechTransportsRequest(
+            preset: canonical,
+            endpoint: endpoint.isEmpty ? nil : endpoint,
+            model: model.isEmpty ? nil : model
+        ))) ?? SpeechTransportsResult(supported: [], defaultLive: "batch", defaultBatch: "batch")
+    }
+
+    /// Saves a per-provider speech transport override (`nil` = `.automatic`) and syncs immediately.
+    public func setSpeechTransport(_ transport: SpeechTransport?, forSlotID slotID: String, preset: String, endpoint: String = "", appID: String = "") {
+        guard !isScopeLocked(.providers) else { return }
+        let normalizedID = slotID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedID.isEmpty else { return }
+        let stored: SpeechTransport? = (transport == .automatic) ? nil : transport
+        if let idx = settings.savedSpeechServices.firstIndex(where: { $0.id == normalizedID }) {
+            settings.savedSpeechServices[idx].speechTransport = stored
+        } else {
+            settings.savedSpeechServices.append(SavedProviderProfile(
+                id: normalizedID,
+                preset: preset,
+                endpoint: endpoint,
+                appID: appID,
+                speechTransport: stored
+            ))
+        }
+        saveNow()
+        syncExperimentalKeyboardMicConfig()
+        objectWillChange.send()
     }
 
     /// Creates a new default or numbered (`<id>-2`, `<id>-3`) account for any built-in API provider.
@@ -742,7 +780,7 @@ extension AppModel {
         let enabledSpeech: [String]
         let enabledLanguage: [String]
         let enabledIDSet: Set<String>
-        if account.enabledModels.isEmpty {
+        if !account.usesExplicitEnabledModels {
             enabledSpeech = Array(speechModels.prefix(4))
             enabledLanguage = Array(languageModels.prefix(4))
             var defaultsSet = Set<String>()
@@ -896,7 +934,7 @@ extension AppModel {
         if speechModels == nil && languageModels == nil {
             return resolvedAccountCatalog(for: account).enabledIDSet
         }
-        if !account.enabledModels.isEmpty {
+        if account.usesExplicitEnabledModels {
             return Set(account.enabledModels)
         }
         var defaultsSet = Set<String>()
@@ -920,12 +958,13 @@ extension AppModel {
         guard !cleanModel.isEmpty,
               let account = configuredProviderAccounts.first(where: { $0.id == accountID }) else { return }
         var updated = account
-        if updated.enabledModels.isEmpty {
+        if !updated.usesExplicitEnabledModels {
             updated.enabledModels = Array(Set(
                 Array(suggestedSpeechModels(for: account).prefix(4))
                     + Array(suggestedLanguageModels(for: account).prefix(4))
             )).sorted()
         }
+        updated.hasCuratedEnabledModels = true
         var clearedActiveSpeech = false
         var clearedActiveLanguage = false
         if enabled {
@@ -976,7 +1015,7 @@ extension AppModel {
         let savedModel = settings.savedLanguageModels
             .first(where: { $0.id == llmSlot })?.model
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !savedModel.isEmpty, account.enabledModels.isEmpty || isModelEnabled(savedModel, on: account) {
+        if !savedModel.isEmpty, !account.usesExplicitEnabledModels || isModelEnabled(savedModel, on: account) {
             return savedModel
         }
         if let firstEnabled = enabledLanguageModels(for: account).first(where: {
@@ -1011,7 +1050,7 @@ extension AppModel {
             .first(where: { $0.id == speechSlot })?.model
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !savedModel.isEmpty,
-           (account.enabledModels.isEmpty
+           (!account.usesExplicitEnabledModels
                ? Self.isSpeechModelCandidate(savedModel, for: account, canonical: canonical)
                : isModelEnabled(savedModel, on: account)) {
             return savedModel
@@ -1492,6 +1531,7 @@ extension AppModel {
         key: String?,
         appID: String?,
         accountID: String? = nil,
+        speechTransport: String? = nil,
         allowAutoSwitch: Bool = false,
         session: URLSession = .shared
     ) async throws -> (result: TestResult, switchedModel: String?) {
@@ -1518,7 +1558,8 @@ extension AppModel {
                     endpoint: effectiveEP,
                     model: effectiveModel,
                     key: effectiveKey,
-                    appID: effectiveAppID
+                    appID: effectiveAppID,
+                    speechTransport: speechTransport
                 )
             )
             return (res, nil)
@@ -1605,7 +1646,8 @@ extension AppModel {
                     endpoint: effectiveEP,
                     model: replacement,
                     key: effectiveKey,
-                    appID: effectiveAppID
+                    appID: effectiveAppID,
+                    speechTransport: speechTransport
                 )
             )
             if let acct, let speechSlot = speechSlotID(for: acct) {

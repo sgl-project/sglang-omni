@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import VoxtBridge
 
 /// Acoustic capture profile matched to the recording context:
 /// - `.closeFieldDictation`: Keyboard & handheld dictation — bottom cardioid capsule + built-in VoiceProcessingIO.
@@ -45,12 +46,26 @@ public protocol AudioRecorder: AnyObject, Sendable {
     var isVoiceProcessingActive: Bool { get }
     /// Current audio input port type raw value (e.g. "MicrophoneBuiltIn", "BluetoothHFP").
     var activeInputPortType: String? { get }
+    /// Currently available hardware microphone inputs.
+    var availableAudioInputs: [AudioInputOption] { get }
+    /// Explicitly chosen microphone port UID, or nil when Automatic.
+    var preferredInputUID: String? { get }
+    /// Registers a handler fired when available inputs or active input route changes.
+    func setInputRouteChangeHandler(_ handler: (@Sendable (String?, [AudioInputOption]) -> Void)?)
+    /// Switches the active microphone input (`nil` = Automatic) seamlessly, including mid-recording.
+    @discardableResult
+    func switchInput(to uid: String?) async throws -> String?
 }
 
 public extension AudioRecorder {
     var activeInputDeviceName: String? { nil }
     var isVoiceProcessingActive: Bool { true }
     var activeInputPortType: String? { nil }
+    var availableAudioInputs: [AudioInputOption] { [] }
+    var preferredInputUID: String? { nil }
+    func setInputRouteChangeHandler(_ handler: (@Sendable (String?, [AudioInputOption]) -> Void)?) {}
+    @discardableResult
+    func switchInput(to uid: String?) async throws -> String? { nil }
 
     func start(
         profile: AudioCaptureProfile,
@@ -97,6 +112,7 @@ public enum RecorderError: Error, Equatable {
     case busy
     case noInput
     case converter
+    case inputUnavailable(String)
 }
 
 /// Audio-session abstraction so MicRecorder's full session lifecycle and error
@@ -105,17 +121,29 @@ public enum RecorderError: Error, Equatable {
 protocol AudioSessionDriver: AnyObject {
     var recordPermissionGranted: Bool { get }
     func configure(mixWithOthers: Bool) throws
+    func configure(mixWithOthers: Bool, preferredInputUID: String?) throws
     func setActive(_ active: Bool) throws
     func setPreferredIOBufferDuration(_ seconds: TimeInterval)
+    func availableAudioInputs() -> [AudioInputOption]
+    func currentAudioInputName() -> String?
+    func setPreferredAudioInput(uid: String?) throws
     func observe(
         onInterruption: @escaping @Sendable (_ began: Bool, _ shouldResume: Bool) -> Void,
         onMediaReset: @escaping @Sendable () -> Void
     ) -> [NSObjectProtocol]
+    func observeRouteChange(_ handler: @escaping @Sendable () -> Void) -> NSObjectProtocol?
     func removeObservers(_ observers: [NSObjectProtocol])
 }
 
 extension AudioSessionDriver {
+    func configure(mixWithOthers: Bool, preferredInputUID: String?) throws {
+        try configure(mixWithOthers: mixWithOthers)
+    }
     func setPreferredIOBufferDuration(_ seconds: TimeInterval) {}
+    func availableAudioInputs() -> [AudioInputOption] { [] }
+    func currentAudioInputName() -> String? { nil }
+    func setPreferredAudioInput(uid: String?) throws {}
+    func observeRouteChange(_ handler: @escaping @Sendable () -> Void) -> NSObjectProtocol? { nil }
 }
 
 /// Engine driver for active microphone capture. `stopAndReset()` / `rebuild()`
@@ -177,6 +205,16 @@ final class SampleConverter {
         guard frames > 0, format.sampleRate > 0, format.channelCount > 0 else {
             return false
         }
+        // Fast path: 16 kHz mono non-interleaved Float32 needs zero resampling and avoids
+        // AVAudioConverter's 4096-frame single-pass cap on large callbacks.
+        if format.commonFormat == .pcmFormatFloat32,
+           format.channelCount == 1,
+           !format.isInterleaved,
+           abs(format.sampleRate - targetFormat.sampleRate) < 1.0,
+           let channel = buffer.floatChannelData?[0] {
+            body(UnsafeBufferPointer(start: channel, count: Int(frames)))
+            return true
+        }
         if inputFormat != format || converter == nil {
             guard let next = AVAudioConverter(from: format, to: targetFormat) else {
                 return false
@@ -191,23 +229,31 @@ final class SampleConverter {
             outputBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity)
         }
         guard let out = outputBuffer else { return false }
-        out.frameLength = 0
         var fed = false
-        var error: NSError?
-        converter.convert(to: out, error: &error) { _, status in
-            if fed {
-                status.pointee = .noDataNow
-                return nil
+        var producedAny = false
+        // Drain converter in case a single pass caps output at an internal chunk size.
+        for _ in 0..<8 {
+            out.frameLength = 0
+            var error: NSError?
+            let status = converter.convert(to: out, error: &error) { _, inputStatus in
+                if fed {
+                    inputStatus.pointee = .noDataNow
+                    return nil
+                }
+                fed = true
+                inputStatus.pointee = .haveData
+                return buffer
             }
-            fed = true
-            status.pointee = .haveData
-            return buffer
+            guard error == nil, out.frameLength > 0, let channel = out.floatChannelData?[0] else {
+                break
+            }
+            producedAny = true
+            body(UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
+            if status != .haveData {
+                break
+            }
         }
-        guard error == nil, out.frameLength > 0, let channel = out.floatChannelData?[0] else {
-            return false
-        }
-        body(UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
-        return true
+        return producedAny
     }
 }
 
@@ -221,19 +267,31 @@ private final class SystemAudioSessionDriver: AudioSessionDriver {
     }
 
     func configure(mixWithOthers: Bool) throws {
+        try configure(mixWithOthers: mixWithOthers, preferredInputUID: nil)
+    }
+
+    func configure(mixWithOthers: Bool, preferredInputUID: String?) throws {
         #if os(iOS)
         // A held background session MUST keep .mixWithOthers and a single stable Bluetooth
         // configuration so starting dictation from the keyboard in the background never drops
         // .mixWithOthers or calls setActive(true) as an interrupting session (which iOS rejects
         // with OSStatus 560557684 / AVAudioSessionErrorCodeCannotInterruptOthers).
         let base: AVAudioSession.CategoryOptions = [mixWithOthers ? .mixWithOthers : .duckOthers, .defaultToSpeaker]
-        var standard = base
-        #if compiler(>=6.2)
-        standard.insert(.allowBluetoothHFP)
-        #else
-        standard.insert(.allowBluetooth)
-        #endif
         let session = AVAudioSession.sharedInstance()
+        let preferBuiltIn = MicRecorder.shouldPreferBuiltInOverHFP(
+            isOtherAudioPlaying: session.isOtherAudioPlaying,
+            outputPortTypes: session.currentRoute.outputs.map(\.portType.rawValue),
+            inputPortTypes: session.currentRoute.inputs.map(\.portType.rawValue),
+            preferredInputUID: preferredInputUID
+        )
+        var standard = base
+        if !preferBuiltIn {
+            #if compiler(>=6.2)
+            standard.insert(.allowBluetoothHFP)
+            #else
+            standard.insert(.allowBluetooth)
+            #endif
+        }
         // Always use standard Bluetooth HFP (.allowBluetoothHFP) rather than iOS 26+
         // .bluetoothHighQualityRecording ("Studio-Quality" 48 kHz room capture):
         // Studio-Quality disables AirPods H2 onboard beamforming and captures unfiltered
@@ -244,11 +302,13 @@ private final class SystemAudioSessionDriver: AudioSessionDriver {
             DiagnosticsLog.shared.record(.audio, "audio.session.category", fields: [
                 "mixWithOthers": mixWithOthers ? "true" : "false",
                 "btHighQuality": "disabled(voiceProcessing)",
+                "btRoute": preferBuiltIn ? "builtInOverA2DP" : "allowHFP",
             ])
         } catch {
             DiagnosticsLog.shared.record(.audio, "audio.session.category", fields: [
                 "mixWithOthers": mixWithOthers ? "true" : "false",
                 "btHighQuality": "fallback",
+                "btRoute": preferBuiltIn ? "builtInOverA2DP" : "allowHFP",
                 "fallbackErr": error.localizedDescription,
             ])
             try session.setCategory(.playAndRecord, mode: .default, options: base)
@@ -270,6 +330,58 @@ private final class SystemAudioSessionDriver: AudioSessionDriver {
     func setPreferredIOBufferDuration(_ seconds: TimeInterval) {
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setPreferredIOBufferDuration(seconds)
+        #endif
+    }
+
+    func availableAudioInputs() -> [AudioInputOption] {
+        #if os(iOS)
+        let ports = AVAudioSession.sharedInstance().availableInputs ?? []
+        return ports.map { port in
+            AudioInputOption(
+                id: port.uid,
+                name: port.portName,
+                portType: port.portType.rawValue,
+                isBuiltIn: port.portType == .builtInMic
+            )
+        }
+        #else
+        return []
+        #endif
+    }
+
+    func currentAudioInputName() -> String? {
+        #if os(iOS)
+        let name = AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (name?.isEmpty == false) ? name : nil
+        #else
+        return nil
+        #endif
+    }
+
+    func setPreferredAudioInput(uid: String?) throws {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        guard let uid, !uid.isEmpty else {
+            try session.setPreferredInput(nil)
+            return
+        }
+        let ports = session.availableInputs ?? []
+        guard let matched = ports.first(where: { $0.uid == uid || (uid == "__builtin__" && $0.portType == .builtInMic) }) else {
+            throw RecorderError.inputUnavailable(uid)
+        }
+        try session.setPreferredInput(matched)
+        #endif
+    }
+
+    func observeRouteChange(_ handler: @escaping @Sendable () -> Void) -> NSObjectProtocol? {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        return NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: nil) { _ in
+            handler()
+        }
+        #else
+        return nil
         #endif
     }
 
@@ -486,6 +598,25 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     public static let activeIOBufferDuration: TimeInterval = 0.023
     /// Coarse hardware I/O buffer used during background mic standby (~93 ms) to cut CPU wakeups ~4x.
     public static let idleIOBufferDuration: TimeInterval = 0.093
+
+    /// Prefers the built-in iPhone microphone when another app is actively playing audio over
+    /// Bluetooth A2DP (without an existing HFP link) so starting dictation does not trigger a
+    /// 2–3 s HFP renegotiation or degrade stereo playback. An explicit non-nil `preferredInputUID`
+    /// overrides this guard so user choice always wins.
+    public static func shouldPreferBuiltInOverHFP(
+        isOtherAudioPlaying: Bool,
+        outputPortTypes: [String],
+        inputPortTypes: [String],
+        preferredInputUID: String? = nil
+    ) -> Bool {
+        if let preferredInputUID, !preferredInputUID.isEmpty {
+            return false
+        }
+        guard isOtherAudioPlaying else { return false }
+        let hasA2DPOutput = outputPortTypes.contains("BluetoothA2DPOutput")
+        let hasHFP = outputPortTypes.contains("BluetoothHFP") || inputPortTypes.contains("BluetoothHFP")
+        return hasA2DPOutput && !hasHFP
+    }
     /// Grace period after a recording starts during which an engine
     /// configuration change (such as a route switch right after start)
     /// re-arms the engine instead of interrupting the recording.
@@ -615,6 +746,8 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     private var onInterrupted: (@Sendable () -> Void)?
     private var onLost: (@Sendable () -> Void)?
     private var pcm16Sink: (@Sendable (Data) -> Void)?
+    private var _preferredInputUID: String?
+    private var onInputRouteChanged: (@Sendable (String?, [AudioInputOption]) -> Void)?
     /// On the queue: held open between recordings (hold()).
     private var held = false
     /// On the queue: whether the audio session is configured with .mixWithOthers.
@@ -628,6 +761,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     /// of prematurely tearing down a held background session.
     private var audioInterrupted = false
     private var sessionObservers: [NSObjectProtocol] = []
+    private var routeObserver: NSObjectProtocol?
     private var engineObserver: NSObjectProtocol?
 
     public convenience init() {
@@ -652,6 +786,9 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
 
     deinit {
         session.removeObservers(sessionObservers)
+        if let routeObserver {
+            session.removeObservers([routeObserver])
+        }
         if let engineObserver {
             engine.removeObserver(engineObserver)
         }
@@ -763,6 +900,9 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     }
 
     public var activeInputDeviceName: String? {
+        if let name = session.currentAudioInputName(), !name.isEmpty {
+            return name
+        }
         #if os(iOS)
         let name = AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -770,6 +910,88 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         #else
         return nil
         #endif
+    }
+
+    public var availableAudioInputs: [AudioInputOption] {
+        session.availableAudioInputs()
+    }
+
+    public var preferredInputUID: String? {
+        lock.withLock { _preferredInputUID }
+    }
+
+    public func setInputRouteChangeHandler(_ handler: (@Sendable (String?, [AudioInputOption]) -> Void)?) {
+        lock.withLock { onInputRouteChanged = handler }
+    }
+
+    /// Switches microphone input seamlessly, including mid-recording, while preserving
+    /// every buffered sample and automatically re-evaluating VPIO, polar pattern, and
+    /// hardware sample-rate conversion. If the requested input is unavailable, leaves
+    /// the active recording completely uninterrupted.
+    @discardableResult
+    public func switchInput(to uid: String?) async throws -> String? {
+        let normalized = (uid?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? uid?.trimmingCharacters(in: .whitespacesAndNewlines)
+            : nil
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                continuation.resume(with: Result {
+                    let oldName = self.activeInputDeviceName
+                    let previousUID = self.lock.withLock { self._preferredInputUID }
+                    let wasRunning = self.lock.withLock { self.running }
+                    if let normalized {
+                        let available = self.session.availableAudioInputs()
+                        if !available.isEmpty && !available.contains(where: { $0.id == normalized || (normalized == "__builtin__" && $0.isBuiltIn) }) {
+                            // Ensure BT HFP isn't hidden solely by A2DP guard before failing on external UID.
+                            if self.sessionActive {
+                                try? self.session.configure(mixWithOthers: self.mixing, preferredInputUID: normalized)
+                            }
+                            let refreshed = self.session.availableAudioInputs()
+                            if !refreshed.contains(where: { $0.id == normalized || (normalized == "__builtin__" && $0.isBuiltIn) }) {
+                                if self.sessionActive {
+                                    try? self.session.configure(mixWithOthers: self.mixing, preferredInputUID: previousUID)
+                                }
+                                throw RecorderError.inputUnavailable(normalized)
+                            }
+                        }
+                    }
+                    if self.sessionActive {
+                        try self.session.configure(mixWithOthers: self.mixing, preferredInputUID: normalized)
+                    }
+                    do {
+                        try self.session.setPreferredAudioInput(uid: normalized)
+                    } catch {
+                        if self.sessionActive {
+                            try? self.session.configure(mixWithOthers: self.mixing, preferredInputUID: previousUID)
+                        }
+                        throw error
+                    }
+                    self.lock.withLock { self._preferredInputUID = normalized }
+                    if wasRunning {
+                        try self.rearm(mixing: self.mixing, profile: self.activeProfile)
+                    } else if self.held && self.sessionActive {
+                        try self.rearm(mixing: true, profile: .closeFieldDictation)
+                        self.applyIdlePowerMode(true)
+                    }
+                    let newName = self.activeInputDeviceName
+                    let inputs = self.session.availableAudioInputs()
+                    DiagnosticsLog.shared.record(.audio, "audio.input.switched", fields: [
+                        "from": oldName ?? "none",
+                        "to": newName ?? "none",
+                        "portType": self.activeInputPortType ?? "none",
+                        "vpio": self.engine.voiceProcessingStatus,
+                        "midRecording": wasRunning ? "true" : "false",
+                    ])
+                    let cb = self.lock.withLock { self.onInputRouteChanged }
+                    cb?(newName, inputs)
+                    return newName
+                })
+            }
+        }
+    }
+
+    func appendForTesting(_ samples: [Float]) {
+        samples.withUnsafeBufferPointer { _ = append($0) }
     }
 
     public var isVoiceProcessingActive: Bool {
@@ -884,15 +1106,31 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         // Register mediaServicesWereReset and interruption observers BEFORE activating
         // AVAudioSession so a reset during background handoff is never missed.
         installObservers()
+        let prefUID = lock.withLock { _preferredInputUID }
         try activateSessionWithRetry(mixing: mixing)
         sessionActive = true
         activeProfile = profile
+        if let prefUID {
+            do {
+                try session.setPreferredAudioInput(uid: prefUID)
+            } catch {
+                // Previously saved device was unplugged before start: clear stale preference
+                // and continue with the live system route so starting dictation never fails.
+                DiagnosticsLog.shared.record(.audio, "audio.input.preferred_missing", fields: [
+                    "uid": prefUID,
+                ])
+                lock.withLock { _preferredInputUID = nil }
+                try? session.configure(mixWithOthers: mixing, preferredInputUID: nil)
+                try? session.setPreferredAudioInput(uid: nil)
+            }
+        }
         configurePreferredBuiltInMic(profile: profile)
         try startEngine(profile: profile)
     }
 
     private func setCategory(mixing: Bool) throws {
-        try session.configure(mixWithOthers: mixing)
+        let prefUID = lock.withLock { _preferredInputUID }
+        try session.configure(mixWithOthers: mixing, preferredInputUID: prefUID)
         self.mixing = mixing
     }
 
@@ -1248,6 +1486,13 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                 }
             }
         )
+        routeObserver = session.observeRouteChange { [weak self] in
+            guard let self else { return }
+            let name = self.activeInputDeviceName
+            let inputs = self.session.availableAudioInputs()
+            let cb = self.lock.withLock { self.onInputRouteChanged }
+            cb?(name, inputs)
+        }
         installEngineObserver()
     }
 
@@ -1272,12 +1517,23 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             self.engineObserver = nil
         }
         engine.rebuild()
+        routeObserver = session.observeRouteChange { [weak self] in
+            guard let self else { return }
+            let name = self.activeInputDeviceName
+            let inputs = self.session.availableAudioInputs()
+            let cb = self.lock.withLock { self.onInputRouteChanged }
+            cb?(name, inputs)
+        }
         installEngineObserver()
     }
 
     private func removeObservers() {
         session.removeObservers(sessionObservers)
         sessionObservers = []
+        if let routeObserver {
+            session.removeObservers([routeObserver])
+            self.routeObserver = nil
+        }
         if let engineObserver {
             engine.removeObserver(engineObserver)
             self.engineObserver = nil

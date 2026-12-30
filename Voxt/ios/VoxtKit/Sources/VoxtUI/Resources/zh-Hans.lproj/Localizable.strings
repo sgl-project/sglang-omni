@@ -112,7 +112,6 @@
 "Also available in your providers" = "已配置提供方中的其他可用模型";
 "Also use this OpenAI key for speech recognition" = "同时用这个 OpenAI 密钥做高精度语音识别";
 "An export is already running." = "正在导出配置，请稍候。";
-"ANE compile" = "ANE 编译";
 "Anonymize personal info" = "分享前自动脱敏";
 "Another app is using the microphone, such as a call. Try again when it ends." = "另一个 App 正在使用麦克风（例如通话），结束后再试。";
 "Another download is in progress" = "正在下载另一个模型";
@@ -144,7 +143,6 @@
 "Ask my recent voice memory in Voxt" = "在 Voxt 追问近期语音记忆";
 "Ask Recent Voxt Voice Memory" = "向近期 Voxt 语音记忆提问";
 "Ask Siri directly" = "可直接对 Siri 说";
-"Audio DSP" = "音频降噪";
 "Audio recording" = "原始录音";
 "Audio recordings" = "音频文件";
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "这段音频超出了本机神经网络模型的单段上限，请尝试更短录音或切换云端语音识别模型。";
@@ -156,15 +154,11 @@
 "Auto-send failed for %d connector(s)." = "%d 个连接器自动发送失败。";
 "Auto-space English & numbers" = "英文、数字前后加空格";
 "Available" = "可用";
-"Avg / P95 latency" = "平均 / P95 时延";
-"Background Jetsam" = "后台内存终止";
 "Background mic" = "后台收音";
 "Background mic host" = "后台收音宿主";
 "Background mic ready — switch back to speak" = "后台收音已就绪，切回刚才的 App 即可说话";
 "Background standby" = "后台待机时长";
 "Base URL, https://…/v1" = "基础地址，https://…/v1";
-"Battery" = "电量";
-"Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "电量消耗仅统计未充电时的运行。原始记录仅保存在本机，并会以 performance_metrics.json 打包进诊断 ZIP。";
 "Bearer token" = "Bearer 令牌";
 "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "都留在内存里：整理开始得更快，但占内存多，iOS 可能会关闭 Voxt。";
 "Brand owners" = "品牌权利方";
@@ -177,7 +171,6 @@
 "Built-in system prompts" = "内置系统提示词模板";
 "By provider and API" = "按提供方和 API";
 "By scenario" = "按场景指定";
-"By stage" = "按阶段";
 "Cancel" = "取消";
 "Cancelled" = "已取消";
 "Cannot record right in the keyboard" = "无法在键盘里直接录音";
@@ -415,7 +408,6 @@
 "Extended" = "含敏感项";
 "Failed to load" = "加载失败";
 "failed to load" = "加载失败";
-"Failures" = "失败";
 "Fair" = "偏温";
 "Fast" = "速度快";
 "Fast streaming" = "实时流式";
@@ -546,7 +538,6 @@
 "Last 30 min" = "最近 30 分钟";
 "Last 5 min" = "最近 5 分钟";
 "Last ANE run" = "最近一次 ANE 实测";
-"Latency" = "时延";
 "Latency, error rates, memory, and battery impact" = "各阶段时延、出错率、内存和电量消耗";
 "Later" = "稍后提醒";
 "Latest" = "最近";
@@ -595,10 +586,8 @@
 "Memory mode, download source, and run history" = "内存策略、下载源和运行记录";
 "Memory strategy (1 model)" = "内存策略（单模型）";
 "Memory strategy (2 models)" = "内存策略（双模型）";
-"Memory warning" = "内存警告";
 "Merged with existing items; nothing on this iPhone is erased." = "与现有内容合并，不会抹掉本机已有词条。";
 "Merges today's notes into one digest" = "把今天零碎录音合并为一份总结";
-"Metric" = "指标";
 "Microphone" = "麦克风";
 "missing" = "缺失";
 "Model" = "模型";
@@ -613,9 +602,7 @@
 "Model downloads are not available in this build." = "此版本暂不支持下载模型。";
 "Model ID" = "模型 ID";
 "Model ID (e.g. gpt-4.1-mini)" = "模型 ID（例如 gpt-4.1-mini）";
-"Model load" = "模型加载";
 "Model unavailable" = "模型不可用";
-"Model unload" = "模型卸载";
 "Models" = "模型";
 "Models / Language cleanup" = "模型和语音 / 文字整理";
 "Models / Providers" = "模型和语音 / 提供方";
@@ -656,7 +643,6 @@
 "No matching records." = "没有找到匹配的记录。";
 "No matching repositories." = "没有找到匹配的仓库。";
 "No matching settings." = "没有匹配的设置项。";
-"No runs recorded in this window." = "该时间范围内暂无记录。";
 "No saved audio in selected items" = "所选记录中没有已保存的音频";
 "No speech model is selected yet." = "当前尚未选择语音识别模型。";
 "No speech models are enabled for this provider yet." = "此提供方下暂未启用任何语音识别模型。";
@@ -1090,8 +1076,7 @@
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "模型加载失败。请重试；如果一直失败，请重新拷贝模型。";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "模型和这个版本的 Voxt 不匹配。请先删除旧的模型文件夹，再拷贝这个版本的模型。";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "模型没有拷贝完整。请重新拷贝，并等拷贝完成。";
-"Thermal states" = "发热状态";
-"These uncategorized models may not fit your intended use and may or may not work. Using them is at your and your provider's discretion." = "这些未分类模型可能不适合你的目标场景，可能能用，也可能完全无法使用。是否启用由你和提供方自行决定。";
+"These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "这些未分类模型可能不适合你的场景，也可能无法正常使用。请根据你对模型的了解自行决定是否启用。";
 "Thinking…" = "正在思考…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "已在 Voxt 上测试的第三方开源模型，直接从 Hugging Face 下载。";
 "Third-party trademarks" = "第三方商标";
@@ -1107,7 +1092,6 @@
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "这将清空全部 %d 条转录、总结和已保存录音，累计语音统计仍会保留。";
 "Time range" = "时间范围";
 "Time saved" = "省下打字";
-"Time window" = "时间范围";
 "Timed out waiting for the recording transcript to finish." = "等待录音转录完成超时。";
 "Today" = "今天";
 "Todoist projects" = "Todoist 项目";
@@ -1116,7 +1100,6 @@
 "Too noisy — open Voxt for noise cancel" = "环境太吵，打开 Voxt 开启降噪";
 "Total" = "总耗时";
 "Total runs" = "总运行次数";
-"Total utterance" = "单次完整听写";
 "Trademarks" = "商标声明";
 "Transcribe" = "转录";
 "Transcribe system prompt" = "转录系统提示词";
@@ -1150,7 +1133,6 @@
 "Unload RAM now" = "立即释放内存";
 "Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s." = "每次听写结束立刻卸载，不占后台内存；下次开口预热约 0.4–1 秒。";
 "Unloads right after each dictation to save memory; next dictation warms up briefly." = "每次听写结束立刻卸载以节省内存，下次开口短暂预热。";
-"Unplugged battery drain" = "未充电耗电";
 "Unsupported" = "不支持";
 "Unsupported language model API: %@" = "暂不支持的语言模型接口：%@";
 "Unsupported language model auth: %@" = "不支持的语言模型鉴权方式：%@";
@@ -1222,9 +1204,83 @@
 "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "当前语音识别服务（%@）暂不支持键盘内直接录音。如需开启，请切换到支持的远程语音识别服务。";
 "Your existing custom endpoint for a saved API key stays protected and will not be overwritten." = "本机已有密钥对应的自定义接口地址已受保护，不会被文件覆盖。";
 "Your language model stayed as-is because the Mac used a sign-in model." = "由于 Mac 使用的是账号登录模型，本机语言模型设置保持不变。";
-"Your provider did not declare what %@ is for. It may not fit your intended use and may or may not work. Using it is at your and your provider's discretion." = "提供方未声明 %@ 的用途。它可能不适合你的目标场景，可能能用，也可能完全无法使用。是否启用由你和提供方自行决定。";
+"Your provider did not declare what %@ is for. It may not fit what you need and might not work here. Enable it only if you know what it does." = "提供方未声明 %@ 的用途。它可能不适合你的场景，也可能无法正常使用。请根据你对它的了解自行决定是否启用。";
 "Your rules" = "你的规则";
 "Your speech recognition setting stayed as-is because the Mac used an on-device model." = "由于 Mac 使用的是本地语音识别模型，本机语音识别设置保持不变。";
 "Your transcripts appear here." = "你的转录稿会显示在这里。";
 "Your voice snapshot" = "你的语音统计";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“嗨凯伦，嗯，4B 的暖气周二就坏了，呃，这周能派人来看看吗？谢谢”";
+
+"%d cold loads" = "%d 次冷加载";
+"100Hz high-pass + gain norm (Swift)" = "100Hz 高通滤波 + 音量归一化（Swift 本地）";
+"Acoustic encode" = "声学编码";
+"Avg" = "均值";
+"Choose time range and privacy options before exporting" = "在导出前选择时间范围和脱敏选项";
+"Cold load" = "冷加载";
+"Cold loads" = "冷加载次数";
+"Decode" = "解码生成";
+"Encode" = "编码压缩";
+"First token" = "首字等待";
+"Full P50 to P99 metrics and raw per-run breakdowns stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "完整的 P50 到 P99 统计和每条原始耗时明细都只保存在这台 iPhone 上，随诊断包中的 performance_metrics.json 导出。";
+"Go to export settings" = "前往导出设置";
+"Load model" = "加载到内存";
+"On-device (%d)" = "本机 (%d 次)";
+"Prefill" = "预热处理";
+"RNNoise denoise (Go local)" = "RNNoise 降噪（Go 本地引擎）";
+"Receive" = "接收返回";
+"Remote (%d)" = "远程 (%d 次)";
+"Reused" = "已复用";
+"Server wait" = "服务端推理";
+"Slow P95" = "慢尾 P95";
+"Stage breakdown" = "分阶段耗时";
+"Stream" = "生成接收";
+"Swap load" = "轮换加载";
+"Thermal warning" = "过热告警";
+"Typical / Slow tail" = "典型 / 慢尾";
+"Typical P50" = "典型 P50";
+"Upload" = "音频上传";
+"Warm" = "已常驻";
+
+"Runs in Voxt app instead of inside the keyboard" = "需在 Voxt 主 App 运行，不支持键盘内直录";
+"Switch anyway" = "仍要切换";
+"Use on-device speech in Voxt app?" = "改在 Voxt 主 App 使用本机语音？";
+"iOS limits on-device speech to the Voxt app. Switching pauses in-keyboard recording and resumes it automatically if you switch back to a cloud speech model." = "iOS 限制本机语音只能在 Voxt 主 App 运行。切换后键盘会改为打开 Voxt 录音，以后切回云端语音识别模型会自动恢复键盘内直录。";
+
+"Recognition mode" = "识别方式";
+"Automatic" = "自动";
+"Live while speaking" = "边说边识别";
+"Stream after stopping" = "说完流式返回";
+"Single response after stopping" = "说完一次返回";
+
+"Change recognition mode?" = "更改识别方式？";
+"Change mode" = "确认更改";
+"Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur." = "实际支持情况、延迟和稳定性取决于提供方。切换模式可能无法达到预期效果，客户端对服务端行为的控制有限，如遇问题请查阅提供方文档或联系其技术支持。";
+
+"Automatic (%@)" = "自动（%@）";
+"Uses live recognition when available, otherwise uploads after stopping." = "支持时优先边说边识别，否则说完再上传。";
+"Uploads once after stopping by default." = "默认说完后一次性上传。";
+"Recognizes as you speak for the lowest delay." = "边说边识别，停录延迟最低。";
+"Streams text back after you stop speaking." = "说完上传，文字分段返回。";
+"Returns the full text once after you stop speaking." = "说完一次上传，返回完整结果。";
+"Personal dictionary" = "个人词典";
+
+"Design foundation" = "设计地基";
+"Design foundation V2" = "设计地基 V2";
+"Enable all Track 2 experiments" = "一键开启全部实验体验";
+"Enables tabular digits, frameless icons, calibrated semantic red, high-contrast dark capsules, collision-safe top bar layout, and pure status recording pills." = "开启等宽数字、无框图标、校准语义红、深色高对比胶囊、防碰撞顶栏布局和纯状态录音胶囊。";
+"Keyboard recording" = "键盘录音体验";
+"Original" = "原版";
+"Polishing & recovery" = "整理和恢复";
+"Private testing" = "私人测试";
+"Reset to defaults" = "恢复默认";
+"Slow polish raw shortcut" = "慢整理快捷采用原文";
+"Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "开关会立即同步到主应用和 Voxt 键盘，仅在私人测试版中提供。";
+"UI Lab" = "UI Lab";
+"Wave orb" = "银黑波球";
+"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled." = "整理超过 2.5 秒时提供直取原文入口。整理失败后的一键重新整理已默认开启。";
+
+"Full-pad glass" = "全板玻璃";
+"Glass style" = "玻璃质感";
+"Tactile press" = "压平玻璃";
+"Liquid Glass" = "液态玻璃";
+"Compare the tactile press-down glass with native iOS 26 Liquid Glass across both streaming and non-streaming recording." = "在流式和非流式录音下，实时对比上一版压平玻璃和原生 iOS 26 液态玻璃。";

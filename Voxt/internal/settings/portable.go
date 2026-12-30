@@ -45,6 +45,7 @@ type PortableDictText struct {
 	Enabled       bool   `json:"enabled"`
 	SpeechContext string `json:"speechContext,omitempty"`
 	Notes         string `json:"notes,omitempty"`
+	NotesOff      bool   `json:"notesOff,omitempty"`
 }
 
 // PortableOf is s's portable part.
@@ -62,7 +63,7 @@ func PortableOf(s Settings) Portable {
 			Cleanup: f.Rewrite.Cleanup},
 		LLM:        slices.Clone(s.Providers.LLM),
 		ASR:        slices.Clone(s.Providers.ASR),
-		Dictionary: PortableDictText{Enabled: s.Dictionary.Enabled, SpeechContext: s.Dictionary.SpeechContext, Notes: s.Dictionary.Notes},
+		Dictionary: PortableDictText{Enabled: s.Dictionary.Enabled, SpeechContext: s.Dictionary.SpeechContext, Notes: s.Dictionary.Notes, NotesOff: s.Dictionary.NotesOff},
 	}
 }
 
@@ -107,6 +108,9 @@ func (p Portable) ApplyKeys(s *Settings, hasKey func(account string) bool) {
 	}
 	if p.Dictionary.Notes != "" {
 		s.Dictionary.Notes = p.Dictionary.Notes
+	}
+	if p.Dictionary.NotesOff {
+		s.Dictionary.NotesOff = true
 	}
 }
 
@@ -230,6 +234,7 @@ func decodeProvidersTolerant(raw json.RawMessage) []Provider {
 			AppID             string `json:"appID"`
 			RecognitionPrompt string `json:"recognitionPrompt"`
 			APIFormat         string `json:"apiFormat"`
+			SpeechTransport   string `json:"speechTransport"`
 		}
 		if json.Unmarshal(item, &core) == nil && core.ID != "" {
 			out = append(out, Provider{
@@ -239,6 +244,7 @@ func decodeProvidersTolerant(raw json.RawMessage) []Provider {
 				AppID:             core.AppID,
 				RecognitionPrompt: core.RecognitionPrompt,
 				APIFormat:         core.APIFormat,
+				SpeechTransport:   core.SpeechTransport,
 			})
 		}
 	}

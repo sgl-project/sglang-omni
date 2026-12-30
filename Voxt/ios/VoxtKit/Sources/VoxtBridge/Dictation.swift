@@ -28,6 +28,10 @@ public struct DictationCommand: Codable, Equatable, Sendable {
         case discard
         /// Stop in-flight LLM cleanup and deliver the raw ASR transcript immediately.
         case useRaw
+        /// Re-run LLM cleanup on the raw transcript of the last degraded result.
+        case repolish
+        /// Switch the active microphone route (nil inputID means Automatic / system default).
+        case selectInput
     }
 
     /// Increases with every command, so that the app handles each once.
@@ -39,13 +43,16 @@ public struct DictationCommand: Codable, Equatable, Sendable {
     public var take: UUID?
     /// For start: past it the keyboard gave the press up, so the app does not record.
     public var deadline: Date?
+    /// For selectInput: hardware port UID (or nil for Automatic).
+    public var inputID: String?
 
-    public init(id: Int, action: Action, feature: DictationFeature? = nil, take: UUID? = nil, deadline: Date? = nil) {
+    public init(id: Int, action: Action, feature: DictationFeature? = nil, take: UUID? = nil, deadline: Date? = nil, inputID: String? = nil) {
         self.id = id
         self.action = action
         self.feature = feature
         self.take = take
         self.deadline = deadline
+        self.inputID = inputID
     }
 
     public func expired(at now: Date) -> Bool { deadline.map { $0 <= now } ?? false }
@@ -98,11 +105,21 @@ public struct DictationState: Codable, Equatable, Sendable {
     public var compileNeededModel: String?
     /// Configured background mic idle timeout in minutes (0 = after each use, 5 = default, 30 = extended).
     public var idleTimeoutMinutes: Int
+    /// True strictly when the host released the microphone due to its idle timeout
+    /// (as opposed to never started, manually closed, or suspended by iOS).
+    public var closedByIdleTimeout: Bool
+    /// True when the latest done result fell back to raw ASR because LLM polish failed.
+    public var polishFailed: Bool
+    /// Currently available hardware microphone inputs reported by the host session.
+    public var availableInputs: [AudioInputOption]
+    /// Explicitly chosen microphone port UID, or nil when Automatic.
+    public var preferredInputID: String?
 
     public init(phase: Phase, feature: DictationFeature = .transcribe, level: Float = 0, result: String = "", resultID: Int = 0,
                 message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil, partial: String? = nil,
                 rawSpeech: String? = nil, inputDevice: String? = nil, mainAppRecording: Bool = false, compileNeededModel: String? = nil,
-                idleTimeoutMinutes: Int = 5) {
+                idleTimeoutMinutes: Int = 5, closedByIdleTimeout: Bool = false, polishFailed: Bool = false,
+                availableInputs: [AudioInputOption] = [], preferredInputID: String? = nil) {
         self.phase = phase
         self.feature = feature
         self.level = level
@@ -118,10 +135,14 @@ public struct DictationState: Codable, Equatable, Sendable {
         self.mainAppRecording = mainAppRecording
         self.compileNeededModel = compileNeededModel
         self.idleTimeoutMinutes = idleTimeoutMinutes
+        self.closedByIdleTimeout = closedByIdleTimeout
+        self.polishFailed = polishFailed
+        self.availableInputs = availableInputs
+        self.preferredInputID = preferredInputID
     }
 
     private enum CodingKeys: String, CodingKey {
-        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, rawSpeech, inputDevice, mainAppRecording, compileNeededModel, idleTimeoutMinutes
+        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, rawSpeech, inputDevice, mainAppRecording, compileNeededModel, idleTimeoutMinutes, closedByIdleTimeout, polishFailed, availableInputs, preferredInputID
     }
 
     public init(from decoder: Decoder) throws {
@@ -141,11 +162,95 @@ public struct DictationState: Codable, Equatable, Sendable {
         mainAppRecording = try c.decodeIfPresent(Bool.self, forKey: .mainAppRecording) ?? false
         compileNeededModel = try c.decodeIfPresent(String.self, forKey: .compileNeededModel)
         idleTimeoutMinutes = try c.decodeIfPresent(Int.self, forKey: .idleTimeoutMinutes) ?? 5
+        closedByIdleTimeout = try c.decodeIfPresent(Bool.self, forKey: .closedByIdleTimeout) ?? false
+        polishFailed = try c.decodeIfPresent(Bool.self, forKey: .polishFailed) ?? false
+        availableInputs = try c.decodeIfPresent([AudioInputOption].self, forKey: .availableInputs) ?? []
+        preferredInputID = try c.decodeIfPresent(String.self, forKey: .preferredInputID)
     }
 
     /// Whether the app is there to answer a command at now.
     public func isAlive(at now: Date) -> Bool {
         phase != .off && aliveUntil > now
+    }
+}
+
+/// A selectable microphone input port shared between Main App (AVAudioSession)
+/// and Keyboard Extension (WebKit / App Group).
+public struct AudioInputOption: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var portType: String
+    public var isBuiltIn: Bool
+
+    public init(id: String, name: String, portType: String, isBuiltIn: Bool) {
+        self.id = id
+        self.name = name
+        self.portType = portType
+        self.isBuiltIn = isBuiltIn
+    }
+}
+
+/// Persisted user preference for microphone input selection (`nil` file / uid means Automatic).
+public struct PreferredAudioInput: Codable, Equatable, Sendable {
+    public var uid: String?
+    public var name: String?
+    public var isBuiltIn: Bool
+
+    public init(uid: String?, name: String?, isBuiltIn: Bool) {
+        self.uid = uid
+        self.name = name
+        self.isBuiltIn = isBuiltIn
+    }
+}
+
+/// Strategy A: context-scoped microphone preferences keyed by the sorted set of connected
+/// external input IDs (e.g. overriding `Tesla Model 3` -> `iPhone Microphone` without
+/// locking out `AirPods Pro` when the user leaves the car).
+public struct AudioInputRoutePreferences: Codable, Equatable, Sendable {
+    public static let maxEntries = 32
+    public var overrides: [String: PreferredAudioInput]
+    public var order: [String]
+
+    public init(overrides: [String: PreferredAudioInput] = [:], order: [String] = []) {
+        self.overrides = overrides
+        self.order = order
+    }
+
+    public static func contextKey(for inputs: [AudioInputOption]) -> String? {
+        let externals = inputs
+            .filter { !$0.isBuiltIn }
+            .map { $0.id.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !externals.isEmpty else { return nil }
+        return Set(externals).sorted().joined(separator: "|")
+    }
+
+    public func resolve(for inputs: [AudioInputOption]) -> PreferredAudioInput? {
+        guard let key = Self.contextKey(for: inputs),
+              let pref = overrides[key],
+              let uid = pref.uid else {
+            return nil
+        }
+        guard inputs.contains(where: { $0.id == uid || (pref.isBuiltIn && $0.isBuiltIn) }) else {
+            return nil
+        }
+        return pref
+    }
+
+    public mutating func set(_ pref: PreferredAudioInput?, for inputs: [AudioInputOption]) {
+        guard let key = Self.contextKey(for: inputs) else { return }
+        if let pref, pref.uid != nil {
+            overrides[key] = pref
+            order.removeAll(where: { $0 == key })
+            order.append(key)
+            while order.count > Self.maxEntries {
+                let evicted = order.removeFirst()
+                overrides.removeValue(forKey: evicted)
+            }
+        } else {
+            overrides.removeValue(forKey: key)
+            order.removeAll(where: { $0 == key })
+        }
     }
 }
 
@@ -259,6 +364,9 @@ public struct ResolvedASRPlan: Codable, Equatable, Sendable {
     public var asyncModel: String?
     public var transport: String
     public var stream: Bool
+    public var responseStream: Bool
+    public var supportedTransports: [String]?
+    public var resolvedTransport: String?
     public var endpoint: String
     public var restBaseURL: String?
     public var realtimeURL: String?
@@ -289,6 +397,9 @@ public struct ResolvedASRPlan: Codable, Equatable, Sendable {
         asyncModel: String? = nil,
         transport: String,
         stream: Bool,
+        responseStream: Bool = false,
+        supportedTransports: [String]? = nil,
+        resolvedTransport: String? = nil,
         endpoint: String,
         restBaseURL: String? = nil,
         realtimeURL: String? = nil,
@@ -312,6 +423,9 @@ public struct ResolvedASRPlan: Codable, Equatable, Sendable {
         self.asyncModel = asyncModel
         self.transport = transport
         self.stream = stream
+        self.responseStream = responseStream
+        self.supportedTransports = supportedTransports
+        self.resolvedTransport = resolvedTransport
         self.endpoint = endpoint
         self.restBaseURL = restBaseURL
         self.realtimeURL = realtimeURL
@@ -332,7 +446,7 @@ public struct ResolvedASRPlan: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case preset, model, asyncModel, transport, stream, endpoint
+        case preset, model, asyncModel, transport, stream, responseStream, supportedTransports, resolvedTransport, endpoint
         case restBaseURL, realtimeURL, headers, formFields, basic
         case languageHeader, languageHints, prompt, context, asrOptions
         case postStripRegex, silenceSubstrings, supportsContext, batchCodec
@@ -346,6 +460,9 @@ public struct ResolvedASRPlan: Codable, Equatable, Sendable {
         asyncModel = try c.decodeIfPresent(String.self, forKey: .asyncModel)
         transport = try c.decode(String.self, forKey: .transport)
         stream = try c.decodeIfPresent(Bool.self, forKey: .stream) ?? false
+        responseStream = try c.decodeIfPresent(Bool.self, forKey: .responseStream) ?? false
+        supportedTransports = try c.decodeIfPresent([String].self, forKey: .supportedTransports)
+        resolvedTransport = try c.decodeIfPresent(String.self, forKey: .resolvedTransport)
         endpoint = try c.decode(String.self, forKey: .endpoint)
         restBaseURL = try c.decodeIfPresent(String.self, forKey: .restBaseURL)
         realtimeURL = try c.decodeIfPresent(String.self, forKey: .realtimeURL)
@@ -531,6 +648,34 @@ public struct ResolvedLLMPlan: Codable, Equatable, Sendable {
 /// Non-secret runtime snapshot synced from the app to the keyboard extension
 /// only when the Developer Option "Experimental in-keyboard mic (WebKit)" is
 /// enabled. API keys stay strictly in the shared Keychain and are never written here.
+/// Standard per-provider speech transport preference owned by Go `internal/providers`.
+public enum SpeechTransport: String, Codable, CaseIterable, Equatable, Sendable {
+    case automatic = ""
+    case websocket = "websocket"
+    case sse = "sse"
+    case batch = "batch"
+
+    public init(from decoder: Decoder) throws {
+        let raw = (try decoder.singleValueContainer().decode(String.self)).trimmingCharacters(in: .whitespacesAndNewlines)
+        self = Self.normalized(raw)
+    }
+
+    public static func normalized(_ raw: String) -> SpeechTransport {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "", "automatic": return .automatic
+        case "websocket", "realtimeWebSocket": return .websocket
+        case "sse", "httpStream": return .sse
+        case "batch", "httpBatch": return .batch
+        default: return .automatic
+        }
+    }
+
+    /// Non-empty wire value for Go RPCs (`nil` for `.automatic`).
+    public var wireValue: String? {
+        self == .automatic ? nil : rawValue
+    }
+}
+
 public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var speechEngine: String
@@ -559,6 +704,7 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
     public var dictionaryAliases: [DictionaryAliasEntry]
     public var dictionaryNotes: String
     public var liveStreamingEnabled: Bool
+    public var speechTransport: SpeechTransport
     public var speculativeHeadStartEnabled: Bool
     public var predictedOutputsEnabled: Bool
     public var archiveAudio: Bool
@@ -602,6 +748,7 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         dictionaryAliases: [DictionaryAliasEntry] = [],
         dictionaryNotes: String = "",
         liveStreamingEnabled: Bool = true,
+        speechTransport: SpeechTransport = .automatic,
         speculativeHeadStartEnabled: Bool = true,
         predictedOutputsEnabled: Bool = true,
         archiveAudio: Bool = true,
@@ -640,6 +787,7 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         self.dictionaryAliases = dictionaryAliases
         self.dictionaryNotes = dictionaryNotes
         self.liveStreamingEnabled = liveStreamingEnabled
+        self.speechTransport = speechTransport
         self.speculativeHeadStartEnabled = speculativeHeadStartEnabled
         self.predictedOutputsEnabled = predictedOutputsEnabled
         self.archiveAudio = archiveAudio
@@ -650,6 +798,63 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         self.translateSystemPromptEN = translateSystemPromptEN
         self.asrPlan = asrPlan
         self.llmPlan = llmPlan
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, speechEngine, speechPreset, speechEndpoint, speechModel
+        case speechKeyAccount, speechKeyOptional, speechLanguage
+        case llmPreset, llmBaseURL, llmModel, llmKeyAccount, llmKeyOptional
+        case transcribeCleanup, transcribeStructure, transcribePrompt
+        case transcribeOmitTrailingPeriod, transcribeChineseSpacing
+        case translateCleanup, translateTargetLanguage, translatePrompt
+        case mainLanguage, otherLanguages, dictionaryTerms, dictionaryAliases, dictionaryNotes
+        case liveStreamingEnabled, speechTransport, speechTransportMode
+        case speculativeHeadStartEnabled, predictedOutputsEnabled, archiveAudio, includeDiagnosticsText
+        case transcribeSystemPromptZH, transcribeSystemPromptEN
+        case translateSystemPromptZH, translateSystemPromptEN
+        case asrPlan, llmPlan
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(speechEngine, forKey: .speechEngine)
+        try c.encode(speechPreset, forKey: .speechPreset)
+        try c.encode(speechEndpoint, forKey: .speechEndpoint)
+        try c.encode(speechModel, forKey: .speechModel)
+        try c.encode(speechKeyAccount, forKey: .speechKeyAccount)
+        try c.encode(speechKeyOptional, forKey: .speechKeyOptional)
+        try c.encodeIfPresent(speechLanguage, forKey: .speechLanguage)
+        try c.encode(llmPreset, forKey: .llmPreset)
+        try c.encode(llmBaseURL, forKey: .llmBaseURL)
+        try c.encode(llmModel, forKey: .llmModel)
+        try c.encode(llmKeyAccount, forKey: .llmKeyAccount)
+        try c.encode(llmKeyOptional, forKey: .llmKeyOptional)
+        try c.encode(transcribeCleanup, forKey: .transcribeCleanup)
+        try c.encode(transcribeStructure, forKey: .transcribeStructure)
+        try c.encode(transcribePrompt, forKey: .transcribePrompt)
+        try c.encode(transcribeOmitTrailingPeriod, forKey: .transcribeOmitTrailingPeriod)
+        try c.encode(transcribeChineseSpacing, forKey: .transcribeChineseSpacing)
+        try c.encode(translateCleanup, forKey: .translateCleanup)
+        try c.encode(translateTargetLanguage, forKey: .translateTargetLanguage)
+        try c.encode(translatePrompt, forKey: .translatePrompt)
+        try c.encode(mainLanguage, forKey: .mainLanguage)
+        try c.encode(otherLanguages, forKey: .otherLanguages)
+        try c.encode(dictionaryTerms, forKey: .dictionaryTerms)
+        try c.encode(dictionaryAliases, forKey: .dictionaryAliases)
+        try c.encode(dictionaryNotes, forKey: .dictionaryNotes)
+        try c.encode(liveStreamingEnabled, forKey: .liveStreamingEnabled)
+        try c.encode(speechTransport, forKey: .speechTransport)
+        try c.encode(speculativeHeadStartEnabled, forKey: .speculativeHeadStartEnabled)
+        try c.encode(predictedOutputsEnabled, forKey: .predictedOutputsEnabled)
+        try c.encode(archiveAudio, forKey: .archiveAudio)
+        try c.encode(includeDiagnosticsText, forKey: .includeDiagnosticsText)
+        try c.encode(transcribeSystemPromptZH, forKey: .transcribeSystemPromptZH)
+        try c.encode(transcribeSystemPromptEN, forKey: .transcribeSystemPromptEN)
+        try c.encode(translateSystemPromptZH, forKey: .translateSystemPromptZH)
+        try c.encode(translateSystemPromptEN, forKey: .translateSystemPromptEN)
+        try c.encodeIfPresent(asrPlan, forKey: .asrPlan)
+        try c.encodeIfPresent(llmPlan, forKey: .llmPlan)
     }
 
     public init(from decoder: Decoder) throws {
@@ -681,6 +886,13 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         dictionaryAliases = try c.decodeIfPresent([DictionaryAliasEntry].self, forKey: .dictionaryAliases) ?? []
         dictionaryNotes = try c.decodeIfPresent(String.self, forKey: .dictionaryNotes) ?? ""
         liveStreamingEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveStreamingEnabled) ?? true
+        if let decoded = try c.decodeIfPresent(SpeechTransport.self, forKey: .speechTransport) {
+            speechTransport = decoded
+        } else if let legacy = try c.decodeIfPresent(SpeechTransport.self, forKey: .speechTransportMode) {
+            speechTransport = legacy
+        } else {
+            speechTransport = .automatic
+        }
         speculativeHeadStartEnabled = try c.decodeIfPresent(Bool.self, forKey: .speculativeHeadStartEnabled) ?? true
         predictedOutputsEnabled = try c.decodeIfPresent(Bool.self, forKey: .predictedOutputsEnabled) ?? true
         archiveAudio = try c.decodeIfPresent(Bool.self, forKey: .archiveAudio) ?? true
@@ -866,6 +1078,7 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
     public var residentMB: Double?
     public var peakResidentMB: Double?
     public var thermalState: String?
+    public var breakdown: PerformanceStageBreakdown?
 
     private enum CodingKeys: String, CodingKey {
         case id, date, feature, speech, result, warning, seconds, audioFileName, failedError
@@ -873,6 +1086,7 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
         case totalMs, dspMs, asrMs, llmMs, speechProvider, llmProvider, speechModel, llmModel, errorCategory, memoryMode
         case batteryBeforePct, batteryAfterPct, batteryDeltaPct, batteryCharging
         case residentMB, peakResidentMB, thermalState
+        case breakdown
     }
 
     public init(
@@ -903,7 +1117,8 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
         batteryCharging: Bool? = nil,
         residentMB: Double? = nil,
         peakResidentMB: Double? = nil,
-        thermalState: String? = nil
+        thermalState: String? = nil,
+        breakdown: PerformanceStageBreakdown? = nil
     ) {
         self.id = id
         self.date = date
@@ -933,6 +1148,7 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
         self.residentMB = residentMB
         self.peakResidentMB = peakResidentMB
         self.thermalState = thermalState
+        self.breakdown = breakdown
     }
 
     public init(from decoder: Decoder) throws {
@@ -965,6 +1181,7 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
         residentMB = try c.decodeIfPresent(Double.self, forKey: .residentMB)
         peakResidentMB = try c.decodeIfPresent(Double.self, forKey: .peakResidentMB)
         thermalState = try c.decodeIfPresent(String.self, forKey: .thermalState)
+        breakdown = try c.decodeIfPresent(PerformanceStageBreakdown.self, forKey: .breakdown)
     }
 }
 
@@ -993,6 +1210,34 @@ public struct PendingAutoRecord: Codable, Equatable, Sendable {
     }
 }
 
+/// Persisted in-flight in-keyboard (Route B) processing state so reopening the keyboard
+/// after a dismiss, screen lock, or extension reload immediately shows "Finishing previous…"
+/// until the pipeline finishes or persists a pending result.
+public struct InKeyboardProcessingState: Codable, Equatable, Sendable {
+    public var feature: DictationFeature
+    public var documentID: String?
+    public var startedAt: Date
+    public var rawSpeech: String
+    /// Process ID that initiated this in-keyboard processing run.
+    /// If a different keyboard extension PID reads it after a lock-screen restart,
+    /// the original in-flight task is gone and the stale marker is auto-cleared.
+    public var processID: Int32?
+
+    public init(
+        feature: DictationFeature,
+        documentID: String? = nil,
+        startedAt: Date = Date(),
+        rawSpeech: String = "",
+        processID: Int32? = ProcessInfo.processInfo.processIdentifier
+    ) {
+        self.feature = feature
+        self.documentID = documentID
+        self.startedAt = startedAt
+        self.rawSpeech = rawSpeech
+        self.processID = processID
+    }
+}
+
 /// Persisted result from an in-keyboard dictation that completed while the keyboard
 /// was dismissed, surviving keyboard extension reloads.
 public struct PendingInKeyboardResult: Codable, Equatable, Sendable {
@@ -1005,6 +1250,34 @@ public struct PendingInKeyboardResult: Codable, Equatable, Sendable {
         self.text = text
         self.documentID = documentID
         self.note = note
+        self.createdAt = createdAt
+    }
+}
+
+/// Persisted metadata for a failed in-keyboard (Route B) dictation whose audio is
+/// kept on disk so the keyboard's Retry button works directly in-keyboard even after
+/// extension reloads, without forcing a jump back to the main app.
+public struct RetryableInKeyboardTake: Codable, Equatable, Sendable {
+    public let id: UUID
+    public let feature: DictationFeature
+    public let documentID: String?
+    public let errorMessage: String
+    public let liveTranscript: String
+    public let createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        feature: DictationFeature,
+        documentID: String? = nil,
+        errorMessage: String,
+        liveTranscript: String = "",
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.feature = feature
+        self.documentID = documentID
+        self.errorMessage = errorMessage
+        self.liveTranscript = liveTranscript
         self.createdAt = createdAt
     }
 }
@@ -1055,6 +1328,104 @@ public struct LiveActivityCommand: Codable, Equatable, Sendable {
 }
 
 /// The files and notifications between the keyboard and the app.
+/// Private UI Lab switch selecting how the 248 pt keyboard renders live recording.
+public enum UILabKeyboardRecordingUX: String, Codable, Equatable, Sendable, CaseIterable {
+    case legacy
+    case waveOrb
+    case fullPad
+
+    public init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? "fullPad"
+        switch raw {
+        case "legacy":
+            self = .legacy
+        case "waveOrb", "waveCapsule", "canvas", "ribbon", "liveCaptions":
+            self = .waveOrb
+        case "fullPad":
+            self = .fullPad
+        default:
+            self = .fullPad
+        }
+    }
+}
+
+/// Private UI Lab switch comparing tactile press-down glass against native iOS 26 Liquid Glass.
+public enum UILabKeyboardGlassStyle: String, Codable, Equatable, Sendable, CaseIterable {
+    case tactile
+    case liquidGlass
+}
+
+/// Private UI Lab switch retained for backwards Codable compatibility.
+public enum UILabTranscriptPacing: String, Codable, Equatable, Sendable, CaseIterable {
+    case instant
+    case soft
+}
+
+/// Non-secret private UI Lab experiment switches shared across Main App and Keyboard Extension.
+/// Defaults to `.classic` so standard builds and eval suites keep identical baseline behavior.
+public struct UILabConfig: Codable, Equatable, Sendable {
+    public var keyboardRecordingUX: UILabKeyboardRecordingUX
+    public var glassStyle: UILabKeyboardGlassStyle
+    public var transcriptPacing: UILabTranscriptPacing
+    public var slowPolishSkipEnabled: Bool
+    public var polishFailRepolishEnabled: Bool
+    public var designFoundationV2: Bool
+
+    public init(
+        keyboardRecordingUX: UILabKeyboardRecordingUX = .fullPad,
+        glassStyle: UILabKeyboardGlassStyle = .tactile,
+        transcriptPacing: UILabTranscriptPacing = .instant,
+        slowPolishSkipEnabled: Bool = false,
+        polishFailRepolishEnabled: Bool = true,
+        designFoundationV2: Bool = false
+    ) {
+        self.keyboardRecordingUX = keyboardRecordingUX
+        self.glassStyle = glassStyle
+        self.transcriptPacing = transcriptPacing
+        self.slowPolishSkipEnabled = slowPolishSkipEnabled
+        self.polishFailRepolishEnabled = polishFailRepolishEnabled
+        self.designFoundationV2 = designFoundationV2
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case keyboardRecordingUX
+        case glassStyle
+        case transcriptPacing
+        case slowPolishSkipEnabled
+        case polishFailRepolishEnabled
+        case designFoundationV2
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.keyboardRecordingUX = try container.decodeIfPresent(UILabKeyboardRecordingUX.self, forKey: .keyboardRecordingUX) ?? .fullPad
+        self.glassStyle = try container.decodeIfPresent(UILabKeyboardGlassStyle.self, forKey: .glassStyle) ?? .tactile
+        self.transcriptPacing = try container.decodeIfPresent(UILabTranscriptPacing.self, forKey: .transcriptPacing) ?? .instant
+        self.slowPolishSkipEnabled = try container.decodeIfPresent(Bool.self, forKey: .slowPolishSkipEnabled) ?? false
+        self.polishFailRepolishEnabled = try container.decodeIfPresent(Bool.self, forKey: .polishFailRepolishEnabled) ?? true
+        self.designFoundationV2 = try container.decodeIfPresent(Bool.self, forKey: .designFoundationV2) ?? false
+    }
+
+    public static let classic = UILabConfig()
+
+    public static let dreamPreset = UILabConfig(
+        keyboardRecordingUX: .fullPad,
+        glassStyle: .tactile,
+        transcriptPacing: .instant,
+        slowPolishSkipEnabled: true,
+        polishFailRepolishEnabled: true,
+        designFoundationV2: true
+    )
+
+    public var isAnyExperimentActive: Bool {
+        self != .classic
+    }
+
+    public var isAllDreamEnabled: Bool {
+        self == .dreamPreset
+    }
+}
+
 public final class DictationChannel: @unchecked Sendable {
     public enum Signal: String, Sendable {
         case command
@@ -1134,6 +1505,9 @@ public final class DictationChannel: @unchecked Sendable {
     private let ackURL: URL
     private let languageURL: URL
     private let experimentalMicURL: URL
+    private let uiLabURL: URL
+    private let preferredAudioInputURL: URL
+    private let audioInputPreferencesURL: URL
     private let diagEnabledURL: URL
     private let keyboardDiagURL: URL
     /// Shared SQLite3 WAL diagnostics database used by both Main App and Keyboard Extension.
@@ -1147,6 +1521,9 @@ public final class DictationChannel: @unchecked Sendable {
     private let pendingHistoryURL: URL
     private let pendingHistoryAudioDir: URL
     private let pendingInKeyboardResultURL: URL
+    private let inKeyboardProcessingURL: URL
+    private let retryableInKeyboardURL: URL
+    private let retryableInKeyboardAudioURL: URL
     private let interruptedInKeyboardURL: URL
     private let interruptedInKeyboardAudioURL: URL
     private let activeSpoolMetaURL: URL
@@ -1167,6 +1544,9 @@ public final class DictationChannel: @unchecked Sendable {
         ackURL = directory.appendingPathComponent("ack.json")
         languageURL = directory.appendingPathComponent("language.json")
         experimentalMicURL = directory.appendingPathComponent("experimental_mic.json")
+        uiLabURL = directory.appendingPathComponent("ui_lab.json")
+        preferredAudioInputURL = directory.appendingPathComponent("preferred_audio_input.json")
+        audioInputPreferencesURL = directory.appendingPathComponent("audio_input_preferences.json")
         diagEnabledURL = directory.appendingPathComponent("diag_enabled.json")
         keyboardDiagURL = directory.appendingPathComponent("keyboard_diag.json")
         diagnosticsDatabaseURL = directory.appendingPathComponent("diagnostics.sqlite")
@@ -1178,6 +1558,9 @@ public final class DictationChannel: @unchecked Sendable {
         pendingHistoryURL = directory.appendingPathComponent("pending_history.json")
         pendingHistoryAudioDir = directory.appendingPathComponent("pending_history_audio", isDirectory: true)
         pendingInKeyboardResultURL = directory.appendingPathComponent("pending_in_keyboard_result.json")
+        inKeyboardProcessingURL = directory.appendingPathComponent("in_keyboard_processing.json")
+        retryableInKeyboardURL = directory.appendingPathComponent("retryable_in_keyboard.json")
+        retryableInKeyboardAudioURL = directory.appendingPathComponent("retryable_in_keyboard.pcm")
         interruptedInKeyboardURL = directory.appendingPathComponent("interrupted_in_keyboard.json")
         interruptedInKeyboardAudioURL = directory.appendingPathComponent("interrupted_in_keyboard.pcm")
         activeSpoolMetaURL = directory.appendingPathComponent("kb_active_spool.json")
@@ -1299,6 +1682,65 @@ public final class DictationChannel: @unchecked Sendable {
     /// Reads the app's UI language preference, or "" when unset.
     public func language() -> String {
         read(LanguagePreference.self, from: languageURL)?.language ?? ""
+    }
+
+    /// Stores private UI Lab experiment switches shared between Main App and Keyboard Extension.
+    public func setUILabConfig(_ config: UILabConfig) throws {
+        try write(config, to: uiLabURL)
+        post(.state)
+    }
+
+    /// Reads private UI Lab experiment switches, defaulting to `.classic` when unset.
+    public func uiLabConfig() -> UILabConfig {
+        read(UILabConfig.self, from: uiLabURL) ?? .classic
+    }
+
+    /// Stores the user's explicit preferred microphone input across Main App and Keyboard Extension.
+    /// Passing `nil` clears the override and returns to Automatic routing.
+    public func setPreferredAudioInput(_ pref: PreferredAudioInput?) throws {
+        if let pref {
+            try write(pref, to: preferredAudioInputURL)
+        } else if FileManager.default.fileExists(atPath: preferredAudioInputURL.path) {
+            try FileManager.default.removeItem(at: preferredAudioInputURL)
+        }
+        post(.state)
+    }
+
+    /// Reads the persisted explicit preferred microphone input, or `nil` when Automatic.
+    public func preferredAudioInput() -> PreferredAudioInput? {
+        read(PreferredAudioInput.self, from: preferredAudioInputURL)
+    }
+
+    /// Reads Strategy A per-external-device microphone overrides.
+    public func audioInputPreferences() -> AudioInputRoutePreferences {
+        read(AudioInputRoutePreferences.self, from: audioInputPreferencesURL) ?? AudioInputRoutePreferences()
+    }
+
+    /// Saves or clears a microphone override strictly for the current external-device context.
+    /// When no external device is connected, only clears the legacy global file if `nil`.
+    public func setPreferredAudioInput(_ pref: PreferredAudioInput?, for availableInputs: [AudioInputOption]) throws {
+        var prefs = audioInputPreferences()
+        prefs.set(pref, for: availableInputs)
+        if prefs.overrides.isEmpty {
+            if FileManager.default.fileExists(atPath: audioInputPreferencesURL.path) {
+                try FileManager.default.removeItem(at: audioInputPreferencesURL)
+            }
+        } else {
+            try write(prefs, to: audioInputPreferencesURL)
+        }
+        // Clear legacy global override whenever Strategy A writes an explicit context entry
+        // so leaving Tesla to connect AirPods never falls back to a stale global lock.
+        if FileManager.default.fileExists(atPath: preferredAudioInputURL.path) {
+            try? FileManager.default.removeItem(at: preferredAudioInputURL)
+        }
+        post(.state)
+    }
+
+    /// Resolves the effective microphone preference for `availableInputs`.
+    /// Returns `nil` (Automatic) when no external device is connected or when the current
+    /// external-device context has no saved override.
+    public func resolvedPreferredAudioInput(for availableInputs: [AudioInputOption]) -> PreferredAudioInput? {
+        audioInputPreferences().resolve(for: availableInputs)
     }
 
     /// Stores the non-secret Developer Option config for optional experimental
@@ -1578,6 +2020,60 @@ public final class DictationChannel: @unchecked Sendable {
     /// keyboard extension process termination and auto-inserts/recovers on reopen.
     public func savePendingInKeyboardResult(_ result: PendingInKeyboardResult) {
         try? write(result, to: pendingInKeyboardResultURL)
+        post(.state)
+    }
+
+    /// Persists an active in-keyboard processing state so reopening the keyboard displays
+    /// "Finishing previous…" instead of appearing idle while waiting on ASR/LLM.
+    public func saveInKeyboardProcessing(_ state: InKeyboardProcessingState) {
+        try? write(state, to: inKeyboardProcessingURL)
+    }
+
+    /// Reads a persisted in-keyboard processing state, deleting it when expired or
+    /// when written by a prior keyboard extension process that is no longer alive.
+    public func peekInKeyboardProcessing(
+        maxAge: TimeInterval = 180,
+        now: Date = Date(),
+        currentProcessID: Int32 = ProcessInfo.processInfo.processIdentifier
+    ) -> InKeyboardProcessingState? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: inKeyboardProcessingURL),
+              let state = try? decoder.decode(InKeyboardProcessingState.self, from: data) else {
+            return nil
+        }
+        if let pid = state.processID, pid != currentProcessID {
+            try? FileManager.default.removeItem(at: inKeyboardProcessingURL)
+            return nil
+        }
+        guard now.timeIntervalSince(state.startedAt) <= maxAge else {
+            try? FileManager.default.removeItem(at: inKeyboardProcessingURL)
+            return nil
+        }
+        return state
+    }
+
+    /// Clears any persisted in-keyboard processing state.
+    public func clearInKeyboardProcessing() {
+        lock.lock()
+        defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: inKeyboardProcessingURL)
+    }
+
+    /// Reads a persisted pending in-keyboard result WITHOUT deleting it while fresh.
+    /// Removes the file only when expired (> `maxAge`).
+    public func peekPendingInKeyboardResult(maxAge: TimeInterval = 24 * 60 * 60, now: Date = Date()) -> PendingInKeyboardResult? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: pendingInKeyboardResultURL),
+              let pending = try? decoder.decode(PendingInKeyboardResult.self, from: data) else {
+            return nil
+        }
+        guard now.timeIntervalSince(pending.createdAt) <= maxAge else {
+            try? FileManager.default.removeItem(at: pendingInKeyboardResultURL)
+            return nil
+        }
+        return pending
     }
 
     /// Consumes a fresh persisted in-keyboard result if within `maxAge`.
@@ -1600,6 +2096,65 @@ public final class DictationChannel: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         try? FileManager.default.removeItem(at: pendingInKeyboardResultURL)
+    }
+
+    /// Persists a failed in-keyboard (Route B) take and its 16 kHz mono PCM16 audio
+    /// so the keyboard's Retry button can re-run transcription directly in-keyboard
+    /// even across extension reloads.
+    public func saveRetryableInKeyboardTake(_ take: RetryableInKeyboardTake, pcm16: Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        if !directoryCreated {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            directoryCreated = true
+        }
+        #if os(iOS)
+        let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        #else
+        let options: Data.WritingOptions = .atomic
+        #endif
+        if !pcm16.isEmpty {
+            try? pcm16.write(to: retryableInKeyboardAudioURL, options: options)
+        } else {
+            try? FileManager.default.removeItem(at: retryableInKeyboardAudioURL)
+        }
+        if let data = try? encoder.encode(take) {
+            try? data.write(to: retryableInKeyboardURL, options: options)
+        }
+    }
+
+    /// Reads a persisted failed in-keyboard take and its PCM16 audio without deleting it
+    /// while fresh. Removes the files only if expired (> `maxAge`).
+    public func peekRetryableInKeyboardTake(
+        maxAge: TimeInterval = 24 * 60 * 60,
+        now: Date = Date()
+    ) -> (take: RetryableInKeyboardTake, pcm16: Data)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: retryableInKeyboardURL),
+              let take = try? decoder.decode(RetryableInKeyboardTake.self, from: data) else {
+            return nil
+        }
+        guard now.timeIntervalSince(take.createdAt) <= maxAge else {
+            try? FileManager.default.removeItem(at: retryableInKeyboardURL)
+            try? FileManager.default.removeItem(at: retryableInKeyboardAudioURL)
+            return nil
+        }
+        let pcm = (try? Data(contentsOf: retryableInKeyboardAudioURL)) ?? Data()
+        guard !pcm.isEmpty else {
+            try? FileManager.default.removeItem(at: retryableInKeyboardURL)
+            try? FileManager.default.removeItem(at: retryableInKeyboardAudioURL)
+            return nil
+        }
+        return (take: take, pcm16: pcm)
+    }
+
+    /// Clears any persisted retryable in-keyboard take and its audio.
+    public func clearRetryableInKeyboardTake() {
+        lock.lock()
+        defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: retryableInKeyboardURL)
+        try? FileManager.default.removeItem(at: retryableInKeyboardAudioURL)
     }
 
     /// Persists an in-keyboard recording interrupted by keyboard dismiss along with

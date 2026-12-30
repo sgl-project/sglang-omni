@@ -21,7 +21,10 @@ public enum ProviderModelDiscovery {
         public let id: String
         public let capability: DiscoveredModelCapability
 
-        public init(id: String, capability: DiscoveredModelCapability) {
+        public init(
+            id: String,
+            capability: DiscoveredModelCapability
+        ) {
             self.id = id
             self.capability = capability
         }
@@ -325,6 +328,10 @@ public enum ProviderModelDiscovery {
             let output_modalities: [String]?
             let modality: String?
         }
+        struct Capabilities: Decodable {
+            let transcribe: Bool?
+            let audio_transcription: Bool?
+        }
         struct ModelItem: Decodable {
             let id: String?
             let name: String?
@@ -332,6 +339,7 @@ public enum ProviderModelDiscovery {
             let sub_type: String?
             let architecture: Architecture?
             let supportedGenerationMethods: [String]?
+            let capabilities: Capabilities?
         }
         struct Envelope: Decodable {
             let data: [ModelItem]?
@@ -401,7 +409,12 @@ public enum ProviderModelDiscovery {
                 return .other
             }
 
-            // 4. Never guess capabilities from model ID strings.
+            // 4. OpenAI-compatible capabilities object (e.g. transcribe / audio_transcription)
+            if let caps = item.capabilities, (caps.transcribe == true || caps.audio_transcription == true) {
+                return .speech
+            }
+
+            // 5. Never guess capabilities from model ID strings.
             return .unclassified
         }
 
@@ -413,7 +426,10 @@ public enum ProviderModelDiscovery {
                 let rawID = item.id ?? item.name ?? ""
                 let id = stripModelsPrefix(rawID)
                 guard !id.isEmpty, seen.insert(id).inserted else { continue }
-                out.append(DiscoveredModelInfo(id: id, capability: classify(item)))
+                out.append(DiscoveredModelInfo(
+                    id: id,
+                    capability: classify(item)
+                ))
                 if out.count >= maxDiscoveredModels { break }
             }
         }

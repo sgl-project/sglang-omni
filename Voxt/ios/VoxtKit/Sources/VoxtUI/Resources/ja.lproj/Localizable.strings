@@ -112,7 +112,6 @@
 "Also available in your providers" = "接続済みプロバイダーのその他のモデル";
 "Also use this OpenAI key for speech recognition" = "この OpenAI キーを音声認識にも使う";
 "An export is already running." = "エクスポートを実行中です。";
-"ANE compile" = "ANE コンパイル";
 "Anonymize personal info" = "個人情報を匿名化";
 "Another app is using the microphone, such as a call. Try again when it ends." = "通話などで別のアプリがマイクを使用しています。終了してからもう一度お試しください。";
 "Another download is in progress" = "別のダウンロードが進行中です";
@@ -144,7 +143,6 @@
 "Ask my recent voice memory in Voxt" = "Voxt で最近の音声メモリに質問";
 "Ask Recent Voxt Voice Memory" = "最近の Voxt 音声メモリに質問";
 "Ask Siri directly" = "Siri にそのまま話しかける";
-"Audio DSP" = "音声 DSP";
 "Audio recording" = "録音音声";
 "Audio recordings" = "音声録音";
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "音声区間がオンデバイスモデルの処理上限を超えました。短い録音かリモート音声認識モデルをお試しください。";
@@ -156,15 +154,11 @@
 "Auto-send failed for %d connector(s)." = "%d 件のコネクタへの自動送信に失敗しました。";
 "Auto-space English & numbers" = "英字・数字の前後にスペース";
 "Available" = "利用可能";
-"Avg / P95 latency" = "平均 / P95 遅延";
-"Background Jetsam" = "バックグラウンドメモリ終了";
 "Background mic" = "バックグラウンドマイク";
 "Background mic host" = "バックグラウンド録音ホスト";
 "Background mic ready — switch back to speak" = "バックグラウンドマイク準備完了 — 元のアプリに戻って話せます";
 "Background standby" = "バックグラウンド待機";
 "Base URL, https://…/v1" = "ベース URL、https://…/v1";
-"Battery" = "バッテリー";
-"Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "バッテリー消費は非充電時の実行のみ集計します。詳細データはこの iPhone 内にのみ保存され、診断 ZIP 内の performance_metrics.json に出力されます。";
 "Bearer token" = "Bearer トークン";
 "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "両方を読み込んだままにする：整形を早く開始できますが、メモリ使用量が増え、iOS が Voxt を終了する場合があります。";
 "Brand owners" = "ブランド権利者";
@@ -177,7 +171,6 @@
 "Built-in system prompts" = "組み込みシステムプロンプト";
 "By provider and API" = "プロバイダ / API 別";
 "By scenario" = "用途別";
-"By stage" = "ステージ別";
 "Cancel" = "キャンセル";
 "Cancelled" = "キャンセル済み";
 "Cannot record right in the keyboard" = "キーボード内で直接録音できません";
@@ -415,7 +408,6 @@
 "Extended" = "拡張";
 "Failed to load" = "読み込みに失敗しました";
 "failed to load" = "読み込みに失敗";
-"Failures" = "失敗";
 "Fair" = "やや高温";
 "Fast" = "高速";
 "Fast streaming" = "リアルタイム";
@@ -546,7 +538,6 @@
 "Last 30 min" = "直近 30 分";
 "Last 5 min" = "直近 5 分";
 "Last ANE run" = "前回の ANE 実行";
-"Latency" = "遅延";
 "Latency, error rates, memory, and battery impact" = "遅延・エラー率・メモリ・バッテリー消費";
 "Later" = "あとで";
 "Latest" = "最新";
@@ -595,10 +586,8 @@
 "Memory mode, download source, and run history" = "メモリ設定、ダウンロード元、実行履歴";
 "Memory strategy (1 model)" = "メモリ戦略（1モデル）";
 "Memory strategy (2 models)" = "メモリ戦略（2モデル）";
-"Memory warning" = "メモリ警告";
 "Merged with existing items; nothing on this iPhone is erased." = "既存の項目と統合されます。この iPhone 上のデータは消去されません。";
 "Merges today's notes into one digest" = "今日の録音を 1 つの要約に統合";
-"Metric" = "指標";
 "Microphone" = "マイク";
 "missing" = "見つかりません";
 "Model" = "モデル";
@@ -613,9 +602,7 @@
 "Model downloads are not available in this build." = "このビルドではモデルのダウンロードを利用できません。";
 "Model ID" = "モデル ID";
 "Model ID (e.g. gpt-4.1-mini)" = "モデル ID（例：gpt-4.1-mini）";
-"Model load" = "モデル読み込み";
 "Model unavailable" = "モデルを利用できません";
-"Model unload" = "モデル解放";
 "Models" = "モデル";
 "Models / Language cleanup" = "モデル / 文章整理";
 "Models / Providers" = "モデル / プロバイダー";
@@ -656,7 +643,6 @@
 "No matching records." = "一致するレコードが見つかりません。";
 "No matching repositories." = "一致するリポジトリが見つかりません。";
 "No matching settings." = "一致する設定がありません。";
-"No runs recorded in this window." = "この期間の記録はありません。";
 "No saved audio in selected items" = "選択した項目に保存済みの音声はありません";
 "No speech model is selected yet." = "音声認識モデルがまだ選択されていません。";
 "No speech models are enabled for this provider yet." = "このプロバイダではまだ音声認識モデルが有効になっていません。";
@@ -1090,8 +1076,7 @@
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "モデルを読み込めませんでした。もう一度お試しください。繰り返し失敗する場合は、モデルをもう一度コピーしてください。";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "モデルがこのバージョンの Voxt に対応していません。古いモデルフォルダを削除してから、このバージョンのモデルをコピーしてください。";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "モデルのコピーが完了していません。もう一度コピーし、完了するまで待ってください。";
-"Thermal states" = "発熱状態";
-"These uncategorized models may not fit your intended use and may or may not work. Using them is at your and your provider's discretion." = "これらの未分類モデルは目的に合わない可能性があり、動作する場合も動作しない場合もあります。利用はあなたとプロバイダーの判断に委ねられます。";
+"These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "これらの未分類モデルは目的に合わない場合があり、動作しないこともあります。モデルの用途を理解したうえでご自身の判断で有効にしてください。";
 "Thinking…" = "思考中…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Voxt でテスト済みのサードパーティ公開モデル。Hugging Face から直接ダウンロードされます。";
 "Third-party trademarks" = "サードパーティの商標";
@@ -1107,7 +1092,6 @@
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "%d 件の文字起こし、要約、保存済み録音をすべて削除します。累計の音声統計は保持されます。";
 "Time range" = "期間";
 "Time saved" = "節約した時間";
-"Time window" = "期間";
 "Timed out waiting for the recording transcript to finish." = "録音の文字起こし完了の待機がタイムアウトしました。";
 "Today" = "今日";
 "Todoist projects" = "Todoist プロジェクト";
@@ -1116,7 +1100,6 @@
 "Too noisy — open Voxt for noise cancel" = "周囲が騒がしいため、Voxt を開いてノイズ軽減を有効にしてください";
 "Total" = "合計";
 "Total runs" = "総実行数";
-"Total utterance" = "発話全体";
 "Trademarks" = "商標について";
 "Transcribe" = "文字起こし";
 "Transcribe system prompt" = "文字起こし用システムプロンプト";
@@ -1150,7 +1133,6 @@
 "Unload RAM now" = "今すぐメモリを解放";
 "Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s." = "録音終了後にすぐ解放します。次回起動時は約0.4〜1秒かかります。";
 "Unloads right after each dictation to save memory; next dictation warms up briefly." = "録音終了ごとに解放してメモリを節約します。次回は短時間ウォームアップします。";
-"Unplugged battery drain" = "非充電時バッテリー消費";
 "Unsupported" = "非対応";
 "Unsupported language model API: %@" = "未対応の言語モデル API：%@";
 "Unsupported language model auth: %@" = "未対応の言語モデル認証方式: %@";
@@ -1222,9 +1204,83 @@
 "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "現在の音声認識サービス（%@）はキーボード内での直接録音に対応していません。有効にするには、対応するリモート音声認識サービスに切り替えてください。";
 "Your existing custom endpoint for a saved API key stays protected and will not be overwritten." = "保存済み API キーの既存のカスタムエンドポイントは保護され、上書きされません。";
 "Your language model stayed as-is because the Mac used a sign-in model." = "Mac がサインイン型モデルを使用していたため、言語モデル設定はそのまま維持されました。";
-"Your provider did not declare what %@ is for. It may not fit your intended use and may or may not work. Using it is at your and your provider's discretion." = "プロバイダーは %@ の用途を明示していません。目的に合わない可能性があり、動作する場合も動作しない場合もあります。利用はあなたとプロバイダーの判断に委ねられます。";
+"Your provider did not declare what %@ is for. It may not fit what you need and might not work here. Enable it only if you know what it does." = "プロバイダは %@ の用途を明示していません。目的に合わない場合があり、動作しないこともあります。用途を理解したうえでご自身の判断で有効にしてください。";
 "Your rules" = "カスタムルール";
 "Your speech recognition setting stayed as-is because the Mac used an on-device model." = "Mac がオンデバイスモデルを使用していたため、音声認識設定はそのまま維持されました。";
 "Your transcripts appear here." = "文字起こし結果がここに表示されます。";
 "Your voice snapshot" = "音声スナップショット";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "「あーカレンさん、えっと 4B の暖房が火曜日から動かなくなってて、うーん、今週だれか見に来てもらえますか？ありがとう」";
+
+"%d cold loads" = "コールドロード %d 回";
+"100Hz high-pass + gain norm (Swift)" = "100Hz ハイパス + 音量正規化（Swift ローカル）";
+"Acoustic encode" = "音響エンコード";
+"Avg" = "平均";
+"Choose time range and privacy options before exporting" = "書き出し前に期間と匿名化設定を選択";
+"Cold load" = "コールドロード";
+"Cold loads" = "コールドロード回数";
+"Decode" = "デコード";
+"Encode" = "エンコード";
+"First token" = "初トークン";
+"Full P50 to P99 metrics and raw per-run breakdowns stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "P50〜P99 の全指標と各回の生データは iPhone 内にのみ保存され、診断 ZIP 内の performance_metrics.json として書き出されます。";
+"Go to export settings" = "書き出し設定へ";
+"Load model" = "モデル読込";
+"On-device (%d)" = "端末内 (%d 回)";
+"Prefill" = "プリフィル";
+"RNNoise denoise (Go local)" = "RNNoise ノイズ除去（Go ローカル）";
+"Receive" = "受信";
+"Remote (%d)" = "リモート (%d 回)";
+"Reused" = "再利用";
+"Server wait" = "サーバー推論";
+"Slow P95" = "遅い側 P95";
+"Stage breakdown" = "ステージ別時間";
+"Stream" = "ストリーム";
+"Swap load" = "入替読込";
+"Thermal warning" = "発熱警告";
+"Typical / Slow tail" = "典型 / 遅い側";
+"Typical P50" = "典型 P50";
+"Upload" = "アップロード";
+"Warm" = "常駐中";
+
+"Runs in Voxt app instead of inside the keyboard" = "キーボード内ではなく Voxt アプリで動作";
+"Switch anyway" = "切り替える";
+"Use on-device speech in Voxt app?" = "Voxt アプリで端末内音声を使いますか？";
+"iOS limits on-device speech to the Voxt app. Switching pauses in-keyboard recording and resumes it automatically if you switch back to a cloud speech model." = "iOS の制限により、端末内音声は Voxt アプリ内でのみ動作します。切り替えるとキーボード内録音は一時停止し、クラウド音声モデルに戻すと自動再開します。";
+
+"Recognition mode" = "認識方式";
+"Automatic" = "自動";
+"Live while speaking" = "話しながら認識";
+"Stream after stopping" = "停止後にストリーム受信";
+"Single response after stopping" = "停止後に一括受信";
+
+"Change recognition mode?" = "認識モードを変更しますか？";
+"Change mode" = "変更する";
+"Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur." = "実際の対応状況、遅延、安定性はプロバイダに依存します。モードを変更しても期待どおりの結果にならない場合があり、クライアント側で制御できる範囲には限りがあります。問題が発生した場合はプロバイダのドキュメントまたはサポートをご確認ください。";
+
+"Automatic (%@)" = "自動（%@）";
+"Uses live recognition when available, otherwise uploads after stopping." = "対応時はリアルタイム認識し、非対応時は録音後に送信します。";
+"Uploads once after stopping by default." = "既定では録音後に一括送信します。";
+"Recognizes as you speak for the lowest delay." = "話しながら認識し、停止後の遅延を最小にします。";
+"Streams text back after you stop speaking." = "録音後に送信し、文字を順次返します。";
+"Returns the full text once after you stop speaking." = "録音後に一括送信し、全文をまとめて返します。";
+"Personal dictionary" = "個人辞書";
+
+"Design foundation" = "デザイン基盤";
+"Design foundation V2" = "デザイン基盤 V2";
+"Enable all Track 2 experiments" = "Track 2 の実験機能をすべて有効化";
+"Enables tabular digits, frameless icons, calibrated semantic red, high-contrast dark capsules, collision-safe top bar layout, and pure status recording pills." = "等幅数字、枠なしアイコン、調整済みセマンティックレッド、高コントラストなダークカプセル、重なりを防ぐ上部バー、状態表示のみの録音ピルを有効にします。";
+"Keyboard recording" = "キーボード録音体験";
+"Original" = "オリジナル";
+"Polishing & recovery" = "整形と復旧";
+"Private testing" = "プライベートテスト";
+"Reset to defaults" = "初期値に戻す";
+"Slow polish raw shortcut" = "整形遅延時に原文ショートカット";
+"Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "切り替えはこのアプリと Voxt キーボードに即座に反映されます。プライベートテスト版のみで利用できます。";
+"UI Lab" = "UI Lab";
+"Wave orb" = "ウェーブ球";
+"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled." = "整形が 2.5 秒を超えると原文をそのまま使うボタンを表示します。失敗後の再整形は常に有効です。";
+
+"Full-pad glass" = "全面ガラス";
+"Glass style" = "ガラスの質感";
+"Tactile press" = "押し込みガラス";
+"Liquid Glass" = "Liquid Glass";
+"Compare the tactile press-down glass with native iOS 26 Liquid Glass across both streaming and non-streaming recording." = "ストリーミングと非ストリーミングの両方で、押し込みガラスと iOS 26 の Liquid Glass を比較できます。";

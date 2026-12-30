@@ -60,9 +60,18 @@ public protocol InKeyboardVoiceBackend: AnyObject {
     /// Optional callback invoked when ASR finishes before LLM cleanup starts, enabling "Use raw text".
     func setRawSpeechHandler(_ handler: (@MainActor (String) -> Void)?)
 
+    /// Optional callback invoked when LLM polish fails/degrades and raw ASR text is returned instead.
+    func setPolishDegradedHandler(_ handler: (@MainActor (String) -> Void)?)
+
     /// Cancels in-flight LLM cleanup and immediately delivers the raw ASR transcript (returns true if handled).
     @discardableResult
     func useRawNow() -> Bool
+
+    /// Re-runs LLM polish on raw ASR text after polish failure without overwriting already-typed text.
+    func repolishRawText(
+        _ rawText: String,
+        onComplete: @escaping @MainActor (Result<String, Error>) -> Void
+    ) -> Bool
 
     /// Optional callback reporting the active microphone label once capture starts.
     func setInputDeviceHandler(_ handler: (@MainActor (String?) -> Void)?)
@@ -91,15 +100,42 @@ public protocol InKeyboardVoiceBackend: AnyObject {
     /// so resuming stays on the fast realtime streaming path instead of re-uploading
     /// multi-megabyte WAV audio.
     func prependPrefixTranscript(_ text: String)
+
+    /// Returns currently available microphone inputs for live route selection.
+    func availableAudioInputs() -> [AudioInputOption]
+
+    /// Observes live route plug/unplug changes and delivers the updated input list.
+    func setAvailableInputsHandler(_ handler: (@MainActor ([AudioInputOption]) -> Void)?)
+
+    /// Hot-switches microphone input (`nil` = Automatic) without interrupting active capture when possible.
+    func switchAudioInput(
+        to option: AudioInputOption?,
+        completion: @escaping @MainActor (Result<String?, Error>) -> Void
+    )
 }
 
 public extension InKeyboardVoiceBackend {
+    func availableAudioInputs() -> [AudioInputOption] { [] }
+    func setAvailableInputsHandler(_ handler: (@MainActor ([AudioInputOption]) -> Void)?) {}
+    func switchAudioInput(
+        to option: AudioInputOption?,
+        completion: @escaping @MainActor (Result<String?, Error>) -> Void
+    ) {
+        completion(.success(option?.name))
+    }
     func setAvailabilityChangeHandler(_ handler: (@MainActor () -> Void)?) {}
     func prewarmIfNeeded() {}
     func setPartialHandler(_ handler: (@MainActor (String) -> Void)?) {}
     func setRawSpeechHandler(_ handler: (@MainActor (String) -> Void)?) {}
+    func setPolishDegradedHandler(_ handler: (@MainActor (String) -> Void)?) {}
     @discardableResult
     func useRawNow() -> Bool { false }
+    func repolishRawText(
+        _ rawText: String,
+        onComplete: @escaping @MainActor (Result<String, Error>) -> Void
+    ) -> Bool {
+        false
+    }
     func setInputDeviceHandler(_ handler: (@MainActor (String?) -> Void)?) {}
     func setStartedHandler(_ handler: (@MainActor () -> Void)?) {}
     func setNoisyEnvironmentHandler(_ handler: (@MainActor () -> Void)?) {}

@@ -169,7 +169,15 @@ public struct VoxtSettingRow: View {
     public var body: some View {
         HStack(spacing: VoxtSpacing.sp3) {
             if let symbol {
-                VoxtIconBadge(symbol)
+                if theme.foundationV2 {
+                    Image(systemName: symbol)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                        .frame(width: 24, alignment: .center)
+                        .accessibilityHidden(true)
+                } else {
+                    VoxtIconBadge(symbol)
+                }
             }
 
             VStack(alignment: .leading, spacing: 2) {
@@ -193,7 +201,7 @@ public struct VoxtSettingRow: View {
                         VoxtStatusDot(active: statusActive)
                     }
                     Text(value)
-                        .font(.system(size: 13.5, weight: .regular))
+                        .font(theme.foundationV2 ? .system(size: 13.5, weight: .regular).monospacedDigit() : .system(size: 13.5, weight: .regular))
                         .foregroundStyle(theme.colors.textSecondary.color)
                         .lineLimit(valueLineLimit)
                         .multilineTextAlignment(.trailing)
@@ -265,7 +273,7 @@ public struct VoxtStepRow: View {
     public var body: some View {
         HStack(alignment: .top, spacing: VoxtSpacing.sp3) {
             Text("\(step)")
-                .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                .font(.system(size: 12, weight: .semibold, design: theme.foundationV2 ? .default : .rounded).monospacedDigit())
                 .foregroundStyle(theme.colors.onInk.color)
                 .frame(width: 22, height: 22)
                 .background(Circle().fill(theme.colors.ink.color))
@@ -340,8 +348,8 @@ public struct VoxtEmptyState<Action: View>: View {
                 .foregroundStyle(theme.colors.textMuted.color)
                 .accessibilityHidden(true)
             Text(title)
-                .voxtText(.callout)
-                .foregroundStyle(theme.colors.textSecondary.color)
+                .voxtText(theme.foundationV2 ? .cardTitle : .callout)
+                .foregroundStyle(theme.foundationV2 ? theme.colors.textPrimary.color : theme.colors.textSecondary.color)
                 .multilineTextAlignment(.center)
             if let message, !message.isEmpty {
                 Text(message)

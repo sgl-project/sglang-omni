@@ -112,7 +112,6 @@
 "Also available in your providers" = "También disponible en tus proveedores";
 "Also use this OpenAI key for speech recognition" = "Usar también esta clave de OpenAI para el reconocimiento de voz";
 "An export is already running." = "Ya hay una exportación en curso.";
-"ANE compile" = "Compilación ANE";
 "Anonymize personal info" = "Anonimizar datos personales";
 "Another app is using the microphone, such as a call. Try again when it ends." = "Otra app está usando el micrófono, por ejemplo, en una llamada. Vuelve a intentarlo cuando termine.";
 "Another download is in progress" = "Hay otra descarga en curso";
@@ -144,7 +143,6 @@
 "Ask my recent voice memory in Voxt" = "Preguntar a mi memoria de voz reciente en Voxt";
 "Ask Recent Voxt Voice Memory" = "Preguntar a la memoria reciente de Voxt";
 "Ask Siri directly" = "Pídeselo directamente a Siri";
-"Audio DSP" = "DSP de audio";
 "Audio recording" = "Grabación de audio";
 "Audio recordings" = "Grabaciones de audio";
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "El segmento de audio superó el límite del modelo local. Prueba con un clip más corto o un modelo remoto.";
@@ -156,15 +154,11 @@
 "Auto-send failed for %d connector(s)." = "Error al enviar automáticamente a %d conector(es).";
 "Auto-space English & numbers" = "Espacios alrededor de inglés y números";
 "Available" = "Disponible";
-"Avg / P95 latency" = "Latencia media / P95";
-"Background Jetsam" = "Cierre por memoria en segundo plano";
 "Background mic" = "Micrófono en segundo plano";
 "Background mic host" = "Background mic host";
 "Background mic ready — switch back to speak" = "Micrófono en segundo plano listo — vuelve a la app para hablar";
 "Background standby" = "Espera en segundo plano";
 "Base URL, https://…/v1" = "URL base, https://…/v1";
-"Battery" = "Batería";
-"Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "El gasto de batería solo cuenta ejecuciones sin cargar. Los datos se quedan en este iPhone y se exportan en el ZIP como performance_metrics.json.";
 "Bearer token" = "Token Bearer";
 "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "Ambos cargados: la corrección empieza antes, pero consumen más memoria e iOS puede cerrar Voxt.";
 "Brand owners" = "Titulares de marcas";
@@ -177,7 +171,6 @@
 "Built-in system prompts" = "Indicaciones del sistema integradas";
 "By provider and API" = "Por proveedor y API";
 "By scenario" = "Por escenario";
-"By stage" = "Por etapa";
 "Cancel" = "Cancelar";
 "Cancelled" = "Cancelado";
 "Cannot record right in the keyboard" = "No se puede grabar directo en el teclado";
@@ -415,7 +408,6 @@
 "Extended" = "Ampliado";
 "Failed to load" = "Error al cargar";
 "failed to load" = "error al cargar";
-"Failures" = "Fallos";
 "Fair" = "Templado";
 "Fast" = "Rápido";
 "Fast streaming" = "Tiempo real";
@@ -546,7 +538,6 @@
 "Last 30 min" = "Últimos 30 min";
 "Last 5 min" = "Últimos 5 min";
 "Last ANE run" = "Última ejecución ANE";
-"Latency" = "Latencia";
 "Latency, error rates, memory, and battery impact" = "Latencia, errores, memoria y batería";
 "Later" = "Más tarde";
 "Latest" = "Reciente";
@@ -595,10 +586,8 @@
 "Memory mode, download source, and run history" = "Memoria, origen e historial";
 "Memory strategy (1 model)" = "Memory strategy (1 model)";
 "Memory strategy (2 models)" = "Memory strategy (2 models)";
-"Memory warning" = "Aviso de memoria";
 "Merged with existing items; nothing on this iPhone is erased." = "Se combina con los elementos existentes; no se borra nada de este iPhone.";
 "Merges today's notes into one digest" = "Combina las notas de hoy en un resumen";
-"Metric" = "Métrica";
 "Microphone" = "Micrófono";
 "missing" = "falta";
 "Model" = "Modelo";
@@ -613,9 +602,7 @@
 "Model downloads are not available in this build." = "Las descargas de modelos no están disponibles en esta compilación.";
 "Model ID" = "ID de modelo";
 "Model ID (e.g. gpt-4.1-mini)" = "ID de modelo (p. ej., gpt-4.1-mini)";
-"Model load" = "Carga de modelo";
 "Model unavailable" = "Modelo no disponible";
-"Model unload" = "Descarga de modelo";
 "Models" = "Modelos";
 "Models / Language cleanup" = "Models / Language cleanup";
 "Models / Providers" = "Models / Providers";
@@ -656,7 +643,6 @@
 "No matching records." = "No hay registros coincidentes.";
 "No matching repositories." = "No hay repositorios coincidentes.";
 "No matching settings." = "No hay ajustes que coincidan.";
-"No runs recorded in this window." = "No hay ejecuciones en este periodo.";
 "No saved audio in selected items" = "Ningún elemento seleccionado tiene audio guardado";
 "No speech model is selected yet." = "Aún no se eligió un modelo de voz.";
 "No speech models are enabled for this provider yet." = "Todavía no hay modelos de voz habilitados para este proveedor.";
@@ -1090,8 +1076,7 @@
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "No se pudieron cargar los modelos. Vuelve a intentarlo; si sigue fallando, vuelve a copiarlos.";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "Los modelos no corresponden a esta versión de Voxt. Elimina las carpetas de los modelos antiguos y copia los modelos de esta versión.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "Los modelos no se copiaron por completo. Vuelve a copiarlos y espera a que termine la copia.";
-"Thermal states" = "Estados térmicos";
-"These uncategorized models may not fit your intended use and may or may not work. Using them is at your and your provider's discretion." = "Estos modelos sin categoría pueden no ser adecuados para tu uso previsto y pueden funcionar o no funcionar. Su uso queda a criterio tuyo y de tu proveedor.";
+"These uncategorized models may not fit what you need and might not work here. Enable them only if you know what they do." = "Estos modelos sin categoría pueden no ajustarse a lo que necesitas y podrían no funcionar aquí. Actívalos solo si sabes para qué sirven.";
 "Thinking…" = "Pensando…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Modelos abiertos de terceros probados con Voxt, descargados directamente desde Hugging Face.";
 "Third-party trademarks" = "Marcas de terceros";
@@ -1107,7 +1092,6 @@
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "Se eliminarán las %d transcripciones, resúmenes y grabaciones guardadas. Se conservarán tus estadísticas acumuladas.";
 "Time range" = "Intervalo de tiempo";
 "Time saved" = "Tiempo ahorrado";
-"Time window" = "Ventana de tiempo";
 "Timed out waiting for the recording transcript to finish." = "Se agotó el tiempo de espera de la transcripción.";
 "Today" = "Hoy";
 "Todoist projects" = "Proyectos de Todoist";
@@ -1116,7 +1100,6 @@
 "Too noisy — open Voxt for noise cancel" = "Demasiado ruido — abre Voxt para reducir el ruido";
 "Total" = "Total";
 "Total runs" = "Total de ejecuciones";
-"Total utterance" = "Intervención total";
 "Trademarks" = "Marcas comerciales";
 "Transcribe" = "Transcribir";
 "Transcribe system prompt" = "Indicación del sistema para transcribir";
@@ -1150,7 +1133,6 @@
 "Unload RAM now" = "Liberar RAM ahora";
 "Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s." = "Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s.";
 "Unloads right after each dictation to save memory; next dictation warms up briefly." = "Unloads right after each dictation to save memory; next dictation warms up briefly.";
-"Unplugged battery drain" = "Gasto de batería sin cargar";
 "Unsupported" = "No compatible";
 "Unsupported language model API: %@" = "API de modelo de idioma no compatible: %@";
 "Unsupported language model auth: %@" = "Autenticación de modelo de idioma no compatible: %@";
@@ -1222,9 +1204,83 @@
 "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "Tu servicio de voz actual (%@) no admite la grabación directa en el teclado. Cambia a un servicio de voz remoto compatible para activarla.";
 "Your existing custom endpoint for a saved API key stays protected and will not be overwritten." = "Tu dirección personalizada para una clave API ya guardada queda protegida y no se sobrescribirá.";
 "Your language model stayed as-is because the Mac used a sign-in model." = "Tu modelo de lenguaje no cambió porque el Mac usaba un modelo con inicio de sesión.";
-"Your provider did not declare what %@ is for. It may not fit your intended use and may or may not work. Using it is at your and your provider's discretion." = "Tu proveedor no declaró para qué sirve %@. Puede no ser adecuado para tu uso previsto y puede funcionar o no funcionar. Su uso queda a criterio tuyo y de tu proveedor.";
+"Your provider did not declare what %@ is for. It may not fit what you need and might not work here. Enable it only if you know what it does." = "Tu proveedor no declaró para qué sirve %@. Puede no ajustarse a lo que necesitas y podría no funcionar aquí. Actívalo solo si sabes para qué sirve.";
 "Your rules" = "Tus reglas";
 "Your speech recognition setting stayed as-is because the Mac used an on-device model." = "Tu ajuste de reconocimiento de voz no cambió porque el Mac usaba un modelo en el dispositivo.";
 "Your transcripts appear here." = "Tus transcripciones aparecerán aquí.";
 "Your voice snapshot" = "Tu resumen de voz";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“hola karen em la calefacción del 4B dejó de funcionar el martes, eh, ¿puedes enviar a alguien esta semana? gracias”";
+
+"%d cold loads" = "%d cargas en frío";
+"100Hz high-pass + gain norm (Swift)" = "Filtro paso alto 100Hz + normalización (Swift)";
+"Acoustic encode" = "Codificación acústica";
+"Avg" = "Prom.";
+"Choose time range and privacy options before exporting" = "Elige rango de tiempo y privacidad antes de exportar";
+"Cold load" = "Carga en frío";
+"Cold loads" = "Cargas en frío";
+"Decode" = "Decodificar";
+"Encode" = "Codificar";
+"First token" = "Primer token";
+"Full P50 to P99 metrics and raw per-run breakdowns stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json." = "Las métricas completas P50 a P99 y el desglose por ejecución permanecen en este iPhone y se exportan en performance_metrics.json.";
+"Go to export settings" = "Ir a ajustes de exportación";
+"Load model" = "Cargar modelo";
+"On-device (%d)" = "En dispositivo (%d)";
+"Prefill" = "Precarga";
+"RNNoise denoise (Go local)" = "Reducción RNNoise (Go local)";
+"Receive" = "Recepción";
+"Remote (%d)" = "Remoto (%d)";
+"Reused" = "Reutilizada";
+"Server wait" = "Espera servidor";
+"Slow P95" = "Lento P95";
+"Stage breakdown" = "Desglose por etapa";
+"Stream" = "Flujo";
+"Swap load" = "Carga por cambio";
+"Thermal warning" = "Alerta térmica";
+"Typical / Slow tail" = "Típico / Lento";
+"Typical P50" = "Típico P50";
+"Upload" = "Subida";
+"Warm" = "Activa";
+
+"Runs in Voxt app instead of inside the keyboard" = "Se ejecuta en la app Voxt, no dentro del teclado";
+"Switch anyway" = "Cambiar de todos modos";
+"Use on-device speech in Voxt app?" = "¿Usar voz en dispositivo en la app Voxt?";
+"iOS limits on-device speech to the Voxt app. Switching pauses in-keyboard recording and resumes it automatically if you switch back to a cloud speech model." = "iOS limita la voz local a la app Voxt. Al cambiar se pausa la grabación en el teclado y se reanuda automáticamente al volver a un modelo en la nube.";
+
+"Recognition mode" = "Modo de reconocimiento";
+"Automatic" = "Automático";
+"Live while speaking" = "En vivo al hablar";
+"Stream after stopping" = "Streaming al detener";
+"Single response after stopping" = "Respuesta única al detener";
+
+"Change recognition mode?" = "¿Cambiar el modo de reconocimiento?";
+"Change mode" = "Cambiar";
+"Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur." = "La compatibilidad real, la latencia y la estabilidad dependen de tu proveedor. Cambiar este modo puede no dar el resultado esperado y Voxt tiene un control limitado sobre el servidor. Consulta la documentación o el soporte de tu proveedor si surgen problemas.";
+
+"Automatic (%@)" = "Automático (%@)";
+"Uses live recognition when available, otherwise uploads after stopping." = "Usa reconocimiento en vivo si está disponible; si no, sube al detener.";
+"Uploads once after stopping by default." = "Por defecto sube una sola vez al detener.";
+"Recognizes as you speak for the lowest delay." = "Reconoce mientras hablas con la menor demora.";
+"Streams text back after you stop speaking." = "Sube al detener y devuelve el texto por partes.";
+"Returns the full text once after you stop speaking." = "Sube una vez al detener y devuelve el texto completo.";
+"Personal dictionary" = "Diccionario personal";
+
+"Design foundation" = "Base de diseño";
+"Design foundation V2" = "Base de diseño V2";
+"Enable all Track 2 experiments" = "Activar todos los experimentos Track 2";
+"Enables tabular digits, frameless icons, calibrated semantic red, high-contrast dark capsules, collision-safe top bar layout, and pure status recording pills." = "Activa dígitos tabulares, iconos sin marco, rojo semántico calibrado, cápsulas oscuras de alto contraste, barra superior sin solapamientos y pastilla de estado pura.";
+"Keyboard recording" = "Grabación en teclado";
+"Original" = "Original";
+"Polishing & recovery" = "Pulido y recuperación";
+"Private testing" = "Pruebas privadas";
+"Reset to defaults" = "Restablecer valores";
+"Slow polish raw shortcut" = "Acceso rápido al texto original si tarda";
+"Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "Los cambios se aplican al instante en la app y el teclado Voxt. Disponible solo en compilaciones privadas de prueba.";
+"UI Lab" = "UI Lab";
+"Wave orb" = "Orbe de onda";
+"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. Re-polish after failure is now always enabled." = "Si el ajuste supera los 2,5 segundos, aparece un acceso directo al texto original. Volver a ajustar tras un fallo siempre está activo.";
+
+"Full-pad glass" = "Cristal completo";
+"Glass style" = "Estilo de cristal";
+"Tactile press" = "Cristal táctil";
+"Liquid Glass" = "Liquid Glass";
+"Compare the tactile press-down glass with native iOS 26 Liquid Glass across both streaming and non-streaming recording." = "Compara el cristal táctil con el Liquid Glass nativo de iOS 26 en grabación continua y por bloques.";

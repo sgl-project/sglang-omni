@@ -54,6 +54,8 @@ targets:
         product: VoxtKit
       - package: VoxtKit
         product: VoxtBridge
+      - package: VoxtKit
+        product: VoxtKeyboard
       - package: KotoCore
         product: KotoLiveActivityKit
       - package: KotoCore

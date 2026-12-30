@@ -1,4 +1,5 @@
 import Foundation
+import VoxtBridge
 import KotoSessionKit
 
 public extension KotoMeetingSummary {
@@ -139,6 +140,7 @@ public struct HistoryPerformanceMetrics: Codable, Equatable, Sendable {
     public var rtf: Double?
     public var ttftMs: Int?
     public var chunks: Int?
+    public var breakdown: PerformanceStageBreakdown?
 
     public init(
         totalMs: Int,
@@ -153,7 +155,8 @@ public struct HistoryPerformanceMetrics: Codable, Equatable, Sendable {
         tokPerSec: Double? = nil,
         rtf: Double? = nil,
         ttftMs: Int? = nil,
-        chunks: Int? = nil
+        chunks: Int? = nil,
+        breakdown: PerformanceStageBreakdown? = nil
     ) {
         self.totalMs = max(0, totalMs)
         self.dspMs = dspMs.map { max(0, $0) }
@@ -168,6 +171,7 @@ public struct HistoryPerformanceMetrics: Codable, Equatable, Sendable {
         self.rtf = rtf
         self.ttftMs = ttftMs.map { max(0, $0) }
         self.chunks = chunks.map { max(0, $0) }
+        self.breakdown = breakdown
     }
 }
 

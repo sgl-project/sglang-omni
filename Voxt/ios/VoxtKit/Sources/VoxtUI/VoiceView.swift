@@ -5,9 +5,9 @@ import VoxtBridge
 import VoxtDesign
 import VoxtKit
 
-/// The Voice screen: minimalist monochrome canvas with one primary record button,
-/// a single compact latest-note row linking to History, and secondary Translate /
-/// Paste & rewrite actions tucked into the top-right `•••` menu.
+/// The Voice screen: minimalist monochrome canvas with a persistent Transcribe /
+/// Translate / Rewrite mode switcher, one primary record button, and a single
+/// compact latest-note row linking to History.
 struct VoiceView: View {
     @ObservedObject var model: AppModel
     let session: VoiceSession
@@ -34,11 +34,14 @@ struct VoiceView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            ScrollView {
-                VStack(spacing: VoxtSpacing.sp4) {
-                    if session.feature != .transcribe {
-                        composerSection
-                    }
+            VStack(spacing: 0) {
+                modeSwitcherRail
+
+                ScrollView {
+                    VStack(spacing: VoxtSpacing.sp4) {
+                        if session.feature != .transcribe {
+                            composerSection
+                        }
 
                     if session.feature == .rewrite && !session.turns.isEmpty {
                         turnsStrip
@@ -101,7 +104,8 @@ struct VoiceView: View {
                         },
                         onHandoff: { targetFeature in
                             let output = session.result
-                            session.feature = targetFeature
+                            editing = false
+                            session.switchFeature(to: targetFeature)
                             model.settings.lastFeature = targetFeature
                             session.clearConversation()
                             session.source = output
@@ -123,7 +127,7 @@ struct VoiceView: View {
                         }
                     )
 
-                    if case .failed(let problem) = session.state {
+                    if let problem = session.activeFailureForCurrentFeature {
                         VoxtNotice(tone: .error, message: problem.message, messageIdentifier: "voice.status")
                     }
 
@@ -134,13 +138,14 @@ struct VoiceView: View {
                             minimalIdleCanvas
                         }
                     }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 168)
+                    .voxtReadableColumn()
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 168)
-                .voxtReadableColumn()
+                .scrollDismissesKeyboard(.interactively)
             }
-            .scrollDismissesKeyboard(.interactively)
 
             floatingVoiceStage
                 .voxtReadableColumn()
@@ -149,6 +154,9 @@ struct VoiceView: View {
             theme.colors.groupedCanvas.color
                 .ignoresSafeArea()
         )
+        .onAppear {
+            session.refreshAudioInputs()
+        }
         .sheet(item: $sendSheetEntry) { item in
             SendToConnectorSheet(
                 model: model,
@@ -176,13 +184,12 @@ struct VoiceView: View {
             ToolbarItem(placement: .automatic) {
                 if session.isBusy {
                     Button(L("Cancel"), role: .cancel) { session.cancel() }
-                } else if session.feature != .transcribe || !session.result.isEmpty {
+                } else if session.hasClearableContentForCurrentFeature {
                     Button(L("Clear")) {
-                        resetToTranscribe()
+                        editing = false
+                        session.clearCurrentMode()
                     }
                     .accessibilityIdentifier("voice.clear")
-                } else {
-                    moreToolbarMenu
                 }
             }
         }
@@ -210,7 +217,10 @@ struct VoiceView: View {
     }
 
     private var shouldShowLatestCard: Bool {
-        session.feature == .transcribe && session.state == .idle && session.result.isEmpty
+        session.feature == .transcribe
+            && !session.isBusy
+            && !session.showsResultForCurrentFeature
+            && session.activeFailureForCurrentFeature == nil
     }
 
     private func startVoiceTake() {
@@ -225,25 +235,38 @@ struct VoiceView: View {
         Task { await session.start() }
     }
 
-    private func resetToTranscribe() {
-        session.feature = .transcribe
-        model.settings.lastFeature = .transcribe
-        session.clearConversation()
+    private func selectFeature(_ next: Feature) {
+        guard !session.isBusy, next != session.feature else { return }
+        editing = false
+        session.switchFeature(to: next)
+        model.settings.lastFeature = next
     }
 
-    private func openTranslateMode() {
-        session.feature = .translate
-        model.settings.lastFeature = .translate
-        session.clearConversation()
-    }
+    private var modeSwitcherRail: some View {
+        VStack(spacing: 0) {
+            VoxtSegmentedControl(
+                options: [
+                    VoxtSegmentOption(.transcribe, title: L("Transcribe"), accessibilityIdentifier: "voice.feature.transcribe"),
+                    VoxtSegmentOption(.translate, title: L("Translate"), accessibilityIdentifier: "voice.feature.translate"),
+                    VoxtSegmentOption(.rewrite, title: L("Rewrite"), accessibilityIdentifier: "voice.feature.rewrite"),
+                ],
+                selection: Binding(
+                    get: { session.feature },
+                    set: { selectFeature($0) }
+                ),
+                style: .pill,
+                isEnabled: !session.isBusy,
+                fillsWidth: true
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 10)
+            .voxtReadableColumn()
 
-    private func openPasteRewriteMode() {
-        session.feature = .rewrite
-        model.settings.lastFeature = .rewrite
-        session.clearConversation()
-        if let clip = Clipboard.text?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
-            session.source = clip
+            Divider()
+                .overlay(theme.colors.divider.color)
         }
+        .background(theme.colors.groupedCanvas.color)
     }
 
     private var compactPipelineBar: some View {
@@ -302,25 +325,6 @@ struct VoiceView: View {
         .overlay(
             Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
         )
-    }
-
-    private var moreToolbarMenu: some View {
-        Menu {
-            Button(action: openTranslateMode) {
-                Label(L("Translate"), systemImage: "globe")
-            }
-            .accessibilityIdentifier("voice.feature.translate")
-            Button(action: openPasteRewriteMode) {
-                Label(L("Rewrite"), systemImage: "wand.and.stars")
-            }
-            .accessibilityIdentifier("voice.feature.rewrite")
-        } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: 17, weight: .regular))
-                .foregroundStyle(theme.colors.textSecondary.color)
-        }
-        .accessibilityLabel(L("More"))
-        .accessibilityIdentifier("voice.more")
     }
 
     // MARK: - Minimal Breathable Idle Canvas (Empty State Only — No Fake Button Icon)
@@ -721,28 +725,13 @@ struct VoiceView: View {
                     leading: { VoxtRecordingDot() },
                     trailing: { VoxtElapsedTimer(since: session.startedAt) }
                 )
-                if let rawDevice = session.activeInputDevice {
-                    let label = AudioInputDisplay.shortLabel(for: rawDevice)
-                    if !label.isEmpty {
-                        HStack(spacing: 4) {
-                            Image(systemName: AudioInputDisplay.symbolName(for: rawDevice))
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text(label)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(theme.colors.textSecondary.color)
-                        .padding(.horizontal, 10)
-                        .frame(height: 24)
-                        .background(
-                            Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.85) : Color.white.opacity(0.85))
-                        )
-                        .overlay(
-                            Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
-                        )
-                        .accessibilityIdentifier("voice.micBadge")
-                    }
+                if session.activeInputDevice != nil || session.availableInputs.count >= 2 {
+                    voiceMicRouteBadge(rawDevice: session.activeInputDevice)
                 }
+            }
+        case .idle:
+            if session.availableInputs.count >= 2 {
+                voiceMicRouteBadge(rawDevice: session.activeInputDevice)
             }
         case .paused:
             VoxtStatusPill(
@@ -783,8 +772,82 @@ struct VoiceView: View {
                         .foregroundStyle(theme.colors.textSecondary.color)
                 }
             )
-        case .idle, .starting, .done, .failed:
+        case .starting, .done, .failed:
             EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func voiceMicRouteBadge(rawDevice: String?) -> some View {
+        let selectedOption = session.preferredInputID.flatMap { id in
+            session.availableInputs.first(where: { $0.id == id })
+        }
+        let displaySource = rawDevice ?? selectedOption?.name ?? ""
+        let label: String = {
+            if let rawDevice, !rawDevice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return AudioInputDisplay.shortLabel(for: rawDevice)
+            }
+            if let selectedOption {
+                return AudioInputDisplay.shortLabel(for: selectedOption.name)
+            }
+            return L("Automatic")
+        }()
+        let symbol = displaySource.isEmpty ? "mic.fill" : AudioInputDisplay.symbolName(for: displaySource)
+        let badgeBody = HStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: 10.5, weight: .semibold))
+            Text(label)
+                .font(.system(size: 11.5, weight: .medium))
+                .lineLimit(1)
+            if session.availableInputs.count >= 2 {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .opacity(0.65)
+            }
+        }
+        .foregroundStyle(theme.colors.textSecondary.color)
+        .padding(.horizontal, 10)
+        .frame(height: 24)
+        .background(
+            Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.85) : Color.white.opacity(0.85))
+        )
+        .overlay(
+            Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+        )
+        .accessibilityIdentifier("voice.micBadge")
+
+        if session.availableInputs.count >= 2 {
+            Menu {
+                Button {
+                    VoxtHaptics.selection()
+                    Task { await session.selectAudioInput(nil) }
+                } label: {
+                    if session.preferredInputID == nil {
+                        Label(L("Automatic"), systemImage: "checkmark")
+                    } else {
+                        Text(L("Automatic"))
+                    }
+                }
+                Divider()
+                ForEach(session.availableInputs) { option in
+                    Button {
+                        VoxtHaptics.selection()
+                        Task { await session.selectAudioInput(option.id) }
+                    } label: {
+                        if session.preferredInputID == option.id {
+                            Label(AudioInputDisplay.shortLabel(for: option.name), systemImage: "checkmark")
+                        } else {
+                            Label(AudioInputDisplay.shortLabel(for: option.name), systemImage: AudioInputDisplay.symbolName(for: option.name))
+                        }
+                    }
+                }
+            } label: {
+                badgeBody
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L("Microphone"))
+        } else if !label.isEmpty {
+            badgeBody
         }
     }
 
@@ -924,6 +987,8 @@ final class VoiceSessionStructureObserver: ObservableObject {
             session.$elapsedRecordedSeconds.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$pausedByInterruption.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$activeInputDevice.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            session.$availableInputs.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            session.$preferredInputID.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$liveTranscript.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$liveSegments.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$liveNotes.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
@@ -938,6 +1003,7 @@ final class VoiceSessionStructureObserver: ObservableObject {
             session.$warningField.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$turns.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$feature.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            session.$resultFeature.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$source.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
         ]
 
@@ -1032,7 +1098,7 @@ struct ResultCard: View {
     var body: some View {
         let _ = locale
         Group {
-            if session.state == .done, !session.result.isEmpty {
+            if session.state == .done, session.showsResultForCurrentFeature {
                 VoxtCard(surface: .elevated) {
                 VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
                     if shouldShowMeetingDualTab {
