@@ -5,6 +5,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- **Accessibility on Mac**: the setup guide and Settings → Permissions show how to add Voxt in System Settings. Drag the floating icon on older versions, or click + and choose Voxt on macOS 27.3 and later. Both pages now detect revoked access without restarting Voxt.
 - **Pure black appearance**: Settings → Appearance → Theme offers a neutral black dark palette and keeps the chosen accent colour.
 - **Switch features while recording** (#5577): press another feature's shortcut, or Tab, and the recording goes on as Translate, Rewrite or Transcribe, with nothing to say again. The shortcut that started it, the current feature's and Transcribe's all end it. With Strict shortcuts on, other shortcuts still do nothing.
 - **Personal dictionary from the command line**: `Voxt dictionary notes` prints the personal dictionary's Markdown and `Voxt dictionary notes set FILE` replaces it while Voxt runs, so a script or an agent can update it without a restart. The next dictation uses the new text. An unsaved edit in the Dictionary page is never overwritten.
@@ -23,12 +24,13 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive** (Apple silicon, off by default): turn it on in Settings → SGLive, choose a model that sees pictures, open it from its page in the sidebar, and say what you want done. SGLive does it with the mouse and keyboard in your apps, in its own floating bar with a microphone, typing, Stop and confirmations. Voxt starts and stops it and recognizes what it hears, and macOS asks for the permissions in Voxt's name. The bar is in Chinese or English, like your Mac.
 - **SGLive: ask only about money and permanent deletion**: Settings → SGLive has a switch for it, off by default. SGLive then no longer asks when it is not sure, such as before a message.
 - **SGLive: polish what you say**: Settings → SGLive has a switch for it, off by default. What you say then goes through the text clean-up of Transcribe, and SGLive shows and uses the result, so names from your dictionary are spelled as in a dictation. Stop does not wait for that.
-- **SGLive: choose how long a task may get**: Settings → SGLive → Most steps in one task takes 10, 25, 50 or 100 steps. The default stays 25.
+- **SGLive: choose how long a task may get**: Settings → SGLive → Most steps in one task takes 10, 25, 50 or 100 steps. The default is now 50.
 - **Larger floating bar** in Settings → SGLive enlarges text, buttons and captions the next time you open SGLive.
 - **SGLive looks like Voxt**: the floating bar of SGLive opens in the theme, the accent color and the reading font of Settings → Appearance.
 - **SGLive: choose the shortcut that stops it**: Settings → SGLive → Stop takes another shortcut instead of Esc, also the one that opens SGLive. That one stops a running task, or else turns the microphone on or off.
 - **SGLive: start and stop sounds**: the sounds of Settings → Microphone and sound also play when SGLive's microphone turns on and off.
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
+- **Stay fast when memory is short** (#6886, Settings → Models, Macs with Apple silicon, off by default): when memory is short, macOS can swap the loaded Qwen3-ASR out within seconds, and the next dictation waits for it. Turned on, the model stays in memory until Voxt unloads it, by default after 10 minutes unused. Other apps that need a lot of memory may run slower.
 
 ### Changed
 - **Google Gemini preset supports thinking effort and current Gemini models** (#6107): the Model menu now lists Gemini 3.5 Flash-Lite (default), Gemini Helium, Gemini 3.8 Flash, Gemini 4 Neon and Gemini 4 Carbon instead of the retired Gemini 2.5 models. Thinking now offers each model's supported effort levels via `reasoning_effort` (minimal through extra high where supported) while keeping Thinking off and token Budget for Gemini 2.5 models entered manually or kept in existing setups. A setup that kept the default model moves to Gemini 3.5 Flash-Lite; a model you chose stays.
@@ -145,6 +147,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **Mac 辅助功能授权**：从设置引导或“设置 → 权限”打开系统设置后，浮窗会提示如何添加 Voxt。macOS 27.3 及以上版本点“+”选择 Voxt，较早版本可拖入浮窗里的图标。撤销授权后，两个页面都会自动更新，无需重启 Voxt。
 - **命令行转录录音时标出说话人**（#5822）：`Voxt transcribe panel.m4a --speakers -o panel.srt` 在每条字幕前写上说话人（`Speaker 1: …`），SRT 和纯文本都一样。转录功能的语音识别模型要选 MOSS-Transcribe-Diarize；录音按每段最多两分钟识别，和会议结束后的转录一样。选的是别的模型时，命令会停下并说明需要哪个模型。用法见 docs/transcribe.md。
 - **纯黑外观**：设置 → 外观 → 主题新增真正中性的纯黑深色配色，并保留用户选择的强调色。
 - **录音中切换功能**（#5577）：按另一个功能的快捷键或 Tab，录音继续，改按翻译、改写或转录处理，不用重说。开始录音的快捷键、当前功能的快捷键和转录的快捷键都能结束录音。打开“快捷键严格模式”后，其他快捷键照旧不起作用。
@@ -163,11 +166,12 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive**（Apple 芯片，默认关闭）：在“设置 → SGLive”里打开，选一个能看图片的模型，再从侧边栏的 SGLive 页面打开它，说出要做的事。SGLive 会用鼠标和键盘在你的 App 里完成，它有自己的悬浮条，可以说话、打字、停止和确认。Voxt 负责启动、关闭它并识别它听到的话，系统权限都以 Voxt 的名义申请。悬浮条跟随系统语言，显示中文或英文。
 - **SGLive：仅在支付和永久删除前确认**：在“设置 → SGLive”中开启，默认关闭。开启后，SGLive 在不确定时也不再请求确认，例如发送消息前。
 - **SGLive：整理语音指令**：在“设置 → SGLive”中开启，默认关闭。开启后，语音指令会先经过“转录”的文字整理，SGLive 显示并使用整理后的文字，词典中的名称也会与听写时写法一致。停止指令不受影响。
-- **SGLive：设置单次任务的步数上限**：在“设置 → SGLive → 单次任务的步数上限”中选择 10、25、50 或 100 步，默认仍为 25 步。
+- **SGLive：设置单次任务的步数上限**：在“设置 → SGLive → 单次任务的步数上限”中选择 10、25、50 或 100 步，默认改为 50 步。
 - 在“设置 → SGLive”里开启**大号悬浮条**后，下次打开 SGLive 时会放大文字、按钮和字幕。
 - **SGLive：自定义停止快捷键**：在“设置 → SGLive → 停止”中更换 Esc，也可与打开 SGLive 的快捷键相同：有任务时按下即停止任务，否则开关麦克风。
 - **SGLive：开始和停止提示音**：SGLive 的麦克风打开和关闭时，也会播放“设置 → 麦克风与声音”中的提示音。
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
+- **内存紧张时也保持快速**（#6886，设置 → 模型，Apple 芯片的 Mac，默认关闭）：内存紧张时，macOS 可能在几秒内把已加载的 Qwen3-ASR 换出内存，下一次听写要等它换回来。打开后，模型会一直留在内存里，直到 Voxt 卸载它，默认是 10 分钟不用之后。其他很占内存的应用可能会变慢。
 
 #### 变更
 - **Google Gemini 预设支持思考强度与当前主流模型**（#6107）：模型菜单由已退役的 Gemini 2.5 系列更新为 Gemini 3.5 Flash-Lite（默认）、Gemini Helium、Gemini 3.8 Flash、Gemini 4 Neon 与 Gemini 4 Carbon；思考设置按模型提供对应的推理强度（`reasoning_effort`，按模型支持极低至超高），已有配置或手动填写的 Gemini 2.5 模型仍保留关闭思考与预算模式。沿用默认模型的设置会改用 Gemini 3.5 Flash-Lite，自己选过的模型不变。

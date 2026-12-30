@@ -21,3 +21,5 @@ func windowServerFrame(uintptr) (WindowFrame, bool) { return WindowFrame{}, fals
 func accessibilityFocusedWindowFrame(int) (WindowFrame, bool) { return WindowFrame{}, false }
 
 func windowServerFocusedWindowFrame(int) (WindowFrame, bool) { return WindowFrame{}, false }
+
+func LargestWindowFrame(int) (WindowFrame, bool) { return WindowFrame{}, false }

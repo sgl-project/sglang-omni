@@ -97,7 +97,9 @@ To end the process, Voxt closes its standard input, sends SIGTERM after 5 second
 
 **Polishing a request.** With `features.sglive.polish`, the gateway sends the words of a spoken request to `asr_base_url` + `/polish` as `{"text":…}`, and Voxt answers with the same field after the clean-up of Transcribe, with its prompt, dictionary and snippets (`TestPolish`, `TestPolishSnippets`, `TestEarsPolish`). The gateway uses that text as it is: for the caption, the task, the text to type and the history. The same holds for text in dictation mode and for the answer to a question of SGLive. The clean-up can therefore change any word, as in a dictation. The router works on the words as they were said, at the same time. A stop, words that are not for SGLive, a yes or no to a confirmation, and keys and apps that the gateway knows without the router do not wait. Everything else waits at most 3 seconds. If the router finds text to type, it reads it again from the cleaned text. If no model is ready or the clean-up fails, the words are used as they were said. The dictionary's aliases are replaced in what SGLive hears also with the setting off.
 
-**While Voxt records.** SGLive hears nothing while Voxt records the microphone itself: for a dictation, a translation, a rewrite, a note, a task, a meeting, subtitles, a voice memo, or a try in the settings. Those words are not for SGLive. The hold lasts as long as the recording, so it also ends if the recording fails, is cancelled, or the helper restarts (`TestSGLiveHeldByADictation`, `TestSGLiveHeldByAMeeting`, `TestSGLiveHoldEndsWithAFailure`). It goes on when Tab or a shortcut makes the recording another feature's (`TestSGLiveHeldWhileFeaturesSwitch`). A paused meeting, or one that records only the sound of the Mac, does not hold it. During a hold the shortcut can only turn the microphone off.
+**While Voxt records.** SGLive hears nothing while Voxt records the microphone itself: for a dictation, a translation, a rewrite, a note, a task, or a try in the settings, also during a meeting. Those words are not for SGLive. The hold lasts as long as the recording, so it also ends if the recording fails, is cancelled, or the helper restarts (`TestSGLiveHeldByADictation`, `TestSGLiveHoldEndsWithAFailure`). It goes on when Tab or a shortcut makes the recording another feature's (`TestSGLiveHeldWhileFeaturesSwitch`). During a hold the shortcut can only turn the microphone off.
+
+A meeting, subtitles and a voice memo do not hold SGLive. Its microphone goes off when one of them starts to record the microphone, and the shortcut or the bar turns it on again (`TestSGLiveDuringAMeeting`). It then stays on through a pause. The recording also hears what you say to SGLive.
 
 **A microphone that does not open.** The gateway answers each `mic` line with what came of it, so after a failure the next press of the shortcut asks for the microphone again (`TestSGLiveMicDoesNotOpen`).
 
@@ -121,7 +123,7 @@ Not checked yet on a real Mac: the real gateway and its bar, the permission dial
 
 ```sh
 # SGLive as it is on its own, with its floating bar and its microphone
-sglive/bin/python3.12 -I -B -m gateway --supervised --desktop --native-client --executor-notes --session-log-dir DIR --max-steps 25 --executor-base-url https://host/v1 --executor-model MODEL
+sglive/bin/python3.12 -I -B -m gateway --supervised --desktop --native-client --executor-notes --session-log-dir DIR --max-steps 50 --executor-base-url https://host/v1 --executor-model MODEL
 # Voxt as the client, which connects itself
 sglive/bin/python3.12 -I -B -m gateway --supervised --client-screen --executor-base-url https://host/v1 --executor-model MODEL
 ```

@@ -441,6 +441,19 @@ PRESS_TARGET_JS = (
     f".find(control=>control.form===form):up(e,'{BUTTONS}')||made(e);"
     "return {target,form}};"
 )
+# Whether the field is an input that the page says searches: of a search kind, or in a form that names GET as its method.
+# Not next to a longer text in the same form or search region, and not when anything names another method.
+# Note (Jiaxin Deng): a form that names no method is not one of them. Chat boxes are such forms, and "等等，不对。" in
+# doubt went out with Enter in 5 of 6 of them.
+ENTER_SEARCHES_JS = (
+    f"e=>{{if(!e.matches('{TEXT_INPUTS}')||e.matches('{SUBMITS}'))return false;"
+    "const form=e.form,region=e.closest('[role=search]');"
+    "if([form,region].some(r=>r?.querySelector('textarea,[contenteditable]:not([contenteditable=false])')))return false;"
+    "const said=(node,name)=>(node.getAttribute(name)||'').toLowerCase(),other=v=>v&&v!=='get';"
+    f"if(form&&(other(said(form,'method'))||[...form.getRootNode().querySelectorAll('{SUBMITS}')]"
+    ".some(b=>b.form===form&&other(said(b,'formmethod')))))return false;"
+    "return !!form&&said(form,'method')==='get'||e.type==='search'||e.matches('[role=searchbox]')||!!region}"
+)
 ADDRESSES_JS = (
     f"e=>{{{ANCESTOR_JS}{BUTTON_LABEL_JS}const s='{TEXT_INPUTS}:not([type=submit]):not([type=password])';"
     f"const control=buttonLabel(e)?.control||up(e,'{BUTTONS},input,textarea,select');"
