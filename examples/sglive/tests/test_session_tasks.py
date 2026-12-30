@@ -3560,6 +3560,8 @@ def test_browser_tells_the_model_what_a_dialog_of_the_page_said(
             assert note in prompts[1]
             assert gateway.tabs.dialogs == []
 
+    asyncio.run(run())
+
 
 LIST_PAGE = (
     CENTERED
@@ -3985,6 +3987,8 @@ def test_browser_leaves_out_a_dialog_from_before_the_request(
             assert await page.text_content("#answer") == "pressed"
             assert len(prompts) == 2
             assert not any("Your session ends soon" in prompt for prompt in prompts)
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("is_one_reply", [False, True], ids=["replies", "one_reply"])
