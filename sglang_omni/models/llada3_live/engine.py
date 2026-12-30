@@ -105,6 +105,7 @@ class LLaDA3LiveThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
             system_prompt_date=self.system_prompt_date,
             vocabulary_size=model_worker.model_config.vocab_size,
             prefill_chunk_size=config.chunked_prefill_size,
+            captures_audio_graphs=not config.disable_cuda_graph,
         )
 
     def setup_model(

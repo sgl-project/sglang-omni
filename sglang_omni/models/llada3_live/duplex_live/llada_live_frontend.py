@@ -157,8 +157,12 @@ class LLaDA3LiveAdapter(ARSessionAdapter):
         else:
             pass
         context = engine.audio.contexts[sid]
-        embeds, finite = engine.audio_graphs.encode([context], [wave])
-        encoded, is_finite = embeds[0], finite[0]
+        if engine.audio_graphs is None:
+            encoded = engine.audio.encode(context, wave)
+            is_finite = bool(torch.isfinite(encoded).all())
+        else:
+            embeds, finite = engine.audio_graphs.encode([context], [wave])
+            encoded, is_finite = embeds[0], finite[0]
         if not is_finite:
             raise RuntimeError("Nonfinite audio embedding")
         else:
@@ -326,6 +330,7 @@ class LLaDA3LiveEngine:
         system_prompt_date: date | None,
         vocabulary_size: int,
         prefill_chunk_size: int,
+        captures_audio_graphs: bool,
     ) -> None:
         self.device = device
         self.model = Path(model)
@@ -367,7 +372,10 @@ class LLaDA3LiveEngine:
             LeftContextEncoder(self.audio.context_model),
             np.zeros(UNIT_SAMPLES, np.float32),
         )
-        self.audio_graphs = Left8Graphs(self.audio, 1)
+        # note (Junnan Li): With CUDA graphs disabled for the stage, the audio encoder runs eagerly as the Thinker does.
+        self.audio_graphs = (
+            Left8Graphs(self.audio, 1) if captures_audio_graphs else None
+        )
         self.default_system_text = json.loads((self.model / "config.json").read_text())[
             "duplex"
         ]["system_prompt"]
