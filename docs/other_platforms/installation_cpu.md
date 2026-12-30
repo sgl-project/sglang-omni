@@ -140,6 +140,19 @@ To explicitly select PyTorch native attention, including on AMX-capable Xeon CPU
 
 See the [Whisper cookbook](../cookbook/whisper_asr.md) for request parameters, supported response formats, and the SeedTTS WER benchmark.
 
+### Nemotron Transcribe (speech-to-text, Intel Xeon CPU)
+
+The BF16 Nemotron Transcribe 30B-A4B checkpoint has been validated on an AMX-capable Intel Xeon CPU. The server peaks at about 121 GiB of memory while loading and then holds about 94 GiB.
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B \
+  --model-name nemotron-transcribe \
+  --port 8000
+```
+
+See [Intel CPU in the Nemotron Transcribe cookbook](../cookbook/nemotron_transcribe.md#intel-cpu) for supported checkpoints, tuning and measurements.
+
 ### Qwen3-TTS (text-to-speech, Intel Xeon CPU)
 
 Qwen3-TTS Base has been validated on an AMX-capable Intel Xeon CPU. Install the `qwen-tts` runtime dependency as described in the [Qwen3-TTS cookbook](../cookbook/qwen3_tts.md#prerequisites).
