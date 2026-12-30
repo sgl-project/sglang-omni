@@ -451,7 +451,9 @@ def test_notes_that_never_come_leave_nothing_behind(monkeypatch) -> None:
     assert [len(urls) for urls in play.pictures()] == [1, 2, 3, 2, 3]
 
 
-@pytest.mark.parametrize("model", ["Qwen/Qwen3.8-27B", "gpt-6", "kimi-k3"])
+@pytest.mark.parametrize(
+    "model", ["Qwen/Qwen3.8-27B", "gpt-6", "anthropic/claude-sonnet-5-5"]
+)
 def test_other_models_get_one_screenshot_as_before(monkeypatch, model: str) -> None:
     play = Play(
         monkeypatch, ["click 1 1 A"], lambda i, n: picture(i * 60), model=model
@@ -472,8 +474,8 @@ def test_every_line_to_replace_is_in_the_desktop_prompt() -> None:
     [
         ("deepseek-v4.1-flash", "deepseek-v4.1-flash", [1, 2, 3]),
         ("Qwen/Qwen3.8-27B", "Qwen/Qwen3.8-27B", [1, 1, 1]),
-        ("deepseek-v4.1-flash", "kimi-k3", [1, 1, 1]),
-        ("kimi-k3", "deepseek-v4.1-flash", [1, 2, 3]),
+        ("deepseek-v4.1-flash", "Qwen/Qwen3.8-27B", [1, 1, 1]),
+        ("Qwen/Qwen3.8-27B", "kimi-k3", [1, 2, 3]),
     ],
 )
 def test_voxt_gets_kept_screens_or_notes_but_not_both(
