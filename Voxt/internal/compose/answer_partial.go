@@ -18,6 +18,10 @@ var (
 	// cutTitle is a title after the content when the answer stops before its
 	// text, or in its name.
 	cutTitle = regexp.MustCompile(`^[\s,]+"(?:t|ti|tit|titl|title|title"\s*:?\s*)?$`)
+	// quotedItem is the rest of a quoted word that stands in an object or a
+	// list, after its first quote. quotedKey is that of a key or the last word.
+	quotedItem = regexp.MustCompile(`^[^"]*"\s*[,:}]`)
+	quotedKey  = regexp.MustCompile(`^[^"]*"\s*[:}]`)
 	// bareBackslash is a backslash that the model did not escape: no escape
 	// of JSON, or one that no text needs (\d, C:\users, \right, \frac).
 	bareBackslash = regexp.MustCompile(`^\\(?:[^"\\/'nrtu]|r[a-z]|u[0-9a-fA-F]{0,3}[^0-9a-fA-F])`)
@@ -34,12 +38,15 @@ func brokenAnswer(text string, input ...string) (a Answer, ok bool) {
 		field = answerStart.FindStringSubmatch(text)
 	}
 	fields := map[string]string{}
-	for ; field != nil && !cutTitle.MatchString(text); field = nextField.FindStringSubmatch(text) {
-		name := field[1]
+	for ; field != nil; field = nextField.FindStringSubmatch(text) {
+		name, last := field[1], len(fields) > 0
 		if _, twice := fields[name]; twice || name == "" { // the user may have asked for this JSON
 			return Answer{}, false
 		}
-		fields[name], text = brokenString(text[len(field[0]):], name)
+		fields[name], text = brokenString(text[len(field[0]):], name, last)
+		if !last && cutTitle.MatchString(text) {
+			break
+		}
 	}
 	a.Title = fields["title"]
 	a.Content, ok = fields["content"]
@@ -47,35 +54,48 @@ func brokenAnswer(text string, input ...string) (a Answer, ok bool) {
 }
 
 // brokenString decodes the JSON string whose text s starts with, up to the
-// quote that ends field name. A quote before it is text that the model did not
-// escape, and after the first of them so is every one inside braces that the
-// content has not closed yet. rest is what comes after the string.
-func brokenString(s, name string) (text, rest string) {
+// quote that ends field name; last says that no other field comes after it. A
+// quote before it is text that the model did not escape, and after the first of
+// them so is every one inside braces that the content has not closed yet. rest
+// is what comes after the string.
+func brokenString(s, name string, last bool) (text, rest string) {
 	var b strings.Builder
 	open := 0 // the number of those braces
 	for bare := false; ; bare = true {
 		part, n, closed := decodePartialStringAt(s)
 		b.WriteString(part)
-		for _, c := range part {
-			if c == '{' && name == "content" {
+		s = s[n:]
+		// A brace in quotes opens nothing, nor does one before a quoted word
+		// that is no item: Type { "x".
+		for i, c := range part {
+			switch {
+			case name != "content" || bare && quotedBrace(part, s):
+			case c == '}':
+				open = max(0, open-1)
+			case c == '{' && (strings.TrimSpace(part[i+1:]) != "" || quotedItem.MatchString(s)):
 				open++
-			} else if c == '}' && open > 0 {
-				open--
 			}
 		}
-		s = s[n:]
 		inObject := bare && open > 0
-		if !closed || strings.TrimLeft(s, ",}` \r\n\t") == "" || !inObject && endsField(s) {
+		if !closed || strings.TrimLeft(s, ",}` \r\n\t") == "" || !inObject && endsField(s, last) {
 			return b.String(), s
 		}
 		b.WriteByte('"')
 	}
 }
 
+// quotedBrace reports whether part, which stands between two quotes with s
+// after them, is a brace that the text is about (the "{" key), and not one that
+// opens or closes something ("{"id": 1}").
+func quotedBrace(part, s string) bool {
+	return part == "{" && !quotedKey.MatchString(s) || part == "}" && strings.HasPrefix(strings.TrimSpace(s), ":")
+}
+
 // endsField reports whether a quote with s after it ends a field: the next
-// field or the object's end follows.
-func endsField(s string) bool {
-	return nextField.MatchString(s) || cutTitle.MatchString(s) || endsObject(s)
+// field or the object's end follows. None can follow the last one but a field
+// that is no answer's.
+func endsField(s string, last bool) bool {
+	return nextField.MatchString(s) || !last && cutTitle.MatchString(s) || endsObject(s)
 }
 
 // endsObject reports whether a quote with s after it ends the object: a brace
