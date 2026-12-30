@@ -108,16 +108,23 @@ class Speakers:
             pass
 
     def learn(self, voice: list[np.ndarray]) -> KnownVoice | None:
-        similarity, known, embedding = max(
-            (
-                (known.similarity(embedding), known, embedding)
-                for known in self.known_voices
-                for embedding in voice
-            ),
-            key=lambda match: match[0],
-            default=(-1.0, None, None),
-        )
-        if similarity >= SIMILARITY:
+        # The best match of the whole sound, its start and its end.
+        matches = [
+            max(
+                ((known.similarity(part), known, part) for known in self.known_voices),
+                key=lambda match: match[0],
+                default=(-1.0, None, None),
+            )
+            for part in voice
+        ]
+        matches = [match for match in matches if match[0] >= SIMILARITY]
+        if matches:
+            _, known, embedding = max(matches, key=lambda match: match[0])
+            if any(other is not known for _, other, _ in matches):
+                # Two people who asked for tasks are in it, and nothing tells which of them asked this time.
+                return None
+            else:
+                pass
             if known.sentence_count < LEARNED_SENTENCES:
                 # When someone else talks on right after the user, only the user's end of the sound is learned.
                 known.embedding_sum = known.embedding_sum + embedding

@@ -127,6 +127,27 @@ def test_only_the_person_who_asked_for_a_task_stops_it(
     asyncio.run(run())
 
 
+def test_a_stop_before_a_delegated_task_is_heard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The front delegates while the stop is still in the buffer, and no part of the speech comes with it."""
+
+    async def run() -> None:
+        async with asyncio.timeout(5), room(monkeypatch, {USER: "停下来"}) as gateway:
+            gateway.send_delegate_output = AsyncMock()
+            task = await run_task(gateway)
+            for _ in range(LONG_CHUNKS):
+                await gateway.on_mic(USER)
+            gateway.start_delegated_task("call", "买鼠标", 0)
+            await gateway.deferred_delegate
+            assert task.cancelled()
+            gateway.send_delegate_output.assert_awaited_once_with(
+                "call", "Task stopped (voice)."
+            )
+
+    asyncio.run(run())
+
+
 def test_a_stop_of_someone_else_is_not_read_ahead(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -255,6 +276,13 @@ def test_a_voice_is_learned_from_the_first_requests_only_when_it_is_one() -> Non
     speakers.begin_task([talker, later, talker], is_change=False)
     assert not speakers.is_someone_else([user_again])
     assert speakers.is_someone_else([stranger]) and speakers.is_someone_else([talker])
+    # Someone who asked for an earlier task talks on after a request of the user, louder.
+    speakers.begin_task([talker], is_change=False)
+    speakers.begin_task([first], is_change=False)
+    speakers.begin_task([talker, later, talker], is_change=True)
+    assert speakers.is_someone_else([talker])
+    speakers.begin_task([talker, later, talker], is_change=False)
+    assert not speakers.is_someone_else([first])
 
 
 @pytest.mark.parametrize(

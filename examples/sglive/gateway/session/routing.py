@@ -743,11 +743,10 @@ class Routing:
         VOICE.set([])
         is_recognizing = isinstance(utterance, bytes)
         # Beside the recognizer, which takes longer. A sound that leads with an earlier one can hold two voices.
+        # Speech checked before a delegated task has no part to mark, so everybody is heard there.
         voice = (
             asyncio.create_task(self.speakers.voice_in(utterance))
-            if self.speakers.model is not None
-            and isinstance(utterance, bytes)
-            and not carried_bytes
+            if self.speakers.model is not None and heard and not carried_bytes
             else None
         )
         heard_text = (heard.partial if heard else "") or self.first_words.heard_text
