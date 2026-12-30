@@ -161,7 +161,7 @@ async def test_reply_is_spoken_and_ends_after_its_audio() -> None:
     ]
     assert np.frombuffer(audio[0].payload, dtype="<i2").tolist() == [16384] * 1920
     assert call.kinds()[-1] == (TURN_DONE, 1)
-    assert call.service.cancelled == ["speech-0"] and not call.errors
+    assert not call.service.cancelled and not call.errors
     await call.session.close()
 
 

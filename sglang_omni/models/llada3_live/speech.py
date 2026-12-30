@@ -377,9 +377,7 @@ class SpeechSession:
                 reply.sample_count += len(samples)
             else:
                 pass
-        # A finished stream keeps its record in the service until it is cancelled.
-        await self.service.cancel(speech.id)
-        del self.readers[speech.id]
+        self.readers.pop(speech.id)
         if epoch == self.epoch:
             if event["type"] == "error":
                 reply.speech_error = event["reason"]
