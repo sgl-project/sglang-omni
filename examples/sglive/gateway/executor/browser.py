@@ -1739,9 +1739,16 @@ class BrowserActions:
                 pass
         elif kind == "scroll":
             if "x" in action:
-                if not all(0 <= action[axis] <= 1000 for axis in ("x", "y")):
+                # The grid includes its far edge, but a pixel at the viewport width or height is outside it.
+                limit = 1000 if DESKTOP or not self.pixel_coordinates else 999
+                if not all(0 <= action[axis] <= limit for axis in ("x", "y")):
                     raise PlaywrightError("Scroll outside the captured display")
-                self.page.mouse.move(*self.pixel(action))
+                elif DESKTOP:
+                    self.page.mouse.move(*self.pixel(action))
+                else:
+                    await self.page.mouse.move(*self.pixel(action))
+            else:
+                pass
             await self.scroll_and_wait_for_frame(action["dy"])
         elif kind == "key":
             self.page_step = await press_shortcut(self.page, action["key"])

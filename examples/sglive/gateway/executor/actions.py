@@ -392,7 +392,7 @@ def parse_action(line: str) -> dict:
             raise ValueError(f"no option: {line!r}")
         else:
             return {"action": "select", "x": int(x), "y": int(y), "option": option}
-    elif kind == "scroll" and DESKTOP and (scroll_match := SCROLL_AT_LINE.match(rest)):
+    elif kind == "scroll" and (scroll_match := SCROLL_AT_LINE.match(rest)):
         # Note (Jiaxin Deng): a name after it is dropped. A scroll presses nothing, so "Buy" must not ask to confirm it.
         x, y, dy = map(int, scroll_match.groups())
         return {"action": "scroll", "x": x, "y": y, "dy": dy}

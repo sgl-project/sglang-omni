@@ -10349,8 +10349,7 @@ def test_a_scroll_line_says_where(
     where = {"x": point[0], "y": point[1]} if isinstance(point, tuple) else {}
     for desktop in (True, False):
         patch_all(monkeypatch, "executor", "DESKTOP", desktop)
-        # The browser prompt has only the form without a place.
-        if point == "unreadable" or (where and not desktop):
+        if point == "unreadable":
             with pytest.raises(ValueError):
                 executor_actions.parse_action(line)
         else:

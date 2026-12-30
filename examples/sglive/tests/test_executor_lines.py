@@ -1004,7 +1004,13 @@ def test_rejected_tool_line_leaves_the_reason_to_the_failure_message() -> None:
 def test_browser_grid_includes_both_edges_and_ignores_distances_and_times() -> None:
     runner = Executor("", "local", Tabs([None]), None, None)
     assert runner.read_action("drag 100 500 900 -1")["action"] == "unreadable"
-    for line in ("drag 0 1000 1000 0", "scroll -1200", "hold 500 500 1500 Chart"):
+    assert runner.read_action("scroll 1001 500 300")["action"] == "unreadable"
+    for line in (
+        "drag 0 1000 1000 0",
+        "scroll -1200",
+        "scroll 1000 0 -1200",
+        "hold 500 500 1500 Chart",
+    ):
         assert runner.read_action(line) == executor_actions.parse_action(line)
 
 
@@ -5431,6 +5437,43 @@ def test_parse_action_scroll_rejects_invalid(line: str) -> None:
 def test_scroll_prompts_document_direction() -> None:
     assert "positive down, negative up" in executor_prompts.BROWSER_LINES
     assert "positive down, negative up" in executor_prompts.DESKTOP_LINES
+    assert "scroll X Y DY" in executor_prompts.BROWSER_LINES
+
+
+def test_scroll_switches_between_two_lists_without_clicking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both lists can still scroll when the model switches to the right one."""
+    content = """<!doctype html><style>
+    body { margin: 0; display: flex }
+    section { width: 50vw; height: 100vh; overflow: auto }
+    button { display: block; width: 100%; height: 2000px }
+    </style>
+    <section><button>Left</button></section><section><button>Right</button></section>
+    <script>window.clicks = 0; document.onclick = () => clicks++</script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str, texts: list[str]
+    ) -> None:
+        assert answer == "ok"
+        assert await page.locator("section").evaluate_all(
+            "lists => lists.map(list => list.scrollTop)"
+        ) == [120, 200]
+        assert await page.evaluate("window.clicks") == 0
+
+    replies = ["scroll 250 500 120", "scroll 750 500 300", "scroll -100", "done ok"]
+    run_script(monkeypatch, replies, check, content)
+
+
+def test_browser_scroll_rejects_pixels_past_the_last_column() -> None:
+    """A wheel outside the viewport must not reach the previous list."""
+    page = Mock(mouse=AsyncMock())
+    runner = Executor("", "deepseek-chat", Tabs([page]), None, None)
+    runner.image_size = (1280, 800)
+    with pytest.raises(PlaywrightError, match="outside the captured display"):
+        asyncio.run(runner.execute(runner.read_action("scroll 1280 400 300")))
+    page.mouse.move.assert_not_called()
+    page.mouse.wheel.assert_not_called()
 
 
 @pytest.mark.parametrize(
