@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"image/color"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -35,94 +38,202 @@ func TestNavIconSettingsRoot(t *testing.T) {
 	}
 }
 
-// TestSettingsShowsSectionsBesideThePage: Settings has its sections in a
-// column between the main sidebar's pages and the section shown.
-func TestSettingsShowsSectionsBesideThePage(t *testing.T) {
-	for _, size := range []struct {
-		name string
-		w, h int
-	}{{"default", windowWidth, windowHeight}, {"narrow", windowMinWidth, windowMinHeight}} {
-		t.Run(size.name, func(t *testing.T) {
-			a, _, tt := newTestApp(t)
-			tt.SetSize(size.w, size.h)
-			a.navigate(settingsPath)
-			frames(tt)
-			labels := tt.AccessLabels()
-			for _, page := range []string{"Home", "History", "Notes", "Dictionary", "Snippets"} {
-				if !slices.Contains(labels, page) {
-					t.Errorf("main sidebar page %q is gone beside Settings: %q", page, labels)
-				}
-			}
-			for _, section := range []string{"General", "Shortcuts", "Models", "About"} {
-				if !slices.Contains(labels, section) {
-					t.Errorf("settings section %q is not in the column: %q", section, labels)
-				}
-			}
-			a.navigate("/settings/models")
-			frames(tt)
-			row, ok := tt.Find("Privacy")
-			if !ok || row.W > sidebarWidth || float64(row.X+row.W) > float64(size.w)/2 {
-				t.Errorf("the row of a section is %+v (found %v), want one inside the column", row, ok)
-			}
-			if !hasExact(tt, "Speech models") {
-				t.Errorf("the section is not beside the column: %q", tt.Texts())
-			}
-		})
-	}
+// shownText is a text or a control's label, and the part of it in view.
+type shownText struct {
+	text string
+	box  ui.Rect
 }
 
-// TestSettingsOpenHasSingleCurrentLocation: Settings is the one selected
-// sidebar item, and its footer row remains visible.
-func TestSettingsOpenHasSingleCurrentLocation(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	a.navigate("/history")
-	a.navigate(settingsPath)
-	frames(tt)
-	state := a.navModel()
-	if !state.SettingsSelected {
-		t.Fatal("Settings is not selected while its page is open")
-	}
-	selected := sidebarInvariantSelected(state)
-	if len(selected) != 1 || selected[0] != settingsPath {
-		t.Errorf("selected sidebar items = %v, want exactly [%s]", selected, settingsPath)
-	}
-	if !slices.Contains(tt.AccessLabels(), "Settings") {
-		t.Errorf("the selected Settings footer row is missing: %q", tt.AccessLabels())
-	}
-}
-
-// TestSettingsHasNoWayBack: the column and the main sidebar are always
-// there, so a section needs neither Back nor Close.
-func TestSettingsHasNoWayBack(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	a.navigate("/history")
-	a.navigate("/settings/models")
-	frames(tt)
-	for _, label := range tt.AccessLabels() {
-		if label == "Back" || label == "Close" || strings.HasPrefix(label, "Back to ") {
-			t.Errorf("settings has %q", label)
+// shownTexts are the texts in view, left to right as built. The Tester gives
+// only the first of a name, and "Models" is a row, a title and a heading.
+func shownTexts(tt *ui.Tester) []shownText {
+	var shown []shownText
+	labels := reflect.ValueOf(tt).Elem().FieldByName("rt").Elem().FieldByName("labels")
+	for i := range labels.Len() {
+		r := labels.Index(i).FieldByName("r")
+		at := func(name string) float32 { return float32(r.FieldByName(name).Float()) }
+		if box := (ui.Rect{X: at("X"), Y: at("Y"), W: at("W"), H: at("H")}); box.W > 0 && box.H > 0 {
+			shown = append(shown, shownText{labels.Index(i).FieldByName("text").String(), box})
 		}
 	}
-	clickControl(t, tt, "History")
-	if a.settingsOpen || a.shownPath() != "/history" {
-		t.Fatalf("History opened %q, settings open %v", a.shownPath(), a.settingsOpen)
-	}
+	return shown
 }
 
-// TestSettingsOpensTheLastSection: Settings opens General at first, and the
-// section shown last after that.
-func TestSettingsOpensTheLastSection(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	clickControl(t, tt, "Settings")
-	if got := a.shownPath(); got != "/settings/general" {
-		t.Fatalf("Settings opened %q first, want General", got)
+// settingsColumns reads what a window shows as the main sidebar, the menu of
+// Settings and the content of the section chosen.
+type settingsColumns struct {
+	t       *testing.T
+	a       *app
+	tt      *ui.Tester
+	sidebar []shownText         // before Settings opened
+	menu    map[string]string   // the title of each section in the menu
+	content map[string][]string // what each section showed
+}
+
+// split is the frame's texts, cut at the main sidebar's edge.
+func (s *settingsColumns) split() (edge float32, sidebar, page []shownText) {
+	edge = railWidth
+	if !s.a.shellLocal().nav.rail {
+		edge = s.a.shellLocal().nav.sideW
 	}
-	clickControl(t, tt, "Privacy")
-	a.navigate("/history")
-	frames(tt)
-	clickControl(t, tt, "Settings")
-	if got := a.shownPath(); got != "/settings/privacy" {
-		t.Fatalf("Settings opened %q again, want Privacy", got)
+	for _, shown := range shownTexts(s.tt) {
+		if shown.box.X+shown.box.W <= edge {
+			sidebar = append(sidebar, shown)
+		} else if shown.text != "Divider" {
+			page = append(page, shown)
+		}
+	}
+	return edge, sidebar, page
+}
+
+func (s *settingsColumns) clickSidebar(path string) {
+	s.t.Helper()
+	_, sidebar, _ := s.split()
+	i := slices.IndexFunc(sidebar, func(shown shownText) bool { return shown.text == pageTitle(path) })
+	if i < 0 {
+		s.t.Fatalf("the main sidebar has no %q: %v", pageTitle(path), sidebar)
+	}
+	s.click(sidebar[i].box)
+}
+
+func (s *settingsColumns) click(box ui.Rect) {
+	s.tt.ClickAt(box.X+box.W/2, box.Y+box.H/2)
+	frames(s.tt)
+}
+
+// rows are the menu's rows in view: the texts of the column the menu starts
+// with, under the top bar.
+func (s *settingsColumns) rows() map[string]ui.Rect {
+	edge, _, page := s.split()
+	rows := map[string]ui.Rect{}
+	for id, title := range s.menu {
+		for _, shown := range page {
+			if shown.text == title && shown.box.Y >= titleBarHeight && shown.box.X < edge+48 {
+				rows[id] = shown.box // the last is the text in the row
+			}
+		}
+	}
+	return rows
+}
+
+func (s *settingsColumns) clickSection(id string) {
+	s.t.Helper()
+	edge, _, _ := s.split()
+	for _, dy := range []float32{0, -2000, 200, 200, 200, 200, 200} {
+		s.tt.Scroll(edge+40, 200, 0, dy)
+		frames(s.tt)
+		if row, ok := s.rows()[id]; ok && row.H > 10 {
+			s.click(row)
+			return
+		}
+	}
+	s.t.Fatalf("no row %q in the menu beside %q", s.menu[id], s.tt.Texts())
+}
+
+// check fails unless the three columns show, with section id chosen.
+func (s *settingsColumns) check(id string) {
+	s.t.Helper()
+	edge, sidebar, page := s.split()
+	if !slices.Equal(sidebar, s.sidebar) {
+		s.t.Errorf("the main sidebar changed:\n got %v\nwant %v", sidebar, s.sidebar)
+	}
+	if got := s.a.shownPath(); got != settingsPath+"/"+id {
+		s.t.Errorf("at %s, want %s/%s", got, settingsPath, id)
+	}
+	back, _, _ := strings.Cut(i18n.T("Back to %s"), "%s")
+	for _, label := range s.tt.AccessLabels() {
+		if label == i18n.T("Close") || label == i18n.T("Back") || strings.HasPrefix(label, back) {
+			s.t.Errorf("a button %q", label)
+		}
+	}
+
+	rows := s.rows()
+	if _, ok := rows[id]; !ok || len(rows) < 5 {
+		s.t.Fatalf("the menu is not beside the main sidebar, or %q is out of view: %v", s.menu[id], rows)
+	}
+	img, menuEnd := s.tt.Image(), float32(0)
+	face := func(row ui.Rect) color.Color { return img.At(int(row.X)-3, int(row.Y+row.H/2)) }
+	for other, row := range rows {
+		if row.X <= edge {
+			s.t.Errorf("the menu's %q at %v is under the main sidebar, %v wide", s.menu[other], row, edge)
+		}
+		if other != id && face(row) == face(rows[id]) {
+			s.t.Errorf("%q does not stand out from %q in the menu", s.menu[id], s.menu[other])
+		}
+		menuEnd = max(menuEnd, row.X+row.W)
+	}
+
+	var content []string
+	for _, shown := range page {
+		if shown.box.Y < titleBarHeight || shown.text == s.menu[id] || shown.box.X < rows[id].X+rows[id].W && shown.box.X < edge+48 {
+			continue
+		}
+		if shown.box.X <= menuEnd {
+			s.t.Errorf("%q at %v is over the menu, which ends at %v", shown.text, shown.box, menuEnd)
+		}
+		content = append(content, shown.text)
+	}
+	if len(content) == 0 {
+		s.t.Fatalf("no content beside the menu: %v", page)
+	}
+	if !slices.ContainsFunc(page, func(shown shownText) bool { return shown.box.Y < titleBarHeight && shown.text == s.menu[id] }) {
+		s.t.Errorf("the page is not titled %q", s.menu[id])
+	}
+	for other, texts := range s.content {
+		if other != id && slices.Equal(texts, content) {
+			s.t.Errorf("%q shows the content of %q: %q", s.menu[id], s.menu[other], content)
+		}
+	}
+	s.content[id] = content
+}
+
+// TestSettingsKeepsThreeColumns: Settings is the main sidebar as it was, the
+// menu of sections, and the content of the one chosen, all in view at once,
+// for every section, the first time and after leaving.
+func TestSettingsKeepsThreeColumns(t *testing.T) {
+	for _, size := range [][2]int{{windowWidth, windowHeight}, {windowMinWidth, windowMinHeight}} {
+		for _, language := range []string{"en", "zh-Hans"} {
+			t.Run(fmt.Sprintf("%dx%d/%s", size[0], size[1], language), func(t *testing.T) {
+				shipSGLive(t)
+				a, _, tt := newTestApp(t)
+				readyModels(a) // no notice, which has a close button
+				a.updateSettings(func(s *settings.Settings) {
+					s.General.Language = language
+					s.Features.TasksOn, s.Features.SGLive.On = true, true
+				})
+				a.applyLocale()
+				tt.SetSize(size[0], size[1])
+				a.navigate("/home")
+				frames(tt)
+				s := &settingsColumns{t: t, a: a, tt: tt, menu: map[string]string{}, content: map[string][]string{}}
+				_, s.sidebar, _ = s.split()
+				var ids []string
+				for _, group := range settingsGroups() {
+					for _, section := range settingsSections(a.prefs.Features) {
+						if slices.Contains(group.ids, section.id) {
+							ids, s.menu[section.id] = append(ids, section.id), section.title
+						}
+					}
+				}
+				last := "general"
+				for _, id := range ids {
+					t.Run(id, func(t *testing.T) {
+						s.t = t
+						for range 2 { // again after leaving, which once showed nothing
+							s.clickSidebar(settingsPath)
+							s.check(last)
+							s.clickSection(id)
+							s.check(id)
+							last = id
+							s.clickSidebar("/home")
+							if a.settingsOpen || a.shownPath() != "/home" {
+								t.Fatalf("Home in the main sidebar went to %s", a.shownPath())
+							}
+						}
+					})
+				}
+			})
+		}
 	}
 }
 
