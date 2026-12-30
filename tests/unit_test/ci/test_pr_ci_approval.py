@@ -65,6 +65,7 @@ class FakeWorkflowRun:
     display_title: str | None = None
     pull_requests: list[SimpleNamespace] = field(default_factory=list)
     skipped_for_approval: bool = True
+    blocked_step_name: str = "Skip unapproved PR"
     has_secbot_gate: bool = True
     status: str = "completed"
     head_branch: str = "shared-branch"
@@ -89,7 +90,7 @@ class FakeWorkflowRun:
         else:
             pass
         if self.skipped_for_approval:
-            step = SimpleNamespace(name="Skip unapproved PR", conclusion="failure")
+            step = SimpleNamespace(name=self.blocked_step_name, conclusion="failure")
             job_list.append(SimpleNamespace(name="preflight", steps=[step]))
         else:
             pass
@@ -118,6 +119,9 @@ class FakeRepository:
         self.pull_request = pull_request or make_pull_request()[0]
         self.repository_labels = set(self.pull_request.labels)
         self.permission_entries: dict[str, dict[str, bool]] = {}
+        self.changed_files: list[dict[str, str]] = []
+        self.pull_draft = False
+        self.reported_changed_files: int | None = None
 
     def get_workflow_runs(self, head_sha: str) -> list[FakeWorkflowRun]:
         return list(self.runs) if head_sha == HEAD_SHA else []
@@ -163,10 +167,20 @@ class FakeRepository:
         if path == f"/pulls/{self.pull_request.number}":
             return {
                 "state": self.pull_request.state,
+                "draft": self.pull_draft,
+                "changed_files": (
+                    self.reported_changed_files
+                    if self.reported_changed_files is not None
+                    else len(self.changed_files)
+                ),
                 "base": {"sha": self.pull_request.base.sha},
                 "head": {"sha": self.pull_request.head.sha},
                 "labels": [{"name": label} for label in self.pull_request.labels],
             }
+        elif path == f"/pulls/{self.pull_request.number}/files":
+            assert query is not None
+            offset = (int(query["page"]) - 1) * int(query["per_page"])
+            return self.changed_files[offset : offset + int(query["per_page"])]
         elif path == f"/issues/{self.pull_request.number}/events":
             assert query is not None
             offset = (int(query["page"]) - 1) * int(query["per_page"])
@@ -238,6 +252,7 @@ def write_pull_request_event(
     head_repo: str | None = "sgl-project/sglang-omni",
     pull_number: int = 42,
     head_sha: str = HEAD_SHA,
+    author_login: str = "maintainer",
 ) -> None:
     monkeypatch.setenv("GITHUB_EVENT_NAME", event_name)
     monkeypatch.setenv("GITHUB_SHA", HEAD_SHA)
@@ -251,7 +266,7 @@ def write_pull_request_event(
                 "number": pull_number,
                 "head": head,
                 "base": {"ref": "main", "sha": BASE_SHA},
-                "user": {"login": "maintainer"},
+                "user": {"login": author_login},
             }
         }
         event_path.write_text(json.dumps(payload), encoding="utf-8")
@@ -2445,3 +2460,428 @@ def test_preview_docs_dispatches_only_for_authorized_commands_with_a_docs_build(
     else:
         assert comment.reactions == ["confused"]
     assert "approved-to-run-ci" not in pull_request.labels
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (".github/workflows/sglive-voxt-auto-merge.yaml", True),
+        (".github/actions/omni-setup/action.yaml", True),
+        (".github/scripts/pr_ci_approval.py", True),
+        (".github/workflow-policy.yaml", True),
+        (".github/CI_PERMISSIONS.json", True),
+        ("sglang_omni/serve/server.py", False),
+        ("Voxt/app/main.go", False),
+        ("", False),
+    ],
+)
+def test_is_ci_security_sensitive_path_matches_workflows_actions_scripts_and_policies(
+    approval_module: ModuleType,
+    path: str,
+    expected: bool,
+) -> None:
+    matched = approval_module.is_ci_security_sensitive_path(path)
+
+    assert matched is expected
+
+
+@pytest.mark.parametrize(
+    (
+        "head_repo",
+        "author_login",
+        "author_permission",
+        "labels",
+        "changed_files",
+        "draft",
+        "has_override",
+        "expected_needs_secbot",
+        "expected_ci_required",
+        "expected_ci_passed",
+        "expected_hardware_eligible",
+        "expected_author_can_write",
+    ),
+    [
+        (
+            "sgl-project/sglang-omni",
+            "maintainer",
+            "write",
+            ("run-unit-test-ci-only",),
+            [{"filename": ".github/workflows/lint.yaml"}],
+            False,
+            False,
+            "true",
+            "true",
+            "false",
+            "true",
+            "true",
+        ),
+        (
+            FORK_REPO.full_name,
+            "maintainer",
+            "admin",
+            ("run-lint-only",),
+            [{"filename": ".github/scripts/pr_ci_approval.py"}],
+            False,
+            False,
+            "true",
+            "true",
+            "false",
+            "false",
+            "true",
+        ),
+        (
+            FORK_REPO.full_name,
+            "outsider",
+            "read",
+            (),
+            [{"filename": ".github/workflows/mac-ci.yaml"}],
+            False,
+            False,
+            "true",
+            "true",
+            "false",
+            "false",
+            "false",
+        ),
+        (
+            "sgl-project/sglang-omni",
+            "maintainer",
+            "write",
+            ("run-lint-only",),
+            [{"filename": ".github/workflows/lint.yaml"}],
+            False,
+            True,
+            "false",
+            "true",
+            "true",
+            "true",
+            "true",
+        ),
+        (
+            "sgl-project/sglang-omni",
+            "maintainer",
+            "write",
+            (),
+            [{"filename": ".github/workflows/lint.yaml"}],
+            True,
+            False,
+            "false",
+            "false",
+            "true",
+            "true",
+            "true",
+        ),
+        (
+            "sgl-project/sglang-omni",
+            "maintainer",
+            "write",
+            ("run-lint-only",),
+            [{"filename": "docs/README.md"}],
+            False,
+            False,
+            "false",
+            "false",
+            "true",
+            "true",
+            "true",
+        ),
+    ],
+    ids=[
+        "same_repo_maintainer_workflow_pr",
+        "writer_fork_lint_only_ci_script_pr",
+        "unapproved_external_fork_workflow_pr",
+        "maintainer_workflow_pr_with_force_override",
+        "draft_workflow_pr_skips_audit",
+        "non_ci_pr_unchanged",
+    ],
+)
+def test_run_check_approval_audit_ci_paths_gates_workflow_changes_without_granting_hardware_approval(
+    approval_module: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    head_repo: str,
+    author_login: str,
+    author_permission: str,
+    labels: tuple[str, ...],
+    changed_files: list[dict[str, str]],
+    draft: bool,
+    has_override: bool,
+    expected_needs_secbot: str,
+    expected_ci_required: str,
+    expected_ci_passed: str,
+    expected_hardware_eligible: str,
+    expected_author_can_write: str,
+) -> None:
+    pull_request, _ = make_pull_request(initial_labels=labels)
+    repository = FakeRepository({author_login: author_permission}, [], pull_request)
+    repository.changed_files = changed_files
+    repository.pull_draft = draft
+    if has_override:
+        override_context = approval_module.build_force_override_context(42, BASE_SHA)
+        repository.statuses[HEAD_SHA] = [
+            {
+                "state": "success",
+                "context": override_context,
+                "creator": {"login": "github-actions[bot]"},
+            }
+        ]
+    else:
+        pass
+    write_pull_request_event(
+        tmp_path,
+        monkeypatch,
+        "pull_request_target",
+        head_repo=head_repo,
+        author_login=author_login,
+        pull_number=42,
+        head_sha=HEAD_SHA,
+    )
+    output_path = tmp_path / "github_output.txt"
+    monkeypatch.setenv("GITHUB_TOKEN", "token")
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository.full_name)
+    monkeypatch.setenv("CI_APPROVAL_MODE", "commit")
+    monkeypatch.delenv("SECBOT_VERDICT_STATE", raising=False)
+    monkeypatch.setattr(approval_module, "github_api_json", repository.github_api_json)
+
+    exit_code = approval_module.run_check_approval(output_path, audit_ci_paths=True)
+
+    outputs = parse_key_value_file(output_path)
+    assert exit_code == 0
+    assert outputs["needs_secbot"] == expected_needs_secbot
+    assert outputs["ci_security_required"] == expected_ci_required
+    assert outputs["ci_security_passed"] == expected_ci_passed
+    assert outputs["hardware_approved_if_clean"] == expected_hardware_eligible
+    assert outputs["author_can_write"] == expected_author_can_write
+
+
+def test_secbot_gate_finalize_script_scopes_summary_to_writer_authors_and_keeps_hardware_gate() -> (
+    None
+):
+    node_binary = shutil.which("node")
+    if node_binary is None:
+        pytest.skip("node is required to execute finalize github-script")
+    else:
+        pass
+    workflow = load_workflow(".github/workflows/_secbot-gate.yml")
+    finalize_script = workflow["jobs"]["finalize"]["steps"][0]["with"]["script"]
+    harness = (
+        "const outputs = {};\n"
+        "const comments = [];\n"
+        "const core = {\n"
+        "  setOutput: (k, v) => { outputs[k] = v; },\n"
+        "  info: () => {},\n"
+        "};\n"
+        "const context = { repo: { owner: 'sgl-project', repo: 'sglang-omni' } };\n"
+        "const github = {\n"
+        "  rest: {\n"
+        "    pulls: {\n"
+        "      get: async () => ({\n"
+        "        data: {\n"
+        "          state: 'open',\n"
+        "          user: { login: process.env.LIVE_AUTHOR_LOGIN },\n"
+        "          base: { sha: process.env.BASE_SHA },\n"
+        "          head: { sha: process.env.HEAD_SHA },\n"
+        "        },\n"
+        "      }),\n"
+        "    },\n"
+        "    issues: {\n"
+        "      listComments: 'listComments',\n"
+        "      createComment: async ({ body }) => { comments.push(body); },\n"
+        "      updateComment: async ({ body }) => { comments.push(body); },\n"
+        "    },\n"
+        "  },\n"
+        "  paginate: async () => [],\n"
+        "};\n"
+        "(async () => {\n"
+        f"{finalize_script}\n"
+        "  process.stdout.write(JSON.stringify({ outputs, comments }));\n"
+        "})();\n"
+    )
+
+    def run_finalize(extra_environment: dict[str, str]) -> dict[str, object]:
+        environment = {
+            **os.environ,
+            "PRECHECK_RESULT": "success",
+            "PRECHECK_APPROVED": "false",
+            "NEEDS_SECBOT": "true",
+            "AUDIT_CI_PATHS": "true",
+            "CI_SECURITY_REQUIRED": "true",
+            "PRECHECK_CI_SECURITY_PASSED": "false",
+            "APPROVAL_MODE": "commit",
+            "PRECHECK_REASON": "workflow/CI security audit required",
+            "PR_NUMBER": "6613",
+            "BASE_SHA": BASE_SHA,
+            "HEAD_SHA": HEAD_SHA,
+            "GATE_RESULT": "success",
+            "AUDITED_BASE_SHA": BASE_SHA,
+            "AUDITED_HEAD_SHA": HEAD_SHA,
+            "GATE_MAINTAINER_SUMMARY": ".github/workflows/auto.yaml: Stale approval allows unreviewed push",
+            **extra_environment,
+        }
+        process = subprocess.run(
+            [node_binary, "-e", harness],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=environment,
+        )
+        return json.loads(process.stdout)
+
+    writer_blocked = run_finalize(
+        {
+            "PRECHECK_AUTHOR_CAN_WRITE": "true",
+            "PRECHECK_AUTHOR_LOGIN": "0xtoward",
+            "LIVE_AUTHOR_LOGIN": "0xtoward",
+            "HARDWARE_APPROVED_IF_CLEAN": "false",
+            "AUDIT_STATE": "failure",
+        }
+    )
+    outsider_blocked = run_finalize(
+        {
+            "PRECHECK_AUTHOR_CAN_WRITE": "false",
+            "PRECHECK_AUTHOR_LOGIN": "external-user",
+            "LIVE_AUTHOR_LOGIN": "external-user",
+            "HARDWARE_APPROVED_IF_CLEAN": "false",
+            "AUDIT_STATE": "failure",
+        }
+    )
+    outsider_clean_unapproved = run_finalize(
+        {
+            "PRECHECK_AUTHOR_CAN_WRITE": "false",
+            "PRECHECK_AUTHOR_LOGIN": "external-user",
+            "LIVE_AUTHOR_LOGIN": "external-user",
+            "HARDWARE_APPROVED_IF_CLEAN": "false",
+            "AUDIT_STATE": "success",
+        }
+    )
+    precheck_failed = run_finalize(
+        {
+            "PRECHECK_RESULT": "failure",
+            "AUDIT_CI_PATHS": "true",
+            "CI_SECURITY_REQUIRED": "",
+            "NEEDS_SECBOT": "",
+            "PRECHECK_CI_SECURITY_PASSED": "",
+            "HARDWARE_APPROVED_IF_CLEAN": "",
+            "PRECHECK_AUTHOR_CAN_WRITE": "",
+            "PRECHECK_AUTHOR_LOGIN": "",
+            "LIVE_AUTHOR_LOGIN": "0xtoward",
+        }
+    )
+    pr_shadow_with_override = run_finalize(
+        {
+            "APPROVAL_MODE": "pr",
+            "AUDIT_CI_PATHS": "true",
+            "NEEDS_SECBOT": "true",
+            "CI_SECURITY_REQUIRED": "true",
+            "PRECHECK_CI_SECURITY_PASSED": "true",
+            "HARDWARE_APPROVED_IF_CLEAN": "true",
+            "PRECHECK_AUTHOR_CAN_WRITE": "false",
+            "PRECHECK_AUTHOR_LOGIN": "external-user",
+            "LIVE_AUTHOR_LOGIN": "external-user",
+            "AUDIT_STATE": "failure",
+        }
+    )
+
+    assert writer_blocked["outputs"]["ci_security_passed"] == "false"
+    assert len(writer_blocked["comments"]) == 1
+    assert (
+        "Summary: .github/workflows/auto.yaml: Stale approval allows unreviewed push"
+        in writer_blocked["comments"][0]
+    )
+    assert outsider_blocked["outputs"]["ci_security_passed"] == "false"
+    assert len(outsider_blocked["comments"]) == 1
+    assert "Summary:" not in outsider_blocked["comments"][0]
+    assert "Stale approval" not in outsider_blocked["comments"][0]
+    assert outsider_clean_unapproved["outputs"]["ci_security_passed"] == "true"
+    assert outsider_clean_unapproved["outputs"]["approved"] == "false"
+    assert outsider_clean_unapproved["comments"] == []
+    assert precheck_failed["outputs"]["ci_security_required"] == "true"
+    assert precheck_failed["outputs"]["ci_security_passed"] == "false"
+    assert precheck_failed["outputs"]["approved"] == "false"
+    assert pr_shadow_with_override["outputs"]["ci_security_passed"] == "true"
+    assert pr_shadow_with_override["outputs"]["approved"] == "true"
+    assert pr_shadow_with_override["comments"] == []
+
+
+@pytest.mark.parametrize(
+    "relative_path",
+    [
+        ".github/workflows/omni-ci.yaml",
+        ".github/workflows/mac-ci.yaml",
+        ".github/workflows/omni-cpu-ci.yaml",
+        ".github/workflows/omni-npu-ci.yaml",
+        ".github/workflows/omni-xpu-ci.yaml",
+        ".github/workflows/mac-metal-ci.yaml",
+    ],
+)
+def test_all_self_hosted_ci_workflows_enable_audit_ci_paths_and_fail_closed(
+    relative_path: str,
+) -> None:
+    workflow = load_workflow(relative_path)
+    secbot_job = workflow["jobs"]["secbot-gate"]
+    preflight_steps = workflow["jobs"]["preflight"]["steps"]
+    enforce_step = next(
+        step
+        for step in preflight_steps
+        if step.get("name") == "Enforce CI security audit for workflow changes"
+    )
+    condition = str(enforce_step.get("if", ""))
+
+    assert secbot_job.get("with") == {"audit_ci_paths": True}
+    assert "needs.secbot-gate.result != 'success'" in condition
+    assert "ci_security_required == 'true'" in condition
+    assert "ci_security_passed != 'true'" in condition
+    assert "exit 1" in str(enforce_step.get("run", ""))
+
+
+def test_same_repo_maintainer_force_override_creates_status_and_reruns_security_blocked_run(
+    slash_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(slash_module, "load_permissions", lambda username: None)
+    monkeypatch.setattr(slash_module.github, "GithubException", FakeGithubException)
+    monkeypatch.setenv("CI_APPROVAL_MODE", "commit")
+    same_repo = SimpleNamespace(full_name="sgl-project/sglang-omni")
+    pull_request, comment = make_pull_request()
+    pull_request.head.repo = same_repo
+    pull_request.user.login = "maintainer"
+    comment.id = 9002
+    workflow_run = FakeWorkflowRun(
+        11,
+        skipped_for_approval=True,
+        blocked_step_name="Enforce CI security audit for workflow changes",
+        head_repository=same_repo,
+    )
+    repository = FakeRepository({"maintainer": "write"}, [workflow_run], pull_request)
+    approval = sys.modules["pr_ci_approval"]
+    monkeypatch.setattr(approval, "github_api_json", repository.github_api_json)
+
+    ordinary_result = slash_module.approve_pull_request_ci(
+        repository=repository,
+        pull_request=pull_request,
+        comment=comment,
+        user_login="maintainer",
+        actor_login="maintainer",
+        comment_action="created",
+        force=False,
+    )
+    force_result = slash_module.handle_approve_ci(
+        repository=repository,
+        pull_request=pull_request,
+        comment=comment,
+        user_login="maintainer",
+        actor_login="maintainer",
+        comment_action="created",
+        expected_sha=HEAD_SHA,
+        force=True,
+    )
+
+    expected_context = approval.build_force_override_context(42, BASE_SHA)
+    assert ordinary_result is True
+    assert force_result is True
+    assert "approved-to-run-ci" not in pull_request.labels
+    assert any(
+        entry.get("context") == expected_context and entry.get("state") == "success"
+        for entry in repository.statuses[HEAD_SHA]
+    )
+    assert workflow_run.full_reruns == 1
