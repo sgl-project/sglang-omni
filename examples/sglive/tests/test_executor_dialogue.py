@@ -313,6 +313,24 @@ def test_repeating_a_sent_claim_in_english_uses_an_english_prefix(
     assert events[-1]["status"] == "completed"
 
 
+@pytest.mark.parametrize(
+    "task",
+    ["Send José the report", "Send the report, I’m running late"],
+)
+def test_an_accent_or_a_curly_apostrophe_keeps_the_english_prefix(
+    monkeypatch: pytest.MonkeyPatch, task: str
+) -> None:
+    """A request with a letter outside ASCII and no Chinese got the Chinese prefix."""
+    answer = "Sent the report."
+    agent, prompts, closed = line_executor(
+        monkeypatch, [f"done {answer}\n", f"done {answer}\n"]
+    )
+    agent.may_act.set()
+    assert asyncio.run(agent.run(task)) == answer
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert events[-1]["answer"] == "No action was performed for this request. " + answer
+
+
 def chat_screen(
     sent: bool = False,
     caret: bool = False,

@@ -1898,9 +1898,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             if questioned_sent:
                                 answer = action.get("answer") or guessed
                                 prefix = (
-                                    "No action was performed for this request. "
-                                    if task.isascii()
-                                    else "本次没有执行任何操作。"
+                                    "本次没有执行任何操作。"
+                                    if any(
+                                        "\u4e00" <= char <= "\u9fff" for char in task
+                                    )
+                                    else "No action was performed for this request. "
                                 )
                                 await self.emit(
                                     {
