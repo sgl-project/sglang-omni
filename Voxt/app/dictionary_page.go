@@ -81,7 +81,7 @@ func dictionaryPage(c *ui.Context, state *dictionaryViewState, actions dictionar
 					}
 				}
 			})
-			groupNote(c, i18n.T("Words come from your fixes or are added one by one, and help Voxt hear them too. The personal dictionary is what you write yourself, for the AI only. You can use both at once."))
+			groupNote(c, i18n.T("Words come from your fixes or are added one by one, and help Voxt hear them too. The personal dictionary is what you write yourself, for the LLM only. You can use both at once."))
 		})
 		if local.tab == dictNotesTab {
 			dictionaryNotesView(c, &state.Notes, actions, local, matches)
@@ -137,7 +137,7 @@ func dictionaryHeader(c *ui.Context, state *dictionaryViewState, actions diction
 				if menu.Item(i18n.T("Find words in your history…")).Chosen() {
 					actions.openDictionaryScan()
 				}
-			} else if menu.Item(i18n.T("Find words in your history (needs an AI service)…")).Chosen() {
+			} else if menu.Item(i18n.T("Find words in your history (needs an LLM service)…")).Chosen() {
 				actions.openDictionaryModels()
 			}
 			menu.Separator()
@@ -231,7 +231,7 @@ func dictColumns(c *ui.Context) {
 
 func dictEmpty(c *ui.Context, state *dictionaryViewState, actions dictionaryActions, local *dictionaryLocalUI) {
 	if query := strings.TrimSpace(state.ListFor); query != "" {
-		emptyState(c, icons.LineSearch, i18n.T("No word matches “%s”", query), "", func() {
+		emptyState(c, icons.Magnifer, i18n.T("No word matches “%s”", query), "", func() {
 			if ghostButton(c.Key("dict-clear-search"), i18n.T("Clear search")).Clicked() {
 				actions.searchDictionary("")
 			}
@@ -242,7 +242,7 @@ func dictEmpty(c *ui.Context, state *dictionaryViewState, actions dictionaryActi
 	if state.Notes.InUse {
 		sub = i18n.T("Your personal dictionary is in use. Words you add here are used with it")
 	}
-	emptyState(c, icons.LineBook, i18n.T("No words yet"), sub, func() {
+	emptyState(c, icons.NotebookBookmark, i18n.T("No words yet"), sub, func() {
 		if primaryButton(c.Key("dict-empty-add"), i18n.T("Add a word")).Clicked() {
 			actions.openDictionaryTerm("")
 		}

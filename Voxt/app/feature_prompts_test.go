@@ -20,7 +20,7 @@ func openInstructions(t *testing.T, a *app, tt *ui.Tester) string {
 	if a.settingsOpen {
 	}
 	frames(tt)
-	title := i18n.T("Rules for %s", pageTitle("/"+strings.TrimPrefix(a.shownPath(), "/settings/")))
+	title := i18n.T("Rules for %s", pageTitle(a.shownPath()))
 	clickControl(t, tt, title)
 	return title
 }

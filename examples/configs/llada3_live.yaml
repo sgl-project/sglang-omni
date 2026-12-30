@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+config_cls: LLaDA3LivePipelineConfig
+model_path: ./LLaDA3.0-Live
+max_sessions: 8
+max_output_lead_ms: 400
+speaker: llada_female
+stages:
+  thinker:
+    gpu: 0
+  talker:
+    gpu: 1

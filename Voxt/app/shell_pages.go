@@ -33,8 +33,11 @@ var navGroups = []navGroup{
 	}},
 	{"Features", []navPage{
 		{"/notes", "Notes", notesIcon},
+		{"/transcribe", "Transcribe", transcribeIcon},
+		{"/translate", "Translate", translateIcon},
+		{"/rewrite", "Rewrite", rewriteIcon},
 		{"/meetings", "Meetings", meetingIcon},
-		{tasksPath, "Tasks", tasksIcon},
+		{tasksPath, "Vocode", tasksIcon},
 		{sglivePath, "SGLive", sgliveIcon},
 	}},
 	{"Resources", []navPage{
@@ -65,13 +68,20 @@ func pageHiddenIn(features settings.Features, path string) bool {
 	return features.IsHidden(strings.TrimPrefix(path, "/"))
 }
 
-// pages are every page of the sidebar, in its order: the router's pages,
-// so not Settings, whose item opens its dialog.
+func sidebarOptional(path string) bool {
+	switch path {
+	case "/notes", "/transcribe", "/translate", "/rewrite", "/meetings", tasksPath, sglivePath, "/dictionary", "/snippets":
+		return true
+	}
+	return false
+}
+
+// Settings and its section links open over the page, not as a router page.
 var pages = func() []navPage {
 	var out []navPage
 	for _, g := range navGroups {
 		for _, p := range g.pages {
-			if p.path != settingsPath {
+			if p.path != settingsPath && movedPaths[p.path] == "" {
 				out = append(out, p)
 			}
 		}
@@ -82,6 +92,20 @@ var pages = func() []navPage {
 // topLevel reports whether path is a page the sidebar goes to, which has no way back in its top bar.
 func topLevel(path string) bool {
 	return path != "/logs" && slices.ContainsFunc(pages, func(p navPage) bool { return p.path == path })
+}
+
+// featurePageSection is the Settings section whose content belongs to a
+// feature's ordinary top-level page. Old /settings/... links are aliases.
+func featurePageSection(path string) (string, bool) {
+	switch path {
+	case "/transcribe":
+		return "transcribe", true
+	case "/translate":
+		return "translate", true
+	case "/rewrite":
+		return "rewrite", true
+	}
+	return "", false
 }
 
 // meetingPath is the page of a meeting, and meetingOf the meeting of a page, "" for the others.
@@ -148,11 +172,11 @@ func pageTitleFor(translator *i18n.Translator, path string) string {
 	case "/translate":
 		return translator.T("Translate")
 	case "/rewrite":
-		return translator.X("voice feature", "Ask")
+		return translator.T("Rewrite")
 	case "/notes":
 		return translator.T("Notes")
 	case tasksPath:
-		return translator.T("Tasks")
+		return translator.T("Vocode")
 	case "/meetings":
 		return translator.T("Meetings")
 	case modelsPath:
@@ -180,15 +204,15 @@ var movedPaths = map[string]string{
 	"/settings/models/network": "/settings/storage",
 	"/settings/notes":          "/settings/shortcuts",
 	"/language-models":         remotePath,
-	// Pages of the sidebar until 12-2026, now sections of Settings.
-	"/transcribe": "/settings/transcribe",
-	"/translate":  "/settings/translate",
-	"/rewrite":    "/settings/rewrite",
+	// Feature Settings links resolve to the one top-level page per feature.
+	"/settings/transcribe": "/transcribe",
+	"/settings/translate":  "/translate",
+	"/settings/rewrite":    "/rewrite",
 	// Lab and its pages, sections of Settings since 12-2026.
 	"/lab":             "/settings/how-it-works",
-	"/lab-transcribe":  "/settings/transcribe",
-	"/lab-translate":   "/settings/translate",
-	"/lab-rewrite":     "/settings/rewrite",
+	"/lab-transcribe":  "/transcribe",
+	"/lab-translate":   "/translate",
+	"/lab-rewrite":     "/rewrite",
 	"/lab-meetings":    "/settings/meetings",
 	"/lab-tasks":       tasksSettingsPath,
 	"/lab-experiments": "/settings/experiments",
@@ -199,22 +223,22 @@ var movedPaths = map[string]string{
 
 // The pages' and shell's icons: the brand microphone and Solar icons.
 var (
-	homeIcon           = icons.LineHome
-	historyIcon        = icons.LineHistory
-	transcribeIcon     = icons.LineMicrophone
-	translateIcon      = icons.LineTranslate
-	rewriteIcon        = icons.LineAsk // the pen is only for editing text
-	appEnhancementIcon = icons.LineApps
-	modelsIcon         = icons.LineStar
-	remoteIcon         = icons.LineSparkles
-	dictionaryIcon     = icons.LineBook
-	snippetsIcon       = icons.LineSnippets
-	notesIcon          = icons.LineNotes
-	tasksIcon          = icons.LineTasks
-	meetingIcon        = icons.LinePeople
-	sgliveIcon         = icons.LineWaveform
-	permissionsIcon    = icons.LineShield
+	homeIcon           = icons.Home2
+	historyIcon        = icons.History
+	transcribeIcon     = icons.VoxtMicrophone
+	translateIcon      = icons.Global
+	rewriteIcon        = icons.PenNewRound
+	appEnhancementIcon = icons.Target
+	modelsIcon         = icons.Widget2
+	remoteIcon         = icons.Cloud
+	dictionaryIcon     = icons.NotebookBookmark
+	snippetsIcon       = icons.TextSquare
+	notesIcon          = icons.Notes
+	tasksIcon          = icons.Command
+	meetingIcon        = icons.Dialog
+	sgliveIcon         = icons.Soundwave
+	permissionsIcon    = icons.ShieldKeyhole
 	logsIcon           = icons.ClipboardList
-	settingsIcon       = icons.LineGear
-	searchIcon         = icons.LineSearch
+	settingsIcon       = icons.Settings
+	searchIcon         = icons.Magnifer
 )

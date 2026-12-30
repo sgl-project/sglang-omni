@@ -21,7 +21,7 @@ func TestDictionaryDemoActionControls(t *testing.T) {
 		{name: "search", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "Search dictionary", text: "vox"}}, want: []string{`searchDictionary "vox"`}},
 		{name: "clear search", fixture: "en/dictionary-search-empty", steps: historySteps("Clear search"), want: []string{`searchDictionary ""`}},
 		{name: "enabled", fixture: "en/dictionary-normal", steps: dictSettingsSteps("Use the dictionary"), want: []string{"setDictionaryEnabled false"}},
-		{name: "hints", fixture: "en/dictionary-normal", steps: dictSettingsSteps("Speech hints"), want: []string{"setDictionaryASRHints false"}},
+		{name: "hints", fixture: "en/dictionary-normal", steps: dictSettingsSteps("Let speech recognition use your dictionary terms"), want: []string{"setDictionaryASRHints false"}},
 		{name: "glossary", fixture: "en/dictionary-normal", steps: dictSettingsSteps("Glossary for the language model"), want: []string{"setDictionaryGlossary false"}},
 		{name: "learn", fixture: "en/dictionary-normal", steps: dictSettingsSteps("Learn from my fixes"), want: []string{"setDictionaryLearn true"}},
 		{name: "scan model", fixture: "en/dictionary-scan-unavailable", steps: historySteps("Open Models"), want: []string{"openDictionaryModels"}, check: func(t *testing.T, host *meetingDemoHost) {
@@ -101,9 +101,9 @@ func TestDictionaryDemoActionControls(t *testing.T) {
 			}
 		}},
 		{name: "delete note", fixture: "en/notes-normal", steps: historySteps("Delete call Ana"), want: []string{`deleteDictionaryNote note-2 "call Ana"`}},
-		{name: "note key empty", fixture: "en/notes-empty-unset", steps: historySteps("Notes Choose a key"), want: []string{"recordKeys note/0"}},
-		{name: "note key notice", fixture: "en/notes-shortcut-off", steps: historySteps("Notes Choose a key"), want: []string{"recordKeys note/0"}},
-		{name: "note key problem", fixture: "en/notes-shortcut-invalid", steps: historySteps("Change…"), want: []string{"navigate /settings/shortcuts"}},
+		{name: "note key empty", fixture: "en/notes-empty-unset", steps: historySteps("Shortcut Not set"), want: []string{"recordKeys note/0"}},
+		{name: "note key notice", fixture: "en/notes-shortcut-off", steps: historySteps("Shortcut Not set"), want: []string{"recordKeys note/0"}},
+		{name: "note key problem", fixture: "en/notes-shortcut-invalid", steps: historySteps("Shortcut NotAKey"), want: []string{"recordKeys note/0"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			host, err := loadMeetingDemoHost("testdata/meeting")
@@ -172,7 +172,7 @@ func TestDictionaryScanUnavailable(t *testing.T) {
 		clickControl(t, tester, "Done")
 	}
 	clickControl(t, tester, "More actions")
-	if err := tester.ChooseMenuItem("Find words in your history (needs an AI service)…"); err != nil {
+	if err := tester.ChooseMenuItem("Find words in your history (needs an LLM service)…"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tester)

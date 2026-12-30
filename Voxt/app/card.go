@@ -9,6 +9,7 @@ package main
 import (
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 // floatingCard is one kind of card, as the shared behaviour needs it.
@@ -65,7 +66,9 @@ func (a *app) resizeCardBy(c floatingCard, edges uint8, dx, dy float32) {
 	r.dx, r.dy = r.dx+dx, r.dy+dy
 	if native {
 		p := overlayCursor()
-		moveX, moveY = p.X-r.start.X, p.Y-r.start.Y
+		scale := a.prefs.Appearance.Scale
+		moveX = cardUnits(p.X-r.start.X, scale)
+		moveY = cardUnits(p.Y-r.start.Y, scale)
 	}
 	w, h := r.w, r.h
 	switch {
@@ -93,13 +96,14 @@ func (a *app) endCardResizeOf(c floatingCard) {
 	}
 	window, w, h := c.face()
 	key := r.key
+	changedWidth := r.edges&(cardEdgeLeft|cardEdgeRight) != 0
 	if r.edges&(cardEdgeTop|cardEdgeBottom) == 0 { // the height of its content now, not one the user chose
 		h = a.prefs.Features.CardFrames[key].H
 	}
 	*r = cardResize{}
 	if key == c.sizeKey() {
 		if key != "" {
-			a.setCardFrame(key, settings.CardFrame{W: w, H: h})
+			a.saveCardFrame(key, settings.CardFrame{W: w, H: h}, changedWidth)
 		}
 		c.placed(window)
 	}
@@ -108,11 +112,23 @@ func (a *app) endCardResizeOf(c floatingCard) {
 
 // setCardFrame saves frame as the size of key's cards.
 func (a *app) setCardFrame(key string, frame settings.CardFrame) {
+	a.saveCardFrame(key, frame, true)
+}
+
+func (a *app) saveCardFrame(key string, frame settings.CardFrame, changedWidth bool) {
 	a.updateSettings(func(s *settings.Settings) {
 		if s.Features.CardFrames == nil {
 			s.Features.CardFrames = map[string]settings.CardFrame{}
 		}
+		if key == "task" && s.Features.SessionsOn && !changedWidth {
+			frame.W = s.Features.CardFrames[key].W
+		}
 		s.Features.CardFrames[key] = frame
+		if changedWidth && key == "task" && s.Features.SessionsOn {
+			rewrite := s.Features.CardFrames[string(store.KindRewrite)]
+			rewrite.W = frame.W
+			s.Features.CardFrames[string(store.KindRewrite)] = rewrite
+		}
 	})
 }
 

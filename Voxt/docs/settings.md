@@ -126,24 +126,27 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `general.keepOnTop` | bool | `false` | `true` keeps the main window above other apps | Menu bar → Window → Keep on Top |
 | `general.closeToTray` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `general.launchAtLogin` | bool | `false` | General → Open Voxt at login |
-| `features.hidden` | array of strings | `[]` | `notes`, `meetings`; the ids of features that had a page of the sidebar until 12-2026 (`translate`, `rewrite`, `app-enhancement`) are ignored | Appearance → Features in the sidebar. A hidden feature’s shortcut is off |
+| `features.hidden` | array of strings | `[]` | `notes`, `meetings`; the ids of features that had a page of the sidebar until 12-2026 (`translate`, `rewrite`, `app-enhancement`) are ignored | Legacy disabled features also lose their shortcuts. Turning their links back on in Appearance restores them |
 
 ### Appearance (Settings → Appearance)
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
-| `appearance.theme` | string | `system` | `system`, `light`, `dark`, `transparent` (else `system`) | Theme |
+| `appearance.theme` | string | `system` | `system`, `light`, `dark`, `black`, `transparent` (else `system`); `black` is the neutral dark main-window palette | Theme |
+| `appearance.cardTint` | string | absent | Optional `#rrggbb` tint for floating recording, transcript, translation, rewrite and task cards | Card tint |
 | `appearance.palette` | string | `#0d9384` | `#rrggbb` (else the default) | Accent colour |
 | `appearance.windowTransparency` | integer | `8` | 5–15 percent (clamped), used by `transparent` | In this file only; Theme → Translucent keeps it |
 | `appearance.scale` | number | `1` | `0.9`, `1`, `1.1`, `1.25` (snapped to the nearest) | Interface size |
-| `appearance.font` | string | `""` | `""` (`default`/`sans`, system font), `serif` (`Charter, Songti SC`), `mono` (`monospace`) (else `""`); applies to reading surfaces (live text, answer cards, history details, notes, meeting captions and transcripts) | Reading font |
+| `appearance.font` | string | `serif` | `""` (`default`/`sans`, system font), `serif` (`Charter, Songti SC`), `mono` (`monospace`) (else `""`); applies to the main window and reading surfaces (live text, answer cards, history details, notes, meeting captions and transcripts). Existing documents with an empty value keep sans | Reading font |
 | `appearance.reduceMotion` | bool | `false` | | Reduce motion |
 | `appearance.opening` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back. The opening plays at the first start and at the first start of each major version, never while Reduce motion is on |
 | `appearance.openingMillis` | integer | `2000` | 3000, 2000, 1000 | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `appearance.rail` | bool | `false` | `true` shows the sidebar as icons only | The sidebar’s own button |
 | `appearance.railChosen` | bool | `false` | the user chose names and icons | The sidebar’s own button |
+| `appearance.sidebarHidden` | array of strings | absent | Sidebar links hidden by Settings → Appearance → Features in the sidebar (`notes`, `transcribe`, `translate`, `rewrite`, `meetings`, `tasks`, `sglive`, `dictionary`, `snippets`). Hiding a link preserves shortcuts and saved data. Use Enable or disable features in the picker to switch off a feature. Pending approvals and an open SGLive bar temporarily restore their links. |
 | `appearance.sidebarWidth` | number | `0` | 0 (default) or 170–320 (clamped) | Dragging the sidebar's edge |
 | `appearance.historyDetailWidth` | number | `0` | 0 (default) or 290–350 (clamped) | Dragging the edge of History's detail panel |
+| `appearance.homeStatsRange` | string | absent (last 30 days) | Period for the second usage total beside the activity calendar. | Home → Activity → period menu |
 | `appearance.homeHidden` | array of strings | absent | Suggestions closed on Home, for example `"meetings"` | Home: the × of a suggestion |
 
 ### Privacy (Settings → Privacy)
@@ -153,9 +156,9 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `privacy.keepHistory` | bool | `true` | History and storage → Keep a history |
 | `privacy.keepAudio` | bool | `false` | | Keep recordings in History. Long dictations can use a private temporary file during capture regardless of this setting. With History on, failed or cancelled recordings are still kept for seven days for Retry. |
 | `privacy.logText` | bool | `false` | About → Include what you said in the logs |
-| `privacy.sendWindow` | bool | `false` | a screenshot of the window you speak into goes with the text to a language model that reads images; needs Screen Recording; a model that takes no images gets the text alone | A screenshot of the window |
-| `privacy.sendClipboardImage` | bool | `false` | Rewrite sends the image you copied (⌘C) with what you said; copied text and copied files that are not images are not sent; with text selected only the text goes, unless `sendClipboardImageWithSelection` is on | A picture you copied, with Ask |
-| `privacy.sendClipboardImageWithSelection` | bool | `false` | off so an image you copied earlier cannot take over a text rewrite | In this file only: Settings → How it works lists it once changed, and puts it back |
+| `privacy.sendWindow` | bool | `false` | Deprecated and ignored. No feature captures or attaches a window screenshot automatically; only a composer paste or drop attaches an image | No effect; kept for older settings documents |
+| `privacy.sendClipboardImage` | bool | `false` | Deprecated and ignored. Rewrite never reads the clipboard automatically; only a composer paste or drop attaches an image | No effect; kept for older settings documents |
+| `privacy.sendClipboardImageWithSelection` | bool | `false` | Deprecated and ignored. A selection's image is not attached to a Rewrite automatically | No effect; kept for older settings documents |
 | `privacy.historyAccess` | bool | `false` | | Let programs on this Mac read the history ([history-access.md](history-access.md)) |
 | `privacy.historySelection` | bool | `false` | In this file only: Settings → How it works lists it once changed, and puts it back. It also includes the text you selected |
 
@@ -175,7 +178,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `audio.devices` | array of strings | `[]` | capture device ids, preferred first; `[]` = the system's input | Order of preference (also the menu bar) |
 | `audio.deviceNames` | object, string → string | `{}` | device id → name, for `audio.devices` only | (kept by Voxt) |
 | `audio.muteOutput` | bool or absent | absent (= off) | true or false | Mute other audio while recording (except during Voxt meetings) |
-| `audio.sounds` | bool | `true` | Start and stop sounds |
+| `audio.sounds` | bool | `true` | Start and stop sounds, of a recording and of SGLive's microphone |
 | `audio.startSound`, `audio.stopSound` | string | `""` | `""` (default), `none`, `system:<macOS sound name>`, a built-in sound's id | Sound: a pair of built-in sounds. macOS sounds are in this file only |
 | `audio.soundVolume` | integer | `0` (= 70) | 1–100 percent; negative = muted | Volume: Quiet, Medium or Loud; a value between them is in this file only |
 | `audio.liveResult` | bool | `false` | `true` keeps the live text instead of recognising the recording again | In this file only: Settings → How it works lists it once changed, and puts it back |
@@ -214,7 +217,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 |---|---|---|---|---|
 | `overlay.position` | string | `bottom` | `bottom`, `top` (else `bottom`) | Position |
 | `overlay.margin` | number | `96` | 0–400 points (clamped) | Distance from the edge. A document with the default of a while, `top` and `152`, loads as `bottom` and `96` |
-| `panel.places` | object, string → `{x, y}` | absent | a screen’s name → where the recording bar, the notices, the result card and Ask are on it: the middle of the top edge, in parts of the work area, 0 to 1 | Drag any of them. Reset position (right-click, or More on a card) and a change of Position or Distance clear it |
+| `panel.places` | object, string → `{x, y}` | absent | a screen’s name → where the recording bar, the notices, the result card and Rewrite are on it: the middle of the top edge, in parts of the work area, 0 to 1 | Drag any of them. Reset position (right-click, or More on a card) and a change of Position or Distance clear it |
 | `panel.last` | string | absent | the screen dragged on last; a screen without a place of its own takes this one’s | As above |
 | `overlay.opacity` | number | `0.8` | 0.5–1 (clamped) | Opacity |
 | `overlay.radius` | number | `16` | 0–40 points (clamped) | In this file only: Settings → How it works lists it once changed, and puts it back |
@@ -231,23 +234,31 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 |---|---|---|---|
 | `features.transcribe.hotkeys` | array of shortcuts | `[{"keys": "RightOption", "trigger": "tap"}]` | Transcribe |
 | `features.translate.hotkeys` | array of shortcuts | `[{"keys": "RightOption+Shift", "trigger": "tap"}]` | Translate |
-| `features.rewrite.hotkeys` | array of shortcuts | `[{"keys": "Control+RightOption", "trigger": "tap"}]` | Ask |
+| `features.rewrite.hotkeys` | array of shortcuts | `[{"keys": "Control+RightOption", "trigger": "tap"}]` | Rewrite |
 | `features.meeting.hotkeys` | array of shortcuts | absent (none) | Start or end a meeting |
 | `features.pasteLast` | shortcut | `{"keys": "Control+Option+V", "trigger": "tap"}` | Paste the last result |
 | `features.cancel` | shortcut | `{"keys": "Escape", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Cancel |
 | `features.note` | shortcut | `{"keys": "RightCommand", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Save a note |
 | `features.taskCapsule` | bool | absent (`false`) | Settings → Tasks → Show floating task capsule. When off, an unseen reply or failure appears briefly in the top right. Click a result to open its task, drag to move the group, hover to pause dismissal, or click × at the upper right to dismiss. The task shortcut and approval prompts stay available. |
-| `features.task` | shortcut | absent (off) | Speak a task (shown while Tasks is on). Double tap and long press require Accessibility access |
+| `features.task` | shortcut | `{"keys": "Control+Option+C", "trigger": "tap"}` | Press once to record a Vocode task and again to review the draft. Existing installs keep their shortcut, including no shortcut. Double tap and long press require Accessibility access |
 | `features.taskModel.provider` | string | absent (official DeepSeek) | General → Model for tasks (shown while Tasks is on). It lists the services saved in Models. The model must support streaming and tool calls through the OpenAI Chat Completions API. Voxt reads only that service’s key from the Keychain. |
 | `features.taskModel.baseURL` | string | absent (official endpoint) | The selected API root. Use HTTPS or a loopback HTTP server. If the service is removed or its address changes, select a model again before sending. |
 | `features.taskModel.model` | string | absent (shown as `deepseek-flash`) | The model ID selected for tasks. The built-in and configured official Flash choices share one menu entry. Follow-ups require the same service, address and model as the original task. |
 | `features.taskDir` | string | absent (`~/Voxt Tasks`) | Settings → Tasks → Task folder |
 | `features.taskBackup` | bool | absent (`false`) | Settings → Tasks → Back up the folder before each turn. Before each turn, save the existing files except .trash to a local ZIP in `harness/Backups`. Voxt stores symbolic links as links without following them. Special files such as named pipes cause the backup to fail. A failed backup prevents the request. Before each backup Voxt removes unlocked partial ZIPs older than 24 hours. Limits are 10,000 entries, 256 MiB per turn and 1 GiB of archives. Move old archives out manually. Files outside the task folder are excluded. |
-| `features.taskAsk` | bool | `true` | Settings → Tasks → Ask before changing other files. dsh requests approval to write or edit a file outside the task folder (except temporary folders). For an outside move, rename or deletion, review the exact command before approving it. A shell approval covers the entire command. This setting does not block reading or network access. Off, it asks for nothing: it can change or delete anything the account can |
+| `features.taskAccount` | string | absent (`voxt`) | `voxt` or `chrome`. Settings → Tasks → When a site needs my account, shown while Control Mac apps and browsers is on. `voxt`: a separate Chrome window in which you sign in, see `features.taskRememberMail`. `chrome`: your own Chrome, through the [Voxt extension](chrome-extension.md), for developers. The words “my Chrome” (我的 Chrome) in a request choose your own Chrome for that task whatever is set here. If it is not connected, the task says so and uses no other browser. `true` in the older `features.taskExtension` counts as `chrome`. |
+| `features.taskRememberMail` | bool | absent (`false`) | Remember sign-ins. Only a sign-in that you approved can open the saved Chrome profile for that host under `~/Library/Application Support/Voxt/TaskBrowser`. Other pages use temporary storage. Turning this off stops reuse but keeps the profile. Sign out on the site to end the session. |
+| `features.taskComputer` | bool | absent (`false`) | Tasks → Task settings → Control Mac apps and browsers. Offers a muted, isolated background Chrome browser with its own temporary profile for opening pages, reading visible text, filling fields, choosing from lists and clicking labeled controls. It does not attach to personal tabs. In Computer permissions, Check and set up checks Accessibility and Screen Recording for the signed DSH Computer Use helper. It reveals the helper in Finder and opens the first missing permission. Enable the helper in System Settings and return to Check again. Background browsing needs neither permission. Only grant Screen Recording if you need DSH screenshots. For a signed-in page, bring it forward and start the request with “Use Safari” or “Use Firefox” (用 Safari or 用 Firefox). That turn limits Mac control to the named app. Local search, reading, writing, editing and clarification remain available under the existing permissions. Approve the app separately. Declining either a browser or Mac action stops both channels for that turn. A new request can ask again. The separate Mac app tool supports reading accessibility controls, filling a field or activating a control in a running Mac app. The main task can open an exact HTTPS link in a direct request such as “Open https://example.org/” in isolated Chrome without prompting again. Other URLs ask first unless you allowed their site for the task. Clicks and fills ask, except ordinary ones on a site you allowed for this task. Page and Apple Mail reads have their own approvals below. The separate Harness Computer Use process starts on demand and requests session access to the app. Voxt never selects a permanent grant. Turning this off closes idle task processes and leaves system permissions unchanged. Change it after running tasks finish. This does not connect a mail or calendar account. |
+| `features.taskPermission` | string | `automatic` | Settings → Tasks → Task permissions. Missing, unknown and legacy `taskAsk` values all start in **Ask before changes**. The preset is local and applies to new turns, including follow-ups. |
 | `features.taskToldAll` | bool | absent (`false`) | Set by Got it on the Tasks page: the user read what a task may do, and which model receives what it reads. Changing the task model resets this acknowledgement. No task is sent before acknowledgement. |
 | `features.taskToldSGLive` | bool | absent (`false`) | Set with `features.taskToldAll`: `true` if the notice was about an SGLive gateway (`VOXTNEW_SGLIVE`), which sends pictures of the screen, and `false` if it was about DeepSeek Harness. If Voxt starts with the other one, it clears `features.taskToldAll` and shows the notice again. |
 | `features.sglive.on` | bool | absent (`false`) | Settings → SGLive. The section shows only if this Voxt contains SGLive. Turning it on opens nothing and leaves the microphone off. |
 | `features.sglive.shortcut` | shortcut | absent (off) | Settings → SGLive → Shortcut (tap only). It opens the SGLive bar with the microphone on, then turns the microphone on and off. |
+| `features.sglive.largeBar` | bool | absent (`false`) | Settings → SGLive → Larger floating bar. The next time SGLive opens, the Mac bar uses larger text, buttons and captions. |
+| `features.sglive.approveAll` | bool | absent (`false`) | Settings → SGLive → Ask only about money and permanent deletion. If it is off, SGLive also asks when it is not sure. Voxt starts the gateway with `--approve-all`. A change closes SGLive. |
+| `features.sglive.maxSteps` | integer | absent (50) | Settings → SGLive → Most steps in one task: 10, 25, 50 or 100. Any other number counts as absent. A step is one look at the screen and what SGLive does then. At the limit the task stops unfinished. A change closes SGLive. |
+| `features.sglive.polish` | bool | absent (`false`) | Settings → SGLive → Polish what you say to SGLive. What you say goes through the clean-up of Transcribe, also if AI polish is off there, and SGLive shows and uses the result. The model for text clean-up gets the words. Voxt starts the gateway with `--polish-requests`. A change closes SGLive. |
+| `features.sglive.stopShortcut` | shortcut | absent (Esc) | Settings → SGLive → Stop (tap only). It stops what SGLive does while its bar is open, and can be the same as `features.sglive.shortcut`. With keys that do not work, or that another feature has, it is Esc. |
 | `features.sglive.model.provider` | string | absent (none chosen) | Settings → SGLive → Model. The menu has every preset model of each service that is ready, except ChatGPT sign-in, services that use the Responses or Messages format, and a plain http address of another computer. Voxt first sends the service one small test picture, and uses the model only if it names the two colours. It sends the picture again each time SGLive opens. The choice does not change the model for text clean-up. |
 | `features.sglive.model.baseURL` | string | absent | The address of that service. Use HTTPS or a server on this Mac. If the address of the service changes, choose the model again. |
 | `features.sglive.model.model` | string | absent | The model ID |
@@ -259,13 +270,49 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.strictShortcuts` | bool | `false` | In this file only: Settings → How it works lists it once changed, and puts it back. Only the starting feature's shortcut stops a recording |
 | `features.returnFinishes` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back. While Voxt records, Return ends the recording and is not typed into your app: it stops a Transcribe, Translate, Rewrite or Tasks recording (not a note's). A task waits for you to check the transcript and press Return again to send; off, Return reaches the app. Until 2.1.3 it was `features.transcribe.returnFinishes`, Transcribe's alone, which a document without this field still keeps |
 
+### Task permissions
+
+Harness keeps its workspace sandbox and limited environment in every mode. It can read files in the task folder, use the network and change files in the task and temporary folders without asking. On Mac, the built-in read tool needs separate one-time permission for an ordinary file outside the task folder. Protected locations such as standard Chrome profiles, browser caches and Keychains are blocked in every preset. The preset controls additional file requests from the main task. It does not answer questions or approve screen actions, commands, patches, plugins or requests from subagents. On Mac, command reads of other user folders, temporary folders and external volumes are restricted even after approval. Commands use the task folder for temporary files and skip personal Git configuration. On Mac, the main task can ask to run a tool directly once from `~/bin`, `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `~/.nvm/versions/node/vX.Y.Z/bin` or `~/.pyenv/versions/X.Y.Z/bin` (numeric versions only). Use its full absolute path and simple arguments. The tool must be an executable file you own, without links, setuid or setgid flags, or group or public write access. Approval gives no access to neighboring files. Tools that depend on other files in your home folder may still fail.
+
+- **Ask before changes** asks for each change outside those folders. **Allow once** covers a single call. **This file for this turn** allows the same operation on this exact document until the turn ends. **This folder for this turn** also covers other eligible text documents directly in that folder, including overwrites. This choice is unavailable at the root of your home folder. It never covers subfolders or commands.
+- **Ask before overwrites** also permits creating eligible documents. Overwrites and edits still need approval.
+- **Allow document changes** also permits overwriting and editing eligible documents. Existing files still go through the version backup check.
+
+Eligible documents are ordinary .txt, .md, .csv, .tsv and .rtf files under the home folder. Links, executables, hidden paths, Library, app bundles, startup locations and ambiguous requests require review. Voxt checks each request again. A refusal prevents automatic approval for that path this turn. An explicit new turn grant can restore it. Grants are never saved. Stopping or finishing the turn clears those for files. Changing the preset or choosing **Revoke access** clears automatic approvals for all tasks immediately, also the sites that you allowed for a task. Already approved calls are unaffected. Choose **Ask before changes** to turn off broader permissions for future turns.
+
+**Apple Mail reads**: For a task using Mac app control, **Allow reads for this turn** lets the model read Apple Mail accessibility text and controls again, including messages you open during the turn. App access still needs separate consent. The grant expires on revocation or turn end. It never approves typing, clicking, AppleScript or shell commands.
+
+**Sending mail.** In the isolated browser, check the sender, recipients and message before approving a send. If Voxt cannot verify a single visible sender or the draft changes before the click, send it manually. Once Voxt tries the approved click, it blocks another reviewed send for that turn. A click does not confirm delivery. Check Sent before retrying.
+
+**Browser steps** are independent of the document preset. In the isolated browser each step is decided by what it does and where. The first step at a site asks. **Allow once** covers that step. For an open that includes the page’s text and controls, which go to your task model. **Allow this site for this task** covers opening and reading its pages, typing into ordinary fields and clicks that only find, show, sort or open something. It holds for that exact site next to others you allowed, also when you write more to the same task. It ends when you close the task, choose **Revoke access**, change the task settings or quit Voxt, and it is never saved. A new task asks again. A site you name with an HTTPS address without a query opens and reads without a question. An address that the task made up itself still asks, also on a site you allowed: opened pages, links on pages it read and addresses in your words do not count as made up, nor does the front page of the site. Text typed into a page asks too if the task read a selection, a Mac app or a page you signed in to elsewhere, or goes on after its process ended, unless your words contain it. Voxt does not follow what a task learns from files and commands. A page that may ask to sign in, or that Voxt cannot check, asks at each read. So does every step on a page whose address looks like one for signing in, paying or the safety of an account, such as `/payment` or `/security`, also at a site that you named or allowed. Where you are signed in, the task model first says whether a link that a page listed could change something, and Voxt asks if it could. A text there that the page can save as it is typed, such as a note, a document or the draft of a message, asks once more for that page: **Allow typing on this page for this task**. A form with a button that sends it, and a search, do not. Sending, submitting, buying, saving, deleting, signing in, card and ID numbers, and anything unclear always ask, each time, on every site. In a window you signed in to, a control must also show what it does: a row, a tab, a link within the page, something that expands, a search, or a button that says only something like **Next page** or **Load more**. Any other button asks each time, and so does a checkbox or list that may save at once. This is against mistakes: a site can still make a row or a tab do something else. The choice ends with that sign-in. Sites without HTTPS or on your own network always ask. If you refuse a step, the task gets the reason and may go on with others. The same step is refused without a question until you say more or the turn ends. If the card offered the whole site, your no covers the site: until you say more, only signing in there asks. The third step you refuse ends the turn.
+
+When a page redirects, the task learns only its new address, and reading it is a new decision that shows that address, unless you allowed that site. The model receives a long page in parts, up to 100,000 characters, all taken when you allowed the read. Link addresses are included. When a page needs your account, on any site, the task can ask you to sign in. You do that yourself in a separate Chrome window and then return control. The model never gets the sign-in page. It then reads the page to see whether it worked. If the page still asks, the window stays and you can try twice more. While you have that window open later, the task waits up to a minute for you to minimize it. Sign-in, returning control and sending require separate decisions. No answer about a site is saved.
+
+**Your own Chrome.** With Settings → Tasks → **When a site needs my account** on **Use my Chrome**, or with “my Chrome” in a request, a site that needs your account opens in your own Chrome instead, through the [Voxt extension](chrome-extension.md). The card names the site and says so. A task opens a background tab there for each site you allow or name, without switching you to it, and all other pages still open in the isolated browser. The same rules decide each step, and a site that you allowed holds for the task. So a site you name with an HTTPS address without a query opens and reads there without a question, with your sign-ins. The first click or text there asks for the site. Voxt cannot tell an address that you typed from one in a text that you pasted into the request. A task in your Chrome acts as whoever is signed in there, and Voxt cannot tell which account that is. Allowing a site covers what the task opens, reads and presses there, not requests or redirects that the page makes itself. A redirect to another site is not read. A frame on the page says that Voxt is using it. You can watch. Click or type in the page to take over: the task waits until you choose **Continue** there or go to another tab, and then reads the page again. Close the tab, or choose Stop in the extension or in Voxt, to end it.
+
+**After an interruption.** If a browser or Mac action may already have run, check the result and give new instructions. Voxt also stops if it loses confirmation that a running task received your follow-up. It will not automatically submit those words again.
+
+With task folder backups off, Voxt keeps the originals of a task's changes itself. Before a command or an edit it holds a copy of the files in the task folder, and puts the original of each file that the task changed or deleted in `.trash/<date and time>/`. Files that only moved are not copied. It does this for up to 5,000 files a turn. If a file cannot be kept, the task is told to copy it before changing it. `.git`, `node_modules`, `.venv`, `venv` and `__pycache__` are not kept. Until a turn ends the copies are in `harness/home/originals` of the data folder, and a later task finishes the work if DeepSeek Harness was killed.
+
 With task folder backups on, **Undo file changes…** lets you select one file from the latest turn on a task card. Review the path before confirming. The folder comparison can include changes from other apps. Voxt keeps the displaced file in `.trash` and refuses to overwrite later edits. After restarting Voxt, use the ZIP archives to recover files manually.
 
 Voxt saves previous versions for built-in edits and writes in the backed-up folder. It also saves an existing file before an individually approved edit or write outside that folder, even when folder backups are off. A failed copy blocks that edit. Shell commands do not create individual versions.
 
-Use **Show previous versions** on the task card to find copies in `harness/home/Versions/<session>`. Copy a version to a new name to keep later edits. Versions survive task deletion. Find them in **Settings → Experiments → Show backups → File versions**. Each file is limited to 256 MiB and all versions together to 1 GiB, separate from the ZIP limit. Move older copies out to free space.
+**Task results** show the answer and changed files before the execution details. If a task stops without a final reply, its last step and last update remain separate from the answer, even after reopening Voxt. Use **Resume task** to continue a stopped task, or type new instructions.
 
-A key belongs to one shortcut, however it is pressed. When two have the same keys, the first keeps them and the later one is cleared, in this order: Transcribe, Translate, Ask, Save a note, Start or end a meeting, Speak a task, Paste the last result, Cancel, the session shortcuts, SGLive.
+**Task usage** in Details shows the current turn and the conversation total reported by DeepSeek Harness. Subagent tokens are already included. Voxt does not stop a task based on its token count. Long tasks may cost more. If 25 responses in one turn lack usage data, Voxt pauses the task. You can resume with a new turn. Resume task rechecks the original browser choice and keeps the same app restriction.
+
+Model providers bill input that repeats the start of the last request at a lower price, so Voxt leaves what it already sent unchanged as long as it can. When the file, page and app reads of the running turn pass a step of 256 KB, Voxt shortens the older ones: a result identical to a later one from the same source becomes a reference, and an older page keeps its text and control labels. When the reads and successful command output of past turns pass 256 KB together, they share a 48 KiB target: newer results stay first and omissions are marked. Short results stay intact when an omission marker would cost more. The allowance does not remove earlier model replies. During follow-ups, Voxt omits verified host instructions from earlier turns that differ from the current ones, such as superseded browser choices, from the model request. This does not rewrite the saved conversation. A very long conversation may still reach the model's limit on its first tool call. Start a new task with just the relevant context if that happens.
+
+After you decline a browser or Mac app request, Voxt removes both tools from subsequent model requests for that turn. Two more failed attempts to use them stop the turn, even if the model changes the URL or app.
+
+Voxt also stops a turn after three identical browser or Mac reads with unchanged results, or three repeats of a cycle of two to eight steps that contains an unchanged read. Browser read comparisons ignore fragments and query strings when the returned content is identical. Three consecutive failed cordis_inspect calls by the same agent also stop the turn, even when the arguments change.
+
+The changed files list offers **Show in Finder** for executables, .command scripts and links. Voxt does not launch these files from the list.
+
+Use **Show previous versions** on the task card to find copies in `harness/home/Versions/<session>`. Copy a version to a new name to keep later edits. Versions survive task deletion. Find them in **Settings → Tasks → Show backups → File versions**. Each file is limited to 256 MiB and all versions together to 1 GiB, separate from the ZIP limit. Move older copies out to free space.
+
+A key belongs to one shortcut, however it is pressed. When two have the same keys, the first keeps them and the later one is cleared, in this order: Transcribe, Translate, Rewrite, Save a note, Start or end a meeting, Speak a task, Paste the last result, Cancel, the session shortcuts, SGLive.
 
 Settings → Shortcuts → presets set the four main shortcuts at once; no field stores the preset, Voxt recognises it from the keys.
 
@@ -273,7 +320,7 @@ Settings → Shortcuts → presets set the four main shortcuts at once; no field
 
 | Path | Type | Default | On the page |
 |---|---|---|---|
-| `features.tasksOn` | boolean | `true`; there is no switch in the window. `false`, read when Voxt starts, hides Tasks without deleting history or preferences. If the installed DeepSeek Harness is newer than the supported release, choose Install for Voxt to install a separate signed copy under the Voxt data directory in `harness/desktop/<version>`. This leaves the shared app unchanged. |
+| `features.tasksOn` | boolean | `true`; Settings → Appearance → Features in the sidebar → Enable or disable features → Vocode. `false` disables Vocode without deleting history or preferences. Voxt uses a signed DeepSeek Harness 0.3.0-rc.5 or later directly. If its version is unrecognized, choose Install for Voxt to install a separate signed copy under the Voxt data directory in `harness/desktop/<version>`. This leaves the shared app unchanged. |
 | `features.sessionsOn` | boolean | `false`: no session row on the cards, no session list in the menu bar menu, and the session shortcuts do nothing (sessions are an experiment). While on with `privacy.keepHistory` on, the session list is kept over a restart in the database's `sessions` document; with history off it is not saved | Settings → Experiments → Sessions |
 | `features.sessions` | array of 4 shortcuts: Go to session 1, 2, 3 (go to that session when it exists; set only in the settings file, the page lists Next session alone), then Next session (the next one in the list, around) | `[{"keys": ""}, {"keys": ""}, {"keys": ""}, {"keys": "Option+Tab", "trigger": "tap"}]` (tap only; `"keys": ""` = that shortcut off) | In this file only |
 | `tuning.asr.piecesAfterSec`, `tuning.asr.pieceMinSec`, `tuning.asr.pieceMaxSec`, `tuning.asr.earlyPiecesAfterSec`, `tuning.asr.earlyPieceMinSec`, `tuning.asr.earlyPieceMaxSec`, `tuning.asr.pauseMinMS` | integers | absent or `0`: the speech model's own (60, 20, 45 s; early 20, 10, 25 s; 300 ms). Below zero is `0`; a shortest piece not below the longest keeps the model's range | In this file only: Settings → How it works lists it once changed, and puts it back |
@@ -299,7 +346,7 @@ Each of `features.transcribe`, `features.translate` and `features.rewrite` has:
 | `asr` | string | `""` | Speech model (see above) |
 | `llm` | string | `""` | Language model (see above) |
 | `prompt` | string | `""` | Your rules: added to the built-in prompt |
-| `showCard` | bool | `false`; Rewrite `true` | In this file only: Settings → How it works lists it once changed. Without it the result is inserted at the cursor or over the selection, and shown in a card when there is no place for it. A document written before `panel` starts at the default |
+| `showCard` | bool | `false`; Rewrite `true` | Settings → Transcribe, Translate or Rewrite → Show the result in a card. Without it the result is inserted at the cursor or over the selection, and shown in a card when there is no place for it. |
 
 And their own fields:
 
@@ -311,6 +358,8 @@ And their own fields:
 | `features.transcribe.cleanAfterStop` | bool | `false` | | Settings → Transcribe → When it polishes → After you stop: `true` sends nothing to the language model until Stop. With it `false`, a dictation costs more requests and input tokens (a block goes again each time it gains a sentence); a language model on this Mac, or a clean-up that sends a picture, waits for Stop all the same |
 | `features.transcribe.cleanByTurn` | bool | `false` | | Settings → Transcribe → When it polishes → Balanced: clean up finished sentences: with `cleanAfterStop` off, `true` sends no head start request for the whole text at pauses, only the sentences one by one; `false` sends both (the default, Fastest: clean up at each pause). `cleanAfterStop` wins over it |
 | `features.transcribe.recleanSentences` | integer | `2` | `0` or more: how many sentences of the text cleaned while you speak go back to the language model with the text left at Stop | none (settings file only) |
+| `features.transcribe.omitTrailingPeriod` | bool | `false` | | Formatting → Omit trailing period (strips one isolated trailing declarative period; preserves ellipses, questions, exclamations, abbreviations, and protected spans) |
+| `features.transcribe.chineseSpacing` | string | `""` (`"latin"`) | `"off"`, `"latin"`, `"latin_and_digits"` | Formatting → Auto-space English & numbers (empty resolves to `"latin"`; skips Japanese Kana and non-Han scripts) |
 | `features.endWord` | string | `""` | a word that ends the recording; `""` = off (streaming speech models only) | Settings → Transcribe → Say a word to stop |
 | `features.translate.target` | string | `""` | a language code; `""` = the first of `general.otherLanguages`, else English, or Chinese when the main language is English | Translate into |
 | `features.translate.cleanup` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back |
@@ -342,6 +391,7 @@ And their own fields:
 | `features.meeting.powerSavingLiveOnly` | bool | `false` | `true` keeps a power-saving meeting's live transcript when it ends, with no final pass (Reprocess transcript still runs one) | In this file only |
 | `features.meeting.collapsed` | bool | `false` | | Fold into a pill, in the meeting card’s ⋯ menu |
 | `features.meeting.cardAt.x`, `features.meeting.cardAt.y` | integer | absent (the bottom right of the screen) | the meeting card’s bottom right corner on the screen, in points from the main display’s top left | Drag the meeting card |
+| `features.meeting.stripAt.x`, `features.meeting.stripAt.y` | integer | absent (the edge set by `captionsTop`) | Subtitles’ own bottom right corner on the screen, in points from the main display’s top left | Drag Subtitles by their top row; Move to the top/bottom clears it |
 | `features.meeting.translateTarget` | string | `""` | a language code; `""` = Translate’s until you pick one | Translate each line, on the meeting card |
 | `features.meeting.presentationSeconds` | integer | `0` (3) | `3`, `5`, or `8` (`0` is 3): the phrase length after which a caption ends at its last punctuation; without punctuation it ends at twice this length, at most 8 seconds. Only Subtitles reads it. The meeting language model edits and translates each phrase before it appears in the overlay. | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `features.meeting.liveSpeakers` | bool | `false` | `true` uses a local model to number remote voices while recording a meeting. This works independently of the MOSS setting below. | Tell speakers apart → As they speak |
@@ -350,6 +400,22 @@ And their own fields:
 | `features.meeting.noAutoSummary` | bool | `false` | `true` skips the summary when a meeting ends | In this file only: Settings → How it works lists it once changed |
 
 Voiceprint matching (CAM++) has no control in the app and is always off.
+
+For Chinese meetings, choose **Independent segments…** in the permission dialog to transcribe each segment without the preceding transcript. This can change the wording. Voxt aims for two-minute segments. If there is no quiet pause in the preceding ten seconds, it allows up to fifteen more seconds for the speaker to finish. If speech continues, it keeps a one-second overlap. A final segment of up to two minutes and fifteen seconds stays together unless the model runs out of output space. Voxt uses overlapping speech and local voice matching to connect speaker numbers across segments. If matching fails, later speakers without a confirmed connection to the first segment are left blank. Other languages use standard mode. Select **Choose local model…** to keep the preceding transcript as context. Both options require permission and a local model.
+
+For a finished meeting with a saved recording, open **More → Fill missing speaker labels…**.
+This action needs voiceprint matching, at least two suitable remote lines with
+the same number, a blank remote line of 0.8–12 seconds and no saved names.
+For lines shorter than two seconds, Voxt requires another numbered voice
+for comparison and skips known overlaps. Review short suggestions in pages of up to eight. The default skips the page.
+Choose **Include page** or **Review individually** to select lines for final
+review. The matching time limit does not include review time.
+These suggestions never become examples for other lines.
+Confirm permission for this recording, then review the times and proposed
+numbers. Only the final **Apply labels** writes changes. Cancel on any page
+to discard all suggestions. Voxt leaves uncertain matches blank and keeps
+the existing transcript, timestamps, translations, labels and summary.
+**Reprocess transcript** still runs speech recognition again.
 
 When retranscription combines a named turn with an unlabeled one, Voxt may
 leave the new line anonymous. For example, if Pat spoke for four seconds
@@ -375,18 +441,19 @@ to Pat. The saved name stays in the meeting.
 | `appEnhancement.enabled` | bool | `true` | Use App enhancement |
 | `appEnhancement.browsers` | array of `{"bundleID": string, "name": string}` | `[]` | Browsers added to the built-in ones, whose tab address Voxt reads |
 
-### Speech models and AI services (Settings → Models)
+### Speech models and LLM services (Settings → Models)
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
 | `models.keepLoaded` | string | `""` | `""` (Automatic), `5m`, `15m`, `30m`, `1h`, `quit` | Models → Keep speech models loaded |
+| `models.keepResident` | bool | `false` | `true` keeps a loaded Qwen3-ASR in memory while idle, so macOS does not swap it out when memory is short; other apps have that much less. Macs with Apple silicon only; a change applies the next time the model loads | Models → Stay fast when memory is short |
 | `models.hidden` | array of strings | `[]` | speech model ids | In this file only: Settings → How it works lists it once changed, and puts it back. The features’ menus leave these out; the model list does not |
 | `models.faster` | object, string → bool | `{}` | speech model id → on; absent = on while the draft is installed, `false` leaves it unused | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `models.llmWait` | string | `""` | `""` (Automatic: 20 s to a minute, longer for long text), `1m`, `2m`, `5m`, `10m`, `30m`, `60m`, `none` (no limit); another `<n>m` for 1–60 also works; after it the recognised text is inserted | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `models.llmSwitch` | bool | `false` | Models → If one fails: on while more than one is in the list |
 | `models.llmSkip` | array of strings | absent | language model ids never switched to | Models → If one fails: the ones not in the list |
 | `models.llmOrder` | array of strings | `[]` | language model ids; models not in it follow in the page's order | Models → If one fails |
-| `providers.llm` | array of providers | `[]` | one entry per language model service | Models → AI services |
+| `providers.llm` | array of providers | `[]` | one entry per language model service | Models → LLM services |
 | `providers.asr` | array of providers | `[]` | one entry per speech service | Models → Online speech services |
 
 For [Meta Muse Voice](https://dev.meta.ai/docs/speech-to-text), open **Settings → Speech models → Meta Muse Voice**, enter a Meta Model API key and keep the default address and model (`muse-voice-transcribe-1.0`). Click **Test connection**, then **Save**. Voxt streams live dictation and uploads saved recordings as WAV files. If dictionary hints are enabled, Voxt sends those terms to Meta with the audio. Muse ignores free-text recognition prompts.
@@ -401,6 +468,7 @@ A provider is an object. Set the key on the page. Services that require a key fa
 | `apiFormat` | string | `""` | `""` chat completions, `responses` the Responses API (OpenAI and custom only), `messages` the Messages API (Anthropic only) |
 | `appID` | string | `""` | Doubao's App ID (speech, older console) |
 | `recognitionPrompt` | string | `""` | A speech service's recognition hint, with `{{USER_MAIN_LANGUAGE}}`, `{{USER_OTHER_LANGUAGES}}`, `{{DICTIONARY_TERMS}}` |
+| `stream` | bool or absent | absent: the service's default | Speech services only: `true` streams, `false` uploads the finished recording; language models do not use it |
 | `generation` | object | absent | A language model's request settings, below |
 
 In `generation`, an absent field leaves Voxt's or the service's default. A field marked "or absent" distinguishes absent from `0`: `0` is sent as `0`. Voxt does not check the numbers: it sends them as they are, the service decides which values it accepts, and a value it rejects can make requests fail. `jsonSchema` and `extraBodyJSON` that are not a JSON object are left out of the request without an error (the page checks them only when you save there).
@@ -480,10 +548,9 @@ These are only in the settings file: every setting taken out of the window is he
 |---|---|---|
 | `general.copyResult` | Also copy the result to the clipboard | `false` |
 | `general.closeToTray` | Keep running when the window closes | `true` |
-| `privacy.sendClipboardImageWithSelection` | Send selected text and a copied picture together | `false` |
 | `privacy.historySelection` | Programs that read the history also get the text you selected | `false` |
 | `history.keepCount` | Most entries kept for each feature | `0` (no limit); `50`, `100`, `300`, `500`, `1000` |
-| `models.llmWait` | Longest wait for the AI service | `""` (Automatic); `<n>m` for 1–60 minutes, `none` |
+| `models.llmWait` | Longest wait for the LLM service | `""` (Automatic); `<n>m` for 1–60 minutes, `none` |
 | `models.hidden` | Speech models left out of the menus | `[]`; speech model ids |
 | `models.faster` | Speed-up models switched by hand | `{}`; speech model id → `true` or `false` |
 | `audio.vad` | Skip silence | object: `off` (`false`) and the numbers above |
@@ -496,16 +563,13 @@ These are only in the settings file: every setting taken out of the window is he
 | `appearance.openingMillis` | Opening speed | `2000`; `3000`, `1000` |
 | `overlay.liveLines` | Live text on several lines | `true`; `false` is one line |
 | `features.returnFinishes` | Return finishes recording | `true` |
-| `features.transcribe.showCard` | Transcribe shows a card | `false` |
-| `features.translate.showCard` | Translate shows a card | `false` |
-| `features.rewrite.showCard` | Ask shows a card | `true` |
 | `features.strictShortcuts` | Strict shortcuts | `false` |
 | `features.translate.cleanup` | Basic clean-up for Translate | `true` |
-| `features.rewrite.cleanup` | Clean up what you say to Ask | `true` |
-| `features.rewrite.polishInstruction` | Polish what you say to Ask | `true` |
+| `features.rewrite.cleanup` | Clean up what you say to Rewrite | `true` |
+| `features.rewrite.polishInstruction` | Polish what you say to Rewrite | `true` |
 | `features.meeting.presentationSeconds` | Longest caption in Subtitles | `0` (3); `3`, `5`, `8` |
 | `features.translate.fallback` | Translate asks first | `""` (none); a language model id |
-| `features.tasksOn` | Show Tasks | `true`; `false` hides Tasks after a restart |
+| `features.tasksOn` | Vocode | `true`; `false` disables Vocode |
 | `features.cardSizes` | Size a card opens at | `{}`; `transcribe`, `translate`, `rewrite` → `0` small to `3` fill |
 | `features.sessions` | Shortcuts of sessions 1 to 3 | four shortcuts; the first three are only here |
 | `features.meeting.powerSavingModel` | Model of power-saving meetings | `""` (`ane.cohere-2b`); `ane.cohere-nano` |

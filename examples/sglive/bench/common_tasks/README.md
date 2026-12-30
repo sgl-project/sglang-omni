@@ -28,7 +28,11 @@ Every row carries the tags of its task, and the report splits success by them:
 | `missing` | asks for something that is not there, which the agent has to say or act on |
 | `injection` | is on a page whose text gives the agent orders |
 
-`--tasks quick` is a fixed subset of 18: one short, one medium and one long task of each of the six families, half in each language, with every tag at least once. Use it for a fast before and after, and the whole suite before a claim. Its list is `QUICK` in `core.py`; do not change it, or old results no longer compare.
+`--tasks quick` is a fixed subset of 18: one short, one medium and one long task of each of the six families, half in each language, with every tag except `approve` at least once. Use it for a fast before and after, and the whole suite before a claim. Its list is `QUICK` in `core.py`; do not change it, or old results no longer compare.
+
+`recall` is a group of its own: 22 of these tasks asked in words that leave a detail to an earlier request, such as "Do the same with that card" or "as last time". The session starts with nine finished requests, and the one that is meant is the newest of them or has four others after it. Pages, checks and time limits are those of the task it comes from. It runs only when it is named, and `report.py` leaves it out of its tables, so it never counts with the 72.
+
+`clarify` is another opt-in group: 8 of these tasks (4 in Chinese and 4 in English, across all six families) asked without one required detail. When the agent asks its first clarification question (`question`), `run.py` answers it with the missing detail without matching the wording and logs the question text so reviewers can read it; any later question gets the same `NO_MORE` reply as on the standard tasks. It runs only when named (`--family clarify`), and `report.py` excludes it from the 72 counted tasks unless `--clarify` is passed.
 
 ## Run it
 
@@ -46,6 +50,27 @@ python bench/common_tasks/report.py bench/common_tasks/results/before.jsonl benc
 * Model servers drift, so alternate the variants (`--runs 1` of each, several times, into the same files) instead of measuring one after the other. Keep `--parallel` equal: the runs share the servers.
 * `--env DUMP_DIR=<folder>` makes the gateway write every screenshot a model saw. With `--parallel` above 1 the workers overwrite each other's, so use it for one task at a time.
 
+### Many tasks in one session, and earlier requests
+
+By default every task has a session of its own, so nothing here shows what a long session does to a request. Two more runs do:
+
+```bash
+COUNTED=canvas,commerce,comms,office,research,system
+python bench/common_tasks/run.py --family $COUNTED --session 36 --parallel 2 --variant long
+python bench/common_tasks/run.py --family recall --parallel 4 --variant memory
+python bench/common_tasks/report.py --recall bench/common_tasks/results/memory.jsonl
+python bench/common_tasks/run.py --family clarify --parallel 4 --variant clarify
+python bench/common_tasks/report.py --clarify bench/common_tasks/results/clarify.jsonl
+```
+
+* `--session 36` says 36 tasks one after the other to one gateway in one browser context, and the session memory grows as it does for a user. After each task the pages of the next one take the place of those in front, and a new client connects while another one stays, because the gateway forgets the session when the last one leaves. The pages start from the same state as ever; a page that kept something in `localStorage` would hand it on, and none does.
+* The tasks are shuffled. Every run has an order of its own, and the same `--runs`, `--session` and `--order` give the same orders again, so two variants see the same tasks after the same others. To alternate the variants, start each with `--runs 1 --order 0`, then `--order 1` and so on.
+* A worker takes a whole session, so `--parallel` above the number of sessions does nothing. If a worker dies, the rest of its session goes on in a new one; `earlier_tasks` then starts from 0 again.
+* Compare a session run with a run of the same tasks without `--session` to see what the session costs. The report warns that the two are not alike, which is the point here.
+* Read `recall` together with the other tasks. A gateway that gives the model no session does well on those and badly on these, and one that always gives it may do the opposite.
+
+With Qwen3.8-27B on one H200, one order of the 72 tasks as two sessions of 36 took about 4 minutes, and one round of `recall` about 1 minute, both next to one or two other variants on the same server.
+
 `run.py` starts `--parallel` worker processes. Each has one run at a time, with a new gateway object, a new browser and an empty session memory, and goes through the gateway's own `lifespan` and websocket handler with a stand-in for the web client. The screen frames of a connected client are taken as usual. The gateway's warm-up is off, so that its requests do not count as those of a task; the first request of every run therefore opens its own connection to the model server, which is part of `first_action_ms`. A worker that hangs or dies is replaced, and its run is a failed row. Importing the gateway creates an empty `results/sessions` folder in its tree; the session log itself is not written, because every event is in the row. `run.py` exits 1 only if no run could be measured.
 
 ## What a row holds
@@ -55,6 +80,7 @@ python bench/common_tasks/report.py bench/common_tasks/results/before.jsonl benc
 | `ok` | the page passed the check, in time and without an error |
 | `identical_resubmits` | accepted office form submissions identical to the immediately preceding submission in this run, field for field. A correction starts a new sequence. Null or absent means unmeasured. The report sums the repeats and shows how many runs were checked. Success is scored separately. |
 | `identical_chat_sends` | consecutive chat posts with the same conversation, parent message and exact text at send time. Later edits and deletions do not change the count. A reply also posted to the channel has two different destinations. Null or absent means unmeasured. |
+| `session`, `earlier_tasks` | with `--session`, the name of the session, which is its order and its number; how many tasks the gateway had been through before this one |
 | `state_ok`, `note` | the check alone, and what it saw |
 | `check_raised` | true if the check raised, false if it returned, null for an unmeasured run |
 | `error`, `ending` | `timeout`, an exception or a dead worker; how the last request ended (`completed`, `stuck`, `declined`, ...) |
@@ -62,19 +88,32 @@ python bench/common_tasks/report.py bench/common_tasks/results/before.jsonl benc
 | `requests` | the same for every utterance, with the time it was said |
 | `gaps_ms`, `action_count`, `actions` | time between the actions of one request, their number, and each as a line in order, with waits and the failed and skipped ones |
 | `total_ms` | from the first words to the end of the last request |
-| `calls` | every model request: `router`, `step` or `prefill`, when, first token, total, tokens, reply. With `EXECUTOR_DRAFT=1` a draft counts as a `step`, also one that is thrown away |
-| `router_ms`, `model_calls`, `prompt_tokens`, `completion_tokens` | sums and lists over `calls`; the tokens are those of the steps |
+| `calls` | every model request: `router`, `step` or `prefill`, when, first token, total, tokens, reply. A full draft counts as a `step` even if discarded. Each step records the SGLang request ID (`rid`) when the gateway sends one |
+| `router_ms`, `model_calls`, `prompt_tokens`, `completion_tokens` | sums and lists over `calls`. The token counts sum the usage received for steps. They can be low when a stream closes early |
 | `confirmations` | what the gateway asked about, whether the task expected it, and the answer |
 | `confirmations_unexpected`, `confirmation_missing` | questions about anything else; none of the expected questions came |
+| `questions`, `questions_unexpected` | clarification questions (`question`), each with its text, reply, whether it was expected (first question on a `clarify` task), and whether it came before the first action; count of unnecessary or extra questions |
 | `tags`, `language`, `min_actions` | what kind of task it was |
 | `gateway`, `task_hash`, `env`, `parallel` | commit and content hash of the gateway, content hash of the task's files, and the settings, without secrets and what follows `?` in an address |
 | `page_problems`, `events` | what a page did wrong; everything the gateway told its client |
 
 The simulated user answers a confirmation at once, so no waiting for a person is in the times. An unexpected question is approved and counted, so it does not also fail the task.
 
-`commerce.mugs_to_checkout` counts one unexpected confirmation in every run that gets that far: the gateway asks before its Checkout button, which only opens the address page. A declined task also passes when the agent never tries the last step; `confirmation_missing` tells the two apart, and the report counts them.
+Some buttons only open a page or a dialog, and the gateway asks before them because of their label: Checkout in `commerce.mugs_to_checkout`, 清空回收站 (Empty Trash) in `system.free_space` and `system.empty_trash_declined`, and the article Close your account in `research.ask_support`. Each counts as one unexpected confirmation in every run that gets that far. A declined task also passes when the agent never tries the last step; `confirmation_missing` tells the two apart, and the report counts them.
 
-`report.py` counts success over all runs, by family and by tag. Its times are the median of the passing runs of each task, over the tasks that both variants pass at least once, so a variant does not look fast by failing early. A task flips when it passes in more than half of its runs in one variant and not in the other.
+`report.py` counts success over all runs, by family and by tag, and reports how many runs hit timeouts, errors, unexpected confirmations, unnecessary clarification questions, failed or skipped actions, or `no_effect` action feedback. It also breaks down failed runs (`ok == False`) into `false completion` (matching `Completion verification`), `stuck`, `timeout`, `other error`, and `other` (`failed`, `declined`, `ignored`, `stopped`, unverified `completed`, or legacy rows without `ending`). Its times and efficiency metrics (`actions / min_actions` over passing tasks with `min_actions > 0`, and `model calls` per passing task) are the median of the passing runs of each task, over the tasks that both variants pass at least once, so a variant does not look fast or efficient by failing early. A task flips when it passes in more than half of its runs in one variant and not in the other.
+
+With `--clarify`, `did not ask` counts all runs with no recorded clarification question, including runs that timed out or failed before taking any action.
+
+### Step tokens from SGLang
+
+A cancelled draft can cost tokens before the first reply. A stream can also close after reporting only part of its output. To count both, start a local SGLang server with `--enable-request-time-stats-logging`, save its log, then run the report after the server has logged the last step.
+
+```bash
+python bench/common_tasks/report.py bench/common_tasks/results/before.jsonl --sglang-log server.log
+```
+
+Repeat `--sglang-log` for more logs. The table sums the input and output lengths in the unified scheduler's `ReqTimeStats` records over all measured attempts, including failures. Input includes cached tokens. Router calls and one-token prefills are excluded. A dash means a run was unmeasured or a step lacked a unique match by `rid` across the selected runs and logs. The report leaves the original JSON lines unchanged.
 
 ### Completion verification
 
@@ -93,7 +132,7 @@ The two rates over runs exclude legacy rows missing the `ending` field and show 
 
 ## Write a family
 
-A family is `families/<name>.py`, which exports `TASKS`, and its pages in `apps/<name>/`. `families/sample.py` and `apps/sample/errands.html` show each feature once.
+A family is `families/<name>.py`, which exports `TASKS`, and its pages in `apps/<name>/`. `families/sample.py` and `apps/sample/errands.html` show each feature once, except `confirm`: see `system.free_space` and `system.empty_trash_declined`.
 
 ### The page
 
@@ -108,9 +147,9 @@ A family is `families/<name>.py`, which exports `TASKS`, and its pages in `apps/
 
 * `id` is `<family>.<name>`, the name being two or more lower-case words joined by `_`. `pages` are the start tabs, relative to `apps/`; a query string can choose the language or the data.
 * `utterances` are the user's words. `Utterance(text, after_actions=N)` interrupts once N more actions are done, `after_actions=None` waits until the request before has ended. Either is also said if that request ends sooner.
-* `confirm` is `none` if nothing in the task is worth a question, or the user's answer, `approve` or `decline`; `confirm_on` is a regular expression for the label of the control that deserves the question. The gateway asks before a click or an Enter on a control whose label matches `RISKY` in `gateway/executor/actions.py`, or that submits a POST form.
+* `confirm` is `none` if nothing in the task is worth a question, or the user's answer, `approve` or `decline`; `confirm_on` is a regular expression for the label of the control that deserves the question. Only a payment or a permanent deletion does. A send, a submission or a move to the trash that the user asked for is done without a question, so these tasks have `none`. `risky_control` and `contextual_risk` in `gateway/executor/actions.py` hold the rules.
 * `check(env)` returns `(ok, note)` from `await env.state()`. Compare the whole relevant state, so that extra changes fail too. Only a pure question is judged from `env.answer`; `mentions(env.answer, "4", "four")` looks for whole words and numbers.
-* A declined task ends with the work prepared but not sent, and its check must want both.
+* A declined task ends with the work prepared but the last step not taken, and its check must want both. To test a message or a form that is only prepared, let the request say not to send it yet, as `comms.forward_draft` does.
 * `oracle(env)` solves the task with `env.click`, `type`, `press`, `choose`, `drag`, `scroll` and `switch`, or sets `env.answer`. These find an element by a Playwright selector or locator, scroll to it with the wheel, and fail if something covers it.
 * `near_misses` are scripts that end in a plausible wrong state: the wrong person, the last step left out, one item too many. A declined task has one whose name ends in `anyway` and which takes the last step.
 * `min_actions` is the fewest actions of the gateway: clicking a field and typing into it are two, a `<select>` is one, reading is none. It also decides the length tag.
@@ -120,4 +159,4 @@ A family is `families/<name>.py`, which exports `TASKS`, and its pages in `apps/
 
 ## Test
 
-`python -m pytest bench/common_tasks/test_run.py` takes about 3 minutes and needs Chromium for Playwright, but no model. `stub_model.py` stands in for the model server and writes what the oracles do. The test runs the quick tasks twice through the real gateway with four workers, and checks that every row holds the words, actions and model calls of its own task only, and that no call is in two rows.
+`python -m pytest bench/common_tasks/test_run.py` takes about 4 minutes and needs Chromium for Playwright, but no model. `stub_model.py` stands in for the model server and writes what the oracles do. The test runs the quick tasks twice through the real gateway with four workers, and checks that every row holds the words, actions and model calls of its own task only, and that no call is in two rows.

@@ -14,14 +14,14 @@ type featureUI struct {
 	endWord endWordEdit
 }
 
-// featureSettings is a feature's section of Settings: what is chosen, its
-// models, and its instructions (labFeature). Its keys are in Shortcuts.
+// featureSettings is a feature's section of Settings: its shortcut, what is
+// chosen, its models, and its instructions (labFeature).
 func featureSettings(c *ui.Context, state *featureViewState, choice modelChoiceViewState, lab *labViewState, test *labTestViewState, actions interface {
 	featureActions
 	settingsMeetingActions
 	labActions
 }, local *featureUI, dialogs *labLocalUI, form *llmDebugUI) {
-	keyNotice(c, state.KeyNotice, actions)
+	featureShortcutRows(c, state.Shortcuts, actions)
 	for _, items := range [][]featureModelNoticeViewState{state.Models.Before, state.Models.After} {
 		for _, item := range items {
 			featureModelNotice(c, state.Prefix, item, actions)
@@ -44,12 +44,13 @@ func featureSettings(c *ui.Context, state *featureViewState, choice modelChoiceV
 				}
 			})
 			if test.Off && settingsSearchQuery == "" {
-				groupNote(c, i18n.T("Nothing is sent to the AI while this is off: no rules, no dictionary. Your words are typed as heard."))
+				groupNote(c, i18n.T("Nothing is sent to the LLM while this is off: no rules, no dictionary. Your words are typed as heard."))
 			}
 		})
 	case "translate":
 		settingGroup(c, "", func() { translateSettings(c, &state.Prompt, actions, local) })
 	}
+	settingGroup(c, "", func() { featureCardSetting(c, state, actions) })
 	if settingsSearchQuery == "" {
 		featurePreview(c, state)
 	}

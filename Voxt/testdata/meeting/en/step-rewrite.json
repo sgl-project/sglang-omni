@@ -10,7 +10,7 @@
       "Models",
       "Transcribe",
       "Translate",
-      "Ask",
+      "Rewrite",
       "More"
     ],
     "passed": [
@@ -22,14 +22,14 @@
       false,
       false
     ],
-    "title": "Try Ask",
-    "subtitle": "Ask writes what you ask for, or changes the selected text as you say. Press the shortcut (or Start) and say what to write.",
+    "title": "Try Rewrite",
+    "subtitle": "Rewrite writes what you ask for, or changes the selected text as you say. Press the shortcut (or Start) and say what to write.",
     "recording": false,
     "try": {
       "prefix": "ob-rw",
       "shortcut": {
         "present": true,
-        "feature_title": "Ask",
+        "feature_title": "Rewrite",
         "text": "⌃ Right ⌥",
         "how": "Press to start, press again to stop.",
         "accessibility_warning": false,

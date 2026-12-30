@@ -19,7 +19,7 @@ from itertools import groupby
 import torch
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
-from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.prefill_inputs import (
@@ -29,6 +29,8 @@ from sglang_omni.model_runner.prefill_inputs import (
 from sglang_omni.models.personaplex.architecture import (
     AGENT_STREAM_OFFSET,
     NUM_STREAMS,
+    SILENCE_CODES,
+    TEXT_PAD_ID,
     USER_STREAM_OFFSET,
 )
 from sglang_omni.models.personaplex.components.depformer_cuda_graph import (
@@ -45,7 +47,7 @@ from sglang_omni.models.personaplex.timeline import (
     reserve_history_rows,
 )
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
-from sglang_omni.scheduling.types import SchedulerRequest
+from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
 
 
 @dataclass(kw_only=True)
@@ -70,6 +72,26 @@ class PersonaPlexFrameBatch:
 
 class PersonaPlexModelRunner(ModelRunner):
     depformer_cuda_graph: DepformerCudaGraphRunner | None = None
+    replays_session_extend_as_decode: bool = False
+
+    def build_forward_batch(
+        self, scheduler_output: SchedulerOutput
+    ) -> tuple[ForwardBatch | None, ScheduleBatch, bool] | None:
+        schedule_batch = scheduler_output.batch_data
+        if (
+            not self.replays_session_extend_as_decode
+            or schedule_batch is None
+            or not schedule_batch.forward_mode.is_extend()
+            or any(new_positions != 1 for new_positions in schedule_batch.extend_lens)
+            or 0 in schedule_batch.prefix_lens
+        ):
+            return super().build_forward_batch(scheduler_output)
+        else:
+            # A session unit adds one position to its cache, which is a decode step.
+            schedule_batch.forward_mode = ForwardMode.DECODE
+            forward_batch, _, _ = super().build_forward_batch(scheduler_output)
+            schedule_batch.forward_mode = ForwardMode.EXTEND
+            return forward_batch, schedule_batch, True
 
     def sample_before_post_prefill(
         self,
@@ -286,9 +308,12 @@ class PersonaPlexModelRunner(ModelRunner):
             else:
                 pass
             inputs = data.talker_model_inputs
+            if inputs["agent_rows"] or self.request_timeline(data).first_frame_is_audio:
+                inputs["frames"].append(host_rows[index, 1:])
+                inputs["pending_frames"].append(host_rows[index, 1:])
+            else:
+                pass
             inputs["agent_rows"].append(frames.agent_rows[index])
-            inputs["frames"].append(host_rows[index, 1:])
-            inputs["pending_frames"].append(host_rows[index, 1:])
             self.decode_feedback(data).audio_rng_state = frames.audio_rng_states[index]
 
     def post_decode_launch(
@@ -389,14 +414,22 @@ class PersonaPlexModelRunner(ModelRunner):
                 inputs["prefill_forced"] = timeline.forced_agent_at_start.to(
                     self.model_device
                 )
+            elif inputs.get("silences_agent", False):
+                inputs["prefill_forced"] = torch.tensor(
+                    SILENCE_CODES, device=self.model_device
+                )
             else:
                 inputs["prefill_forced"] = self.free_codes()
-        attach_omni_prefill_inputs(
-            forward_batch,
-            OmniPrefillInputs(
-                input_embeds=torch.cat(rows, dim=0), input_embeds_are_projected=True
-            ),
-        )
+        input_embeds = torch.cat(rows, dim=0)
+        if forward_batch.forward_mode.is_decode():
+            self.model.fusion_buffer[: len(requests)] = input_embeds
+        else:
+            attach_omni_prefill_inputs(
+                forward_batch,
+                OmniPrefillInputs(
+                    input_embeds=input_embeds, input_embeds_are_projected=True
+                ),
+            )
 
     def post_prefill(
         self,
@@ -405,6 +438,11 @@ class PersonaPlexModelRunner(ModelRunner):
         schedule_batch: ScheduleBatch,
         requests: list[SchedulerRequest],
     ) -> None:
+        for index, request in enumerate(requests):
+            if request.data.talker_model_inputs.get("silences_agent", False):
+                result.next_token_ids[index] = TEXT_PAD_ID
+            else:
+                pass
         forced_BK = torch.stack(
             [
                 request.data.talker_model_inputs.pop("prefill_forced")

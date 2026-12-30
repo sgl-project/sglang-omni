@@ -44,6 +44,36 @@ func TestLiveLinesAreWhole(t *testing.T) {
 	}
 }
 
+// Hovering long text reveals a thumb in the margin, not over the words.
+// Dragging it should scroll the text rather than resize or move the window.
+func TestLiveLinesScrollbar(t *testing.T) {
+	for _, frame := range []settings.CardFrame{{}, {W: 600, H: 180}} {
+		a, _, _ := newTestApp(t)
+		if frame.W != 0 {
+			a.setCardFrame(recordingSizeKey, frame)
+		}
+		recordLines(t, a, "s1", strings.Repeat("An earlier line of text. ", 60)+"The end.")
+		w, h := a.ov.w, a.ov.h
+		tt := hudTester(a.overlayView, w+2*layout.Pad, h+2*layout.Pad)
+		frames(tt)
+		x, y := layout.Pad+w-10, layout.Pad+h-layout.LivePadY-12
+		before := tt.Image().RGBAAt(x, y)
+		tt.Move(float32(w/2), float32(h/2))
+		frames(tt)
+		if tt.Image().RGBAAt(x, y) == before {
+			t.Errorf("%v: hovering the overflowing preview did not reveal a scrollbar", frame)
+		}
+		tt.Press(float32(x), float32(y))
+		tt.Move(float32(x), float32(y-40))
+		tt.Release(float32(x), float32(y-40))
+		frames(tt)
+		st := a.ov.ui.lines.st
+		if st.MaxY <= 0 || st.Y >= st.MaxY-1 || a.ov.w != w || a.ov.h != h {
+			t.Errorf("%v: dragged thumb to %v of %v; face %dx%d became %dx%d", frame, st.Y, st.MaxY, w, h, a.ov.w, a.ov.h)
+		}
+	}
+}
+
 // TestLiveLinesScrollBack: the wheel takes the live text back to what came
 // before, where new words leave it; at its end again, it follows them.
 func TestLiveLinesScrollBack(t *testing.T) {
