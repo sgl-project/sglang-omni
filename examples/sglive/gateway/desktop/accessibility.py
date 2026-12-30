@@ -1043,8 +1043,10 @@ class Paste:
 
 async def wait_for_paste(
     element: AXUIElementRef, before: tuple[int, int] | None
-) -> None:
+) -> bool | None:
+    """Whether the cursor moved, as it does when text arrives; None for a field that does not tell where its cursor is."""
     for _ in range(20):
         await asyncio.sleep(0.025)
         if before is not None and selection(element) not in (None, before):
-            return
+            return True
+    return None if before is None else False

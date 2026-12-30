@@ -6558,6 +6558,53 @@ def test_a_reply_that_typed_into_a_rebuilt_field_looks_again_before_it_sends(
     assert done_at_look[1] == (["type"] if was_rebuilt else ["type", "enter"])
 
 
+@pytest.mark.parametrize(
+    "seen, first", [(False, "click"), (None, "click"), (False, "key")]
+)
+def test_text_that_missed_the_field_of_a_click_gets_another_look(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop, seen: bool | None, first: str
+) -> None:
+    """The field that a click opens can come after the paste, and the Enter of the same reply then sent nothing."""
+    page = ButtonDesktop()
+    looks: list[tuple[list[str], str]] = []
+
+    async def act(target: int, action: dict[str, str], *_, **__) -> dict[str, bool]:
+        page.actions.append(action["action"])
+        return {"typing_seen": seen} if action["action"] == "type" else {}
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        looks.append((page.actions.copy(), text))
+        start = "click 500 500 Search" if first == "click" else "key Tab"
+        yield (
+            f"{start}\ntype hello\nenter\n" if len(looks) == 1 else "done looked again"
+        )
+
+    monkeypatch.setattr(page, "act", act)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    asyncio.run(runner.run("search for hello"))
+    done, text = looks[1]
+    is_missed = seen is False and first == "click"
+    assert ("enter" in done) is not is_missed
+    assert ("type hello   UNSURE" in text) is is_missed
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "before, now, seen",
+    [(None, None, None), ((0, 0), (3, 0), True), ((0, 0), (0, 0), False)],
+)
+def test_a_paste_counts_as_missing_only_when_the_cursor_is_known(
+    monkeypatch: pytest.MonkeyPatch, before, now, seen: bool | None
+) -> None:
+    monkeypatch.setattr(ax, "selection", lambda element: now)
+    monkeypatch.setattr(ax.asyncio, "sleep", AsyncMock())
+    assert asyncio.run(ax.wait_for_paste("field", before)) is seen
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize(
     "chromium,attributes,writable,accepts_paste",

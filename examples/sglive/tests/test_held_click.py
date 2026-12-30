@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from gateway.bar.state import describe
-from gateway.executor.actions import parse_action
+from gateway.executor.actions import is_command, parse_action
 from gateway.executor.executor import Executor
 from gateway.executor.options import VIEWPORT
 from gateway.executor.tabs import Tabs
@@ -96,3 +96,20 @@ def test_the_user_sees_which_key_is_held() -> None:
     action = parse_action("click Shift 30 40 Budget")
     assert describe(action) == "Shift-click Budget"
     assert describe(action, chinese=True) == "按住 Shift 点击 Budget"
+
+
+@pytest.mark.parametrize(
+    "line, wanted",
+    [
+        (
+            "hold Control 201 495 Report.pdf",
+            {"action": "click", "modifiers": "Control"},
+        ),
+        ("hold Shift 201 495", {"action": "click", "modifiers": "Shift"}),
+        ("hold Shift 800", {"action": "hold", "key": "Shift", "ms": 800}),
+        ("hold 201 495 800 Record", {"action": "long_press", "ms": 800}),
+    ],
+)
+def test_a_click_with_a_key_held_can_be_written_as_hold(line, wanted) -> None:
+    assert is_command(line)
+    assert wanted.items() <= parse_action(line).items()
