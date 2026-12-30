@@ -123,8 +123,11 @@ uv pip install --prerelease=allow -v -e .   # drop -e for a non-editable install
 After installing SGLang-Omni with pip / uv or from source, you can optionally install FlashInfer's precompiled JIT-cache kernels into that same Python environment. This step is for supported NVIDIA CUDA environments only; it does not apply to CPU, Apple Silicon, Intel XPU, AMD ROCm, Ascend NPU, or MUSA.
 
 ```bash
+uv pip install pip
 flashinfer install-jit-cache-wheel --mode minimal
 ```
+
+`uv venv` does not install pip, and FlashInfer versions before 0.7.7 need it to look up the matching package. Skip the first command if your environment already has pip.
 
 The FlashInfer CLI detects the CUDA version used by PyTorch and matches the JIT-cache package to the installed `flashinfer-python` and CUDA environment. It also detects visible NVIDIA GPU architectures and installs only their best compatible providers, avoiding packages for unrelated architectures. Precompiled coverage is not available for every NVIDIA GPU or kernel variant, so variants without coverage may still require JIT compilation. Run the command again after upgrading FlashInfer so the cache stays compatible.
 
