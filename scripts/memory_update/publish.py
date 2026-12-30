@@ -50,22 +50,25 @@ def git(root: Path, *arguments: str) -> str:
 
 
 def check_ready(root: Path, repository: str, remote: str) -> None:
-    """Run before the model call: everything a later push needs, and no update waiting."""
+    """Run before the model call: everything a later push needs, and no update waiting.
+
+    main is read with gh, because a private repository or an SSH-only machine cannot fetch it over plain HTTPS.
+    """
     head_reference(root, remote, repository, "")
     git(root, "var", "GIT_COMMITTER_IDENT")
     if git(root, "status", "--porcelain"):
         raise PublishError("the checkout has local changes")
     else:
         pass
-    git(root, "fetch", "--quiet", f"https://github.com/{repository}.git", "main")
-    if git(root, "rev-parse", "HEAD") != git(root, "rev-parse", "FETCH_HEAD"):
+    main = run_gh(["api", f"repos/{repository}/commits/main", "--jq", ".sha"])
+    if git(root, "rev-parse", "HEAD") != main.strip():
         raise PublishError(f"check out the current main of {repository} first")
     else:
         pass
     fields = ["--json", "number,headRefName"]
     listed = run_gh(
         ["pr", "list", "-R", repository, "--state", "open", "--limit", "20"]
-        + ["--search", f'"{TITLE}" in:title', *fields]
+        + ["--search", f"head:{BRANCH_PREFIX}", *fields]
     )
     waiting = [
         pull_request["number"]
@@ -84,7 +87,7 @@ def literal(text: str) -> str:
     return f"`{flat[:MAX_TEXT_CHARACTERS]}`"
 
 
-def render_change(change: ChangeRecord) -> str:
+def render_change(change: ChangeRecord, source_repository: str) -> str:
     rule = literal(change["rule_id"] or "")
     lines = [f"- **{change['action']}** {rule} ({change['reason']})"]
     lines = [*lines, f"  - Why: {literal(change['detail'])}"]
@@ -96,7 +99,7 @@ def render_change(change: ChangeRecord) -> str:
     else:
         pass
     quotes = [
-        f"  - #{quotation['pull_request']}: {literal(quotation['quote'])}"
+        f"  - {source_repository}#{quotation['pull_request']}: {literal(quotation['quote'])}"
         for quotation in change["evidence"]
     ]
     return "\n".join([*lines, *quotes])
@@ -106,9 +109,9 @@ def average(runs: list[RunCount], name: Literal["caught", "findings"]) -> str:
     return f"{mean(run[name] for run in runs):.1f}"
 
 
-def render_findings(findings: list[NewFinding]) -> list[str]:
+def render_findings(findings: list[NewFinding], source_repository: str) -> list[str]:
     return [
-        f"- #{finding['pull_request']} {literal(finding['file_path'])} "
+        f"- {source_repository}#{finding['pull_request']} {literal(finding['file_path'])} "
         f"line {finding['line_start']}: {literal(finding['claim'])}"
         for finding in findings[:MAX_SHOWN_FINDINGS]
     ] + (
@@ -118,12 +121,16 @@ def render_findings(findings: list[NewFinding]) -> list[str]:
     )
 
 
-def render_validation(result: ValidationResult, added_rule_ids: list[str]) -> list[str]:
+def render_validation(
+    result: ValidationResult, added_rule_ids: list[str], source_repository: str
+) -> list[str]:
     """Findings are grouped by the added rule they apply, so a person can judge each rule."""
     old, new = result["before"], result["after"]
     lines = [
         f"The agent reviewed {len(result['pull_requests'])} newer pull requests with each memory, "
-        f"{len(new)} times each. The rules were not learned from them.",
+        f"{len(new)} times each. The rules were not learned from them. It also reviewed the merged "
+        f"version of {len(result['practice_only'])} without such comments, only to see whether they "
+        "follow the new rules. The table leaves these out.",
         "",
         "| Average per run | Current memory | Proposed memory |",
         "| --- | --- | --- |",
@@ -142,7 +149,9 @@ def render_validation(result: ValidationResult, added_rule_ids: list[str]) -> li
             for finding in result["new_findings"]
             if finding["new_rule_id"] == rule_id
         ]
-        shown = render_findings(found) or ["- None repeated, so no clear effect here."]
+        shown = render_findings(found, source_repository) or [
+            "- None repeated, so no clear effect here."
+        ]
         lines = [*lines, "", f"From {literal(rule_id)}:", "", *shown]
     others = [
         finding
@@ -158,12 +167,15 @@ def render_validation(result: ValidationResult, added_rule_ids: list[str]) -> li
         "",
         "Not from an added rule. Runs differ, so these may be chance:",
         "",
-        *render_findings(others),
+        *render_findings(others, source_repository),
     ]
 
 
-def render_body(trace: UpdateTrace) -> str:
-    """Describe the applied changes. The model name and rejected proposals stay in the trace."""
+def render_body(trace: UpdateTrace, source_repository: str) -> str:
+    """Describe the applied changes. The model name and rejected proposals stay in the trace.
+
+    References name their repository, because the update may be opened in another one.
+    """
     applied = [change for change in trace.changes if change["status"] == "applied"]
     added_rule_ids = [
         change["rule_id"] or "" for change in applied if change["action"] == "add"
@@ -178,11 +190,13 @@ def render_body(trace: UpdateTrace) -> str:
             "",
             "## Modifications",
             "",
-            *[render_change(change) for change in applied],
+            *[render_change(change, source_repository) for change in applied],
             "",
             "## Accuracy Test",
             "",
-            *render_validation(trace.run["validation"], added_rule_ids),
+            *render_validation(
+                trace.run["validation"], added_rule_ids, source_repository
+            ),
             "",
             "Generated by `scripts/memory_update`. Code checked that each quote exists. Please check "
             "that the quotes support the rule before merging.",
@@ -202,24 +216,41 @@ def head_reference(root: Path, remote: str, repository: str, branch: str) -> str
     return branch if same else f"{match[1]}:{branch}"
 
 
+def roll_back(root: Path, memory_path: Path, start: list[str], branch: str) -> None:
+    """A changed file would stop every later run in this checkout, and a branch would stay behind."""
+    git(root, "restore", "--staged", "--worktree", "--", str(memory_path))
+    git(root, "switch", "--quiet", *start)
+    if git(root, "branch", "--list", branch):
+        git(root, "branch", "--quiet", "-D", branch)
+    else:
+        pass
+
+
 def publish(
-    root: Path, memory_path: Path, repository: str, remote: str, trace: UpdateTrace
+    root: Path,
+    memory_path: Path,
+    repository: str,
+    source_repository: str,
+    remote: str,
+    trace: UpdateTrace,
 ) -> str:
     """Commit memory.md alone on a new branch, push it, and return the pull request's URL."""
     branch = f"{BRANCH_PREFIX}{trace.run['run_id']}"
-    head = head_reference(root, remote, repository, branch)
+    name = git(root, "rev-parse", "--abbrev-ref", "HEAD")
+    detached = ["--detach", git(root, "rev-parse", "HEAD")]
+    start = detached if name == "HEAD" else [name]
     try:
+        head = head_reference(root, remote, repository, branch)
         git(root, "switch", "--quiet", "-c", branch)
         git(root, "commit", "--quiet", "-m", TITLE, "--", str(memory_path))
+        git(root, "push", "--quiet", remote, f"HEAD:refs/heads/{branch}")
     except PublishError:
-        # A changed file would stop every later run in this checkout.
-        git(root, "restore", "--staged", "--worktree", "--", str(memory_path))
+        roll_back(root, memory_path, start, branch)
         raise
-    git(root, "push", "--quiet", remote, f"HEAD:refs/heads/{branch}")
     try:
         return run_gh(
             ["pr", "create", "-R", repository, "--base", "main", "--head", head]
-            + ["--title", TITLE, "--body", render_body(trace)]
+            + ["--title", TITLE, "--body", render_body(trace, source_repository)]
         ).strip()
     except CollectError as error:
         raise PublishError(f"pushed {branch}, but {error}") from error

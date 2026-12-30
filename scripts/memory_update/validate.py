@@ -23,6 +23,7 @@ from typing import Literal
 from pydantic import JsonValue
 
 from scripts.docs_review.models import ModelSettings
+from scripts.memory_update.collect import is_bot_comment
 from scripts.memory_update.models import (
     Finding,
     LabeledComment,
@@ -36,6 +37,9 @@ from scripts.memory_update.models import (
 RUN_COUNT = 3
 WORKERS_PER_RUN = 4
 RUN_TIMEOUT_SECONDS = 3 * 60 * 60
+GIT_TIMEOUT_SECONDS = 300
+# mine.py marks a comment on removed lines, whose numbers belong to the old file.
+REMOVED_LINES_PREFIX = "[on removed lines] "
 # Average over the runs. Repeated runs of one memory differ by about this much.
 MAX_LOST_COMMENTS = 1.0
 # A finding of the proposed memory is shown to a person when this many of its runs repeat it.
@@ -80,6 +84,19 @@ class Validation:
     budget_file: Path
 
 
+def git(repository: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            ["git", "-C", str(repository), *arguments],
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ValidationFailed(f"git {arguments[0]} could not run: {error}") from error
+
+
 def run_python(framework: Path, arguments: list[str]) -> str:
     try:
         result = subprocess.run(
@@ -115,6 +132,16 @@ def export_reviewer(root: Path, memory_text: str, target: Path) -> None:
     (target / MEMORY_FILE).write_text(memory_text, encoding="utf-8")
 
 
+def is_target(comment: LabeledComment, maintainers: set[str]) -> bool:
+    """mine.py starts each note with the name of who wrote the comment."""
+    author, _, text = comment["note"].partition(": ")
+    return (
+        author in maintainers
+        and not text.startswith(REMOVED_LINES_PREFIX)
+        and not is_bot_comment(text)
+    )
+
+
 def make_cases(
     validation: Validation,
     root: Path,
@@ -130,8 +157,7 @@ def make_cases(
         return []
     else:
         pass
-    clone = ["git", "-C", str(validation.repository), "fetch", "--quiet"]
-    fetched = subprocess.run([*clone, validation.remote], check=False)
+    fetched = git(validation.repository, "fetch", "--quiet", validation.remote)
     if fetched.returncode != 0:
         raise ValidationFailed(f"{validation.repository} could not be updated")
     else:
@@ -154,9 +180,7 @@ def make_cases(
             "labeled_defects": [
                 comment
                 for comment in case["labeled_defects"]
-                # mine.py starts each note with the name of who wrote the comment.
-                if comment["note"].split(":")[0]
-                in maintainers[case["pull_request_number"]]
+                if is_target(comment, maintainers[case["pull_request_number"]])
             ],
         }
         for case in mined
@@ -225,6 +249,7 @@ def replay(validation: Validation, framework: Path, cases: Path, run: Path) -> N
         framework,
         ["-m", "scripts.review_docs", "replay"]
         + ["--repository", str(validation.repository), "--cases", str(cases)]
+        + ["--remote", validation.remote]
         + ["--ledger", str(run / "ledger"), "--output-directory", str(run)]
         + ["--model-file", str(validation.model_file)]
         + ["--budget-file", str(validation.budget_file)]
@@ -367,14 +392,18 @@ def compare(
     before: list[Path], after: list[Path], cases: list[ReviewCase]
 ) -> ValidationResult:
     """Pass unless the proposed memory clearly misses more of what maintainers said."""
-    old = [count_run(run, cases) for run in before]
-    new = [count_run(run, cases) for run in after]
+    commented = [case for case in cases if case["labeled_defects"]]
+    old = [count_run(run, commented) for run in before]
+    new = [count_run(run, commented) for run in after]
     lost = average(old, "caught") - average(new, "caught")
     return {
         "passed": lost <= MAX_LOST_COMMENTS,
-        "case_count": len(cases),
-        "pull_requests": sorted({case["pull_request_number"] for case in cases}),
-        "comment_count": sum(len(case["labeled_defects"]) for case in cases),
+        "case_count": len(commented),
+        "pull_requests": sorted({case["pull_request_number"] for case in commented}),
+        "practice_only": sorted(
+            case["pull_request_number"] for case in cases if not case["labeled_defects"]
+        ),
+        "comment_count": sum(len(case["labeled_defects"]) for case in commented),
         "before": old,
         "after": new,
         "new_findings": new_findings(before, after, cases),
@@ -390,7 +419,7 @@ def validate(
     cases: list[ReviewCase],
 ) -> ValidationResult:
     """Without a recent maintainer comment nothing can be checked, so the update does not pass."""
-    if not cases:
+    if not any(case["labeled_defects"] for case in cases):
         return {"passed": False, "case_count": 0}
     else:
         pass

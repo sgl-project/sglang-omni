@@ -27,7 +27,9 @@ Rules are never learned from the pull requests that validate them. `--until` mov
 
 With these arguments, the reviewer reviews the pull requests of the last 10 days 3 times with the current memory and 3 times with the proposed one, each as it was when a maintainer commented.
 
-- **Blocked automatically**: on average, more than 1 maintainer comment that the current memory finds is lost, or no maintainer commented on documentation in that period. A comment counts as found when a finding covers its lines.
+Most pull requests are approved without a comment. A sample of them (`--practice-pull-requests`, default 20) is reviewed too, in the merged version. They have no comment to find, so they count only for the practice check below and add findings to judge. Each costs 6 more reviews.
+
+- **Blocked automatically**: on average, more than 1 maintainer comment that the current memory finds is lost, or no maintainer commented on documentation in that period. A comment counts as found when a finding covers its lines. Comments on removed lines are left out, because their line numbers belong to the old file.
 - **Left to a person**: findings that at least 2 runs with the proposed memory share and no run with the current one has. A maintainer may have missed them, so they are not counted as errors.
 
 - **Dropped automatically**: a new rule that at least 3 of these pull requests still break in their merged version, when no maintainer asked for it there. It is not a shared convention. A model matches the new findings to the rules, code counts, and the remaining rules are validated again.
@@ -38,7 +40,7 @@ The clone's remote (`--validation-remote`, default `origin`) must be the reviewe
 
 ## Publish
 
-With `--publish`, which needs the validation, it commits the change on a new branch, pushes it to `--push-remote` (default `origin`) and opens a pull request. The pull request shows the validation and lists the new findings to judge by the added rule they apply, with unrelated ones last. It changes only `memory.md`. It needs a clean checkout of the current `main`, and stops while an earlier update is still open. When nothing changes, it opens nothing.
+With `--publish`, which needs the validation, it commits the change on a new branch, pushes it to `--push-remote` (default `origin`) and opens a pull request in `--publish-repository` (default: the reviewed repository). If a step before the push fails, the checkout returns to where it was. The pull request shows the validation and lists the new findings to judge by the added rule they apply, with unrelated ones last. It changes only `memory.md`. It needs a clean checkout of the current `main`, and stops while an earlier update is still open. When nothing changes, it opens nothing.
 
 ## Schedule
 
@@ -53,9 +55,9 @@ The command keeps no state and can run on any machine. The scheduler decides whe
 Rules are only added or deleted. A changed convention is a deletion plus an addition.
 
 - **Add**: comments from 2 maintainers, or from 1 maintainer on 3 pull requests. At most 3 per run.
-- **Delete**: a maintainer's comment says the convention changed, a merged check covers it (`--include-pr` adds that pull request's code to the input), or the agent finds the problem without it. The last needs an ablation run, whose rule ids are given with `--ablation-file`. At most 3 per run, each with its own quote, and never the last rule.
+- **Delete**: a maintainer's comment says the convention changed, a merged check covers it (`--include-pr` adds that pull request's code to the input), or the agent finds the problem without it. The last needs an ablation run, whose rule ids are given with `--ablation-file`. At most 3 per run, each with its own comment or added line, and never the last rule.
 
-Only merged pull requests that change `docs/` and that a maintainer other than the author approved are read, and only comments by maintainers other than the author. In a pull request that also changes code, only comments on documentation lines count. A diff cannot support a rule alone, because its author may have followed this memory.
+Only merged pull requests that change `docs/` and that a maintainer other than the author approved are read, and only comments by maintainers other than the author. Bots do not count, nor do comments that start with `[review-bot]`, which a bot posts from a maintainer's account. In a pull request that also changes code, only comments on documentation lines count. A diff cannot support a rule alone, because its author may have followed this memory.
 
 Each quote must exist in the pull request it names, in the words of the maintainer it names. `--exclude-file` leaves pull requests out of both periods. List the held-out pull requests of the benchmark there, or its results are no longer independent.
 

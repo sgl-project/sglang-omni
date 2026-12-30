@@ -59,6 +59,7 @@ def reviewer(tmp_path: Path, monkeypatch):
         value = {k: v for k, v in zip(arguments, arguments[1:]) if k.startswith("--")}
         output = Path(value["--output-directory"])
         assert not output.exists(), "a failed run must not be continued"
+        assert value["--remote"] == "upstream"
         text = Path(value["--cases"]).read_text()
         assert "secret comment" not in text
         calls.append(memory)
@@ -87,7 +88,7 @@ def reviewer(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(module, "export_reviewer", export)
     monkeypatch.setattr(module, "reviewer_files", lambda _: settings["code"])
     files = (tmp_path / "model.json", tmp_path / "budget.json")
-    setup = Validation(tmp_path / "clone", "origin", tmp_path / "runs", *files)
+    setup = Validation(tmp_path / "clone", "upstream", tmp_path / "runs", *files)
     return setup, calls, settings, findings
 
 
@@ -172,12 +173,14 @@ def test_runs_are_repeated_when_anything_they_depend_on_changes(reviewer):
 
 
 def test_only_comments_by_maintainers_are_targets(tmp_path, monkeypatch):
-    def comment(name: str) -> dict:
-        return {**place(1), "note": f"{name}: text"}
+    def comment(name: str, text: str = "text") -> dict:
+        return {**place(1), "note": f"{name}: {text}"}
 
     mined = [
         case("pr7-r1", labeled_defects=[comment("bob"), comment("stranger")]),
         case("pr7-r2", labeled_defects=[comment("stranger")]),
+        case("pr7-r3", labeled_defects=[comment("bob", "[on removed lines] text")]),
+        case("pr7-r4", labeled_defects=[comment("bob", "[review-bot][P1] text")]),
     ]
 
     def mine(_, arguments: list[str]) -> str:
@@ -246,3 +249,29 @@ def test_the_prompt_version_is_the_one_reviews_record(tmp_path):
     version = module.run_python(tmp_path, ["-c", module.PROMPT_VERSION_CODE])
     expected = hashlib.sha256((read_tool_prompt() + agent_fingerprint()).encode())
     assert version == expected.hexdigest()
+
+
+def test_a_case_without_comments_only_adds_findings_to_judge(reviewer):
+    setup, _, _, findings = reviewer
+    findings["new"] = [place(10), place(100)]
+    silent = case("b", pull_request_number=8, labeled_defects=[])
+    result = run(setup, cases=[CASES[0], silent])
+    assert (result["pull_requests"], result["practice_only"]) == ([7], [8])
+    assert (result["case_count"], result["comment_count"]) == (1, 1)
+    assert [r["findings"] for r in result["after"]] == [2, 2, 2]
+    assert {f["pull_request"] for f in result["new_findings"]} == {7, 8}
+
+
+def test_only_cases_without_comments_cannot_pass(reviewer):
+    setup, calls, _, _ = reviewer
+    assert run(setup, cases=[case("a", labeled_defects=[])])["passed"] is False
+    assert calls == []
+
+
+def test_a_git_timeout_is_a_failed_validation(tmp_path, monkeypatch):
+    def slow(command, **_):
+        raise subprocess.TimeoutExpired(command, 1)
+
+    monkeypatch.setattr(module.subprocess, "run", slow)
+    with pytest.raises(ValidationFailed, match="git fetch could not run"):
+        module.git(tmp_path, "fetch")

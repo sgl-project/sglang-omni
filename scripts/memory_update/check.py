@@ -10,6 +10,7 @@ from scripts.memory_update.models import (
     Action,
     CheckedChange,
     Evidence,
+    EvidenceKind,
     ProposedChange,
     PullRequest,
     Reason,
@@ -26,6 +27,8 @@ MAX_TITLE_CHARACTERS = 120
 MAX_BODY_CHARACTERS = 800
 TOOL_PATHS = ("scripts/", ".github/", ".pre-commit-config.yaml")
 MARKUP_IN_RULE = re.compile(r"\*\*|<!--|^\s*(#|\d+\. )", re.MULTILINE)
+# Pull request number, kind, and the position of the comment or added line in it.
+QuotedSource = tuple[int, EvidenceKind, int]
 REASONS: dict[Action, set[Reason]] = {
     "add": {"new_convention"},
     "delete": {"convention_changed", "covered_by_tool", "agent_already_catches"},
@@ -70,22 +73,29 @@ def maintainers(evidence: tuple[Evidence, ...]) -> tuple[str, ...]:
     )
 
 
-def is_verified(quotation: Evidence, pull_requests: dict[int, PullRequest]) -> bool:
-    """The quote must appear in the named pull request."""
+def quoted_sources(
+    quotation: Evidence, pull_requests: dict[int, PullRequest]
+) -> frozenset[QuotedSource]:
+    """The comments or added lines of the named pull request that hold the quote."""
     pull_request = pull_requests.get(quotation.pull_request)
-    if pull_request is None or len(squash(quotation.quote)) < MIN_QUOTE_CHARACTERS:
-        return False
-    else:
-        pass
     quote = squash(quotation.quote)
-    if quotation.kind == "comment":
-        return any(
-            comment.author == quotation.author and quote in own_words(comment.body)
-            for comment in pull_request.comments
-        )
+    if pull_request is None or len(quote) < MIN_QUOTE_CHARACTERS:
+        return frozenset()
     else:
         pass
-    return any(quote in text for _, text in added_lines(pull_request.diff))
+    if quotation.kind == "comment":
+        found = [
+            index
+            for index, comment in enumerate(pull_request.comments)
+            if comment.author == quotation.author and quote in own_words(comment.body)
+        ]
+    else:
+        found = [
+            index
+            for index, (_, text) in enumerate(added_lines(pull_request.diff))
+            if quote in text
+        ]
+    return frozenset((pull_request.number, quotation.kind, index) for index in found)
 
 
 def quotes_a_check(
@@ -146,10 +156,6 @@ def evidence_problem(
     return "needs comments from 2 maintainers, or from 1 on 3 pull requests"
 
 
-def quote_key(quotation: Evidence) -> tuple[int, str]:
-    return quotation.pull_request, squash(quotation.quote)
-
-
 def shape_problem(change: ProposedChange, memory: Memory) -> str | None:
     if change.reason not in REASONS[change.action]:
         return f"reason {change.reason} is not allowed for {change.action}"
@@ -161,8 +167,8 @@ def shape_problem(change: ProposedChange, memory: Memory) -> str | None:
     else:
         pass
     title, body = (change.title or "").strip(), (change.body or "").strip()
-    if not title or not body:
-        return "title and body are required"
+    if not slug(title) or not body:
+        return "a title with letters or digits and a body are required"
     else:
         pass
     if len(title) > MAX_TITLE_CHARACTERS or len(body) > MAX_BODY_CHARACTERS:
@@ -210,14 +216,14 @@ def check_changes(
     }
     checked: tuple[CheckedChange, ...] = ()
     accepted: dict[Action, int] = {"add": 0, "delete": 0}
-    used: frozenset[tuple[int, str]] = frozenset()
+    used: frozenset[QuotedSource] = frozenset()
     for change in sorted(changes, key=lambda change: change.action == "add"):
         evidence = tuple(
             quotation
             for quotation in change.evidence
-            if is_verified(quotation, pull_requests_by_number)
-            # One quote deletes one rule. The rule that replaces it may cite it again.
-            and (change.action == "add" or quote_key(quotation) not in used)
+            if (sources := quoted_sources(quotation, pull_requests_by_number))
+            # One comment deletes one rule. The rule that replaces it may cite it again.
+            and (change.action == "add" or not sources & used)
         )
         problem = (
             shape_problem(change, memory)
@@ -239,11 +245,16 @@ def check_changes(
             pass
         accepted = {**accepted, change.action: accepted[change.action] + 1}
         if change.action == "add":
-            sources = [quotation.pull_request for quotation in evidence]
+            numbers = [quotation.pull_request for quotation in evidence]
             memory = memory.add(
-                make_rule(change.title or "", change.body or "", sources)
+                make_rule(change.title or "", change.body or "", numbers)
             )
         else:
-            used = used | {quote_key(quotation) for quotation in evidence}
+            used = used.union(
+                *(
+                    quoted_sources(quotation, pull_requests_by_number)
+                    for quotation in evidence
+                )
+            )
             memory = memory.delete(change.rule_id or "")
     return checked

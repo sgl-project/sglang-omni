@@ -22,6 +22,7 @@ RUN = {
     "applied": 1,
     "validation": {
         "pull_requests": [4, 5],
+        "practice_only": [6],
         "comment_count": 6,
         "before": [{"caught": 2, "findings": 9}] * 3,
         "after": [{"caught": 3, "findings": 12}] * 3,
@@ -48,6 +49,7 @@ CHANGE = {
 }
 REJECTED = {**CHANGE, "status": "rejected", "rule_id": "rejected-rule"}
 REPOSITORY = "o/r"
+SOURCE = "read/here"
 
 
 def run_git(root: Path, *arguments: str) -> str:
@@ -73,13 +75,6 @@ def checkout(tmp_path: Path, monkeypatch) -> Path:
     run_git(root, "commit", "-q", "-m", "first")
     run_git(root, "remote", "add", "origin", str(remote))
     run_git(root, "push", "-q", "origin", "main")
-    # The GitHub address resolves to the local remote, so nothing leaves the machine.
-    run_git(
-        root,
-        "config",
-        f"url.{remote}.insteadOf",
-        f"https://github.com/{REPOSITORY}.git",
-    )
     return root
 
 
@@ -91,7 +86,7 @@ def test_publish_pushes_only_the_memory_and_opens_a_pull_request(checkout, monke
     memory.write_text("new\n")
     (checkout / "other.txt").write_text("not mine\n")
     url = publish.publish(
-        checkout, memory, REPOSITORY, "origin", UpdateTrace(RUN, [CHANGE])
+        checkout, memory, REPOSITORY, SOURCE, "origin", UpdateTrace(RUN, [CHANGE])
     )
     branch = f"memory-update/{RUN['run_id']}"
     assert url == "https://pr"
@@ -102,14 +97,17 @@ def test_publish_pushes_only_the_memory_and_opens_a_pull_request(checkout, monke
 
 
 def test_the_body_keeps_internal_details_out_and_neutralises_text():
-    body = publish.render_body(UpdateTrace(RUN, [CHANGE, REJECTED]))
+    body = publish.render_body(UpdateTrace(RUN, [CHANGE, REJECTED]), SOURCE)
     assert "## Motivation" in body and "## Modifications" in body
     assert "secret-model" not in body and "rejected-rule" not in body
     assert "also found, of 6 | 2.0 | 3.0 |" in body
-    assert "- #4 `docs/a.md` line 8: `Wrong, says @someone`" in body
+    assert "- read/here#4 `docs/a.md` line 8: `Wrong, says @someone`" in body
+    assert "  - read/here#1: " in body and "of 1 without such comments" in body
     assert "Only one maintainer" in body and "bob" not in body
     two = {**CHANGE, "maintainers": ["bob", "cy"]}
-    assert "Only one maintainer" not in publish.render_body(UpdateTrace(RUN, [two]))
+    assert "Only one maintainer" not in publish.render_body(
+        UpdateTrace(RUN, [two]), SOURCE
+    )
     outside = "".join(body.split("`")[::2])
     for text in ("@someone", "<!--", "#12", "https://", "## x"):
         assert text in body and text not in outside
@@ -121,15 +119,26 @@ def test_new_findings_are_listed_under_the_rule_they_apply():
     validation = {**RUN["validation"], "new_findings": [chance, finding]}
     other = {**CHANGE, "rule_id": "quiet-rule"}
     body = publish.render_body(
-        UpdateTrace({**RUN, "validation": validation}, [other, CHANGE])
+        UpdateTrace({**RUN, "validation": validation}, [other, CHANGE]), SOURCE
     )
     parts = ["From `quiet-rule`:", "no clear effect", "From `new-rule`:"]
     parts = [*parts, "Wrong, says", "Not from an added rule", "by chance"]
     places = [body.index(part) for part in parts]
     assert places == sorted(places)
     many = {**RUN["validation"], "new_findings": [chance] * 12}
-    body = publish.render_body(UpdateTrace({**RUN, "validation": many}, [CHANGE]))
+    body = publish.render_body(
+        UpdateTrace({**RUN, "validation": many}, [CHANGE]), SOURCE
+    )
     assert body.count("by chance") == 10 and "2 more are in the trace" in body
+
+
+def assert_unchanged(checkout: Path) -> None:
+    assert (checkout / "memory.md").read_text() == "old\n"
+    assert run_git(checkout, "status", "--porcelain") == ""
+    assert run_git(checkout, "rev-parse", "HEAD") == run_git(
+        checkout, "rev-parse", "main"
+    )
+    assert run_git(checkout, "branch", "--list", "memory-update/*") == ""
 
 
 def test_a_failed_commit_leaves_the_checkout_clean(checkout, monkeypatch):
@@ -141,10 +150,38 @@ def test_a_failed_commit_leaves_the_checkout_clean(checkout, monkeypatch):
     hook.chmod(0o755)
     with pytest.raises(publish.PublishError, match="git commit failed"):
         publish.publish(
-            checkout, memory, REPOSITORY, "origin", UpdateTrace(RUN, [CHANGE])
+            checkout, memory, REPOSITORY, SOURCE, "origin", UpdateTrace(RUN, [CHANGE])
         )
-    assert memory.read_text() == "old\n"
-    assert run_git(checkout, "status", "--porcelain") == ""
+    assert_unchanged(checkout)
+
+
+@pytest.mark.parametrize("detached", [True, False])
+@pytest.mark.parametrize("step", ["remote", "push"])
+def test_any_failure_before_the_push_returns_to_the_start(
+    checkout, monkeypatch, step, detached
+):
+    if detached:
+        run_git(checkout, "switch", "-q", "--detach")
+    else:
+        pass
+    if step == "push":
+        monkeypatch.setattr(publish, "head_reference", lambda *_: "fork:branch")
+        run_git(checkout, "remote", "set-url", "origin", str(checkout / "missing"))
+    else:
+        pass
+    (checkout / "memory.md").write_text("new\n")
+    before = run_git(checkout, "rev-parse", "--abbrev-ref", "HEAD")
+    with pytest.raises(publish.PublishError):
+        publish.publish(
+            checkout,
+            checkout / "memory.md",
+            REPOSITORY,
+            SOURCE,
+            "origin",
+            UpdateTrace(RUN, [CHANGE]),
+        )
+    assert run_git(checkout, "rev-parse", "--abbrev-ref", "HEAD") == before
+    assert_unchanged(checkout)
 
 
 def test_check_ready(checkout, monkeypatch):
@@ -152,7 +189,18 @@ def test_check_ready(checkout, monkeypatch):
     with pytest.raises(publish.PublishError, match="not a GitHub"):
         publish.check_ready(checkout, REPOSITORY, "origin")
     monkeypatch.setattr(publish, "head_reference", lambda *_: "fork:branch")
-    monkeypatch.setattr(publish, "run_gh", lambda _: json.dumps(open_prs))
+    main = run_git(checkout, "rev-parse", "HEAD")
+
+    def fake_gh(arguments: list[str]) -> str:
+        if arguments[0] == "api":
+            assert arguments[1] == f"repos/{REPOSITORY}/commits/main"
+            return f"{main}\n"
+        else:
+            pass
+        assert "head:memory-update/" in arguments
+        return json.dumps(open_prs)
+
+    monkeypatch.setattr(publish, "run_gh", fake_gh)
     publish.check_ready(checkout, REPOSITORY, "origin")
     open_prs.append({"number": 5, "headRefName": "memory-update/x"})
     with pytest.raises(publish.PublishError, match="#5 is still open"):

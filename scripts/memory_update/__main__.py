@@ -14,7 +14,7 @@ from pydantic import TypeAdapter, ValidationError
 from scripts.docs_review.models import ModelSettings
 from scripts.docs_review.transport import ChatSender, HttpChatSender, ReviewerError
 from scripts.memory_update.check import check_changes
-from scripts.memory_update.collect import CollectError, collect
+from scripts.memory_update.collect import Collected, CollectError, collect
 from scripts.memory_update.memory_file import (
     Memory,
     MemoryFormatError,
@@ -29,7 +29,7 @@ from scripts.memory_update.models import (
     UpdateTrace,
     ValidationResult,
 )
-from scripts.memory_update.practice import judge_practice
+from scripts.memory_update.practice import judge_practice, merged_cases, sample
 from scripts.memory_update.propose import PROMPT_PATH, propose, render_input
 from scripts.memory_update.publish import PublishError, check_ready, publish
 from scripts.memory_update.trace import (
@@ -51,6 +51,8 @@ ROOT = Path(__file__).resolve().parents[2]
 LEARNING_DAYS = 30
 # The latest days are kept for the validation and never learned from.
 VALIDATION_DAYS = 10
+# Each costs 6 reviews. A rule is dropped when 3 merged pull requests do not follow it.
+PRACTICE_PULL_REQUESTS = 20
 PULL_REQUEST_NUMBERS = TypeAdapter(set[int])
 RULE_IDS = TypeAdapter(frozenset[str])
 APPLIED_ADD = ("applied", "add")
@@ -85,6 +87,10 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--model-file", type=Path, required=True)
     parser.add_argument("--repository", default="sgl-project/sglang-omni")
+    parser.add_argument(
+        "--publish-repository",
+        help="where the update is opened, default: --repository",
+    )
     parser.add_argument("--memory-path", type=Path, default=MEMORY_PATH)
     parser.add_argument("--trace-path", type=Path, required=True)
     parser.add_argument("--include-pr", type=int, action="append", default=[])
@@ -93,12 +99,23 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     for name in VALIDATION_ARGUMENTS:
         parser.add_argument(f"--{name}", type=Path)
     parser.add_argument("--validation-remote", default="origin")
+    parser.add_argument(
+        "--practice-pull-requests",
+        type=int,
+        default=PRACTICE_PULL_REQUESTS,
+        help="how many recent pull requests without comments to check for the new rules",
+    )
     parser.add_argument("--exclude-file", type=Path, help="JSON list of PR numbers")
     parser.add_argument("--ablation-file", type=Path, help="JSON list of rule ids")
     arguments = parser.parse_args(argv)
     arguments.learn_until = arguments.until - timedelta(days=VALIDATION_DAYS)
     if arguments.since is None:
         arguments.since = arguments.learn_until - timedelta(days=LEARNING_DAYS)
+    else:
+        pass
+    arguments.publish_repository = arguments.publish_repository or arguments.repository
+    if arguments.practice_pull_requests < 0:
+        parser.error("--practice-pull-requests must not be negative")
     else:
         pass
     if arguments.trace_path.resolve().is_relative_to(ROOT):
@@ -160,18 +177,38 @@ def block(changes: list[ChangeRecord]) -> list[ChangeRecord]:
     ]
 
 
-def recent_cases(
-    arguments: argparse.Namespace, validation: Validation, excluded: set[int]
-) -> list[ReviewCase]:
+def collect_recent(arguments: argparse.Namespace, excluded: set[int]) -> Collected:
     """The approved pull requests merged after the learning period."""
-    recent = collect(
+    return collect(
         arguments.repository,
         arguments.learn_until + timedelta(days=1),
         arguments.until,
         [],
         excluded | set(arguments.include_pr),
     )
-    return make_cases(validation, ROOT, arguments.repository, recent.pull_requests)
+
+
+def recent_cases(
+    arguments: argparse.Namespace, validation: Validation, recent: Collected
+) -> list[ReviewCase]:
+    """The commented review rounds, and a sample of the merged pull requests that have none.
+
+    The sample shows whether people follow a new rule. Without any comment to find there is no validation.
+    """
+    repository = arguments.repository
+    commented = make_cases(validation, ROOT, repository, recent.pull_requests)
+    if not commented:
+        return []
+    else:
+        pass
+    numbers = {case["pull_request_number"] for case in commented}
+    others = tuple(
+        pull_request
+        for pull_request in (*recent.pull_requests, *recent.without_comments)
+        if pull_request.number not in numbers
+    )
+    chosen = sample(others, arguments.practice_pull_requests)
+    return [*commented, *merged_cases(validation, repository, chosen)]
 
 
 def drop_rules(
@@ -213,9 +250,12 @@ def validate_changes(
     before = arguments.memory_path.read_text(encoding="utf-8")
     until = str(arguments.learn_until)
     updated, changes = apply_all(memory, checked, until)
-    cases = (
-        recent_cases(arguments, validation, excluded) if has_applied(changes) else []
-    )
+    if not has_applied(changes):
+        return before, changes, None
+    else:
+        pass
+    recent = collect_recent(arguments, excluded)
+    cases = recent_cases(arguments, validation, recent)
     rounds: list[ValidationResult] = []
     while has_applied(changes):
         after = updated.render()
@@ -233,7 +273,7 @@ def validate_changes(
         }
         added = tuple(rule for rule in updated.rules if rule.rule_id in ids)
         practice, new_findings = judge_practice(
-            sender, validation, added, result["new_findings"], cases
+            sender, validation, added, result["new_findings"], recent.pull_requests
         )
         rounds = [
             *rounds,
@@ -243,7 +283,12 @@ def validate_changes(
             break
         else:
             pass
-        checked = drop_rules(checked, practice)
+        remaining = drop_rules(checked, practice)
+        if remaining == checked:
+            raise ValidationFailed("a dropped rule is not among the proposals")
+        else:
+            pass
+        checked = remaining
         updated, changes = apply_all(memory, checked, until)
     final: ValidationResult | None = (
         {**rounds[-1], "earlier_rounds": rounds[:-1]} if rounds else None
@@ -319,6 +364,7 @@ def publish_changes(arguments: argparse.Namespace, trace: UpdateTrace) -> str | 
     return publish(
         ROOT,
         arguments.memory_path,
+        arguments.publish_repository,
         arguments.repository,
         arguments.push_remote,
         trace,
@@ -331,7 +377,7 @@ def main(argv: list[str] | None = None) -> int:
         text = arguments.model_file.read_text(encoding="utf-8")
         model = ModelSettings.model_validate_json(text)
         if arguments.publish:
-            check_ready(ROOT, arguments.repository, arguments.push_remote)
+            check_ready(ROOT, arguments.publish_repository, arguments.push_remote)
         else:
             pass
         trace = update(arguments, HttpChatSender(model), model)

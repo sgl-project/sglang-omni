@@ -149,12 +149,16 @@ class RulePractice(TypedDict):
 
 
 class ValidationResult(TypedDict):
-    """error is set when the validation did not finish, case_count is 0 when there was nothing."""
+    """error is set when the validation did not finish, case_count is 0 when there was nothing.
+
+    practice_only lists pull requests without a comment to find. They count only in new_findings and practice.
+    """
 
     passed: bool
     error: NotRequired[str]
     case_count: NotRequired[int]
     pull_requests: NotRequired[list[int]]
+    practice_only: NotRequired[list[int]]
     comment_count: NotRequired[int]
     before: NotRequired[list[RunCount]]
     after: NotRequired[list[RunCount]]

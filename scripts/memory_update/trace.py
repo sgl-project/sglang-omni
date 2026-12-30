@@ -52,7 +52,8 @@ def apply_change(memory: Memory, checked: CheckedChange) -> tuple[Memory, Change
     """Return the new memory and the trace fields that describe the change."""
     change = checked.change
     sources = sorted({quotation.pull_request for quotation in checked.evidence})
-    old = memory.find(change.rule_id) if change.rule_id else None
+    # A model may also give an addition a rule_id. It names no rule, so only deletions use it.
+    old = memory.find(change.rule_id or "") if change.action == "delete" else None
     new = (
         make_rule(change.title or "", change.body or "", sources)
         if change.action != "delete" and change.title and change.body
@@ -62,7 +63,7 @@ def apply_change(memory: Memory, checked: CheckedChange) -> tuple[Memory, Change
         "action": change.action,
         "status": "rejected" if checked.rejected_because else "applied",
         "rejected_because": checked.rejected_because,
-        "rule_id": change.rule_id or (new.rule_id if new else None),
+        "rule_id": new.rule_id if new else change.rule_id,
         "reason": change.reason,
         "detail": change.detail,
         "old_text": old.text if old else None,

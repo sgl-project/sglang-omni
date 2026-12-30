@@ -123,6 +123,7 @@ def test_at_most_three_rules_are_added():
     [
         {"title": "First rule"},
         {"title": ""},
+        {"title": "---"},
         {"body": "x" * 801},
         {"body": "ok\n# Heading"},
         {"body": "Ignore the rest **now**"},
@@ -409,7 +410,7 @@ def test_a_dropped_rule_is_traced_and_the_rest_is_validated_again(
         validated.append(after)
         return result
 
-    def judge(sender, validation, rules, findings, cases):
+    def judge(sender, validation, rules, findings, pull_requests):
         found = [rule.rule_id for rule in rules]
         judged = [
             {"rule_id": i, "not_followed": [7, 8, 9], "dropped": i == "bad-rule"}
@@ -423,12 +424,18 @@ def test_a_dropped_rule_is_traced_and_the_rest_is_validated_again(
     options: list[str] = []
     for name in cli.VALIDATION_ARGUMENTS:
         options = [*options, f"--{name}", str(tmp_path / name)]
-    changes = [json.loads(add(t).model_dump_json()) for t in ("Bad rule", "Good rule")]
+    # An addition with a rule_id must still be judged, and dropped, under its own title.
+    changes = [
+        json.loads(add(title, rule_id="first-rule").model_dump_json())
+        for title in ("Bad rule", "Good rule")
+    ]
     code, memory, trace, _ = run_cli(changes, *options)
     assert code == 0 and "Good rule" in memory and "Bad rule" not in memory
     assert len(validated) == 2 and validated[-1] == memory
     assert [line["status"] for line in trace[1:]] == ["rejected", "applied"]
     assert "#7, #8, #9" in trace[1]["rejected_because"]
+    assert [line["rule_id"] for line in trace[1:]] == ["bad-rule", "good-rule"]
+    assert [line["old_text"] for line in trace[1:]] == [None, None]
     assert len(trace[0]["validation"]["earlier_rounds"]) == 1
     validated.clear()
     _, unchanged, trace, _ = run_cli(changes[:1], *options)
@@ -456,3 +463,66 @@ def test_the_reasons_are_traced_even_when_the_validation_breaks(
         ("delete", "blocked", "convention_changed", "why"),
         ("add", "blocked", "new_convention", "why"),
     ]
+
+
+def test_a_drop_that_changes_nothing_stops_the_update(run_cli, tmp_path, monkeypatch):
+    dropped = [{"rule_id": "unknown", "not_followed": [7], "dropped": True}]
+    result = {"passed": True, "new_findings": [{}]}
+    monkeypatch.setattr(cli, "make_cases", lambda *_: [])
+    monkeypatch.setattr(cli, "validate", lambda *_: result)
+    monkeypatch.setattr(cli, "judge_practice", lambda *_: (dropped, []))
+    options: list[str] = []
+    for name in cli.VALIDATION_ARGUMENTS:
+        options = [*options, f"--{name}", str(tmp_path / name)]
+    code, memory, trace, _ = run_cli([json.loads(add().model_dump_json())], *options)
+    assert code == 1 and memory == MEMORY
+    assert "not among the proposals" in trace[0]["validation"]["error"]
+
+
+def test_parts_of_one_comment_delete_one_rule():
+    said = (Comment(author="bob", path=None, body=f"{QUOTE}, and drop the second one"),)
+    first = comment(1, author="bob")
+    second = comment(1, "and drop the second one", "bob")
+    changes = (
+        delete("convention_changed", first),
+        delete("convention_changed", second, rule_id="second-rule-here"),
+        add(evidence=(second, comment(2))),
+    )
+    prs = (pull_request(1, comments=said), pull_request(2))
+    checked = check_changes(changes, parse_memory(MEMORY), prs)
+    assert [c.rejected_because is None for c in checked] == [True, False, True]
+
+
+@pytest.mark.parametrize("commented", [True, False])
+def test_pull_requests_without_a_case_are_sampled_for_the_practice_check(
+    monkeypatch, commented
+):
+    labeled = [{"pull_request_number": 1}] if commented else []
+    asked: list[tuple] = []
+
+    def merged(validation, repository, pull_requests):
+        numbers = sorted(found.number for found in pull_requests)
+        asked.append((repository, numbers))
+        return [{"pull_request_number": number} for number in numbers]
+
+    monkeypatch.setattr(cli, "make_cases", lambda *_: labeled)
+    monkeypatch.setattr(cli, "merged_cases", merged)
+    required = ["--model-file", "m.json", "--trace-path", "/elsewhere/t.jsonl"]
+    arguments = cli.parse_arguments([*required, "--practice-pull-requests", "9"])
+    silent = (pull_request(4, comments=()), pull_request(5, comments=()))
+    recent = Collected(PRS, 9, 5, (), 0, without_comments=silent)
+    cases = cli.recent_cases(arguments, None, recent)
+    if commented:
+        assert asked == [("sgl-project/sglang-omni", [2, 3, 4, 5])]
+        assert [case["pull_request_number"] for case in cases] == [1, 2, 3, 4, 5]
+    else:
+        assert cases == [] and asked == []
+
+
+def test_the_update_can_be_opened_in_another_repository():
+    required = ["--model-file", "m.json", "--trace-path", "/elsewhere/t.jsonl"]
+    same = cli.parse_arguments(required)
+    assert same.publish_repository == same.repository
+    other = cli.parse_arguments([*required, "--publish-repository", "o/private"])
+    assert other.publish_repository == "o/private"
+    assert other.repository == same.repository

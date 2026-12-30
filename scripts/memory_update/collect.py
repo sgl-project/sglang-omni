@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from pathlib import PurePosixPath
 
 from scripts.docs_review.collect import DOCUMENTATION_SUFFIXES
+from scripts.memory_update.check import TOOL_PATHS
 from scripts.memory_update.github_types import (
     GitHubComment,
     GitHubFile,
@@ -20,7 +21,14 @@ from scripts.memory_update.github_types import (
 from scripts.memory_update.models import Comment, PullRequest
 
 MAINTAINERS = {"OWNER", "MEMBER", "COLLABORATOR"}
-BOTS = {"github-actions", "copilot-pull-request-reviewer", "copilot"}
+BOTS = {
+    "github-actions",
+    "copilot-pull-request-reviewer",
+    "copilot",
+    "gemini-code-assist",
+}
+# The review bot posts from the account of a maintainer, who also writes comments there.
+BOT_COMMENT_PREFIX = "[review-bot]"
 GH_TIMEOUT_SECONDS = 120
 GH_ATTEMPTS = 3
 PARALLEL_REQUESTS = 6
@@ -62,6 +70,8 @@ class Collected:
     excluded_count: int
     cut: tuple[int, ...] = ()
     """Pull requests with more reviews or comments than were read."""
+    without_comments: tuple[PullRequest, ...] = ()
+    """The other approved ones, with neither files nor diff."""
 
 
 def run_gh(arguments: list[str], attempts: int = 1) -> str:
@@ -131,6 +141,10 @@ def login(comment: GitHubComment | GitHubPullRequest) -> str:
     return (comment["author"] or {}).get("login", "")
 
 
+def is_bot_comment(body: str) -> bool:
+    return body.lstrip().startswith(BOT_COMMENT_PREFIX)
+
+
 def is_reviewer(comment: GitHubComment, pull_request: GitHubPullRequest) -> bool:
     """A maintainer, not a bot, and not the author of the pull request."""
     name = login(comment)
@@ -139,6 +153,7 @@ def is_reviewer(comment: GitHubComment, pull_request: GitHubPullRequest) -> bool
         and name.lower().removesuffix("[bot]") not in BOTS
         and comment["author"].get("__typename") != "Bot"
         and comment["authorAssociation"] in MAINTAINERS
+        and not is_bot_comment(comment["body"])
     )
 
 
@@ -188,7 +203,11 @@ def make_pull_request(
     repository: str, node: GitHubPullRequest, every_file: bool
 ) -> PullRequest:
     """every_file adds the diff of code files. Comments on code lines never count."""
-    files = read_files(repository, node["number"])
+    # Checks come first, because propose.py cuts a long diff at the end.
+    files = sorted(
+        read_files(repository, node["number"]),
+        key=lambda file: not file["filename"].startswith(TOOL_PATHS),
+    )
     paths = tuple(file["filename"] for file in files)
     only_documentation = all(is_documentation(path) for path in paths)
     diff = "\n".join(
@@ -230,6 +249,7 @@ def collect(
     included: list[int],
     excluded: set[int],
 ) -> Collected:
+    included = list(dict.fromkeys(included))
     if excluded.intersection(included):
         raise CollectError("an included pull request is also excluded")
     else:
@@ -252,21 +272,34 @@ def collect(
                 listed,
             )
         )
-        commented = [
+        approved = [
             node
             for node in allowed
-            if node["number"] not in included
-            and is_approved(node)
-            and documentation_comments(node, True)
+            if node["number"] not in included and is_approved(node)
         ]
+        commented = [node for node in approved if documentation_comments(node, True)]
         read = list(
             pool.map(lambda node: make_pull_request(repository, node, False), commented)
         )
         extra = list(pool.map(lambda number: fetch_one(repository, number), included))
     useful = [pull_request for pull_request in read if pull_request.comments]
+    useful_numbers = {pull_request.number for pull_request in useful}
     return Collected(
         pull_requests=tuple(
             sorted([*useful, *extra], key=lambda pull_request: pull_request.number)
+        ),
+        without_comments=tuple(
+            PullRequest(
+                number=node["number"],
+                title=node["title"],
+                author=login(node),
+                merged_at=node["mergedAt"],
+                changed_paths=(),
+                diff="",
+                comments=(),
+            )
+            for node in approved
+            if node["number"] not in useful_numbers
         ),
         merged_count=len(merged),
         documentation_count=len(candidates),

@@ -75,6 +75,9 @@ def run(included=(), excluded=()) -> collect.Collected:
         (said("ann"), False),
         (said("bob", authorAssociation="CONTRIBUTOR"), False),
         (said("github-actions"), False),
+        (said("gemini-code-assist"), False),
+        (said("bob", "[review-bot][P1] text"), False),
+        (said("bob", "I agree with [review-bot]"), True),
         (said("x", author={"login": "x", "__typename": "Bot"}), False),
         (said("x", author=None), False),
         (said("bob", " "), False),
@@ -134,6 +137,7 @@ def test_an_included_pull_request_adds_the_code_diff_but_not_code_comments(githu
     assert "+a.py" in pr.diff and [c.body for c in pr.comments] == ["on docs"]
     with pytest.raises(collect.CollectError, match="also excluded"):
         run(included=[1], excluded=[1])
+    assert [pr.number for pr in run(included=[1, 1]).pull_requests] == [1]
     github(node(1, mergedAt=None))
     with pytest.raises(collect.CollectError, match="not merged"):
         run(included=[1])
@@ -176,3 +180,23 @@ def test_a_pull_request_with_many_reviews_is_read_again(github, monkeypatch):
     assert [pr.number for pr in found.pull_requests] == [1] and found.cut == ()
     monkeypatch.setattr(collect, "fetch_node", lambda *_: first)
     assert run().cut == (1,)
+
+
+def test_approved_pull_requests_without_usable_comments_are_kept_apart(github):
+    silent = {"comments": listed(), "reviewThreads": listed()}
+    on_code = listed({"path": "a.py", "comments": listed(said("bob", "on code"))})
+    github(
+        node(1),
+        node(2, **silent),
+        node(3, **{**silent, "reviewThreads": on_code}),
+        node(4, **{**silent, **review("ann")}),
+    )
+    found = run()
+    assert [pr.number for pr in found.pull_requests] == [1]
+    assert [pr.number for pr in found.without_comments] == [2, 3]
+
+
+def test_checks_come_first_in_the_diff_of_an_included_pull_request(github):
+    github(node(1), files=("docs/a.md", "scripts/check.py"))
+    (pr,) = run(included=[1]).pull_requests
+    assert pr.diff.index("=== scripts/check.py") < pr.diff.index("=== docs/a.md")
