@@ -35,7 +35,8 @@ def managed_npu_server(
 ) -> Iterator[NpuServer]:
     device_module = torch.get_device_module("npu")
     assert device_module.is_available() and device_module.device_count() >= 1
-    model_path = Path(os.environ[f"OMNI_NPU_{model_type}_MODEL"]).resolve()
+    # note (cocoa): SeedTTS matches the checkpoint name before ModelScope symlinks turn 1.7B into 1___7B.
+    model_path = Path(os.environ[f"OMNI_NPU_{model_type}_MODEL"]).absolute()
     server_config = Path(os.environ[f"OMNI_NPU_{model_type}_CONFIG"]).resolve()
     assert (model_path / "config.json").is_file()
     assert server_config.is_file()

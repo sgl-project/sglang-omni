@@ -202,7 +202,7 @@ jobs:
         include:
           - model: qwen3-tts
             suite: tests/test_model/test_npu_tts.py
-            config: &tts_config examples/configs/qwen3_tts_0_6b_customvoice_npu.yaml
+            config: &tts_config examples/configs/qwen3_tts_1_7b_npu.yaml
             timeout_minutes: 240
           - model: qwen3-asr
             suite: tests/test_model/test_npu_asr.py
@@ -220,7 +220,7 @@ jobs:
       HF_HUB_OFFLINE: '1'
       HF_MODULES_CACHE: /tmp/hf_modules
       HF_DATASETS_CACHE: /tmp/hf_datasets
-      OMNI_NPU_TTS_MODEL: /root/.cache/modelscope/hub/models/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
+      OMNI_NPU_TTS_MODEL: /root/.cache/modelscope/hub/models/Qwen/Qwen3-TTS-12Hz-1.7B-Base
       OMNI_NPU_TTS_CONFIG: *tts_config
       OMNI_NPU_TTS_OUTPUT: ${{ github.workspace }}/npu-ci-results/tts
       OMNI_NPU_ASR_MODEL: /root/.cache/modelscope/hub/models/Qwen/Qwen3-ASR-1.7B

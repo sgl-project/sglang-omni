@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Qwen3-TTS CustomVoice serving and full English SeedTTS generation on Ascend."""
+"""Qwen3-TTS Base serving and full English SeedTTS generation on Ascend."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ import pytest
 import requests
 
 from benchmarks.dataset.prepare import SEEDTTS_DATASET_ID
+from benchmarks.dataset.seedtts import load_seedtts_samples
+from benchmarks.tasks.tts import preload_reference_audio
 from benchmarks.tasks.tts_seedtts import (
     TtsSeedttsBenchmarkConfig,
     run_tts_seedtts_benchmark,
@@ -29,7 +31,7 @@ pytestmark = [
     ),
 ]
 
-CUSTOM_VOICE = select_tts_ci_preset("qwen3-tts-custom-voice")[1].model
+PRESET = select_tts_ci_preset("qwen3-tts")[1].model
 
 
 @pytest.fixture(scope="module")
@@ -47,6 +49,8 @@ def tts_server(tts_output: Path) -> Iterator[NpuServer]:
 
 @pytest.mark.parametrize("text", ["Hello from Ascend.", "你好，欢迎测试语音合成。"])
 def test_streaming_after_rejection(tts_server: NpuServer, text: str) -> None:
+    sample = load_seedtts_samples(SEEDTTS_DATASET_ID, max_samples=1)[0]
+    audio = preload_reference_audio([sample])[sample.ref_audio]
     with requests.Session() as session:
         session.trust_env = False
         url = f"{tts_server.base_url}/v1/audio/speech"
@@ -56,8 +60,7 @@ def test_streaming_after_rejection(tts_server: NpuServer, text: str) -> None:
             json={
                 "model": tts_server.model_path,
                 "input": text,
-                "task_type": "CustomVoice",
-                "voice": CUSTOM_VOICE.voice,
+                "references": [{"audio_path": audio, "text": sample.ref_text}],
                 "stream": True,
                 "response_format": "pcm",
             },
@@ -79,10 +82,10 @@ def test_full_seedtts(tts_server: NpuServer, tts_output: Path, stream: bool) -> 
         model=tts_server.model_path,
         base_url=tts_server.base_url,
         server_config=os.environ["OMNI_NPU_TTS_CONFIG"],
-        task_type="CustomVoice",
-        voice=CUSTOM_VOICE.voice,
-        voice_clone=False,
-        token_count=CUSTOM_VOICE.token_count,
+        ref_format=PRESET.ref_format,
+        voice_clone=PRESET.voice_clone,
+        inline_ref_audio=True,
+        token_count=PRESET.token_count,
         device="npu:0",
         stream=stream,
         output_dir=str(tts_output / ("en-stream" if stream else "en")),
