@@ -27,7 +27,7 @@ Rules are never learned from the pull requests that validate them. `--until` mov
 
 With these arguments, the reviewer reviews the pull requests of the last 10 days 3 times with the current memory and 3 times with the proposed one, each as it was when a maintainer commented.
 
-Most pull requests are approved without a comment. A sample of them (`--practice-pull-requests`, default 20) is reviewed too, in the merged version. They have no comment to find, so they count only for the practice check below and add findings to judge. Each costs 6 more reviews.
+Most pull requests are approved without a comment. They are reviewed too, in the merged version. They have no comment to find, so they count only for the practice check below and add findings to judge. Each costs 6 more reviews; `--practice-pull-requests` limits how many are used.
 
 - **Blocked automatically**: on average, more than 1 maintainer comment that the current memory finds is lost, or no maintainer commented on documentation in that period. A comment counts as found when a finding covers its lines. Comments on removed lines are left out, because their line numbers belong to the old file.
 - **Left to a person**: findings that at least 2 runs with the proposed memory share and no run with the current one has. A maintainer may have missed them, so they are not counted as errors.

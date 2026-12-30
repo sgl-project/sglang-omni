@@ -130,11 +130,12 @@ def merged_page(repository: Path, head: str, finding: NewFinding) -> str:
 
 
 def sample(
-    pull_requests: tuple[PullRequest, ...], count: int
+    pull_requests: tuple[PullRequest, ...], limit: int | None
 ) -> tuple[PullRequest, ...]:
-    """The same choice for the same pull requests, so that finished runs can be reused."""
+    """All without a limit. The same choice for the same pull requests, so that finished runs can be reused."""
     ordered = sorted(pull_requests, key=lambda pull_request: pull_request.number)
-    return tuple(random.Random(0).sample(ordered, min(count, len(ordered))))
+    count = len(ordered) if limit is None else min(limit, len(ordered))
+    return tuple(random.Random(0).sample(ordered, count))
 
 
 def merged_cases(

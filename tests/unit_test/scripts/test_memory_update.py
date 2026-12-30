@@ -494,9 +494,7 @@ def test_parts_of_one_comment_delete_one_rule():
 
 
 @pytest.mark.parametrize("commented", [True, False])
-def test_pull_requests_without_a_case_are_sampled_for_the_practice_check(
-    monkeypatch, commented
-):
+def test_pull_requests_without_a_case_join_the_practice_check(monkeypatch, commented):
     labeled = [{"pull_request_number": 1}] if commented else []
     asked: list[tuple] = []
 
@@ -508,7 +506,7 @@ def test_pull_requests_without_a_case_are_sampled_for_the_practice_check(
     monkeypatch.setattr(cli, "make_cases", lambda *_: labeled)
     monkeypatch.setattr(cli, "merged_cases", merged)
     required = ["--model-file", "m.json", "--trace-path", "/elsewhere/t.jsonl"]
-    arguments = cli.parse_arguments([*required, "--practice-pull-requests", "9"])
+    arguments = cli.parse_arguments(required)
     silent = (pull_request(4, comments=()), pull_request(5, comments=()))
     recent = Collected(PRS, 9, 5, (), 0, without_comments=silent)
     cases = cli.recent_cases(arguments, None, recent)

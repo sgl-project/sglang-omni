@@ -51,8 +51,6 @@ ROOT = Path(__file__).resolve().parents[2]
 LEARNING_DAYS = 30
 # The latest days are kept for the validation and never learned from.
 VALIDATION_DAYS = 10
-# Each costs 6 reviews. A rule is dropped when 3 merged pull requests do not follow it.
-PRACTICE_PULL_REQUESTS = 20
 PULL_REQUEST_NUMBERS = TypeAdapter(set[int])
 RULE_IDS = TypeAdapter(frozenset[str])
 APPLIED_ADD = ("applied", "add")
@@ -102,8 +100,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--practice-pull-requests",
         type=int,
-        default=PRACTICE_PULL_REQUESTS,
-        help="how many recent pull requests without comments to check for the new rules",
+        help="check the new rules on at most this many recent pull requests without comments, default: all",
     )
     parser.add_argument("--exclude-file", type=Path, help="JSON list of PR numbers")
     parser.add_argument("--ablation-file", type=Path, help="JSON list of rule ids")
@@ -114,7 +111,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     else:
         pass
     arguments.publish_repository = arguments.publish_repository or arguments.repository
-    if arguments.practice_pull_requests < 0:
+    if (arguments.practice_pull_requests or 0) < 0:
         parser.error("--practice-pull-requests must not be negative")
     else:
         pass
@@ -191,9 +188,9 @@ def collect_recent(arguments: argparse.Namespace, excluded: set[int]) -> Collect
 def recent_cases(
     arguments: argparse.Namespace, validation: Validation, recent: Collected
 ) -> list[ReviewCase]:
-    """The commented review rounds, and a sample of the merged pull requests that have none.
+    """The commented review rounds, and the merged pull requests that have none.
 
-    The sample shows whether people follow a new rule. Without any comment to find there is no validation.
+    The latter show whether people follow a new rule. Without any comment to find there is no validation.
     """
     repository = arguments.repository
     commented = make_cases(validation, ROOT, repository, recent.pull_requests)

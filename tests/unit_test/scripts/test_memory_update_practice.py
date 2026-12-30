@@ -174,6 +174,7 @@ def test_the_sample_is_stable_and_bounded():
     assert practice.sample(pull_requests[::-1], 20) == chosen
     assert len(practice.sample(pull_requests[:3], 20)) == 3
     assert practice.sample(pull_requests, 0) == ()
+    assert len(practice.sample(pull_requests, None)) == 50
 
 
 def test_a_pull_request_without_comments_is_reviewed_as_merged(monkeypatch):
