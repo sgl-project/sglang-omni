@@ -284,7 +284,7 @@ def test_remove_only_registrations_still_owned(
 
 def test_tip_requires_contact_and_release_before_repeating() -> None:
     device = win_digitizer.Device.__new__(win_digitizer.Device)
-    device.ids, device.length, device.down = {6}, 18, set()
+    device.ids, device.length, device.down = {6: [1]}, 18, set()
     report = ctypes.c_ubyte(6)
     address = ctypes.addressof(report)
     tip = win_digitizer.TIP
@@ -342,14 +342,9 @@ def test_no_ready_digitizer_uses_native_hooks(flags: int | OSError) -> None:
     asyncio.run(run())
 
 
-def test_contact_held_across_task_start_requires_release() -> None:
-    """A finger already on the screen must not stop a new task."""
-    task = Mock(spec=asyncio.Task)
-    current = Mock(return_value=None)
-    contact = Mock()
-    receiver = win_digitizer.Receiver(current, contact, browser_touch.BROWSERS)
+def tip_report(receiver: win_digitizer.Receiver) -> tuple[win_digitizer.Device, int]:
     device = win_digitizer.Device.__new__(win_digitizer.Device)
-    device.ids, device.length, device.down = {6}, 18, set()
+    device.ids, device.length, device.down = {6: [1, 2]}, 18, set()
     receiver.devices[42] = device
     header = win_digitizer.Header.from_buffer(receiver.buffer)
     header.kind, header.device = win_digitizer.RIM_TYPEHID, 42
@@ -358,11 +353,86 @@ def test_contact_held_across_task_start_requires_release() -> None:
     report[0], report[1] = device.length, 1
     header.size = offset + 8 + device.length
     receiver.buffer[offset + 8] = 6
+    return device, header.size
+
+
+@pytest.mark.parametrize("target", ["bar", "page", "unknown", "unmapped"])
+def test_tap_during_native_question(target: str) -> None:
+    """A reply bar tap can reach the digitizer before the promoted bar click."""
+    task = Mock(spec=asyncio.Task)
+    gateway = Mock(
+        task=task,
+        native_controls_active=True,
+        client_process_id=None,
+        pending_confirm=None,
+    )
+    gateway.question_owner = gateway.executor, task
+    inputs = browser_touch.BrowserInput(gateway, Mock())
+    monitor = windows.InputListeners(Mock(), Mock())
+    with patch.object(win_digitizer, "start_receiver", win_digitizer.Receiver):
+        receiver = inputs.start(monitor)
+    assert receiver is not None
+    monitor.bar = Mock(window_process_id=77)
+    receiver.contact = Mock()
+    device, size = tip_report(receiver)
+    device.handle, device.data = 42, None
+    device.axes = {0x30: (0, 12000), 0x31: (0, 6000)}
+
+    def pointer(handle, info):
+        info._obj.orientation = 1
+        return True
+
+    def rects(handle, physical, display):
+        screen = display._obj
+        screen.left, screen.top, screen.right, screen.bottom = -1600, 100, 0, 1100
+        return target != "unmapped"
+
+    def value(kind, page, link, axis, output, data, address, length):
+        assert page == 1 and link == 2
+        output._obj.value = {0x30: 3000, 0x31: 4500}[axis]
+        return win_digitizer.HIDP_STATUS_SUCCESS
+
+    def decode(address, length, link=0):
+        return set() if link == 1 else {win_digitizer.TIP}
+
+    with (
+        patch.object(win_digitizer, "read_input", return_value=size),
+        patch.object(win_digitizer, "foreground", return_value=55),
+        patch.object(receiver, "matches", return_value=True),
+        patch.object(device, "decode", side_effect=decode),
+        patch.object(win_digitizer, "get_pointer", side_effect=pointer),
+        patch.object(win_digitizer, "get_rects", side_effect=rects),
+        patch.object(win_digitizer, "get_value", side_effect=value),
+        patch.object(
+            win_digitizer,
+            "process_at",
+            return_value={"bar": 77, "page": 42}.get(target),
+        ) as hit,
+    ):
+        receiver.packet(1)
+        receiver.packet(2)
+        if target == "unmapped":
+            hit.assert_not_called()
+        else:
+            hit.assert_called_once_with(-1200, 849)
+        if target == "page":
+            receiver.contact.assert_called_once_with(task, 55)
+        else:
+            receiver.contact.assert_not_called()
+
+
+def test_contact_held_across_task_start_requires_release() -> None:
+    """A finger already on the screen must not stop a new task."""
+    task = Mock(spec=asyncio.Task)
+    current = Mock(return_value=None)
+    contact = Mock()
+    receiver = win_digitizer.Receiver(current, contact, browser_touch.BROWSERS)
+    device, size = tip_report(receiver)
     tip = {win_digitizer.TIP}
 
     def read_input(*args):
         current.return_value = task
-        return header.size
+        return size
 
     with (
         patch.object(win_digitizer, "read_input", side_effect=read_input),

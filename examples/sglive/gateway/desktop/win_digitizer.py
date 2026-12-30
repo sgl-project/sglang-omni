@@ -19,12 +19,14 @@ from ctypes.wintypes import (
     LPVOID,
     LPWSTR,
     MSG,
+    RECT,
     USHORT,
+    WCHAR,
     WPARAM,
 )
 from typing import Protocol
 
-from gateway.desktop.windows import window_process_id
+from gateway.desktop.windows import InputListeners, process_at, window_process_id
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +34,7 @@ USER = ctypes.WinDLL("user32", use_last_error=True)
 KERNEL = ctypes.WinDLL("kernel32", use_last_error=True)
 HID = ctypes.WinDLL("hid", use_last_error=True)
 DIGITIZER, TIP = 0x0D, 0x42
+GENERIC_DESKTOP, AXIS_X, AXIS_Y = 0x01, 0x30, 0x31
 USAGES = (1, 2, 4)  # Digitizer, Pen, Touch Screen. Excludes touchpads.
 RID_INPUT = 0x10000003
 RIDI_PREPARSEDDATA = 0x20000005
@@ -60,6 +63,30 @@ def bind(
 
 class Registration(ctypes.Structure):
     _fields_ = [("page", USHORT), ("usage", USHORT), ("flags", DWORD), ("target", HWND)]
+
+
+class PointerDevice(ctypes.Structure):
+    # POINTER_DEVICE_INFO
+    _fields_ = [
+        ("orientation", DWORD),
+        ("device", HANDLE),
+        ("kind", DWORD),
+        ("monitor", HANDLE),
+        ("cursor", DWORD),
+        ("contacts", USHORT),
+        ("product", WCHAR * 520),
+    ]
+
+
+class PointerProperty(ctypes.Structure):
+    # POINTER_DEVICE_PROPERTY
+    _fields_ = [
+        ("minimum", ctypes.c_long),
+        ("maximum", ctypes.c_long),
+        ("physical_and_units", DWORD * 4),
+        ("page", USHORT),
+        ("usage", USHORT),
+    ]
 
 
 class Header(ctypes.Structure):
@@ -91,7 +118,10 @@ class Button(ctypes.Structure):
         ("page", USHORT),
         ("report", c_ubyte),
         ("alias", c_ubyte),
-        ("link", USHORT * 4),
+        ("bit_field", USHORT),
+        ("link", USHORT),
+        ("link_usage", USHORT),
+        ("link_page", USHORT),
         ("ranged", c_ubyte),
         ("flags", c_ubyte * 3),
         ("reserved", DWORD * 10),
@@ -134,6 +164,22 @@ dispatch_message = bind(USER, "DispatchMessageW", LPARAM, LPVOID)
 read_input = bind(USER, "GetRawInputData", DWORD, LPVOID, DWORD, LPVOID, LPVOID, DWORD)
 get_device_info = bind(
     USER, "GetRawInputDeviceInfoW", DWORD, LPVOID, DWORD, LPVOID, LPVOID
+)
+get_pointer = bind(USER, "GetPointerDevice", BOOL, HANDLE, LPVOID)
+get_rects = bind(USER, "GetPointerDeviceRects", BOOL, HANDLE, LPVOID, LPVOID)
+get_properties = bind(USER, "GetPointerDeviceProperties", BOOL, HANDLE, LPVOID, LPVOID)
+get_value = bind(
+    HID,
+    "HidP_GetUsageValue",
+    DWORD,
+    INT,
+    USHORT,
+    USHORT,
+    USHORT,
+    LPVOID,
+    LPVOID,
+    LPVOID,
+    DWORD,
 )
 get_caps = bind(HID, "HidP_GetCaps", DWORD, LPVOID, LPVOID)
 get_buttons = bind(HID, "HidP_GetButtonCaps", DWORD, INT, LPVOID, LPVOID, LPVOID)
@@ -224,23 +270,83 @@ class Device:
         buttons = (Button * count.value)()
         if count.value:
             check_hid(get_buttons(0, buttons, byref(count), self.data))
-        self.ids = {
-            button.report
-            for button in buttons[: count.value]
-            if button.page == DIGITIZER
-            and button.low <= TIP <= (button.high if button.ranged else button.low)
-        }
+        self.handle = handle
+        self.ids: dict[int, list[int]] = {}
+        for button in buttons[: count.value]:
+            high = button.high if button.ranged else button.low
+            if button.page == DIGITIZER and button.low <= TIP <= high:
+                self.ids.setdefault(button.report, []).append(button.link)
+        self.axes: dict[int, tuple[int, int]] = {}
         self.pairs = ((USHORT * 2) * max(32, caps.indices + 1))()
         self.down: set[int] = set()
 
-    def decode(self, address: int, length: int) -> set[int]:
+    def decode(self, address: int, length: int, link: int = 0) -> set[int]:
         capacity = DWORD(len(self.pairs))
         check_hid(
-            get_usages(0, 0, self.pairs, byref(capacity), self.data, address, length)
+            get_usages(0, link, self.pairs, byref(capacity), self.data, address, length)
         )
         return {
             usage for usage, page in self.pairs[: capacity.value] if page == DIGITIZER
         }
+
+    def target_process(self, address: int, length: int) -> int | None:
+        """Identify the window under a new tip even when the bar leaves focus in the browser."""
+        if not self.axes:
+            count = DWORD()
+            if not get_properties(self.handle, byref(count), None) or not count.value:
+                return None
+            properties = (PointerProperty * count.value)()
+            if not get_properties(self.handle, byref(count), properties):
+                return None
+            self.axes = {
+                p.usage: (p.minimum, p.maximum)
+                for p in properties[: count.value]
+                if p.page == GENERIC_DESKTOP and p.usage in (AXIS_X, AXIS_Y)
+            }
+        links = self.ids[c_ubyte.from_address(address).value]
+        # Multiple fingers can occupy different link collections in the same report.
+        for link in links:
+            if len(links) > 1 and TIP not in self.decode(address, length, link):
+                continue
+            position: list[float] = []
+            for axis in (AXIS_X, AXIS_Y):
+                low, high = self.axes.get(axis, (0, 0))
+                value = DWORD()
+                status = get_value(
+                    0,
+                    GENERIC_DESKTOP,
+                    link,
+                    axis,
+                    byref(value),
+                    self.data,
+                    address,
+                    length,
+                )
+                if (
+                    status != HIDP_STATUS_SUCCESS
+                    or not 0 <= low <= value.value <= high
+                    or high == low
+                ):
+                    return None
+                position.append((value.value - low) / (high - low))
+            break
+        else:
+            return None
+        info, physical, display = PointerDevice(), RECT(), RECT()
+        if not get_pointer(self.handle, byref(info)) or not get_rects(
+            self.handle, byref(physical), byref(display)
+        ):
+            return None
+        width, height = display.right - display.left, display.bottom - display.top
+        if width <= 0 or height <= 0 or not 1 <= info.orientation <= 4:
+            return None
+        x, y = position
+        # Undo the clockwise display rotation to map digitizer axes to desktop pixels.
+        for _ in range(info.orientation - 1):
+            x, y = y, 1 - x
+        return process_at(
+            display.left + round(x * (width - 1)), display.top + round(y * (height - 1))
+        )
 
     def pressed(self, address: int, length: int) -> bool:
         report = c_ubyte.from_address(address).value
@@ -273,6 +379,7 @@ class Receiver(threading.Thread):
         self.ready = threading.Event()
         self.closing = threading.Event()
         self.hwnd: int | None = None
+        self.monitor: InputListeners | None = None
         self.devices: dict[int, Device] = {}
         self.buffer = ctypes.create_string_buffer(512)
 
@@ -319,8 +426,15 @@ class Receiver(threading.Thread):
             # Track releases and presses even while idle so a held tip cannot stop the next task.
             if device.pressed(address, length) and task is not None:
                 window = foreground()
-                if window and self.matches(window):
-                    self.contact(task, window)
+                if not window or not self.matches(window):
+                    continue
+                bar = self.monitor.bar if self.monitor is not None else None
+                if bar is not None:
+                    # A missing hit leaves the decision to the native hook, which knows its target.
+                    target = device.target_process(address, length)
+                    if target is None or target == bar.window_process_id:
+                        continue
+                self.contact(task, window)
 
     def run(self) -> None:
         # A process has one Raw Input target per collection. Respect other owners.

@@ -42,6 +42,8 @@ class BrowserInput:
             self.receiver = win_digitizer.start_receiver(
                 self.active_task, self.contact, BROWSERS
             )
+            if self.receiver is not None:
+                self.receiver.monitor = monitor
         except (OSError, RuntimeError) as error:
             logger.warning(f"Windows digitizer unavailable: {error}")
         return self.receiver
