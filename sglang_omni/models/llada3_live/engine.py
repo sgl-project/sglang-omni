@@ -97,10 +97,12 @@ class LLaDA3LiveThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
         gpu_id: int,
         server_args: ServerArgs,
     ) -> None:
-        self.engine = LLaDA3LiveEngine(checkpoint_dir, device, self.system_prompt_date)
-        self.engine.bind(
-            model_worker.model_config.vocab_size,
-            resolved_view(server_args).chunked_prefill_size,
+        self.engine = LLaDA3LiveEngine(
+            checkpoint_dir,
+            device,
+            system_prompt_date=self.system_prompt_date,
+            vocabulary_size=model_worker.model_config.vocab_size,
+            prefill_chunk_size=resolved_view(server_args).chunked_prefill_size,
         )
 
     def make_adapters(self, model: nn.Module) -> tuple[None, None]:

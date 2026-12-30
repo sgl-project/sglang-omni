@@ -23,6 +23,7 @@ CONTEXT_LENGTH = 32_768
 INPUT_SAMPLE_RATE_HZ = 16_000
 OUTPUT_SAMPLE_RATE_HZ = 24_000
 NATIVE_UNIT_MILLISECONDS = 400
+UNIT_SAMPLES = INPUT_SAMPLE_RATE_HZ * NATIVE_UNIT_MILLISECONDS // 1000
 # The Talker captures its opening graphs for up to eight streams at once.
 MAX_SESSIONS = 8
 # The tool a delegation tag names in the release's protocol: the client runs the goal as a background task.

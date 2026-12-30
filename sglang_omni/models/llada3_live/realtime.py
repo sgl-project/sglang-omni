@@ -16,6 +16,7 @@ from sglang_omni.models.llada3_live.config import (
     NATIVE_UNIT_MILLISECONDS,
     OUTPUT_SAMPLE_RATE_HZ,
     TALKER_STAGE,
+    UNIT_SAMPLES,
     LLaDA3LivePipelineConfig,
 )
 from sglang_omni.proto.session import OutputChunk, SessionLimits, TimedChunk
@@ -51,7 +52,6 @@ PORTS = SessionPorts(
     controls=frozenset({INTERRUPT}),
     plugin_output=(PluginPort(TEXT, DECISION_FORMAT),),
 )
-UNIT_SAMPLES = INPUT_SAMPLE_RATE_HZ * NATIVE_UNIT_MILLISECONDS // 1000
 PCM16_BYTES_PER_SAMPLE = 2
 # The reference server steps five silent chunks at every session count before it admits calls.
 WARM_UP_UNITS = 5

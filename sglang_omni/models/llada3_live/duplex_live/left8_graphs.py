@@ -1,12 +1,11 @@
 """Batched CNN Left8 inference. One audio worker owns all replay buffers."""
 
-import time
-from collections import Counter
-
 import torch
 import torch.nn.functional as F
 
+from sglang_omni.models.llada3_live.config import INPUT_SAMPLE_RATE_HZ
 from sglang_omni.models.llada3_live.duplex_live.left_context_encoder import (
+    LEFT_CONTEXT_CHUNKS,
     LeftContextEncoder,
 )
 
@@ -15,10 +14,9 @@ class Left8Graphs:
     def __init__(self, audio, limit):
         self.audio = audio
         self.graphs = {}
-        self.counts = Counter()
         self.limit = limit
         self.buckets = [n for n in (1, 2, 4, 8) if n < limit] + [limit]
-        self.context = LeftContextEncoder(audio.context_model, 8)
+        self.context = LeftContextEncoder(audio.context_model)
         self.stream = torch.cuda.Stream(device=audio.device)
         self.stream.wait_stream(torch.cuda.current_stream())
         with torch.inference_mode(), torch.cuda.stream(self.stream):
@@ -27,7 +25,7 @@ class Left8Graphs:
             self.pos = audio.encoder.positional_embedding.positional_embedding[:5].to(
                 audio.encoder.conv1.weight
             )
-            for n in range(1, 10):
+            for n in range(1, LEFT_CONTEXT_CHUNKS + 2):
                 for batch in self.buckets:
                     self.capture(batch, n)
         self.stream.synchronize()
@@ -63,14 +61,13 @@ class Left8Graphs:
 
     @torch.inference_mode()
     def encode(self, contexts, waves):
-        started = time.perf_counter()
         size = len(contexts)
-        n = min(9, contexts[0].seen + 1)
+        n = min(LEFT_CONTEXT_CHUNKS, contexts[0].seen) + 1
         batch = next(b for b in self.buckets if b >= size)
         graph, mel, history, current, result = self.graphs[batch, n]
         features = self.audio.extractor(
             list(waves),
-            sampling_rate=16000,
+            sampling_rate=INPUT_SAMPLE_RATE_HZ,
             padding=False,
             truncation=False,
             return_tensors="np",
@@ -86,28 +83,16 @@ class Left8Graphs:
                     torch.stack(list(ctx.history)[1 - n :], out=history[row])
             else:
                 pass
-            prepare = (time.perf_counter() - started) * 1000
-            start, stop = (torch.cuda.Event(enable_timing=True) for _ in range(2))
-            start.record()
             graph.replay()
-            stop.record()
             # Graph outputs are overwritten on the next replay. Neither the
             # session deque nor the asynchronous Thinker may alias them.
             cnn = current[:size].clone()
             embeds = result[:size].clone()
             finite = torch.isfinite(embeds).all(dim=(1, 2)).tolist()
-        self.counts[size] += 1
         for i, ctx in enumerate(contexts):
             if finite[i]:
                 ctx.history.append(cnn[i])
                 ctx.seen += 1
-                ctx.record()
             else:
                 pass
-        timing = dict(
-            prepare=prepare,
-            audio_encoder=start.elapsed_time(stop),
-            audio_batch=size,
-            audio_graph_batch=batch,
-        )
-        return embeds, finite, timing
+        return embeds, finite

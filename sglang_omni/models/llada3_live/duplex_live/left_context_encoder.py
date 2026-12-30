@@ -5,16 +5,16 @@ from collections import deque
 import torch
 import torch.nn.functional as F
 
+# The audio encoder attends to this many chunks before the current one.
+LEFT_CONTEXT_CHUNKS = 8
+
 
 class LeftContextEncoder:
-    def __init__(self, model, left_chunks):
-        assert isinstance(left_chunks, int) and left_chunks >= 0
+    def __init__(self, model):
         self.model = model
         self.encoder = model.audio_encoder
-        self.left_chunks = left_chunks
-        self.history = deque(maxlen=left_chunks + 1)
+        self.history = deque(maxlen=LEFT_CONTEXT_CHUNKS + 1)
         self.seen = 0
-        self.audit = []
 
     def cnn(self, mel):
         e = self.encoder
@@ -30,7 +30,6 @@ class LeftContextEncoder:
         e = self.encoder
         pos = e.positional_embedding.positional_embedding[:5]
         x = torch.cat([b + pos.to(b.dtype) for b in blocks], dim=0)
-        assert x.shape[0] <= 5 * (self.left_chunks + 1)
         # Preserve the original encoder's per-CNN-block positional convention.
         cu = torch.tensor([0, len(x)], device=x.device, dtype=torch.int32)
         for layer in e.layers:
@@ -38,26 +37,11 @@ class LeftContextEncoder:
         x = e.layer_norm(x)
         return self.model.multi_modal_projector(x[-5:])[None]
 
-    def encode(self, mel, frames):
-        assert frames == 40
+    def encode(self, mel):
         mel = mel.to(
             device=self.encoder.conv1.weight.device,
             dtype=self.encoder.conv1.weight.dtype,
         )
         self.history.append(self.cnn(mel)[0])
         self.seen += 1
-        y = self.window(self.history)
-        assert y.shape[1] == 5 and torch.isfinite(y).all()
-        self.record()
-        return y
-
-    def record(self):
-        self.audit.append(
-            {
-                "current_chunk": self.seen - 1,
-                "first_visible_chunk": max(0, self.seen - 1 - self.left_chunks),
-                "visible_chunks": len(self.history),
-                "encoder_tokens": len(self.history) * 5,
-                "emitted_tokens": 5,
-            }
-        )
+        return self.window(self.history)

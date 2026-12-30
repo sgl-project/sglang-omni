@@ -67,11 +67,9 @@ class SpeechTest(unittest.TestCase):
     def test_date(self):
         t = datetime(2026, 12, 23, 16, tzinfo=timezone.utc)
         p = session_prompt(None, "test", t)
-        q = session_prompt(p["text"], "", t)
-        self.assertEqual(
-            q["text"], "test\n\n当前日期（北京时间）：2026年12月24日，星期四。"
-        )
-        self.assertEqual(p["text"], q["text"])
+        q = session_prompt(p, "", t)
+        self.assertEqual(q, "test\n\n当前日期（北京时间）：2026年12月24日，星期四。")
+        self.assertEqual(p, q)
 
 
 if __name__ == "__main__":

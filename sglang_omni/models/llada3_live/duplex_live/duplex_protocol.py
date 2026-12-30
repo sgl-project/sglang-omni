@@ -32,6 +32,15 @@ ATTRIBUTES = [
 STATES = ("silence", "response", "backchannel", "listen")
 # One state, five optional style tags, five body tokens, turn_eos and im_end.
 MAX_DUPLEX_TOKENS = 1 + 5 + 5 + 2
+AUDIO_TOKENS_PER_CHUNK = 5
+# The tokens that frame messages and audio; a message's own text may not contain them.
+BOUNDARY_TOKENS = (
+    "<|im_start|>",
+    "<|im_end|>",
+    "<|audio_start|>",
+    "<|audio_pad|>",
+    "<|audio_end|>",
+)
 
 
 class DelegationStream:
@@ -255,16 +264,10 @@ class DuplexProtocol:
         self.pad = special_id(tokenizer, "<|audio_pad|>")
         start = special_id(tokenizer, "<|audio_start|>")
         end = special_id(tokenizer, "<|audio_end|>")
-        self.boundaries = {
-            special_id(tokenizer, "<|im_start|>"),
-            self.im_end,
-            start,
-            self.pad,
-            end,
-        }
+        self.boundaries = {special_id(tokenizer, token) for token in BOUNDARY_TOKENS}
         self.newline = encode(tokenizer, "\n")
         self.user = role_header_ids(tokenizer, "user") + [start]
-        self.audio = [self.pad] * 5 + [end]
+        self.audio = [self.pad] * AUDIO_TOKENS_PER_CHUNK + [end]
         self.assistant = (
             [self.im_end] + self.newline + role_header_ids(tokenizer, "assistant")
         )
