@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import pickle
 import queue
+import weakref
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
@@ -598,7 +599,7 @@ def test_stream_chunk_batch_round_trips_through_the_control_plane(
     )
     restored = stage_io.unpack_stream_chunk_batch(message)
 
-    assert cloned_shapes == [(1,), (2,), (1,)]
+    assert cloned_shapes == [(2,), (1,)]
     assert message.replica_bindings == {"req-1": {"talker_ar": 1}}
     assert [
         (
@@ -1241,7 +1242,7 @@ def test_stage_drains_relay_stream_chunk_for_already_aborted_request() -> None:
             relay=relay,
             scheduler=scheduler,
         )
-        stage.aborted.add("req")
+        stage.record_aborted_request_id("req")
         await stage.on_stream_chunk(
             await make_relay_chunk(
                 relay,
@@ -1279,7 +1280,7 @@ def test_stage_drains_relay_payload_for_already_aborted_request() -> None:
             relay=relay,
             scheduler=scheduler,
         )
-        stage.aborted.add("req")
+        stage.record_aborted_request_id("req")
         payload = StagePayload(
             request_id="req",
             request=OmniRequest(inputs="hello"),
@@ -1609,6 +1610,32 @@ def frame_message(
     )
 
 
+def test_idle_stage_releases_the_last_stream_run() -> None:
+    """The stage held an entire batch of targeted chunks after delivery."""
+
+    async def run() -> None:
+        dispatcher, sender, receivers = make_local_stream_pair()
+        sender.active_requests.add("req-a")
+        messages = [frame_message("req-a", frame) for frame in range(2)]
+        references = [weakref.ref(message) for message in messages]
+        put_messages(sender.scheduler.outbox, messages)
+        del messages
+        draining = asyncio.create_task(sender.drain_outbox())
+        try:
+            inbox = receivers["vocoder"].scheduler.inbox
+            for _ in references:
+                await asyncio.to_thread(inbox.get, timeout=2)
+            assert dispatcher.chunk_batches == [
+                ("vocoder", [("req-a", 0), ("req-a", 1)])
+            ]
+            assert all(reference() is None for reference in references)
+        finally:
+            sender.end_outbox_drain()
+            await draining
+
+    asyncio.run(run())
+
+
 def test_same_process_stream_run_reaches_the_target_in_one_dispatch() -> None:
     async def run() -> None:
         dispatcher, sender, receivers = make_local_stream_pair()
@@ -1650,7 +1677,7 @@ def test_stream_run_drops_inactive_and_receiver_aborted_requests() -> None:
     async def run() -> None:
         dispatcher, sender, receivers = make_local_stream_pair()
         sender.active_requests.update({"req-a", "req-b"})
-        receivers["vocoder"].aborted.add("req-b")
+        receivers["vocoder"].record_aborted_request_id("req-b")
         put_messages(
             sender.scheduler.outbox,
             [
@@ -1821,7 +1848,7 @@ def test_stream_on_sent_runs_after_send_and_skips_aborted_requests() -> None:
             is_terminal=True,
         )
         stage.active_requests.update({"req-live", "req-aborted"})
-        stage.aborted.add("req-aborted")
+        stage.record_aborted_request_id("req-aborted")
         put_messages(
             stage.scheduler.outbox,
             [

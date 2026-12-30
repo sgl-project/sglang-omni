@@ -26,9 +26,10 @@ type settingsOverlayViewState struct {
 	AlignOptions      []string `json:"align_options"`
 	// Dark, Palette and Font are the preview's: the bar's appearance,
 	// accent and reading font.
-	Dark    bool   `json:"dark,omitempty"`
-	Palette string `json:"palette,omitempty"`
-	Font    string `json:"font,omitempty"`
+	Dark     bool   `json:"dark,omitempty"`
+	CardTint string `json:"card_tint,omitempty"`
+	Palette  string `json:"palette,omitempty"`
+	Font     string `json:"font,omitempty"`
 }
 
 func buildSettingsOverlayViewState(translator *i18n.Translator, overlay settings.Overlay) settingsOverlayViewState {
@@ -78,6 +79,6 @@ func (f *overlayForm) preview(state *settingsOverlayViewState) (sessionOverlayVi
 	view.Pill.LivePreview = false // the words as the bar ends up with them
 	return view, sessionOverlayLayoutStyle{
 		Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin,
-		LiveLines: overlay.LiveLines, Dark: state.Dark, ReadingFont: state.Font,
+		LiveLines: overlay.LiveLines, HideLiveText: overlay.HideLiveText, Dark: state.Dark, ReadingFont: state.Font,
 	}
 }

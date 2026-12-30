@@ -10,7 +10,7 @@
       "Models",
       "Transcribe",
       "Translate",
-      "Ask",
+      "Rewrite",
       "More"
     ],
     "passed": [
@@ -43,7 +43,7 @@
         "can_ask": true,
         "can_open": true,
         "ask_action": "accessibility",
-        "ask_tooltip": "Adds Voxt to the list in System Settings"
+        "ask_tooltip": "Open System Settings"
       },
       "speech": {
         "code": "unknown",

@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -27,11 +29,24 @@ const (
 	permissionsWait = 30 * time.Second
 )
 
+// BarStyle sets the size, colours and font of the bar.
+type BarStyle struct {
+	Large  bool
+	Theme  string // settings.ThemeLight, ThemeDark or ThemeBlack; "": the bar's own
+	Accent string // #rrggbb; "": the default green
+	Font   string // "serif", "system" or "mono"; "": the bar's own
+}
+
 // Gateway is SGLive in the app, a program that Voxt starts and stops.
 type Gateway struct {
 	Program   string
-	LogDir    string        // for SGLive's session logs; "": where it likes
+	LogDir    string // for SGLive's session logs; "": where it likes
+	MaxSteps  int    // of one task; 0: the limit of the gateway
+	Style     BarStyle
+	Polish    bool          // it asks Ears for a request to be polished
 	ReadyWait time.Duration // 0: gatewayReadyWait
+	// ApproveAll: ordinary actions ask for no confirmation.
+	ApproveAll bool
 	// Started and Ended run before the gateway can act and after its process
 	// is gone, Mic when the microphone goes on or off or did not, Typing when the user
 	// starts or ends typing in the bar, and Log takes what Voxt's log says of it. Each
@@ -54,10 +69,14 @@ type RequestShape struct {
 }
 
 // FindGateway finds the gateway in the app's resources, where
-// scripts/build-sglive.sh puts it.
+// scripts/build-sglive.sh and build-sglive-windows.sh put it.
 func FindGateway(resources string) (Gateway, bool) {
-	for _, dir := range []string{"sglive", filepath.Join("darwin-arm64", "sglive")} {
-		program := filepath.Join(resources, dir, "bin", "python3.12")
+	python := filepath.Join("bin", "python3.12")
+	if runtime.GOOS == "windows" {
+		python = "python.exe"
+	}
+	for _, dir := range []string{"sglive", filepath.Join(runtime.GOOS+"-"+runtime.GOARCH, "sglive")} {
+		program := filepath.Join(resources, dir, python)
 		if info, err := os.Stat(program); err == nil && info.Mode().IsRegular() {
 			return Gateway{Program: program}, true
 		}
@@ -69,12 +88,13 @@ func FindGateway(resources string) (Gateway, bool) {
 // to reach the network: it can hold keys.
 func (g Gateway) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, g.Program, append([]string{"-I", "-B", "-m", "gateway"}, args...)...)
-	needed := []string{"HOME", "USER", "TMPDIR", "LANG", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
+	needed := append([]string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}, systemVariables...)
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
 		return !slices.Contains(needed, strings.ToUpper(name))
 	})
-	cmd.Env = append(cmd.Env, "PATH=/usr/bin:/bin:/usr/sbin:/sbin")
+	cmd.Env = append(cmd.Env, "PATH="+systemPath())
+	cmd.SysProcAttr = noConsole
 	cmd.WaitDelay = time.Second // a child of the gateway can hold its output open
 	return cmd
 }
@@ -85,6 +105,10 @@ type Permissions struct{ Accessibility, ScreenRecording, InputMonitoring bool }
 // Permissions has the gateway read its permissions, without asking for any. What
 // it does not say is an error, not a no.
 func (g Gateway) Permissions(ctx context.Context) (Permissions, error) {
+	started := time.Now()
+	if g.Log != nil {
+		defer func() { g.Log("debug", fmt.Sprintf("SGLive permission probe: %s", time.Since(started))) }()
+	}
 	ctx, done := context.WithTimeout(ctx, permissionsWait)
 	defer done()
 	out, err := g.command(ctx, "--permissions").Output()
@@ -115,6 +139,28 @@ func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, erro
 	if g.LogDir != "" {
 		args = append(args, "--session-log-dir", g.LogDir)
 	}
+	if g.MaxSteps != 0 {
+		args = append(args, "--max-steps", strconv.Itoa(g.MaxSteps))
+	}
+	if g.ApproveAll {
+		args = append(args, "--approve-all")
+	}
+	if g.Polish {
+		args = append(args, "--polish-requests")
+	}
+	if g.Style.Large {
+		args = append(args, "--large-bar")
+	}
+	if g.Style.Theme != "" {
+		args = append(args, "--bar-theme", g.Style.Theme)
+	}
+	if g.Style.Font != "" {
+		args = append(args, "--bar-font", g.Style.Font)
+	}
+	if g.Style.Accent != "" {
+		args = append(args, "--bar-color", g.Style.Accent)
+	}
+	started := time.Now()
 	r, err := g.spawn(args, startLine{Token: rand.Text() + rand.Text(), Key: model.Key, Request: model.Request, ASRBaseURL: asr})
 	if err != nil {
 		return nil, fmt.Errorf("sglive: start SGLive: %w", err)
@@ -122,6 +168,9 @@ func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, erro
 	if err := r.waitReady(ctx, cmp.Or(g.ReadyWait, gatewayReadyWait)); err != nil {
 		r.kill()
 		return nil, err
+	}
+	if g.Log != nil {
+		g.Log("debug", fmt.Sprintf("SGLive spawn to ready: %s", time.Since(started)))
 	}
 	return r, nil
 }

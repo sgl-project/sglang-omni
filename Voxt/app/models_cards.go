@@ -21,7 +21,6 @@ type modelsLocalUI struct {
 	modelOpen    string // the speech model whose details show
 	orderOpen    bool   // If one fails shows its list
 	order        ui.ListState
-	onlineOpen   bool // the online speech services show
 	assign       modelAssignmentLocalUI
 }
 
@@ -38,20 +37,19 @@ func modelCard(c *ui.Context, model modelCardViewState, actions modelsActions, l
 		if row.Languages == "" { // a family says it once
 			row.Languages = model.Languages
 		}
-		if !settingsSearchShows(row.Name, model.FamilyName) {
-			continue
-		}
 		note := row.SizeText
 		if row.Used != "" {
 			note = i18n.T("%s. %s", note, row.Used)
 		}
-		navRowMark(c, "model-"+row.ID, row.Name, note, row.StatusText, nil, func() {
+		if !navRowMark(c, "model-"+row.ID, row.Name, note, row.StatusText, nil, func() {
 			if local.modelOpen == row.ID {
 				local.modelOpen = ""
 			} else {
 				local.modelOpen = row.ID
 			}
-		})
+		}, model.FamilyName) {
+			continue
+		}
 		if row.Progress != nil || row.Error != nil {
 			groupBlock(c.Key("model-progress-"+row.ID), func() { modelProgress(c, "model-err", row.ID, row.Progress, row.Error, actions) })
 		}

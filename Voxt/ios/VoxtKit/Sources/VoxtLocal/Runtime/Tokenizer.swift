@@ -1,6 +1,6 @@
 import Foundation
 
-// The 4B's tokenizer: Qwen2's byte-level BPE, read from the vocabulary of its GGUF.
+// The clean-up models' tokenizer: Qwen2's byte-level BPE, read from the vocabulary of the model's GGUF.
 final class Tokenizer {
     private let file: Data
     private var texts: [Range<Int>] = []  // each token's text in `file`, in the byte-to-character form of GPT-2
@@ -9,6 +9,7 @@ final class Tokenizer {
     private var bytes = [Int32](repeating: 0, count: 256)  // each single byte's token
     private var special: [(text: [UInt8], id: Int32)] = []  // longest first
     private var ends: Set<Int32> = []
+    private var marks = false  // Qwen3.5: a combining mark belongs to the word
     var count: Int { texts.count }
 
     private static let normal: Int32 = 1, control: Int32 = 3, userDefined: Int32 = 4
@@ -33,7 +34,8 @@ final class Tokenizer {
                 default: try r.skip(type)
                 }
             }
-            guard pre == "qwen2", !texts.isEmpty, types.count == texts.count else { throw LlamaClean.fail("no Qwen2 vocabulary in the GGUF") }
+            marks = pre == "qwen35"
+            guard pre == "qwen2" || marks, !texts.isEmpty, types.count == texts.count else { throw LlamaClean.fail("no Qwen2 vocabulary in the GGUF") }
 
             // FNV-1a of a token's text: the hash of two texts in a row continues the first one's.
             func hash(_ r: Range<Int>, _ from: UInt64 = 0xcbf2_9ce4_8422_2325) -> UInt64 {
@@ -87,7 +89,7 @@ final class Tokenizer {
     private func split(_ text: ArraySlice<UInt8>, _ specials: ArraySlice<(text: [UInt8], id: Int32)>, _ out: inout [Int32]) {
         guard !text.isEmpty else { return }
         guard let s = specials.first else {
-            for word in Self.words(String(decoding: text, as: UTF8.self)) { merge(word, &out) }
+            for word in Self.words(String(decoding: text, as: UTF8.self), marks: marks) { merge(word, &out) }
             return
         }
         var from = text.startIndex, at = from
@@ -116,7 +118,8 @@ final class Tokenizer {
 
     /// Qwen2's word split:
     /// (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
-    static func words(_ text: String) -> [String] {
+    /// Qwen3.5 has [\p{L}\p{M}]+ for \p{L}+ and no marks in the class of the others; a mark alone still starts a word.
+    static func words(_ text: String, marks: Bool = false) -> [String] {
         enum Kind { case letter, number, newline, space, other }
         let s = Array(text.unicodeScalars)
         let kinds = s.map { c -> Kind in
@@ -124,6 +127,7 @@ final class Tokenizer {
             if c.properties.isWhitespace { return .space }
             switch c.properties.generalCategory {
             case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter: return .letter
+            case .nonspacingMark, .spacingMark, .enclosingMark: return marks ? .letter : .other
             case .decimalNumber, .letterNumber, .otherNumber: return .number
             default: return .other
             }

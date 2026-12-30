@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import os
 import socket
 import struct
 import time
@@ -79,9 +80,12 @@ def test_a_proxy_never_gets_what_is_for_this_machine(
         async with await listen(proxied) as proxy, await listen(direct) as recognizer:
             port = recognizer.sockets[0].getsockname()[1]
             address = f"http://127.0.0.1:{proxy.sockets[0].getsockname()[1]}"
-            monkeypatch.setattr(
-                "urllib.request.getproxies_environment", lambda: {"http": address}
-            )
+            # Note (rickymao-apple): urllib reads mixed-case proxy names and ignores HTTP_PROXY under CGI.
+            proxy_names = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
+            for name in [key for key in os.environ if key.lower() in proxy_names]:
+                monkeypatch.delenv(name)
+            monkeypatch.delenv("REQUEST_METHOD", raising=False)
+            monkeypatch.setenv("http_proxy", address)
             claude = Executor(
                 "", "claude-sonnet-5-5", Tabs([]), AsyncMock(), AsyncMock()
             ).claude
@@ -90,8 +94,12 @@ def test_a_proxy_never_gets_what_is_for_this_machine(
                     await models.get(f"http://{host}:{port}/speech")
                     await claude.get(f"http://{host}:{port}/claude", cast_to=str)
                 await models.get("http://models.example/hosted")
+                await claude.get("http://models.example/claude", cast_to=str)
         assert sorted(direct) == ["/claude", "/claude", "/speech", "/speech"]
-        assert proxied == ["http://models.example/hosted"]
+        assert proxied == [
+            "http://models.example/hosted",
+            "http://models.example/claude",
+        ]
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")

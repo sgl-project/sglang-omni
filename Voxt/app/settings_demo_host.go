@@ -24,13 +24,12 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		if appearance := state.Appearance; appearance != nil {
 			host.settingsForm.settingsAppearanceLocalUI = settingsAppearanceLocalUI{
 				theme: appearance.Theme, scale: appearance.Scale, font: appearance.Font, reduceMotion: appearance.ReduceMotion,
-				notes: appearance.Notes, meetings: appearance.Meetings,
+				sidebar: append([]sidebarSetting(nil), appearance.Sidebar...),
 			}
 		}
 		if privacy := state.Privacy; privacy != nil {
 			host.settingsForm.settingsPrivacyLocalUI = settingsPrivacyLocalUI{
-				keepHistory: privacy.KeepHistory, keepAudio: privacy.KeepAudio, logText: privacy.LogText,
-				sendWindow: privacy.SendWindow, sendClipboard: privacy.SendClipboard, sendClipboardWithSelection: privacy.SendClipboardWithSelection, clearHistoryAsk: privacy.ClearHistoryAsk,
+				keepHistory: privacy.KeepHistory, keepAudio: privacy.KeepAudio, logText: privacy.LogText, clearHistoryAsk: privacy.ClearHistoryAsk,
 			}
 			access := privacy.HistoryAccess
 			host.historyAccessUI = historyAccessLocalUI{
@@ -63,7 +62,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		}
 	}
 	host.settingsDialogUI = settingsDialogLocalUI{
-		Open: &host.settingsOpen, Router: host.settingsRouter, Form: &host.settingsForm,
+		Router: host.settingsRouter, Form: &host.settingsForm,
 		HistoryAccess: &host.historyAccessUI, Storage: &host.settingsStorageUI, Updates: &host.updatesUI,
 		Models: &host.modelsUI, Remote: remoteLocalUI{dialog: &host.remoteDialogUI},
 		Feature: func(string) *featureUI { return &host.feature.local }, Meeting: &host.settingsMeetingUI,
@@ -94,8 +93,15 @@ func (host *meetingDemoHost) setDock(on bool)    { host.record("setDock %t", on)
 func (host *meetingDemoHost) setOpenAtLogin(on bool)  { host.record("setOpenAtLogin %t", on) }
 func (host *meetingDemoHost) setTheme(theme string)   { host.record("setTheme %s", theme) }
 func (host *meetingDemoHost) setReduceMotion(on bool) { host.record("setReduceMotion %t", on) }
-func (host *meetingDemoHost) setNotesOn(on bool)      { host.record("setNotesOn %t", on) }
-func (host *meetingDemoHost) setMeetingsOn(on bool)   { host.record("setMeetingsOn %t", on) }
+func (host *meetingDemoHost) setSidebarVisible(path string, show bool) {
+	host.record("setSidebarVisible %s %t", path, show)
+}
+func (host *meetingDemoHost) setNotesOn(on bool)    { host.record("setNotesOn %t", on) }
+func (host *meetingDemoHost) setMeetingsOn(on bool) { host.record("setMeetingsOn %t", on) }
+func (host *meetingDemoHost) setFeatureOn(id string, on bool) {
+	host.record("setFeatureOn %s %t", id, on)
+}
+func (host *meetingDemoHost) setTasksFeatureOn(on bool) { host.record("setTasksFeatureOn %t", on) }
 func (host *meetingDemoHost) setInterfaceScale(scale float64) {
 	host.record("setInterfaceScale %g", scale)
 }
@@ -142,22 +148,34 @@ func (host *meetingDemoHost) openShortcutPermissions() { host.record("openShortc
 
 func (host *meetingDemoHost) setTaskModel(id string) { host.record("setTaskModel %s", id) }
 
-func (host *meetingDemoHost) chooseTasksFolder()         { host.record("chooseTasksFolder") }
-func (host *meetingDemoHost) setTaskAsk(on bool)         { host.record("setTaskAsk %t", on) }
-func (host *meetingDemoHost) setTaskBackup(on bool)      { host.record("setTaskBackup %t", on) }
-func (host *meetingDemoHost) setTaskCapsule(on bool)     { host.record("setTaskCapsule %t", on) }
-func (host *meetingDemoHost) setSGLiveOn(on bool)        { host.record("setSGLiveOn %t", on) }
-func (host *meetingDemoHost) setSGLiveModel(code string) { host.record("setSGLiveModel %q", code) }
-func (host *meetingDemoHost) retryPictureCheck()         { host.record("retryPictureCheck") }
-func (host *meetingDemoHost) allowSGLiveScreen()         { host.record("allowSGLiveScreen") }
-func (host *meetingDemoHost) allowSGLiveHearing()        { host.record("allowSGLiveHearing") }
-func (host *meetingDemoHost) openSGLiveBar()             { host.record("openSGLiveBar") }
-func (host *meetingDemoHost) openSGLiveToSpeak()         { host.record("openSGLiveToSpeak") }
-func (host *meetingDemoHost) closeSGLive()               { host.record("closeSGLive") }
+func (host *meetingDemoHost) chooseTasksFolder()          { host.record("chooseTasksFolder") }
+func (host *meetingDemoHost) setTaskBackup(on bool)       { host.record("setTaskBackup %t", on) }
+func (host *meetingDemoHost) setTaskCapsule(on bool)      { host.record("setTaskCapsule %t", on) }
+func (host *meetingDemoHost) setSGLiveOn(on bool)         { host.record("setSGLiveOn %t", on) }
+func (host *meetingDemoHost) setSGLiveModel(code string)  { host.record("setSGLiveModel %q", code) }
+func (host *meetingDemoHost) setSGLiveSteps(steps int)    { host.record("setSGLiveSteps %d", steps) }
+func (host *meetingDemoHost) setSGLiveApproveAll(on bool) { host.record("setSGLiveApproveAll %t", on) }
+func (host *meetingDemoHost) retryPictureCheck()          { host.record("retryPictureCheck") }
+func (host *meetingDemoHost) allowSGLiveScreen()          { host.record("allowSGLiveScreen") }
+func (host *meetingDemoHost) allowSGLiveHearing()         { host.record("allowSGLiveHearing") }
+func (host *meetingDemoHost) openSGLiveBar()              { host.record("openSGLiveBar") }
+func (host *meetingDemoHost) openSGLiveToSpeak()          { host.record("openSGLiveToSpeak") }
+func (host *meetingDemoHost) closeSGLive()                { host.record("closeSGLive") }
+func (host *meetingDemoHost) setSGLiveLargeBar(on bool)   { host.record("setSGLiveLargeBar %t", on) }
+func (host *meetingDemoHost) setSGLivePolish(on bool)     { host.record("setSGLivePolish %t", on) }
 
 func (host *meetingDemoHost) showTaskBackups(versions bool) {
 	host.record("showTaskBackups %t", versions)
 }
+func (host *meetingDemoHost) checkTaskComputer(interactive bool) { host.record("checkTaskComputer") }
+func (host *meetingDemoHost) showTaskComputerHelper()            { host.record("showTaskComputerHelper") }
+func (host *meetingDemoHost) setTaskAccount(chrome bool)         { host.record("setTaskAccount %t", chrome) }
+func (host *meetingDemoHost) setTaskRememberMail(on bool)        { host.record("setTaskRememberMail %t", on) }
+func (host *meetingDemoHost) setTaskComputer(on bool)            { host.record("setTaskComputer %t", on) }
+func (host *meetingDemoHost) setTaskPermission(mode string) {
+	host.record("setTaskPermission %s", mode)
+}
+func (host *meetingDemoHost) revokeTaskPermissions() { host.record("revokeTaskPermissions") }
 
 func (host *meetingDemoHost) setSessionsOn(on bool)  { host.record("setSessionsOn %t", on) }
 func (host *meetingDemoHost) setKeepHistory(on bool) { host.record("setKeepHistory %t", on) }
@@ -241,17 +259,15 @@ func (host *meetingDemoHost) changeShortcutPrompt(path string) {
 	host.record("changeShortcutPrompt %s", path)
 }
 
+func (host *meetingDemoHost) setCardTint(color string) {
+	host.record("setCardTint %s", color)
+}
+
 func (host *meetingDemoHost) setPaletteColor(color string) {
 	host.record("setPaletteColor %s", color)
 }
 
 func (host *meetingDemoHost) setMuteOutput(on bool) { host.record("setMuteOutput %t", on) }
-
-func (host *meetingDemoHost) setSendClipboardImage(on bool) {
-	host.record("setSendClipboardImage %t", on)
-}
-
-func (host *meetingDemoHost) setSendWindow(on bool) { host.record("setSendWindow %t", on) }
 
 func (host *meetingDemoHost) setProxyMode(mode int) { host.record("setProxyMode %d", mode) }
 func (host *meetingDemoHost) setDownloadSource(source int) {

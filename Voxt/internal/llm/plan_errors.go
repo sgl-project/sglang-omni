@@ -6,7 +6,12 @@ import (
 )
 
 // Credential is what a request to a signed-in service sends.
-type Credential struct{ Token, AccountID string }
+type Credential struct {
+	Token            string
+	AccountID        string
+	BaseURL          string
+	OmitCodexHeaders bool
+}
 
 // TokenSource gives a signed-in service's credential. stale, when not "",
 // is the token the service just refused.
@@ -30,9 +35,9 @@ func planError(provider string, status int, detail string) *Error {
 	switch {
 	case status == 401:
 		return newErr(CodeSignIn, "provider", provider)
-	case strings.Contains(low, "usage_limit_reached"), strings.Contains(low, "insufficient_quota"):
+	case strings.Contains(low, "usage_limit_reached"), strings.Contains(low, "insufficient_quota"), strings.Contains(low, "subscription_sharing_usage_limit_exceeded"):
 		return newErr(CodeUsageLimit, "provider", provider, "detail", clip(detail, 300))
-	case strings.Contains(low, "usage_not_included"), status == 403:
+	case strings.Contains(low, "usage_not_included"), strings.Contains(low, "subscription_sharing_user_not_eligible"), status == 403:
 		return newErr(CodeNotEligible, "provider", provider, "detail", clip(detail, 300))
 	}
 	return nil

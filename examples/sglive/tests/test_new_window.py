@@ -12,6 +12,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
 from patching import patch_all
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 OPENER = """<title>opener</title><style>button {position:absolute; left:0; width:640px; height:200px}</style>
@@ -28,7 +29,9 @@ function show() {
 
 
 @asynccontextmanager
-async def browsing(monkeypatch: pytest.MonkeyPatch, features: str = ""):
+async def browsing(
+    monkeypatch: pytest.MonkeyPatch, features: str = "", *, page_count: int = 2
+):
     """run(turn, ...) runs one request; a turn is the model's line, or a coroutine function that returns it."""
 
     async def deltas(self, client, image: str, text: str):
@@ -43,7 +46,7 @@ async def browsing(monkeypatch: pytest.MonkeyPatch, features: str = ""):
         except Exception as exc:
             pytest.skip(f"no Chromium for Playwright: {exc}")
         context = await browser.new_context(viewport=options.VIEWPORT)
-        pages = [await context.new_page() for _ in range(2)]
+        pages = [await context.new_page() for _ in range(page_count)]
         await pages[0].set_content(OPENER.replace("FEATURES", repr(features)))
         await pages[1].set_content("<title>second</title>")
         tabs = Tabs(pages)
@@ -252,9 +255,96 @@ def test_the_client_sees_the_opener_once_the_window_closed(
     asyncio.run(scenario())
 
 
-def test_a_window_goes_back_to_the_page_that_opened_it(
+def test_router_tracks_popups_followed_while_reading_titles(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The router marked a closed popup active when the executor renumbered the remaining tabs."""
+
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, _):
+            opener = tabs.page
+            await tabs.pages.pop().close()
+            gateway = Gateway()
+            gateway.tabs = tabs
+            try:
+                for title, expected in (
+                    ("details", "Tabs: [1] opener  [2] details (active)"),
+                    ("report", "Tabs: [1] opener  [2] details  [3] report (active)"),
+                ):
+                    async with opener.expect_popup() as opening:
+                        await opener.evaluate("show()")
+                    popup = await opening.value
+                    await popup.evaluate("title => document.title = title", title)
+                    async with asyncio.timeout(5):
+                        while popup not in tabs.opened:
+                            await asyncio.sleep(0)
+                    asyncio.get_running_loop().call_soon(tabs.follow)
+                    assert await gateway.screen_for_router() == expected
+                await tabs.pages[1].close()
+                asyncio.get_running_loop().call_soon(tabs.follow)
+                assert await gateway.screen_for_router() == (
+                    "Tabs: [1] opener  [2] report (active)"
+                )
+            finally:
+                await gateway.http.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_new_tab_can_replace_the_last_closed_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, run):
+            context = tabs.page.context
+            for page in context.pages:
+                await page.close()
+            tabs.follow()
+            replacement = await context.new_page()
+            async with asyncio.timeout(5):
+                while replacement not in tabs.opened:
+                    await asyncio.sleep(0)
+            tabs.follow()
+            assert tabs.page is replacement
+            assert tabs.pages == [replacement]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("active", "closing", "expected"), [(1, 0, 1), (1, 1, 2), (2, 2, 1)]
+)
+def test_closing_a_startup_tab_renumbers_the_remaining_pages(
+    monkeypatch: pytest.MonkeyPatch, active: int, closing: int, expected: int
+) -> None:
+    """A closed startup page kept its tab number and could still be the target of a click."""
+
+    async def scenario() -> None:
+        async with browsing(monkeypatch, page_count=3) as (tabs, run):
+            pages = tabs.pages.copy()
+            tabs.select(active)
+            generation = tabs.generation
+            await pages[closing].close()
+            tabs.follow()
+            assert tabs.page is pages[expected]
+            assert tabs.generation == generation + (closing == active)
+            assert tabs.pages == tabs.page.context.pages
+            second = tabs.page.context.pages[1]
+            await second.set_content(
+                """<button style="position:absolute;inset:0" onclick="document.title='read'">Read</button>"""
+            )
+            await run("note Read is on tab 2\ntab 2", "click 500 500 Read")
+            assert await second.title() == "read"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("close_opener", [False, True])
+def test_a_window_goes_back_to_the_page_that_opened_it(
+    monkeypatch: pytest.MonkeyPatch, close_opener: bool
+) -> None:
+    """Closing a popup could return to a startup tab that had already closed."""
+
     async def scenario() -> None:
         async with browsing(monkeypatch) as (tabs, run):
             first, second = tabs.pages
@@ -269,10 +359,41 @@ def test_a_window_goes_back_to_the_page_that_opened_it(
                 await asyncio.sleep(0.02)
             tabs.follow()
             assert tabs.page is popup
+            if close_opener:
+                await first.close()
+                tabs.follow()
+                assert tabs.page is popup
+            else:
+                pass
             await popup.close()
             tabs.follow()
-            assert tabs.page is first
+            assert tabs.page is (second if close_opener else first)
             assert popup not in tabs.openers
+
+    asyncio.run(scenario())
+
+
+def test_a_popup_closed_before_the_next_look_does_not_steal_focus(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A background popup that closed before it was shown switched the active tab to its opener."""
+
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, run):
+            first, second = tabs.pages
+            async with first.expect_popup() as opening:
+                await first.evaluate("show()")
+            popup = await opening.value
+            tabs.select(1)
+            generation = tabs.generation
+            async with asyncio.timeout(5):
+                while popup not in tabs.opened:
+                    await asyncio.sleep(0)
+            await popup.close()
+            tabs.follow()
+            assert tabs.page is second
+            assert tabs.generation == generation
+            assert await tabs.titles() == ["opener", "second"]
 
     asyncio.run(scenario())
 
@@ -309,5 +430,34 @@ def test_a_window_opened_by_a_window_outlives_it(
             tabs.follow()
             assert tabs.page is first
             assert tabs.pages == [first, tabs.pages[1]] and not tabs.openers
+
+    asyncio.run(scenario())
+
+
+def test_a_form_sent_to_a_window_that_never_comes_is_forgotten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A form answered with no content opens no window, and its request stayed remembered for good."""
+
+    class Sent:
+        method = "POST"
+
+        def is_navigation_request(self) -> bool:
+            return True
+
+        @property
+        def frame(self):
+            raise PlaywrightError("Frame for this navigation request is not available")
+
+    monkeypatch.setattr(executor_tabs, "OPENING_LIMIT_S", 0.05)
+
+    async def scenario() -> None:
+        tabs, request = Tabs([]), Sent()
+        tabs.expect(request)
+        assert tabs.windows == {request: True}
+        tabs.finish_request(request)
+        assert tabs.windows == {request: True}
+        await asyncio.sleep(0.2)
+        assert tabs.windows == {}
 
     asyncio.run(scenario())

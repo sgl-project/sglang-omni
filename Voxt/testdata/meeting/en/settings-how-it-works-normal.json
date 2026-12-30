@@ -9,12 +9,12 @@
       {
         "id": "models",
         "title": "Models",
-        "english": "Speech models AI services download delete install recognition"
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
         "title": "General",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -58,13 +58,13 @@
       },
       {
         "id": "language-models",
-        "title": "AI services",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
         "title": "Transcribe",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -73,8 +73,8 @@
       },
       {
         "id": "rewrite",
-        "title": "Ask",
-        "english": "Ask rewrite shortcut review before inserting instructions rules test"
+        "title": "Rewrite",
+        "english": "Rewrite shortcut review before inserting instructions rules test"
       },
       {
         "id": "meetings",
@@ -83,8 +83,8 @@
       },
       {
         "id": "tasks",
-        "title": "Tasks",
-        "english": "Tasks model folder backup capsule agent"
+        "title": "Vocode",
+        "english": "Vocode model folder backup capsule agent"
       },
       {
         "id": "how-it-works",
@@ -107,27 +107,65 @@
         {
           "feature": "transcribe",
           "title": "Transcribe",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
           "note": "Needs a speech model"
         },
         {
           "feature": "translate",
           "title": "Translate",
-          "note": "Needs a speech model. Needs an AI service"
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
+          "note": "Needs a speech model. Needs an LLM service"
         },
         {
           "feature": "rewrite",
-          "title": "Ask",
-          "note": "Needs a speech model. Needs an AI service"
+          "title": "Rewrite",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
+          "note": "Needs a speech model. Needs an LLM service"
         },
         {
           "feature": "meetings",
           "title": "Meetings",
-          "note": "Needs a speech model. Needs an AI service"
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
+          "note": "Needs a speech model. Needs an LLM service"
+        },
+        {
+          "feature": "notes",
+          "title": "Notes",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
+          "note": "Speech model: Not set up. LLM: Not set up. Kept on the Notes page"
         },
         {
           "feature": "tasks",
-          "title": "Tasks",
+          "title": "Vocode",
+          "models": {
+            "asr": "",
+            "llm": "DeepSeek"
+          },
           "note": "Works in ~/Voxt Tasks"
+        },
+        {
+          "feature": "sglive",
+          "title": "SGLive",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
+          "note": "Speech model: Not set up. LLM: Not set up"
         }
       ],
       "hears": [

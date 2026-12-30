@@ -4,6 +4,7 @@
   "shell": {
     "theme": "system",
     "scale": 1,
+    "reading_font": "Charter, Songti SC",
     "accent_palette": "#0d9384",
     "still": true,
     "nav": {
@@ -41,6 +42,21 @@
               "path": "/notes",
               "title": "笔记",
               "keys": "⌘3",
+              "selected": false
+            },
+            {
+              "path": "/transcribe",
+              "title": "转录",
+              "selected": false
+            },
+            {
+              "path": "/translate",
+              "title": "翻译",
+              "selected": false
+            },
+            {
+              "path": "/rewrite",
+              "title": "改写",
               "selected": false
             },
             {
@@ -125,7 +141,7 @@
             },
             {
               "keys": "⌃ 右 ⌥",
-              "title": "提问"
+              "title": "改写"
             },
             {
               "keys": "⌃⌥V",

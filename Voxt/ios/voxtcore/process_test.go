@@ -358,6 +358,180 @@ func TestTruncatedResponsesAreHandledExplicitly(t *testing.T) {
 	}
 }
 
+func TestTranscribeBeforeAndSummaryContextKeepSystemPromptStatic(t *testing.T) {
+	f, p := serveChat(
+		t,
+		"Second block polished.",
+		"Third block polished.",
+		"Clamped block polished.",
+	)
+
+	// Block 2: Before + SummaryContext are sent in user <before>, never in system.
+	before2 := "First paragraph already cleaned up."
+	summary2 := "Meeting notes about the Q4 iOS release timeline."
+	res2, err := Process(context.Background(), ProcessRequest{
+		Task:           "transcribe",
+		Text:           "um second block raw speech",
+		Before:         before2,
+		SummaryContext: summary2,
+		MainLanguage:   "en",
+		Feature:        Feature{Cleanup: true},
+		Provider:       p,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Text != "Second block polished." {
+		t.Fatalf("block 2 text = %q", res2.Text)
+	}
+
+	// Block 3: completely different Before & SummaryContext must keep System byte-identical
+	// so provider prompt caching stays hot across a 1-2h session.
+	before3 := "Second paragraph now finalized with different wording."
+	summary3 := "Updated summary covering audio rotation and gap replay."
+	if _, err := Process(context.Background(), ProcessRequest{
+		Task:           "transcribe",
+		Text:           "uh third block raw speech",
+		Before:         before3,
+		SummaryContext: summary3,
+		MainLanguage:   "en",
+		Feature:        Feature{Cleanup: true},
+		Provider:       p,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Oversized Before (> 300 runes) must be clamped to <= 300 runes in <before>.
+	longBefore := strings.Repeat("A", 450)
+	if _, err := Process(context.Background(), ProcessRequest{
+		Task:         "transcribe",
+		Text:         "fourth block raw speech",
+		Before:       longBefore,
+		MainLanguage: "en",
+		Feature:      Feature{Cleanup: true},
+		Provider:     p,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := f.calls()
+	if len(calls) != 3 {
+		t.Fatalf("got %d calls, want 3", len(calls))
+	}
+	c2, c3, c4 := calls[0], calls[1], calls[2]
+
+	// Static system prompt check: contains <before> contract, NEVER contains dynamic text,
+	// and is byte-for-byte identical between Block 2 and Block 3.
+	if !strings.Contains(c2.system(), "<before>") {
+		t.Fatalf("block 2 system prompt missing <before> contract: %q", c2.system())
+	}
+	if strings.Contains(c2.system(), before2) || strings.Contains(c2.system(), summary2) {
+		t.Fatalf("dynamic before/summary leaked into system prompt: %q", c2.system())
+	}
+	if c2.system() != c3.system() {
+		t.Fatalf("system prompt changed between blocks (breaks prompt cache)")
+	}
+
+	// User message check: contains <before> with summary + before, followed by <input>.
+	u2 := c2.user()
+	if !strings.Contains(u2, "<before>") || !strings.Contains(u2, before2) || !strings.Contains(u2, summary2) || !strings.Contains(u2, "<input>") {
+		t.Fatalf("block 2 user message missing expected tags/context: %q", u2)
+	}
+
+	// Clamping check: <before> body for 450-'A' input must be <= 300 runes.
+	u4 := c4.user()
+	start := strings.Index(u4, "<before>")
+	end := strings.Index(u4, "</before>")
+	if start < 0 || end <= start {
+		t.Fatalf("block 4 user message missing <before>...</before>: %q", u4)
+	}
+	beforeBody := strings.TrimSpace(u4[start+len("<before>") : end])
+	if got := len([]rune(beforeBody)); got > 300 {
+		t.Fatalf("clamped <before> length = %d runes, want <= 300", got)
+	}
+}
+
+func TestTranscribeDeterministicFormattingPaths(t *testing.T) {
+	// 1. Cleanup ON: LLM output gets spaced and trailing period omitted.
+	_, p := serveChat(t, "今天是12月18日，想出来hang out的。")
+	res, err := Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "今天是12月18日想出来hang out的", MainLanguage: "zh",
+		Feature:  Feature{Cleanup: true, OmitTrailingPeriod: true, ChineseSpacing: "latin_and_digits"},
+		Provider: p,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "今天是 12 月 18 日，想出来 hang out 的" {
+		t.Fatalf("cleanup ON = %q", res.Text)
+	}
+
+	// 2. Cleanup OFF: raw text still gets deterministic formatting.
+	res, err = Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "今天是12月18日，想出来hang out的。", MainLanguage: "zh",
+		Feature:  Feature{Cleanup: false, OmitTrailingPeriod: true, ChineseSpacing: "latin"},
+		Provider: Provider{Preset: "custom"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "今天是12月18日，想出来 hang out 的" {
+		t.Fatalf("cleanup OFF = %q", res.Text)
+	}
+
+	// 3. Degraded fallback (openErr != nil): still formats returned raw text.
+	res, err = Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "测试API效果。", MainLanguage: "zh",
+		Feature:  Feature{Cleanup: true, OmitTrailingPeriod: true, ChineseSpacing: "latin"},
+		Provider: Provider{Preset: "openai"},
+	}, nil)
+	if err != nil || !res.Degraded || res.Text != "测试 API 效果" {
+		t.Fatalf("degraded = %+v, err = %v", res, err)
+	}
+
+	// 4. Whole-snippet trigger returns saved snippet verbatim (no formatting).
+	res, err = Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "官网地址", MainLanguage: "zh",
+		Feature:  Feature{Cleanup: true, OmitTrailingPeriod: true, ChineseSpacing: "latin_and_digits"},
+		Snippets: []Snippet{{Trigger: "官网地址", Text: "这是12月版。"}},
+		Provider: Provider{Preset: "custom"},
+	}, nil)
+	if err != nil || res.Text != "这是12月版。" {
+		t.Fatalf("whole snippet = %q, err = %v", res.Text, err)
+	}
+
+	// 5. Translate & Rewrite are completely unaffected.
+	_, pt := serveChat(t, "今天是12月18日，想出来hang out的。")
+	tres, err := Process(context.Background(), ProcessRequest{
+		Task: "translate", Text: "Today is Dec 18.", TargetLanguage: "zh-Hans", MainLanguage: "en",
+		Feature:  Feature{Cleanup: true, OmitTrailingPeriod: true, ChineseSpacing: "latin_and_digits"},
+		Provider: pt,
+	}, nil)
+	if err != nil || tres.Text != "今天是12月18日，想出来hang out的。" {
+		t.Fatalf("translate should be untouched: %q, err = %v", tres.Text, err)
+	}
+
+	_, pr := serveChat(t, "今天是12月18日，想出来hang out的。")
+	rres, err := Process(context.Background(), ProcessRequest{
+		Task: "rewrite", Text: "hi", Instruction: "rewrite", MainLanguage: "zh",
+		Feature:  Feature{Cleanup: true, OmitTrailingPeriod: true, ChineseSpacing: "latin_and_digits"},
+		Provider: pr,
+	}, nil)
+	if err != nil || rres.Text != "今天是12月18日，想出来hang out的。" {
+		t.Fatalf("rewrite should be untouched: %q, err = %v", rres.Text, err)
+	}
+
+	// 6. Zero-value Feature{} is a strict no-op.
+	zres, err := Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "今天是12月18日，想出来hang out的。", MainLanguage: "zh",
+		Feature:  Feature{},
+		Provider: Provider{Preset: "custom"},
+	}, nil)
+	if err != nil || zres.Text != "今天是12月18日，想出来hang out的。" {
+		t.Fatalf("zero-value Feature should be no-op: %q, err = %v", zres.Text, err)
+	}
+}
+
 // The on-device rules (term check, restored case, growing parts) are
 // runLocal's only: a remote provider's dictation keeps its own behaviour.
 func TestRemoteTranscribeKeepsTheRemoteRules(t *testing.T) {

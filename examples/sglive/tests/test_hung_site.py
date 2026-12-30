@@ -99,6 +99,68 @@ def test_a_tab_that_never_answers_does_not_hold_up_the_others() -> None:
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("preview_first", [True, False])
+def test_single_tab_router_skips_a_stalled_title_until_it_recovers(
+    preview_first: bool,
+) -> None:
+    """The router waited for the same unresponsive tab on every request."""
+
+    async def run() -> None:
+        answer = asyncio.Event()
+        page = AsyncMock(url="https://example.test/?private")
+
+        async def late() -> str:
+            await answer.wait()
+            return "Late"
+
+        page.title.side_effect = late
+        gateway = Gateway()
+        gateway.tabs = Tabs([page])
+        try:
+            if preview_first:
+                assert await gateway.tabs.titles() == [page.url]
+            else:
+                assert await gateway.screen_for_router() == ""
+                await asyncio.sleep(0)
+            calls = page.title.await_count
+            for _ in range(2):
+                assert await gateway.screen_for_router() == ""
+                assert await gateway.tabs.titles() == [page.url]
+            assert page.title.await_count == calls
+            answer.set()
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            page.title.side_effect = None
+            page.title.return_value = "Recovered"
+            assert await gateway.screen_for_router() == "Open page: Recovered"
+            page.title.return_value = ""
+            assert await gateway.screen_for_router() == ""
+        finally:
+            answer.set()
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_alt_arrow_skips_an_unfocused_frame_that_never_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Alt+Left failed to go back when an unrelated frame was still loading."""
+
+    async def run() -> None:
+        async with browsing(monkeypatch) as (base, page, _, _):
+            await page.goto(f"{base}/other")
+            await page.locator("a").focus()
+            async with page.expect_request(f"{base}/hung"):
+                await page.evaluate(
+                    """document.body.insertAdjacentHTML('beforeend', '<iframe src="/hung"></iframe>')"""
+                )
+            await executor_browser.press_shortcut(page, "Alt+ArrowLeft")
+            assert page.url == f"{base}/old"
+
+    asyncio.run(run())
+
+
 def test_after_a_stop_the_next_request_can_act(monkeypatch: pytest.MonkeyPatch) -> None:
     async def run() -> None:
         async with browsing(monkeypatch) as (base, page, gateway, start):
@@ -149,7 +211,7 @@ def test_a_goto_that_timed_out_is_a_failed_step(
     async def run() -> None:
         async with browsing(monkeypatch) as (base, page, _, start):
             monkeypatch.setattr(Page, "goto", quick)
-            task = start(f"goto {base}/hung", f"goto {base}/other")
+            task = start(f"goto {base}/hung", f"note hung\ngoto {base}/other")
             await asyncio.wait_for(task, timeout=5)
             assert page.url == f"{base}/other"
 
@@ -179,7 +241,7 @@ def test_a_hung_link_leaves_the_old_page_usable(
     async def run() -> None:
         async with browsing(monkeypatch) as (base, page, _, start):
             monkeypatch.setattr(Page, "screenshot", quick)
-            task = start("click 100 100 Next", f"goto {base}/other")
+            task = start("click 100 100 Next", f"note hung\ngoto {base}/other")
             await asyncio.wait_for(task, timeout=10)
             assert page.url == f"{base}/other"
             # A form may have reached the site all the same, so the model must not take it for a click that missed.

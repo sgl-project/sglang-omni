@@ -350,6 +350,40 @@ def test_non_streaming_batch_isolates_invalid_payload() -> None:
     assert [item.shape for item in codec.inference.inputs] == [(2, 16, 3)]
 
 
+def test_non_streaming_batch_skips_row_aborted_during_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request cancelled while validating a later row must not reach AudioVAE."""
+    codec = make_codec()
+    scheduler = DotsTTSStreamingVocoder(codec, optimize=False)
+    validate = scheduler.validate_non_streaming_payload
+
+    def validate_and_abort(item: StagePayload) -> None:
+        validate(item)
+        if item.request_id == "last":
+            scheduler.abort("cancelled")
+        else:
+            pass
+
+    monkeypatch.setattr(scheduler, "validate_non_streaming_payload", validate_and_abort)
+    scheduler.handle_new_request_batch(
+        [
+            IncomingMessage("first", "new_request", payload("first", 16, 1)),
+            IncomingMessage("cancelled", "new_request", payload("cancelled", 16, 2)),
+            IncomingMessage("last", "new_request", payload("last", 16, 3)),
+        ]
+    )
+
+    [decoded] = codec.inference.inputs
+    assert decoded[:, 0, 0].tolist() == [1, 3]
+    for request_id, value in [("first", 1), ("last", 3)]:
+        result = scheduler.outbox.get_nowait()
+        assert result.request_id == request_id
+        expected = np.full(32, value, np.float32).tobytes()
+        assert result.data.data["audio_waveform"] == expected
+    assert scheduler.outbox.empty()
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [

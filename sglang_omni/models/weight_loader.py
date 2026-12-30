@@ -299,6 +299,13 @@ def load_module(
     return module
 
 
+def quantize_weight_int8(weight: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Symmetric INT8 rows of a [output, input] weight, and the [output, 1] scale that restores them."""
+    weight = weight.float()
+    scale = weight.abs().amax(dim=1, keepdim=True).clamp_min(1e-12) / 127
+    return (weight / scale).round().to(torch.int8), scale
+
+
 # picked from sglang.srt.model_loader.weight_utils.py
 def default_weight_loader(param: torch.Tensor, loaded_weight: torch.Tensor) -> None:
     """Default weight loader."""

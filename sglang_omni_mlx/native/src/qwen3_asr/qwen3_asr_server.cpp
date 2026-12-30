@@ -11,6 +11,7 @@
 #include <string>
 
 #include "common/asr_service.h"
+#include "mlx/config.h"
 #include "qwen3_asr/realtime.h"
 #include "silero_vad/vad_service.h"
 #include "sortformer/sortformer_service.h"
@@ -27,7 +28,7 @@ public:
                 const omni_common::DraftOptions &draft)
       : transcriber_(model_directory, draft), realtime_(realtime) {
     mlx::core::set_cache_limit(asr_service::kDecodeBufferCacheLimitBytes);
-#if defined(_WIN32)
+#if !defined(__APPLE__)
     // Note (Jiaxin Deng): MLX's CUDA backend compiles kernels on first use;
     // done at load, a first dictation does not wait about a minute for them.
     transcriber_.WarmKernels();
@@ -224,7 +225,7 @@ public:
     // Note (Jiaxin Deng): freed MLX buffers go back to the system, so an idle
     // server holds only the model.
     mlx::core::set_cache_limit(0);
-#if defined(_WIN32)
+#if !defined(__APPLE__)
     // Note (Jiaxin Deng): as Qwen3-ASR's WarmKernels; a cold first VAD call
     // otherwise takes 16 s of NVRTC.
     const std::vector<float> second(omni_common::kSampleRate);
@@ -285,6 +286,7 @@ int main(int argc, char **argv) {
   double max_segment_seconds = 30.0;
   long long cache_limit_mb = -1;
   int max_batch = 1;
+  std::string keep_weights_resident = "off";
   omni_common::DraftOptions draft;
   draft.policy = omni_common::DraftPolicy::kAdaptive;
   asr_service::ServedKind qwen3_asr;
@@ -305,6 +307,8 @@ int main(int argc, char **argv) {
        [&](const std::string &value) { cache_limit_mb = std::stoll(value); }},
       {"--max-batch",
        [&](const std::string &value) { max_batch = std::stoi(value); }},
+      {"--keep-weights-resident",
+       [&](const std::string &value) { keep_weights_resident = value; }},
   });
   qwen3_asr.check_flags = [&]() {
     const double max_segment_samples =
@@ -322,6 +326,9 @@ int main(int argc, char **argv) {
           "--cache-limit-mb must be 0 to 1073741824, or -1 for MLX's limit");
     } else if (max_batch < 1) {
       throw std::invalid_argument("--max-batch must be at least 1");
+    } else if (keep_weights_resident != "on" &&
+               keep_weights_resident != "off") {
+      throw std::invalid_argument("--keep-weights-resident must be on or off");
     } else {
     }
     draft.Check();
@@ -329,6 +336,14 @@ int main(int argc, char **argv) {
   qwen3_asr.max_batch = [&]() { return max_batch; };
   qwen3_asr.batch_runner = qwen3_asr::BatchableTranscriptionRunner();
   qwen3_asr.load = [&](const std::filesystem::path &model_directory) {
+#if defined(__APPLE__)
+    // note (Jiaxuan Huang): macOS lets wired weights go once the GPU is idle
+    // unless they are asked for again; MLX reads this when it opens the GPU.
+    if (keep_weights_resident == "on") {
+      mlx::core::config::update("MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS", 500);
+    } else {
+    }
+#endif
     auto model = std::make_unique<Qwen3ASRModel>(
         model_directory,
         qwen3_asr::MakeRealtimeSettings(decode_interval_ms, first_decode_ms,
@@ -344,6 +359,19 @@ int main(int argc, char **argv) {
       mlx::core::set_cache_limit(static_cast<size_t>(cache_limit_mb) << 20);
     } else {
     }
+#if defined(__APPLE__)
+    // note (Jiaxuan Huang): on a Mac short of memory macOS swaps the weights
+    // out within seconds of a request, and the next one waits for them. They
+    // stay in memory until the process ends, which Voxt does when it is idle.
+    // The buffers loading left in the cache go first, or they would take up
+    // part of a limit that has room for the weights only.
+    if (keep_weights_resident == "on") {
+      mlx::core::synchronize();
+      mlx::core::clear_cache();
+      mlx::core::set_wired_limit(mlx::core::get_active_memory());
+    } else {
+    }
+#endif
     return model;
   };
   // Note (khazic): Voxt passes the realtime flags to every kind.

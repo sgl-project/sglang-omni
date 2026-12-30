@@ -102,11 +102,11 @@ func TestLongTranslationCard(t *testing.T) {
 		t.Error("the source does not fold")
 	}
 
-	// Short: as compact as ever, no line about a source of one line.
+	// Short: the answer keeps the preview's width, with no source line.
 	a.closeAnswer()
 	snap(a, session.Snapshot{ID: "t2", Kind: store.KindTranslate, State: session.Recording})
 	snap(a, session.Snapshot{ID: "t2", Kind: store.KindTranslate, State: session.Done, Card: true, Selection: "你好", TargetLanguage: "en", Result: "Hello."})
-	if card := a.cachedCard(); a.ov.w != layout.AnswerW || card.SourceLine != "" || card.Long {
+	if card := a.cachedCard(); a.ov.w != cardWidthForTest(a, &card) || card.SourceLine != "" || card.Long {
 		t.Errorf("a short one: %d wide, %q", a.ov.w, card.SourceLine)
 	}
 }

@@ -38,7 +38,7 @@
     "card": {
       "id": "session-problem",
       "kind": "rewrite",
-      "title": "Ask",
+      "title": "Rewrite",
       "target_name": "Slack",
       "thinking": {},
       "follow_tooltip": "Ask about this R",
@@ -143,7 +143,8 @@
       "radius": 16,
       "margin": 96,
       "show_time": false,
-      "live_lines": false
+      "live_lines": false,
+      "reading_font": "Charter, Songti SC"
     }
   }
 }

@@ -9,12 +9,12 @@
       {
         "id": "models",
         "title": "Models",
-        "english": "Speech models AI services download delete install recognition"
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
         "title": "General",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -58,13 +58,13 @@
       },
       {
         "id": "language-models",
-        "title": "AI services",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
         "title": "Transcribe",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -73,8 +73,8 @@
       },
       {
         "id": "rewrite",
-        "title": "Ask",
-        "english": "Ask rewrite shortcut review before inserting instructions rules test"
+        "title": "Rewrite",
+        "english": "Rewrite shortcut review before inserting instructions rules test"
       },
       {
         "id": "meetings",
@@ -83,8 +83,8 @@
       },
       {
         "id": "tasks",
-        "title": "Tasks",
-        "english": "Tasks model folder backup capsule agent"
+        "title": "Vocode",
+        "english": "Vocode model folder backup capsule agent"
       },
       {
         "id": "how-it-works",
@@ -127,7 +127,7 @@
           {
             "id": "mouseMiddle",
             "title": "Middle mouse + fn ⇧",
-            "about": "Middle mouse + fn ⇧: click the wheel to transcribe, fn ⌃ to ask. Mouse shortcuts need Accessibility."
+            "about": "Middle mouse + fn ⇧: click the wheel to transcribe, fn ⌃ to rewrite. Mouse shortcuts need Accessibility."
           },
           {
             "id": "",
@@ -222,7 +222,7 @@
           "feature": "rewrite",
           "index": 0,
           "while_recording": false,
-          "title": "Ask",
+          "title": "Rewrite",
           "icon": "rewrite",
           "key_text": "A",
           "trigger_text": "Tap",
@@ -230,12 +230,12 @@
           "triggers": true,
           "key": {
             "id": "rewrite/0",
-            "label": "Ask",
+            "label": "Rewrite",
             "text": "A"
           },
           "second": {
             "id": "rewrite/0/second",
-            "label": "Shortcut 1: Ask",
+            "label": "Shortcut 1: Rewrite",
             "text": "A"
           },
           "has_shortcut": true,
@@ -294,19 +294,19 @@
           "feature": "task",
           "index": 0,
           "while_recording": false,
-          "title": "Speak a task",
+          "title": "Vocode",
           "icon": "transcribe",
           "key_text": "Not set",
           "trigger_text": "",
           "trigger": 0,
           "key": {
             "id": "task/0",
-            "label": "Speak a task",
+            "label": "Vocode",
             "text": "Not set"
           },
           "second": {
             "id": "task/0/second",
-            "label": "Shortcut 1: Speak a task",
+            "label": "Shortcut 1: Vocode",
             "text": "Not set"
           },
           "has_shortcut": false,
@@ -367,7 +367,7 @@
       "added": {
         "rewrite": {
           "id": "rewrite/1/new",
-          "label": "Ask",
+          "label": "Rewrite",
           "text": ""
         },
         "transcribe": {
