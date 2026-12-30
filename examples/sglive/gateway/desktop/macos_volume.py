@@ -170,28 +170,6 @@ def write_mute(
         raise RuntimeError(f"Could not set macOS system mute (OSStatus {status})")
 
 
-def read_settings() -> tuple[int, bool]:
-    """Read the default macOS output volume percentage and mute state."""
-    library = load_coreaudio()
-    device = default_output_device(library)
-    volume_prop = address(
-        K_AUDIO_HARDWARE_SERVICE_PROPERTY_VIRTUAL_MAIN_VOLUME,
-        K_AUDIO_OBJECT_PROPERTY_SCOPE_OUTPUT,
-    )
-    mute_prop = address(
-        K_AUDIO_DEVICE_PROPERTY_MUTE,
-        K_AUDIO_OBJECT_PROPERTY_SCOPE_OUTPUT,
-    )
-    if not library.AudioObjectHasProperty(device, ctypes.byref(volume_prop)):
-        raise RuntimeError("The default macOS output device does not expose volume")
-    if not library.AudioObjectHasProperty(device, ctypes.byref(mute_prop)):
-        raise RuntimeError("The default macOS output device does not expose mute")
-    return (
-        round(read_scalar(library, device, volume_prop) * 100),
-        read_mute(library, device, mute_prop),
-    )
-
-
 def set_muted(muted: bool) -> bool:
     """Set the default macOS output mute state and return its readback."""
     library = load_coreaudio()

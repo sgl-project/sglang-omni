@@ -16,6 +16,8 @@ import queue
 import threading
 import time
 import types
+import weakref
+from collections.abc import Iterator
 from concurrent.futures import Future
 from unittest import mock
 
@@ -34,7 +36,7 @@ from sglang.srt.managers.scheduler_components.request_list import (
 )
 from sglang.srt.managers.scheduler_components.state_check import FailureReporter
 
-from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.model_runner.base import ModelRunner, PendingStep
 from sglang_omni.model_runner.sglang_execution import SGLangExecutionBridge
 from sglang_omni.models.fishaudio_s2_pro.engine_builder import FishS2ProEngineBuilder
 from sglang_omni.scheduling import omni_scheduler
@@ -1205,6 +1207,42 @@ def scaffold_async_loop(*, async_pending=None):
     return s
 
 
+def test_resolved_steps_are_released_before_the_next_launch_or_idle() -> None:
+    """Resolved decode steps and their request payloads stayed alive while the scheduler waited for work."""
+    scheduler = scaffold_async_loop()
+    runner = StubRunner()
+    steps: list[weakref.ReferenceType[PendingStep]] = []
+    outputs: list[weakref.ReferenceType[SchedulerOutput]] = []
+
+    def launch(batch: FakeBatch) -> tuple[SchedulerOutput, PendingStep]:
+        output = make_sched_output(len(batch.reqs))
+        step = runner.execute_launch(output)
+        assert step is not None
+        steps.append(weakref.ref(step))
+        outputs.append(weakref.ref(output))
+        return output, step
+
+    def batches() -> Iterator[FakeBatch | None]:
+        yield FakeBatch(2)
+        yield FakeBatch(2)
+        assert steps[0]() is None and outputs[0]() is None
+        assert steps[1]() is scheduler.async_pending.device_step
+        yield None
+
+    def idle() -> None:
+        assert runner.resolve_calls == 2
+        assert steps[1]() is None and outputs[1]() is None
+        scheduler.running = False
+
+    scheduler.model_runner = runner
+    scheduler.stream_output_builder = None
+    scheduler.run_batch_launch = launch
+    scheduler.process_batch_result = lambda batch, result: None
+    scheduler.get_next_batch_to_run = batches().__next__
+    scheduler.sleep_during_idle = idle
+    scheduler.event_loop_async_decode()
+
+
 def test_a_small_beam_batch_launches_behind_the_pending_step():
     """Draining first could finish a row of the prepared batch, and a batch with beam member rows cannot drop one."""
     greedy = DFReq("greedy")
@@ -1925,6 +1963,7 @@ def test_the_prediction_follows_the_retract_test_gate(
 def test_async_prefill_rejects_partial_or_special_batches(unsupported_state):
     scheduler = object.__new__(OmniScheduler)
     scheduler.async_prefill = True
+    scheduler.mixed_prefill_decode = False
     scheduler.session_bridge = None
     scheduler.chunked_reqs = chunked_request_list()
     batch = types.SimpleNamespace(
@@ -1938,6 +1977,28 @@ def test_async_prefill_rejects_partial_or_special_batches(unsupported_state):
     assert scheduler.is_async_prefill_batch(batch)
     setattr(batch, unsupported_state, True)
     assert not scheduler.is_async_prefill_batch(batch)
+
+
+@pytest.mark.parametrize("has_chunked_request", [False, True])
+def test_async_prefill_carries_running_rows_only_with_whole_prompts(
+    has_chunked_request: bool,
+) -> None:
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.async_prefill = True
+    scheduler.mixed_prefill_decode = True
+    scheduler.session_bridge = None
+    scheduler.chunked_reqs = chunked_request_list()
+    request = types.SimpleNamespace(beam_group=None)
+    batch = types.SimpleNamespace(
+        forward_mode=types.SimpleNamespace(is_extend=lambda: True),
+        chunked_req=request if has_chunked_request else None,
+        decoding_reqs=[request],
+        is_prefill_only=False,
+        return_logprob=False,
+        reqs=[request, request],
+    )
+
+    assert scheduler.is_async_prefill_batch(batch) is not has_chunked_request
 
 
 def test_async_prefill_runs_a_beam_leader_synchronously():

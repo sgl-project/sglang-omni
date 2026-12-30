@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import json
 import sys
+import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -16,6 +17,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
+from gateway.executor.browser import height_above_page
 from gateway.executor.options import CLIENT, CONTEXT, DESKTOP, MACOS
 from gateway.executor.tabs import Tabs
 from gateway.native_client import NativeDesktopClient
@@ -23,6 +25,7 @@ from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
 from gateway.session.front import valid_request_id
 from gateway.session.gateway import Gateway, ModelClient
 from gateway.session.options import ASR_URL, FRONT_WS, ROOT, VOCABULARY
+from gateway.session.phrases import is_stop
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
@@ -120,6 +123,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     started = False
     try:
         warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
+        # A daemon, because SGLive must be able to quit during the download.
+        threading.Thread(target=gateway.speakers.load, daemon=True).start()
         if CLIENT:
             gateway.tabs = Tabs([ClientScreen(gateway.broadcast)])
         elif DESKTOP:
@@ -182,23 +187,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             playwright = await async_playwright().start()
             # The gateway's own Chromium: nothing of the user's own browser or desktop is reachable.
             # Note (Jiaxin Deng): --cdp-port lets a demo recorder attach to this same page to capture it; off by default.
-            debug = (
+            arguments = (
                 [f"--remote-debugging-port={settings.cdp_port}"]
                 if settings.cdp_port
                 else []
             )
+            if HEADED:
+                # Note (Jiaxin Deng): Playwright captures at scale 1. On a screen with another scale the visible page
+                # is redrawn at that size for each screenshot, which flashes several times a second.
+                arguments.append("--force-device-scale-factor=1")
+            else:
+                pass
             if BROWSER_PROFILE:
                 # Playwright's headless shell does not find the sign-ins that --headed saved on macOS, so both use the full browser.
                 context = await playwright.chromium.launch_persistent_context(
                     BROWSER_PROFILE,
                     channel="chromium",
                     headless=not HEADED,
-                    args=debug,
+                    args=arguments,
                     **CONTEXT,
                 )
             else:
                 browser = await playwright.chromium.launch(
-                    headless=not HEADED, args=debug
+                    headless=not HEADED, args=arguments
                 )
                 context = await browser.new_context(**CONTEXT)
             # A browser with a profile opens with a blank tab.
@@ -224,6 +235,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     gateway.start_bar()
                 except OSError as exc:
                     print(f"Optional status bar unavailable: {exc}", file=sys.stderr)
+                if sys.platform == "darwin" and gateway.bar is not None:
+                    gateway.page_top = await height_above_page(pages[0])
+                else:
+                    pass
             frames = asyncio.create_task(gateway.frame_loop())
         started = True
         yield
@@ -318,7 +333,7 @@ async def client_socket(socket: WebSocket) -> None:
         await socket.accept()
         await socket.close(code=DUPLICATE_PAGE)
         return
-    gateway.desktop_connected = DESKTOP
+    gateway.desktop_connected = DESKTOP or gateway.desktop_connected
     sender = None
     try:
         await socket.accept()
@@ -333,6 +348,19 @@ async def client_socket(socket: WebSocket) -> None:
         if not DESKTOP:
             sender = BrowserSender(socket)
             gateway.browser_senders[socket] = sender
+            if gateway.dictating:
+                state = {"type": "dictation", "on": True}
+                if gateway.dictation_turn is not None:
+                    state["dictation_turn"] = gateway.dictation_turn.generation
+                sender.enqueue("dictation", json.dumps(state))
+            if (
+                gateway.task
+                and not gateway.task.done()
+                and gateway.task_event is not None
+            ):
+                sender.enqueue("task", json.dumps(gateway.task_event))
+            else:
+                pass
         if DESKTOP:
             gateway.desktop_ending = False
             gateway.composing = False
@@ -351,22 +379,40 @@ async def client_socket(socket: WebSocket) -> None:
             await gateway.broadcast(
                 {"type": "mic_state", "active": False, "pending": False}
             )
+        else:
+            # A script sends no Origin, and has no microphone to open.
+            if socket.headers.get("origin") is not None and local_client(socket):
+                gateway.local_pages.append(socket)
+            else:
+                pass
+            if gateway.bar_is_available():
+                gateway.connect_browser_bar()
+            else:
+                pass
         gateway.start_front()
         while True:
             message = await socket.receive()
             if (
                 message["type"] == "websocket.disconnect"
-                or (DESKTOP and gateway.desktop_ending)
+                or gateway.desktop_ending
                 or (sender is not None and sender.closed)
             ):
                 break
             elif message.get("bytes") is not None:
-                await gateway.on_mic(message["bytes"])
+                if socket in gateway.refused_microphones or (
+                    gateway.microphone_page is not None
+                    and gateway.microphone_page is not socket
+                ):
+                    continue
+                else:
+                    await gateway.on_mic(message["bytes"])
             else:
                 event = json.loads(message["text"])
                 received = time.perf_counter()
                 if event["type"] == "mic_state":
-                    await gateway.receive_mic_state(event)
+                    await gateway.receive_mic_state(
+                        event, page=None if DESKTOP else socket
+                    )
                 elif event["type"] == "stop":
                     await gateway.stop("button", received)
                 elif (
@@ -388,14 +434,35 @@ async def client_socket(socket: WebSocket) -> None:
                         gateway.tabs.page.app = str(event.get("app") or "")[
                             :MAX_APP_CHARACTERS
                         ]
-                    if await gateway.open_conversation(
+                    text = event["text"]
+                    # A reply belongs to the question's conversation, even if the page has no conversation id.
+                    target = event.get("question_id") if sender is not None else None
+                    if target is not None and is_stop(text):
+                        target = None
+                    if target:
+                        accepted = await gateway.answer_question(target, text)
+                    elif target == 0 and gateway.current_question_id() is not None:
+                        accepted = False
+                    elif await gateway.open_conversation(
                         valid_request_id(event.get("conversation")), client=socket
                     ):
-                        gateway.start_text(event["text"], received, event.get("id"))
-                    elif request := valid_request_id(event.get("id")):
-                        await gateway.broadcast({"type": "ended", "request": request})
+                        # A question can also appear while we switch conversations.
+                        accepted = (
+                            target is None or gateway.current_question_id() is None
+                        )
+                        if accepted:
+                            gateway.start_text(text, received, event.get("id"))
                     else:
-                        pass
+                        if request := valid_request_id(event.get("id")):
+                            await gateway.broadcast(
+                                {"type": "ended", "request": request}
+                            )
+                        continue
+                    if not accepted:
+                        notice = {"type": "question_changed", "text": text}
+                        writable = sender.enqueue(notice["type"], json.dumps(notice))
+                        if writable is not None:
+                            await writable.wait()
                 elif event["type"] == "composing":
                     if event.get("on") is True:
                         gateway.composing_clients.add(socket)
@@ -435,6 +502,19 @@ async def client_socket(socket: WebSocket) -> None:
         gateway.clients.discard(socket)
         gateway.without_frames.discard(socket)
         gateway.browser_senders.pop(socket, None)
+        if socket in gateway.local_pages:
+            gateway.local_pages.remove(socket)
+        else:
+            pass
+        gateway.refused_microphones.discard(socket)
+        if gateway.microphone_page is socket:
+            gateway.microphone_page = None
+            if gateway.clients:
+                await gateway.receive_mic_state({"active": False})
+            else:
+                pass
+        else:
+            pass
         if sender is not None:
             sender.closed = True
             sender.writable.set()
@@ -473,17 +553,15 @@ async def client_socket(socket: WebSocket) -> None:
                 gateway.tabs.page.ready = False
             gateway.desktop_connected = gateway.desktop_ending = False
         elif not gateway.clients:
+            gateway.disconnect_browser_bar()
             gateway.preroll.clear()
             # Finished speech still being transcribed or routed could be a stop, so a running task must not go on without it.
-            unresolved_speech = (
-                gateway.pending
-                and (gateway.pending_text is None or gateway.checking_stop)
-                and not gateway.speech
-            )
+            unresolved_speech = gateway.has_undecided_words()
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
             gateway.forget_conversations()
             # Nor may its speech still being transcribed be carried into the next client's first utterance.
-            gateway.carried = gateway.pending_audio = b""
+            gateway.pending_audio = b""
+            gateway.drop_heard()
             needs_stop = (
                 gateway.dictating
                 or gateway.pending_question is not None

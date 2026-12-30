@@ -118,8 +118,10 @@
   "Meeting in progress": "会议进行中",
   "Filter": "筛选",
   "Control this Mac with your voice": "用语音操作这台 Mac",
+  "Control this PC with your voice": "用语音操作这台电脑",
   "Not settled yet. They may change or go away": "还没定型，之后可能会改或去掉",
   "Each feature: one model hears, one model polishes": "每个功能：一个模型听，一个模型整理",
   "Speak a task, and it works in a folder on your PC": "说出任务，它在电脑的文件夹里完成",
-  "Speak a task, and it works in a folder on your Mac": "说出任务，它在 Mac 的文件夹里完成"
+  "Speak a task, and it works in a folder on your Mac": "说出任务，它在 Mac 的文件夹里完成",
+  "Could not create the tray icon: %v": "无法创建托盘图标：%v"
 }

@@ -134,6 +134,11 @@
           "id": "go/language-models",
           "group": "设置",
           "title": "LLM"
+        },
+        {
+          "id": "go/settings/tasks",
+          "group": "设置",
+          "title": "Vocode"
         }
       ]
     },

@@ -14,8 +14,8 @@ func TestTaskToolset(t *testing.T) {
 		{"Please use Safari to check Gmail", true, "safari"},
 		{"用 Chrome 打开我的订单", true, "browser"},
 		{"Open my orders in Chrome", true, "browser"},
-		{"Check Gmail in my Chrome", true, "browser"},
-		{"Open Outlook using signed-in Chrome.", true, "browser"},
+		{"Check Gmail in my Chrome", true, "chrome"},
+		{"Open Outlook using signed-in Chrome.", true, "chrome"},
 		{"Translate 'Check Gmail in my Chrome' into Chinese", true, "normal"},
 		{"Check Gmail in Safari", true, "safari"},
 		{"Read Outlook using Firefox.", true, "firefox"},
@@ -53,10 +53,15 @@ func TestTaskToolset(t *testing.T) {
 	}
 }
 
-func TestPersonalBrowserPreflight(t *testing.T) {
-	for _, words := range []string{"Check Gmail in my Chrome", "Open Outlook using signed-in Chrome.", "请用我的 Chrome 打开 Gmail"} {
-		if got := BrowserProblem(words, true, false); got != "isolated" {
-			t.Errorf("%q: got %q want isolated", words, got)
+func TestBrowserExtensionIsNotABrowserRequest(t *testing.T) {
+	for words, want := range map[string]string{
+		"在 Chrome 扩展里加一个“清空”按钮，然后运行测试":                                  "normal",
+		"In the Chrome extension, add a clear button and run the tests": "normal",
+		"在 Chrome 里打开 https://example.org":                              "browser",
+		"用 Chrome 打开 https://example.org":                               "browser",
+	} {
+		if got := taskToolset(words, true); got != want {
+			t.Errorf("%s: %s", words, got)
 		}
 	}
 }

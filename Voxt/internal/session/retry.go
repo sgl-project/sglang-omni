@@ -136,6 +136,16 @@ func (r *run) retryScene(e store.Entry) {
 	r.setScene(match, false)
 }
 
+// cleanDictation is a finished dictation's clean-up: by the first model that
+// answers, with the snippets in place.
+func (r *run) cleanDictation(text string) (string, error) {
+	cleaned, _, err := r.cleanUp(text, nil)
+	for r.useFallback(err) && r.swapFallback(err) {
+		cleaned, _, err = r.cleanUp(text, nil)
+	}
+	return r.expandSnippets(text, cleaned), err
+}
+
 // retry is Retry's work: e with its new texts, models and times, or the
 // first error (e as far as it got).
 func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, error) {
@@ -208,11 +218,7 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 	llmStart := r.now()
 	var llmErr error
 	if e.Kind == store.KindTranscribe {
-		e.Result, _, llmErr = r.cleanUp(text, nil)
-		for r.useFallback(llmErr) && r.swapFallback(llmErr) {
-			e.Result, _, llmErr = r.cleanUp(text, nil)
-		}
-		e.Result = r.expandSnippets(text, e.Result)
+		e.Result, llmErr = r.cleanDictation(text)
 		if llmErr != nil {
 			// As a session: the text as recognised, with the warning.
 			e.LLMMS = r.now().Sub(llmStart).Milliseconds()

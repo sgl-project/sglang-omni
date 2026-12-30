@@ -11,7 +11,7 @@ from enum import Enum, auto
 from functools import cached_property
 from math import ceil, floor
 
-from gateway.executor.options import STYLE
+from gateway.executor.options import DESKTOP, STYLE
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 REPEATED_BATCHES = 3
@@ -387,6 +387,27 @@ def history_parts(line: str) -> tuple[str, str]:
     return action, feedback
 
 
+def left_line(before: bytes, after: bytes, strokes: list) -> bool:
+    """Whether the screen changed where the pen went, and not mostly elsewhere, as when a selection tool drags a shape."""
+    old, new = (Image.open(io.BytesIO(data)).convert("RGB") for data in (before, after))
+    if old.size != new.size:
+        return True
+    else:
+        # A red line on a green board is as bright as the board.
+        red, green, blue = ImageChops.difference(old, new).split()
+        strongest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        changed = strongest.filter(ImageFilter.MaxFilter(5))
+        right, bottom = new.width - 1, new.height - 1
+        levels = [
+            changed.getpixel((min(int(x), right), min(int(y), bottom)))
+            for stroke in strokes
+            for x, y in stroke
+        ]
+        # Note (Jiaxin Deng): on Excalidraw and tldraw a pen changed 65% of the points or more. A dragged outline changed up
+        # to 21%; a dragged filled shape can change more and is then taken for a line.
+        return sum(level >= 10 for level in levels) >= len(levels) / 4
+
+
 def no_effect(
     sample: ScreenSample,
     previous: ScreenSample | None,
@@ -401,6 +422,7 @@ def no_effect(
         and history
         and not history_parts(history[-1])[1]
         and not history[-1].startswith("SKIPPED")
+        and not (DESKTOP and history[-1].startswith("annotate "))
         and looks_same(sample, previous)
     ):
         return ""

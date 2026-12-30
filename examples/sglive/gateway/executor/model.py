@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing, asynccontextmanager, suppress
 from itertools import groupby
 
@@ -27,10 +27,19 @@ from gateway.executor.actions import (
     parse_tool_call,
 )
 from gateway.executor.click_review import ClickReview
-from gateway.executor.options import CHECKS, CLIENT, DESKTOP, NOTES, STYLE, dump
+from gateway.executor.options import (
+    ANNOTATE,
+    CHECKS,
+    CLIENT,
+    DESKTOP,
+    NOTES,
+    STYLE,
+    dump,
+)
 from gateway.executor.page_scripts import OFFERS_JS
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
+    DESKTOP_ANNOTATE_RULE,
     DRAW_LINE_HELP,
     DRAW_PROMPT,
     GRID_COORDS,
@@ -176,6 +185,8 @@ def pixel_to_grid(value: int, span: int) -> int:
         return round(value * 1000 / span)
 
 
+MAX_DRAWING_CHARS = 12000
+STROKE_START = re.compile(r"(?=M)")
 SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
 
 
@@ -183,6 +194,27 @@ class RejectedLine(str):
     """A history entry for a command the parser rejected before dispatch."""
 
     malformed_click: str = ""
+
+
+def path_in(reply: str) -> str:
+    # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
+    reply = ActionText().feed(reply)
+    return " ".join(SVG_PATH.findall(after_thinking(reply)) or SVG_PATH.findall(reply))
+
+
+def is_on_its_own_line(reply: str) -> bool:
+    """Whether the path starts a line, as in an answer, and is not a trial within a sentence of the thinking."""
+    reply = after_thinking(ActionText().feed(reply))
+    path = SVG_PATH.search(reply)
+    return path is not None and not reply[: path.start()].rpartition("\n")[2].strip(
+        " `"
+    )
+
+
+def unsent(strokes: list[str], sent: list[str]) -> list[str]:
+    """The strokes to draw next: all of them if the ones already sent turned out to be thinking and not the answer."""
+    is_answer = strokes[: len(sent)] == sent
+    return strokes[len(sent) :] if is_answer else strokes
 
 
 class BrokenReply(ValueError):
@@ -254,6 +286,14 @@ def missing_rows(rows: list[str], *, answering: bool = False) -> list[str]:
     return missing
 
 
+def newest_rows(earlier: list[str], rows: list[str]) -> list[str]:
+    """The rows of a check, with those of an earlier reply that this one does not repeat."""
+    asked = {row.partition("|")[0].strip(" -") for row in rows}
+    return [
+        row for row in earlier if row.partition("|")[0].strip(" -") not in asked
+    ] + rows
+
+
 def progress_report(rows: list[str], held: str = "") -> str:
     """What the user is told when a check cannot finish the request."""
     missing = missing_rows(rows)
@@ -276,6 +316,9 @@ def progress_report(rows: list[str], held: str = "") -> str:
 
 class ModelCalls:
     """The part of the executor that talks to the model."""
+
+    later_strokes: AsyncGenerator[str, None] | None = None
+    before_drawing = b""
 
     lost_reply: Exception | None = None
     last_reply: str = ""
@@ -365,6 +408,10 @@ class ModelCalls:
     def line_system_prompt(self) -> str:
         prompt = SYSTEM_PROMPT.replace("\nselect X", f"\n{self.draw_help}select X", 1)
         prompt += self.hold_help
+        if ANNOTATE:
+            prompt += DESKTOP_ANNOTATE_RULE
+        else:
+            pass
         if not self.pixel_coordinates:
             return prompt
         elif model_profile(self.model).anthropic_api:
@@ -773,6 +820,12 @@ class ModelCalls:
                         if (
                             part
                             and len(part[0]) >= TEXT_PART_CHARS
+                            # note (shichangs): A number field hides a trailing decimal point until the next digit arrives.
+                            and not (
+                                part[0].endswith(".")
+                                and part[0][-2].isdecimal()
+                                and text[part.end()].isdecimal()
+                            )
                             and len(part[0].rpartition("\n")[2]) > part[0].count("\n")
                         ):
                             if (
@@ -1195,23 +1248,74 @@ class ModelCalls:
                     yield content
 
     async def drawing_path(
-        self, client: httpx.AsyncClient, task: str, what: str
+        self,
+        client: httpx.AsyncClient,
+        task: str,
+        what: str,
+        middle: tuple[float, float],
     ) -> str:
-        """Asks for a drawing as an SVG path, on the screen as it is now; empty when the reply has no complete one."""
-        image = data_url(await self.screenshot())
+        """Asks for a drawing as an SVG path, on the screen as it is now, and returns its first strokes as soon as they are written; later_strokes has the rest. Empty when the reply has no complete path."""
+        await self.drop_drawing()
+        self.before_drawing = await self.screenshot()
+        image = data_url(self.before_drawing)
         text = f"Request: {self.clarified_task(task)}\nDraw: {what}"
-        reply = ""
-        async with aclosing(
-            self.deltas(client, image, text, DRAW_PROMPT, max_tokens=1000)
-        ) as deltas:
-            async for delta in deltas:
-                reply += delta
-        if self.cut_off or self.has_refused:
-            return ""
-        # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
-        reply = ActionText().feed(reply)
-        answer = after_thinking(reply)
-        return " ".join(SVG_PATH.findall(answer) or SVG_PATH.findall(reply))
+        x, y = map(round, middle)
+        if 0 <= x <= self.image_size[0] and 0 <= y <= self.image_size[1]:
+            text += f"\nMiddle of the drawing area: ({x}, {y})"
+        else:
+            pass
+        self.later_strokes = self.strokes(client, image, text)
+        return await anext(self.later_strokes, "")
+
+    @asynccontextmanager
+    async def drawing(self) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await self.drop_drawing()
+
+    async def drop_drawing(self) -> None:
+        if self.later_strokes is not None:
+            strokes, self.later_strokes = self.later_strokes, None
+            await strokes.aclose()
+
+    async def strokes(
+        self, client: httpx.AsyncClient, image: str, text: str
+    ) -> AsyncGenerator[str, None]:
+        """The path in parts that each start with M, a part as soon as the model has begun the next."""
+        reply, sent = "", []
+        try:
+            async with aclosing(
+                self.deltas(client, image, text, DRAW_PROMPT, max_tokens=1000)
+            ) as deltas:
+                async for delta in deltas:
+                    reply += delta
+                    # Note (Jiaxin Deng): thinking sent as text has trial paths in it, so only a reply known to be without it is drawn early.
+                    if (
+                        "M" in delta
+                        and (self.reasoning == "none" or self.last_reasoning)
+                        and is_on_its_own_line(reply)
+                    ):
+                        written = STROKE_START.split(path_in(reply))[1:-1]
+                        if rest := unsent(written, sent):
+                            yield " ".join(rest)
+                            sent = written
+                    # Note (Jiaxin Deng): some servers ignore max_tokens, and a model that repeats itself then writes for a minute.
+                    if (
+                        len(reply) > MAX_DRAWING_CHARS
+                        and len(path_in(reply)) > MAX_DRAWING_CHARS
+                    ):
+                        self.cut_off = True
+                        break
+        except (httpx.HTTPError, anthropic.APIError, BrokenReply, FilteredReply):
+            if not sent:
+                raise
+            else:
+                # Part of the drawing is on the page, so this is a drawing to finish and not a request to repeat.
+                self.cut_off = True
+        if not (self.cut_off or self.has_refused):
+            if rest := unsent(STROKE_START.split(path_in(reply))[1:], sent):
+                yield " ".join(rest)
 
     def read_chunk(self, raw: str) -> list[str]:
         payload = sse_payload(raw)
