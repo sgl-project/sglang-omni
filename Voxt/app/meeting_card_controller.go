@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -197,11 +196,6 @@ func (a *app) callAppName() string {
 	return ""
 }
 
-// meetingWritesSummary: a summary comes after the meeting.
-func (a *app) meetingWritesSummary() bool {
-	return !a.prefs.Features.Meeting.NoAutoSummary && len(a.installed(local.LLM)) > 0
-}
-
 // afterMeeting shows the end of the meeting s on the card: its summary being
 // written, then where it is.
 func (a *app) afterMeeting(s meeting.Snapshot) {
@@ -210,10 +204,9 @@ func (a *app) afterMeeting(s meeting.Snapshot) {
 	}
 	a.savedNotice = s.ID
 	s.State = meeting.StateDone
+	// Saved only once the final pass is done (followAfterMeeting): the
+	// recording is still being transcribed again until then.
 	a.meetOvAfter = meetingAfter{snap: s, seq: a.meetOvAfter.seq + 1}
-	if !a.meetingWritesSummary() {
-		a.meetingCardSaved()
-	}
 }
 
 // followAfterMeeting says the meeting is saved once it is filed and its summary written.
