@@ -24,6 +24,8 @@ converts the generated latent sequence into the final waveform with the Ming Aud
 
 ## Prerequisites
 
+For Intel Xeon CPUs, follow [Intel CPU](#intel-cpu) instead of this section and the next.
+
 Install `sglang-omni` by following [Installation](../get_started/installation.md), then download
 the checkpoint:
 
@@ -71,7 +73,16 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
   --port 8000
 ```
 
-Do not pass `examples/configs/ming_omni_tts.yaml` on CPU: it asks for the BF16 AudioVAE and CUDA graphs, and startup refuses it. For voice cloning, add `--allowed-local-media-path` with the directory that holds the reference clips.
+Do not pass `examples/configs/ming_omni_tts.yaml` on CPU: it asks for the BF16 AudioVAE and CUDA graphs, and startup refuses it.
+
+For voice cloning, start the server with access to the directory that holds the reference clips, then send the [voice cloning](#voice-cloning) request:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path inclusionAI/Ming-omni-tts-16.8B-A3B \
+  --allowed-local-media-path /path/to/references \
+  --port 8000
+```
 
 The text-only, [voice cloning](#voice-cloning) and [streaming](#streaming) requests below work unchanged. The backbone and the acoustic tail run eagerly in BF16 on SGLang's AMX kernels, and the AudioVAE runs in FP32. `--tts_engine.factory.dtype float32` is refused at startup, because SGLang's CPU RMSNorm kernel has no FP32 path.
 
