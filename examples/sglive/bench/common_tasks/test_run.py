@@ -1,6 +1,7 @@
 """End to end: run.py drives the real gateway on the sample and the quick tasks, with a scripted stand-in for the model server."""
 
 import asyncio
+import base64
 import json
 import os
 import shutil
@@ -61,6 +62,7 @@ from common_tasks.stub_model import (  # noqa: E402
     serve_solutions,
     solve_all,
 )
+from common_tasks.trajectory import externalize_messages, write_trajectory  # noqa: E402
 from playwright.async_api import async_playwright  # noqa: E402
 
 
@@ -913,14 +915,16 @@ TASKS = [replace(task, id="broken.read_page", family="broken", check=broken)]
 def test_a_login_in_an_address_is_in_no_row(tmp_path: Path) -> None:
     server = ModelServer({words("sample.count_open"): ["HTTP 500"]})
     address = server.url.replace("://", "://user:hunter2@") + "?token=hunter3"
+    traj_dir = tmp_path / "trajectories"
     (row,), finished = run(
         server,
         tmp_path / "rows.jsonl",
-        *("--tasks", "sample.count_open"),
+        *("--tasks", "sample.count_open", "--record-trajectories", str(traj_dir)),
         EXECUTOR_BASE_URL=address,
     )
     assert "500" in row["error"] and row["env"]["EXECUTOR_BASE_URL"] == server.url
-    assert "hunter" not in json.dumps(row) + finished.stdout
+    episode_text = (traj_dir / row["trajectory"]).read_text(encoding="utf-8")
+    assert "hunter" not in json.dumps(row) + finished.stdout + episode_text
 
 
 def test_an_unknown_setting_is_refused(tmp_path: Path) -> None:
@@ -1530,3 +1534,219 @@ def test_step_tokens_require_a_unique_record_even_for_a_cancelled_draft(
 )
 def test_mentions(answer: str, form: str, expected: bool) -> None:
     assert mentions(answer, form) is expected
+
+
+def test_trajectory_externalizes_images_deduplicates_and_scrubs_secrets(
+    tmp_path: Path,
+) -> None:
+    png_bytes = b"\x89PNG\r\n\x1a\nfakepngbytes"
+    encoded = base64.b64encode(png_bytes).decode("ascii")
+    data_uri = f"DATA:image/png;base64,{encoded}"
+    messages: list[object] = [
+        {
+            "role": "system",
+            "content": "Visit https://user:pw@example.com/p?token=secret",
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": data_uri}},
+                {"type": "image_url", "image_url": {"url": data_uri}},
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": encoded,
+                    },
+                },
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "url",
+                        "url": "https://bob:pw@cdn.example.com/a.png?sig=secret",
+                    },
+                },
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,!!!"},
+                },
+                {
+                    "type": "text",
+                    "text": "Check https://api.example.com/x?api_key=abc123",
+                },
+            ],
+        },
+    ]
+    images_dir = tmp_path / "images"
+    images_dir.mkdir()
+    cleaned, digests = externalize_messages(messages, images_dir)
+
+    assert len(digests) == 1
+    saved_files = list(images_dir.iterdir())
+    assert len(saved_files) == 1
+    assert saved_files[0].suffix == ".png"
+    assert saved_files[0].read_bytes() == png_bytes
+
+    system_msg = cleaned[0]
+    assert isinstance(system_msg, dict)
+    assert system_msg["content"] == "Visit https://example.com/p"
+
+    user_msg = cleaned[1]
+    assert isinstance(user_msg, dict)
+    parts = user_msg["content"]
+    assert isinstance(parts, list)
+    assert parts[0]["image_url"]["url"] == f"images/{saved_files[0].name}"
+    assert parts[1]["image_url"]["url"] == f"images/{saved_files[0].name}"
+    assert parts[2]["source"]["path"] == f"images/{saved_files[0].name}"
+    assert "data" not in parts[2]["source"]
+    assert parts[3]["source"]["url"] == "https://cdn.example.com/a.png"
+    assert parts[4]["image_url"]["url"] == "data:image/png;base64,!!!"
+    assert parts[5]["text"] == "Check https://api.example.com/x"
+
+    # write_trajectory also preserves tools/tool_choice and scrubs secrets across the whole payload
+    rel = write_trajectory(
+        tmp_path,
+        {
+            "ok": False,
+            "error": "HTTP 500 at https://u:pw@host.local/v1?k=secret",
+            "calls": [
+                {
+                    "kind": "router",
+                    "_capture_seq": 0,
+                    "reply": "see https://u:pw@host.local/r?k=secret",
+                }
+            ],
+            "events": [
+                {"type": "error", "message": "https://u:pw@host.local/e?k=secret"}
+            ],
+        },
+        {
+            0: {
+                "messages": messages,
+                "tools": [{"name": "look"}],
+                "tool_choice": "auto",
+            }
+        },
+        task_id="sample.count_open",
+        family="sample",
+        tags=["short"],
+        language="en",
+        min_actions=0,
+        run_index=0,
+        session=None,
+        variant="unit",
+    )
+    saved_text = (tmp_path / rel).read_text(encoding="utf-8")
+    assert "pw@" not in saved_text and "secret" not in saved_text
+    saved_obj = json.loads(saved_text)
+    assert saved_obj["calls"][0]["tools"] == [{"name": "look"}]
+    assert saved_obj["calls"][0]["tool_choice"] == "auto"
+
+
+def test_record_trajectories_parallel_runs_are_isolated_and_deduplicated(
+    tmp_path: Path,
+) -> None:
+    add = lines_of_oracle("sample.add_errand")
+    send = lines_of_oracle("sample.send_list")
+    server = ModelServer(
+        {
+            words("sample.add_errand"): [
+                "\n".join(add[:3]),
+                add[3],
+                "done Added and starred.",
+            ],
+            words("sample.send_list"): ["\n".join(send), "done 已发送"],
+        }
+    )
+    traj_dir = tmp_path / "trajectories"
+    rows, finished = run(
+        server,
+        tmp_path / "rows.jsonl",
+        "--tasks",
+        "sample.add_errand,sample.send_list",
+        "--runs",
+        "2",
+        "--parallel",
+        "3",
+        "--variant",
+        "traj",
+        "--record-trajectories",
+        str(traj_dir),
+    )
+    assert finished.returncode == 0, finished.stderr
+    assert len(rows) == 4
+    raw_jsonl = (tmp_path / "rows.jsonl").read_text(encoding="utf-8")
+    assert "data:image/" not in raw_jsonl
+    assert "_capture_seq" not in raw_jsonl
+
+    rel_paths = [row["trajectory"] for row in rows]
+    assert len(set(rel_paths)) == 4
+    total_image_refs = 0
+    for row in rows:
+        assert row["ok"] is True
+        episode_path = traj_dir / row["trajectory"]
+        assert episode_path.is_file()
+        episode = json.loads(episode_path.read_text(encoding="utf-8"))
+        assert episode["trajectory_schema"] == 1
+        assert episode["task"] == row["task"]
+        assert episode["ok"] is True
+        assert episode["unique_images"] >= 1
+        router_calls = [call for call in episode["calls"] if call["kind"] == "router"]
+        assert router_calls and "tools" in router_calls[0]
+        step_calls = [call for call in episode["calls"] if call["kind"] == "step"]
+        assert step_calls
+        expected_words = row["requests"][0]["text"]
+        for step in step_calls:
+            assert isinstance(step["messages"], list)
+            step_text = "\n".join(
+                part.get("text", "")
+                for msg in step["messages"]
+                if isinstance(msg.get("content"), list)
+                for part in msg["content"]
+                if part.get("type") == "text"
+            )
+            assert expected_words in step_text
+            image_parts = [
+                part
+                for msg in step["messages"]
+                if isinstance(msg.get("content"), list)
+                for part in msg["content"]
+                if part.get("type") == "image_url"
+            ]
+            assert image_parts
+            total_image_refs += len(image_parts)
+            for part in image_parts:
+                img_path = traj_dir / part["image_url"]["url"]
+                assert img_path.is_file()
+                assert img_path.stat().st_size > 0
+    saved_images = list((traj_dir / "images").iterdir())
+    assert 0 < len(saved_images) < total_image_refs
+
+    # Worker crash still writes a minimal failure episode for every JSONL row
+    bad_gateway = tmp_path / "bad_gw"
+    (bad_gateway / "gateway").mkdir(parents=True)
+    (bad_gateway / "gateway" / "config.py").write_text("raise SystemExit('no gateway')")
+    crash_traj = tmp_path / "crash_traj"
+    crash_rows, crash_finished = run(
+        ModelServer({}),
+        tmp_path / "crash.jsonl",
+        "--tasks",
+        "sample.count_open",
+        "--record-trajectories",
+        str(crash_traj),
+        SGLIVE_GATEWAY_ROOT=str(bad_gateway),
+    )
+    assert crash_finished.returncode == 1 and len(crash_rows) == 1
+    assert (crash_traj / crash_rows[0]["trajectory"]).is_file()
+
+    plain_rows, plain_finished = run(
+        server,
+        tmp_path / "plain.jsonl",
+        "--tasks",
+        "sample.add_errand",
+        "--runs",
+        "1",
+    )
+    assert plain_finished.returncode == 0, plain_finished.stderr
+    assert "trajectory" not in plain_rows[0]

@@ -44,6 +44,11 @@ from common_tasks.session import (  # noqa: E402
     release,
     take,
 )
+from common_tasks.trajectory import (  # noqa: E402
+    prepare_record_dir,
+    without_secrets,
+    write_trajectory,
+)
 
 SCHEMA = 1
 # The benchmark opens only its own pages, and no window, microphone or desktop, whatever the shell has set.
@@ -184,7 +189,11 @@ def note_usage(call: dict, usage: dict | None) -> None:
             pass
 
 
-def meter_model_calls(library: ModuleType, calls: list[dict]) -> None:
+def meter_model_calls(
+    library: ModuleType,
+    calls: list[dict],
+    captured_requests: dict[int, dict[str, object]] | None = None,
+) -> None:
     """Notes every model request this process sends through an HTTP library in calls."""
     send = library.AsyncClient.send
 
@@ -202,6 +211,18 @@ def meter_model_calls(library: ModuleType, calls: list[dict]) -> None:
         if has_image:
             kind = "prefill" if body.get("max_tokens") == 1 else "step"
         call = {"kind": kind, "model": body["model"], "started": time.perf_counter()}
+        if captured_requests is not None and isinstance(body.get("messages"), list):
+            messages = list(body["messages"])
+            system = body.get("system")
+            if isinstance(system, (str, list)) and system:
+                messages.insert(0, {"role": "system", "content": system})
+            captured: dict[str, object] = {"messages": messages}
+            for field in ("tools", "tool_choice"):
+                if field in body:
+                    captured[field] = body[field]
+            capture_index = len(captured_requests)
+            call["_capture_seq"] = capture_index
+            captured_requests[capture_index] = captured
         if kind == "step" and isinstance(body.get("rid"), str):
             call["rid"] = body["rid"]
         else:
@@ -380,80 +401,112 @@ async def run_once(
     limit_s: float,
     calls: list[dict],
     session: str | None,
+    *,
+    captured_requests: dict[int, dict[str, object]] | None = None,
+    record_dir: Path | None = None,
+    run_index: int = 0,
+    variant: str = "",
 ) -> dict:
     server, others = gateways.server, asyncio.all_tasks()
     calls.clear()
+    if captured_requests is not None:
+        captured_requests.clear()
     client, error = Client(task), None
-    async with gateways.open(task, session):
-        earlier_tasks = gateways.task_count
-        tabs = server.gateway.tabs
-        env = Env(tabs.page.context, list(tabs.pages))
-        await env.context.set_offline(True)
-        connection = asyncio.create_task(server.client_socket(client))
-        await client.has_frame.wait()
-        talk = asyncio.create_task(converse(task, server, client))
-        await asyncio.wait(
-            [talk, connection],
-            timeout=limit_s,
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        ended = time.perf_counter()
-        events = [(at, event) for at, event in client.events if at <= ended]
-        samples = {
-            name: list(values) for name, values in server.gateway.samples.items()
-        }
-        if connection.done():
-            error = f"the gateway closed the connection: {connection.exception()!r}"
-        elif not talk.done():
-            error = "timeout"
-            client.send({"type": "stop"})
-            await client.is_heard.wait()
-        elif talk.exception():
-            raise talk.exception()
-        talk.cancel()
-        env.events = [event for _, event in events]
-        for event in env.events:
-            # Only what was answered to the last words counts.
-            if event["type"] in ("said", "done"):
-                env.answer = event.get("answer", "")
-        check_raised = False
-        try:
-            state_ok, note = await judge(task, env)
-        except Exception as failure:
-            # The run error stays whatever the gateway already reported.
-            state_ok, note = False, f"the check raised {failure!r}"[:300]
-            check_raised = True
-        client.inbox.put_nowait({"type": "websocket.disconnect"})
-        await asyncio.wait([connection])
-        if session:
-            release(env)
-            await idle(server)
-            # The gateway lives on, and so must all it has started: its preview ends for good if a title it waits for is cancelled.
-            others = asyncio.all_tasks()
-        else:
-            pass
-    leftovers = asyncio.all_tasks() - others - {asyncio.current_task()}
-    for leftover in leftovers:
-        leftover.cancel()
-    await asyncio.gather(*leftovers, return_exceptions=True)
+    try:
+        async with gateways.open(task, session):
+            earlier_tasks = gateways.task_count
+            tabs = server.gateway.tabs
+            env = Env(tabs.page.context, list(tabs.pages))
+            await env.context.set_offline(True)
+            connection = asyncio.create_task(server.client_socket(client))
+            await client.has_frame.wait()
+            talk = asyncio.create_task(converse(task, server, client))
+            await asyncio.wait(
+                [talk, connection],
+                timeout=limit_s,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            ended = time.perf_counter()
+            events = [(at, event) for at, event in client.events if at <= ended]
+            samples = {
+                name: list(values) for name, values in server.gateway.samples.items()
+            }
+            if connection.done():
+                error = f"the gateway closed the connection: {connection.exception()!r}"
+            elif not talk.done():
+                error = "timeout"
+                client.send({"type": "stop"})
+                await client.is_heard.wait()
+            elif talk.exception():
+                raise talk.exception()
+            talk.cancel()
+            env.events = [event for _, event in events]
+            for event in env.events:
+                # Only what was answered to the last words counts.
+                if event["type"] in ("said", "done"):
+                    env.answer = event.get("answer", "")
+            check_raised = False
+            try:
+                state_ok, note = await judge(task, env)
+            except Exception as failure:
+                # The run error stays whatever the gateway already reported.
+                state_ok, note = False, f"the check raised {failure!r}"[:300]
+                check_raised = True
+            client.inbox.put_nowait({"type": "websocket.disconnect"})
+            await asyncio.wait([connection])
+            if session:
+                release(env)
+                await idle(server)
+                # The gateway lives on, and so must all it has started: its preview ends for good if a title it waits for is cancelled.
+                others = asyncio.all_tasks()
+            else:
+                pass
+        leftovers = asyncio.all_tasks() - others - {asyncio.current_task()}
+        for leftover in leftovers:
+            leftover.cancel()
+        await asyncio.gather(*leftovers, return_exceptions=True)
 
-    raised = [event["message"] for event in env.events if event["type"] == "error"]
-    error = error or (raised[-1].splitlines()[0][:300] if raised else None)
-    return measured(task, client, events, calls, ended, error == "timeout") | {
-        "ok": state_ok and error is None,
-        "state_ok": state_ok,
-        "identical_resubmits": env.identical_resubmits,
-        "identical_chat_sends": env.identical_chat_sends,
-        "note": note,
-        "check_raised": check_raised,
-        "error": error,
-        "answer": env.answer,
-        "interrupt_to_stop_ms": [
-            round(value, 1) for value in samples["interrupt_to_stop_ms"]
-        ],
-        "page_problems": env.problems,
-        "earlier_tasks": earlier_tasks,
-    }
+        raised = [event["message"] for event in env.events if event["type"] == "error"]
+        error = error or (raised[-1].splitlines()[0][:300] if raised else None)
+        row = measured(task, client, events, calls, ended, error == "timeout") | {
+            "ok": state_ok and error is None,
+            "state_ok": state_ok,
+            "identical_resubmits": env.identical_resubmits,
+            "identical_chat_sends": env.identical_chat_sends,
+            "note": note,
+            "check_raised": check_raised,
+            "error": error,
+            "answer": env.answer,
+            "interrupt_to_stop_ms": [
+                round(value, 1) for value in samples["interrupt_to_stop_ms"]
+            ],
+            "page_problems": env.problems,
+            "earlier_tasks": earlier_tasks,
+        }
+        if record_dir is not None:
+            try:
+                row["trajectory"] = write_trajectory(
+                    record_dir,
+                    row,
+                    captured_requests or {},
+                    task_id=task.id,
+                    family=task.family,
+                    tags=task.all_tags,
+                    language=task.language,
+                    min_actions=task.min_actions,
+                    run_index=run_index,
+                    session=session,
+                    variant=variant,
+                )
+            except OSError as exc:
+                row["trajectory_error"] = without_secrets(str(exc))[:300]
+        for call in row["calls"]:
+            call.pop("_capture_seq", None)
+        return row
+    finally:
+        calls.clear()
+        if captured_requests is not None:
+            captured_requests.clear()
 
 
 def action_line(event: dict) -> str:
@@ -569,8 +622,10 @@ async def work() -> None:
     """A worker: imports the gateway once, then answers each job on stdin with one line on stdout."""
     replies, sys.stdout = sys.stdout, sys.stderr
     calls: list[dict] = []
+    record_root = os.environ.get("SGLIVE_RECORD_TRAJECTORIES")
+    captured_requests: dict[int, dict[str, object]] | None = {} if record_root else None
     for library in HTTP_LIBRARIES:
-        meter_model_calls(library, calls)
+        meter_model_calls(library, calls, captured_requests)
     sys.path.insert(0, str(gateway_root()))
     from gateway import config
 
@@ -597,7 +652,15 @@ async def work() -> None:
             tasks |= {task.id: task for task in load_tasks([job["family"]])}
         try:
             row = await run_once(
-                gateways, tasks[job["task"]], job["limit_s"], calls, job["session"]
+                gateways,
+                tasks[job["task"]],
+                job["limit_s"],
+                calls,
+                job["session"],
+                captured_requests=captured_requests,
+                record_dir=Path(record_root) if record_root else None,
+                run_index=int(job.get("run", 0)),
+                variant=str(job.get("variant", "")),
             )
         except Exception as error:
             row = {"error": f"{type(error).__name__}: {error}"[:300]}
@@ -605,12 +668,6 @@ async def work() -> None:
             json.dumps(row, ensure_ascii=False, default=str), file=replies, flush=True
         )
     await gateways.close()
-
-
-def without_secrets(text: str) -> str:
-    """The text without the login and the query of any web address in it."""
-    text = re.sub(r"(https?://)[^/@\s\"]*@", r"\1", text)
-    return re.sub(r"(https?://[^?\s\"'\\]*)\?[^\s\"'\\]*", r"\1", text)
 
 
 class WorkerDied(Exception):
@@ -731,6 +788,13 @@ def brief(row: dict) -> str:
 
 async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
     tasks = select_tasks(args.family, args.tasks)
+    record_dir = (
+        args.record_trajectories.resolve()
+        if args.record_trajectories is not None
+        else None
+    )
+    if record_dir is not None:
+        prepare_record_dir(record_dir)
     env = {
         **os.environ,
         "SGLIVE_GATEWAY_ROOT": str(gateway_root()),
@@ -738,6 +802,10 @@ async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
         **FIXED_ENV,
         "PYTHONIOENCODING": "utf-8",
     }
+    if record_dir is not None:
+        env["SGLIVE_RECORD_TRAJECTORIES"] = str(record_dir)
+    else:
+        env.pop("SGLIVE_RECORD_TRAJECTORIES", None)
     if not (args.family or args.tasks):
         tasks = [task for task in tasks if task.family not in (RECALL, CLARIFY)]
     elif args.session and any(task.family == RECALL for task in tasks):
@@ -766,6 +834,8 @@ async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
                     "family": task.family,
                     "limit_s": limit_s,
                     "session": session,
+                    "run": run,
+                    "variant": args.variant,
                 }
             )
             row = {
@@ -784,6 +854,27 @@ async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
                 **UNMEASURED,
                 **found,
             }
+            if (
+                record_dir is not None
+                and "trajectory" not in row
+                and "trajectory_error" not in row
+            ):
+                try:
+                    row["trajectory"] = write_trajectory(
+                        record_dir,
+                        row,
+                        {},
+                        task_id=task.id,
+                        family=task.family,
+                        tags=task.all_tags,
+                        language=task.language,
+                        min_actions=task.min_actions,
+                        run_index=run,
+                        session=session,
+                        variant=args.variant,
+                    )
+                except OSError as exc:
+                    row["trajectory_error"] = without_secrets(str(exc))[:300]
             with open(args.out, "a", encoding="utf-8") as out:
                 out.write(json.dumps(row, ensure_ascii=False) + "\n")
             passed += row["ok"]
@@ -841,6 +932,13 @@ def parse_arguments() -> tuple[argparse.Namespace, dict[str, str]]:
         "--out",
         type=Path,
         help="JSON lines file to append to; default results/<variant>.jsonl",
+    )
+    parser.add_argument(
+        "--record-trajectories",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="directory to save parallel-safe multimodal trajectories (prompts, deduplicated screenshots, replies and events)",
     )
     args = parser.parse_args()
     args.out = args.out or HERE / "results" / f"{args.variant}.jsonl"
