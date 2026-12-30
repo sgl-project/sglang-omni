@@ -82,6 +82,7 @@ def make_configurator(
     configurator.gpu_id = 0
     configurator.device = "cuda"
     configurator.total_gpu_memory_fraction = total_gpu_memory_fraction
+    configurator.process_total_gpu_memory_fraction = None
     configurator.kv_cache_bytes = kv_cache_bytes
     configurator.mambaish_config = None
     configurator.is_draft_worker = False

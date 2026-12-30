@@ -156,8 +156,9 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
     native_budget_cap_bytes: int | None = dataclasses.field(default=None, init=False)
 
     def process_memory_fraction(self) -> float | None:
-        if self.process_total_gpu_memory_fraction is not None:
-            return self.process_total_gpu_memory_fraction
+        process_fraction = getattr(self, "process_total_gpu_memory_fraction", None)
+        if process_fraction is not None:
+            return process_fraction
         else:
             return self.total_gpu_memory_fraction
 
@@ -165,7 +166,7 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         if self.total_gpu_memory_fraction is not None:
             return self.total_gpu_memory_fraction
         else:
-            return self.process_total_gpu_memory_fraction
+            return getattr(self, "process_total_gpu_memory_fraction", None)
 
     def _profile_available_bytes(self, pre_model_load_memory: float) -> int:
         """Profile KV-cache headroom for colocated SGLang AR stages.
@@ -244,7 +245,7 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             pass
 
         # Like the GPU path, an explicit static fraction without a stage budget keeps SGLang's own sizing.
-        process_fraction = self.process_memory_fraction()
+        process_fraction = OmniKVCacheConfigurator.process_memory_fraction(self)
         cpu_budget = (
             self.profile_available_bytes_from_numa_nodes()
             if str(self.device) == "cpu"
@@ -430,7 +431,7 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             int(os.environ.get(cpu_numa_memory.KV_WORKER_COUNT_ENV, "1")), 1
         )
         budgets = []
-        process_fraction = self.process_memory_fraction()
+        process_fraction = OmniKVCacheConfigurator.process_memory_fraction(self)
         for cgroup_limit_bytes, cgroup_usage_bytes in limits_and_usage:
             if process_fraction is not None:
                 # A declared fraction is the stage's own share of the limit, as on a GPU.
@@ -506,7 +507,7 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                 pass
             # The static fraction leaves the activation and runtime reserve SGLang sizes for the node.
             node_share = cpu_numa_memory.node_memory_share()
-            process_fraction = self.process_memory_fraction()
+            process_fraction = OmniKVCacheConfigurator.process_memory_fraction(self)
             fraction = (
                 process_fraction
                 if process_fraction is not None
@@ -595,7 +596,7 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             pre_model_load_memory_gib=pre_model_load_memory,
             post_model_load_memory_gib=post_model_load_memory,
         )
-        stage_fraction = self.stage_memory_fraction()
+        stage_fraction = OmniKVCacheConfigurator.stage_memory_fraction(self)
         available_bytes = calculate_stage_budget_available_bytes(
             total_memory_bytes=total_memory,
             accounted_memory_bytes=stage_load_bytes,
@@ -618,7 +619,7 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         total_memory: int,
         process_memory: int,
     ) -> int:
-        process_fraction = self.process_memory_fraction()
+        process_fraction = OmniKVCacheConfigurator.process_memory_fraction(self)
         available_bytes = calculate_stage_budget_available_bytes(
             total_memory_bytes=total_memory,
             accounted_memory_bytes=process_memory,
