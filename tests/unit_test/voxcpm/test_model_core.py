@@ -29,6 +29,13 @@ from sglang_omni.platforms import current_platform
 from tests.unit_test.fixtures.accelerator import require_device_streams
 
 
+def voxcpm_graph_device() -> torch.device:
+    if current_platform.is_npu():
+        return torch.device("npu", torch.get_device_module("npu").current_device())
+    else:
+        return require_device_streams()
+
+
 def cpu_kv_pool() -> MHATokenToKVPool:
     return MHATokenToKVPool(
         size=8,
@@ -376,7 +383,7 @@ def test_fractional_diffusion_parameters_match_scalar_rounding() -> None:
 @pytest.mark.accelerator
 def test_fractional_guidance_survives_graph_replay() -> None:
     """Graph input buffers rounded per-request guidance and temperature to BF16."""
-    device = require_device_streams()
+    device = voxcpm_graph_device()
     synthesis = core.VoxCPMCore.__new__(core.VoxCPMCore)
     nn.Module.__init__(synthesis)
     synthesis.hidden_size = 4
@@ -459,12 +466,7 @@ def test_fractional_guidance_survives_graph_replay() -> None:
     assert pool.stop_flag[:2].tolist() == [0, 1]
 
 
-@pytest.mark.accelerator
-def test_audio_vae_graph_replay_matches_eager_decode() -> None:
-    device = require_device_streams()
-    backend = current_platform.get_device_graph_backend(device)
-    assert backend is not None
-    torch.manual_seed(17)
+def small_audio_vae(device: torch.device) -> AudioVAEV2:
     vae = (
         AudioVAEV2(
             config={
@@ -483,6 +485,81 @@ def test_audio_vae_graph_replay_matches_eager_decode() -> None:
         .eval()
     )
     vae.optimize_for_inference(cast_decoder_bf16=True)
+    return vae
+
+
+@pytest.mark.accelerator
+@torch.no_grad()
+def test_incremental_diffusion_replays_current_rows_and_noise() -> None:
+    """Replaying a diffusion step must read new inputs and commit feedback only to live rows."""
+    device = voxcpm_graph_device()
+    torch.manual_seed(17)
+    synthesis = core.VoxCPMCore.__new__(core.VoxCPMCore)
+    nn.Module.__init__(synthesis)
+    synthesis.version = "v2"
+    synthesis.hidden_size = 8
+    synthesis.patch_size = 2
+    synthesis.feat_dim = 4
+    pool = VoxCPMRequestStatePool(2, 8, 2, 4, device=device, dtype=torch.bfloat16)
+    synthesis.state_pool = pool
+    synthesis.lm_to_dit_proj = nn.Identity()
+    synthesis.res_to_dit_proj = nn.Identity()
+    synthesis.stop_proj = nn.Identity()
+    synthesis.stop_actn = nn.Identity()
+    synthesis.stop_head = nn.Identity()
+    synthesis.feat_encoder = nn.Flatten(start_dim=1)
+    synthesis.enc_to_lm_proj = nn.Identity()
+    estimator = VoxCPMLocDiT(
+        {
+            "hidden_size": 8,
+            "intermediate_size": 16,
+            "num_attention_heads": 2,
+            "num_hidden_layers": 1,
+            "max_position_embeddings": 32,
+        },
+        feat_dim=4,
+        version="v2",
+    )
+    synthesis.feat_decoder = UnifiedCFM(
+        estimator,
+        feat_dim=4,
+        patch_size=2,
+        inference_timesteps=2,
+        mean_mode=False,
+        version="v2",
+    ).to(device=device, dtype=torch.bfloat16)
+    synthesis.vae = small_audio_vae(device)
+    synthesis.attach_audio_vae_arena()
+    synthesis.init_diffusion_graphs([1, 2])
+    pool.configure([0, 1], max_new_tokens=2, min_lengths=3)
+    for order, limits in (([1], [False]), ([0, 1], [False, True]), ([0], [True])):
+        rows = torch.tensor(order, device=device)
+        entry = synthesis.diffusion_step_graphs[len(order)]
+        entry.rows.copy_(rows)
+        entry.hidden_states.normal_()
+        entry.z_noise.normal_()
+        expected, _, feedback = synthesis.run_diffusion(
+            entry.hidden_states,
+            pool.latents.index_select(0, rows).transpose(1, 2),
+            temperature=pool.temperature.index_select(0, rows),
+            cfg_value=pool.cfg_value.index_select(0, rows),
+            z_noise=entry.z_noise,
+            inference_timesteps=2,
+        )
+        entry.graph.replay()
+        torch.testing.assert_close(entry.latents_bct, expected.transpose(1, 2))
+        torch.testing.assert_close(pool.feedback.index_select(0, rows), feedback)
+        assert entry.reached_limit.tolist() == limits
+    assert pool.steps.tolist() == [2, 2, 0]
+
+
+@pytest.mark.accelerator
+def test_audio_vae_graph_replay_matches_eager_decode() -> None:
+    device = voxcpm_graph_device()
+    backend = current_platform.get_device_graph_backend(device)
+    assert backend is not None
+    torch.manual_seed(17)
+    vae = small_audio_vae(device)
     latents = torch.randn(3, 4, 6, device=device)
     slots = torch.tensor([0, 1, 2], device=device)
     eager_arena = AudioVAEStateArena(vae, slot_count=4)

@@ -35,7 +35,9 @@ from sglang_omni.models.voxcpm_common.hf_config import (
 )
 from sglang_omni.models.voxcpm_common.model import VoxCPMModelBase
 from sglang_omni.models.voxcpm_common.model_runner import VoxCPMModelRunner
+from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.scheduling.engine_factory import TtsEngineBuilder
+from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.utils.json import JsonValue
@@ -208,8 +210,17 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         resolved_server_args = resolved_view(server_args)
+        decode_graph_config = resolved_server_args.cuda_graph_config.decode
+        if (
+            self.variant == "voxcpm2"
+            and self.device is not None
+            and self.device.startswith("npu")
+            and decode_graph_config.backend != CudaGraphBackend.DISABLED
+        ):
+            validate_npu_graph_environment(self.model_name)
+        else:
+            pass
         if resolved_server_args.max_total_tokens is None:
-            decode_graph_config = resolved_server_args.cuda_graph_config.decode
             graph_batch_size = max(
                 [
                     resolved_server_args.max_running_requests,
@@ -255,10 +266,15 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
         decoder.decode_policy = (
             "zero_context" if self.variant == "voxcpm2" else "window"
         )
-        if device.startswith(("cuda", "xpu")):
+        compile_local = device.startswith(("cuda", "xpu"))
+        if compile_local or (self.variant == "voxcpm2" and device.startswith("npu")):
             # note (koppx): The 16 kHz VoxCPM 1.0 checkpoint repeats short prompts with fused inference.
             if self.variant == "voxcpm2" or self.vae.out_sample_rate != 16000:
-                model.model.prepare_for_inference(compile_local=True)
+                # note (Codex): Fused transformer preprocessing can cause repeated speech on Ascend.
+                if compile_local:
+                    model.model.prepare_for_inference(compile_local=True)
+                else:
+                    pass
                 self.vae.optimize_for_inference(
                     cast_decoder_bf16=self.variant == "voxcpm2"
                 )
