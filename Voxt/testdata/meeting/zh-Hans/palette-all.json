@@ -25,6 +25,21 @@
         "keys": "⌘3"
       },
       {
+        "id": "go/transcribe",
+        "group": "前往",
+        "title": "转录"
+      },
+      {
+        "id": "go/translate",
+        "group": "前往",
+        "title": "翻译"
+      },
+      {
+        "id": "go/rewrite",
+        "group": "前往",
+        "title": "改写"
+      },
+      {
         "id": "go/meetings",
         "group": "前往",
         "title": "会议",
@@ -33,7 +48,7 @@
       {
         "id": "go/tasks",
         "group": "前往",
-        "title": "任务"
+        "title": "Vocode"
       },
       {
         "id": "go/dictionary",
@@ -113,21 +128,6 @@
         "title": "LLM"
       },
       {
-        "id": "go/settings/transcribe",
-        "group": "设置",
-        "title": "转录"
-      },
-      {
-        "id": "go/settings/translate",
-        "group": "设置",
-        "title": "翻译"
-      },
-      {
-        "id": "go/settings/rewrite",
-        "group": "设置",
-        "title": "改写"
-      },
-      {
         "id": "go/settings/meetings",
         "group": "设置",
         "title": "会议"
@@ -135,7 +135,7 @@
       {
         "id": "go/settings/tasks",
         "group": "设置",
-        "title": "任务"
+        "title": "Vocode"
       },
       {
         "id": "go/settings/how-it-works",

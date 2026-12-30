@@ -175,6 +175,8 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 			task.Note = translator.T("Stopped after 25 replies without usage data. Resume to continue.")
 		case harness.ReasonRepeated:
 			task.Note = translator.T("Stopped after repeated attempts made no progress. Check the last step before continuing.")
+		case harness.ReasonRefused:
+			task.Note = translator.T("Stopped because you refused three steps. Say what to do instead.")
 		}
 	}
 	if s.State == harness.Stopped && s.StoppedProcesses {
@@ -426,7 +428,7 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 	switch s.Reason {
 	case harness.ReasonPath:
 		return fix(translator.T("Voxt blocked this change because the file path was unclear. Ask the task to use the full path without . or .. components."), "", "")
-	case reasonSGLiveAway, reasonSGLiveOld, reasonSGLiveInUse, reasonSGLiveModel, reasonSGLiveScreen, reasonSGLiveMoved, reasonSGLivePrompt, reasonSGLiveError:
+	case reasonSGLiveAway, reasonSGLiveOld, reasonSGLiveInUse, reasonSGLiveModel, reasonSGLiveScreen, reasonSGLiveUnseen, reasonSGLiveMoved, reasonSGLivePrompt, reasonSGLiveError:
 		problem := again(sgliveProblem(translator, s.Reason))
 		if s.Err != nil {
 			problem.Detail = s.Err.Error()
@@ -439,7 +441,7 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 	case harness.ReasonStop:
 		return fix(translator.T("Voxt could not confirm that all background processes stopped."), "", "")
 	case harness.ReasonBackup:
-		return again(translator.T("Could not back up the task folder. Check the backup limits in Settings › Tasks. The request was not sent."))
+		return again(translator.T("Could not back up the task folder. Check the backup limits in Settings › Vocode. The request was not sent."))
 	case harness.ReasonInstall:
 		return fix(translator.T("DeepSeek Harness is not on this Mac yet."), translator.T("Install"), taskFixSetup)
 	case harness.ReasonKey:

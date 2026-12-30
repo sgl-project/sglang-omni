@@ -254,7 +254,20 @@ class MiniCPMOPipelineConfig(PipelineConfig):
     }
 
     model_path: str
+    # note (MayDomine): The checkpoint's processor and vision encoder must agree on
+    # this: 16x merges four patches once inside the tower and once at the end, 4x
+    # only at the end. Changing one side alone desynchronises the prompt's image
+    # placeholders from the encoder's token count.
+    downsample_mode: Literal["16x", "4x"] = "16x"
     stages: list[StageConfig] = Field(default_factory=text_stages)
+
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, object]:
+        kwargs = dict(super().stage_factory_kwargs(stage_name))
+        if stage_name in ("preprocessing", "image_encoder"):
+            kwargs["downsample_mode"] = self.downsample_mode
+        else:
+            pass
+        return kwargs
 
 
 class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
@@ -301,12 +314,13 @@ class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
                 pass
         return self
 
-    def stage_factory_kwargs(self, stage_name: str) -> dict[str, bool]:
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, object]:
+        kwargs = dict(super().stage_factory_kwargs(stage_name))
         if stage_name in (THINKER_STAGE, "preprocessing"):
-            return {"speech_enabled": True}
+            kwargs["speech_enabled"] = True
         else:
             pass
-        return {}
+        return kwargs
 
     def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
         # note (ratish): this module loads without the serving stack; the platform comes with it.

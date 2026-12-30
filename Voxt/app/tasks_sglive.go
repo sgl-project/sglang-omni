@@ -41,6 +41,7 @@ const (
 	reasonSGLiveInUse  harness.Reason = "sglive-in-use" // another client has its desktop
 	reasonSGLiveModel  harness.Reason = "sglive-model"  // the gateway did not reach its model
 	reasonSGLiveScreen harness.Reason = "sglive-screen" // it could not read or use the screen
+	reasonSGLiveUnseen harness.Reason = "sglive-unseen" // Voxt, which looks for it, may not record the screen
 	reasonSGLiveError  harness.Reason = "sglive-error"  // any other error of the gateway
 	reasonSGLiveMoved  harness.Reason = "sglive-moved"  // another app is in front than the one the user spoke in
 	reasonSGLivePrompt harness.Reason = "sglive-prompt" // macOS asks the user something in a system dialog
@@ -120,6 +121,7 @@ type sgliveLink struct {
 	endpoint string
 	turned   func(harness.Snapshot) // a task took words, or ended; called with mu held
 	joined   func()                 // a gateway was reached; may be nil
+	maySee   func() bool            // whether Voxt may record the screen, which it asks macOS for; may be nil
 	wire     sync.Mutex             // keeps dialing and messages in order; taken before mu
 
 	mu        sync.Mutex // guards the rest, and every run
@@ -155,6 +157,9 @@ type sgliveRun struct {
 }
 
 func (r *sgliveRun) Start()                               {}
+func (r *sgliveRun) Holds() bool                          { return false } // the gateway asks for each step
+func (r *sgliveRun) Revoke()                              {}
+func (r *sgliveRun) AllowMore(string) error               { return harness.ErrNoAsk } // never offered
 func (r *sgliveRun) InUse() bool                          { return false }
 func (r *sgliveRun) Services() ([]harness.Service, error) { return nil, nil }
 func (r *sgliveRun) StopService(harness.Service) error    { return nil }
@@ -219,10 +224,14 @@ func (l *sgliveLink) send(r *sgliveRun, id, words, app string, stops bool) {
 	defer l.wire.Unlock()
 	defer l.sent()
 	client, err := l.connect()
+	unseen := err == nil && l.typesHere() && l.maySee != nil && !l.maySee()
 	l.mu.Lock()
 	wanted := l.run == r && r.snap.State.Busy() && r.snap.State != harness.Stopping && r.turn.Live(id)
 	if wanted && err != nil {
 		r.fail(sgliveDialReason(err), err)
+	} else if wanted && unseen {
+		r.fail(reasonSGLiveUnseen, nil)
+		wanted = false
 	}
 	l.mu.Unlock()
 	if err != nil {

@@ -27,7 +27,6 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 	return []fileOnlySetting{
 		{"general.copyResult", translator.T("Also copy the result to the clipboard"), "", &s.General.CopyResult},
 		{"general.closeToTray", translator.T("Keep running when the window closes"), "", &s.General.CloseToTray},
-		{"privacy.sendClipboardImageWithSelection", translator.T("Send selected text and a copied picture together"), "", &s.Privacy.SendClipboardImageWithSelection},
 		{"privacy.historySelection", translator.T("Programs that read the history also get the text you selected"), "", &s.Privacy.HistorySelection},
 		{"history.keepCount", translator.T("Most entries kept for each feature"), "", &s.History.KeepCount},
 		{"models.llmWait", translator.T("Longest wait for the LLM service"), "", &s.Models.LLMWait},
@@ -49,7 +48,7 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 		{"features.rewrite.polishInstruction", translator.T("Polish what you say to Rewrite"), "", &s.Features.Rewrite.PolishInstruction},
 		{"features.meeting.presentationSeconds", translator.T("Longest caption in Subtitles"), sec, &s.Features.Meeting.PresentationSeconds},
 		{"features.translate.fallback", translator.T("Translate asks first"), "", &s.Features.Translate.Fallback},
-		{"features.tasksOn", translator.T("Show Tasks"), "", &s.Features.TasksOn},
+		{"features.tasksOn", translator.T("Show Vocode"), "", &s.Features.TasksOn},
 		{"features.cardSizes", translator.T("Size a card opens at"), "", &s.Features.CardSizes},
 		{"features.sessions", translator.T("Shortcuts of sessions 1 to 3"), "", (*[3]settings.Hotkey)(s.Features.Sessions[:3])},
 		{"features.meeting.powerSavingModel", translator.T("Model of power-saving meetings"), "", &s.Features.Meeting.PowerSavingModel},
@@ -75,7 +74,7 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 		{"tuning.clean.headAsks", translator.T("Most sends per recording (Fastest)"), "", &clean.HeadAsks},
 		{"tuning.clean.headKeep", translator.T("Requests kept running (Fastest)"), "", &clean.HeadKeep},
 		{"tuning.clean.liveMaxTerms", translator.T("Largest dictionary for cleaning up while you speak"), "", &clean.LiveMaxTerms},
-		{"tuning.clean.liveOnLocalLLM", translator.T("Clean up while you speak with a model on this Mac"), "", &clean.LiveOnLocalLLM},
+		{"tuning.clean.liveOnLocalLLM", i18n.PlatformFor(translator, "Clean up while you speak with a model on this Mac", "Clean up while you speak with a model on this PC"), "", &clean.LiveOnLocalLLM},
 
 		{"tuning.meeting.correctThinking", translator.T("Thinking for the correction"), "", &meeting.CorrectThinking},
 		{"features.meeting.noAutoSummary", translator.T("Leave the meeting summary to you"), "", &s.Features.Meeting.NoAutoSummary},
@@ -85,7 +84,7 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 		{"tuning.meeting.summaryLive", translator.T("Summary while recording"), "", &meeting.SummaryLive},
 		{"tuning.meeting.summaryLiveMinutes", translator.T("Minutes per part while recording"), mins, &meeting.SummaryLiveMinutes},
 		{"tuning.meeting.afterStop", translator.T("Work only after the meeting ends"), "", &meeting.AfterStop},
-		{"tuning.meeting.overlapOnLocalLLM", translator.T("Correct during the final pass with a model on this Mac"), "", &meeting.OverlapOnLocalLLM},
+		{"tuning.meeting.overlapOnLocalLLM", i18n.PlatformFor(translator, "Correct during the final pass with a model on this Mac", "Correct during the final pass with a model on this PC"), "", &meeting.OverlapOnLocalLLM},
 	}
 }
 

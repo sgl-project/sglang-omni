@@ -22,7 +22,7 @@ func TestAppearancePalette(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/appearance")
 	frames(tt)
-	if !hasExact(tt, "Accent colour") || hasExact(tt, "Hex") {
+	if !hasExact(tt, "Accent colour") || hasExact(tt, "Reset color") {
 		t.Fatal("the color editor should start folded")
 	}
 	if !hasExact(tt, "Default") {
@@ -40,42 +40,36 @@ func TestAppearancePalette(t *testing.T) {
 	if after := tt.Image().RGBAAt(int(x), int(y)); after != before {
 		t.Fatalf("hover changed the Color row background from %v to %v", before, after)
 	}
-	if hasExact(tt, "Hex") {
+	if hasExact(tt, "Reset color") {
 		t.Fatal("hover opened the color editor")
 	}
 	tt.ClickAt(colorRow.X+colorRow.W-12, y) // the Default label
 	frames(tt)
-	if !hasExact(tt, "Hex") {
+	if !hasExact(tt, "Reset color") {
 		t.Fatal("clicking the Default label did not open the editor")
 	}
 	tt.ClickAt(colorRow.X+5, y) // the title
 	frames(tt)
-	if hasExact(tt, "Hex") {
+	if hasExact(tt, "Reset color") {
 		t.Fatal("clicking the Color title did not close the editor")
 	}
 	tt.ClickAt(colorRow.X+5, y)
 	frames(tt)
-	click(t, tt, "Saturation and brightness")
-	if got := a.settings.Get().Appearance.Palette; got == settings.DefaultPalette {
-		t.Fatal("the color field did not change the palette")
-	}
-	click(t, tt, "Hex")
-	tt.Key(ui.Cmd, ui.KeyA)
-	tt.Type("#b25280")
+	click(t, tt, "#FFC21A")
 	frames(tt)
-	if ap := a.settings.Get().Appearance; ap.Palette != "#b25280" || ap.Theme != settings.ThemeSystem {
+	if ap := a.settings.Get().Appearance; ap.Palette != "#ffc21a" || ap.Theme != settings.ThemeSystem {
 		t.Fatalf("saved custom color = %+v", ap)
 	}
 	if hasExact(tt, "Default") || !hasExact(tt, "Custom") {
 		t.Fatal("the chosen custom color should say Custom instead of Default")
 	}
 	click(t, tt, "Dark")
-	if ap := a.settings.Get().Appearance; ap.Palette != "#b25280" || ap.Theme != settings.ThemeDark {
+	if ap := a.settings.Get().Appearance; ap.Palette != "#ffc21a" || ap.Theme != settings.ThemeDark {
 		t.Fatalf("saved dark appearance = %+v", ap)
 	}
 	// The overlays follow the Dark theme (wall 181) and the custom color.
 	layout := a.currentSessionOverlayLayout()
-	if got := tok(overlayTheme(layout.Palette, layout.DarkFace)); !layout.DarkFace || *got != *paletteTokens("#b25280", true) {
+	if got := tok(overlayTheme(layout.Palette, layout.DarkFace)); !layout.DarkFace || *got != *paletteTokens("#ffc21a", true) {
 		t.Fatalf("dark overlay = %+v (dark %v)", got, layout.DarkFace)
 	}
 	tt.SetSize(windowMinWidth, windowMinHeight)
@@ -91,7 +85,7 @@ func TestAppearancePalette(t *testing.T) {
 	a.navigate("/settings/general")
 	a.navigate("/settings/appearance")
 	frames(tt)
-	if hasExact(tt, "Hex") {
+	if hasExact(tt, "Reset color") {
 		t.Fatal("the color editor should fold when the section reopens")
 	}
 }
@@ -101,9 +95,9 @@ func TestSystemAppearanceIsPreserved(t *testing.T) {
 	checkBackground := func(dark bool) {
 		t.Helper()
 		frames(tt)
-		want := ui.Hex("#f3f7f5")
+		want := ui.Hex("#FFFCF5")
 		if dark {
-			want = ui.Hex("#0f1a19")
+			want = ui.Hex("#151515")
 		}
 		got := tt.Image().RGBAAt(windowWidth-4, windowHeight-4)
 		if got.R != want.R || got.G != want.G || got.B != want.B {
@@ -146,16 +140,16 @@ func TestColoursAreTheDesign(t *testing.T) {
 		on        ui.Color
 		tolerance int
 	}{
-		{"light text", light.Text, "#2B3735", light.Raised, 1},
-		{"light icon buttons", light.Text70, "#56605E", light.Raised, 1},
-		{"light description", light.Text2, "#868E8C", light.Raised, 1},
-		{"light group name", light.Text3, "#9FA4A3", light.Raised, 1},
-		{"dark text", dark.Text, "#CAD6D4", dark.Bg, 1},
-		{"dark icon buttons", dark.Text70, "#A3B0AD", dark.Bg, 1},
-		{"dark description", dark.Text2, "#798583", dark.Bg, 1},
-		{"dark group name", dark.Text3, "#64706E", dark.Bg, 1},
-		{"light window", light.Bg, "#F3F7F5", light.Bg, 0},
-		{"dark window", dark.Bg, "#0F1A19", dark.Bg, 0},
+		{"light text", light.Text, "#2E2E2E", light.Raised, 1},
+		{"light icon buttons", light.Text70, "#585858", light.Raised, 1},
+		{"light description", light.Text2, "#626262", light.Raised, 1},
+		{"light group name", light.Text3, "#6E6E6E", light.Raised, 1},
+		{"dark text", dark.Text, "#D8D8D8", dark.Bg, 1},
+		{"dark icon buttons", dark.Text70, "#B0B0B0", dark.Bg, 1},
+		{"dark description", dark.Text2, "#9E9E9E", dark.Bg, 1},
+		{"dark group name", dark.Text3, "#8F8F8F", dark.Bg, 1},
+		{"light window", light.Bg, "#FFFCF5", light.Bg, 0},
+		{"dark window", dark.Bg, "#151515", dark.Bg, 0},
 		{"light green", light.Accent, "#007E68", light.Bg, 0},
 		{"dark green", dark.Accent, "#2BCFAC", dark.Bg, 0},
 		{"light green text", light.AccentInk, "#007E68", light.Bg, 0},
@@ -346,16 +340,28 @@ func TestSnapshotsPalettePreviews(t *testing.T) {
 		}
 		a.colorEditorOpen = true
 		for _, preview := range []struct{ mode, color string }{
-			{settings.ThemeLight, "#b25280"},
-			{settings.ThemeDark, "#3979c5"},
-			{settings.ThemeTransparent, "#9664c4"},
+			{settings.ThemeLight, "#ffc21a"},
+			{settings.ThemeDark, "#ffc21a"},
+			{settings.ThemeBlack, "#ffc21a"},
+			{settings.ThemeTransparent, "#ffc21a"},
 		} {
 			a.updateSettings(func(s *settings.Settings) { s.Appearance.Theme, s.Appearance.Palette = preview.mode, preview.color })
 			tt.SetDark(preview.mode != settings.ThemeLight)
 			save(preview.mode)
+			for _, color := range []string{"#1fae8c", "#e0458b", "#7a4fd6"} {
+				a.updateSettings(func(s *settings.Settings) { s.Appearance.Palette = color })
+				save(preview.mode + "-" + color[1:])
+			}
 		}
 		a.colorEditorOpen = false
 		save("collapsed")
+		a.cardEditorOpen = true
+		for _, mode := range []string{settings.ThemeLight, settings.ThemeDark, settings.ThemeBlack} {
+			a.updateSettings(func(s *settings.Settings) {
+				s.Appearance.Theme, s.Appearance.Palette, s.Appearance.CardTint = mode, "#ffc21a", "#2e8bea"
+			})
+			save(mode + "-blue-card")
+		}
 	})
 }
 
@@ -464,6 +470,8 @@ func TestTurnFeatureOff(t *testing.T) {
 	a.navigate("/notes")
 	a.navigate("/settings/appearance")
 	scrollSettingsToText(tt, "Features in the sidebar")
+	clickControl(t, tt, "Show selected features")
+	clickControl(t, tt, "Enable or disable features")
 	clickSwitch := func(want ...string) {
 		t.Helper()
 		clickSidebarSwitch(t, tt, "Notes")
@@ -476,4 +484,83 @@ func TestTurnFeatureOff(t *testing.T) {
 		t.Errorf("after Notes went off: page %s, settings open %v", a.router.Path(), a.settingsOpen)
 	}
 	clickSwitch(settings.HideMeetings)
+}
+
+func TestThemeTextContrast(t *testing.T) {
+	palettes := []string{"", "#ffff00", "#220066"}
+	for _, row := range shareStudioPalette {
+		palettes = append(palettes, row[:]...)
+	}
+	for _, palette := range palettes {
+		for _, mode := range []string{"light", "dark", "black"} {
+			th := ui.Theme{Dark: mode != "light"}
+			styleThemeMode(&th, palette, mode == "black")
+			k := tok(&th)
+			check := func(ink, bg ui.Color) {
+				t.Helper()
+				if ratio := contrastRatio(ink.Over(bg), bg); ratio < 4.5 {
+					t.Errorf("%s %q: %v on %v contrast %.2f", mode, palette, ink, bg, ratio)
+				}
+			}
+			for _, bg := range []ui.Color{k.Bg, k.Sidebar.Over(k.Bg), k.Subtle.Over(k.Bg), k.PopWindow, k.Raised} {
+				if th.Dark && (bg.R != bg.G || bg.G != bg.B) {
+					t.Errorf("%s %q: tinted surface %v", mode, palette, bg)
+				}
+				for _, ink := range []ui.Color{th.Text, k.Text70, k.Text2, th.TextMuted} {
+					check(ink, bg)
+				}
+			}
+			if palette == "#FFC21A" && th.Accent != ui.Hex(palette) {
+				t.Errorf("%s: yellow fill changed to %v", mode, th.Accent)
+			}
+			check(th.AccentText, th.Accent)
+			check(th.AccentText, th.AccentHover)
+			check(th.AccentText, th.AccentPressed)
+			check(k.AccentInk, k.Bg)
+			check(markSpans(k.Danger, ui.Span{}, "a", "a", 0)[0].Color, k.Danger)
+		}
+	}
+}
+
+func TestCardTintIndependentOfAccent(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.navigate("/settings/appearance")
+	frames(tt)
+	click(t, tt, "Accent colour")
+	click(t, tt, "#FFC21A")
+	click(t, tt, "Card tint")
+	frames(tt)
+	if a.colorEditorOpen || !a.cardEditorOpen || !hasExact(tt, "Reset color") || hasExact(tt, "Tints floating cards only") {
+		t.Fatal("expected only the card tint picker to be open")
+	}
+	click(t, tt, "#2E8BEA")
+	frames(tt)
+	if ap := a.settings.Get().Appearance; ap.CardTint != "#2e8bea" || ap.Palette != "#ffc21a" {
+		t.Fatalf("saved colours = %+v", ap)
+	}
+	if a.currentSessionOverlayLayout().CardTint != "#2e8bea" || a.taskPanelLook().CardTint != "#2e8bea" || a.boxViewState().CardTint != "#2e8bea" {
+		t.Fatal("card tint did not reach every floating card")
+	}
+	for _, look := range cardLooks {
+		base := tok(overlayThemeMode("#ffc21a", look.dark, look.black))
+		for _, row := range shareStudioPalette {
+			for _, tint := range row {
+				k := tok(sessionCardTheme("#ffc21a", tint, look.dark, look.black, false))
+				if k.Bg != base.Bg || k.Sidebar != base.Sidebar || k.Text != base.Text || k.Accent != base.Accent {
+					t.Fatalf("%s %s: card tint changed the window, text or accent", look.name, tint)
+				}
+				if tint == "#2E8BEA" && k.Pop.B <= k.Pop.R {
+					t.Fatalf("%s: blue card tint missing", look.name)
+				}
+				if contrastRatio(k.AccentInk, popAt(k, 1)) < 4.5 || contrastRatio(k.Text.Over(k.Pop), k.Pop) < 4.5 {
+					t.Fatalf("%s %s: unreadable card", look.name, tint)
+				}
+			}
+		}
+	}
+	click(t, tt, "Reset color")
+	frames(tt)
+	if ap := a.settings.Get().Appearance; ap.CardTint != "" || ap.Palette != "#ffc21a" {
+		t.Fatalf("clearing tint changed the accent: %+v", ap)
+	}
 }

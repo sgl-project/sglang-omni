@@ -8,6 +8,8 @@ import itertools
 import os
 import threading
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
+from time import monotonic_ns
 from typing import Protocol
 
 import AppKit
@@ -89,10 +91,26 @@ DRAG_STEP_S = 0.01
 HOLD_CHECK_S = 0.1
 # Let a queued Stop cross the socket and focus changes land between typing chunks.
 TYPE_CHUNK_SLEEP_S = 0.05
+NATIVE_DISPATCH: ContextVar[list[int] | None] = ContextVar(
+    "native_dispatch", default=None
+)
+
+
+def mark_dispatch() -> None:
+    times = NATIVE_DISPATCH.get()
+    if times is not None and not times:
+        times.append(monotonic_ns())
 
 
 def post(event: Q.CGEventRef) -> None:
     Q.CGEventSetIntegerValueField(event, Q.kCGEventSourceUserData, MARKER)
+    if Q.CGEventGetType(event) in (
+        Q.kCGEventLeftMouseDown,
+        Q.kCGEventRightMouseDown,
+        Q.kCGEventKeyDown,
+        Q.kCGEventScrollWheel,
+    ):
+        mark_dispatch()
     Q.CGEventPost(Q.kCGHIDEventTap, event)
 
 

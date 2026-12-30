@@ -28,7 +28,7 @@ func overlayCard(context *ui.Context, state *sessionOverlayViewState, layoutStat
 		padX = layout.CardLongPadX
 	}
 	ui.Column(context).Fill().Padding(layout.CardPadTop-layout.Border, padX-layout.Border, layout.CardPadY-layout.Border).DragWindow().ContextMenu(placeMenu(actions.resetVoicePlace)).Children(func() {
-		sessionRow(context, card.Sessions, layout.CardSessionsH-sessionChipH, actions, local.Card)
+		sessionRow(context, card.Sessions, layout.CardSessionsH-sessionChipH, actions, local.Card, nil)
 		cardAttachView(context, card, local)
 		cardSource(context, card, layoutState.ReadingFont, &local.Overlay.sourceScroll, actions)
 		cardBody(context, state.SessionID, card, bodyHeight, padX, layoutState, animation.Motion, actions, local, onMeasured)

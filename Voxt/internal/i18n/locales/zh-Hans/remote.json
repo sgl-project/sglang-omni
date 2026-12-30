@@ -129,7 +129,7 @@
   "Online language model with an OpenAI-compatible API": "在线语言模型，使用 OpenAI 兼容 API",
   "Online speech recognition once you stop": "在线语音识别，说完后识别整段录音",
   "Online language model, on your ChatGPT plan": "在线语言模型，使用你的 ChatGPT 套餐",
-  "For Tasks": "用于任务",
+  "For Vocode": "用于 Vocode",
   "Saved: %s. Paste a new one to replace it": "已保存：%s。粘贴新的密钥即可替换",
   "Online speech recognition while you speak": "在线语音识别，边说边识别",
   "Hide": "隐藏",
@@ -137,5 +137,9 @@
   "Spoken instruction": "语音指令",
   "Never switch to %s": "不再切换到 %s",
   "Show": "显示",
-  "Selected text (optional)": "选中的文字（可选）"
+  "Selected text (optional)": "选中的文字（可选）",
+  "Could not save the sign-in in the Credential Manager.": "无法把登录信息存入凭据管理器",
+  "Could not remove the sign-in from the Credential Manager.": "无法从凭据管理器删除登录信息",
+  "Could not save the key in the Credential Manager.": "无法把密钥保存到凭据管理器",
+  "Could not remove the key from the Credential Manager.": "无法从凭据管理器移除密钥"
 }

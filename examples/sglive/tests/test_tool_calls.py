@@ -24,7 +24,7 @@ from gateway.router import route_request
 from gateway.session import options, routing
 from gateway.session.gateway import Gateway
 from gateway.tool_calls import tool_action
-from patching import patched, unfocused_page
+from patching import FakeObservation, patched, unfocused_page
 from PIL import Image
 from pydantic import JsonValue
 
@@ -162,9 +162,11 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         for desktop, macos, remote, platform, dictation, expected in (
             (True, False, False, "win32", False, True),
             (False, False, False, "win32", False, False),
-            (True, True, False, "darwin", False, False),
+            (True, True, False, "darwin", False, True),
             (True, False, True, "win32", False, False),
+            (True, True, True, "darwin", False, False),
             (True, False, False, "win32", True, False),
+            (True, True, False, "darwin", True, False),
         ):
 
             def respond(request: httpx.Request) -> httpx.Response:
@@ -347,13 +349,19 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 )
 
     async def test_normal_stop_keeps_the_last_command(self) -> None:
-        stream = event({"content": "type hello\n"}) + event(
-            {"content": "enter"}, "stop"
+        stream = (
+            event({"reasoning_content": "thinking"})
+            + event({"content": "type hello\n"})
+            + event({"content": "enter"}, "stop")
         )
-        self.assertEqual(
-            [action async for action in self.line_actions(stream)],
-            [{"action": "type", "text": "hello"}, {"action": "enter"}],
-        )
+        timing = MagicMock()
+        with patch.object(executor_model, "MODEL_TIMING") as current:
+            current.get.return_value = timing
+            self.assertEqual(
+                [action async for action in self.line_actions(stream)],
+                [{"action": "type", "text": "hello"}, {"action": "enter"}],
+            )
+        self.assertEqual(timing.text_received.call_count, 2)
 
     async def test_claude_token_limit_rejects_a_cut_click(self) -> None:
         """Claude could execute a truncated click after reaching max_tokens."""
@@ -1301,6 +1309,51 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(actions, [{"action": "enter"}])
         self.assertFalse(reading_tail.is_set())
 
+    async def test_refusal_discards_pending_tools(self) -> None:
+        """A refusal could still submit a form through a buffered native call or an XML call."""
+        call = {
+            "index": 0,
+            "id": "a",
+            "function": {"name": "key", "arguments": '{"key":"Enter"}'},
+        }
+        xml = "<function=key><parameter=key>Enter</parameter></function>"
+        for stream in (
+            event({"tool_calls": [call]}) + event({"refusal": "No"}, "stop"),
+            event({"content": xml}, "refusal"),
+        ):
+            with self.subTest(stream=stream):
+                self.assertEqual(await self.stream_actions(stream), [])
+
+    async def assert_first_call_rejected(
+        self, stream: str, failure: type[ValueError]
+    ) -> None:
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, text=stream)
+        )
+        agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([unfocused_page()]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            with self.assertRaises(failure):
+                await anext(agent.ask_tools_model(client, "test", "", "image"))
+
+    async def test_rejected_xml_call_does_not_press_enter(self) -> None:
+        """The final chunk could submit a form even when the server marked the reply as filtered or incomplete."""
+        prefix = event({"content": "<function=key><parameter=key>Enter</parameter>"})
+        for finish_reason, failure in (
+            ("content_filter", executor_model.FilteredReply),
+            ("abort", executor_model.BrokenReply),
+            ("error", executor_model.BrokenReply),
+            ("length", executor_model.BrokenReply),
+        ):
+            with self.subTest(finish_reason=finish_reason):
+                stream = prefix + event({"content": "</function>"}, finish_reason)
+                await self.assert_first_call_rejected(stream, failure)
+
     async def test_incomplete_batch_emits_nothing(self) -> None:
         """Do not start a batch if a later call is incomplete or the stream is cut off."""
         complete = {
@@ -1325,19 +1378,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             event({"tool_calls": [partial]}) + "data: [DONE]\n\n",
         ):
             with self.subTest(tail=tail):
-                transport = httpx.MockTransport(
-                    lambda request: httpx.Response(200, text=first + tail)
-                )
-                agent = Executor(
-                    "https://example.org/v1",
-                    "test",
-                    Tabs([unfocused_page()]),
-                    AsyncMock(),
-                    AsyncMock(),
-                )
-                async with httpx.AsyncClient(transport=transport) as client:
-                    with self.assertRaises(ValueError):
-                        await anext(agent.ask_tools_model(client, "test", "", "image"))
+                await self.assert_first_call_rejected(first + tail, ValueError)
 
     async def test_ambiguous_stream_identifiers(self) -> None:
         """Each result must refer to exactly one call in a contiguous batch."""
@@ -1604,7 +1645,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                             await gateway.fast(action, 0)
                     last = gateway.broadcast.await_args.args[0]
                     if is_error:
-                        self.assertEqual(last["status"], "failed")
+                        self.assertEqual(last["type"], "action")
+                        self.assertEqual(last["status"], "uncertain")
                     else:
                         event = gateway.on_executor_event.await_args.args[0]
                         self.assertEqual(event["status"], "uncertain")
@@ -1612,6 +1654,42 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     page.act.assert_awaited_once()
                 finally:
                     await gateway.http.aclose()
+
+    async def test_volume_and_mute_change_the_sound_on_windows_and_macos(self) -> None:
+        for action, answer in (
+            ({"action": "set_system_volume", "percent": 75}, "System volume is 75%."),
+            (
+                {"action": "adjust_system_volume", "percent": -5},
+                "System volume is 35%.",
+            ),
+            ({"action": "set_system_mute", "state": "muted"}, "System audio is muted."),
+        ):
+            for macos in (False, True):
+                with self.subTest(action=action["action"], macos=macos):
+                    gateway = Gateway()
+                    page = unfocused_page()
+                    page.set_system_volume = lambda percent, relative: (
+                        40 + percent if relative else percent
+                    )
+                    page.set_system_mute = lambda muted: muted
+                    gateway.tabs = Tabs([page])
+                    gateway.task_target = (None, object())
+                    gateway.executor = MagicMock()
+                    gateway.executor.allowed = AsyncMock(return_value=True)
+                    gateway.executor.stopped.is_set.return_value = False
+                    gateway.on_executor_event = AsyncMock()
+                    gateway.broadcast = AsyncMock()
+                    try:
+                        with (
+                            patched("session", "MACOS", macos),
+                            patched("session", "CLIENT", False),
+                        ):
+                            await gateway.fast(action, 0)
+                    finally:
+                        await gateway.http.aclose()
+                    done = gateway.broadcast.await_args.args[0]
+                    self.assertEqual(done["answer"], answer)
+                    page.act.assert_not_awaited()
 
     async def test_english_instant_commands_skip_router_http_and_compound_falls_through(
         self,
@@ -2177,6 +2255,11 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
         target = FakeTarget()
         page = unfocused_page()
+        page.screen_stream = MagicMock(generation=0)
+        page.observation = lambda target, permission, current: FakeObservation(
+            page, target, permission
+        )
+        page.stop_capture = AsyncMock()
         page.foreground = MagicMock(return_value=target)
         page.page_ready = AsyncMock(return_value=False)
         page.focus = MagicMock(return_value=None)
@@ -2187,6 +2270,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.screenshot = AsyncMock(return_value=b"shot")
         page.title = AsyncMock(return_value="Google Chrome — New Tab")
         page.apps_on_other_screens = MagicMock(return_value=[])
+        page.windows_on_screen = MagicMock(return_value="")
         page.buttons_within = MagicMock(return_value=[])
         page.security_switch = MagicMock(return_value=None)
 

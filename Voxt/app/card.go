@@ -66,7 +66,9 @@ func (a *app) resizeCardBy(c floatingCard, edges uint8, dx, dy float32) {
 	r.dx, r.dy = r.dx+dx, r.dy+dy
 	if native {
 		p := overlayCursor()
-		moveX, moveY = p.X-r.start.X, p.Y-r.start.Y
+		scale := a.prefs.Appearance.Scale
+		moveX = cardUnits(p.X-r.start.X, scale)
+		moveY = cardUnits(p.Y-r.start.Y, scale)
 	}
 	w, h := r.w, r.h
 	switch {

@@ -42,9 +42,9 @@ func labInstructions(c *ui.Context, state *labTestViewState, form *llmDebugUI, l
 				}
 			})
 		})
-		note := i18n.T("Sent to the AI in this order, every time. Open one to read or change it.")
+		note := i18n.T("Sent to the LLM in this order, every time. Open one to read or change it.")
 		if state.OnlyInApps {
-			note = i18n.T("AI polish is off. These are sent, in this order, only in the apps whose rule turns it on.")
+			note = i18n.T("LLM polish is off. These are sent, in this order, only in the apps whose rule turns it on.")
 		}
 		groupNote(c, note)
 		if !local.full {
@@ -63,7 +63,7 @@ func labInstructions(c *ui.Context, state *labTestViewState, form *llmDebugUI, l
 					block.Opacity(.4)
 				}
 				block.Children(func() {
-					ui.Text(c, strconv.Itoa(i+1)+"  "+layer.Title).FontSize(px(t, fsMono)).FontWeight(600).TextColor(k.Ink(.55))
+					ui.Text(c, strconv.Itoa(i+1)+"  "+layer.Title).FontSize(px(t, fsMono)).FontWeight(600).TextColor(k.Text2)
 					ui.Text(c, layer.Text).Font("monospace").FontSize(px(t, fsMono)).LineHeight(1.55).TextColor(k.Ink(.78)).Selectable()
 				})
 			}
@@ -103,7 +103,7 @@ func labLayer(c *ui.Context, n int, layer *labLayerViewState, open, skip func())
 				ui.Icon(c, icons.ShieldCheck.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Ink(.34)).Shrink(0)
 			}
 			ui.Spacer(c)
-			truncText(c, layer.Value).FontSize(px(t, fsCaption)).TextColor(k.Ink(.55))
+			truncText(c, layer.Value).FontSize(px(t, fsCaption)).TextColor(k.Text2)
 			ui.Box(c).Width(px(t, eyeSize)).Shrink(0)
 			next := ui.Box(c).Size(px(t, chevron), px(t, chevron)).Shrink(0)
 			if !layer.Fixed {

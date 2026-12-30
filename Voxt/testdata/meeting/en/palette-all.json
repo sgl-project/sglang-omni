@@ -25,6 +25,21 @@
         "keys": "⌘3"
       },
       {
+        "id": "go/transcribe",
+        "group": "Go to",
+        "title": "Transcribe"
+      },
+      {
+        "id": "go/translate",
+        "group": "Go to",
+        "title": "Translate"
+      },
+      {
+        "id": "go/rewrite",
+        "group": "Go to",
+        "title": "Rewrite"
+      },
+      {
         "id": "go/meetings",
         "group": "Go to",
         "title": "Meetings",
@@ -33,7 +48,7 @@
       {
         "id": "go/tasks",
         "group": "Go to",
-        "title": "Tasks"
+        "title": "Vocode"
       },
       {
         "id": "go/dictionary",
@@ -113,21 +128,6 @@
         "title": "LLM"
       },
       {
-        "id": "go/settings/transcribe",
-        "group": "Settings",
-        "title": "Transcribe"
-      },
-      {
-        "id": "go/settings/translate",
-        "group": "Settings",
-        "title": "Translate"
-      },
-      {
-        "id": "go/settings/rewrite",
-        "group": "Settings",
-        "title": "Rewrite"
-      },
-      {
         "id": "go/settings/meetings",
         "group": "Settings",
         "title": "Meetings"
@@ -135,7 +135,7 @@
       {
         "id": "go/settings/tasks",
         "group": "Settings",
-        "title": "Tasks"
+        "title": "Vocode"
       },
       {
         "id": "go/settings/how-it-works",

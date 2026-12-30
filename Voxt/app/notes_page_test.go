@@ -148,8 +148,8 @@ func TestNoteNoticesLanguageModel(t *testing.T) {
 	}
 }
 
-// Without a key the page asks for one in place: empty under its text, with
-// notes in a line over them.
+// Without a key the shared shortcut row asks for one, without a second empty
+// state or a notice over the notes.
 func TestNotesPageAsksForAShortcut(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 1200)
@@ -157,7 +157,7 @@ func TestNotesPageAsksForAShortcut(t *testing.T) {
 	const notice = "Notes has no key yet. Pick one to save a note from any app."
 	a.navigate("/notes")
 	frames(tt)
-	if !has(tt, "Pick a key to start one.") || has(tt, notice) {
+	if !has(tt, "Pick a key to start one.") || hasExact(tt, "Choose a key") || has(tt, notice) {
 		t.Errorf("empty: %q", firstTexts(tt))
 	}
 	if err := a.lib.store.Notes().Put(context.Background(), store.Note{ID: "n1", Text: "buy milk", CreatedAt: time.Now()}); err != nil {
@@ -165,10 +165,10 @@ func TestNotesPageAsksForAShortcut(t *testing.T) {
 	}
 	a.loadNotes()
 	frames(tt)
-	if !has(tt, notice) {
+	if has(tt, notice) || hasExact(tt, "Choose a key") {
 		t.Errorf("with notes: %q", firstTexts(tt))
 	}
-	clickControl(t, tt, "Notes Choose a key")
+	clickControl(t, tt, "Shortcut Not set")
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyN)
 	frames(tt)
 	if noteKeys(a) != "Control+Option+N" || has(tt, notice) {
@@ -221,14 +221,12 @@ func TestNotesPageModelAppliesCompletedRead(t *testing.T) {
 // The cached model follows the shortcut, whichever setting changed it.
 func TestNotesPageModelTracksShortcut(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	if model := a.notesPageModel(time.Now()); model.EmptyKey != nil {
-		t.Fatalf("asks for a key that is set: %+v", model.EmptyKey)
+	if model := a.notesPageModel(time.Now()); len(model.Shortcuts.Rows) != 1 || len(model.Shortcuts.Rows[0].Problems) != 0 {
+		t.Fatalf("a set shortcut without a conflict: %+v", model.Shortcuts.Rows)
 	}
-	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Transcribe.Hotkeys = []settings.Hotkey{{Keys: settings.DefaultNote, Trigger: settings.TriggerTap}}
-		s.Features.Translate.Hotkeys = []settings.Hotkey{{Keys: settings.CommandNote, Trigger: settings.TriggerTap}}
-	})
-	if model := a.notesPageModel(time.Now()); model.EmptyKey == nil || noteKeys(a) != "" {
-		t.Fatalf("both its keys are taken, but Notes keeps %q", noteKeys(a))
+	a.prefs.Features.Transcribe.Hotkeys = []settings.Hotkey{{Keys: settings.DefaultNote, Trigger: settings.TriggerTap}}
+	a.prefs.Features.Translate.Hotkeys = []settings.Hotkey{{Keys: settings.CommandNote, Trigger: settings.TriggerTap}}
+	if model := a.notesPageModel(time.Now()); len(model.Shortcuts.Rows) != 1 || len(model.Shortcuts.Rows[0].Problems) == 0 {
+		t.Fatalf("both its keys are taken, but Notes has no conflict: %+v", model.Shortcuts.Rows)
 	}
 }
