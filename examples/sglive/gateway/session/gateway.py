@@ -41,9 +41,11 @@ from gateway.session.phrases import is_stop
 from gateway.session.progress import TaskProgress
 from gateway.session.questions import Questions
 from gateway.session.routing import Routing, WaitingRequest
+from gateway.session.speaker import Speakers
 from gateway.session.speech import (
     LISTEN_PREFILL,
     NOISE_WINDOW_CHUNKS,
+    Heard,
     Speech,
     TaskChange,
 )
@@ -212,10 +214,19 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.pending_text_received = 0.0
         self.pending_text: str | None = None
         self.pending_request: str | None = None
-        # The audio of the utterance self.pending handles, and that of one cut off before it started a task.
+        # The audio of the utterance self.pending handles.
         self.pending_audio = b""
-        self.carried = b""
-        self.carried_bytes = 0
+        # The speech being heard, or the last one, and the job begun in a pause of it while it may still go on.
+        self.hearing: Heard | None = None
+        self.early: asyncio.Task | None = None
+        # The part that the newest job for speech during a task has transcribed and routed, or still does.
+        self.routed: Heard | None = None
+        # The parts of a task whose words were lost or read in two ways, and when, until the user is asked.
+        self.doubted: list[tuple[Heard, float]] = []
+        # The last spoken part that was judged as talk, and when: words soon after it are read as going on from it.
+        self.talk_before: tuple[Heard, float] | None = None
+        # The parts of the speech during a task that wait for the job before them.
+        self.heard: collections.deque[Heard] = collections.deque()
         self.screen: ScreenPrefill | None = None
         self.screen_task: asyncio.Task | None = None
         self.screen_capture_lease = None
@@ -232,8 +243,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.held_change: TaskChange | None = None
         self.pending_confirm: asyncio.Future[bool] | None = None
         self.confirm_is_extra = False
-        # Words during a task that no model could read: the task waits, because they may have been a stop.
-        self.is_unheard = False
+        # A request during the task has failed, or typing cut off its verdict: the task waits until the user says how to go on.
         self.paused_change = False
         self.resume_question = False
         self.pending_question: asyncio.Future[str] | None = None
@@ -344,6 +354,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.listen_ahead = ListenAhead(self) if ahead else None
         self.partials = AsrPartials(self, self.listen_ahead) if ahead else None
         self.first_words = FirstWords(self)
+        self.speakers = Speakers()
 
     def build_tts(self) -> SpeechSynthesizer | None:
         if not TTS_BASE_URL:
@@ -416,6 +427,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.memory.reset()
         self.other_memories.clear()
         self.conversation = None
+        self.talk_before = None
+        self.speakers.forget()
 
     def record_tts_interruption(self, interrupted: InterruptedSpeech) -> None:
         self.memory.record(
@@ -878,7 +891,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.checking_stop = False
             self.pending_text = None
             self.utterance_final = None
-            self.carried = self.pending_audio = b""
+            self.pending_audio = b""
+            self.drop_heard()
             self.close_screen()
             self.drop_held_audio()
             self.drop_speech()
@@ -886,6 +900,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.silence_s = 0.0
             if self.listen_ahead:
                 self.listen_ahead.reset()
+        # Note (Jiaxin Deng): the stop that ended a task held the Send of the task typed 0.5 s after it, 6 of 6.
+        self.doubted.clear()
         executor, front = self.executor, self.front
         if executor:
             executor.stopped.set()
@@ -895,7 +911,6 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.pending_confirm.set_result(False)
         active = self.task
         self.task = self.task_text = self.task_request = self.task_event = None
-        self.is_unheard = False
         self.paused_change = False
         self.task_words, self.task_actions, self.task_steps = [], [], []
         self.task_progress = self.held_progress = None

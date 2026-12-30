@@ -174,4 +174,5 @@ report	fix	symptom	level	check
 #6107	#6114	Google Gemini preset exposes only budget thinking instead of thinking effort for Gemini 3.x and 4 models	L	TestGeminiThinkingEffort
 #6107	#6114	Google Gemini settings dialog and thinking menu do not offer per-model effort levels	L	TestGeminiGenerationDialogAndMenu
 #5406	#6726	Choosing a non-default built-in microphone while macOS default input is Bluetooth stalls on noCallback and falls back to silent Bluetooth audio	M	testChosenNonDefaultInputPrefersDirectReadWhenDefaultIsBluetooth
+#6985	#6986	Setup and Settings keep showing Accessibility as allowed after macOS revokes access while the helper still reports it as trusted	L	TestPermissionsAccessibilityRevoked
 #7059	#7060	TestDiff fails on Windows in every run: the permission change it makes does nothing there	L	TestDiff

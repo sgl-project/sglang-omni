@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, field
 from typing import Awaitable, Sequence
 
 from gateway.config import settings
@@ -38,6 +40,7 @@ from gateway.executor.page_scripts import (
     BUTTONS,
     CONTROL_JS,
     DESCRIBE_JS,
+    ENTER_SEARCHES_JS,
     FRAME_POINT_JS,
     IN_PLACE_JS,
     INNERMOST_JS,
@@ -49,6 +52,7 @@ from gateway.executor.page_scripts import (
     PRESSES_BUTTON_JS,
     READ_ICON_JS,
     SNAP_JS,
+    SUBMITS,
     TEXT_INPUTS,
 )
 from gateway.executor.screen import (
@@ -91,6 +95,16 @@ DIALOGS = "dialog,[role=dialog],[role=alertdialog],[aria-modal=true]"
 
 
 APPROVE_ALL = settings.approve_all
+# A step that cannot be undone but neither sends, deletes nor pays waits at most this long.
+CAREFUL_WAIT_S = 1.5
+
+
+@dataclass(frozen=True, kw_only=True)
+class SpeechCheck:
+    """The first wait and the look before the press share one time limit."""
+
+    started_at: float = field(default_factory=time.monotonic)
+    limit_s: float | None = CAREFUL_WAIT_S
 
 
 class DropdownOpen(PlaywrightError):
@@ -112,8 +126,51 @@ if(e.shadowRoot){for(const c of e.shadowRoot.children)if(!c.matches('style,scrip
 read(document);if(texts.join('').trim())texts.push(document.title);return texts.join('\\n')}"""
 
 
+# How far up from a field its toolbar is looked for, and how much of its window is searched for a page.
+BAR_DEPTH = 40
+BAR_VISITS = 400
 # A submit verb alone warrants a check on a second press. The first press may only open a form.
 SUBMIT_VERB = re.compile(r"\W*(?:submit\b|(?:立即|确认|確認)?(?:提交|送出))", re.I)
+
+
+def confirmation_title(label: str) -> str:
+    title = " ".join(label.split())
+    if len(title) > 60:
+        return (title[:60].rsplit(" ", 1)[0] if " " in title[:60] else title[:59]) + "…"
+    else:
+        return title
+
+
+def is_bar_field(field: object | None, read: Callable[[object, str], object]) -> bool:
+    """Whether a macOS text field is a search field, or the address bar of a browser: in a toolbar, outside the page,
+    in a window that shows a page. read(element, name) reads an attribute, None when it cannot.
+    """
+    if field is None or read(field, "AXRole") != "AXTextField":
+        return False
+    elif read(field, "AXSubrole") == "AXSearchField":
+        return True
+    in_toolbar, element = False, field
+    for _ in range(BAR_DEPTH):
+        element = read(element, "AXParent")
+        role = read(element, "AXRole") if element is not None else None
+        if element is None or role == "AXWebArea":
+            break
+        else:
+            in_toolbar = in_toolbar or role == "AXToolbar"
+    # Note (Jiaxin Deng): a chat app can show its messages as a page above a native field, where Enter sends. Only
+    # a browser keeps the field in its toolbar.
+    if element is not None or not in_toolbar:
+        return False
+    queue = [read(field, "AXWindow")]
+    for _ in range(BAR_VISITS):
+        if not queue or queue[0] is None:
+            return False
+        element = queue.pop(0)
+        if read(element, "AXRole") == "AXWebArea":
+            return True
+        else:
+            queue.extend(read(element, "AXChildren") or [])
+    return False
 
 
 class PageChecks:
@@ -414,12 +471,11 @@ class PageChecks:
             # A page in the middle of a navigation cannot be read; asking is the safe answer.
             return True
         if label.strip():
-            title = " ".join(label.split())
-            if len(title) > 60:
-                title = (
-                    title[:60].rsplit(" ", 1)[0] if " " in title[:60] else title[:59]
-                ) + "…"
-            action["target"] = title
+            action["target"] = (
+                label if activates and not DESKTOP else confirmation_title(label)
+            )
+        else:
+            pass
         if disabled:
             # Note (Jiaxin Deng): pressing a disabled Send does nothing, so it must not count as sent; a pixel check
             # cannot tell, as a real send that only adds one line of text looked unchanged and was sent again.
@@ -503,6 +559,21 @@ class PageChecks:
             element = await self.innermost(*point)
             found = await element.evaluate(script) if element else ["", False, False]
         return found
+
+    async def enter_searches(self, action: dict, focus: object | None) -> bool:
+        """Whether Enter goes to a field that is known to search or to open an address, so that it sends nothing.
+
+        Only what the page or the system says of the field counts, and False when that cannot be read: a chat box, a
+        text area, a form that is sent with POST and a field of no known kind keep Enter a step that may send.
+        """
+        if action["action"] != "enter":
+            return False
+        elif DESKTOP:
+            return MACOS and self.page.is_bar_field(focus)
+        try:
+            return await self.read_pressed(ENTER_SEARCHES_JS) is True
+        except PlaywrightError:
+            return False
 
     async def read_target(
         self, action: dict, activates: bool
@@ -637,7 +708,8 @@ class PageChecks:
         activates = presses_focused(action)
         kind = action["action"]
         named = str(action.get("element") or "")
-        if action.get("ask"):
+        presses_button = activates or kind in ("click", "double_click", "long_press")
+        if action.get("ask") and (DESKTOP or not presses_button):
             return True
         elif presses_enter(action):
             # Note (Jiaxin Deng): in a field it sends a message or presses the button of the form.
@@ -647,7 +719,7 @@ class PageChecks:
             return DESKTOP and bool(re.search(r"[\r\n]", action["text"]))
         elif kind in ("key", "press_key", "hold") and not activates:
             return not CARET_KEYS.issuperset(shortcut_tokens(str(action.get("key"))))
-        elif not activates and kind not in ("click", "double_click", "long_press"):
+        elif not presses_button:
             return kind not in UNDONE
         elif MACOS:
             return any(
@@ -661,17 +733,21 @@ class PageChecks:
                 (waits, link, labels) = await self.read_pressed(
                     f"e=>{{{PRESSED_JS}{BUTTON_LABEL_JS}const label={json.dumps(not activates)}?buttonLabel(e):null;"
                     f"const b=up(label?.control||e,'{PLAIN_BUTTONS}');"
-                    "const posts=b?.type==='submit'&&!!b.form&&(b.hasAttribute('formmethod')?b.formMethod==='post':"
+                    f"const posts=b?.matches('{SUBMITS}')&&!!b.form&&(b.hasAttribute('formmethod')?b.formMethod==='post':"
                     "b.form.matches('form[method=post i]'));"
-                    f"return [posts||!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
+                    f"return [posts?'post':!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
                     f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}')),up(e,'a[href]')?.href||'',b&&[t(b),t(label),...said(b).map(s=>s||'')]]}}",
                     *(() if activates else self.pixel(action)),
                 )
             except PlaywrightError:
                 return True
             else:
+                if waits == "post":
+                    self.heard_out_at = SpeechCheck()
+                    return True
                 return bool(
-                    waits
+                    action.get("ask")
+                    or waits
                     or (labels and not is_harmless_button(labels, named))
                     or (link and await self.leaving_loses(destination=link))
                 )
@@ -744,7 +820,7 @@ class PageChecks:
     ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         previous, self.retry_candidate = self.retry_candidate, None
-        self.may_act.be_careful(False)
+        self.heard_out_at = None
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
@@ -772,6 +848,13 @@ class PageChecks:
             or await self.is_risky(action, focus)
             or risky_hit is not None
         )
+        # note (shichangs): A price can change beyond the end of the displayed title.
+        focused_key = not DESKTOP and presses_focused(action)
+        key_label = action.get("target", "") if focused_key else ""
+        if key_label:
+            action["target"] = confirmation_title(key_label)
+        else:
+            pass
         # A dictated newline bypasses the model. It is not a request to submit the focused form.
         if dictating and presses_enter(action):
             label = hit[1] if hit else str(action.get("target") or "")
@@ -825,11 +908,24 @@ class PageChecks:
         else:
             again = any(same_target(done, action) for done in self.irreversible)
         sensitive = risky or checkout
-        # Note (Jiaxin Deng): also while nobody speaks, as the user can begin after this check and before the press.
-        if sensitive or await self.may_lose(action, pressed):
-            self.may_act.be_careful()
-        else:
-            pass
+        # Note (Jiaxin Deng): a send that the user asked for needs no question, and a stop said right before it was
+        # still in the air when the 1.5 s for other steps were over. Enter in a field sends as well.
+        # Note (Jiaxin Deng): not in a search field or an address bar. A video beside a task that only browsed made
+        # every Enter of it a question.
+        final = (
+            sensitive
+            or any(RISKY.search(one_word(str(n))) for n in names if n)
+            or presses_enter(action)
+            and not (not track_send and await self.enter_searches(action, focus))
+        )
+        # Note (Jiaxin Deng): taken before the wait. "停" began while a Send waited for the verdict on talk, was in
+        # no list of that wait, and the press went out 0.33 s after its first sound.
+        if final:
+            self.heard_out_at = SpeechCheck(limit_s=None)
+        if (final or await self.may_lose(action, pressed)) and self.hear_out:
+            # After the user's answer the step is not heard out a second time.
+            if await self.hear_out(self.heard_out_at or SpeechCheck()):
+                self.heard_out_at = None
         # A deletion meant for a text must not reach a file or a message, so the field is checked again right before the press.
         deletes_text = (
             MACOS
@@ -874,21 +970,31 @@ class PageChecks:
                 )
             )
             self.handles.append(pressed)
-        elif sensitive and STYLE == "tick" and presses_enter(action):
-            # Enter can submit a different button while the same field keeps focus.
+        elif sensitive and focused_key:
+            # note (shichangs): Space follows focus, but Enter can also submit a different button while the field keeps focus.
             element = await self.innermost()
             if element is None:
                 raise PlaywrightError("The confirmation target changed")
             pressed = await self.answered(
                 element.evaluate_handle(
                     f"e=>{{{PRESS_TARGET_JS}"
-                    "const read=()=>{const {target:b,form}=pressTarget(e,true);"
-                    "return [form,b,t(b),b?.matches(':disabled')]};"
-                    "const first=read();return ()=>{const now=read();"
-                    "return e.matches(':focus')&&first.every((v,i)=>v===now[i])}}"
+                    f"const read=()=>{{const {{target:b,form}}=pressTarget(e,{json.dumps(presses_enter(action))});"
+                    "return [form,b,t(b),!!b&&b.matches(':disabled')]};"
+                    "const first=read();const same=()=>{const now=read();"
+                    "return e.matches(':focus')&&first.every((v,i)=>v===now[i])};"
+                    "same.target=first.slice(2);return same}"
                 )
             )
             self.handles.append(pressed)
+            captured_label, captured_disabled = await self.answered(
+                pressed.evaluate("same=>same.target")
+            )
+            if captured_label != key_label or captured_disabled != bool(
+                action.get("disabled")
+            ):
+                raise PlaywrightError("The confirmation target changed")
+            else:
+                pass
         else:
             pressed = None
         if sensitive:
@@ -906,7 +1012,9 @@ class PageChecks:
             if not (checkout or again or switch or risky_hit or back):
                 approves_all, self.approves_all = self.approves_all, True
                 try:
-                    if not await self.is_risky(action, focus):
+                    if not await self.is_risky(
+                        action.copy() if focused_key else action, focus
+                    ):
                         # --approve-all would drop this question.
                         prompt = {**prompt, "extra": True}
                     else:
@@ -947,6 +1055,8 @@ class PageChecks:
                 self.confirmed = True
         else:
             pass
+        # Note (Jiaxin Deng): the reads and the question above take time, and the target is compared again below.
+        await self.hear_late_words()
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
@@ -1060,6 +1170,20 @@ class PageChecks:
             and not action.get("disabled")
         ):
             self.irreversible.append(action)
+        return True
+
+    async def hear_late_words(self) -> bool:
+        """Waits for words that began after checking a send, deletion, payment or POST.
+
+        True when it waited, as the page may have changed meanwhile. It waits once for a step: as in that check,
+        words that begin during the wait do not hold the step, or talk without a pause would never let it send.
+        """
+        if not self.words_wait():
+            return False
+        else:
+            check, self.heard_out_at = self.heard_out_at, None
+            await self.hear_out(check)
+        await self.may_act.wait()
         return True
 
     async def answered(self, reading: Awaitable):
