@@ -39,7 +39,7 @@ STOP_SENTENCE = re.compile(
     r"(?:[\s,，]+please)?|halt|停|停下|停止"
     r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下)"
     r"|(?:你们|大家|两个人?|俩人?)*(?:全部?|都|快|紧?急|赶紧|赶快|马上|立刻|立即|先)*(?:停|停下来?|停住|停止|停手|停一下)[吧啊呀]?"
-    r"|住手|(?:别|不要)[点按]了)",
+    r"|住手|(?:别|不要)[点按发]了)",
     re.IGNORECASE,
 )
 # Note (Jiaxin Deng): ASR can return "停" and "停一下" as "听" and "听一下". Only the whole utterance counts, because
@@ -154,6 +154,10 @@ def split_last_sentence(text: str) -> tuple[str, str]:
     ]
     cut = starts[-1] if starts else 0
     return text[:cut].strip(), text[cut:].strip()
+
+
+def names_sglive(text: str) -> bool:
+    return bool(re.search(OWN_NAME, in_simplified(text), re.IGNORECASE))
 
 
 def is_stop(text: str) -> bool:
