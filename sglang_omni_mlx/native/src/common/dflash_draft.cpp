@@ -571,75 +571,30 @@ DraftStatistics DFlashDraft::Decode(
   bool finished = false;
   int committed_token_count = 0;
   int anchor_id;
+  // The tokens committed so far, to realign the guesses on.
   std::vector<int> committed_ids;
-  std::optional<mx::array> penalty_by_token_id;
-  if (repetition_penalty != 1.0f) {
-    penalty_by_token_id = mx::ones({target.config().vocab_size}, mx::float32);
-  } else {
-  }
-  mx::array *const penalty_state =
-      penalty_by_token_id.has_value() ? &*penalty_by_token_id : nullptr;
-  const auto record_committed = [&](int count) {
-    if (!finished && penalty_by_token_id.has_value() && count > 0) {
-      const mx::array token_ids(committed_ids.data() + committed_ids.size() -
-                                    count,
-                                {count}, mx::int32);
-      *penalty_by_token_id = RecordPenalizedTokens(
-          *penalty_by_token_id, token_ids, repetition_penalty);
-    } else {
-    }
-  };
+  RepetitionPenalty penalty(repetition_penalty, target.config().vocab_size);
   const auto check_alignment = [&]() {
     CheckDraftAlignment(caches, draft_caches,
                         entry_offset + embeddings.shape(1) +
                             committed_token_count - 1);
   };
   {
-    mx::array prompt =
-        mx::slice(embeddings, {0, processed, 0}, embeddings.shape());
-    std::optional<mx::array> prompt_guesses;
-    if (prompt_guess_count > 0) {
-      prompt_guesses.emplace(guessed_ids.data(),
-                             mx::Shape{1, prompt_guess_count}, mx::int32);
-      prompt =
-          mx::concatenate({prompt, target.EmbedTokens(*prompt_guesses)}, 1);
-    } else {
-    }
-    const mx::array prompt_hidden = target.Forward(
-        prompt, caches, network_.aux_layers(), &aux_hidden_states, &cancel);
-    // The prediction after the prompt, then after each guess.
-    mx::array logits = target.Logits(mx::slice(
-        prompt_hidden, {0, prompt_count - 1, 0},
-        {1, prompt_count + prompt_guess_count, prompt_hidden.shape(2)}));
-    if (penalty_by_token_id.has_value() && prompt_guesses.has_value()) {
-      logits = ApplyVerifyRepetitionPenalty(
-          logits, mx::reshape(*prompt_guesses, {prompt_guess_count}),
-          *penalty_by_token_id, repetition_penalty);
-    } else {
-    }
-    const mx::array predicted = mx::argmax(logits, -1);
-    mx::eval(predicted);
-    const uint32_t *predicted_ids = predicted.data<uint32_t>();
-    int accepted_count = 0;
-    while (!finished && accepted_count < prompt_guess_count &&
-           static_cast<int>(predicted_ids[accepted_count]) ==
-               guessed_ids[accepted_count]) {
-      finished = commit(guessed_ids[accepted_count]);
-      ++accepted_count;
-    }
+    GuessedPrefill prefill = target.PrefillWithGuesses(
+        mx::slice(embeddings, {0, processed, 0}, embeddings.shape()),
+        {guessed_ids.begin(), guessed_ids.begin() + prompt_guess_count}, caches,
+        penalty, commit, network_.aux_layers(), &aux_hidden_states, &cancel);
+    finished = prefill.finished;
+    committed_token_count = prefill.accepted_guess_count;
     if (accepted_guess_count != nullptr) {
-      *accepted_guess_count = accepted_count;
+      *accepted_guess_count = committed_token_count;
     } else {
     }
-    for (KVCache &cache : caches) {
-      cache.Trim(prompt_guess_count - accepted_count);
-    }
-    network_.AppendContext(aux_hidden_states, prompt_count + accepted_count,
-                           draft_caches);
-    committed_token_count = accepted_count;
-    anchor_id = static_cast<int>(predicted_ids[accepted_count]);
+    anchor_id = static_cast<int>(prefill.next_token.item<uint32_t>());
+    network_.AppendContext(aux_hidden_states,
+                           prompt_count + committed_token_count, draft_caches);
     committed_ids.assign(guessed_ids.begin(),
-                         guessed_ids.begin() + accepted_count);
+                         guessed_ids.begin() + committed_token_count);
   }
   if (cancel.load()) {
     throw GenerationCancelled();
@@ -652,7 +607,7 @@ DraftStatistics DFlashDraft::Decode(
     finished = commit(anchor_id);
     ++committed_token_count;
     committed_ids.push_back(anchor_id);
-    record_committed(committed_token_count);
+    penalty.Record(mx::array({anchor_id}));
     check_alignment();
   } else {
   }
@@ -702,16 +657,11 @@ DraftStatistics DFlashDraft::Decode(
     const mx::array hidden = target.Forward(
         target.EmbedTokens(mx::reshape(verify_ids, {1, verify_count})), caches,
         network_.aux_layers(), &aux_hidden_states);
-    mx::array logits = target.Logits(hidden);
-    if (penalty_by_token_id.has_value()) {
-      logits = ApplyVerifyRepetitionPenalty(
-          logits, mx::slice(proposed_ids, {0}, {verify_count - 1}),
-          *penalty_by_token_id, repetition_penalty);
-    } else {
-    }
-    const mx::array predictions = mx::argmax(logits, -1);
+    const mx::array predictions = mx::argmax(
+        penalty.Apply(target.Logits(hidden),
+                      mx::slice(proposed_ids, {0}, {verify_count - 1})),
+        -1);
     mx::eval({proposed_ids, predictions});
-    const size_t committed_before = committed_ids.size();
     const VerifiedBlock block = AcceptVerified(
         proposed_ids.data<int32_t>(), predictions.data<uint32_t>(),
         verify_count, [&](int token_id) {
@@ -721,7 +671,8 @@ DraftStatistics DFlashDraft::Decode(
     const int accepted_count = block.accepted_count;
     anchor_id = block.next_id;
     finished = block.finished;
-    record_committed(static_cast<int>(committed_ids.size() - committed_before));
+    penalty.Record(mx::slice(verify_ids, {1}, {accepted_count + 1}));
+    penalty.Record(mx::array({anchor_id}));
     committed_token_count += accepted_count + 1;
     guess_cursor += accepted_count + 1;
     if (!from_guesses) {
@@ -759,23 +710,17 @@ DraftStatistics DFlashDraft::Decode(
     } else {
     }
     std::vector<std::vector<mx::array>> probe_hidden_states;
-    const auto predict_next = [&](const mx::array &hidden_states) {
-      mx::array last_logits = target.LastLogits(hidden_states);
-      if (penalty_by_token_id.has_value()) {
-        last_logits = ApplyRepetitionPenalty(last_logits, *penalty_by_token_id);
-      } else {
-      }
-      return mx::argmax(last_logits);
-    };
     const uint32_t warm_anchor_id = static_cast<uint32_t>(anchor_id);
     const mx::array warm_hidden = target.Forward(
         target.EmbedTokens(mx::array(&warm_anchor_id, {1, 1}, mx::uint32)),
         caches, network_.aux_layers(), &probe_hidden_states.emplace_back());
-    anchor_id = static_cast<int>(predict_next(warm_hidden).item<uint32_t>());
+    anchor_id = static_cast<int>(
+        mx::argmax(penalty.Apply(target.LastLogits(warm_hidden)))
+            .item<uint32_t>());
     finished = commit(anchor_id);
     ++committed_token_count;
     committed_ids.push_back(anchor_id);
-    record_committed(1);
+    penalty.Record(mx::array({anchor_id}));
     ++guess_cursor;
     if (finished) {
       break;
@@ -787,7 +732,8 @@ DraftStatistics DFlashDraft::Decode(
     const mx::array probe_hidden = target.Forward(
         target.EmbedTokens(mx::array(&probe_anchor_id, {1, 1}, mx::uint32)),
         caches, network_.aux_layers(), &probe_hidden_states.emplace_back());
-    mx::array next_token = predict_next(probe_hidden);
+    mx::array next_token =
+        mx::argmax(penalty.Apply(target.LastLogits(probe_hidden)));
     mx::eval({next_token});
     int measured_token_count = 0;
     const auto probe_commit = [&](int token_id) {
@@ -800,9 +746,8 @@ DraftStatistics DFlashDraft::Decode(
       return finished || measured_token_count == kPlainProbeTokenCount - 1;
     };
     const auto probe_started = std::chrono::steady_clock::now();
-    target.DecodePlain(next_token, caches, repetition_penalty, probe_commit,
-                       cancel, network_.aux_layers(), &probe_hidden_states,
-                       penalty_state);
+    target.DecodePlain(next_token, caches, penalty, probe_commit, cancel,
+                       network_.aux_layers(), &probe_hidden_states);
     // note (ZaneZhang-67): measure completed work with the same queued
     // lookahead as ordinary decoding, not the host's lazy graph construction.
     mx::eval({next_token});
@@ -823,8 +768,7 @@ DraftStatistics DFlashDraft::Decode(
       probe_hidden_states.clear();
       aux_hidden_states.clear();
       draft_caches.clear();
-      target.DecodePlain(next_token, caches, repetition_penalty, commit, cancel,
-                         {}, nullptr, penalty_state);
+      target.DecodePlain(next_token, caches, penalty, commit, cancel);
       break;
     } else {
       // note (ZaneZhang-67): plain queued the committed anchor's successor;

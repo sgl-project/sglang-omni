@@ -158,8 +158,9 @@ TranscriptionResult FunAsrTranscriber::TranscribeWindow(
     mx::array next_token = mx::argmax(model_.decoder().LastLogits(
         model_.decoder().Forward(embeddings, caches)));
     mx::async_eval({next_token});
-    model_.decoder().DecodePlain(next_token, caches, repetition_penalty, commit,
-                                 cancel);
+    omni_common::RepetitionPenalty penalty(
+        repetition_penalty, model_.decoder().config().vocab_size);
+    model_.decoder().DecodePlain(next_token, caches, penalty, commit, cancel);
   }
   const std::string decoded = tokenizer_.Decode(output_ids, true);
   std::vector<std::string> spoken_parts;

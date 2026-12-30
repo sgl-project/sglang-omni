@@ -228,8 +228,8 @@ void TestVerifyRepetitionPenalty() {
     speculative_ids.push_back(i % kVocabSize);
   }
   for (float penalty : {1.0f, 1.5f, 0.5f}) {
-    const mx::array history = omni_common::RecordPenalizedTokens(
-        mx::ones({kVocabSize}, mx::float32), mx::array({1, 4, 1}), penalty);
+    omni_common::RepetitionPenalty repetition_penalty(penalty, kVocabSize);
+    repetition_penalty.Record(mx::array({1, 4, 1}));
     for (int count : {0, 4, 128}) {
       const mx::Shape shape = {count + 1, kVocabSize};
       std::vector<float> logits;
@@ -247,10 +247,9 @@ void TestVerifyRepetitionPenalty() {
               ReferenceLogit(score, token_id, generated_ids, penalty));
         }
       }
-      const mx::array actual = omni_common::ApplyVerifyRepetitionPenalty(
+      const mx::array actual = repetition_penalty.Apply(
           mx::astype(mx::array(logits.data(), shape, mx::float32), mx::float16),
-          mx::array(speculative_ids.data(), {count}, mx::int32), history,
-          penalty);
+          mx::array(speculative_ids.data(), {count}, mx::int32));
       Require(actual.dtype() == (penalty == 1.0f ? mx::float16 : mx::float32),
               "verification must promote logits only for active penalties");
       RequireClose(
@@ -320,8 +319,10 @@ std::vector<int> RunPlainDecode(const omni_common::Qwen3Decoder &target,
   mx::array next_token = mx::argmax(target.LastLogits(hidden));
   std::vector<int> tokens;
   const std::atomic<bool> cancel{false};
+  omni_common::RepetitionPenalty penalty(repetition_penalty,
+                                         target.config().vocab_size);
   target.DecodePlain(
-      next_token, caches, repetition_penalty,
+      next_token, caches, penalty,
       [&](int token_id) {
         tokens.push_back(token_id);
         return static_cast<int>(tokens.size()) >= max_new_tokens;
@@ -861,40 +862,39 @@ void TestPenalizedGuesses() {
 
 void TestPlainGuessHandoff() {
   constexpr float kPenalty = 2.0f;
+  constexpr int kBudget = 6;
   const TargetModel model(102, 5);
   const mx::array prompt = PromptEmbeddings(model.decoder, {5, 6, 7});
   const auto plain =
-      RunPlainDecode(model.decoder, prompt, 6, "guess handoff", kPenalty);
-  auto caches = model.decoder.NewCaches();
-  const mx::array guesses(plain.data(), {2}, mx::int32);
-  const mx::array hidden = model.decoder.Forward(
-      mx::concatenate(
-          {prompt, model.decoder.EmbedTokens(mx::reshape(guesses, {1, 2}))}, 1),
-      caches);
-  mx::array history = mx::ones({kVocabSize}, mx::float32);
-  const mx::array predictions =
-      mx::argmax(omni_common::ApplyVerifyRepetitionPenalty(
-                     model.decoder.Logits(mx::slice(
-                         hidden, {0, prompt.shape(1) - 1, 0}, hidden.shape())),
-                     guesses, history, kPenalty),
-                 -1);
-  mx::array next_token = mx::take(predictions, 2, 0);
-  history = omni_common::RecordPenalizedTokens(history, guesses, kPenalty);
-  std::vector<int> committed(plain.begin(), plain.begin() + 2);
-  const std::atomic<bool> cancel{false};
-  model.decoder.DecodePlain(
-      next_token, caches, kPenalty,
-      [&](int token_id) {
-        committed.push_back(token_id);
-        return committed.size() == plain.size() - 1;
-      },
-      cancel, {}, nullptr, &history);
-  const int queued = static_cast<int>(next_token.item<uint32_t>());
-  Require(mx::take(history, committed.back(), 0).item<float>() == kPenalty &&
-              mx::take(history, queued, 0).item<float>() == 1.0f,
-          "only committed guesses and plain tokens enter the penalty history");
-  committed.push_back(queued);
-  RequireTokensEqual(committed, plain, "plain continuation after guesses");
+      RunPlainDecode(model.decoder, prompt, kBudget, "guess handoff", kPenalty);
+  for (int accepted_count : {0, 2, 3}) {
+    std::vector<int> guesses(plain.begin(), plain.begin() + accepted_count);
+    if (accepted_count == 2) {
+      guesses.push_back(PickAbsentToken(plain));
+    } else {
+    }
+    const std::string label = "plain continuation after " +
+                              std::to_string(accepted_count) +
+                              " accepted guesses";
+    auto caches = model.decoder.NewCaches();
+    omni_common::RepetitionPenalty penalty(kPenalty, kVocabSize);
+    std::vector<int> committed;
+    const auto commit = [&](int token_id) {
+      committed.push_back(token_id);
+      return committed.size() == kBudget - 1;
+    };
+    auto prefill = model.decoder.PrefillWithGuesses(prompt, guesses, caches,
+                                                    penalty, commit);
+    Require(prefill.accepted_guess_count == accepted_count && !prefill.finished,
+            label + ": wrong accepted guess count");
+    Require(caches[0].offset() == prompt.shape(1) + accepted_count,
+            label + ": the caches must end after the accepted guesses");
+    const std::atomic<bool> cancel{false};
+    model.decoder.DecodePlain(prefill.next_token, caches, penalty, commit,
+                              cancel);
+    committed.push_back(static_cast<int>(prefill.next_token.item<uint32_t>()));
+    RequireTokensEqual(committed, plain, label);
+  }
 }
 
 void TestAdaptiveProbe(const TargetModel &model, float repetition_penalty,

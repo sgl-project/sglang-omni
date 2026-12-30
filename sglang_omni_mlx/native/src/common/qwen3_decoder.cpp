@@ -436,76 +436,57 @@ mx::array Qwen3Decoder::DecodeBatch(const mx::array &embeddings,
   return mx::reshape(logits, {logits.shape(0), logits.shape(-1)});
 }
 
-mx::array RecordPenalizedTokens(const mx::array &penalty_by_token_id,
-                                const mx::array &token_ids,
-                                float repetition_penalty) {
-  if (token_ids.size() == 0) {
-    return penalty_by_token_id;
+GuessedPrefill Qwen3Decoder::PrefillWithGuesses(
+    const mx::array &embeddings, const std::vector<int> &guessed_ids,
+    std::vector<KVCache> &caches, RepetitionPenalty &repetition_penalty,
+    const std::function<bool(int)> &commit,
+    const std::vector<int> &capture_layers, std::vector<mx::array> *captured,
+    const std::atomic<bool> *cancel) const {
+  const int prompt_count = embeddings.shape(1);
+  const int guessed_count = static_cast<int>(guessed_ids.size());
+  if (guessed_count == 0) {
+    return {0, false,
+            mx::argmax(LastLogits(Forward(embeddings, caches, capture_layers,
+                                          captured, cancel)))};
   } else {
-    return mx::put_along_axis(penalty_by_token_id, token_ids,
-                              mx::array(repetition_penalty), 0);
   }
+  // Note (XXXXRT666): the guesses ride in the prompt's pass; the logits of the
+  // prompt's last position and of each guess check them.
+  const mx::array guesses(guessed_ids.data(), {guessed_count}, mx::int32);
+  const mx::array hidden = Forward(
+      mx::concatenate(
+          {embeddings, EmbedTokens(mx::reshape(guesses, {1, guessed_count}))},
+          1),
+      caches, capture_layers, captured, cancel);
+  const mx::array predicted = mx::argmax(
+      repetition_penalty.Apply(
+          Logits(mx::slice(hidden, {0, prompt_count - 1, 0},
+                           {1, prompt_count + guessed_count, hidden.shape(2)})),
+          guesses),
+      -1);
+  mx::eval(predicted);
+  const uint32_t *predicted_ids = predicted.data<uint32_t>();
+  int accepted_count = 0;
+  bool finished = false;
+  while (!finished && accepted_count < guessed_count &&
+         static_cast<int>(predicted_ids[accepted_count]) ==
+             guessed_ids[accepted_count]) {
+    finished = commit(guessed_ids[accepted_count]);
+    ++accepted_count;
+  }
+  repetition_penalty.Record(mx::slice(guesses, {0}, {accepted_count}));
+  for (KVCache &cache : caches) {
+    cache.Trim(guessed_count - accepted_count);
+  }
+  return {accepted_count, finished, mx::take(predicted, accepted_count, 0)};
 }
 
-mx::array ApplyRepetitionPenalty(const mx::array &logits,
-                                 const mx::array &penalty_by_token_id) {
-  const mx::array scores = mx::astype(logits, mx::float32);
-  return mx::where(mx::less(scores, mx::array(0.0f)),
-                   mx::multiply(scores, penalty_by_token_id),
-                   mx::divide(scores, penalty_by_token_id));
-}
-
-mx::array ApplyVerifyRepetitionPenalty(const mx::array &logits,
-                                       const mx::array &speculative_ids,
-                                       const mx::array &penalty_by_token_id,
-                                       float repetition_penalty) {
-  if (repetition_penalty == 1.0f) {
-    return logits;
-  } else {
-  }
-  const mx::array penalized =
-      ApplyRepetitionPenalty(logits, penalty_by_token_id);
-  const int token_count = speculative_ids.shape(0);
-  if (token_count == 0) {
-    return penalized;
-  } else {
-  }
-  // MLX may write duplicate indices in any order, so all copies must agree.
-  const mx::array same_token =
-      mx::equal(mx::expand_dims(speculative_ids, 1), speculative_ids);
-  const mx::array first_occurrence =
-      mx::min(mx::where(same_token, mx::arange(token_count, mx::int32),
-                        mx::array(token_count)),
-              1);
-  const mx::array uncommitted = mx::equal(
-      mx::take(penalty_by_token_id, speculative_ids, 0), mx::array(1.0f));
-  const int row_count = logits.shape(0);
-  const mx::array rows = mx::expand_dims(mx::arange(row_count, mx::int32), 1);
-  const mx::array needs_penalty =
-      mx::logical_and(mx::less(first_occurrence, rows), uncommitted);
-  const mx::array indices =
-      mx::broadcast_to(speculative_ids, {row_count, token_count});
-  const mx::array gathered = mx::take_along_axis(penalized, indices, 1);
-  const mx::array scaled =
-      ApplyRepetitionPenalty(gathered, mx::array(repetition_penalty));
-  return mx::put_along_axis(penalized, indices,
-                            mx::where(needs_penalty, scaled, gathered), 1);
-}
-
-void Qwen3Decoder::DecodePlain(mx::array &next_token,
-                               std::vector<KVCache> &caches,
-                               float repetition_penalty,
-                               const std::function<bool(int)> &commit,
-                               const std::atomic<bool> &cancel,
-                               const std::vector<int> &capture_layers,
-                               std::vector<std::vector<mx::array>> *captured,
-                               mx::array *penalty_by_token_id) const {
-  std::optional<mx::array> local_penalty;
-  if (repetition_penalty != 1.0f && penalty_by_token_id == nullptr) {
-    penalty_by_token_id =
-        &local_penalty.emplace(mx::ones({config_.vocab_size}, mx::float32));
-  } else {
-  }
+void Qwen3Decoder::DecodePlain(
+    mx::array &next_token, std::vector<KVCache> &caches,
+    RepetitionPenalty &repetition_penalty,
+    const std::function<bool(int)> &commit, const std::atomic<bool> &cancel,
+    const std::vector<int> &capture_layers,
+    std::vector<std::vector<mx::array>> *captured) const {
   bool finished = false;
   while (!finished) {
     if (cancel.load()) {
@@ -516,16 +497,13 @@ void Qwen3Decoder::DecodePlain(mx::array &next_token,
     // Note (Jiaxin Deng): queue the next step before reading this token, so
     // the GPU decodes while the stop rules are checked.
     const mx::array embeddings = EmbedTokens(mx::reshape(token, {1, 1}));
-    mx::array logits = LastLogits(
+    const mx::array logits = LastLogits(
         Forward(embeddings, caches, capture_layers,
                 captured == nullptr ? nullptr : &captured->emplace_back()));
-    if (repetition_penalty != 1.0f) {
-      *penalty_by_token_id = RecordPenalizedTokens(
-          *penalty_by_token_id, mx::reshape(token, {1}), repetition_penalty);
-      logits = ApplyRepetitionPenalty(logits, *penalty_by_token_id);
-    } else {
-    }
-    next_token = mx::argmax(logits);
+    // Note (Minyi Tang): only generated tokens are penalized, as on CUDA; the
+    // penalty stays lazy so it adds no host sync to the queued step.
+    repetition_penalty.Record(mx::reshape(token, {1}));
+    next_token = mx::argmax(repetition_penalty.Apply(logits));
     mx::async_eval({next_token});
     finished = commit(static_cast<int>(token.item<uint32_t>()));
   }

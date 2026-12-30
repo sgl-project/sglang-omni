@@ -597,62 +597,16 @@ TranscriptionResult Qwen3ASRTranscriber::TranscribeChunk(
         cancel, caches, held.draft_caches, options.repetition_penalty,
         &accepted_guess_token_count, &verified_guess_token_count);
   } else {
-    const int guessed_count = static_cast<int>(guessed_ids.size());
-    verified_guess_token_count = guessed_count;
-    std::optional<mx::array> next_token;
-    std::optional<mx::array> penalty_by_token_id;
-    bool finished = false;
-    if (guessed_count == 0) {
-      next_token = mx::argmax(model_.Decode(embeddings, caches));
-    } else {
-      // Note (XXXXRT666): the guesses ride in the prompt's pass; the logits
-      // of the prompt's last position and of each guess check them.
-      const mx::array guesses(guessed_ids.data(), {1, guessed_count},
-                              mx::int32);
-      const mx::array hidden_states = model_.decoder().Forward(
-          mx::concatenate({embeddings, model_.EmbedTokens(guesses)}, 1),
-          caches);
-      const int length = hidden_states.shape(1);
-      mx::array logits = model_.decoder().Logits(
-          mx::slice(hidden_states, {0, length - guessed_count - 1, 0},
-                    {1, length, hidden_states.shape(2)}));
-      if (options.repetition_penalty != 1.0f) {
-        penalty_by_token_id = mx::ones({logits.shape(1)}, mx::float32);
-        logits = omni_common::ApplyVerifyRepetitionPenalty(
-            logits, mx::reshape(guesses, {guessed_count}), *penalty_by_token_id,
-            options.repetition_penalty);
-      } else {
-      }
-      const mx::array predicted = mx::argmax(logits, -1);
-      mx::eval(predicted);
-      const uint32_t *predicted_ids = predicted.data<uint32_t>();
-      int accepted_count = 0;
-      while (!finished && accepted_count < guessed_count &&
-             static_cast<int>(predicted_ids[accepted_count]) ==
-                 guessed_ids[accepted_count]) {
-        finished = commit(guessed_ids[accepted_count]);
-        ++accepted_count;
-      }
-      accepted_guess_token_count = accepted_count;
-      if (!finished && penalty_by_token_id.has_value() && accepted_count > 0) {
-        *penalty_by_token_id = omni_common::RecordPenalizedTokens(
-            *penalty_by_token_id,
-            mx::array(guessed_ids.data(), {accepted_count}, mx::int32),
-            options.repetition_penalty);
-      } else {
-      }
-      for (KVCache &cache : caches) {
-        cache.Trim(guessed_count - accepted_count);
-      }
-      next_token = mx::reshape(
-          mx::slice(predicted, {accepted_count}, {accepted_count + 1}), {});
-    }
-    mx::async_eval({*next_token});
-    if (!finished) {
-      model_.decoder().DecodePlain(
-          *next_token, caches, options.repetition_penalty, commit, cancel, {},
-          nullptr,
-          penalty_by_token_id.has_value() ? &*penalty_by_token_id : nullptr);
+    omni_common::RepetitionPenalty penalty(
+        options.repetition_penalty, model_.decoder().config().vocab_size);
+    omni_common::GuessedPrefill prefill = model_.decoder().PrefillWithGuesses(
+        embeddings, guessed_ids, caches, penalty, commit);
+    verified_guess_token_count = static_cast<int>(guessed_ids.size());
+    accepted_guess_token_count = prefill.accepted_guess_count;
+    mx::async_eval({prefill.next_token});
+    if (!prefill.finished) {
+      model_.decoder().DecodePlain(prefill.next_token, caches, penalty, commit,
+                                   cancel);
     } else {
     }
   }
