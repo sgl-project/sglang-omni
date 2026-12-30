@@ -11,15 +11,17 @@ from sglang_omni.models.qwen3_tts.predictor_kernels import (
     gather_codec_embedding_row_and_add,
 )
 from sglang_omni.platforms import current_platform
+from sglang_omni.sampling.murmur_hash import UINT32_MASK
+from sglang_omni.sampling.murmur_hash import (
+    murmur_hash32_pytorch as murmur_hash32_pytorch_impl,
+)
 
 if current_platform.is_npu():
-    from sglang_omni.models.qwen3_tts.ascend_triton_kernels import murmur_hash32_npu
-    from sglang_omni.models.qwen3_tts.ascend_triton_kernels import (
+    from sglang_omni.sampling.categorical_npu_kernel import murmur_hash32_npu
+    from sglang_omni.sampling.categorical_npu_kernel import (
         sample_top_k_npu as sample_top_k,
     )
-    from sglang_omni.models.qwen3_tts.ascend_triton_kernels import (
-        seeded_gumbel_argmax_npu,
-    )
+    from sglang_omni.sampling.categorical_npu_kernel import seeded_gumbel_argmax_npu
 else:
 
     def sample_top_k(
@@ -737,52 +739,6 @@ def next_power_of_2(value: int) -> int:
     return 1 << (int(value) - 1).bit_length()
 
 
-_UINT32_MASK = 0xFFFFFFFF
-
-
-def rotl32_pytorch(value: torch.Tensor, shift: int) -> torch.Tensor:
-    value = value & _UINT32_MASK
-    return ((value << shift) | (value >> (32 - shift))) & _UINT32_MASK
-
-
-def murmur3_mix_pytorch(hash_value: torch.Tensor, key: torch.Tensor) -> torch.Tensor:
-    key = (key * 0xCC9E2D51) & _UINT32_MASK
-    key = rotl32_pytorch(key, 15)
-    key = (key * 0x1B873593) & _UINT32_MASK
-    hash_value = hash_value ^ key
-    hash_value = rotl32_pytorch(hash_value, 13)
-    return (hash_value * 5 + 0xE6546B64) & _UINT32_MASK
-
-
-def fmix32_pytorch(hash_value: torch.Tensor) -> torch.Tensor:
-    hash_value = hash_value ^ (hash_value >> 16)
-    hash_value = (hash_value * 0x85EBCA6B) & _UINT32_MASK
-    hash_value = hash_value ^ (hash_value >> 13)
-    hash_value = (hash_value * 0xC2B2AE35) & _UINT32_MASK
-    return (hash_value ^ (hash_value >> 16)) & _UINT32_MASK
-
-
-def murmur_hash32_pytorch_impl(
-    seeds: torch.Tensor,
-    positions: torch.Tensor,
-    num_cols: int,
-) -> torch.Tensor:
-    """Vectorized integer implementation; inputs may reside on CPU or device."""
-
-    seeds = seeds.to(dtype=torch.int64).view(-1, 1)
-    positions = positions.to(dtype=torch.int64).view(-1, 1)
-    columns = torch.arange(num_cols, device=seeds.device, dtype=torch.int64).view(1, -1)
-
-    hash_value = torch.zeros(
-        (seeds.shape[0], num_cols), device=seeds.device, dtype=torch.int64
-    )
-    hash_value = murmur3_mix_pytorch(hash_value, seeds & _UINT32_MASK)
-    hash_value = murmur3_mix_pytorch(hash_value, (seeds >> 32) & _UINT32_MASK)
-    hash_value = murmur3_mix_pytorch(hash_value, positions & _UINT32_MASK)
-    hash_value = murmur3_mix_pytorch(hash_value, columns)
-    return fmix32_pytorch(hash_value ^ 16)
-
-
 def murmur_hash32_pytorch(
     seeds: torch.Tensor,
     positions: torch.Tensor,
@@ -792,7 +748,8 @@ def murmur_hash32_pytorch(
     if seeds.device.type == "npu":
         return murmur_hash32_npu(seeds, positions, num_cols)
     else:
-        return murmur_hash32_pytorch_impl(seeds, positions, num_cols)
+        columns = torch.arange(num_cols, device=seeds.device)
+        return murmur_hash32_pytorch_impl(seeds, positions, columns)
 
 
 def seeded_gumbel_argmax_float32(
@@ -818,7 +775,7 @@ def seeded_gumbel_argmax_float32(
         return seeded_gumbel_argmax_npu(logprobs, seeds, positions)
     else:
         hashes = murmur_hash32_pytorch(seeds, positions, num_cols)
-        uniform = hashes.to(dtype=torch.float32) / float(_UINT32_MASK)
+        uniform = hashes.to(dtype=torch.float32) / float(UINT32_MASK)
         # UINT32_MAX rounds to 1.0 in float32; clamp both log boundaries.
         uniform.clamp_(min=torch.finfo(torch.float32).tiny, max=1.0 - 2.0**-24)
         gumbel = -torch.log(-torch.log(uniform))
