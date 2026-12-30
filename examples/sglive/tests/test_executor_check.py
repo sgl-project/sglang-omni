@@ -298,6 +298,44 @@ def test_a_wait_keeps_a_missing_part_reported_with_a_note(
     )
 
 
+@pytest.mark.parametrize("repair", [SAVE, 'type_json ""'])
+def test_only_a_successful_action_discards_a_stale_check(
+    monkeypatch: pytest.MonkeyPatch, repair: str
+) -> None:
+    """A missing row from before Save blocked the next check when it described the saved file differently."""
+    events = []
+
+    async def check(
+        page: Page, runner: executor.Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        if repair == SAVE:
+            assert await page.evaluate("window.presses") == 1
+            assert answer == "It is saved."
+        else:
+            assert await page.evaluate("window.presses") is None
+            assert answer is None
+            assert events[-1]["status"] == "stuck"
+            assert "Missing: save it." in events[-1]["answer"]
+
+    run_script(
+        monkeypatch,
+        [
+            "done It is saved.",
+            "- save it | still unsaved | no\nnote Draft",
+            "- the page | Save | yes\n" + repair,
+            "done It is saved.",
+            (
+                "- the file | Saved 1 | yes\ndone"
+                if repair == SAVE
+                else "- the page | Save | yes\ndone"
+            ),
+        ],
+        check,
+        PLAIN,
+        events=events,
+    )
+
+
 def test_a_later_line_replaces_the_one_written_with_a_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

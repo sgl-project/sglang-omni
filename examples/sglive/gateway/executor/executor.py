@@ -2605,6 +2605,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 results[-1] = history[-1]
                         self.cut_off_action = None
                         if status == "succeeded" and action["action"] != "wait":
+                            noted_rows.clear()
                             successful_actions += 1
                             terminal_result_count = len(results)
                         if (
