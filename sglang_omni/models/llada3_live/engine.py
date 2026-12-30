@@ -87,6 +87,23 @@ class LLaDA3LiveThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
             "trust_remote_code": False,
         }
 
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        config = resolved_view(server_args)
+        if not config.enable_streaming_session or not config.disable_radix_cache:
+            raise ValueError(
+                "LLaDA3.0-Live requires streaming sessions with radix cache disabled"
+            )
+        elif not config.disable_overlap_schedule:
+            raise ValueError("LLaDA3.0-Live requires synchronous inference")
+        elif config.max_running_requests < (
+            self.max_sessions + REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
+        ):
+            raise ValueError(
+                "LLaDA3.0-Live needs a free request slot alongside its retained sessions"
+            )
+        else:
+            pass
+
     def before_memory_pool(
         self,
         *,
