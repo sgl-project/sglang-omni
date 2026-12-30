@@ -17,6 +17,7 @@ from gateway.executor.tabs import Tabs
 from gateway.executor.tick_executor import TickExecutor, gated
 from gateway.session import gateway as session_gateway
 from gateway.session.gateway import Gateway
+from gateway.session.routing import WaitingRequest
 from gateway.tick import (
     Phone,
     TickConfig,
@@ -590,7 +591,8 @@ def test_a_declined_action_ends_the_task(action: str) -> None:
         replies = [f"<ANSWER>{action}</ANSWER>"] * 5
         async with session(replies, label="Send") as (gateway, client, page):
             page.frames = [page]
-            page.evaluate_handle.return_value = AsyncMock(spec=ElementHandle)
+            page.evaluate_handle.return_value = focused = AsyncMock(spec=ElementHandle)
+            focused.evaluate_handle.return_value.evaluate.return_value = ["Send", False]
             gateway.start_text("Say hello", 0.0)
             await finished(gateway)
         assert client.of("error") == []
@@ -629,7 +631,9 @@ def test_only_a_change_replaces_the_running_task(
                     await asyncio.sleep(0)
             assert not gateway.task.done() and gateway.executor.may_act.is_set()
             assert [event["text"] for event in client.of("task")] == tasks
-            assert list(gateway.waiting) == ([words] if route == "other" else [])
+            assert list(gateway.waiting) == (
+                [WaitingRequest(words, from_text=True)] if route == "other" else []
+            )
             await gateway.stop("button")
 
     asyncio.run(run())

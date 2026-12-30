@@ -213,11 +213,11 @@ def meter_model_calls(library: ModuleType, calls: list[dict]) -> None:
             call.update(error=type(error).__name__, total_ms=since(call))
             raise
         call["status"] = response.status_code
-        if stream:
+        if stream and not response.is_closed:
             response.stream = MeteredStream(response.stream, call)
         else:
             call["total_ms"] = since(call)
-            if response.is_success:
+            if not stream and response.is_success:
                 reply = response.json()
                 note_usage(call, reply.get("usage"))
                 message = (reply.get("choices") or [{}])[0].get("message") or {}
@@ -225,6 +225,8 @@ def meter_model_calls(library: ModuleType, calls: list[dict]) -> None:
                     message.get("tool_calls") or message.get("content"),
                     ensure_ascii=False,
                 )
+            else:
+                pass
         return response
 
     library.AsyncClient.send = metered_send
@@ -532,7 +534,7 @@ def measured(
     questions = client.questions
     return {
         "ending": last.get("status") or last["type"],
-        "first_action_ms": requests[0]["first_action_ms"],
+        "first_action_ms": milliseconds(start, acted[0]) if acted else None,
         "requests": requests,
         "gaps_ms": gaps_ms,
         "total_ms": milliseconds(start, last_at),
