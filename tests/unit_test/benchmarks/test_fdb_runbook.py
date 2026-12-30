@@ -1512,21 +1512,44 @@ def test_results_of_a_v10_only_run_have_no_v15_section(tmp_path: Path) -> None:
     assert "## FDB v1.0 official reference results" in results
 
 
-def test_results_name_the_repeats_with_semantic_scores(tmp_path: Path) -> None:
-    """Full pair coverage hid that only one repeat had semantic scores."""
+@pytest.mark.parametrize(
+    ("num_repeats", "quality_by_repeat", "contributors", "expected_scores"),
+    [
+        (2, {2: 50}, "repeat-2", "50.0% | 100.0%"),
+        (2, {1: 50, 2: 50}, None, "50.0 ± 0.0% | 100.0 ± 0.0%"),
+        (3, {1: 50, 3: 100}, "repeat-1, repeat-3", "75.0 ± 35.4% | 100.0 ± 0.0%"),
+    ],
+    ids=["partial", "complete", "missing-middle"],
+)
+def test_results_name_the_repeats_with_semantic_scores(
+    tmp_path: Path,
+    num_repeats: int,
+    quality_by_repeat: dict[int, int],
+    contributors: str | None,
+    expected_scores: str,
+) -> None:
+    """Full pair coverage can hide missing semantic results for entire repeats."""
     run_root = tmp_path / "run"
-    for repeat in (1, 2):
+    for repeat in range(1, num_repeats + 1):
         write_v15_scores(run_root / f"repeat-{repeat}", 1.0)
-    semantic_dir = run_root / "repeat-2" / "semantic-qwen"
-    semantic_dir.mkdir()
-    scores = {
-        axis: {"quality_percent": 50, "coverage_percent": 100} for axis in SEMANTIC_AXES
-    }
-    (semantic_dir / "summary.json").write_text(
-        json.dumps({"categories": {"all": scores}})
-    )
+    for repeat, quality_percent in quality_by_repeat.items():
+        scores = {
+            axis: {"quality_percent": quality_percent, "coverage_percent": 100}
+            for axis in SEMANTIC_AXES
+        }
+        semantic_dir = run_root / f"repeat-{repeat}" / "semantic-qwen"
+        semantic_dir.mkdir()
+        (semantic_dir / "summary.json").write_text(
+            json.dumps({"categories": {"all": scores}})
+        )
+
     results = render(run_root, "minicpmo", "qwen")
-    assert "v1.5 semantic cells come from repeat-2 only" in results
+    semantic_section = results.partition("## v1.5 semantic A/F/U judge")[2]
+    assert f"| all | {expected_scores} |" in semantic_section
+    if contributors is None:
+        assert "v1.5 semantic cells come from" not in results
+    else:
+        assert f"v1.5 semantic cells come from {contributors} only" in semantic_section
 
 
 def test_results_name_the_repeats_that_carry_v10(tmp_path: Path) -> None:
