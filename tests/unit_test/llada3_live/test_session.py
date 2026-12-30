@@ -23,6 +23,7 @@ from sglang_omni.models.llada3_live.realtime import LiveSession, create_deployme
 from sglang_omni.models.llada3_live.speech import SpeechHooks
 from sglang_omni.models.llada3_live.talker.mtp_batch import pack, unpack
 from sglang_omni.models.llada3_live.talker.speech_text import SpeechTextNormalizer
+from sglang_omni.models.llada3_live.talker.streaming import ZhTextSegments, compact_kv
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
@@ -228,10 +229,18 @@ def test_mixed_length_cache_rows() -> None:
         )
 
 
-def test_number_at_chunk_boundary() -> None:
+@pytest.mark.parametrize(
+    "left,right,expected",
+    [
+        ("比例是1/", "3。", "比例是三分之一。"),
+        ("共1000", "00001次", "共一亿零一次"),
+        ("编号00", "103", "编号零零一零三"),
+        ("https://example.org/1/", "3", "https://example.org/1/3"),
+    ],
+)
+def test_number_at_chunk_boundary(left: str, right: str, expected: str) -> None:
     normalize = SpeechTextNormalizer()
-    spoken = normalize.feed("比例是1/") + normalize.feed("3。") + normalize.finish()
-    assert spoken == "比例是三分之一。"
+    assert normalize.feed(left) + normalize.feed(right) + normalize.finish() == expected
 
 
 def test_native_decisions_and_delegation_do_not_merge_adjacent_turns() -> None:
@@ -308,3 +317,32 @@ def test_explicit_architecture_takes_precedence(tmp_path: Path) -> None:
         )
     )
     assert try_resolve_arch_from_raw_config(str(tmp_path)) == "CustomModel"
+
+
+def test_segment_boundary_emits_before_reading_more_text() -> None:
+    first = "字" * 31 + "。"
+    fragments = iter([first, "", "  ", first + "末尾"])
+    segments = ZhTextSegments(fragments, target=32).segments()
+    opening = next(segments)
+    assert next(opening) == first
+    assert next(fragments) == ""
+    assert not list(opening)
+    assert ["".join(s) for s in segments] == [first, "末尾"]
+
+
+@pytest.mark.parametrize("layout,paired", [("half", 2), ("interleaved", 1)])
+def test_compact_kv_preserves_prefix_and_rotates_only_shifted_keys(
+    layout: str, paired: int
+) -> None:
+    keys = torch.zeros(1, 1, 6, 4)
+    keys[..., 0] = 1
+    values = torch.arange(6).view(1, 1, 6, 1).expand_as(keys)
+    cache = [keys, values]
+    assert compact_kv(cache, 2, 2, layout) is cache
+    key, value = compact_kv(cache, 2, 4, layout)
+    expected = keys[:, :, :4].clone()
+    expected[:, :, 2:, 0] = np.cos(-2)
+    expected[:, :, 2:, paired] = np.sin(-2)
+    torch.testing.assert_close(key, expected)
+    torch.testing.assert_close(value, values[:, :, [0, 1, 4, 5]])
+    assert torch.all(keys[..., 0] == 1)

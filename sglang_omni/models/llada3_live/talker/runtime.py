@@ -6,21 +6,23 @@ from pathlib import Path
 from typing import TypedDict
 
 import torch
-from torch import nn
-from transformers import PreTrainedTokenizerFast
 
 from sglang_omni.models.llada3_live.talker.checkpoint import (
     MAX_CACHE_FRAMES,
     MAX_PREFIX_TOKENS,
     MAX_TEXT_TOKENS,
-    STAGES,
     TALKER_LAYERS,
-    TEMPORAL_LAYERS,
+    TALKER_PAST,
+    TALKER_PRESENT,
     Checkpoint,
-    signature,
 )
-from sglang_omni.models.llada3_live.talker.mtp_batch import BatchStage, GraphStage
-from sglang_omni.models.llada3_live.talker.mtp_sglang import srt_classes
+from sglang_omni.models.llada3_live.talker.graphs import (
+    Prefix,
+    TextEmbedding,
+    WaveDecoder,
+)
+from sglang_omni.models.llada3_live.talker.mtp_batch import BatchStage
+from sglang_omni.models.llada3_live.talker.mtp_sglang import SRTAcoustic, SRTTalker
 from sglang_omni.models.llada3_live.talker.token_stream import (
     ordinary_tokenizer,
     speech_tokens,
@@ -46,46 +48,6 @@ def insert_tts_pad(
     return torch.cat((ids[:, :offset], pad, ids[:, offset:]), dim=1)
 
 
-class TorchStage:
-    def __init__(self, name: str, module: nn.Module, freq: torch.Tensor) -> None:
-        self.freq = freq
-        self.position_key = {
-            "talker": "position_ids",
-            "mtp_prefix": "prefix_positions",
-            "acoustic": "positions",
-        }.get(name)
-        self.inputs, self.outputs = signature(name)
-        self.module = module
-        self.batched: BatchStage | None = None
-
-    @torch.inference_mode()
-    def run(self, values: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        if self.position_key:
-            position = values[self.position_key].float()
-            if self.position_key == "position_ids":
-                angle = position * self.freq
-                angle = torch.cat((angle, angle), -1)
-            else:
-                angle = position[..., None] * self.freq
-            values = dict(values, rope_cos=angle.cos(), rope_sin=angle.sin())
-        else:
-            pass
-        if self.batched is not None:
-            return self.batched.run(
-                values, pin=values[self.batched.past_key].shape[2] < 64
-            )
-        else:
-            return self.execute(values)
-
-    def execute(self, values: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        result = self.module(*(values[key] for key in self.inputs))
-        if isinstance(result, torch.Tensor):
-            result = (result,)
-        else:
-            pass
-        return dict(zip(self.outputs, result, strict=True))
-
-
 class PrefixState(TypedDict):
     talker: list[torch.Tensor]
     mtp: list[torch.Tensor]
@@ -96,7 +58,10 @@ class MTPRuntime:
     """Prepare shared stages, cache speaker prefixes and stream text embeddings."""
 
     def __init__(self, root: Path, device: torch.device, capacity: int) -> None:
-        raw = Checkpoint(root)
+        if device.type != "cuda" or not torch.cuda.is_bf16_supported():
+            raise ValueError("SGLang MTP requires a BF16-capable NVIDIA GPU")
+        else:
+            raw = Checkpoint(root)
         self.vocab_size = raw.mtp["vocab_size"]
         self.eos_id = raw.talker["codec_eos_token_id"]
         self.logits_topk = 50
@@ -106,37 +71,43 @@ class MTPRuntime:
         self.backbone_dim = raw.mtp["backbone_dim"]
 
         self.device = torch.device(device)
-        self.stages: dict[str, TorchStage] = {}
-        freq = 1.0 / (
+        self.freq = 1.0 / (
             1e6
             ** (torch.arange(0, 128, 2, device=self.device, dtype=torch.float32) / 128)
         )
-        shared = {}
-        for name in STAGES:
-            module = raw.graph(name, shared, classes=srt_classes(self.device))
-            if name == "text_embedding":
-                conditioning, self.segment = raw.conditioning(module)
-                self.conditioning = {
-                    k: v.to(self.device) for k, v in conditioning.items()
-                }
-            else:
-                pass
-            self.stages[name] = TorchStage(name, module.to(self.device), freq)
-        self.tokenizer = PreTrainedTokenizerFast(
-            tokenizer_file=str(raw.tokenizer / "tokenizer.json")
+        self.embedding = TextEmbedding(
+            raw.select("model.text_embedding.", "text_projection.")
+        ).eval()
+        conditioning, self.segment = raw.conditioning(self.embedding)
+        self.conditioning = {k: v.to(device) for k, v in conditioning.items()}
+        self.embedding.to(device)
+        self.prefix_model = (
+            Prefix(raw.select("mtp.shared.", "mtp.residual.", "mtp.hidden_projection."))
+            .eval()
+            .to(device)
         )
-        self.speech_tokenizer = ordinary_tokenizer(raw.tokenizer / "tokenizer.json")
+        talker = (
+            SRTTalker(raw.select("codec_head.", "model.layers.", "model.norm."))
+            .eval()
+            .to(device)
+        )
+        acoustic = (
+            SRTAcoustic(
+                raw.select("mtp.", "feedback.", "model.codec_embedding."),
+                WaveDecoder(raw.decoder_weights()),
+                raw.feedback,
+            )
+            .eval()
+            .to(device)
+        )
+        self.tokenizer = raw.tokenizer
+        self.speech_tokenizer = ordinary_tokenizer(root / "tokenizer.json")
         self.prefix_cache = StageOutputCache(
             max_size=32, name="llada_live_talker_prefix"
         )
-
-        self.workers: list[BatchStage] = []
-        for name in ("talker", "acoustic"):
-            stage = self.stages[name]
-            stage.batched = BatchStage(
-                name, GraphStage(stage), min(4, capacity), 1.0, capacity
-            )
-            self.workers.append(stage.batched)
+        self.decoder = BatchStage("talker", talker, capacity)
+        self.acoustic = BatchStage("acoustic", acoustic, capacity)
+        self.workers = (self.decoder, self.acoustic)
 
     def close(self) -> None:
         for worker in self.workers:
@@ -160,36 +131,24 @@ class MTPRuntime:
             device=self.device,
             dtype=torch.long,
         )
-        positions = positions.reshape(1, 1, seq, 1).expand(1, 3, seq, 1).contiguous()
+        angle = positions.view(1, 1, seq, 1).float() * self.freq
+        angle = torch.cat((angle, angle), -1)
         mask = torch.zeros(1, 1, seq, past + seq, device=self.device)
-        mask[:, :, :, 0] = -1e4
-        values = dict(input_embeds=embeds, position_ids=positions, attention_bias=mask)
-        for i, (k, v) in enumerate(zip(cache[::2], cache[1::2])):
-            values[f"talker_past_{i}_k"] = k
-            values[f"talker_past_{i}_v"] = v
-        out = self.stages["talker"].run(values)
-        new_cache = [
-            out[f"talker_present_{i}_{s}"]
-            for i in range(TALKER_LAYERS)
-            for s in ("k", "v")
-        ]
-        return out["hidden"], out["logits0"], new_cache
+        mask[..., 0] = -1e4
+        values = dict(
+            input_embeds=embeds,
+            attention_bias=mask,
+            rope_cos=angle.cos(),
+            rope_sin=angle.sin(),
+        )
+        values.update(zip(TALKER_PAST, cache, strict=True))
+        out = self.decoder.run(values)
+        return out["hidden"], out["logits0"], [out[key] for key in TALKER_PRESENT]
 
-    def normalize_lang(self, language: str) -> str:
-        normalized = (language or "auto").strip().lower()
-        if normalized in ("zh", "chinese"):
-            return "chinese"
-        else:
-            pass
-        if normalized in ("en", "english"):
-            return "english"
-        else:
-            pass
-        return "auto"
-
+    @torch.inference_mode()
     def prefix(self, speaker: str, language: str, instruct: str) -> PrefixState:
         spk = speaker.strip().lower()
-        lang = self.normalize_lang(language)
+        lang = language.strip().lower()
         ins = (instruct or "").strip()
         key = repr((spk, lang, ins))
         cached = self.prefix_cache.get(key)
@@ -204,17 +163,8 @@ class MTPRuntime:
             pass
         header = self.conditioning[header_key]
         if ins:
-            ins_ids = self.tokenizer(
-                f"<|im_start|>user\n{ins}<|im_end|>\n",
-                return_tensors="pt",
-                padding=False,
-            )["input_ids"]
-            ins_ids = ins_ids.to(device=self.device, dtype=torch.long)
-            ins_emb = (
-                self.stages["text_embedding"]
-                .run({"text_ids": ins_ids})["text_values"]
-                .clone()
-            )
+            ids = self.tokenizer.encode(f"<|im_start|>user\n{ins}<|im_end|>\n").ids
+            ins_emb = self.embedding(torch.tensor([ids], device=self.device))
             header = torch.cat((ins_emb, header), dim=1)
         else:
             pass
@@ -232,32 +182,13 @@ class MTPRuntime:
         positions = torch.arange(
             header.shape[1], device=self.device, dtype=torch.long
         ).reshape(1, -1)
-        pref = self.stages["mtp_prefix"].run(
-            dict(prefix_hidden=hidden, prefix_positions=positions)
-        )
+        angle = positions[..., None].float() * self.freq
+        temporal_cache = self.prefix_model(hidden, positions, angle.cos(), angle.sin())
         state = PrefixState(
-            talker=[v.clone() for v in cache],
-            mtp=[
-                pref[f"mtp_present_{i}_{s}"].clone()
-                for i in range(TEMPORAL_LAYERS)
-                for s in ("k", "v")
-            ],
-            prefix_len=header.shape[1],
+            talker=cache, mtp=list(temporal_cache), prefix_len=header.shape[1]
         )
         self.prefix_cache.put(key, state)
         return state
-
-    def prewarm(
-        self,
-        speaker: str = "llada_female",
-        language: str = "Chinese",
-        instruct: str = "",
-    ) -> None:
-        self.prefix(speaker, language, instruct)
-        if self.device.type == "cuda":
-            torch.cuda.synchronize(self.device)
-        else:
-            pass
 
     def fragment_text_values(self, text_units: Iterable[str]) -> Iterator[torch.Tensor]:
         count = 0
@@ -268,9 +199,4 @@ class MTPRuntime:
             if count > MAX_TEXT_TOKENS:
                 raise ValueError("Speech segment exceeds Talker text capacity")
             else:
-                values = (
-                    self.stages["text_embedding"]
-                    .run({"text_ids": ids})["text_values"]
-                    .clone()
-                )
-                yield from values.split(1, dim=1)
+                yield from self.embedding(ids).split(1, dim=1)

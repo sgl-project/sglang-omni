@@ -6,28 +6,26 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import torch
-from safetensors import safe_open
 from tokenizers import Tokenizer
 from torch import nn
 
-from sglang_omni.models.llada3_live.talker.graphs import (
-    Acoustic,
-    Prefix,
-    Talker,
-    TextEmbedding,
-    WaveDecoder,
-)
+from sglang_omni.models.weight_loader import load_safetensors_single
 
 TALKER_LAYERS = 28
 TEMPORAL_LAYERS = 19
 MAX_CACHE_FRAMES = 8192
 MAX_PREFIX_TOKENS = 128
 MAX_TEXT_TOKENS = 4096
-STAGES = ("text_embedding", "mtp_prefix", "talker", "acoustic")
 
 
 def keys(prefix: str, n: int) -> list[str]:
     return [f"{prefix}_{i}_{side}" for i in range(n) for side in ("k", "v")]
+
+
+TALKER_PAST = keys("talker_past", TALKER_LAYERS)
+TALKER_PRESENT = keys("talker_present", TALKER_LAYERS)
+MTP_PAST = keys("mtp_past", TEMPORAL_LAYERS)
+MTP_PRESENT = keys("mtp_present", TEMPORAL_LAYERS)
 
 
 def waveform_states() -> list[tuple[str, list[int]]]:
@@ -48,32 +46,15 @@ def waveform_states() -> list[tuple[str, list[int]]]:
 
 def signature(stage: str) -> tuple[list[str], list[str]]:
     rope = ["rope_cos", "rope_sin"]
-    if stage == "text_embedding":
-        return ["text_ids"], ["text_values"]
-    else:
-        pass
-    if stage == "mtp_prefix":
-        return ["prefix_hidden", "prefix_positions"] + rope, keys(
-            "mtp_present", TEMPORAL_LAYERS
-        )
-    else:
-        pass
     if stage == "talker":
-        return ["input_embeds", "attention_bias"] + rope + keys(
-            "talker_past", TALKER_LAYERS
-        ), [
+        return ["input_embeds", "attention_bias"] + rope + TALKER_PAST, [
             "hidden",
             "logits0",
-        ] + keys(
-            "talker_present", TALKER_LAYERS
-        )
-    else:
-        pass
-    if stage != "acoustic":
+        ] + TALKER_PRESENT
+    elif stage != "acoustic":
         raise ValueError(stage)
     else:
-        pass
-    states = [name for name, _ in waveform_states()]
+        states = [name for name, _ in waveform_states()]
     inputs = [
         "hidden",
         "codec0",
@@ -86,15 +67,10 @@ def signature(stage: str) -> tuple[list[str], list[str]]:
         "cache_position",
         "c2w_attention_bias",
     ]
-    outputs = ["full_codec", "feedback", "next_detail", "wav"]
+    outputs = ["feedback", "next_detail", "wav"]
     return (
-        inputs
-        + rope
-        + keys("mtp_past", TEMPORAL_LAYERS)
-        + ["c2w_" + k for k in states],
-        outputs
-        + keys("mtp_present", TEMPORAL_LAYERS)
-        + ["c2w_new_" + k for k in states],
+        inputs + rope + MTP_PAST + ["c2w_" + k for k in states],
+        outputs + MTP_PRESENT + ["c2w_new_" + k for k in states],
     )
 
 
@@ -112,9 +88,7 @@ def require(
 
 class Checkpoint:
     def __init__(self, root: Path) -> None:
-        self.root = self.tokenizer = Path(root)
-        self.weights = self.root / "model.safetensors"
-        config = self.config = json.loads((self.root / "config.json").read_text())
+        config = self.config = json.loads((root / "config.json").read_text())
         require(
             config,
             model_type="llada3_live_talker",
@@ -170,80 +144,45 @@ class Checkpoint:
             upsampling_ratios=[2, 2],
         )
         for file in (
-            self.weights,
-            self.tokenizer / "tokenizer.json",
-            self.tokenizer / "tokenizer_config.json",
+            root / "model.safetensors",
+            root / "tokenizer.json",
+            root / "tokenizer_config.json",
         ):
             if not file.is_file():
                 raise FileNotFoundError(file)
             else:
                 pass
 
-    def graph(
-        self,
-        stage: str,
-        shared: dict[str, torch.Tensor],
-        *,
-        classes: dict[str, type[nn.Module]],
-    ) -> nn.Module:
-        if stage not in STAGES:
-            raise ValueError(stage)
-        else:
-            pass
-        selected = {
-            "text_embedding": ("model.text_embedding.", "text_projection."),
-            "talker": ("codec_head.", "model.layers.", "model.norm."),
-            "mtp_prefix": ("mtp.shared.", "mtp.residual.", "mtp.hidden_projection."),
-            "acoustic": ("mtp.", "feedback.", "model.codec_embedding."),
-        }[stage]
-        params = {}
-        with safe_open(self.weights, framework="pt") as f:
-            for key in f.keys():
-                name = key.removeprefix("talker.")
-                if name.startswith(selected):
-                    if name in shared:
-                        params[name] = shared[name]
-                    else:
-                        value = f.get_tensor(key)
-                        params[name] = (
-                            value
-                            if name == "model.text_embedding.weight"
-                            else value.float()
-                        )
-                        if name.startswith("mtp."):
-                            shared[name] = params[name]
-                        else:
-                            pass
-                else:
-                    pass
-        if stage == "acoustic":
-            with safe_open(self.weights, framework="pt") as f:
-                # note (SolarisAdams): Match the BF16 load followed by FP32 export used by the training runtime.
-                weights = {
-                    k.removeprefix("speech_decoder."): f.get_tensor(k)
-                    .bfloat16()
-                    .float()
-                    for k in f.keys()
-                    if k.startswith("speech_decoder.")
-                }
-            return classes.get(stage, Acoustic)(
-                params, WaveDecoder(weights), self.feedback
-            ).eval()
-        else:
-            pass
-        cls = {
-            "text_embedding": TextEmbedding,
-            "talker": Talker,
-            "mtp_prefix": Prefix,
-        }[stage]
-        return classes.get(stage, cls)(params).eval()
+        self.tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
+        # note (SolarisAdams): MTP, feedback and the speech decoder are siblings of talker in the checkpoint.
+        self.weights = {
+            name.removeprefix("talker."): value
+            for name, value in load_safetensors_single(root, "").items()
+        }
+
+    def select(self, *prefixes: str) -> dict[str, torch.Tensor]:
+        # note (SolarisAdams): Keep the large embedding in checkpoint precision. Only its projected rows need FP32.
+        return {
+            name: value if name == "model.text_embedding.weight" else value.float()
+            for name, value in self.weights.items()
+            if name.startswith(prefixes)
+        }
+
+    def decoder_weights(self) -> dict[str, torch.Tensor]:
+        # note (SolarisAdams): Match the BF16 load followed by FP32 export used by the training runtime.
+        return {
+            k.removeprefix("speech_decoder."): value.bfloat16().float()
+            for k, value in self.weights.items()
+            if k.startswith("speech_decoder.")
+        }
 
     @torch.inference_mode()
     def conditioning(
         self, embedding: nn.Module
     ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
-        tokenizer = Tokenizer.from_file(str(self.tokenizer / "tokenizer.json"))
-        ids = tokenizer.encode("<|im_start|>assistant\n", add_special_tokens=False).ids
+        ids = self.tokenizer.encode(
+            "<|im_start|>assistant\n", add_special_tokens=False
+        ).ids
         if len(ids) != 3:
             raise ValueError("Unexpected assistant role tokenization")
         else:
@@ -254,8 +193,7 @@ class Checkpoint:
                 [[self.config["tts_" + s + "_token_id"] for s in ("bos", "eos", "pad")]]
             )
         ).split(1, 1)
-        with safe_open(self.weights, framework="pt") as f:
-            codec = f.get_tensor("talker.model.codec_embedding.weight").float()
+        codec = self.weights["model.codec_embedding.weight"].float()
         tc = self.talker
         result = {
             "pad": pad,

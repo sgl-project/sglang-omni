@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Segment incoming speech, rotate retained KV keys and sample codec frames."""
 
-from collections import deque
 from collections.abc import Iterable, Iterator
 
 import torch
@@ -15,60 +14,38 @@ class ZhTextSegments:
             pass
         self.units = iter(units)
         self.target = target
-        self.pending: deque[str] = deque()
-        self.exhausted = False
-
-    def fill(self) -> bool:
-        while not self.exhausted and not self.pending:
-            try:
-                piece = next(self.units)
-            except StopIteration:
-                self.exhausted = True
-                break
-            self.pending.append(piece)
-        return bool(self.pending)
+        self.pending: str | None = None
 
     def take(self) -> Iterator[str]:
-        n = 0
-        while self.fill():
-            piece = self.pending.popleft()
-            end = None
-            for i, c in enumerate(piece, 1):
-                size = n + i
+        size = 0
+        while self.pending is not None:
+            piece = self.pending
+            for end, c in enumerate(piece, 1):
+                size += 1
                 if (
-                    (size >= self.target and c in "。！？；\n")
-                    # note (SolarisAdams): Enumerations may have no sentence punctuation for hundreds of tokens.
-                    or (size >= self.target and c == "、")
+                    (size >= self.target and c in "。！？；、\n")
                     or (size >= self.target + 96 and c in "，,、：: ")
                     or size >= self.target + 192
                 ):
-                    end = i
-                    break
+                    # note (SolarisAdams): Yield before blocking on the next text fragment.
+                    yield piece[:end]
+                    self.pending = piece[end:]
+                    while self.pending is not None and not self.pending.strip():
+                        self.pending = next(self.units, None)
+                    return
                 else:
                     pass
-            if end is None:
-                n += len(piece)
-                yield piece
-                continue
-            else:
-                pass
-            if end < len(piece):
-                self.pending.appendleft(piece[end:])
-            else:
-                pass
-            # note (SolarisAdams): Emit before asking the streaming producer for another segment.
-            yield piece[:end]
-            while self.fill() and not self.pending[0].strip():
-                self.pending.popleft()
-            return
+            yield piece
+            self.pending = next(self.units, None)
 
     def segments(self) -> Iterator[Iterator[str]]:
         """Consume each lazy segment fully before requesting the next one."""
-        if not self.fill():
+        self.pending = next(self.units, None)
+        if self.pending is None:
             raise ValueError("No text tokens to synthesize")
         else:
             pass
-        while self.fill():
+        while self.pending is not None:
             yield self.take()
 
 
@@ -93,14 +70,21 @@ def rotate_delta(key: torch.Tensor, delta: torch.Tensor, layout: str) -> torch.T
 
 
 def compact_kv(
-    cache: list[torch.Tensor], indices: torch.Tensor, prefix_len: int, layout: str
+    cache: list[torch.Tensor], prefix_len: int, recent_start: int, layout: str
 ) -> list[torch.Tensor]:
     """Keep the fixed prefix and recent KV pairs, rotating only shifted keys."""
-    # note (SolarisAdams): The prefix includes the leading Talker sentinel, if present. It never changes position. The retained suffix has one constant displacement.
-    delta = (
-        torch.arange(prefix_len, indices.numel(), device=indices.device)
-        - indices[prefix_len:]
+    if recent_start <= prefix_len:
+        return cache
+    else:
+        pass
+    device = cache[0].device
+    indices = torch.cat(
+        (
+            torch.arange(prefix_len, device=device),
+            torch.arange(recent_start, cache[0].size(2), device=device),
+        )
     )
+    delta = torch.full_like(indices[prefix_len:], prefix_len - recent_start)
     if cache[0].is_cuda:
         # note (SolarisAdams): Gather across layers in one launch. Do not hold the temporary stack while rotating keys, or mutate the cached speaker prefix.
         slab = torch.stack(cache).index_select(3, indices)

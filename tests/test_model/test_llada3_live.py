@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from tokenizers import Tokenizer
 
+from sglang_omni.models.llada3_live.talker.checkpoint import Checkpoint
 from sglang_omni.models.llada3_live.talker.token_stream import (
     ordinary_tokenizer,
     speech_tokens,
@@ -14,12 +15,16 @@ from sglang_omni.models.llada3_live.talker.token_stream import (
 
 
 @pytest.fixture(scope="module")
-def tokenizers() -> tuple[Tokenizer, Tokenizer]:
+def root() -> Path:
     path = os.getenv("LLADA3_LIVE_MODEL_PATH")
     if not path:
         pytest.skip("Set LLADA3_LIVE_MODEL_PATH to the checkout of the model weights")
     else:
-        root = Path(path)
+        return Path(path)
+
+
+@pytest.fixture(scope="module")
+def tokenizers(root: Path) -> tuple[Tokenizer, Tokenizer]:
     return Tokenizer.from_file(
         str(root / "thinker" / "tokenizer.json")
     ), ordinary_tokenizer(root / "talker" / "tokenizer.json")
@@ -57,3 +62,9 @@ def test_five_token_input(tokenizers: tuple[Tokenizer, Tokenizer], text: str) ->
         assert speech == talker.encode(text).ids
     else:
         pass
+
+
+def test_talker_weight_namespaces(root: Path) -> None:
+    checkpoint = Checkpoint(root / "talker")
+    for prefix in ("model.", "mtp.", "feedback.", "speech_decoder."):
+        assert any(name.startswith(prefix) for name in checkpoint.weights)

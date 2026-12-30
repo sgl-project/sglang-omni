@@ -12,7 +12,8 @@ import torch
 
 from sglang_omni.models.llada3_live.talker.checkpoint import (
     MAX_CACHE_FRAMES,
-    TEMPORAL_LAYERS,
+    MTP_PAST,
+    MTP_PRESENT,
     waveform_states,
 )
 from sglang_omni.models.llada3_live.talker.runtime import MTPRuntime
@@ -26,17 +27,7 @@ SEG_TEXT_EOS_ID = 151690
 CODEC_SEG_EOS_ID = 2158
 
 
-@dataclass(frozen=True)
-class LanguageProfile:
-    canonical_lang: str
-    target_chars: int
-    max_frames: int
-
-
-LANG_PROFILES = {
-    "chinese": LanguageProfile("chinese", 100, 18000),
-    "english": LanguageProfile("english", 320, 22000),
-}
+MAX_FRAMES = {"chinese": 18000, "english": 22000}
 
 
 @dataclass
@@ -84,18 +75,8 @@ class LLaDA3LiveTalker:
         self.codec_seg_eos_emb = segment.to(self.runtime.device, torch.float32).reshape(
             1, 1, -1
         )
-        self.seg_text_eos_emb = (
-            self.runtime.stages["text_embedding"]
-            .run(
-                {
-                    "text_ids": torch.tensor(
-                        [[SEG_TEXT_EOS_ID]],
-                        device=self.runtime.device,
-                        dtype=torch.long,
-                    )
-                }
-            )["text_values"]
-            .clone()
+        self.seg_text_eos_emb = runtime.embedding(
+            torch.tensor([[SEG_TEXT_EOS_ID]], device=runtime.device)
         )
 
     def apply_reindex(
@@ -106,46 +87,24 @@ class LLaDA3LiveTalker:
         anchor_end: int,
         chunk_start_kv: int,
         cache_length: int,
-        config: ReindexConfig,
     ) -> tuple[list[torch.Tensor], list[torch.Tensor], int]:
-        runtime = self.runtime
-        recent_start = max(
-            anchor_end, max(chunk_start_kv, cache_length - config.keep_recent_frames)
-        )
+        config = self.config
+        recent_start = max(chunk_start_kv, cache_length - config.keep_recent_frames)
         if recent_start <= anchor_end:
             return talker_cache, temporal_cache, cache_length
         else:
             pass
-        sel = torch.cat(
-            (
-                torch.arange(anchor_end, device=runtime.device),
-                torch.arange(recent_start, cache_length, device=runtime.device),
-            )
+        # note (SolarisAdams): slot zero is masked and stays ahead of the prefix.
+        talker_cache = compact_kv(
+            talker_cache, anchor_end + 1, recent_start + 1, "half"
         )
-        talker_indices = torch.cat(
-            (torch.zeros(1, device=runtime.device, dtype=torch.long), sel + 1)
+        temporal_cache = compact_kv(
+            temporal_cache,
+            prefix_length,
+            temporal_cache[0].size(2) - config.mtp_keep_recent_frames,
+            "interleaved",
         )
-        talker_cache = compact_kv(talker_cache, talker_indices, anchor_end + 1, "half")
-        cache_length = int(sel.shape[0])
-
-        temporal_length = temporal_cache[0].shape[2]
-        if temporal_length > prefix_length + config.mtp_keep_recent_frames:
-            temporal_indices = torch.cat(
-                (
-                    torch.arange(prefix_length, device=runtime.device),
-                    torch.arange(
-                        temporal_length - config.mtp_keep_recent_frames,
-                        temporal_length,
-                        device=runtime.device,
-                    ),
-                )
-            )
-            temporal_cache = compact_kv(
-                temporal_cache, temporal_indices, prefix_length, "interleaved"
-            )
-        else:
-            pass
-        return talker_cache, temporal_cache, cache_length
+        return talker_cache, temporal_cache, talker_cache[0].size(2) - 1
 
     @torch.inference_mode()
     def synthesize_stream(
@@ -159,17 +118,12 @@ class LLaDA3LiveTalker:
     ) -> Iterator[np.ndarray]:
         """Yield 1920-sample float32 PCM frames at 24 kHz."""
         config = self.config
-        lang = LANG_PROFILES[language]
-        max_frames = lang.max_frames
-        chinese_segments = (
-            ZhTextSegments(text, target=lang.target_chars)
-            if lang.canonical_lang == "chinese"
-            else None
-        )
+        max_frames = MAX_FRAMES[language]
+        chinese_segments = ZhTextSegments(text) if language == "chinese" else None
         segments = chinese_segments.segments() if chinese_segments else [text]
         runtime = self.runtime
 
-        prefix = runtime.prefix(speaker, lang.canonical_lang, instruct)
+        prefix = runtime.prefix(speaker, language, instruct)
         prefix_length = prefix["prefix_len"]
         talker_cache = prefix["talker"]
         temporal_cache = prefix["mtp"]
@@ -191,7 +145,6 @@ class LLaDA3LiveTalker:
         cache_length = prefix_length
         anchor_end = prefix_length
         global_frame = 0
-        status = "frame_limit"
 
         for k, segment_text in enumerate(segments):
             is_last = True
@@ -202,14 +155,11 @@ class LLaDA3LiveTalker:
                 deque(maxlen=config.sliding_seen) if config.sliding_seen > 0 else None
             )
             chunk_start_kv = cache_length
-            chunk_max_frames = max_frames - global_frame
             silent_frames = 0
-            chunk_done = False
 
-            for frame_index in range(chunk_max_frames):
+            for frame_index in range(max_frames - global_frame):
                 if cache_length >= MAX_CACHE_FRAMES - 2:
-                    status = "kv_limit"
-                    break
+                    raise ValueError("Talker stopped at kv_limit")
                 else:
                     pass
 
@@ -263,36 +213,11 @@ class LLaDA3LiveTalker:
                 )
                 selected = int(codec0.item())
 
+                talker_cache = next_talker_cache
+                cache_length += 1
                 if selected == runtime.eos_id:
-                    status = "eos"
-                    chunk_done = True
-                    break
-                else:
-                    pass
-
-                if selected == CODEC_SEG_EOS_ID:
-                    chunk_done = True
-                    talker_cache = next_talker_cache
-                    cache_length += 1
-                    if k == 0:
-                        anchor_end = min(
-                            cache_length, prefix_length + config.anchor_frames
-                        )
-                    else:
-                        pass
-                    if config.do_reindex and k >= 1:
-                        talker_cache, temporal_cache, cache_length = self.apply_reindex(
-                            talker_cache,
-                            temporal_cache,
-                            prefix_length,
-                            anchor_end,
-                            chunk_start_kv,
-                            cache_length,
-                            config,
-                        )
-                    else:
-                        pass
-                    feedback = self.codec_seg_eos_emb
+                    return
+                elif selected == CODEC_SEG_EOS_ID:
                     break
                 else:
                     pass
@@ -335,108 +260,72 @@ class LLaDA3LiveTalker:
                     ),
                     c2w_attention_bias=bias,
                 )
-                for i, (mk, mv) in enumerate(
-                    zip(temporal_cache[::2], temporal_cache[1::2])
-                ):
-                    values[f"mtp_past_{i}_k"] = mk
-                    values[f"mtp_past_{i}_v"] = mv
-                for n, v in waveform_state.items():
-                    values["c2w_" + n] = v
-
-                out = runtime.stages["acoustic"].run(values)
+                angle = values["positions"][..., None].float() * runtime.freq
+                values.update(rope_cos=angle.cos(), rope_sin=angle.sin())
+                values.update(zip(MTP_PAST, temporal_cache, strict=True))
+                values.update(("c2w_" + n, v) for n, v in waveform_state.items())
+                out = runtime.acoustic.run(values)
                 frame_pcm = out["wav"][0].float().cpu().numpy().copy()
-
-                talker_cache = next_talker_cache
-                temporal_cache = [
-                    out[f"mtp_present_{i}_{s}"]
-                    for i in range(TEMPORAL_LAYERS)
-                    for s in ("k", "v")
-                ]
+                temporal_cache = [out[key] for key in MTP_PRESENT]
                 waveform_state = {n: out["c2w_new_" + n] for n in waveform_state}
                 feedback = out["feedback"]
                 detail = out["next_detail"]
-                cache_length += 1
                 global_frame += 1
-                del values, mk, mv, out, next_talker_cache
+                del values, out, next_talker_cache
                 yield frame_pcm
 
-                if config.do_reindex and config.reindex_stride > 0:
-                    anchor = (
-                        prefix_length + config.anchor_frames if k == 0 else anchor_end
+                anchor = prefix_length + config.anchor_frames if k == 0 else anchor_end
+                if (
+                    config.do_reindex
+                    and config.reindex_stride > 0
+                    and cache_length
+                    >= anchor + config.keep_recent_frames + config.reindex_stride
+                ):
+                    before = cache_length
+                    talker_cache, temporal_cache, cache_length = self.apply_reindex(
+                        talker_cache,
+                        temporal_cache,
+                        prefix_length,
+                        anchor,
+                        anchor,
+                        cache_length,
                     )
-                    if (
-                        cache_length
-                        >= anchor + config.keep_recent_frames + config.reindex_stride
-                    ):
-                        before = cache_length
-                        talker_cache, temporal_cache, cache_length = self.apply_reindex(
-                            talker_cache,
-                            temporal_cache,
-                            prefix_length,
-                            anchor,
-                            anchor,
-                            cache_length,
-                            config,
-                        )
-                        if cache_length < before:
-                            chunk_start_kv = max(
-                                anchor, chunk_start_kv - (before - cache_length)
-                            )
-                        else:
-                            pass
-                    else:
-                        pass
+                    chunk_start_kv = max(
+                        anchor, chunk_start_kv - (before - cache_length)
+                    )
                 else:
                     pass
 
                 if config.silence_early_stop_frames > 0 and text_done:
                     rms = float(np.sqrt(np.mean(frame_pcm * frame_pcm)))
-                    if rms < config.silence_rms_threshold:
-                        silent_frames += 1
-                        if silent_frames >= config.silence_early_stop_frames:
-                            chunk_done = True
-                            if is_last:
-                                status = "eos"
-                            else:
-                                if k == 0:
-                                    anchor_end = min(
-                                        cache_length,
-                                        prefix_length + config.anchor_frames,
-                                    )
-                                else:
-                                    pass
-                                if config.do_reindex and k >= 1:
-                                    talker_cache, temporal_cache, cache_length = (
-                                        self.apply_reindex(
-                                            talker_cache,
-                                            temporal_cache,
-                                            prefix_length,
-                                            anchor_end,
-                                            chunk_start_kv,
-                                            cache_length,
-                                            config,
-                                        )
-                                    )
-                                else:
-                                    pass
-                                feedback = self.codec_seg_eos_emb
-                            break
+                    silent_frames = (
+                        silent_frames + 1 if rms < config.silence_rms_threshold else 0
+                    )
+                    if silent_frames >= config.silence_early_stop_frames:
+                        if is_last:
+                            return
                         else:
-                            pass
+                            break
                     else:
-                        silent_frames = 0
+                        pass
                 else:
                     pass
+            else:
+                raise ValueError("Talker stopped at chunk_frame_limit")
 
-            if not chunk_done and status not in ("eos", "kv_limit"):
-                status = "chunk_frame_limit"
-                break
-            elif status in ("eos", "kv_limit") or global_frame >= max_frames:
-                break
+            if k == 0:
+                anchor_end = min(cache_length, prefix_length + config.anchor_frames)
+            elif config.do_reindex:
+                talker_cache, temporal_cache, cache_length = self.apply_reindex(
+                    talker_cache,
+                    temporal_cache,
+                    prefix_length,
+                    anchor_end,
+                    chunk_start_kv,
+                    cache_length,
+                )
             else:
                 pass
+            feedback = self.codec_seg_eos_emb
 
-        if status != "eos":
-            raise ValueError(f"Talker stopped at {status}")
-        else:
-            pass
+        raise ValueError("Talker stopped at frame_limit")

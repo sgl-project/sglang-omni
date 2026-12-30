@@ -55,7 +55,6 @@ def create_talker(
 
     try:
         model = LLaDA3LiveTalker(runtime, ReindexConfig())
-        runtime.prewarm(speaker=speaker)
         for _ in synthesize(iter(["你好。"]), language="chinese"):
             pass
         for worker in runtime.workers:

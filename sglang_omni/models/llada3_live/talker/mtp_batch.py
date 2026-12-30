@@ -6,23 +6,25 @@ import threading
 import time
 from concurrent.futures import Future
 from dataclasses import dataclass
-from typing import Protocol
 
 import torch
 import torch.nn.functional as F
+from torch import nn
+
+from sglang_omni.models.llada3_live.talker.checkpoint import (
+    MTP_PAST,
+    TALKER_PAST,
+    signature,
+)
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import ReplayableGraph, batch_capture
 
 TensorMap = dict[str, torch.Tensor]
 
 
-class Stage(Protocol):
-    inputs: list[str]
-
-    def execute(self, values: TensorMap) -> TensorMap: ...
-
-
 @dataclass
 class GraphEntry:
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
     inputs: TensorMap
     result: TensorMap
     bank: torch.Tensor
@@ -38,54 +40,6 @@ class BatchItem:
     enqueued_at: float
 
 
-class GraphStage:
-    def __init__(self, stage: Stage) -> None:
-        self.execute = stage.execute
-        self.inputs = stage.inputs
-        self.entries: dict[tuple[tuple[str, tuple[int, ...]], ...], GraphEntry] = {}
-
-    @torch.inference_mode()
-    def run(self, values: TensorMap, pin: bool = False) -> TensorMap:
-        key = tuple((name, tuple(values[name].shape)) for name in self.inputs)
-        if pin and key not in self.entries:
-            inputs = {k: v.contiguous().clone() for k, v in values.items()}
-            stream = torch.cuda.Stream()
-            stream.wait_stream(torch.cuda.current_stream())
-            with torch.cuda.stream(stream):
-                self.execute(inputs)
-                self.execute(inputs)
-                graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(graph, stream=stream):
-                    result = self.execute(inputs)
-                    keys = [
-                        k
-                        for k in result
-                        if k.startswith(("talker_present_", "mtp_present_"))
-                    ]
-                    bank = torch.stack([result.pop(k) for k in keys])
-            torch.cuda.current_stream().wait_stream(stream)
-            self.entries[key] = GraphEntry(
-                graph=graph, inputs=inputs, result=result, bank=bank, keys=keys
-            )
-        else:
-            pass
-        entry = self.entries.get(key)
-        if entry is None:
-            return self.execute(values)
-        else:
-            pass
-        torch._foreach_copy_(  # noqa: leading-underscore
-            list(entry.inputs.values()), [values[k] for k in entry.inputs]
-        )
-        entry.graph.replay()
-        # note (SolarisAdams): The serial batch worker copies only live KV rows before its next replay.
-        out = {k: v.clone() for k, v in entry.result.items()}
-        bank = entry.bank
-        out.update(zip(entry.keys, bank.unbind()))
-        out[entry.keys[0]].mtp_bank = bank
-        return out
-
-
 def pack(
     name: str, rows: list[TensorMap], bucket: int = 0
 ) -> tuple[TensorMap, list[int]]:
@@ -99,8 +53,9 @@ def pack(
     merged = {}
     # note (SolarisAdams): Move all layers of one row together. Padding each layer on its own issues hundreds of small device operations per heterogeneous batch.
     if min(lengths) < longest:
-        keys = [key for key in rows[0] if key.startswith(("talker_past_", "mtp_past_"))]
-        keys.sort(key=lambda key: (int(key.split("_")[-2]), key[-1]))
+        keys = [
+            k for k in (TALKER_PAST if name == "talker" else MTP_PAST) if k in rows[0]
+        ]
         first = rows[0][keys[0]]
         bank = first.new_empty(
             len(keys), len(rows), first.size(1), longest, first.size(3)
@@ -164,21 +119,16 @@ def unpack(output: TensorMap, lengths: list[int]) -> list[TensorMap]:
 
 
 class BatchStage:
-    def __init__(
-        self,
-        name: str,
-        stage: GraphStage,
-        max_batch: int,
-        wait_ms: float,
-        capacity: int,
-    ) -> None:
-        self.name, self.stage = name, stage
-        self.max_batch, self.wait_s = max_batch, wait_ms / 1000
+    def __init__(self, name: str, module: nn.Module, capacity: int) -> None:
+        self.name, self.module = name, module
+        self.inputs, self.outputs = signature(name)
+        self.entries: dict[tuple[int, int], GraphEntry] = {}
+        self.max_batch = min(4, capacity)
         self.queue: queue.Queue[BatchItem | None] = queue.Queue(maxsize=capacity)
         self.buckets: tuple[int, ...] = ()
         self.closed = False
         self.compact = False
-        self.warm_inputs: list[TensorMap] | None = []
+        self.warm_inputs: TensorMap | None = None
         self.opening_batch = min(capacity, 8)
         self.past_key = "talker_past_0_k" if name == "talker" else "mtp_past_0_k"
         self.device = torch.cuda.current_device()
@@ -187,9 +137,33 @@ class BatchStage:
         )
         self.thread.start()
 
-    def run(self, values: TensorMap, pin: bool = False) -> TensorMap:
+    def execute(self, values: TensorMap) -> TensorMap:
+        result = self.module(*(values[key] for key in self.inputs))
+        return dict(zip(self.outputs, result, strict=True))
+
+    def replay(self, values: TensorMap) -> TensorMap:
+        cache = values[self.past_key]
+        key = (cache.size(0), cache.size(2))
+        entry = self.entries.get(key)
+        if entry is None:
+            return self.execute(values)
+        else:
+            pass
+        torch._foreach_copy_(  # noqa: leading-underscore
+            list(entry.inputs.values()), [values[k] for k in entry.inputs]
+        )
+        entry.graph.replay()
+        # note (SolarisAdams): The serial batch worker copies only live KV rows before its next replay.
+        out = {k: v.clone() for k, v in entry.result.items()}
+        bank = entry.bank
+        out.update(zip(entry.keys, bank.unbind()))
+        out[entry.keys[0]].mtp_bank = bank
+        return out
+
+    def run(self, values: TensorMap) -> TensorMap:
+        pin = values[self.past_key].shape[2] < 64
         if self.name == "talker" and values["input_embeds"].shape[1] != 1:
-            return self.stage.execute(values)
+            return self.execute(values)
         else:
             pass
         if self.closed:
@@ -200,8 +174,8 @@ class BatchStage:
         ready.record()
         future: Future[tuple[TensorMap, torch.cuda.Event]] = Future()
         # note (SolarisAdams): All buckets use the same sample to build shape-specific graphs.
-        if pin and self.warm_inputs is not None and not self.warm_inputs:
-            self.warm_inputs.append(values)
+        if pin and not self.buckets and self.warm_inputs is None:
+            self.warm_inputs = values
         else:
             pass
         self.queue.put_nowait(
@@ -225,9 +199,7 @@ class BatchStage:
             jobs = [first]
             # note (SolarisAdams): Bound collection by the arrival of the oldest queued frame.
             # note (SolarisAdams): Once the queue is backlogged, dispatch immediately.
-            end = first.enqueued_at + (
-                min(0.002, self.wait_s) if first.opening else self.wait_s
-            )
+            end = first.enqueued_at + 0.001
             limit = self.max_batch
             # note (SolarisAdams): Only short opening rows have captures above the steady batch cap.
             if (
@@ -286,7 +258,7 @@ class BatchStage:
                     }
                 else:
                     pass
-                output = self.stage.run(values, pin=False)
+                output = self.replay(values)
                 rows = unpack(output, lengths)
                 complete = torch.cuda.Event()
                 complete.record()
@@ -296,12 +268,13 @@ class BatchStage:
                 for job in jobs:
                     job.result.set_exception(error)
 
+    @torch.inference_mode()
     def warm(self, compact: bool = False) -> None:
         if not self.warm_inputs:
             raise RuntimeError("Run prefix and first-frame warmup before graph capture")
         else:
             pass
-        sample = self.warm_inputs[0]
+        sample = self.warm_inputs
         self.compact = compact
         if compact:
             # note (SolarisAdams): Capture a single batch width per length on memory-constrained devices.
@@ -311,10 +284,35 @@ class BatchStage:
         else:
             sizes = range(1, self.opening_batch + 1)
             buckets = (64, 192, 384, 512)
-        for size in sizes:
-            for bucket in buckets if size <= self.max_batch else buckets[:1]:
-                data, _ = pack(self.name, [sample] * size, bucket)
-                self.stage.run(data, pin=True)
+        device = sample[self.past_key].device
+        backend = current_platform.get_device_graph_backend(device)
+        if backend is None:
+            raise RuntimeError(f"No graph backend for {device}")
+        else:
+            pass
+        # note (SolarisAdams): Replays are serialized within one stage. Concurrent stages must use separate pools.
+        with batch_capture(
+            backend, device=device, reclaim_memory=True, freeze_gc=False
+        ) as batch:
+            for size in sizes:
+                for bucket in buckets if size <= self.max_batch else buckets[:1]:
+                    data, _ = pack(self.name, [sample] * size, bucket)
+                    inputs = {
+                        key: data[key].contiguous().clone() for key in self.inputs
+                    }
+                    self.execute(inputs)
+                    self.execute(inputs)
+                    with batch.capture() as graph:
+                        result = self.execute(inputs)
+                        keys = [
+                            k
+                            for k in result
+                            if k.startswith(("talker_present_", "mtp_present_"))
+                        ]
+                        bank = torch.stack([result.pop(k) for k in keys])
+                    self.entries[size, bucket] = GraphEntry(
+                        graph, inputs, result, bank, keys
+                    )
         torch.cuda.synchronize()
         self.warm_inputs = None
         self.buckets = buckets

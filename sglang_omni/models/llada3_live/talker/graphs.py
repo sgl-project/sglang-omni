@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Temporal MTP 16-codebook inference. Eager and SGLang share the four stage definitions."""
+"""Temporal MTP 16-codebook inference. Conditioning, decoder, acoustic feedback and streaming waveform synthesis."""
 
 from __future__ import annotations
 
@@ -145,8 +145,6 @@ class Talker(Weights):
         sin: torch.Tensor,
         *past: torch.Tensor,
     ) -> tuple[torch.Tensor, ...]:
-        # note (SolarisAdams): All three position tracks are identical for audio-only text synthesis.
-        cos, sin = cos[:, :1], sin[:, :1]
         seq = x.shape[1]
         offsets = torch.arange(seq, device=x.device) + past[0].shape[2]
         blocked = (
@@ -160,7 +158,7 @@ class Talker(Weights):
             )
             cache.extend((k, v))
         x = self.norm(x, "model.norm")
-        return x, self.linear(x, "codec_head"), *cache
+        return x.float(), self.linear(x, "codec_head"), *cache
 
 
 def temporal_rotate(
@@ -320,7 +318,7 @@ class Acoustic(Temporal):
         full = torch.stack(codes, -1)
         feedback = F.embedding(codec0, self["model.codec_embedding.weight"]) + main
         wave, *state = self.decoder(full, frame, bias, past[38:])
-        return full, feedback, side, wave, *cache, *state
+        return feedback, side, wave, *cache, *state
 
 
 class WaveDecoder(Weights):

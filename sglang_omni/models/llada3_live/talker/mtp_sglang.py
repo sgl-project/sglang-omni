@@ -121,17 +121,6 @@ class SRTTalker(SRTLayers, Talker):
         super().__init__(tensors)
         self.prepare_srt()
 
-    def forward(
-        self,
-        x: torch.Tensor,
-        bias: torch.Tensor,
-        cos: torch.Tensor,
-        sin: torch.Tensor,
-        *past: torch.Tensor,
-    ) -> tuple[torch.Tensor, ...]:
-        hidden, logits, *kv = super().forward(x, bias, cos, sin, *past)
-        return hidden.float(), logits, *kv
-
 
 class SRTAcoustic(SRTLayers, Acoustic):
     def __init__(
@@ -142,11 +131,3 @@ class SRTAcoustic(SRTLayers, Acoustic):
     ) -> None:
         super().__init__(tensors, decoder, feedback_codebooks)
         self.prepare_srt()
-
-
-def srt_classes(device: torch.device) -> dict[str, type[torch.nn.Module]]:
-    if torch.device(device).type != "cuda" or not torch.cuda.is_bf16_supported():
-        raise ValueError("SGLang MTP requires a BF16-capable NVIDIA GPU")
-    else:
-        pass
-    return {"talker": SRTTalker, "acoustic": SRTAcoustic}

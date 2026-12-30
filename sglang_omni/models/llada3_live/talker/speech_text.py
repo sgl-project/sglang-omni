@@ -4,6 +4,7 @@
 import re
 
 DIGITS = "零一二三四五六七八九"
+ENGLISH_DIGITS = "zero one two three four five six seven eight nine".split()
 FRACTION = re.compile(
     r"(?<![A-Za-z0-9_./])([+-]?[0-9]+)[ \t\r\n]*/[ \t\r\n]*([0-9]+)(?![A-Za-z0-9_./])"
 )
@@ -23,57 +24,29 @@ def chinese_integer(text: str) -> str:
         return sign + "".join(DIGITS[int(x)] for x in raw)
     else:
         pass
-    n = int(raw)
-    if n == 0:
-        return "零"
-    else:
-        pass
-
-    def group(n: int) -> str:
-        out = ""
-        zero = False
-        for power, unit in [(1000, "千"), (100, "百"), (10, "十"), (1, "")]:
-            d, n = divmod(n, power)
-            if d:
-                if zero:
-                    out += "零"
-                else:
-                    pass
-                out += DIGITS[d] + unit
-                zero = False
-            elif out and n:
-                zero = True
-            else:
-                pass
-        return out
-
-    chunks = []
-    while n:
-        n, r = divmod(n, 10000)
-        chunks.append(r)
+    # note (SolarisAdams): A skipped group or a leading zero in the next group needs a single separator.
     out = ""
     zero = False
-    for i in range(len(chunks) - 1, -1, -1):
-        v = chunks[i]
-        if not v:
-            if out:
-                zero = True
-            else:
-                pass
+    digits = raw.zfill(16)
+    for start, scale in zip(range(0, 16, 4), ("万亿", "亿", "万", "")):
+        group = digits[start : start + 4]
+        if group == "0000":
+            zero = bool(out)
             continue
         else:
             pass
-        if out and (zero or v < 1000):
-            out += "零"
-        else:
-            pass
-        out += group(v) + ["", "万", "亿", "万亿"][i]
+        for digit, unit in zip(group, ("千", "百", "十", "")):
+            if digit == "0":
+                zero = bool(out)
+            else:
+                out += ("零" if zero else "") + DIGITS[int(digit)] + unit
+                zero = False
+        out += scale
         zero = False
-    if out.startswith("一十"):
-        out = out[1:]
+    if not out:
+        return "零"
     else:
-        pass
-    return sign + out
+        return sign + (out[1:] if out.startswith("一十") else out)
 
 
 class SpeechTextNormalizer:
@@ -84,14 +57,11 @@ class SpeechTextNormalizer:
     def feed(self, text: str, final: bool = False) -> str:
         self.pending += text
         cut = len(self.pending)
-        if not final:
-            m = TAIL.search(self.pending)
-            if m and (
-                any(c.isdigit() for c in m.group()) or m.group().strip() in {"+", "-"}
-            ):
-                cut = m.start()
-            else:
-                pass
+        m = None if final else TAIL.search(self.pending)
+        if m and (
+            any(c.isdigit() for c in m.group()) or m.group().strip() in {"+", "-"}
+        ):
+            cut = m.start()
         else:
             pass
         source = self.pending[:cut]
@@ -110,11 +80,7 @@ class SpeechTextNormalizer:
                 pass
             # note (SolarisAdams): A URL can contain numeric slash sequences in query parameters as well as paths.
             token = re.split(r"[\s\u3400-\u9fff，。！？；：、（）]", before)[-1]
-            if "://" in token or token.startswith("www."):
-                return True
-            else:
-                pass
-            return False
+            return "://" in token or token.startswith("www.")
 
         def replace(m: re.Match[str]) -> str:
             if protected(m, source):
@@ -163,28 +129,15 @@ class SpeechTextNormalizer:
                     return m.group()
                 else:
                     pass
-                names = [
-                    "zero",
-                    "one",
-                    "two",
-                    "three",
-                    "four",
-                    "five",
-                    "six",
-                    "seven",
-                    "eight",
-                    "nine",
-                ]
-                result = " ".join(names[int(d)] for d in integer)
+                result = " ".join(ENGLISH_DIGITS[int(d)] for d in integer)
                 if dot:
-                    result += " point " + " ".join(names[int(d)] for d in decimal)
+                    result += " point " + " ".join(
+                        ENGLISH_DIGITS[int(d)] for d in decimal
+                    )
                 else:
                     pass
-                if value.startswith("-"):
-                    result = "minus " + result
-                else:
-                    pass
-                return result + (" percent" if percent else "")
+                sign = "minus " if value.startswith("-") else ""
+                return sign + result + (" percent" if percent else "")
             else:
                 pass
             result = (
@@ -196,11 +149,8 @@ class SpeechTextNormalizer:
                 result += "点" + "".join(DIGITS[int(d)] for d in decimal)
             else:
                 pass
-            if value.startswith("-"):
-                result = "负" + result
-            else:
-                pass
-            return ("百分之" if percent else "") + result
+            sign = "负" if value.startswith("-") else ""
+            return ("百分之" if percent else "") + sign + result
 
         rendered = NUMBER.sub(number, fractions)
         self.committed += source
