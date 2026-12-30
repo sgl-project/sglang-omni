@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -291,6 +292,28 @@ func (a *app) setModelsKeepLoaded(value string) {
 	a.updateSettings(func(s *settings.Settings) { s.Models.KeepLoaded = value })
 }
 
+// offersKeepResident: only MLX's Metal servers can keep their weights from
+// being swapped out. A variable, so tests can offer it on every system.
+var offersKeepResident = func() bool { return runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" }
+
+// applyKeepResident gives m's choice to the servers started from now on; a
+// running one, which may be in use, keeps the one it started with
+// (settingsChanged).
+func (a *app) applyKeepResident(m settings.Models) {
+	a.async(func() {
+		a.omniMu.Lock()
+		rt := a.omniRT
+		a.omniMu.Unlock()
+		if rt != nil {
+			rt.SetKeepResident(m.KeepResident && offersKeepResident())
+		}
+	})
+}
+
+func (a *app) setModelsKeepResident(on bool) {
+	a.updateSettings(func(s *settings.Settings) { s.Models.KeepResident = on })
+}
+
 func (a *app) modelsPageModel() modelsViewState {
 	input := a.modelsViewStateInput()
 	if key := modelsViewCacheKey(input, i18n.Locale()); key != a.modelViewKey {
@@ -308,6 +331,7 @@ func (a *app) modelsViewStateInput() modelsViewStateInput {
 		NetworkOpen: a.netOpen, NetworkForm: a.netForm,
 		Assignment: a.assignmentStateInput(), SpeechContextUnused: a.speechContextUnused(),
 		NoRuntime: a.runtimeKnown && !a.runtimeOK, NeuralEngine: a.aneBinFound(),
+		OffersKeepResident: offersKeepResident(),
 	}
 }
 

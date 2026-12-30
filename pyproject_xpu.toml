@@ -31,7 +31,7 @@ dependencies = [
     "pybase64>=1.4.0",       # fast base64 decode for inline media (utils/audio.py)
     "tabulate",
     "pandas",
-    "typer>=0.9.0",
+    "typer>=0.19.0",
 
     # --- PyTorch XPU builds (from --extra-index-url .../whl/xpu) -------------
     # Pins match SGLang's pyproject_xpu.toml / xpu.Dockerfile.
@@ -134,9 +134,6 @@ fun-cosyvoice3 = [
 ]
 index-echo-s2st = [
     "pyopenjtalk==0.4.1",
-]
-haru = [
-    "haru-speech==0.1.1",
 ]
 gpt-sovits = [
     "jieba_fast==0.53",

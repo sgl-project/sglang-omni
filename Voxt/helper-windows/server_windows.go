@@ -327,10 +327,11 @@ func (server *helperServer) hello(message proto.Message) {
 		}))
 		return
 	}
-	version := "dev"
-	if build, ok := debug.ReadBuildInfo(); ok && build.Main.Version != "" && build.Main.Version != "(devel)" {
-		version = build.Main.Version
+	buildVersion := ""
+	if build, ok := debug.ReadBuildInfo(); ok {
+		buildVersion = build.Main.Version
 	}
+	version := helperVersion(stampedVersion, buildVersion)
 	hostName, _ := os.Hostname()
 	osVersion := windowsVersion()
 	server.initialized.Store(true)
@@ -433,5 +434,24 @@ func (server *helperServer) cancelAllJobs() {
 	server.jobsMu.Unlock()
 	for _, job := range jobs {
 		job.requestCancel()
+	}
+}
+
+// stampedVersion is the app version build-windows.sh stamps into a release
+// build (-ldflags -X main.stampedVersion=...), as the Mac helper carries the
+// app's version in its Info.plist. Go records a helper built from the
+// repository as "(devel)", so without it hello said "dev" in every release.
+var stampedVersion string
+
+// helperVersion is the version hello reports: the stamped one, else a real
+// module version, else "dev" for a helper built by hand.
+func helperVersion(stamped, buildVersion string) string {
+	switch {
+	case stamped != "":
+		return stamped
+	case buildVersion != "" && buildVersion != "(devel)":
+		return buildVersion
+	default:
+		return "dev"
 	}
 }

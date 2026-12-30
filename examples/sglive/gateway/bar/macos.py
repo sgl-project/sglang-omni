@@ -778,9 +778,7 @@ def main() -> None:
     bar_offset_points = command_offset = 0.0
     # What the typed text adds to the height of the capsule.
     growth_points = 0.0
-    command_font = AppKit.NSFont.systemFontOfSize_weight_(
-        COMMAND_FONT_POINTS, AppKit.NSFontWeightMedium
-    )
+    command_font = bar_font(COMMAND_FONT_POINTS / BAR_SCALE, True)
     editing_question_id: int | None = None
 
     def remember_position() -> None:

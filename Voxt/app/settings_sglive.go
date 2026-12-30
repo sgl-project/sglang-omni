@@ -49,7 +49,7 @@ func sgliveSection(c *ui.Context, state settingsSGLiveViewState, actions setting
 
 func sglivePolish(c *ui.Context, state settingsSGLiveViewState, actions settingsSGLiveActions) {
 	title := i18n.T("Polish what you say to SGLive")
-	settingRowWith(c, "sglive-polish-row", title, "", i18n.T("The model for text clean-up takes fillers and false starts out of a spoken request, so a task can start a moment later. Stop does not wait. A request with text to type, search for or send stays as you say it. A change closes SGLive."), func() {
+	settingRowWith(c, "sglive-polish-row", title, "", i18n.T("What you say goes through the text clean-up of Transcribe, and SGLive shows and uses the result. A task can start a moment later. Stop does not wait. A change closes SGLive."), func() {
 		if state.PolishProblem != "" {
 			warnLine(c, state.PolishProblem)
 		}
