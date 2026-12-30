@@ -12,7 +12,7 @@ Install SGLang-Omni following [Installation](../get_started/installation.md), th
 hf download nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B
 ```
 
-For Intel GPUs, follow the [Nemotron Transcribe XPU recipe](../other_platforms/installation_xpu.md#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel): 24 GB cards need the stage sharded across four of them.
+For Intel GPUs, follow the [Nemotron Transcribe XPU recipe](../other_platforms/installation_xpu.md#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel): 24 GB cards need the stage sharded across four of them. For Intel Xeon CPUs, see [Intel CPU](#intel-cpu).
 
 The BF16 30B-A4B checkpoint was validated on one H100 80 GB. Leave memory for audio encoding and graph workspaces in addition to the weights and KV cache:
 
@@ -43,6 +43,25 @@ The pipeline runs one ASR stage. It accepts uploads up to one hour, resamples to
 | `--asr.factory.perception_fp8` | `true` | Run an FP8 checkpoint's encoder linears as FP8 GEMMs; `false` dequantizes them to BF16 |
 
 Decoder CUDA graphs are enabled. Decoder compilation is unsupported in this integration; use encoder compilation to reduce launch overhead. Encoder batch size bounds activation memory separately from decoder concurrency. For longer audio or a smaller GPU, reduce the encoder batch size and choose a memory fraction that still fits the model weights.
+
+### Intel CPU
+
+Install `sglang-omni` with the [Intel CPU installation guide](../other_platforms/installation_cpu.md), including its [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload); Nemotron Transcribe needs no extra packages. Then serve the BF16 checkpoint with the CPU engine:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B \
+  --model-name nemotron-transcribe \
+  --port 8000
+```
+
+The requests below work unchanged, including `prompt`, `stream=true` and the `json`, `text` and `verbose_json` response formats. The encoder and the decoder run on CPU in BF16 without graph capture. The decoder's attention uses SGLang's AMX kernels. Its Mamba2 layers and its experts run as PyTorch operations, because SGLang 1.0.0 has no CPU kernels for them.
+
+Only the BF16 checkpoint is served on CPU. The FP8 and NVFP4 checkpoints stop at launch with `Invalid quantization method on CPU`, because SGLang 1.0.0 has no CPU path for their ModelOpt formats. The server also refuses `--asr.factory.dtype float32`, `--asr.tp_size` above 1 and `--asr.engine.speculative_algorithm` at startup: MTP decoding and tensor parallelism are not available on CPU.
+
+The process peaks at about 121 GiB of RAM while loading and then holds 92 to 94 GiB: the weights plus a 27 GiB KV pool, which is one full 73,728-token context for each of the 64 running requests. `--asr.engine.max_running_requests` resizes the pool with it, and `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` replaces the cap.
+
+The server binds one NUMA node and starts 32 OpenMP threads on it, or a quarter of the node's physical cores when that is fewer. More threads were slower: in a separate sweep, a 4.62-second clip took 1.65 s at 32 threads and 3.3 s at 128. `--asr.env.OMP_NUM_THREADS` overrides the count. To choose the node, set `SGLANG_OMNI_CPU_NUMA_MAP="asr=1"`; see [NUMA placement](../other_platforms/installation_cpu.md#numa). Keep other busy processes off that node: they slow decoding several times over.
 
 ## Transcribe an upload
 
@@ -150,7 +169,7 @@ The unit suite covers pipeline registration, checkpoint conversion, tensor mappi
 pytest -q tests/unit_test/nemotron_transcribe
 ```
 
-CPU tests run without checkpoint downloads. CUDA tests skip when CUDA is unavailable.
+CPU tests run without checkpoint downloads. CUDA tests skip when CUDA is unavailable. The Intel CPU engine contracts are in `tests/unit_test/cpu/test_nemotron_transcribe.py`.
 
 RTFx is successful audio seconds divided by elapsed wall time, excluding warmup. Short-clip throughput and normalized transcript agreement do not establish WER on a representative evaluation corpus.
 
