@@ -144,7 +144,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The task card stays under the pointer**: when a task went on while you dragged its card, the card could jump back. When you resize it past the edge of the screen, its other side now stays where it is, and the card goes back on the screen once you let go, as the other cards do.
 
 - **An addition while a task writes a text no longer hides the text**: the card could end with “It is done” instead of the finished text.
-- **Simplified Chinese stays as said**: with Chinese written in Simplified, Voxt changed some correct words of a transcript, such as 显著 to 显着, 俱乐部 to 具乐部 and 大阪 to 大坂. Voxt now leaves a text as it is when it has Simplified characters and no Traditional one.
+- **Simplified Chinese stays as said**: with Chinese written in Simplified, Voxt changed some correct words of a transcript, such as 显著 to 显着, 俱乐部 to 具乐部 and 大阪 to 大坂. In a text with Simplified characters and no Traditional one, Voxt now converts only whole phrases and leaves each character as it is.
 ### 中文
 
 #### 新增
@@ -277,7 +277,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **拖任务卡片时不再跳回去**：拖动时任务还在更新，卡片可能会跳回原处，现在一直跟着指针。拖边改大小超出屏幕时，另一边留在原位，松手后再收回屏幕内，和其他卡片一样。
 
 - **写文字时中途补充要求，不会再丢掉写好的文字**：卡片上以前可能只剩一句“已经写好了”。
-- **简体中文不再被改错字**：中文写成简体时，Voxt 以前会把转写里一些本来正确的词改错，例如把“显著”改成“显着”、“俱乐部”改成“具乐部”、“大阪”改成“大坂”。现在，含有简体字而没有繁体字的文字保持原样。
+- **简体中文不再被改错字**：中文写成简体时，Voxt 以前会把转写里一些本来正确的词改错，例如把“显著”改成“显着”、“俱乐部”改成“具乐部”、“大阪”改成“大坂”。现在，含有简体字而没有繁体字的文字只转换整个词组，单个字保持原样。
 ## [2.2.0] - 2026-12-09
 
 ### Added

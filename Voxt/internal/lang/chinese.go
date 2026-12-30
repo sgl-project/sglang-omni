@@ -36,11 +36,26 @@ var traditionalToSimplified = sync.OnceValue(func() *chineseConversion {
 
 // simplifiedOnly and traditionalOnly are the characters the other script
 // does not have: the table gives each another character and not itself
-// (显 and 顯, but not 著 or 乾, which both scripts write).
+// (显 and 顯, but not 著 or 乾, which both scripts write). A character the
+// Traditional table changes is not Simplified-only (麽, which becomes 么).
 var (
-	simplifiedOnly  = sync.OnceValue(func() map[rune]bool { return charactersOnlyIn(simplifiedTraditionalCharacters) })
+	simplifiedOnly = sync.OnceValue(func() map[rune]bool {
+		only := charactersOnlyIn(simplifiedTraditionalCharacters)
+		for source, target := range traditionalToSimplified().characters {
+			if source != target {
+				delete(only, source)
+			}
+		}
+		return only
+	})
 	traditionalOnly = sync.OnceValue(func() map[rune]bool { return charactersOnlyIn(traditionalSimplifiedCharacters) })
 )
+
+// simplifiedPhrases converts the phrases of the Traditional table and no
+// single character.
+var simplifiedPhrases = sync.OnceValue(func() *chineseConversion {
+	return newChineseConversion("", traditionalSimplifiedPhrases)
+})
 
 func charactersOnlyIn(characterPairs string) map[rune]bool {
 	only := map[rune]bool{}
@@ -60,9 +75,11 @@ func RenderChineseScript(text, languageTag string) string {
 	switch {
 	case strings.Contains(languageTag, "hans"):
 		// Text with a Simplified character and no Traditional one is Simplified already, and a conversion takes
-		// the characters both scripts write for Traditional ones (显著 became 显着).
+		// the characters both scripts write for Traditional ones (显著 became 显着). Its phrases are still
+		// converted (回覆 to 回复).
 		if strings.ContainsFunc(text, func(r rune) bool { return simplifiedOnly()[r] }) && !strings.ContainsFunc(text, func(r rune) bool { return traditionalOnly()[r] }) {
-			return text
+			converted, _ := simplifiedPhrases().convert(text)
+			return converted
 		}
 		return renderChineseConversion(text, "Traditional-Simplified", traditionalToSimplified())
 	case strings.Contains(languageTag, "hant"):

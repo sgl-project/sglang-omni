@@ -48,3 +48,20 @@ func TestChineseScriptMixed(t *testing.T) {
 		t.Errorf("no Chinese read: %q, want it unchanged", got)
 	}
 }
+
+// TestChineseScriptSimplified: text that is Simplified already keeps the
+// characters Traditional also has and gets only its phrases converted; a
+// variant the Simplified table also lists (麽) does not make a text
+// Simplified.
+func TestChineseScriptSimplified(t *testing.T) {
+	for heard, want := range map[string]string{
+		"增长显著":   "增长显著",
+		"回覆效果显著": "回复效果显著",
+		"怎麽了":    "怎么了",
+		"那麽":     "那么",
+	} {
+		if got := RenderChineseScript(heard, "zh-Hans"); got != want {
+			t.Errorf("RenderChineseScript(%q) = %q, want %q", heard, got, want)
+		}
+	}
+}
