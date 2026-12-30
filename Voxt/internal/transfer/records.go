@@ -244,7 +244,8 @@ func (b *builder) group(i, prev Item, c *Change) string {
 		}
 		setMember(row, "apps", rows)
 	}
-	if len(s.URLs) > 0 || len(row["urls"]) > 0 {
+	// The rule keeps its addresses as written when the file has the same ones without a query or a fragment.
+	if (len(s.URLs) > 0 || len(row["urls"]) > 0) && !slices.Equal(fileAddresses(as[[]string](row["urls"])), s.URLs) {
 		setMember(row, "urls", s.URLs)
 	}
 	if bytes.Equal(before, marshal(row)) {

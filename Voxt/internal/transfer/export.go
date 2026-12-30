@@ -99,16 +99,7 @@ func Export(data Data, src Source) (Document, error) {
 	if has(Rules) {
 		for _, o := range l.groups {
 			g := as[appctx.Group](marshal(o))
-			s := scene{Name: g.Name, Prompt: g.Prompt, Enabled: g.Enabled, Features: g.Features, Cleanup: g.TranscribeCleanup}
-			for _, u := range g.URLs {
-				// A rule is matched without its query and fragment (appctx.CanonicalPattern), and the file takes neither.
-				if i := strings.IndexAny(u, "?#"); i >= 0 {
-					u = strings.TrimSuffix(u[:i], "*") + "*"
-				}
-				if !slices.Contains(s.URLs, u) {
-					s.URLs = append(s.URLs, u)
-				}
-			}
+			s := scene{Name: g.Name, Prompt: g.Prompt, Enabled: g.Enabled, Features: g.Features, URLs: fileAddresses(g.URLs), Cleanup: g.TranscribeCleanup}
 			for _, a := range g.Apps {
 				if n := strings.TrimSpace(a.Name); n != "" && !strings.ContainsAny(n, "/\\") && !slices.Contains(s.Apps, n) {
 					s.Apps = append(s.Apps, n)
@@ -257,4 +248,20 @@ func strictValue[T any](data json.RawMessage) (T, error) {
 	}
 	err := decode(data, &result)
 	return result, err
+}
+
+// fileAddresses gives the addresses of a rule as the file takes them. A
+// rule is matched without its query and fragment
+// (appctx.CanonicalPattern), and the file takes neither.
+func fileAddresses(urls []string) []string {
+	var addresses []string
+	for _, u := range urls {
+		if i := strings.IndexAny(u, "?#"); i >= 0 {
+			u = strings.TrimSuffix(u[:i], "*") + "*"
+		}
+		if !slices.Contains(addresses, u) {
+			addresses = append(addresses, u)
+		}
+	}
+	return addresses
 }

@@ -343,7 +343,8 @@ func TestExportRuleAddressWithoutQuery(t *testing.T) {
 	d := mustRead(t, sampleDB(t))
 	g := appctx.NewGroup("id1", "Video")
 	g.URLs = pasted
-	d.Docs[appctx.Key] = string(marshal(appctx.Rules{Version: appctx.Version, Groups: []appctx.Group{g}}))
+	// The members are in the order the import writes them, so an import that changes nothing leaves the text as it is.
+	d.Docs[appctx.Key] = string(marshal(as[any](marshal(appctx.Rules{Version: appctx.Version, Groups: []appctx.Group{g}}))))
 	doc, err := Export(d, Source{Sections: Defaults})
 	if err != nil {
 		t.Fatalf("export: %v", err)
@@ -363,7 +364,12 @@ func TestExportRuleAddressWithoutQuery(t *testing.T) {
 			t.Errorf("%q matches as %q, not as %q", got[i], appctx.CanonicalPattern(got[i]), appctx.CanonicalPattern(u))
 		}
 	}
-	if _, err := Preview(d, exported(t, mustRead(t, sampleDB(t)), Source{Sections: Defaults}), Options{}); err != nil {
+	// The library's own file changes nothing: the rule keeps the addresses as pasted.
+	p, err := Preview(d, doc, Options{})
+	if err != nil {
 		t.Fatalf("import into the same library: %v", err)
+	}
+	if len(p.Changes) != 0 || p.After.Docs[appctx.Key] != d.Docs[appctx.Key] {
+		t.Errorf("changes %+v, rules %s", p.Changes, p.After.Docs[appctx.Key])
 	}
 }
