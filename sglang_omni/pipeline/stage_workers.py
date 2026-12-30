@@ -241,7 +241,11 @@ def get_worker_process_env(
         )
     elif native:
         stage_env = current_platform.get_stage_process_env(native[0])
-        narrowed = {NATIVE_GPUS_NARROWED_ENV: "true"} if stage_env else {}
+        narrowed = (
+            {NATIVE_GPUS_NARROWED_ENV: "true"}
+            if "CUDA_VISIBLE_DEVICES" in stage_env
+            else {}
+        )
         return {**stage_env, **narrowed, **get_process_placement_env(spec, env)}
     else:
         pass
