@@ -44,12 +44,16 @@ type taskPanelLook struct {
 	Radius   float32
 	Alpha    float32
 	Motion   bool
+	scale    float64
 }
 
 func taskPanelContent(state func() (taskPanelViewState, bool), actions taskPanelActions, local *tasksLocalUI, look func() taskPanelLook) mygo.Content {
 	return hudContent(func(c *ui.Context) {
 		if s, active := state(); active {
-			taskPanelView(c, &s, actions, local, look())
+			look := look()
+			scaledCardView(look.scale, func(c *ui.Context) {
+				taskPanelView(c, &s, actions, local, look)
+			})(c)
 		}
 	})
 }
@@ -118,7 +122,8 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 			actions.endTaskPanelDrag()
 		}
 		actions.panelHovered(face.Hovered())
-		if b := face.Bounds(); !state.Open && b.W > 0 {
+		// The native window is scaled for drawing; the measured base size is not.
+		if b := face.LayoutBounds(); !state.Open && b.W > 0 {
 			actions.measureTaskCapsule(b.W, b.H)
 		}
 	})

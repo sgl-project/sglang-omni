@@ -847,7 +847,7 @@ def test_a_correction_is_said_after_the_action_it_waits_for(tmp_path: Path) -> N
 
 
 def test_failures_are_rows(tmp_path: Path) -> None:
-    """Keep error and timeout rows without counting cleanup as an interruption."""
+    """A rejected stream lost its duration. Timeout cleanup must not count as an interruption."""
     server = ModelServer(
         {
             # A retried 500 would hit the same deadline as the endless wait.
@@ -863,6 +863,8 @@ def test_failures_are_rows(tmp_path: Path) -> None:
     assert finished.returncode == 0, finished.stderr
     broken, endless = sorted(rows, key=lambda row: row["task"], reverse=True)
     assert not broken["ok"] and "400" in broken["error"]
+    failed = next(call for call in broken["calls"] if call.get("status") == 400)
+    assert failed["total_ms"] >= 0
     assert not endless["ok"] and endless["error"] == "timeout"
     assert endless["action_count"] == 0 and endless["first_action_ms"] is None
     assert set(endless["actions"]) == {"wait"} and endless["total_ms"] >= 3000

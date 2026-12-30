@@ -54,7 +54,7 @@ tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; key Alt+ArrowLeft goes back a page, key Alt+ArrowRight forward, key F5 reloads; games such as 2048 are played with the arrow keys, never by clicking tiles
 progress TEXT        a short, important update for the user, not routine clicks; then continue
 question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
-done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
+done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something, with each of several items on a new line)
 ignore               the user's words are not a request for the browser
 cannot WHY       every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
@@ -75,7 +75,7 @@ scroll X Y DY        scrolls what is at X Y by DY pixels (positive down, negativ
 wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
-done ANSWER          the request is finished; ANSWER is one short sentence for the user
+done ANSWER          the request is finished; ANSWER is one short sentence for the user, or a list with each item on a new line
 ignore               the user's words are not a request for the computer
 cannot WHY           every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 Prefer keyboard shortcuts to clicking menus.
@@ -89,7 +89,7 @@ click #N             click control N of the Controls list
 wait                 the screen is busy (loading, an animation); you look again in a moment
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
-done ANSWER          the request is finished; ANSWER is one short sentence for the user
+done ANSWER          the request is finished; ANSWER is one short sentence for the user, or a list with each item on a new line
 ignore               the user's words are not a request for the computer
 cannot WHY           every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 You can only click what the Controls list has. You cannot type, press keys, scroll, drag or open applications yet. If the

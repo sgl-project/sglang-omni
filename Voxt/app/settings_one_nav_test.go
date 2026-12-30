@@ -34,8 +34,8 @@ func TestNavIconSettingsRoot(t *testing.T) {
 	}
 }
 
-// TestSettingsSectionsShareTheMainSidebar: Settings replaces the main
-// sidebar's pages instead of adding a second navigation column.
+// TestSettingsSectionsShareTheMainSidebar: Settings' directory is in the
+// content area; the main sidebar's pages stay beside it.
 func TestSettingsSectionsShareTheMainSidebar(t *testing.T) {
 	for _, size := range []struct {
 		name string
@@ -48,69 +48,42 @@ func TestSettingsSectionsShareTheMainSidebar(t *testing.T) {
 			frames(tt)
 			labels := tt.AccessLabels()
 			for _, page := range []string{"Home", "History", "Notes", "Dictionary", "Snippets"} {
-				if slices.Contains(labels, page) {
-					t.Errorf("main sidebar page %q is still beside Settings: %q", page, labels)
+				if !slices.Contains(labels, page) {
+					t.Errorf("main sidebar page %q is gone beside Settings: %q", page, labels)
 				}
 			}
 			for _, section := range []string{"General", "Shortcuts", "Models", "About"} {
 				if !slices.Contains(labels, section) {
-					t.Errorf("settings section %q is not in the main sidebar: %q", section, labels)
+					t.Errorf("settings section %q is not in the content directory: %q", section, labels)
 				}
-			}
-			if !slices.Contains(labels, "Find in settings") {
-				t.Errorf("settings search is gone: %q", labels)
 			}
 		})
 	}
 }
 
-// TestSettingsGroupTitlesUseMainSidebarSections: titled settings groups go
-// through the same SidebarSection renderer as the main sidebar's groups.
-func TestSettingsGroupTitlesUseMainSidebarSections(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	a.navigate(settingsPath)
-	titled := 0
-	for _, group := range a.navModel().Groups {
-		if group.Title == "" {
-			continue
-		}
-		titled++
-		if group.ID == "" {
-			t.Errorf("group %q has no section id, so the main sidebar does not render its title", group.Title)
-		}
-	}
-	if titled != 4 {
-		t.Fatalf("rendered %d titled settings groups, want 4", titled)
-	}
-}
-
-// TestSettingsOpenHasSingleCurrentLocation: the selected section is the only
-// current-location highlight; the footer does not repeat Settings.
+// TestSettingsOpenHasSingleCurrentLocation: Settings is the one selected
+// sidebar item, and its footer row remains visible.
 func TestSettingsOpenHasSingleCurrentLocation(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/history")
 	a.navigate(settingsPath)
 	frames(tt)
-	if slices.Contains(tt.AccessLabels(), "Settings") {
-		t.Errorf("the open Settings dialog also has a footer row: %q", tt.AccessLabels())
-	}
 	state := a.navModel()
-	selected := 0
-	for _, group := range state.Groups {
-		for _, page := range group.Pages {
-			if page.Selected {
-				selected++
-			}
-		}
+	if !state.SettingsSelected {
+		t.Fatal("Settings is not selected while its directory is open")
 	}
-	if selected != 1 {
-		t.Errorf("settings navigation selects %d sections, want 1", selected)
+	selected := sidebarInvariantSelected(state)
+	if len(selected) != 1 || selected[0] != settingsPath {
+		t.Errorf("selected sidebar items = %v, want exactly [%s]", selected, settingsPath)
+	}
+	if !slices.Contains(tt.AccessLabels(), "Settings") {
+		t.Errorf("the selected Settings footer row is missing: %q", tt.AccessLabels())
 	}
 }
 
-// TestSettingsHasOnlySidebarBack: the sidebar Back row is the single way back
-// from Settings, including when Settings was opened from another page.
-func TestSettingsHasOnlySidebarBack(t *testing.T) {
+// TestSettingsHasOnlyDirectoryBack: a Settings section has one way back to
+// the content-area directory.
+func TestSettingsHasOnlyDirectoryBack(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/history")
 	a.navigate("/settings/models")
@@ -121,35 +94,32 @@ func TestSettingsHasOnlySidebarBack(t *testing.T) {
 			backRows++
 		}
 	}
-	if backRows != 1 {
-		t.Fatalf("settings has %d return controls, want only the sidebar Back row: %q", backRows, tt.AccessLabels())
+	if backRows != 1 || !slices.Contains(tt.AccessLabels(), "Back to Settings") {
+		t.Fatalf("settings has %d return controls, want only Back to Settings: %q", backRows, tt.AccessLabels())
 	}
 }
 
-// TestSettingsBackReturnsToThePage: opening Settings from the sidebar keeps
-// the way back in that same sidebar, including after the window is narrowed.
-func TestSettingsBackReturnsToThePage(t *testing.T) {
+// TestSettingsBackReturnsToTheDirectory: section Back goes to the grouped
+// directory in the content area, including at the narrow window size.
+func TestSettingsBackReturnsToTheDirectory(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/history")
-	a.navigate(settingsPath)
+	a.navigate("/settings/models")
 	frames(tt)
-	clickControl(t, tt, "Back")
-	if a.settingsOpen || a.shownPath() != "/history" {
+	clickControl(t, tt, "Back to Settings")
+	if a.settingsOpen || a.shownPath() != settingsPath {
 		t.Fatalf("Back returned to %q, settings open %v", a.shownPath(), a.settingsOpen)
 	}
 	tt.SetSize(windowMinWidth, windowMinHeight)
-	a.navigate(settingsPath)
+	a.navigate("/settings/models")
 	frames(tt)
-	if err := tt.ClickControl("Back"); err != nil {
-		t.Fatalf("narrow Back: %v", err)
-	}
-	frames(tt)
-	if a.settingsOpen || a.shownPath() != "/history" {
+	clickControl(t, tt, "Back to Settings")
+	if a.settingsOpen || a.shownPath() != settingsPath {
 		t.Fatalf("narrow Back returned to %q, settings open %v", a.shownPath(), a.settingsOpen)
 	}
 }
 
-// TestSettingsNavKeyboard: the shared sidebar keeps arrow-key selection.
+// TestSettingsNavKeyboard: the content directory keeps arrow-key selection.
 func TestSettingsNavKeyboard(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate(settingsPath)
@@ -158,6 +128,8 @@ func TestSettingsNavKeyboard(t *testing.T) {
 	if got := a.shownPath(); got != "/settings/general" {
 		t.Fatalf("General opened %q", got)
 	}
+	a.navigate(settingsPath)
+	frames(tt)
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyEnter)
 	frames(tt)

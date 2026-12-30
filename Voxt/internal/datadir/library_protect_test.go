@@ -27,6 +27,78 @@ func makeLibrary(t *testing.T, dir string, s settings.Settings) {
 	}
 }
 
+func restoreProtectedLibrary(t *testing.T, local, incoming settings.Settings, keys map[string]bool) settings.Settings {
+	t.Helper()
+	current, source := t.TempDir(), t.TempDir()
+	makeLibrary(t, current, local)
+	makeLibrary(t, source, incoming)
+	file := filepath.Join(t.TempDir(), "backup.voxtlibrary")
+	if err := ExportLibrary(t.Context(), source, file, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := StageImport(t.Context(), current, file, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ResolveWithLibraryKeys(current, func(account string) bool { return keys[account] }); err != nil {
+		t.Fatal(err)
+	}
+	got, err := settings.Migrate([]byte(docs(t, current, settings.Key)[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestLibraryMergesImportedProvidersAndSelections(t *testing.T) {
+	for _, localSelection := range []string{"openai", "", "ollama"} {
+		t.Run("local selection "+localSelection, func(t *testing.T) {
+			local := settings.Defaults()
+			local.Providers.LLM = []settings.Provider{{ID: "openai", Endpoint: "https://local-openai.example/v1", Model: "local"}}
+			local.Features.Transcribe.LLM = localSelection
+			incoming := settings.Defaults()
+			incoming.Providers.LLM = []settings.Provider{{ID: "deepseek", Endpoint: "https://api.deepseek.com/v1", Model: "deepseek-chat"}}
+			incoming.Features.Transcribe.LLM = "deepseek"
+
+			got := restoreProtectedLibrary(t, local, incoming, nil)
+			if len(got.Providers.LLM) != 2 || got.Providers.LLM[0].ID != "openai" || got.Providers.LLM[1].ID != "deepseek" {
+				t.Fatalf("providers = %+v, want the local OpenAI setup and the imported DeepSeek setup", got.Providers.LLM)
+			}
+			if got.Providers.LLM[0].Endpoint != local.Providers.LLM[0].Endpoint || got.Providers.LLM[1].Endpoint != incoming.Providers.LLM[0].Endpoint {
+				t.Fatalf("provider addresses = %+v", got.Providers.LLM)
+			}
+			wantSelection := localSelection
+			if wantSelection == "" || wantSelection == "ollama" {
+				wantSelection = "deepseek"
+			}
+			if got.Features.Transcribe.LLM != wantSelection {
+				t.Fatalf("Transcribe.LLM = %q, want %q", got.Features.Transcribe.LLM, wantSelection)
+			}
+		})
+	}
+}
+
+func TestLibraryFreshHandlingProtectsOldKeychainKeys(t *testing.T) {
+	for _, oldKey := range []bool{true, false} {
+		t.Run("old key "+map[bool]string{true: "present", false: "absent"}[oldKey], func(t *testing.T) {
+			incoming := settings.Defaults()
+			incoming.Providers.LLM = []settings.Provider{{ID: "custom-2", Endpoint: "https://models.example.org/v1", Model: "custom-model"}}
+			keys := map[string]bool{}
+			if oldKey {
+				keys["llm.custom-2"] = true
+			}
+			got := restoreProtectedLibrary(t, settings.Defaults(), incoming, keys)
+			wantEndpoint := incoming.Providers.LLM[0].Endpoint
+			if oldKey {
+				// An old key must not be sent to the file's custom address.
+				wantEndpoint = ""
+			}
+			if len(got.Providers.LLM) != 1 || got.Providers.LLM[0].Endpoint != wantEndpoint {
+				t.Fatalf("provider = %+v, want endpoint %q", got.Providers.LLM, wantEndpoint)
+			}
+		})
+	}
+}
+
 func TestLibraryGuardsAndPreservesDevice(t *testing.T) {
 	ctx := t.Context()
 	a, b := t.TempDir(), t.TempDir()

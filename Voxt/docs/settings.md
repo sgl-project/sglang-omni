@@ -178,7 +178,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `audio.devices` | array of strings | `[]` | capture device ids, preferred first; `[]` = the system's input | Order of preference (also the menu bar) |
 | `audio.deviceNames` | object, string → string | `{}` | device id → name, for `audio.devices` only | (kept by Voxt) |
 | `audio.muteOutput` | bool or absent | absent (= off) | true or false | Mute other audio while recording (except during Voxt meetings) |
-| `audio.sounds` | bool | `true` | Start and stop sounds |
+| `audio.sounds` | bool | `true` | Start and stop sounds, of a recording and of SGLive's microphone |
 | `audio.startSound`, `audio.stopSound` | string | `""` | `""` (default), `none`, `system:<macOS sound name>`, a built-in sound's id | Sound: a pair of built-in sounds. macOS sounds are in this file only |
 | `audio.soundVolume` | integer | `0` (= 70) | 1–100 percent; negative = muted | Volume: Quiet, Medium or Loud; a value between them is in this file only |
 | `audio.liveResult` | bool | `false` | `true` keeps the live text instead of recognising the recording again | In this file only: Settings → How it works lists it once changed, and puts it back |
@@ -446,6 +446,7 @@ to Pat. The saved name stays in the meeting.
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
 | `models.keepLoaded` | string | `""` | `""` (Automatic), `5m`, `15m`, `30m`, `1h`, `quit` | Models → Keep speech models loaded |
+| `models.keepResident` | bool | `false` | `true` keeps a loaded Qwen3-ASR in memory while idle, so macOS does not swap it out when memory is short; other apps have that much less. Macs with Apple silicon only; a change applies the next time the model loads | Models → Stay fast when memory is short |
 | `models.hidden` | array of strings | `[]` | speech model ids | In this file only: Settings → How it works lists it once changed, and puts it back. The features’ menus leave these out; the model list does not |
 | `models.faster` | object, string → bool | `{}` | speech model id → on; absent = on while the draft is installed, `false` leaves it unused | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `models.llmWait` | string | `""` | `""` (Automatic: 20 s to a minute, longer for long text), `1m`, `2m`, `5m`, `10m`, `30m`, `60m`, `none` (no limit); another `<n>m` for 1–60 also works; after it the recognised text is inserted | In this file only: Settings → How it works lists it once changed, and puts it back |
