@@ -87,6 +87,13 @@ PLAIN_BUTTONS = (
 )
 # Any other kind waits for the words, such as a drag, which can drop a file into the trash.
 UNDONE = ("scroll", "select", "tab", "goto", "open_app", "draw", "wait")
+# Actions that do the same whichever window is in front.
+WINDOWLESS_ACTIONS = (
+    "open_app",
+    "set_system_volume",
+    "adjust_system_volume",
+    "set_system_mute",
+)
 # A single letter can be a shortcut: "e" archives a mail.
 CARET_KEYS = frozenset(
     "tab shift arrowup arrowdown arrowleft arrowright up down left right pageup pagedown home end".split()
@@ -1125,7 +1132,12 @@ class PageChecks:
             )
         ):
             raise PlaywrightError("The confirmation target changed")
-        if DESKTOP and self.page.foreground() != target:
+        # Note (Jiaxin Deng): the app that the last request opened can come to the front at any moment.
+        if (
+            DESKTOP
+            and action["action"] not in WINDOWLESS_ACTIONS
+            and self.page.foreground() != target
+        ):
             if hasattr(self.page, "leave_system_prompts"):
                 # A routed action has no later look that would say why.
                 self.page.leave_system_prompts()
