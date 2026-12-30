@@ -115,6 +115,35 @@ INT8 can word a reply differently: given the same history, it picked the same mo
 
 The KV pool holds `max_running_requests` contexts of `context_length` positions, 0.5 GiB per 1024 positions, instead of a share of host memory. `--lm.engine.max_total_tokens` or `--lm.engine.kv_cache_bytes` overrides it. Each model stage takes a quarter of a NUMA node's cores as OpenMP threads, at most 32; `--lm.env.OMP_NUM_THREADS`, or the same flag for `mimi_encode` or `code2wav`, changes it.
 
+### Duplex serving benchmark
+
+The shared recorder supports `--profile personaplex`: 80 ms input units, mono 24 kHz PCM16 input and output, and continuous output. Dataset audio is resampled before sessions start; `input.pcm`, `input.wav` and the input manifest describe the actual transmitted audio. Replay checks one extra 80 ms output frame at the start of each nonempty call, including calls whose final input unit needs padding. The empty end-of-input unit contributes no audio.
+
+For a single-call protocol check, start the session server above and pass a mono 16 kHz PCM16 WAV with trailing silence as `--audio`:
+
+```bash
+python -m benchmarks.eval.benchmark_duplex \
+  --url ws://localhost:8000/v1/realtime \
+  --profile personaplex --audio caller.wav --output personaplex-smoke \
+  --server-revision "$SERVER_REVISION" --model nvidia/personaplex-7b-v1
+python -m benchmarks.duplex.artifacts personaplex-smoke
+```
+
+Set `SERVER_REVISION` to the server checkout's full commit SHA. For an FDB v1.5 serving run, set `FDB_ROOT` to the dataset directory, set `FDB_REVISION` to its release or archive digest, and keep the requested concurrency within the server's `--max_sessions`:
+
+```bash
+python -m benchmarks.eval.benchmark_duplex_serving sweep \
+  --dataset v1.5 --concurrency 1 --output personaplex-serving -- \
+  --url ws://localhost:8000/v1/realtime --profile personaplex \
+  --dataset-root "$FDB_ROOT" --dataset-revision "$FDB_REVISION" \
+  --server-revision "$SERVER_REVISION" \
+  --model nvidia/personaplex-7b-v1
+```
+
+The serving report counts input units at 24 kHz, measures lag from input-send completion, and excludes empty end-of-input units. Inspect `serving.json` and `SERVING.md` for the 80 ms serving deadline verdict. FDB `reference-export` requires 16 kHz recorded input and rejects this profile.
+
+For 360-second PersonaPlex inputs, add `--timeout 600` after the sweep command's `--` separator. Choose a finite, positive timeout that covers the input and the time needed to drain the final output. Other profiles retain the 230-second limit.
+
 ## Request parameters
 
 These parameters apply to recordings, offline or over HTTP. For `/v1/realtime` sessions, see [Full duplex](#full-duplex).
