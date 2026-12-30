@@ -13,6 +13,7 @@ import logging
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import chain
 from typing import Iterable
 
 import torch
@@ -315,31 +316,44 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                 vocab_size=self.config.vocab_size,
                 should_load_flashinfer_sampling=(
                     get_exec().kernel.sampling_backend == "flashinfer"
+                    and self.lm_head.weight.device.type == "cuda"
                 ),
             )
         )
-        moe = next(
-            layer.mlp
-            for layer in self.model.layers
-            if isinstance(layer, Qwen3MoeDecoderLayer)
-            and isinstance(layer.mlp, Qwen3MoeSparseMoeBlock)
-        )
-        experts = moe.experts
-        if not (
-            isinstance(experts.quant_method, UnquantizedFusedMoEMethod)
-            and experts.quant_method.runner.runner_backend.is_triton()
-        ):
-            return
+        for layer in self.model.layers:
+            if not (
+                isinstance(layer, Qwen3MoeDecoderLayer)
+                and isinstance(layer.mlp, Qwen3MoeSparseMoeBlock)
+            ):
+                continue
+            else:
+                pass
+            moe = layer.mlp
+            experts = moe.experts
+            if not (
+                isinstance(experts.quant_method, UnquantizedFusedMoEMethod)
+                and experts.quant_method.runner.runner_backend.is_triton()
+            ):
+                continue
+            else:
+                pass
+            device = experts.w13_weight.device
+            if device.type == "cuda" and all(
+                tensor.device == device
+                for tensor in chain(
+                    (experts.w13_weight, experts.w2_weight),
+                    moe.parameters(),
+                    moe.buffers(),
+                )
+            ):
+                break
+            else:
+                pass
         else:
-            pass
-        if experts.w13_weight.device.type != "cuda":
             logger.info(
-                f"Skipping Qwen3-Omni MoE kernel precompile because expert weights "
-                f"are on {experts.w13_weight.device}"
+                "Skipping thinker MoE precompile because no CUDA-resident Triton layer is available"
             )
             return
-        else:
-            pass
         num_experts = experts.w13_weight.shape[0]
         top_k = self.config.num_experts_per_tok
         variant_token_counts: dict[tuple, int] = {}

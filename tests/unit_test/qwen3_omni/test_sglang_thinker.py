@@ -664,6 +664,105 @@ def test_precompile_skips_moe_pass_when_expert_weights_are_on_cpu(
     assert token_counts == []
 
 
+@pytest.mark.parametrize(
+    "decoder_layers", [[], [torch.nn.Identity()]], ids=["empty", "dense"]
+)
+def test_precompile_handles_models_without_moe_layers(
+    decoder_layers: list[torch.nn.Module],
+) -> None:
+    """A model without MoE layers must not fail during startup precompilation."""
+    wrapper = thinker_with_moe(
+        MoeRunnerBackend.TRITON,
+        torch.zeros(128, 16, 8, dtype=torch.bfloat16),
+        torch.zeros(128, 8, 8, dtype=torch.bfloat16),
+        8,
+        lambda hidden: pytest.fail("no MoE layer is available for warmup"),
+    )
+    wrapper.model.layers = decoder_layers
+
+    with get_context().override_server_args(sampling_backend="pytorch"):
+        wrapper.precompile_kernels_after_loading()
+
+
+def test_precompile_does_not_load_flashinfer_sampling_for_a_cpu_lm_head() -> None:
+    """An offloaded LM head must not pass CPU tensors to FlashInfer sampling."""
+    wrapper = thinker_with_moe(
+        MoeRunnerBackend.TRITON,
+        torch.zeros(128, 16, 8, dtype=torch.bfloat16),
+        torch.zeros(128, 8, 8, dtype=torch.bfloat16),
+        8,
+        lambda hidden: pytest.fail("offloaded experts must not run during warmup"),
+    )
+
+    with get_context().override_server_args(sampling_backend="flashinfer"):
+        wrapper.precompile_kernels_after_loading()
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize(
+    "unavailable_component",
+    ["w13_weight", "w2_weight", "gate", "parameter", "buffer", "quantized", "backend"],
+)
+def test_precompile_uses_a_resident_layer_after_an_unavailable_layer(
+    monkeypatch: pytest.MonkeyPatch, unavailable_component: str
+) -> None:
+    """Partial offload must preserve warmup on a later CUDA-resident Triton layer."""
+    device = torch.device("cuda", torch.cuda.current_device())
+    w13_weight = torch.zeros(128, 16, 8, dtype=torch.bfloat16, device=device)
+    w2_weight = torch.zeros(128, 8, 8, dtype=torch.bfloat16, device=device)
+    skipped = thinker_with_moe(
+        MoeRunnerBackend.TRITON,
+        w13_weight.cpu() if unavailable_component == "w13_weight" else w13_weight,
+        w2_weight.cpu() if unavailable_component == "w2_weight" else w2_weight,
+        8,
+        lambda hidden: pytest.fail("unavailable MoE layer must not run"),
+    )
+    skipped_moe = skipped.model.layers[0].mlp
+    skipped_moe.gate = torch.nn.Linear(
+        8,
+        128,
+        bias=False,
+        dtype=torch.bfloat16,
+        device="cpu" if unavailable_component == "gate" else device,
+    )
+    if unavailable_component == "parameter":
+        skipped_moe.offloaded_weight = torch.nn.Parameter(torch.zeros(1))
+    elif unavailable_component == "buffer":
+        skipped_moe.register_buffer("offloaded_buffer", torch.zeros(1))
+    elif unavailable_component == "quantized":
+        skipped_moe.experts = SimpleNamespace(
+            quant_method=object.__new__(MoeWNA16Method),
+            w13_qweight=torch.zeros(128, 16, 1, dtype=torch.int32, device=device),
+        )
+    elif unavailable_component == "backend":
+        skipped_moe.experts.quant_method.runner.runner_backend = (
+            MoeRunnerBackend.FLASHINFER_CUTLASS
+        )
+    else:
+        pass
+    warmup_inputs: list[torch.Tensor] = []
+
+    def record_warmup(hidden_states: torch.Tensor) -> None:
+        warmup_inputs.append(hidden_states)
+
+    wrapper = thinker_with_moe(
+        MoeRunnerBackend.TRITON, w13_weight, w2_weight, 8, record_warmup
+    )
+    wrapper.model.layers.insert(0, skipped.model.layers[0])
+    monkeypatch.setattr(sglang_thinker_module, "max_prefill_buffer_tokens", lambda: 2)
+
+    with get_context().override_server_args(sampling_backend="pytorch"):
+        wrapper.precompile_kernels_after_loading()
+
+    assert warmup_inputs
+    for hidden_states in warmup_inputs:
+        assert hidden_states.device == device
+        assert hidden_states.dtype == torch.bfloat16
+        assert hidden_states.shape[1] == 8
+        assert torch.count_nonzero(hidden_states).item() == 0
+
+
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("sampling_backend", ["pytorch", "flashinfer"])
@@ -691,8 +790,10 @@ def test_thinker_load_hook_loads_flashinfer_sampling_only_for_its_backend(
 @pytest.mark.skipif(
     not torch.cuda.is_available(), reason="the fused MoE kernel compiles on CUDA"
 )
+@pytest.mark.parametrize("offloaded_first_layer", [False, True])
 def test_no_token_count_up_to_the_ceiling_compiles_a_fused_moe_kernel_after_precompile(
     monkeypatch: pytest.MonkeyPatch,
+    offloaded_first_layer: bool,
 ) -> None:
     device = torch.device("cuda")
     num_experts, top_k, hidden_size, intermediate_size, ceiling = 128, 8, 128, 64, 600
@@ -741,6 +842,18 @@ def test_no_token_count_up_to_the_ceiling_compiles_a_fused_moe_kernel_after_prec
     wrapper = thinker_with_moe(
         MoeRunnerBackend.TRITON, w13_weight, w2_weight, top_k, forward_normal
     )
+    if offloaded_first_layer:
+        offloaded = thinker_with_moe(
+            MoeRunnerBackend.TRITON,
+            w13_weight.cpu(),
+            w2_weight.cpu(),
+            top_k,
+            lambda hidden: pytest.fail("offloaded MoE layer must not run"),
+        )
+        wrapper.model.layers.insert(0, offloaded.model.layers[0])
+    else:
+        pass
+    fused_moe_kernel.device_caches[torch.cuda.current_device()][0].clear()
     with get_context().override_server_args():
         wrapper.precompile_kernels_after_loading()
         compiled = fused_moe_kernel.device_caches[torch.cuda.current_device()][0]
