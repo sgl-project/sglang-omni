@@ -31,12 +31,11 @@ type settingsForm struct {
 
 	// loginIs is whether macOS opens VoxtNew at login, as last read or
 	// set: the setting changes it only when they differ.
-	loginIs         bool
-	search          string
-	searchFocus     bool
-	catalogSelected string // the Settings directory's keyboard selection
-	find            finder // Return steps through the matches (find_marks.go)
-	findN           int    // the matches the section and its global results showed last
+	loginIs     bool
+	search      string
+	searchFocus bool
+	find        finder // Return steps through the matches (find_marks.go)
+	findN       int    // the matches the section and its global results showed last
 }
 
 // settingsSectionIcon is a settings section's icon.
@@ -113,7 +112,6 @@ func applyTheme(c *ui.Context, theme string, scale float64, palette, readingFont
 }
 
 type settingsDialogLocalUI struct {
-	Open          *bool
 	Router        *ui.Router
 	Form          *settingsForm
 	HistoryAccess *historyAccessLocalUI
@@ -128,7 +126,8 @@ type settingsDialogLocalUI struct {
 	AppRules      *appEnhancementLocalUI
 }
 
-// settingsPage is a non-feature Settings section in the content area.
+// settingsPage is Settings (⌘,): its sections in a column on the left, and
+// the one chosen beside them.
 func settingsPage(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
 	if local.Storage != nil && (!state.Open || state.Storage == nil) {
 		local.Storage.clearTransferPassword()
@@ -139,39 +138,39 @@ func settingsPage(c *ui.Context, state settingsDialogViewState, actions settings
 	if c.Shortcut(ui.Cmd, ui.KeyF) {
 		local.Form.searchFocus = true
 	}
-	local.Router.View(c, func(r *ui.Route) {
-		title, sectionEn := "", ""
-		id := ""
-		for _, s := range state.Sections {
-			if r.Match("/" + s.ID) {
-				id, title, sectionEn = s.ID, s.Title, s.English
-			}
+	title, sectionEn := "", ""
+	id := ""
+	for _, s := range state.Sections {
+		if state.Path == "/"+s.ID {
+			id, title, sectionEn = s.ID, s.Title, s.English
 		}
-		f := local.Form
-		fq := strings.TrimSpace(f.search)
-		moved := f.find.advance(f.findN)
-		topBar(c, title, settingsSectionNote(id), func() {
-			sf := f.find.keys(topSearch(c, "settings-search", &f.search, i18n.T("Find in settings")))
-			if f.findN > 0 { // none: a row found by a hidden tip or its English name
-				f.find.count(c, fq, f.findN)
-			}
-			if f.searchFocus {
-				f.searchFocus = false
-				sf.Focus()
-			}
-			if headerNav.back == nil && iconButton(c.Key("settings-close"), icons.Close, i18n.T("Close")).Shrink(0).Clicked() {
-				*local.Open = false
-			}
-		})
-		// The section's name matching shows it whole; else its rows that match.
-		query := f.search
-		if settingsTextMatches(query, title, sectionEn) {
-			query = ""
+	}
+	f := local.Form
+	fq := strings.TrimSpace(f.search)
+	moved := f.find.advance(f.findN)
+	topBar(c, title, settingsSectionNote(id), func() {
+		sf := f.find.keys(topSearch(c, "settings-search", &f.search, i18n.T("Find in settings")))
+		if f.findN > 0 { // none: a row found by a hidden tip or its English name
+			f.find.count(c, fq, f.findN)
 		}
-		settingsScroll(c, state, actions, local, query, fq, f.find.cur, f.findN, moved, func() {
-			settingsSection(c, r, state, actions, local)
-		})
-	}).Grow(1).MinHeight(0)
+		if f.searchFocus {
+			f.searchFocus = false
+			sf.Focus()
+		}
+	})
+	// The section's name matching shows it whole; else its rows that match.
+	query := f.search
+	if settingsTextMatches(query, title, sectionEn) {
+		query = ""
+	}
+	ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+		settingsNav(c, state, actions)
+		local.Router.View(c, func(r *ui.Route) {
+			settingsScroll(c, ui.Start, state, actions, local, query, fq, f.find.cur, f.findN, moved, func() {
+				settingsSection(c, r, state, actions, local)
+			})
+		}).Grow(1).MinWidth(0).MinHeight(0)
+	})
 }
 
 // featureSettingsPage is a feature's ordinary top-level page. It reuses the
@@ -187,14 +186,14 @@ func featureSettingsPage(c *ui.Context, state settingsDialogViewState, actions s
 		}
 	}
 	topBar(c, title, settingsSectionNote(id), nil)
-	settingsScroll(c, state, actions, local, "", "", 0, 0, false, func() {
+	settingsScroll(c, ui.Center, state, actions, local, "", "", 0, 0, false, func() {
 		settingsSectionContent(c, id, state, actions, local)
 	})
 }
 
 // settingsScroll is the one scrollable body used by Settings sections and
 // top-level feature pages. body draws the section's existing controls.
-func settingsScroll(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI, query, fq string, findCur, findN int, moved bool, body func()) {
+func settingsScroll(c *ui.Context, align ui.Align, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI, query, fq string, findCur, findN int, moved bool, body func()) {
 	t := c.Theme()
 	f := local.Form
 	ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
@@ -206,7 +205,7 @@ func settingsScroll(c *ui.Context, state settingsDialogViewState, actions settin
 			}
 		}
 		ui.Scroll(scrollContext).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(px(t, settingsContentMaxW+2*pagePadX)).AlignSelf(ui.Center).Padding(px(t, 22), px(t, pagePadX), px(t, 40)).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(px(t, settingsContentMaxW+2*pagePadX)).AlignSelf(align).Padding(px(t, 22), px(t, pagePadX), px(t, 40)).Children(func() {
 				settingsSearchQuery, settingsSearchHits = query, 0
 				settingsFind.query, settingsFind.n, settingsFind.cur, settingsFind.reveal = fq, 0, findCur, moved
 				column := ui.Column(c).Gap(px(t, groupGap))
@@ -226,43 +225,49 @@ func settingsScroll(c *ui.Context, state settingsDialogViewState, actions settin
 	})
 }
 
-// settingsCatalogPage is Settings (⌘,): a grouped directory in the content
-// area. Other feature pages are deliberately not repeated in this directory.
-func settingsCatalogPage(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
-	topBar(c, i18n.T("Settings"), "", nil)
+// settingsNav is the column of sections, in the main sidebar's rows.
+func settingsNav(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions) {
 	t := c.Theme()
-	k := tok(t)
-	selected := &local.Form.catalogSelected
-	ui.Column(c).Grow(1).MinHeight(0).Padding(px(t, 22), px(t, pagePadX), px(t, 40)).Children(func() {
-		ui.Sidebar(c, selected, func() {
-			for _, group := range settingsGroups() {
-				rows := func() {
-					for _, id := range group.ids {
-						for _, section := range state.Sections {
-							if section.ID != id {
-								continue
-							}
+	selected := settingsPath + state.Path
+	if selected == remotePath {
+		selected = modelsPath
+	}
+	ui.Sidebar(c.Key("settings-nav"), &selected, func() {
+		for _, group := range settingsGroups() {
+			rows := func() {
+				for _, id := range group.ids {
+					for _, section := range state.Sections {
+						if section.ID == id {
 							path := settingsPath + "/" + id
-							item := ui.SidebarItem(c, path, settingsSectionIcon(id).Get(path == *selected), section.Title)
-							if path == *selected {
-								item.Background(k.Pressed).FontWeight(600)
+							item := navItem(c, path, section.Title, path == selected)
+							shown := ui.Local(item, "shown", func() bool { return false })
+							if path == selected && !*shown {
+								item.ScrollIntoView()
 							}
+							*shown = path == selected
 						}
 					}
 				}
-				if group.title == "" {
-					rows()
-					continue
-				}
-				ui.SidebarSection(c, group.title, nil, rows)
 			}
-		}).Grow(1).MinHeight(0).Background(ui.Transparent).Label(i18n.T("Settings")).OnChange(func() {
-			actions.navigate(*selected)
-		})
+			if group.title == "" {
+				rows()
+				continue
+			}
+			ui.SidebarSection(c, group.title, nil, rows).Margin(px(t, navGroupGap), 0, 0, 0)
+		}
+	}).Width(settingsNavWidth(c)).Background(ui.Transparent).Padding(px(t, 14), px(t, sp2)).
+		BorderWidth(0, hairline, 0, 0).BorderColor(tok(t).Line).Label(i18n.T("Settings")).OnChange(func() {
+		actions.navigate(selected)
 	})
 }
 
-// settingsGroups are the groups in the Settings directory. SGLive and Vocode
+// settingsNavWidth is the main sidebar's default width, less in a small window.
+func settingsNavWidth(c *ui.Context) float32 {
+	w, _ := c.Size()
+	return min(px(c.Theme(), sidebarWidth), w*0.24)
+}
+
+// settingsGroups are the groups in Settings' column. SGLive and Vocode
 // stay here while off; the other feature pages have top-level destinations.
 func settingsGroups() []struct {
 	title string
