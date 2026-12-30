@@ -342,14 +342,18 @@ func latinFits(text string) map[string]latinFit {
 	return fits
 }
 
+// nonPrefix is the start of "non-stop", which is as much English as French.
+var nonPrefix = regexp.MustCompile(`\bnon-`)
+
 // latinWords are the words of text in lower case. They end at an apostrophe,
 // which stays with the end of an English short form: "I've" is "i" and "'ve",
 // so that it is not Turkish "ve", nor the "m" of "500 m" the end of "I'm".
 // "don't" and "won't" are the one word "'t".
 func latinWords(text string) []string {
 	apostrophe := func(r rune) bool { return r == '\'' || r == '’' }
+	text = nonPrefix.ReplaceAllString(strings.ToLower(text), "")
 	var words []string
-	for _, word := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !apostrophe(r) }) {
+	for _, word := range strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !apostrophe(r) }) {
 		parts := strings.FieldsFunc(word, apostrophe)
 		if last := len(parts) - 1; last > 0 && slices.Contains(englishWords, "'"+parts[last]) {
 			parts[last] = "'" + parts[last]

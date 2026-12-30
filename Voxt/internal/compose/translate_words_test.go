@@ -89,13 +89,16 @@ func TestTranslateIntoShortEnglish(t *testing.T) {
 // TestTranslateIntoWordsOfOne: a word that two languages have can be far more
 // common in one of them, and then counts for that one only. "Per", "come" and
 // "super" are English words too, but "Per favore." is Italian. "Second" is a
-// French word too, but "Second floor." is English.
+// French word too, but "Second floor." is English. The "non" of "non-refundable"
+// is not the Italian word.
 func TestTranslateIntoWordsOfOne(t *testing.T) {
 	for _, tc := range []struct{ target, main, text, want string }{
 		{"it", "en", "Per favore.", "en"},
 		{"it", "en", "Come ti chiami?", "en"},
 		{"de", "en", "Super Idee!", "en"},
 		{"it", "en", "Miles per hour.", "it"},
+		{"it", "en", "Non capisco.", "en"},
+		{"it", "en", "Non-refundable.", "it"},
 		{"en", "fr", "Second floor.", "fr"},
 		{"pt", "it", "Certo, perfetto.", "pt"},
 		{"pt", "es", "Muy diferente.", "pt"},
@@ -145,7 +148,7 @@ func TestTranslateIntoLoanwords(t *testing.T) {
 // a translation do not read as English text left untranslated.
 func TestLanguageMismatchNames(t *testing.T) {
 	for code := range commonLatinWords {
-		for _, text := range []string{"500 m", "2 t", "T-shirt", "3:30 p.m.", "Ctrl+M", "Re: Voxt", "Google Now", "Here Maps", "Teams Call", "Office for Mac", "Don't Starve", "Today", "Black Friday", "Take Two", "Don't Look Up", "Don’t Look Up", "Follow-up"} {
+		for _, text := range []string{"500 m", "2 t", "T-shirt", "3:30 p.m.", "Ctrl+M", "Re: Voxt", "Google Now", "Here Maps", "Teams Call", "Office for Mac", "Don't Starve", "Today", "Black Friday", "Take Two", "Don't Look Up", "Don’t Look Up", "Follow-up", "Non-stop"} {
 			if LanguageMismatch(text, code) {
 				t.Errorf("%q does not read as %s", text, code)
 			}
