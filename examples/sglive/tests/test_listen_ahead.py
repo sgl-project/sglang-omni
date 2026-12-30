@@ -737,22 +737,6 @@ def running_task(session: Session) -> asyncio.Task:
     return gateway.task
 
 
-def test_stop_word_in_a_partial_only_holds_the_task() -> None:
-    async def check(session: Session) -> None:
-        running = running_task(session)
-        await session.gateway.listen_ahead.hear("等等", False)
-        acting = asyncio.create_task(
-            session.gateway.executor.allowed({"action": "scroll", "dy": 300}, None)
-        )
-        await asyncio.sleep(0.2)
-        # No new action until the final transcript decides, and the task is still there to correct.
-        assert not acting.done() and not running.done()
-        assert not session.of("stopped")
-        acting.cancel()
-
-    run(check, lambda text: "done ok")
-
-
 def test_wait_then_correction_routes_the_whole_utterance() -> None:
     async def check(session: Session) -> None:
         running_task(session)

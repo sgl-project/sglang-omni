@@ -271,6 +271,99 @@ def test_an_open_line_in_the_browser_fails_the_step(
     run_script(monkeypatch, ["open Gmail\n", "done fixed"], check)
 
 
+FORM = (
+    "<form onsubmit=\"top.document.title+='sent';return false\">"
+    '<input value=Ann style="position:fixed;left:0;top:0;width:400px;height:100px"></form>'
+)
+FORM_IN = {
+    "page": FORM,
+    "frame": f'<iframe style="position:fixed;left:0;top:0;border:0;width:600px;height:300px" srcdoc="{html.escape(FORM)}"></iframe>',
+    "shadow root": f"<div id=host></div><script>host.attachShadow({{mode:'open'}}).innerHTML={json.dumps(FORM)}</script>",
+}
+
+
+@pytest.mark.parametrize(
+    "key,place",
+    [
+        *(("Control+f", place) for place in FORM_IN),
+        *((key, "page") for key in ("ctrl+F", "F3", "Meta+l", "Alt+d", "Meta+t")),
+    ],
+)
+def test_typing_after_a_browser_shortcut_stays_out_of_the_form(
+    monkeypatch: pytest.MonkeyPatch, key: str, place: str
+) -> None:
+    """The browser has no find bar here, so the search text replaced the name and Enter sent the form."""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "not found"
+        assert f"key {key}   FAILED: there is no find bar" in texts[2]
+        assert await page.title() == ""
+        assert [
+            await field.input_value()
+            for frame in page.frames
+            for field in await frame.locator("form input").all()
+        ] == ["Ann"]
+
+    run_script(
+        monkeypatch,
+        [
+            "click 100 60 Name\n",
+            f"key {key}\ntype Export\nkey Enter\n",
+            "done not found",
+        ],
+        check,
+        FORM_IN[place],
+    )
+
+
+@pytest.mark.parametrize("place", ["page", "frame"])
+@pytest.mark.parametrize("listens", ["last", "first and alone"])
+def test_find_of_the_page_itself_takes_the_typing(
+    monkeypatch: pytest.MonkeyPatch, place: str, listens: str
+) -> None:
+    """An online document opens its own find box on Control+f."""
+    listen = (
+        "onkeydown=open"
+        if listens == "last"
+        else "addEventListener('keydown',e=>{open(e);if(e.key==='f')e.stopImmediatePropagation()},true)"
+    )
+    content = (
+        f"<input id=box style='position:fixed;top:400px' onkeydown=\"if(event.key==='Enter')document.title='found '+value\">{FORM_IN[place]}"
+        "<script>const open=e=>{if(e.ctrlKey&&e.key==='f'){e.preventDefault();box.focus()}};"
+        f"{listen};const frame=document.querySelector('iframe');if(frame)frame.onload=()=>frame.contentWindow.{listen}</script>"
+    )
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == "found Export"
+        assert "FAILED" not in texts[2]
+
+    run_script(
+        monkeypatch,
+        ["click 100 60 Name\n", "key Control+f\ntype Export\nkey Enter\n", "done"],
+        check,
+        content,
+    )
+
+
+def test_other_shortcuts_the_page_does_not_handle_still_succeed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert "FAILED" not in texts[2]
+        assert await page.locator("form input").input_value() == "Bob"
+
+    run_script(
+        monkeypatch,
+        [
+            "click 100 60 Name\n",
+            "key Control+s\nkey Control+a\nkey Backspace\nkey Control+z\nkey Control+a\ntype Bob\n",
+            "done",
+        ],
+        check,
+        FORM,
+    )
+
+
 def test_done_answer_keeps_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
     async def check(page, runner, answer, texts) -> None:
         assert answer == "first line\nsecond line"

@@ -182,6 +182,9 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if old.Models.KeepLoaded != new.Models.KeepLoaded {
 		a.applyKeepLoaded(new.Models) // models_keep.go
 	}
+	if old.Models.KeepResident != new.Models.KeepResident {
+		a.applyKeepResident(new.Models)
+	}
 	if !reflect.DeepEqual(old.Providers, new.Providers) || old.Network != new.Network {
 		a.readUnreadKeys() // remote_link.go: a setup that came over
 		a.syncRemote()
@@ -247,6 +250,7 @@ func (a *app) settingsShown(sub string) {
 		a.colorEditorOpen, a.cardEditorOpen = false, false
 	case "/permissions":
 		a.recheckPermissions() // permissions.go
+		a.watchAccessibility()
 	case "/audio":
 		a.loadDevices()         // settings_audio_controller.go
 		a.prepareSoundChoices() // settings_soundchoice_controller.go
@@ -311,7 +315,7 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		return state
 	}
 	current := strings.TrimPrefix(state.Path, "/")
-	if strings.TrimSpace(a.settingsForm.search) != "" {
+	if strings.TrimSpace(search) != "" {
 		state.SearchSectionStates = map[string]settingsDialogSearchSectionState{}
 		for _, section := range state.Sections {
 			if section.ID == current {

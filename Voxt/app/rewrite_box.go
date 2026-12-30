@@ -51,6 +51,7 @@ type rewriteBox struct {
 	open, shown bool           // shown: the window shows
 	area        mygo.Rectangle // the screen the window opened on
 	frame       mygo.Rectangle
+	scale       float64
 	target      proto.App // the app in front when the box opened
 	// raise brings the window in front at the next boxSync: each press of
 	// the Rewrite shortcut on the card (it opens it, sends, asks in it)
@@ -163,6 +164,7 @@ type rewriteBoxViewState struct {
 	Palette, CardTint, ReadingFont  string
 	DarkFace                        bool // note (luojiaxuan): settings.Overlay.Dark
 	BlackFace                       bool // settings.Appearance.Theme == black
+	scale                           float64
 }
 
 // rewriteBoxActions are the input box's user intents.
