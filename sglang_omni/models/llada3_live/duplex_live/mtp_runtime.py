@@ -7,6 +7,9 @@ import time
 import torch
 
 from sglang_omni.models.llada3_live.duplex_live.qwen_token_stream import QwenTokenStream
+from sglang_omni.models.llada3_live.talker.mtp_streaming.talker_runtime import (
+    TTS_PAD_TOKEN_ID,
+)
 
 
 class SpeechCancelled(Exception):
@@ -205,8 +208,8 @@ class OnlineChunk:
                     break
                 else:
                     pass
-            if count < 4 <= count + len(ids):
-                ids.insert(4 - count, 151671)
+            if count < rt.pad_after <= count + len(ids):
+                ids.insert(rt.pad_after - count, TTS_PAD_TOKEN_ID)
             else:
                 pass
             count += len(ids)
