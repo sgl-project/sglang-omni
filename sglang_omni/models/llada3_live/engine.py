@@ -88,6 +88,25 @@ class LLaDA3LiveThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
             "trust_remote_code": False,
         }
 
+    def before_memory_pool(
+        self,
+        *,
+        model_worker: ModelWorker,
+        checkpoint_dir: str,
+        device: str,
+        gpu_id: int,
+        server_args: ServerArgs,
+    ) -> None:
+        # note (Junnan Li): The audio encoder and its graphs stay resident, so they load before the KV pool takes its share of the device.
+        config = resolved_view(server_args)
+        self.engine = LLaDA3LiveEngine(
+            checkpoint_dir,
+            device,
+            system_prompt_date=self.system_prompt_date,
+            vocabulary_size=model_worker.model_config.vocab_size,
+            prefill_chunk_size=config.chunked_prefill_size,
+        )
+
     def setup_model(
         self,
         *,
@@ -97,13 +116,7 @@ class LLaDA3LiveThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
         gpu_id: int,
         server_args: ServerArgs,
     ) -> None:
-        self.engine = LLaDA3LiveEngine(
-            checkpoint_dir,
-            device,
-            system_prompt_date=self.system_prompt_date,
-            vocabulary_size=model_worker.model_config.vocab_size,
-            prefill_chunk_size=resolved_view(server_args).chunked_prefill_size,
-        )
+        """Nothing is left to set up: before_memory_pool built everything the stage keeps."""
 
     def make_adapters(self, model: nn.Module) -> tuple[None, None]:
         return None, None
