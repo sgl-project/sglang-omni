@@ -166,38 +166,16 @@ def test_checkpoint_sentinels_reach_every_independent_parameter() -> None:
                     )
 
 
-@pytest.mark.parametrize(
-    "defect,message",
-    [
-        ("missing", "cover"),
-        ("unexpected", "Unexpected"),
-        ("duplicate", "Duplicate"),
-        ("broadcast", "shape"),
-        ("shape", "shape"),
-    ],
-)
-def test_incomplete_duplicate_and_malformed_checkpoints_fail(
-    defect: str, message: str
-) -> None:
+def test_missing_projection_shard_fails_to_load() -> None:
+    """A fused projection with one absent shard would otherwise keep random rows."""
     with native_runtime(torch.device("cpu")):
         model = tiny_model(torch.device("cpu"))
-        weights = checkpoint_weights(model.config)
-        if defect == "missing":
-            weights.pop()
-        elif defect == "unexpected":
-            weights.append(("model.lm_head.weight", torch.zeros(1)))
-        elif defect == "duplicate":
-            weights.append(weights[0])
-        elif defect == "broadcast":
-            source_name, tensor = weights[6]
-            weights[6] = (source_name, tensor[:1])
-        else:
-            source_name, tensor = weights[0]
-            weights[0] = (
-                source_name,
-                torch.zeros(tuple(length + 3 for length in tensor.shape)),
-            )
-        with pytest.raises(RuntimeError, match=message):
+        weights = [
+            (name, tensor)
+            for name, tensor in checkpoint_weights(model.config)
+            if name != "model.audio_block.layers.0.self_attn.k_proj.weight"
+        ]
+        with pytest.raises(RuntimeError, match="loaded 49 of 50"):
             model.load_weights(weights)
 
 

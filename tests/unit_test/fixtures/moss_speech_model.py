@@ -9,6 +9,7 @@ import torch
 from sglang.srt.layers.attention.torch_native_backend import TorchNativeAttnBackend
 from sglang.srt.mem_cache.kv.alloc.runner_ids import RunnerIds
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
+from sglang.srt.model_executor.cuda_graph_config import CudaGraphConfig
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
 from sglang.srt.runtime_context import get_context, get_parallel
@@ -36,6 +37,7 @@ def native_runtime(device: torch.device) -> Iterator[None]:
             dtype="bfloat16",
             attention_backend="torch_native",
             disable_cuda_graph=True,
+            cuda_graph_config=CudaGraphConfig(),
             enable_torch_compile=False,
             disable_radix_cache=True,
             tp_size=1,

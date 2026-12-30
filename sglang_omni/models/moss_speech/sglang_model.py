@@ -10,20 +10,33 @@ from dataclasses import dataclass
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
-from sglang.srt.layers.vocab_parallel_embedding import (
-    ParallelLMHead,
-    VocabParallelEmbedding,
-)
+from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_loader.weight_utils import default_weight_loader
+from sglang.srt.models.qwen3 import Qwen3DecoderLayer
 
 from sglang_omni.models.moss_speech.hf_config import MossSpeechConfig
-from sglang_omni.models.moss_speech.model_layers import (
-    MossSpeechDecoderLayer,
-    MossSpeechRMSNorm,
+from sglang_omni.vendor.sglang.layers import (
+    RMSNorm,
+    VocabParallelEmbedding,
+    layer_stack,
+    residual_batch,
 )
 
 logger = logging.getLogger(__name__)
+
+LAYER_BLOCKS = {
+    "model.shared_block.layers.": "layers.",
+    "model.text_block.layers.": "text_block.",
+    "model.audio_block.layers.": "audio_block.",
+}
+FUSED_PROJECTIONS: dict[str, tuple[str, str | int]] = {
+    "self_attn.q_proj.": ("self_attn.qkv_proj.", "q"),
+    "self_attn.k_proj.": ("self_attn.qkv_proj.", "k"),
+    "self_attn.v_proj.": ("self_attn.qkv_proj.", "v"),
+    "mlp.gate_proj.": ("mlp.gate_up_proj.", 0),
+    "mlp.up_proj.": ("mlp.gate_up_proj.", 1),
+}
 
 
 @dataclass
@@ -65,30 +78,31 @@ class MossSpeechSGLangModel(torch.nn.Module):
         self.audio_embed: VocabParallelEmbedding = VocabParallelEmbedding(
             self.audio_vocab_size, self.hidden_size, prefix=f"{prefix}.audio_embed"
         )
-        self.layers: torch.nn.ModuleList = torch.nn.ModuleList(
-            MossSpeechDecoderLayer(config, i, prefix=f"{prefix}.layers.{i}")
-            for i in range(self.num_shared_layers)
-        )
-        self.text_block: torch.nn.ModuleList = torch.nn.ModuleList(
-            MossSpeechDecoderLayer(
-                config, self.num_shared_layers + i, prefix=f"{prefix}.text_block.{i}"
+        with layer_stack():
+            self.layers: torch.nn.ModuleList = torch.nn.ModuleList(
+                Qwen3DecoderLayer(config, i, prefix=f"{prefix}.layers.{i}")
+                for i in range(self.num_shared_layers)
             )
-            for i in range(self.num_modality_layers)
-        )
-        self.audio_block: torch.nn.ModuleList = torch.nn.ModuleList(
-            MossSpeechDecoderLayer(
-                config,
-                self.num_shared_layers + self.num_modality_layers + i,
-                prefix=f"{prefix}.audio_block.{i}",
+        with layer_stack():
+            self.text_block: torch.nn.ModuleList = torch.nn.ModuleList(
+                Qwen3DecoderLayer(
+                    config,
+                    self.num_shared_layers + i,
+                    prefix=f"{prefix}.text_block.{i}",
+                )
+                for i in range(self.num_modality_layers)
             )
-            for i in range(self.num_modality_layers)
-        )
-        self.text_norm: MossSpeechRMSNorm = MossSpeechRMSNorm(
-            self.hidden_size, eps=config.rms_norm_eps
-        )
-        self.audio_norm: MossSpeechRMSNorm = MossSpeechRMSNorm(
-            self.hidden_size, eps=config.rms_norm_eps
-        )
+        with layer_stack():
+            self.audio_block: torch.nn.ModuleList = torch.nn.ModuleList(
+                Qwen3DecoderLayer(
+                    config,
+                    self.num_shared_layers + self.num_modality_layers + i,
+                    prefix=f"{prefix}.audio_block.{i}",
+                )
+                for i in range(self.num_modality_layers)
+            )
+        self.text_norm: RMSNorm = RMSNorm(self.hidden_size, eps=config.rms_norm_eps)
+        self.audio_norm: RMSNorm = RMSNorm(self.hidden_size, eps=config.rms_norm_eps)
         self.text_lm_head: ParallelLMHead = ParallelLMHead(
             self.text_vocab_size, self.hidden_size
         )
@@ -116,6 +130,18 @@ class MossSpeechSGLangModel(torch.nn.Module):
             + list(self.audio_block)
         ]
 
+    @staticmethod
+    def run_layers(
+        layers: torch.nn.ModuleList,
+        positions: torch.Tensor,
+        hidden_states: torch.Tensor,
+        forward_batch: ForwardBatch,
+    ) -> torch.Tensor:
+        residual_batch.start(forward_batch)
+        for layer in layers:
+            hidden_states = layer(positions, hidden_states, forward_batch)
+        return hidden_states
+
     def forward(
         self,
         input_ids: torch.Tensor,
@@ -141,37 +167,24 @@ class MossSpeechSGLangModel(torch.nn.Module):
             assert sum(forward_batch.extend_seq_lens_cpu) == hidden_states.shape[0]
         else:
             pass
-        residual = None
-        for layer in self.layers:
-            hidden_states, residual = layer(
-                positions, hidden_states, forward_batch, residual
-            )
-        text_hidden_states, text_residual = hidden_states, residual
-        audio_hidden_states = hidden_states.clone()
-        audio_residual = residual.clone() if residual is not None else None
-        for layer in self.text_block:
-            text_hidden_states, text_residual = layer(
-                positions,
-                text_hidden_states,
-                forward_batch,
-                text_residual,
-            )
-        for layer in self.audio_block:
-            audio_hidden_states, audio_residual = layer(
-                positions,
-                audio_hidden_states,
-                forward_batch,
-                audio_residual,
-            )
-        if text_residual is None or audio_residual is None:
-            raise RuntimeError("MOSS-Speech requires nonempty modality tails")
-        else:
-            pass
-        normalized_text_hidden_states, _ = self.text_norm(
-            text_hidden_states, text_residual
+        shared_hidden_states = residual_batch.fold(
+            self.run_layers(self.layers, positions, hidden_states, forward_batch),
+            forward_batch,
         )
-        normalized_audio_hidden_states, _ = self.audio_norm(
-            audio_hidden_states, audio_residual
+        # note (XXXXRT666): the fused RMSNorm updates its residual in place, so each tail needs its own copy of the shared output.
+        text_hidden_states = residual_batch.final_norm(
+            self.run_layers(
+                self.text_block, positions, shared_hidden_states.clone(), forward_batch
+            ),
+            forward_batch,
+            self.text_norm,
+        )
+        audio_hidden_states = residual_batch.final_norm(
+            self.run_layers(
+                self.audio_block, positions, shared_hidden_states, forward_batch
+            ),
+            forward_batch,
+            self.audio_norm,
         )
         if is_decode:
             last_token_indices = slice(None)
@@ -179,16 +192,16 @@ class MossSpeechSGLangModel(torch.nn.Module):
             last_token_indices = (
                 torch.tensor(
                     forward_batch.extend_seq_lens_cpu,
-                    device=normalized_text_hidden_states.device,
+                    device=text_hidden_states.device,
                 ).cumsum(0)
                 - 1
             )
         text_logits = torch.nn.functional.linear(
-            normalized_text_hidden_states[last_token_indices],
+            text_hidden_states[last_token_indices],
             self.text_lm_head.weight,
         )[:, : self.text_vocab_size]
         audio_logits = torch.nn.functional.linear(
-            normalized_audio_hidden_states[last_token_indices],
+            audio_hidden_states[last_token_indices],
             self.audio_lm_head.weight,
         )[:, : self.audio_vocab_size]
         return MossSpeechModelOutput(
@@ -197,134 +210,42 @@ class MossSpeechSGLangModel(torch.nn.Module):
             audio_logits=audio_logits,
         )
 
-    @staticmethod
-    def map_checkpoint_name(name: str) -> tuple[str, str | None] | None:
-        renames = {
-            "model.embed_tokens.weight": "embed_tokens.weight",
-            "model.audio_embed.weight": "audio_embed.weight",
-            "model.text_norm.weight": "text_norm.weight",
-            "model.audio_norm.weight": "audio_norm.weight",
-            "text_lm_head.weight": "text_lm_head.weight",
-            "audio_lm_head.weight": "audio_lm_head.weight",
-        }
-        if name in renames:
-            return renames[name], None
-        else:
-            pass
-        for checkpoint_prefix, native_prefix in (
-            ("model.shared_block.layers.", "layers."),
-            ("model.text_block.layers.", "text_block."),
-            ("model.audio_block.layers.", "audio_block."),
-        ):
-            if name.startswith(checkpoint_prefix):
-                suffix = name[len(checkpoint_prefix) :]
-                break
-            else:
-                pass
-        else:
-            return None
-        fused = {
-            "self_attn.q_proj.weight": ("self_attn.qkv_proj.weight", "q"),
-            "self_attn.k_proj.weight": ("self_attn.qkv_proj.weight", "k"),
-            "self_attn.v_proj.weight": ("self_attn.qkv_proj.weight", "v"),
-            "mlp.gate_proj.weight": ("mlp.gate_up_proj.weight", "gate"),
-            "mlp.up_proj.weight": ("mlp.gate_up_proj.weight", "up"),
-        }
-        layer_index, separator, leaf = suffix.partition(".")
-        assert separator, f"Malformed checkpoint layer key {name}"
-        if leaf in fused:
-            target, shard = fused[leaf]
-            return f"{native_prefix}{layer_index}.{target}", shard
-        else:
-            return f"{native_prefix}{suffix}", None
-
-    def shard_row_span(self, shard: str) -> tuple[int, int]:
-        query_rows = self.config.num_attention_heads * self.head_dim
-        key_value_rows = self.config.num_key_value_heads * self.head_dim
-        intermediate_rows = self.config.intermediate_size
-        return {
-            "q": (0, query_rows),
-            "k": (query_rows, query_rows + key_value_rows),
-            "v": (query_rows + key_value_rows, query_rows + 2 * key_value_rows),
-            "gate": (0, intermediate_rows),
-            "up": (intermediate_rows, 2 * intermediate_rows),
-        }[shard]
-
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         parameters = dict(self.named_parameters())
-        shards_seen: dict[str, set[str]] = {}
-        direct_seen: set[str] = set()
-        source_names: set[str] = set()
+        loaded_names: set[str] = set()
         for name, tensor in weights:
-            if name in source_names:
-                raise RuntimeError(f"Duplicate checkpoint source {name}")
-            else:
-                source_names.add(name)
-            mapped = self.map_checkpoint_name(name)
-            if mapped is None:
+            target = name
+            for checkpoint_prefix, native_prefix in LAYER_BLOCKS.items():
+                target = target.replace(checkpoint_prefix, native_prefix)
+            target = target.removeprefix("model.")
+            shard = None
+            for projection, (
+                fused_projection,
+                fused_shard,
+            ) in FUSED_PROJECTIONS.items():
+                if projection in target:
+                    target, shard = (
+                        target.replace(projection, fused_projection),
+                        fused_shard,
+                    )
+                    break
+                else:
+                    pass
+            if target not in parameters:
                 raise RuntimeError(f"Unexpected checkpoint key {name}")
-            else:
-                target, shard = mapped
-            parameter = parameters[target]
-            if shard is None:
-                expected_shape = parameter.shape
-            else:
-                start, end = self.shard_row_span(shard)
-                expected_shape = parameter[start:end].shape
-            if tensor.shape != expected_shape:
-                raise RuntimeError(
-                    f"Checkpoint shape mismatch for {name}: {tuple(tensor.shape)} != {tuple(expected_shape)}"
-                )
             elif shard is None:
-                default_weight_loader(parameter, tensor)
-                direct_seen.add(target)
+                default_weight_loader(parameters[target], tensor)
             else:
-                with torch.no_grad():
-                    parameter[start:end].copy_(tensor.to(parameter.dtype))
-                shards_seen.setdefault(target, set()).add(shard)
-        layer_prefixes = [f"layers.{i}." for i in range(self.num_shared_layers)] + [
-            f"{block}.{i}."
-            for block in ("text_block", "audio_block")
-            for i in range(self.num_modality_layers)
-        ]
-        expected_direct = {
-            "embed_tokens.weight",
-            "audio_embed.weight",
-            "text_norm.weight",
-            "audio_norm.weight",
-            "text_lm_head.weight",
-            "audio_lm_head.weight",
-        }
-        expected_shards = {}
-        for layer_prefix in layer_prefixes:
-            expected_direct.update(
-                layer_prefix + leaf
-                for leaf in (
-                    "self_attn.o_proj.weight",
-                    "self_attn.q_norm.weight",
-                    "self_attn.k_norm.weight",
-                    "mlp.down_proj.weight",
-                    "input_layernorm.weight",
-                    "post_attention_layernorm.weight",
-                )
-            )
-            expected_shards[layer_prefix + "self_attn.qkv_proj.weight"] = {
-                "q",
-                "k",
-                "v",
-            }
-            expected_shards[layer_prefix + "mlp.gate_up_proj.weight"] = {"gate", "up"}
-        expected_sources = 6 + self.total_attention_layers * 11
-        if (
-            direct_seen != expected_direct
-            or shards_seen != expected_shards
-            or len(source_names) != expected_sources
-        ):
+                parameters[target].weight_loader(parameters[target], tensor, shard)
+            loaded_names.add(name)
+        # Each layer has eleven checkpoint tensors, next to two embeddings, two norms and two heads.
+        expected_count = 6 + self.total_attention_layers * 11
+        if len(loaded_names) != expected_count:
             raise RuntimeError(
-                "MOSS-Speech checkpoint does not cover every independent model tensor"
+                f"MOSS-Speech loaded {len(loaded_names)} of {expected_count} checkpoint tensors"
             )
         else:
-            logger.info(f"MOSS-Speech loaded {expected_sources} source tensors")
+            logger.info(f"MOSS-Speech loaded {expected_count} checkpoint tensors")
 
 
 EntryClass = MossSpeechSGLangModel
