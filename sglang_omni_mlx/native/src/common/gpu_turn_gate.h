@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// Deadline-aware single-GPU priority scheduler for Apple Silicon co-residency.
-// Lets a hard-real-time foreground loop (e.g. an 80 ms duplex Thinker) claim
-// the GPU first while admitting background streaming slices (e.g. a co-resident
-// TTS Talker) only when they fit inside the foreground slack window.
+// Shares one GPU between a loop with a deadline and background work: the
+// foreground goes first, and a background slice runs only when it should end
+// before the foreground is due again.
 #pragma once
 
 #include <atomic>
@@ -10,57 +9,52 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <optional>
 
 namespace omni_common {
 
 class GpuTurnGate {
 public:
+  using TimePoint = std::chrono::steady_clock::time_point;
+
+  // Holds the GPU for the foreground; a null gate holds nothing.
   class ForegroundGuard {
   public:
-    explicit ForegroundGuard(
-        GpuTurnGate *gate, std::chrono::steady_clock::time_point next_release =
-                               std::chrono::steady_clock::time_point::min())
-        : gate_(gate), next_release_(next_release) {
-      if (gate_) {
-        gate_->BeginForeground();
-      }
-    }
-    ~ForegroundGuard() {
-      if (gate_) {
-        gate_->EndForeground(next_release_);
-      }
-    }
+    // next_due is when the foreground will next want the GPU, if known.
+    explicit ForegroundGuard(GpuTurnGate *gate,
+                             std::optional<TimePoint> next_due = std::nullopt);
+    ~ForegroundGuard();
     ForegroundGuard(const ForegroundGuard &) = delete;
     ForegroundGuard &operator=(const ForegroundGuard &) = delete;
 
-    void SetNextRelease(std::chrono::steady_clock::time_point next_release) {
-      next_release_ = next_release;
-    }
-
   private:
     GpuTurnGate *gate_;
-    std::chrono::steady_clock::time_point next_release_;
+    std::optional<TimePoint> next_due_;
   };
 
-  void BeginForeground();
-  void EndForeground(std::chrono::steady_clock::time_point next_release);
+  // Called by the foreground while it holds the GPU: lets one waiting
+  // background slice run, whatever its length.
+  void YieldForeground();
+  // The foreground is not expected back, so background slices need not wait.
   void ClearDeadline();
+  // Wakes the background slices to look at their cancel flags.
   void NotifyCancel();
 
-  // Runs `fn` inside an exclusive background GPU slice once the foreground is
-  // idle and `now + estimated_ms + guard_ms < next_release` (when paced).
-  // Returns false if `cancel` fires while waiting.
+  // Runs slice, expected to take estimated_ms, once the GPU is free for that
+  // long. Returns false without running it if cancel is set first.
   bool RunBackgroundSlice(double estimated_ms, const std::atomic<bool> &cancel,
-                          const std::function<void()> &fn);
+                          const std::function<void()> &slice);
 
 private:
+  void Release(std::optional<TimePoint> next_due);
+
   std::mutex mutex_;
-  std::condition_variable cv_;
-  bool foreground_waiting_ = false;
-  bool gpu_busy_ = false;
-  bool has_deadline_ = false;
-  std::chrono::steady_clock::time_point next_release_{};
-  double guard_ms_ = 1.0;
+  std::condition_variable changed_;
+  bool is_foreground_waiting_ = false;
+  bool is_busy_ = false;
+  bool is_yielded_ = false;
+  int waiting_slice_count_ = 0;
+  std::optional<TimePoint> next_due_;
 };
 
 } // namespace omni_common

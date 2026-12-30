@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-// Asynchronous incremental text-to-speech streamer built on Qwen3TtsModel.
-// Reusable by any decoupled full-duplex or streaming-reply host sharing an
-// Apple Silicon GPU via GpuTurnGate.
+// Speaks replies while their text is still being written, on a GPU shared
+// with a loop that has a deadline.
 #pragma once
 
 #include <atomic>
 #include <condition_variable>
-#include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -23,110 +22,124 @@
 namespace qwen3_tts {
 
 struct StreamingTtsConfig {
-  // "none" or "qwen3_tts"
-  std::string backend = "none";
-  // Output PCM sample rate (24000 native or 48000 via 2x upsampling).
-  int output_sample_rate = 24000;
   std::filesystem::path model_dir;
   std::string speaker = "serena";
-  std::string language = "auto";
-  // Codec frames batched in the first stateful DecodeStep chunk (1 = ~83 ms).
-  int first_chunk_frames = 1;
+  // 24000, the model's own rate, or 48000.
+  int output_sample_rate = 24000;
 };
 
-struct StreamingAudioChunk {
+enum class SpeechEnd {
+  kCompleted,
+  kTruncated, // at the frame limit
+  kFailed,
+};
+
+struct SpeechChunk {
   int reply_id = 0;
-  std::vector<uint8_t> pcm16_bytes;
-  bool is_final = false;
+  std::string pcm16;
+  // Set on a reply's last chunk, which holds no audio.
+  std::optional<SpeechEnd> end;
 };
 
-// Shared immutable Qwen3-TTS model + prefilled (speaker, language) KV cache.
+// The model and its default speaker's voices, shared by the sessions.
 class StreamingTtsEngine {
 public:
+  // Throws std::invalid_argument for an unknown speaker.
   explicit StreamingTtsEngine(const StreamingTtsConfig &config);
 
-  const StreamingTtsConfig &config() const { return config_; }
+  const Qwen3TtsModel &model() const { return model_; }
   int output_sample_rate() const { return config_.output_sample_rate; }
-  bool enabled() const { return config_.backend == "qwen3_tts"; }
-  const Qwen3TtsModel *model() const { return model_.get(); }
-  const std::vector<std::string> &voices() const { return voices_; }
-  const Qwen3TtsModel::StreamingPrefix *
-  streaming_prefix(const std::string &language = "") const;
-
-  static std::string ResolveLanguage(const std::string &session_language,
-                                     const std::string &fallback_language);
+  // speaker reading text in language, "en" or "zh"; an empty speaker is the
+  // default one, whose voices are prepared in advance.
+  StreamingVoice Voice(const std::string &speaker,
+                       const std::string &language) const;
+  // Runs every kind of step once, so that no session waits for Metal to
+  // compile its kernels.
   void Warmup() const;
 
 private:
   StreamingTtsConfig config_;
-  std::unique_ptr<Qwen3TtsModel> model_;
-  std::vector<std::string> voices_;
-  std::map<std::string, Qwen3TtsModel::StreamingPrefix> streaming_prefixes_;
+  Qwen3TtsModel model_;
+  std::map<std::string, StreamingVoice> voices_; // by language
 };
 
-// Per-session asynchronous streaming TTS worker. Callers push text deltas
-// without blocking; PCM chunks arrive via callback; Interrupt() cancels the
-// active reply immediately on barge-in.
+// Speaks one session's replies in order on a thread of its own. A reply that
+// is interrupted sends no last chunk.
 class StreamingTtsSession {
 public:
-  using AudioCallback = std::function<void(const StreamingAudioChunk &)>;
+  using AudioCallback = std::function<void(const SpeechChunk &)>;
+  // Whether a reply's speech is being generated.
   using SpeakingCallback = std::function<void(bool speaking, int reply_id)>;
 
-  StreamingTtsSession(const StreamingTtsEngine &engine, AudioCallback on_audio,
-                      SpeakingCallback on_speaking = nullptr,
-                      omni_common::GpuTurnGate *gpu_gate = nullptr,
-                      std::string session_language = "",
-                      std::string speaker_override = "");
+  // Both callbacks run on the session's thread. gpu_gate may be null.
+  StreamingTtsSession(const StreamingTtsEngine &engine, StreamingVoice voice,
+                      AudioCallback on_audio, SpeakingCallback on_speaking,
+                      omni_common::GpuTurnGate *gpu_gate);
   ~StreamingTtsSession();
 
   StreamingTtsSession(const StreamingTtsSession &) = delete;
   StreamingTtsSession &operator=(const StreamingTtsSession &) = delete;
 
+  // Ends the text of the reply before it, if that is still open.
   void StartReply(int reply_id);
-  void PushTextDelta(int reply_id, const std::string &delta);
+  // Text for any reply but the one started last is dropped.
+  void PushText(int reply_id, const std::string &delta);
   void FinishReply(int reply_id);
-  void Interrupt(int reply_id);
+  // Drops every reply, spoken or waiting.
+  void Interrupt();
+  // Waits until every reply has been spoken; their text must have ended.
   void WaitIdle();
 
 private:
-  struct ReplyTokenQueue {
-    std::mutex mutex;
-    std::condition_variable cv;
+  struct Reply {
+    explicit Reply(int reply_id) : id(reply_id) {}
+
+    const int id;
+    std::atomic<bool> cancelled = false;
+    // Guarded by the session's mutex.
     std::deque<int> tokens;
-    bool finished = false;
-    bool cancelled = false;
+    bool has_text_ended = false;
   };
 
-  struct ReplyJob {
-    int reply_id = 0;
-    std::shared_ptr<ReplyTokenQueue> token_stream;
+  // How long one kind of GPU slice takes, from those before it.
+  class SliceTime {
+  public:
+    double estimate_ms() const { return estimate_ms_; }
+    void Add(double measured_ms);
+
+  private:
+    // Until the first has been measured.
+    double estimate_ms_ = 15.0;
   };
 
-  void WorkerLoop();
-  void FlushPendingTextLocked(const Qwen3TtsModel *tts,
-                              const std::shared_ptr<ReplyTokenQueue> &stream);
-  void SynthesizeReply(const ReplyJob &job, const std::atomic<bool> &cancel);
-  void EmitPcmFloat(int reply_id, const std::vector<float> &samples,
-                    int source_rate, bool is_final);
+  void Run();
+  SpeechEnd Speak(Reply &reply);
+  void RunSlice(SliceTime &time, const std::atomic<bool> &cancelled,
+                const std::function<void()> &slice);
+  std::optional<int> NextToken(Reply &reply);
+  void FlushPendingText();
+  void EndText();
 
   const StreamingTtsEngine &engine_;
-  AudioCallback on_audio_;
-  SpeakingCallback on_speaking_;
-  omni_common::GpuTurnGate *gpu_gate_ = nullptr;
-  std::string language_;
-  std::string speaker_;
+  const StreamingVoice voice_;
+  const AudioCallback on_audio_;
+  const SpeakingCallback on_speaking_;
+  omni_common::GpuTurnGate *const gpu_gate_;
+
+  // Only the session's thread uses these.
+  SliceTime talker_time_;
+  SliceTime decoder_time_;
 
   std::mutex mutex_;
-  std::condition_variable cv_;
-  std::condition_variable idle_cv_;
-  bool stop_ = false;
-  bool busy_ = false;
-  int active_reply_id_ = -1;
+  std::condition_variable changed_;
+  bool is_stopping_ = false;
+  std::shared_ptr<Reply> spoken_;
+  std::deque<std::shared_ptr<Reply>> waiting_;
+  // The reply whose text is still being written, and the end of that text
+  // that may be part of a longer word.
+  std::shared_ptr<Reply> written_;
   std::string pending_text_;
-  std::shared_ptr<ReplyTokenQueue> active_stream_;
-  std::deque<ReplyJob> queue_;
-  std::shared_ptr<std::atomic<bool>> current_cancel_;
-  std::thread worker_;
+  std::thread thread_;
 };
 
 } // namespace qwen3_tts
