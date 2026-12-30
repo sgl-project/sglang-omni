@@ -5,6 +5,7 @@ import io
 import json
 import time
 from array import array
+from collections.abc import AsyncIterator
 from unittest.mock import patch
 
 import anthropic
@@ -1042,6 +1043,44 @@ def test_checkbox_uses_the_current_page(target: str, synced: bool) -> None:
         assert not any(event.get("from_draft") for event in session.of("action"))
 
     run(check, lambda text: reply)
+
+
+@pytest.mark.parametrize(
+    ("field_type", "initial", "synced", "request_text"),
+    [
+        ("number", "1", "2", "set quantity to two"),
+        ("search", "old", "new", "clear the old query"),
+    ],
+)
+def test_draft_cannot_change_a_synced_field(
+    field_type: str, initial: str, synced: str, request_text: str
+) -> None:
+    """A draft clicked the stepper or clear button after the field had synced during planning."""
+
+    async def deltas(
+        self: Executor, client: httpx.AsyncClient, image: str, text: str
+    ) -> AsyncIterator[str]:
+        field = self.page.locator("input")
+        if await field.input_value() == initial:
+            await field.evaluate("(field, value) => field.value = value", synced)
+            yield "click 500 500 Details"
+        else:
+            yield "done already updated"
+
+    async def check(session: Session) -> None:
+        # note (shichangs): The native stepper or clear button sits near the right edge of its input.
+        await session.page.set_content(
+            f'<input type="{field_type}" value="{initial}" aria-label="Details" '
+            'style="position:absolute;right:calc(50% - 10px);top:calc(50% - 8px);font-size:16px">'
+        )
+        await session.page.focus("input")
+        await session.draft(request_text)
+        await session.say_final(request_text)
+        assert await session.page.input_value("input") == synced
+        assert session.of("done")[0]["status"] == "completed"
+        assert not any(event.get("from_draft") for event in session.of("action"))
+
+    run(check, None, deltas=deltas)
 
 
 def test_draft_is_dropped_when_its_row_moved() -> None:

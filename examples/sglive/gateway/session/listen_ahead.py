@@ -72,7 +72,9 @@ PAGE_JS = (
     "const target=up(e,'button,a[href],input,select,textarea,label,summary');"
     "const p=target?.tagName==='LABEL'?target.control:target;"
     "const submits=!!p&&!!p.form&&p.matches('button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]');"
-    "const edits=!!(p?.matches('select,input[type=checkbox],input[type=radio],input[type=range],input[type=reset],button[type=reset]')"
+    # note (shichangs): Hit testing the native stepper or clear button returns the input itself.
+    "const edits=!!(p?.matches('select,input[type=checkbox],input[type=radio],input[type=range],"
+    "input[type=number],input[type=search],input[type=reset],button[type=reset]')"
     "||up(e,'[role=checkbox],[role=switch],[role=radio],[role=option]')||e?.matches('iframe,frame'));"
     "const r=c&&(c.closest('li,tr,[role=row],[role=listitem]')||c.parentElement);"
     "const row=r?(r.innerText||'').slice(0,200):'';"
