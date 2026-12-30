@@ -19,6 +19,7 @@ import (
 	"sync"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -51,7 +52,7 @@ func (m *Manager) startCorrectOverlap(id string) *correctionOverlap {
 	if m.cfg.LLMIsLocal != nil && m.cfg.LLMIsLocal(m.cfg.Settings().LLM) && !m.cfg.tuning().OverlapOnLocalLLM {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(local.Background(context.Background()))
 	o := &correctionOverlap{meeting: id, ctx: ctx, fixed: map[string]string{},
 		sum: newLiveSummary(m.cfg.tuning(), m.cfg.Settings().Prompt, m.mainLanguage)}
 	o.changed = func() { m.publishCorrections(id) }
@@ -140,7 +141,7 @@ func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment) {
 	}
 	ctx := o.ctx
 	if ctx == nil {
-		ctx = context.Background()
+		ctx = local.Background(context.Background())
 	}
 	o.mu.Lock()
 	before, done := o.tail, make(chan struct{})

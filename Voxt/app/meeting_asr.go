@@ -77,6 +77,7 @@ func (a *app) meetingMTDReady() bool {
 }
 
 func (a *app) meetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
+	ctx = local.Background(ctx)
 	if !a.meetingMTDReady() {
 		return nil, nil
 	}
@@ -141,6 +142,7 @@ func (a *app) meetingLang() string {
 }
 
 func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.TrackASR, error) {
+	ctx = local.Background(ctx)
 	if e := a.meetingANE(); e != nil && ctx.Value(speechModelPass{}) == nil {
 		ta := a.meetingANEASR(e)
 		// The model takes no terms: the aliases are all the dictionary does here.

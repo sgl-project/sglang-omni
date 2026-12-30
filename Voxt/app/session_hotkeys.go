@@ -18,6 +18,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meetdetect"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -502,4 +503,6 @@ func (a *app) inCardApp(app proto.App) bool {
 
 func meetingApp(bundle string) bool { return bundle == "zoom.us" || meetdetect.IsNative(bundle) }
 
-func (a *app) protectChat() bool { return a.meetingActive() || meetingApp(a.front.BundleID) }
+func (a *app) protectChat() bool {
+	return a.meetingActive() && a.meetSnap.State != meeting.StateFinishing || meetingApp(a.front.BundleID)
+}

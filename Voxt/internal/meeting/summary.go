@@ -3,6 +3,7 @@ package meeting
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -382,15 +384,26 @@ func summarizeWindowGroup(ctx context.Context, chat SummaryChat, cfg summaryProm
 		if joining {
 			prompt = summaryJoin + prompt
 		}
-		req := llm.Request{Messages: []llm.Message{{Role: llm.User, Content: prompt}}}
-		if draft != nil && len(groups) == 1 {
-			var soFar strings.Builder
-			req.OnDelta = func(d string) {
-				soFar.WriteString(d)
-				draft(soFar.String())
+		showDraft := draft != nil && len(groups) == 1
+		var resp llm.Response
+		var err error
+		for attempt := 0; ; attempt++ {
+			req := llm.Request{Messages: []llm.Message{{Role: llm.User, Content: prompt}}}
+			if showDraft {
+				var soFar strings.Builder
+				req.OnDelta = func(d string) {
+					soFar.WriteString(d)
+					draft(soFar.String())
+				}
+			}
+			resp, err = chat.Chat(ctx, req)
+			if !errors.Is(err, local.ErrPreempted) || attempt >= 1 || ctx.Err() != nil {
+				break
+			}
+			if showDraft { // a fresh draft replaces the preempted prefix
+				draft("")
 			}
 		}
-		resp, err := chat.Chat(ctx, req)
 		out[i], errs[i] = strings.TrimSpace(resp.Text), err
 	})
 	for _, err := range errs {

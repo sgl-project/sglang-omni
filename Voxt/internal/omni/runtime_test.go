@@ -720,7 +720,8 @@ func TestLoad(t *testing.T) {
 }
 
 // TestReplacedStartIsNotRepeated: two models that are used at the same time do not
-// replace each other's start for ever. The use whose start was stopped gets an error.
+// replace each other's start for ever. One replacement is retried; a second
+// retirement returns the retired error instead of repeating the start.
 func TestReplacedStartIsNotRepeated(t *testing.T) {
 	var starts atomic.Int32
 	var f *fake
@@ -735,7 +736,7 @@ func TestReplacedStartIsNotRepeated(t *testing.T) {
 	a := f.asr(t, ASRFast)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if _, err := f.rt.acquire(ctx, a.spec, a.dir, ""); err == nil || ctx.Err() != nil || starts.Load() != 1 {
+	if _, err := f.rt.acquire(ctx, a.spec, a.dir, ""); err == nil || ctx.Err() != nil || starts.Load() != 2 {
 		t.Errorf("%v after %d starts", err, starts.Load())
 	}
 }

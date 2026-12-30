@@ -26,6 +26,8 @@ type modelsState struct {
 	// localLib is the Library under local (nil when tests swap in fakes):
 	// a deletion unloads the model through it first.
 	localLib *local.Library
+	// modelQueue orders user ASR/LLM calls ahead of meeting background work.
+	modelQueue *local.Queue
 	// dictation lists System dictation while the helper can recognise
 	// (helperChanged).
 	dictation *dictation.Services
@@ -47,8 +49,14 @@ func (a *app) openModels() {
 		a.models = models.Open(a.managerOptions(func() { a.post(a.modelsChanged) }))
 	}
 	if a.local == nil {
+		if a.modelQueue == nil {
+			a.modelQueue = local.NewQueue()
+		}
 		base := newLocalServices(a)
 		a.localLib, _ = base.(*local.Library)
+		if a.localLib != nil {
+			a.localLib.SetQueue(a.modelQueue)
+		}
 		a.dictation = dictation.NewServices(base, uitext.ModelName)
 		a.local = a.withRemote(a.dictation) // remote_link.go
 	}
