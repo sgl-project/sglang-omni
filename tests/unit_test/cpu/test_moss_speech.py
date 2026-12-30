@@ -166,17 +166,29 @@ def test_checkpoint_sentinels_reach_every_independent_parameter() -> None:
                     )
 
 
-def test_missing_projection_shard_fails_to_load() -> None:
+@pytest.mark.parametrize(
+    "replacement,message",
+    [
+        (None, "loaded 49 of 50"),
+        ("model.audio_block.layers.0.self_attn.q_proj.weight", "repeated"),
+        ("model.audio_block.layers.0.self_attn.bias", "Unexpected"),
+    ],
+)
+def test_incomplete_checkpoint_fails_to_load(
+    replacement: str | None, message: str
+) -> None:
     """A fused projection with one absent shard would otherwise keep random rows."""
     with native_runtime(torch.device("cpu")):
         model = tiny_model(torch.device("cpu"))
-        weights = [
-            (name, tensor)
-            for name, tensor in checkpoint_weights(model.config)
-            if name != "model.audio_block.layers.0.self_attn.k_proj.weight"
-        ]
-        with pytest.raises(RuntimeError, match="loaded 49 of 50"):
-            model.load_weights(weights)
+        weights = dict(checkpoint_weights(model.config))
+        del weights["model.audio_block.layers.0.self_attn.k_proj.weight"]
+        entries = list(weights.items())
+        if replacement is not None:
+            entries.append((replacement, weights.get(replacement, torch.zeros(1))))
+        else:
+            pass
+        with pytest.raises(RuntimeError, match=message):
+            model.load_weights(entries)
 
 
 def test_native_cpu_prefill_decode_keep_requests_and_tail_kv_independent() -> None:

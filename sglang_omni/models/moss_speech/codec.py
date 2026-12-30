@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import random
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from copy import copy
@@ -37,20 +38,29 @@ from sglang_omni.utils.audio import (
 )
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 
-DEFAULT_CODEC = "OpenMOSS-Team/MOSS-Speech-Codec"
-# note (XXXXRT666): the codec runs Python code from its repository, so the default stays on a reviewed revision.
-DEFAULT_CODEC_REVISION = "eeec733e4e1dea7da444d332d8e1621ef257414c"
+DEFAULT_CODEC = (
+    "OpenMOSS-Team/MOSS-Speech-Codec@eeec733e4e1dea7da444d332d8e1621ef257414c"
+)
+HUB_CODEC_PATTERN = re.compile(
+    r"(?P<repo_id>[\w.-]+/[\w.-]+)@(?P<revision>[0-9a-f]{40})"
+)
 SAMPLE_RATE_HZ = 24000
 MAX_REFERENCE_SECONDS = 30
 
 
 def resolve_codec_directory(codec_path: str) -> str:
+    """Accept a local directory or <repo_id>@<40-hex commit>.
+
+    The codec runs Python code from its repository, so a mistyped path or a moving branch must not reach the Hub.
+    """
+    hub_codec = HUB_CODEC_PATTERN.fullmatch(codec_path)
     if Path(codec_path).is_dir():
         return codec_path
+    elif hub_codec is not None:
+        return snapshot_download(hub_codec["repo_id"], revision=hub_codec["revision"])
     else:
-        return snapshot_download(
-            codec_path,
-            revision=DEFAULT_CODEC_REVISION if codec_path == DEFAULT_CODEC else None,
+        raise ValueError(
+            f"codec_path {codec_path!r} is neither a local directory nor <repo_id>@<40-hex commit>"
         )
 
 

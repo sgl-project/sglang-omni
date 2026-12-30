@@ -212,13 +212,13 @@ class MossSpeechSGLangModel(torch.nn.Module):
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         parameters = dict(self.named_parameters())
-        loaded_names: set[str] = set()
+        loaded: set[tuple[str, str | int | None]] = set()
         for name, tensor in weights:
             target = name
             for checkpoint_prefix, native_prefix in LAYER_BLOCKS.items():
                 target = target.replace(checkpoint_prefix, native_prefix)
             target = target.removeprefix("model.")
-            shard = None
+            shard: str | int | None = None
             for projection, (
                 fused_projection,
                 fused_shard,
@@ -231,18 +231,18 @@ class MossSpeechSGLangModel(torch.nn.Module):
                     break
                 else:
                     pass
-            if target not in parameters:
-                raise RuntimeError(f"Unexpected checkpoint key {name}")
+            if target not in parameters or (target, shard) in loaded:
+                raise RuntimeError(f"Unexpected or repeated checkpoint key {name}")
             elif shard is None:
                 default_weight_loader(parameters[target], tensor)
             else:
                 parameters[target].weight_loader(parameters[target], tensor, shard)
-            loaded_names.add(name)
+            loaded.add((target, shard))
         # Each layer has eleven checkpoint tensors, next to two embeddings, two norms and two heads.
         expected_count = 6 + self.total_attention_layers * 11
-        if len(loaded_names) != expected_count:
+        if len(loaded) != expected_count:
             raise RuntimeError(
-                f"MOSS-Speech loaded {len(loaded_names)} of {expected_count} checkpoint tensors"
+                f"MOSS-Speech loaded {len(loaded)} of {expected_count} checkpoint tensors"
             )
         else:
             logger.info(f"MOSS-Speech loaded {expected_count} checkpoint tensors")

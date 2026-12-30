@@ -293,3 +293,11 @@ def assert_native_request_isolation(device: torch.device) -> None:
         assert torch.count_nonzero(text_keys[1:8]) > 0
         assert torch.count_nonzero(audio_keys[1:8]) > 0
         assert not torch.equal(text_keys[1:8], audio_keys[1:8])
+        # The text tail runs first and once overwrote the shared output that the audio tail reads.
+        for parameter in model.text_block.parameters():
+            parameter.zero_()
+        audio_only, _ = prefill(model, prompt_embeddings, ["first", "second"])
+        assert audio_only.audio_logits is not None
+        torch.testing.assert_close(
+            audio_only.audio_logits, packed_prefill.audio_logits, rtol=0, atol=0
+        )

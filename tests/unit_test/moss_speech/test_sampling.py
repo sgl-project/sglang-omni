@@ -203,6 +203,13 @@ def test_sampled_rows_do_not_depend_on_other_requests() -> None:
     generate([[shared], [neighbor, shared], [shared, neighbor]] * 2)
     assert alone.data.output_rows == shared.data.output_rows
     assert len({row for row in alone.data.output_rows}) > 1
+    # The repetition penalty covers the prompt and every reply token of each channel.
+    text_history, audio_history = zip(
+        *shared.data.prompt_rows.tolist(), *shared.data.output_rows
+    )
+    seen_text, seen_audio = shared.data.seen_tokens.split([64, 32])
+    assert set(seen_text.nonzero().flatten().tolist()) == set(text_history)
+    assert set(seen_audio.nonzero().flatten().tolist()) == set(audio_history)
 
 
 def assert_request_rng_preserves_torch_seed(device: torch.device, seed: int) -> None:

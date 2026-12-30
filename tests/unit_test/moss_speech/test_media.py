@@ -11,6 +11,8 @@ import pytest
 import torch
 from fastapi.testclient import TestClient
 
+from sglang_omni.models.moss_speech import codec as codec_module
+from sglang_omni.models.moss_speech.codec import DEFAULT_CODEC
 from sglang_omni.preprocessing.resource_connector import (
     MultiModalResourceConnector,
     global_http_connection,
@@ -224,3 +226,21 @@ def test_chat_classifies_resource_errors_without_hiding_compute_errors(
     assert response.status_code == (
         500 if failure in ("oom", "internal") else 400
     ), response.text
+
+
+def test_codec_downloads_only_from_a_fixed_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A mistyped directory once resolved to a Hub repository whose code would run."""
+    download = Mock(return_value="snapshot")
+    monkeypatch.setattr(codec_module, "snapshot_download", download)
+    assert codec_module.resolve_codec_directory(str(tmp_path)) == str(tmp_path)
+    for codec_path in ("weights/MOSS-Speech-Codec", "OpenMOSS-Team/codec@main"):
+        with pytest.raises(ValueError, match="neither a local directory"):
+            codec_module.resolve_codec_directory(codec_path)
+    download.assert_not_called()
+    assert codec_module.resolve_codec_directory(DEFAULT_CODEC) == "snapshot"
+    download.assert_called_once_with(
+        "OpenMOSS-Team/MOSS-Speech-Codec",
+        revision="eeec733e4e1dea7da444d332d8e1621ef257414c",
+    )
