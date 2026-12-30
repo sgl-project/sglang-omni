@@ -233,6 +233,25 @@ func (a *app) meetingCardSaved() {
 	})
 }
 
+// meetingCardUnfinished keeps the card up when the ended meeting's final pass
+// stopped, so it does not look saved: it offers Continue processing.
+func (a *app) meetingCardUnfinished() {
+	a.meetOvAfter.unfinished = true
+	a.syncMeetingOverlay()
+}
+
+// continueUnfinishedMeeting runs the stopped pass again. The card shows it
+// again from the start (afterMeeting) once the meeting is finishing.
+func (a *app) continueUnfinishedMeeting() {
+	id := a.meetOvAfter.snap.ID
+	a.closeMeetingCard()
+	if id == "" {
+		return
+	}
+	a.savedNotice = "" // its card comes back for the pass
+	a.continueMeeting(id)
+}
+
 func (a *app) closeMeetingCard() {
 	a.meetOvAfter.closed = true
 	a.syncMeetingOverlay()
