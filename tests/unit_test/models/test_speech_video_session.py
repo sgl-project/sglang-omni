@@ -794,6 +794,15 @@ class PreparingRenderer(ScriptedRenderer):
         return self.prepared
 
 
+def test_closing_a_session_cancels_its_queued_preparation(caplog):
+    """A closed Session should not make the next one wait for its avatar to encode."""
+    renderer = PreparingRenderer()
+    session = Session(video_hooks(renderer))
+    session.hooks.close(session.identity)
+    assert renderer.prepared.cancelled()
+    assert not caplog.records
+
+
 def test_a_session_opens_before_its_first_state_is_prepared_and_its_first_chunk_waits_for_it():
     renderer = PreparingRenderer()
     session = Session(video_hooks(renderer))

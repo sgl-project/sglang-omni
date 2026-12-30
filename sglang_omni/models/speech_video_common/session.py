@@ -261,7 +261,10 @@ class SpeechVideoHooks(SessionHooks):
     def finish_preparing(
         self, session_identity: SessionIdentity, session: SpeechSession
     ) -> None:
-        error = session.prepared.exception()
+        if session.prepared.cancelled():
+            return
+        else:
+            error = session.prepared.exception()
         with self.lock:
             if (
                 error is not None
@@ -290,8 +293,10 @@ class SpeechVideoHooks(SessionHooks):
 
     def close(self, session_identity: SessionIdentity) -> None:
         with self.lock:
-            self.sessions.pop(session_identity)
+            session = self.sessions.pop(session_identity)
             self.wake.notify_all()
+        # note (shichangs): Cancelling a queued preparation runs its callbacks on this thread.
+        session.prepared.cancel()
 
     def usage(self, session_identity: SessionIdentity) -> ResourceUsage:
         with self.lock:
