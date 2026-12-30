@@ -611,6 +611,237 @@ def test_precompile_runs_no_moe_pass_on_a_backend_other_than_triton() -> None:
     assert token_counts == []
 
 
+def test_precompile_skips_moe_pass_when_all_moe_layers_are_offloaded_to_cpu() -> None:
+    """When cpu_offload_gb places all MoE weights on CPU, startup precompilation must skip MoE warmup instead of crashing."""
+    token_counts = []
+    wrapper = thinker_with_moe(
+        MoeRunnerBackend.TRITON,
+        torch.zeros(128, 16, 8, dtype=torch.bfloat16),
+        torch.zeros(128, 8, 8, dtype=torch.bfloat16),
+        8,
+        lambda hidden: token_counts.append(hidden.shape[0]),
+    )
+
+    with get_context().override_server_args(sampling_backend="pytorch"):
+        wrapper.precompile_kernels_after_loading()
+
+    assert token_counts == []
+
+
+def test_precompile_handles_dense_or_empty_layers_without_error() -> None:
+    """Precompilation must return cleanly when the thinker has no MoE decoder layers."""
+    wrapper = object.__new__(Qwen3OmniThinkerForCausalLM)
+    torch.nn.Module.__init__(wrapper)
+    wrapper.model = SimpleNamespace(layers=[])
+    wrapper.lm_head = SimpleNamespace(weight=torch.zeros(64, 8, dtype=torch.bfloat16))
+    wrapper.config = SimpleNamespace(
+        num_experts_per_tok=8, hidden_size=8, vocab_size=64
+    )
+
+    with get_context().override_server_args(sampling_backend="pytorch"):
+        wrapper.precompile_kernels_after_loading()
+
+
+def test_precompile_skips_partially_offloaded_and_non_triton_layers_for_resident_layer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Partially offloaded MoE layers (experts, w2, gate, parameter, or buffer on CPU) and non-Triton layers must be skipped in favor of a resident Triton layer."""
+    cuda_device = torch.device("cuda", 0)
+    skipped_calls: list[int] = []
+    resident_calls: list[tuple[int, torch.device, torch.dtype]] = []
+
+    def make_moe_layer(
+        runner_backend: MoeRunnerBackend,
+        w13_weight,
+        w2_weight,
+        gate_weight,
+        forward_normal,
+        *,
+        add_cpu_param: bool = False,
+        add_cpu_buffer: bool = False,
+    ) -> Qwen3MoeDecoderLayer:
+        layer = thinker_with_moe(
+            runner_backend, w13_weight, w2_weight, 8, forward_normal
+        ).model.layers[0]
+        layer.mlp.gate = SimpleNamespace(weight=gate_weight)
+        if add_cpu_param:
+            layer.mlp.extra_param = torch.nn.Parameter(
+                torch.zeros(1, dtype=torch.bfloat16)
+            )
+        if add_cpu_buffer:
+            layer.mlp.register_buffer("extra_buffer", torch.zeros(1, dtype=torch.int64))
+        return layer
+
+    fake_cuda_w13 = SimpleNamespace(
+        shape=(128, 16, 8), dtype=torch.bfloat16, device=cuda_device
+    )
+    fake_cuda_w2 = SimpleNamespace(
+        shape=(128, 8, 8), dtype=torch.bfloat16, device=cuda_device
+    )
+    fake_cuda_gate = SimpleNamespace(device=cuda_device)
+    cpu_w13 = torch.zeros(128, 16, 8, dtype=torch.bfloat16)
+    cpu_w2 = torch.zeros(128, 8, 8, dtype=torch.bfloat16)
+    cpu_gate = torch.zeros(128, 8, dtype=torch.bfloat16)
+
+    def record_skipped(hidden) -> None:
+        skipped_calls.append(hidden.shape[0])
+
+    layers = [
+        # Resident non-Triton layer must still be ignored by the Triton filter.
+        make_moe_layer(
+            MoeRunnerBackend.FLASHINFER_CUTLASS,
+            fake_cuda_w13,
+            fake_cuda_w2,
+            fake_cuda_gate,
+            record_skipped,
+        ),
+        # Expert weights on CPU while gate stays on CUDA (cpu_offload_gb=1).
+        make_moe_layer(
+            MoeRunnerBackend.TRITON,
+            cpu_w13,
+            cpu_w2,
+            fake_cuda_gate,
+            record_skipped,
+        ),
+        # Only w2_weight on CPU while w13_weight and gate stay on CUDA.
+        make_moe_layer(
+            MoeRunnerBackend.TRITON,
+            fake_cuda_w13,
+            cpu_w2,
+            fake_cuda_gate,
+            record_skipped,
+        ),
+        # Gate on CPU while expert weights stay on CUDA.
+        make_moe_layer(
+            MoeRunnerBackend.TRITON,
+            fake_cuda_w13,
+            fake_cuda_w2,
+            cpu_gate,
+            record_skipped,
+        ),
+        # Registered module parameter on CPU.
+        make_moe_layer(
+            MoeRunnerBackend.TRITON,
+            fake_cuda_w13,
+            fake_cuda_w2,
+            fake_cuda_gate,
+            record_skipped,
+            add_cpu_param=True,
+        ),
+        # Registered module buffer on CPU.
+        make_moe_layer(
+            MoeRunnerBackend.TRITON,
+            fake_cuda_w13,
+            fake_cuda_w2,
+            fake_cuda_gate,
+            record_skipped,
+            add_cpu_buffer=True,
+        ),
+        # Fully resident Triton layer that must be selected for precompilation.
+        make_moe_layer(
+            MoeRunnerBackend.TRITON,
+            fake_cuda_w13,
+            fake_cuda_w2,
+            fake_cuda_gate,
+            lambda hidden: resident_calls.append(
+                (hidden.shape[0], hidden.device, hidden.dtype)
+            ),
+        ),
+    ]
+
+    wrapper = object.__new__(Qwen3OmniThinkerForCausalLM)
+    torch.nn.Module.__init__(wrapper)
+    wrapper.model = SimpleNamespace(layers=layers)
+    wrapper.lm_head = SimpleNamespace(weight=cpu_w13)
+    wrapper.config = SimpleNamespace(
+        num_experts_per_tok=8, hidden_size=8, vocab_size=64
+    )
+
+    monkeypatch.setattr(sglang_thinker_module, "max_prefill_buffer_tokens", lambda: 2)
+    monkeypatch.setattr(
+        sglang_thinker_module,
+        "try_get_optimal_moe_config",
+        lambda *args, **kwargs: ({"BLOCK_SIZE_M": 16}, (None, None)),
+    )
+    monkeypatch.setattr(
+        sglang_thinker_module.torch,
+        "zeros",
+        lambda *shape, device=None, dtype=None: SimpleNamespace(
+            shape=shape, device=device, dtype=dtype
+        ),
+    )
+
+    with get_context().override_server_args(sampling_backend="pytorch"):
+        wrapper.precompile_kernels_after_loading()
+
+    assert skipped_calls == []
+    assert resident_calls == [
+        (1, cuda_device, torch.bfloat16),
+        (2, cuda_device, torch.bfloat16),
+    ]
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_precompile_skips_cpu_offloaded_layer_with_real_cuda_tensors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With real CUDA and CPU tensors, precompilation must skip a partially offloaded layer and warm the resident CUDA layer."""
+    cuda_device = torch.device("cuda", torch.cuda.current_device())
+    offloaded_calls: list[int] = []
+    resident_calls: list[tuple[int, torch.device, torch.dtype]] = []
+
+    def make_real_moe_layer(
+        w13_device: torch.device,
+        gate_device: torch.device,
+        forward_normal,
+    ) -> Qwen3MoeDecoderLayer:
+        layer = thinker_with_moe(
+            MoeRunnerBackend.TRITON,
+            torch.zeros(128, 128, 128, dtype=torch.bfloat16, device=w13_device),
+            torch.zeros(128, 128, 64, dtype=torch.bfloat16, device=w13_device),
+            8,
+            forward_normal,
+        ).model.layers[0]
+        layer.mlp.gate = torch.nn.Linear(
+            128, 128, bias=False, device=gate_device, dtype=torch.bfloat16
+        )
+        return layer
+
+    offloaded_layer = make_real_moe_layer(
+        torch.device("cpu"),
+        cuda_device,
+        lambda hidden: offloaded_calls.append(hidden.shape[0]),
+    )
+    resident_layer = make_real_moe_layer(
+        cuda_device,
+        cuda_device,
+        lambda hidden: resident_calls.append(
+            (hidden.shape[0], hidden.device, hidden.dtype)
+        ),
+    )
+    wrapper = object.__new__(Qwen3OmniThinkerForCausalLM)
+    torch.nn.Module.__init__(wrapper)
+    wrapper.model = SimpleNamespace(layers=[offloaded_layer, resident_layer])
+    wrapper.lm_head = SimpleNamespace(
+        weight=torch.zeros(64, 128, dtype=torch.bfloat16, device=cuda_device)
+    )
+    wrapper.config = SimpleNamespace(
+        num_experts_per_tok=8, hidden_size=128, vocab_size=64
+    )
+
+    monkeypatch.setattr(sglang_thinker_module, "max_prefill_buffer_tokens", lambda: 2)
+    with get_context().override_server_args(sampling_backend="pytorch"):
+        wrapper.precompile_kernels_after_loading()
+
+    assert offloaded_calls == []
+    assert len(resident_calls) > 0
+    assert all(
+        device == cuda_device and dtype == torch.bfloat16
+        for _, device, dtype in resident_calls
+    )
+
+
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("sampling_backend", ["pytorch", "flashinfer"])
