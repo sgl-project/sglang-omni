@@ -307,7 +307,7 @@ func settingsSectionNote(id string) string {
 	case labTasks:
 		return i18n.Platform("Speak a task, and it works in a folder on your Mac", "Speak a task, and it works in a folder on your PC")
 	case "sglive":
-		return i18n.T("Control this Mac with your voice")
+		return i18n.Platform("Control this Mac with your voice", "Control this PC with your voice")
 	case "how-it-works":
 		return i18n.T("Each feature: one model hears, one model polishes")
 	case "app-enhancement":

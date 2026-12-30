@@ -229,7 +229,7 @@ var (
 	translateIcon      = icons.Global
 	rewriteIcon        = icons.PenNewRound
 	appEnhancementIcon = icons.Target
-	modelsIcon         = icons.Soundwave
+	modelsIcon         = icons.Widget2
 	remoteIcon         = icons.Cloud
 	dictionaryIcon     = icons.NotebookBookmark
 	snippetsIcon       = icons.TextSquare
