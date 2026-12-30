@@ -176,7 +176,9 @@ func (a *app) setSGLiveMic(on bool) {
 		return
 	}
 	b.wantMic = on
-	b.process.SetMic(on)
+	if b.process != nil { // still starting: sgliveOpened turns it on if wantMic is
+		b.process.SetMic(on)
+	}
 }
 
 // sgliveMicIs is the microphone as the bar has it, also after a click there.
