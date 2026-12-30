@@ -168,6 +168,18 @@
       "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
     }
   },
+  "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16": {
+    "revision": "52f4770fd9726457eae3d3b6aa92047a25a10776",
+    "files": {
+      "config.json": "9c0f62abb48c432361fdcd54da1fd9fe00a993c0acccef5d45c2d3edd5932fb1",
+      "merges.txt": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
+      "model.safetensors": "3a791fb8250fc32ab0259b679d834159d3c8516af62f033ff2b9f42913e3fab6",
+      "speech_tokenizer/config.json": "ee65bb901c876664ab8707c487157aa1a6ee57c65969b28fb5ec9dc211e68167",
+      "speech_tokenizer/model.safetensors": "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258",
+      "tokenizer_config.json": "dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670",
+      "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+    }
+  },
   "mlx-community/MiniMax-Music3-mxfp8": {
     "revision": "d00a12c3c7f80eb66379dd02dd0f30ed0ce2d96e",
     "files": {
@@ -415,6 +427,17 @@
     "files": {
       "config.json": "02731757f3c3d5e0eddb0a32c2c11f017cc71cc109904d7227371677c9a43c58",
       "model.safetensors": "4e90a65cad8fb894dbf1ab9f35f8094062928e40338f8a8fdd5f4fd9ebdf08dd"
+    }
+  },
+  "Qun1023/x-asr-zipformer-int8-onnx": {
+    "revision": "fedf94d12b93452d446e15899e335d65aa61bf01",
+    "files": {
+      "bpe.model": "f87a38025a5fdd1e4e9591f6a44bb81295097ce0b80df6f4ab9f44e52c64ca5f",
+      "bpe.vocab": "28fc94d67aae53d8c58010fcfb16fc8c2f8dd263e03f3490c98210e354e8f914",
+      "decoder-epoch-99-avg-1.onnx": "72f47405d3c1033bebccbef82f90071e7b4ba3e71b9c986f2b74244b25723aed",
+      "encoder_v2_fast.int8.onnx": "47aba386d125cf2e6c82c629ea8e7efca5a6e14cad0390b61c19bbf5577d41c8",
+      "joiner-epoch-99-avg-1.int8.onnx": "aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3",
+      "tokens.txt": "b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c"
     }
   }
 }

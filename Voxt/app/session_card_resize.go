@@ -54,8 +54,32 @@ func (a *app) resizeCard(edges uint8, dx, dy float32) {
 
 func (a *app) endCardResize() { a.endCardResizeOf(answerCardWindow{a}) }
 
-// Keep one width for the cards joined by the session row. Heights
-// remain independent so short drafts stay compact and approvals fit.
+// Keep the controls at the same screen coordinates when the session row
+// switches between Rewrite and Tasks. A lone voice draft stays compact.
+func (a *app) sharedSessionFace() bool {
+	return a.prefs.Features.SessionsOn && a.prefs.Features.TasksOn && (a.box.open || a.answer.open || len(a.panel.ids) > 0 || len(a.slots) > 1)
+}
+
+func (a *app) sessionHeight(area mygo.Rectangle) int {
+	h := a.prefs.Features.CardFrames["task"].H
+	if h == 0 {
+		h = boxFaceH
+	}
+	_, least := (taskCardWindow{a}).minFace()
+	least = max(least, 360)
+	for _, item := range a.panelTasks() {
+		if len(item.snap.Asks) > 0 {
+			ask := item.snap.Asks[0]
+			if ask.Mail != nil || ask.Step.Tool == "send_mail" || ask.Step.Tool == "send_email" {
+				least = max(least, 540)
+			}
+		}
+	}
+	_, h = layout.FitFace(0, h, 0, least, area, a.prefs.Overlay.Margin)
+	return h
+}
+
+// Keep one width for the cards joined by the session row.
 func (a *app) sessionWidth(area mygo.Rectangle) int {
 	f := a.prefs.Features
 	key := string(store.KindRewrite)
@@ -66,7 +90,8 @@ func (a *app) sessionWidth(area mygo.Rectangle) int {
 	if w == 0 {
 		w = layout.CardSizes[f.CardSize(key)].Width(area, a.prefs.Overlay.Margin)
 	}
-	return min(w, layout.CardFillW(area, a.prefs.Overlay.Margin))
+	// Older task widths can be narrower than the answer card.
+	return min(max(w, layout.AnswerW), layout.CardFillW(area, a.prefs.Overlay.Margin))
 }
 
 // A saved minimum is a resize limit, not permission to clip the face

@@ -75,6 +75,8 @@ processes:
     replica_devices: [1, 2]
 ```
 
+Set `fill_requests: N` on a Process when its replicas share one GPU and a small load should stay in one batch. A new request then goes to the first replica with fewer than `N` unfinished requests, and once every replica has `N`, to the one with the fewest. Round robin halves the batches of a small load over two replicas, although the GPU steps a batch of 16 in about the time of a batch of 8. On an H200, two Qwen3-TTS 1.7B replicas filled to 32 served 23–26% more than round robin at 16 concurrent requests and 17–27% more at 32, and as much at 64 and 128. Give every replicated Process of the pipeline the same `N`, so they pick the same replica. The first request of each replica, which warms it up at startup, and each Session still go round robin.
+
 ## Placement
 
 `replica_devices` sets the GPU each replica uses, including replica 0, and

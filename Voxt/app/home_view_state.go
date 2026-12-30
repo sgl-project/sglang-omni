@@ -9,6 +9,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/activity"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/pages/home"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
@@ -33,13 +34,16 @@ type recentViewState struct {
 }
 
 type homeUsage struct {
-	recent [4]recentItem
+	asrMS    int64
+	asrCount int
+	recent   [4]recentItem
 	// count is how many results the history has, up to homeNewResults; used the features among them, with "dictionary" and "snippets" once they hold something.
 	count int
 	used  map[string]bool
 }
 
 type homeViewState struct {
+	Outfit      string                   `json:"outfit,omitempty"`
 	Recent      []recentViewState        `json:"recent,omitempty"`
 	KeepHistory bool                     `json:"keep_history"`
 	Error       string                   `json:"error,omitempty"`
@@ -57,6 +61,8 @@ type homeViewState struct {
 }
 
 type homeViewStateInput struct {
+	ActivityPage int
+	StatsRange   string
 	KeepHistory  bool
 	Error        string
 	Features     settings.Features
@@ -66,7 +72,7 @@ type homeViewStateInput struct {
 	ActivityRead bool
 	Usage        homeUsage
 	Loading      bool
-	Language     homeModelViewState // the AI service, as its status reads
+	Language     homeModelViewState // the LLM service, as its status reads
 	OpenAtLogin  bool
 	Hidden       []string // the suggestions the user hid
 }
@@ -74,6 +80,7 @@ type homeViewStateInput struct {
 func buildHomeViewState(translator *i18n.Translator, input homeViewStateInput) homeViewState {
 	missing, ready := homeMissing(input.Readiness)
 	state := homeViewState{
+		Outfit:      home.OutfitOn(input.Now),
 		KeepHistory: input.KeepHistory, Error: input.Error,
 		Slogan: buildHomeSloganViewState(translator, input.Features), Missing: missing, Ready: ready,
 		Loading: input.Loading, Models: buildHomeModels(translator, input),
@@ -91,7 +98,7 @@ func buildHomeViewState(translator *i18n.Translator, input homeViewStateInput) h
 		}
 	}
 	if input.ActivityRead {
-		activity := buildHomeActivityViewState(translator, input.Activity, input.Now)
+		activity := buildHomeActivityViewState(translator, input.Activity, input.ActivityPage, input.Now, input.Usage, input.StatsRange)
 		state.Activity = &activity
 	}
 	if input.KeepHistory && input.Error == "" && !input.Loading && len(missing) == 0 {
@@ -169,7 +176,7 @@ func buildHomeModels(translator *i18n.Translator, input homeViewStateInput) []ho
 				language.State, language.Status = translator.T("Ready"), "success"
 			}
 		case item.Key == "home-llm":
-			language.Name, language.State, language.Status = translator.T("No AI service yet"), translator.T("Translate and Ask need one"), "warning"
+			language.Name, language.State, language.Status = translator.T("No LLM service yet"), translator.T("Translate and Rewrite need one"), "warning"
 			language.Action, language.Fix = translator.T("Set up…"), item.Fix
 		}
 	}
@@ -209,7 +216,7 @@ func buildHomeSteps(translator *i18n.Translator, input homeViewStateInput) (step
 	}
 	done := 0
 	for _, step := range []homeStepViewState{
-		{ID: "ai", Title: translator.T("Set up AI polish"), Text: translator.T("Removes ums and repeats. Translate and Ask need it too"), Action: translator.T("Set up…"), Done: aiReady},
+		{ID: "ai", Title: translator.T("Set up LLM polish"), Text: translator.T("Removes ums and repeats. Translate and Rewrite need it too"), Action: translator.T("Set up…"), Done: aiReady},
 		{ID: settings.HideTranslate, Title: translator.T("Try Translate"), Text: translator.T("Speak, or select text, and get it in another language"), Action: translator.T("Try"), Done: input.Usage.used["translate"]},
 		{ID: "dictionary", Title: translator.T("Add names you use"), Text: translator.T("So people, products and terms are typed right"), Action: translator.T("Open Dictionary"), Done: input.Usage.used["dictionary"]},
 		{ID: "meetings", Title: translator.T("Record your next call"), Text: translator.T("A live transcript of both sides, then the summary"), Action: translator.T("Open Meetings"), Done: input.Usage.used["meetings"]},

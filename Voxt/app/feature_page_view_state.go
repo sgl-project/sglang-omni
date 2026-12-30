@@ -16,7 +16,6 @@ type featureViewState struct {
 	Models    featureModelsViewState    `json:"models"`
 	Prompt    featurePromptViewState    `json:"prompt"`
 	Demo      featureDemoText           `json:"demo,omitzero"`
-	KeyNotice *keyNoticeViewState       `json:"key_notice,omitempty"`
 }
 
 type featurePageStateInput struct {
@@ -37,7 +36,7 @@ func buildFeatureViewState(translator *i18n.Translator, input featurePageStateIn
 	case hotkey.Translate:
 		state.Caption = translator.T("Speak, or select text, and get it in another language")
 	case hotkey.Rewrite:
-		state.Title = translator.X("voice feature", "Ask")
+		state.Title = translator.T("Rewrite")
 		state.Caption = translator.T("Select text and say what to change, or ask it to write")
 	default:
 		state.Caption = translator.T("Speak, and it’s typed where your cursor is")

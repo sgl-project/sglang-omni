@@ -31,10 +31,10 @@ func recordButton(c *ui.Context, label string) ui.Element {
 	t := c.Theme()
 	k := tok(t)
 	rec := *t
-	rec.Accent, rec.AccentText = k.Danger, ui.Hex("#ffffff")
+	rec.Accent, rec.AccentText = k.Danger, textOnFill(k.Danger)
 	rec.AccentHover, rec.AccentPressed = k.Danger.Mix(ui.Hex("#000000"), 0.1), k.Danger.Mix(ui.Hex("#000000"), 0.2)
 	c.SetTheme(&rec)
-	b := ui.PrimaryButton(c, label)
+	b := primaryButton(c, label)
 	c.SetTheme(t)
 	return b
 }
@@ -155,5 +155,5 @@ func moreMenu(c *ui.Context, tip string, build func(m *ui.Menu)) ui.Element {
 	if tip == "" {
 		tip = i18n.T("More actions")
 	}
-	return iconButton(c, icons.LineMore, tip).Menu(build)
+	return iconButton(c, icons.MenuDots, tip).Menu(build)
 }

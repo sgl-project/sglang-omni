@@ -96,9 +96,9 @@
       "state": "failure",
       "code": "llm.invalid_json",
       "text": "失败",
-      "long_text": "语言模型返回了 Voxt 无法解析的内容",
-      "tooltip": "语言模型返回了 Voxt 无法解析的内容\n\nredacted fixture detail",
-      "long_tooltip": "语言模型返回了 Voxt 无法解析的内容\n\nredacted fixture detail"
+      "long_text": "语言模型返回的内容不是有效 JSON，Voxt 无法使用。请检查模型设置，然后重试。",
+      "tooltip": "语言模型返回的内容不是有效 JSON，Voxt 无法使用。请检查模型设置，然后重试。\n\nredacted fixture detail",
+      "long_tooltip": "语言模型返回的内容不是有效 JSON，Voxt 无法使用。请检查模型设置，然后重试。\n\nredacted fixture detail"
     },
     "show_remove": true,
     "saving": false,

@@ -61,7 +61,7 @@ func (r *run) cleanPartsTogether(text string, parts []compose.Part, answered []s
 			return
 		}
 		p := parts[i]
-		resp, err := r.askPart(request.ctx, r.partRequest(text, p, request.turns, request.thinking, func(delta string) {
+		resp, err := r.cleanPart(text, p, request, func(delta string) {
 			mu.Lock()
 			defer mu.Unlock()
 			drafts[i].WriteString(delta)
@@ -69,7 +69,7 @@ func (r *run) cleanPartsTogether(text string, parts []compose.Part, answered []s
 				published = now
 				publish()
 			}
-		}))
+		})
 		if request.ctx.Err() != nil || r.ctx.Err() != nil || r.skipped.Load() || r.rethink.Load() {
 			return
 		}
@@ -77,10 +77,10 @@ func (r *run) cleanPartsTogether(text string, parts []compose.Part, answered []s
 		defer mu.Unlock()
 		if err != nil {
 			fails[i] = fmt.Errorf("piece %d of %d: %w", i+1, len(parts), err)
-			r.logf("warning", "%v: kept as recognised", fails[i])
+			r.logf("warning", "piece %d of %d: %s: kept as recognised", i+1, len(parts), r.logError(err))
 			answers[i] = p.Text
 		} else {
-			answers[i] = compose.CleanOutput(resp.Text, p.Text, p.Custom())
+			answers[i] = resp.Text
 		}
 		done[i] = true
 		publish()
