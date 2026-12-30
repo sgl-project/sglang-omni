@@ -346,6 +346,7 @@
   "The list has the models of the LLM services that SGLive can use. Your choice does not change the model for text clean-up.": "列表显示 SGLive 可用的 LLM 服务的模型。此处的选择不影响文字整理所用的模型。",
   "%s refused the API key. Check it in Models.": "%s 拒绝了 API Key，请到“模型”中检查",
   "Use SGLive": "使用 SGLive",
+  "Use Vocode": "使用 Vocode",
   "Ask only about money and permanent deletion": "仅在支付和永久删除前确认",
   "SGLive then no longer asks when it is not sure, such as before a message or on a screen that it cannot read. It can also miss a payment or a deletion. Permissions and passwords stay with you. A change closes SGLive.": "开启后，SGLive 在不确定时也不再请求确认，例如发送消息前，或无法读取屏幕内容时。支付和删除前的确认也可能遗漏。系统权限和密码始终由你处理。更改后 SGLive 会关闭。",
   "SGLive can click and type in your apps, and sends and submits without asking. It asks before it pays, orders, transfers money or deletes for good, but it can miss one.": "SGLive 可以在你的 App 中点击和输入，发送和提交前不会请求确认。付款、下单、转账和永久删除前会请求确认，但可能遗漏。",

@@ -1134,6 +1134,18 @@ class BrowserActions:
         except PlaywrightError:
             return None
 
+    def words_wait(self) -> bool:
+        """Whether words that began after checking a send, deletion, payment or POST still need a verdict.
+
+        The check reads the page after it has heard the words out, so words can begin before the press. Asking
+        costs nothing when nobody speaks.
+        """
+        return bool(
+            self.heard_out_at is not None
+            and self.hears_words
+            and self.hears_words(self.heard_out_at)
+        )
+
     def check_uninterrupted(self) -> None:
         if self.stopped.is_set() or not self.may_act.is_set():
             raise PlaywrightError("Action interrupted by user input")

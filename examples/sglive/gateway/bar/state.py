@@ -1288,7 +1288,10 @@ class Bar:
             return "等待回复" if chinese else "Waiting for your reply"
         elif interruption:
             return interruption
-        elif self.is_hearing:
+        elif self.is_hearing and not (
+            self.phase is Phase.WORKING and self.is_running()
+        ):
+            # Note (Jiaxin Deng): sound no longer holds a task, so its bar goes on saying what the task does.
             return "正在听" if chinese else "Listening to you"
         elif self.is_dictating:
             return "说“结束听写”退出" if chinese else 'Say "stop dictation" to leave'

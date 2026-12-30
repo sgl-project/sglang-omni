@@ -44,6 +44,7 @@ from gateway.executor.checks import (
     DropdownOpen,
     NeedlessMark,
     PageChecks,
+    SpeechCheck,
     Unanswered,
 )
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
@@ -211,6 +212,16 @@ Emit = Callable[[dict], Awaitable[None]]
 Confirm = Callable[[dict], Awaitable[bool]]
 
 
+class HearOut(Protocol):
+    async def __call__(self, check: SpeechCheck) -> bool:
+        pass
+
+
+class HearsWords(Protocol):
+    def __call__(self, check: SpeechCheck) -> bool:
+        pass
+
+
 class Ask(Protocol):
     async def __call__(self, text: str) -> str:
         pass
@@ -236,47 +247,28 @@ class StepMetric:
 
 
 class ActionPermission(asyncio.Event):
-    """Set while the executor may act. While words are not understood, only a step that can be undone may start."""
+    """Set while the executor may act. Sound alone never clears it: only a verdict on the words, or typing, does."""
 
     def __init__(self):
         super().__init__()
         self.generation = 0
-        self.is_careful = False
-        # Whether anything but a careful step keeps the executor from acting.
-        self.is_held = True
-        # Cleared from the first sound or typed letter until the words are judged or lost. A task reports its end only while this is set.
-        self.understood = asyncio.Event()
-        self.understood.set()
+        self.is_paused = False
 
-    def user_speaks(self) -> None:
-        self.understood.clear()
-        self.be_careful(self.is_careful)
-
-    def user_types(self) -> None:
-        """The user is typing or has typed something for the task, so it waits at once."""
-        self.understood.clear()
-        self.clear()
-
-    def be_careful(self, is_careful: bool = True) -> None:
-        """Says whether the next step may lose something or needs an answer, so that it waits for words that may be a stop."""
-        self.is_careful = is_careful
-        if self.understood.is_set() or self.is_held:
-            pass
-        elif is_careful:
-            self.clear()
-            self.is_held = False
-        else:
-            super().set()
+    def pause(self) -> None:
+        """Holds the executor until the next verdict on the same speech; a step that is already decided stays valid."""
+        self.is_paused = self.is_paused or self.is_set()
+        super().clear()
 
     def set(self) -> None:
-        self.is_held = False
-        self.understood.set()
+        self.is_paused = False
         super().set()
 
     def clear(self) -> None:
-        self.is_held = True
-        if self.is_set():
+        if self.is_set() or self.is_paused:
             self.generation += 1
+        else:
+            pass
+        self.is_paused = False
         super().clear()
 
 
@@ -292,8 +284,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     accept_request: AcceptRequest | None = field(default=None, kw_only=True)
     clarifications: list[tuple[str, str]] = field(default_factory=list, init=False)
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
-    # Cleared by a change, by words that nobody understood, and while the user types; see ActionPermission for speech.
+    # Cleared by a stop or a change that the router found in the user's words, and while the user types.
     may_act: ActionPermission = field(default_factory=ActionPermission)
+    # Waits for the verdict on words being spoken before a step that cannot be undone: for a bounded time, or until
+    # the verdict when told that the step sends, deletes or pays.
+    hear_out: HearOut | None = field(default=None, init=False)
+    # A send, deletion, payment or POST can still be stopped during the final page read.
+    hears_words: HearsWords | None = field(default=None, init=False)
+    heard_out_at: SpeechCheck | None = field(default=None, init=False)
     untyped_dictation: tuple[tuple[int, int], list[dict]] | None = field(
         default=None, init=False
     )
@@ -528,16 +526,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 await self.drop_drawing()
                 step = steps_left.pop()
                 terminal_only = step == MAX_STEPS
-                self.may_act.be_careful(False)
                 if terminal_only:
                     if DESKTOP or CLIENT or STYLE != "line" or not terminal_eligible:
                         break
-                    # Note (Jiaxin Deng): after lost words a task stays held, and this one has no step left to go on with.
-                    await self.may_act.understood.wait()
+                    await self.may_act.wait()
                     if self.stopped.is_set():
                         return None
-                    elif not self.may_act.is_set():
-                        break
                     terminal_permission = self.may_act.generation
                     if self.prefill is not None:
                         self.prefill.close()
@@ -1406,7 +1400,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # note (Haoling Pu): the rest of a long text belongs to the action that typed its start, and must not land in another field.
                             typing_started = time.perf_counter()
                             failure = ""
-                            self.may_act.be_careful(False)
                             try:
                                 moved = await self.moved_on(
                                     shot,
@@ -2212,46 +2205,55 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and not fresh_look
                             and same_action(last_successful_click, click_input)
                         )
-                        moved = (
-                            moved
-                            or (aimed and self.browser_zoom != planned_zoom)
-                            or recheck
-                            and await self.moved_on(
-                                shot,
-                                action,
-                                fence,
-                                focused,
-                                layout,
-                                aim,
-                                fresh_look,
-                                len(results) > communication_results,
-                                check_controls=repeated_click and pending is not None,
-                                check_context=(
-                                    repeated_click
-                                    and wait_pace is not None
-                                    and observed_wait_index is not None
-                                    and observed_wait_index == last_screen_history_index
-                                    and self.metrics[-1].step == step - 1
-                                    and wait_pace.last_wake_change
-                                    is not VisualChange.STRONG
-                                ),
-                                dispatch_screenshots=dispatch_screenshots,
-                            )
-                        )
                         sends = action["action"] == "click" and SENDS.fullmatch(
                             one_word(action.get("element") or "")
                         )
-                        before_send = shot
-                        if (
-                            sends
-                            and DESKTOP
-                            and not CLIENT
-                            and not moved
-                            and len(results) > communication_results
-                        ):
-                            # Note (Jiaxin Deng): the step's screenshot can be older than the draft, which would then look
-                            # like the page's answer to the press.
-                            before_send = await self.screenshot()
+                        while True:
+                            moved = (
+                                moved
+                                or (aimed and self.browser_zoom != planned_zoom)
+                                or recheck
+                                and await self.moved_on(
+                                    shot,
+                                    action,
+                                    fence,
+                                    focused,
+                                    layout,
+                                    aim,
+                                    fresh_look,
+                                    len(results) > communication_results,
+                                    check_controls=repeated_click
+                                    and pending is not None,
+                                    check_context=(
+                                        repeated_click
+                                        and wait_pace is not None
+                                        and observed_wait_index is not None
+                                        and observed_wait_index
+                                        == last_screen_history_index
+                                        and self.metrics[-1].step == step - 1
+                                        and wait_pace.last_wake_change
+                                        is not VisualChange.STRONG
+                                    ),
+                                    dispatch_screenshots=dispatch_screenshots,
+                                )
+                            )
+                            before_send = shot
+                            if (
+                                sends
+                                and DESKTOP
+                                and not CLIENT
+                                and not moved
+                                and len(results) > communication_results
+                            ):
+                                # Note (Jiaxin Deng): the step's screenshot can be older than the draft, which would then look
+                                # like the page's answer to the press.
+                                before_send = await self.screenshot()
+                            # Note (Jiaxin Deng): "Stop there" began while the page was read after the check, and the Send
+                            # went out 37 ms later. Nothing waits between this look and the press.
+                            if moved or not await self.hear_late_words():
+                                break
+                            else:
+                                pass
                         action_origin = (
                             sample
                             if MACOS and len(results) == communication_results
@@ -2365,10 +2367,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 elif client_outcome != "done":
                                     raise PlaywrightError(client_message)
                             elif MACOS and action["action"] not in ("wait", "annotate"):
-                                if self.stopped.is_set() or not self.may_act.is_set():
-                                    raise PlaywrightError(
-                                        "Action interrupted by user input"
-                                    )
+                                self.check_uninterrupted()
                                 try:
                                     dispatch_started_ns = time.monotonic_ns()
                                     observation = await self.page.act(
@@ -2490,7 +2489,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                             await frame_scope.aclose()
                                     else:
                                         self.page_step = None
-                                        # The screenshot before a send takes time, in which the user can begin to speak.
                                         self.check_uninterrupted()
                                         try:
                                             observation = await self.execute(action)
@@ -2850,7 +2848,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         pass
                 if pending_question is not None:
                     # Note (Jinyan): release the model stream before a human may take minutes to answer.
-                    self.may_act.be_careful()
+                    if self.hear_out is not None:
+                        await self.hear_out(SpeechCheck())
+                    else:
+                        pass
                     await self.may_act.wait()
                     if self.stopped.is_set():
                         return None

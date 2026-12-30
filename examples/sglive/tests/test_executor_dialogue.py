@@ -531,7 +531,7 @@ def test_a_draft_typed_in_the_same_reply_is_no_sign_of_a_send(
     assert len(typed) == 3
 
 
-def test_words_that_begin_at_the_screenshot_before_a_send_hold_it(
+def test_a_hold_that_begins_at_the_screenshot_before_a_send_drops_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     agent, prompts, closed = line_executor(
@@ -539,15 +539,16 @@ def test_words_that_begin_at_the_screenshot_before_a_send_hold_it(
         ["type See you at ten\nclick 953 944 发送\n", "done 没有发送。\n"],
     )
     monkeypatch.setattr(executor, "DESKTOP", True)
-    pressed = []
+    pressed, held = [], []
 
     async def execute(action: dict) -> dict:
         pressed.append((action["action"], agent.may_act.is_set()))
         return {"execution_method": "pointer"}
 
     async def screenshot() -> bytes:
-        if pressed and agent.may_act.is_careful and agent.may_act.is_set():
-            agent.may_act.user_speaks()
+        if pressed and not held:
+            held.append(True)
+            agent.may_act.clear()
             asyncio.get_running_loop().call_later(0.2, agent.may_act.set)
         else:
             pass

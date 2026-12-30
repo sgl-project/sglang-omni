@@ -133,6 +133,9 @@ class Desktop:
     def is_text_field(self, element: object) -> bool:
         return self.editable_focus
 
+    def is_bar_field(self, element: object) -> bool:
+        return False
+
     def is_rebuilt_focus(self, before: int, now: int) -> bool:
         return False
 
@@ -7008,13 +7011,14 @@ def test_a_press_that_may_lose_something_waits_for_the_words(
     async def run() -> None:
         runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
         runner.may_act.set()
-        runner.may_act.user_speaks()
+        heard = asyncio.Event()
+        runner.hear_out = heard.wait
         action = {"action": "click", "x": 5, "y": 5}
         allowed = asyncio.create_task(runner.allowed(action, target, None))
         await asyncio.wait([allowed], timeout=0.2)
         assert allowed.done() is not waits
         confirm.assert_not_awaited()
-        runner.may_act.set()
+        heard.set()
         assert await allowed
         assert confirm.await_count == (point == "Pay")
 
