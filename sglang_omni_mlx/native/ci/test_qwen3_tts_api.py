@@ -5,7 +5,7 @@ returns is checked by transcribing it with qwen3_asr_server.
     NATIVE_RUNTIME_BIN=<dir with the servers> CI_DATA_ROOT=<provisioned root> \
         python -m pytest sglang_omni_mlx/native/ci/test_qwen3_tts_api.py
 
-Use -k 1.7B to run only the larger checkpoint's synthesis tests.
+Use -k 1.7B to run only the larger checkpoint's tests.
 """
 
 from __future__ import annotations
@@ -450,7 +450,6 @@ def test_qwen3_tts_seed_repeats_its_audio(qwen3_tts_server: Server) -> None:
     assert other[2] != first[2]
 
 
-@custom_voice_sizes
 def test_qwen3_tts_streamed_pcm_matches_whole_pcm(qwen3_tts_server: Server) -> None:
     """A generated frame with first codec ID 0 used to shorten whole audio."""
     body = {
@@ -502,6 +501,7 @@ def test_qwen3_tts_greedy_stage_params_repeat_without_a_seed(
     assert first[2] == second[2]
 
 
+@custom_voice_sizes
 def test_qwen3_tts_follows_instructions_and_dialects(
     qwen3_tts_server: Server,
 ) -> None:
