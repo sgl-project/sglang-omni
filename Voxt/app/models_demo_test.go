@@ -87,6 +87,7 @@ func TestModelsDemoActionControls(t *testing.T) {
 		}},
 		{name: "draft download", fixture: "en/models-draft-on-missing", steps: historySteps("Qwen3-ASR 1.7B (8bit)", "Download Qwen3-ASR 1.7B DFlash draft"), want: []string{"downloadModel " + models.ASRAccurateDraft}},
 		{name: "keep loaded", fixture: "en/models-keep-auto", steps: []historyDemoStep{{label: "Automatic", click: true}, {label: "Until Voxt quits", click: true}}, want: []string{`setModelsKeepLoaded "quit"`}},
+		{name: "keep resident", fixture: "en/models-keep-resident-off", steps: historySteps("Stay fast when memory is short"), want: []string{"setModelsKeepResident true"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			host, err := loadMeetingDemoHost("testdata/meeting")

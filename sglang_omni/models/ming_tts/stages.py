@@ -16,6 +16,7 @@ from sglang_omni.models.ming_tts.audio_config import resolve_ming_tts_audio_vae_
 from sglang_omni.models.ming_tts.config import (
     MING_TTS_AUDIO_DECODE_MAX_BATCH_SIZE,
     MING_TTS_AUDIO_DECODE_MAX_BATCH_WAIT_MS,
+    MING_TTS_AUDIO_VAE_DTYPE,
     MING_TTS_DEFAULT_INITIAL_CHUNK_PATCHES,
     MING_TTS_DEFAULT_STEADY_CHUNK_PATCHES,
     MING_TTS_DEFAULT_STREAM_SLOTS,
@@ -65,7 +66,7 @@ def resolve_audio_vae_dtype(dtype: str | torch.dtype) -> torch.dtype:
     else:
         pass
     if dtype == "auto":
-        return torch.bfloat16
+        return getattr(torch, MING_TTS_AUDIO_VAE_DTYPE)
     else:
         pass
     if isinstance(dtype, str):
@@ -244,6 +245,8 @@ def process_memory_bytes(device: torch.device) -> int | None:
 
     if device.type == "cuda":
         return get_process_gpu_memory_bytes(device.index)
+    elif device.type == "cpu":
+        return None
     else:
         return int(torch.get_device_module(device).memory_reserved(device))
 
@@ -347,33 +350,40 @@ def create_audio_decode_executor(
     from sglang_omni.utils.device import resolve_concrete_device
 
     resolved_device = resolve_concrete_device(device, gpu_id)
-    if (
+    if resolved_device.type == "cpu" and current_platform.is_cpu():
+        required_dtype = torch.float32
+    elif (
         resolved_device.type not in ("cuda", "musa", "xpu", "npu")
         or not torch.get_device_module(resolved_device).is_available()
     ):
         raise ValueError(
             "Ming-Omni-TTS fixed AudioVAE serving requires an available "
-            "CUDA, MUSA, XPU or NPU device"
+            "CUDA, MUSA, XPU or NPU device, or SGLANG_USE_CPU_ENGINE=1 on a CPU host"
         )
-    else:
-        pass
-    logical_gpu_id = resolved_device.index
-    if logical_gpu_id >= torch.get_device_module(resolved_device).device_count():
+    elif (
+        resolved_device.index >= torch.get_device_module(resolved_device).device_count()
+    ):
         raise ValueError(
-            f"Ming-Omni-TTS audio decode GPU {logical_gpu_id} is not visible"
+            f"Ming-Omni-TTS audio decode GPU {resolved_device.index} is not visible"
         )
     else:
-        pass
+        required_dtype = torch.bfloat16
 
     resolved_dtype = resolve_audio_vae_dtype(dtype)
-    if resolved_dtype != torch.bfloat16:
+    if resolved_dtype != required_dtype:
         raise ValueError(
-            "Ming-Omni-TTS fixed AudioVAE serving requires bfloat16, "
-            f"got {resolved_dtype}"
+            "Ming-Omni-TTS fixed AudioVAE serving requires "
+            f"{str(required_dtype).removeprefix('torch.')} on "
+            f"{resolved_device.type}, got {resolved_dtype}"
         )
     else:
         pass
-    device_info = get_gpu_device_info(logical_gpu_id)
+    if resolved_device.type == "cpu":
+        total_memory_bytes = None
+    else:
+        total_memory_bytes = get_gpu_device_info(
+            resolved_device.index
+        ).total_memory_bytes
     pre_process_bytes = process_memory_bytes(resolved_device)
 
     checkpoint_dir = _resolve_checkpoint(model_path)
@@ -451,20 +461,18 @@ def create_audio_decode_executor(
         process_budget_bytes = None
         if process_fraction is None:
             memory_verification = "not_requested"
-        elif post_process_bytes is None or device_info.total_memory_bytes is None:
+        elif post_process_bytes is None or total_memory_bytes is None:
             memory_verification = "unavailable"
             logger.warning(
                 "ming_tts_audio_decode_memory stage=audio_decode "
                 "memory_verification=unavailable process_post_bytes=%s "
                 "device_total_bytes=%s process_fraction=%s",
                 post_process_bytes,
-                device_info.total_memory_bytes,
+                total_memory_bytes,
                 process_fraction,
             )
         else:
-            process_budget_bytes = int(
-                device_info.total_memory_bytes * process_fraction
-            )
+            process_budget_bytes = int(total_memory_bytes * process_fraction)
             if post_process_bytes > process_budget_bytes:
                 raise RuntimeError(
                     "Ming-Omni-TTS audio decode process GPU memory exceeds its "

@@ -54,6 +54,12 @@ ENDINGS = {
         "请查看屏幕，手动完成这一步，或换一种说法。",
         "Look at the screen, then do this step yourself or say it in another way.",
     ),
+    "step_failed": (
+        "同一操作连续三次失败。",
+        "The same step failed three times in a row.",
+        "请查看屏幕，手动完成这一步，或稍后重试。",
+        "Look at the screen, then do this step yourself or try again later.",
+    ),
     "page_silent": (
         "要打开的页面没有响应。",
         "The page to open does not answer.",
@@ -188,8 +194,11 @@ def stopped_at(steps: list[dict[str, object]], may_repeat: bool, chinese: bool) 
     return place + (warning if may_repeat else "")
 
 
-def ending_sentence(reason: str, chinese: bool) -> str:
+def ending_sentence(reason: str, chinese: bool, partial: str = "") -> str:
     why_chinese, why, advice_chinese, advice = ENDINGS[reason]
+    if partial:
+        advice_chinese = f"任务未完成，目前的结果：{partial}"
+        advice = f"It is not finished. {partial}"
     return why_chinese + advice_chinese if chinese else f"{why} {advice}"
 
 
@@ -200,19 +209,20 @@ def paused_task_instruction(chinese: bool) -> str:
         return "The original task is paused. Would you like to resume it? Say yes or 'resume previous task' to continue, no to stop, or repeat your instruction."
 
 
-def paused_sentence(reason: str, chinese: bool, *, change: bool = False) -> str:
-    """What the user reads when their words during a task were lost."""
-    if change:
-        if chinese:
-            return f"指令未能确认。{paused_task_instruction(True)}（{reason}）"
-        else:
-            return f"The instruction could not be confirmed. {paused_task_instruction(False)} ({reason})"
-    else:
-        pass
+def unheard_sentence(chinese: bool) -> str:
+    """Why a step that sends, deletes or pays waits after words that got no verdict."""
     if chinese:
-        return f"未听清，任务已暂停。请重新说一遍，或说“停”。（{reason}）"
+        return "刚才有人说话，我没能确定是不是对我说的，所以这一步还没有执行。"
     else:
-        return f"Not heard, so the task waits. Say it again, or say stop. ({reason})"
+        return "Someone spoke just now and I could not tell whether it was meant for me, so this step has not been done yet. "
+
+
+def paused_sentence(reason: str, chinese: bool) -> str:
+    """What the user reads when a change to the running task failed."""
+    if chinese:
+        return f"指令未能确认。{paused_task_instruction(True)}（{reason}）"
+    else:
+        return f"The instruction could not be confirmed. {paused_task_instruction(False)} ({reason})"
 
 
 def refusal(error: httpx.HTTPStatusError) -> str:

@@ -1,4 +1,8 @@
 {
+  "Click + and choose Voxt": "点“+”并选择 Voxt",
+  "Look under Recently Requested or select Choose App… to find Voxt.": "从“最近请求”中选择，或点“选取 App…”",
+  "Drag Voxt into the list": "将 Voxt 拖入列表",
+  "Drag this icon or click + to add Voxt. If it’s already listed, turn it on.": "拖入左侧图标或点“+”添加 Voxt。列表中已有 Voxt 时，直接开启即可。",
   "Close task tab": "关闭任务标签页",
   "New task": "新建任务",
   "Voxt’s clean-up rules": "Voxt 自带的整理规则",
@@ -455,6 +459,9 @@
   "Needs an LLM service": "需要先设置一个 LLM 服务",
   "%s. %s": "%s。%s",
   "Kept on the Meetings page": "保存在会议页",
+  "Kept on the Notes page": "保存在笔记页",
+  "Speech model: %s": "语音识别模型：%s",
+  "LLM: %s": "LLM：%s",
   "Needs a speech model": "需要语音识别模型",
   "Shown in a card": "显示在卡片里",
   "Import from a file": "从文件导入",
