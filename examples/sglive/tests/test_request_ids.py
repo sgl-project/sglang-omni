@@ -14,6 +14,7 @@ import httpx
 import pytest
 import websockets
 from gateway import server
+from gateway.bar.state import Bar, button_command
 from gateway.config import Settings
 from gateway.executor.executor import IGNORED, Executor, Ignored
 from gateway.executor.prefill import FramePrefill
@@ -845,9 +846,35 @@ def test_a_closed_front_is_no_error_of_the_request_that_finds_it(
             socket.send(text("open", "b"))
             await until(lambda: "b" in socket.ended())
             assert socket.of("error") == [
-                {"type": "error", "message": "front closed: gone"}
+                {"type": "error", "message": "front closed: gone", "terminal": False}
             ]
             assert [event["request"] for event in socket.of("done")] == ["b"]
+
+    asyncio.run(run())
+
+
+def test_a_front_that_closes_leaves_the_bar_its_stop_button(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The realtime server closes a full or idle session with code 1008 while the task goes on."""
+
+    async def run() -> None:
+        async def serve(front: websockets.ServerConnection) -> None:
+            await front.recv()
+            await front.send('{"type":"session.updated"}')
+            await front.close(1008, "context_limit")
+
+        async with (
+            websockets.serve(serve, "127.0.0.1", 0) as listener,
+            connected(monkeypatch, tmp_path) as (session, socket),
+        ):
+            port = listener.sockets[0].getsockname()[1]
+            patch_all(monkeypatch, "session", "FRONT_WS", f"ws://127.0.0.1:{port}")
+            await until(lambda: socket.of("error"))
+            bar = Bar()
+            bar.apply({"type": "session_state", "connected": True})
+            bar.apply({"type": "task", "text": "find a flight", "route": "look"})
+            assert button_command(bar.apply(socket.of("error")[0])) == "stop"
 
     asyncio.run(run())
 
