@@ -504,6 +504,154 @@ def run_gdn_verify_step_static(
     return torch.stack(outs, dim=1).reshape(num_workers * k_verify, num_v_heads, head_v_dim)
 
 
+def _invert_unit_lower_tri_block(m_mat: torch.Tensor) -> torch.Tensor:
+    """Exact block-recursive inverse of a unit lower-triangular ``[..., C, C]`` matrix.
+
+    Uses pure batched matmuls (no ``solve_triangular`` / CPU fallback) and
+    requires ``C`` to be a power of 2 (e.g., 8, 16, 32, 64).
+    """
+    c = int(m_mat.shape[-1])
+    if c == 1:
+        return m_mat
+    if c == 2:
+        inv = torch.zeros_like(m_mat)
+        inv[..., 0, 0] = 1.0
+        inv[..., 1, 1] = 1.0
+        inv[..., 1, 0] = -m_mat[..., 1, 0]
+        return inv
+    # Exact 4x4 inversion via Neumann expansion of strictly lower-triangular L (L^4 == 0!)
+    if c == 4:
+        eye = torch.eye(4, dtype=m_mat.dtype, device=m_mat.device)
+        l_mat = m_mat - eye
+        l2 = torch.matmul(l_mat, l_mat)
+        l3 = torch.matmul(l2, l_mat)
+        return eye - l_mat + l2 - l3
+    half = c // 2
+    a = m_mat[..., :half, :half]
+    b = m_mat[..., half:, :half]
+    d = m_mat[..., half:, half:]
+    a_inv = _invert_unit_lower_tri_block(a)
+    d_inv = _invert_unit_lower_tri_block(d)
+    bl = -torch.matmul(torch.matmul(d_inv, b), a_inv)
+    top = torch.cat([a_inv, torch.zeros_like(a_inv)], dim=-1)
+    bot = torch.cat([bl, d_inv], dim=-1)
+    return torch.cat([top, bot], dim=-2)
+
+
+def _chunkwise_wy_gdn(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    beta: torch.Tensor,
+    g: torch.Tensor,
+    state: torch.Tensor,
+    blk_affine: Optional[Tuple[torch.Tensor, torch.Tensor]],
+    chunk_size: int = 32,
+) -> Tuple[torch.Tensor, torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
+    """Exact chunkwise WY-transform GDN forward + block affine summary ``(A, B)``.
+
+    Args:
+        q, k: ``[T, H, d_k]`` float32
+        v: ``[T, H, d_v]`` float32
+        beta, g: ``[T, H]`` float32 (``g = log(decay) <= 0``)
+        state: ``[1, H, d_v, d_k]`` float32
+        blk_affine: optional existing ``(A [1, H, d_k, d_k], B [1, H, d_v, d_k])``
+
+    Returns:
+        ``(out [T, H, d_v], new_state [1, H, d_v, d_k], new_affine)``
+    """
+    t_len, n_h, d_k = q.shape
+    d_v = v.shape[-1]
+    device = q.device
+
+    # Rearrange to [H, T, ...] for batched AI-Cube matmuls
+    qh = q.permute(1, 0, 2).contiguous()
+    kh = k.permute(1, 0, 2).contiguous()
+    vh = v.permute(1, 0, 2).contiguous()
+    bh = beta.permute(1, 0).contiguous()
+    gh = g.permute(1, 0).contiguous()
+
+    # Work in chunks of power-of-2 size `chunk_size` (pad tail chunk with zeros)
+    c_sz = chunk_size
+    n_pad = (-t_len) % c_sz
+    if n_pad > 0:
+        qh = F.pad(qh, (0, 0, 0, n_pad))
+        kh = F.pad(kh, (0, 0, 0, n_pad))
+        vh = F.pad(vh, (0, 0, 0, n_pad))
+        bh = F.pad(bh, (0, n_pad))
+        gh = F.pad(gh, (0, n_pad))
+    n_chunks = (t_len + n_pad) // c_sz
+
+    # Shape: [n_chunks, H, C, ...]
+    qc = qh.view(n_h, n_chunks, c_sz, d_k).permute(1, 0, 2, 3)
+    kc = kh.view(n_h, n_chunks, c_sz, d_k).permute(1, 0, 2, 3)
+    vc = vh.view(n_h, n_chunks, c_sz, d_v).permute(1, 0, 2, 3)
+    bc = bh.view(n_h, n_chunks, c_sz).permute(1, 0, 2)
+    gc = gh.view(n_h, n_chunks, c_sz).permute(1, 0, 2)
+
+    # Cumulative log-decay within each chunk (<= 0 for stable exp)
+    g_cum = torch.cumsum(gc, dim=-1)  # [n_c, H, C]
+    idx = torch.arange(c_sz, device=device)
+    causal_mask = idx[:, None] >= idx[None, :]  # [C, C]
+    strict_mask = idx[:, None] > idx[None, :]
+
+    g_diff = g_cum.unsqueeze(-1) - g_cum.unsqueeze(-2)  # [n_c, H, C, C]
+    gamma_causal = torch.exp(torch.where(causal_mask, g_diff, float("-inf")))
+    gamma_strict = torch.where(strict_mask, gamma_causal, 0.0)
+
+    # Unit lower-triangular M = I + diag(beta) * ((K @ K^T) * gamma_strict)
+    kk = torch.matmul(kc, kc.transpose(-1, -2))  # [n_c, H, C, C]
+    eye_c = torch.eye(c_sz, dtype=torch.float32, device=device)
+    m_mat = eye_c + bc.unsqueeze(-1) * (kk * gamma_strict)
+    m_inv = _invert_unit_lower_tri_block(m_mat)  # [n_c, H, C, C]
+
+    # Solve M U = diag(beta) V and M W = diag(beta * exp(G)) K across ALL chunks in parallel!
+    exp_g = torch.exp(g_cum)  # [n_c, H, C]
+    u_all = torch.matmul(m_inv, bc.unsqueeze(-1) * vc)  # [n_c, H, C, d_v]
+    w_all = torch.matmul(m_inv, (bc * exp_g).unsqueeze(-1) * kc)  # [n_c, H, C, d_k]
+
+    # Precompute chunk-local attention & affine operators across ALL chunks in parallel!
+    qk_causal = torch.matmul(qc, kc.transpose(-1, -2)) * gamma_causal  # [n_c, H, C, C]
+    g_end = g_cum[..., -1]  # [n_c, H]
+    decay_end = torch.exp(g_end)  # [n_c, H]
+    r_vec = torch.exp(g_end.unsqueeze(-1) - g_cum)  # [n_c, H, C]
+    k_scaled = kc * r_vec.unsqueeze(-1)  # [n_c, H, C, d_k]
+
+    eye_k = torch.eye(d_k, dtype=torch.float32, device=device)
+    # Chunk transition operators: A_c [n_c, H, d_k, d_k], B_c [n_c, H, d_v, d_k]
+    a_chunks = decay_end.unsqueeze(-1).unsqueeze(-1) * eye_k - torch.matmul(
+        w_all.transpose(-1, -2), k_scaled
+    )
+    b_chunks = torch.matmul(u_all.transpose(-1, -2), k_scaled)
+
+    # Now only `n_chunks` (e.g., 8 for S=256!) sequential matmuls!
+    s_cur = state.squeeze(0).to(torch.float32)  # [H, d_v, d_k]
+    out_chunks = []
+    a_acc = blk_affine[0].squeeze(0).to(torch.float32) if blk_affine is not None else None
+    b_acc = blk_affine[1].squeeze(0).to(torch.float32) if blk_affine is not None else None
+
+    for c_i in range(n_chunks):
+        st = s_cur.transpose(-1, -2)  # [H, d_k, d_v]
+        d_c = u_all[c_i] - torch.matmul(w_all[c_i], st)  # [H, C, d_v]
+        o_c = exp_g[c_i].unsqueeze(-1) * torch.matmul(qc[c_i], st) + torch.matmul(
+            qk_causal[c_i], d_c
+        )
+        out_chunks.append(o_c)
+        a_c = a_chunks[c_i]
+        b_c = b_chunks[c_i]
+        s_cur = torch.matmul(s_cur, a_c) + b_c
+        if a_acc is None:
+            a_acc = a_c
+            b_acc = b_c
+        else:
+            a_acc = torch.matmul(a_acc, a_c)
+            b_acc = torch.matmul(b_acc, a_c) + b_c
+
+    # [n_c, H, C, d_v] -> [T, H, d_v]
+    out = torch.cat(out_chunks, dim=1)[:, :t_len, :].permute(1, 0, 2).contiguous()
+    return out, s_cur.unsqueeze(0), (a_acc.unsqueeze(0), b_acc.unsqueeze(0))
+
+
 def run_shared_cache_gdn_step(
     mixed_qkv: torch.Tensor,
     a: torch.Tensor,
@@ -644,30 +792,36 @@ def run_shared_cache_gdn_step(
             wa, wb = write_to.linear_affine[layer_id]
             blk_affine = (wa.to(device), wb.to(device))
 
-        req_outs = []
-        for t in range(t_req):
-            kt = k[t : t + 1]
-            vt = v[t : t + 1]
-            bt = beta[t : t + 1]
-            dt = decay[t : t + 1]
-            bt4 = bt.unsqueeze(-1).unsqueeze(-1)
-            dt4 = dt.unsqueeze(-1).unsqueeze(-1)
-            # O(d^2) rank-1 delta-rule state update (no d x d matmul)
-            state = state * dt4
-            v_hat = torch.matmul(state, kt.unsqueeze(-1)).squeeze(-1)
-            state = state + (bt.unsqueeze(-1) * (vt - v_hat)).unsqueeze(-1) * kt.unsqueeze(-2)
-            out_t = torch.matmul(state, q[t : t + 1].unsqueeze(-1)).squeeze(-1)
-            req_outs.append(out_t)
-            if blk_affine is None:
-                blk_affine = gdn_step_affine(kt, vt, bt, dt)
-            else:
-                blk_affine = update_gdn_affine_rank1(
-                    blk_affine[0], blk_affine[1], kt, vt, bt, dt
-                )
-
-        if blk_affine is not None:
+        if t_req >= 2:
+            # Fast exact chunkwise WY-transform (batched AI-Cube matmuls, zero Python loop over T)
+            csz = 64 if t_req >= 64 else (32 if t_req >= 32 else (16 if t_req >= 16 else 8))
+            req_out, state, blk_affine = _chunkwise_wy_gdn(
+                q, k, v, beta, g, state, blk_affine, chunk_size=csz
+            )
             write_to.linear_affine[layer_id] = blk_affine
-        outputs.append(torch.cat(req_outs, dim=0))
+            outputs.append(req_out)
+        else:
+            req_outs = []
+            for t in range(t_req):
+                kt = k[t : t + 1]
+                vt = v[t : t + 1]
+                bt = beta[t : t + 1]
+                dt = decay[t : t + 1]
+                dt4 = dt.unsqueeze(-1).unsqueeze(-1)
+                state = state * dt4
+                v_hat = torch.matmul(state, kt.unsqueeze(-1)).squeeze(-1)
+                state = state + (bt.unsqueeze(-1) * (vt - v_hat)).unsqueeze(-1) * kt.unsqueeze(-2)
+                out_t = torch.matmul(state, q[t : t + 1].unsqueeze(-1)).squeeze(-1)
+                req_outs.append(out_t)
+                if blk_affine is None:
+                    blk_affine = gdn_step_affine(kt, vt, bt, dt)
+                else:
+                    blk_affine = update_gdn_affine_rank1(
+                        blk_affine[0], blk_affine[1], kt, vt, bt, dt
+                    )
+            if blk_affine is not None:
+                write_to.linear_affine[layer_id] = blk_affine
+            outputs.append(torch.cat(req_outs, dim=0))
 
     if not outputs:
         return torch.empty(

@@ -1286,3 +1286,47 @@ def test_gdn_verify_step_static_and_rollback():
     )
     assert torch.allclose(s_ver[0:1], s_chk0, atol=1e-4, rtol=1e-4)
     assert torch.allclose(c_ver[0:1], c_chk0, atol=1e-4, rtol=1e-4)
+
+
+def test_gdn_chunkwise_wy_equivalence():
+    from sglang_omni.scheduling.shared_cache_gdn import (
+        _chunkwise_wy_gdn,
+        gdn_step_affine,
+        update_gdn_affine_rank1,
+    )
+
+    dev = _get_test_device()
+    torch.manual_seed(123)
+    for t_len, csz in ((2, 8), (7, 8), (17, 16), (32, 32), (64, 64), (137, 64)):
+        n_h, dk, dv = 3, 16, 12
+        q = torch.randn(t_len, n_h, dk, device=dev) * (dk ** -0.5)
+        k = torch.nn.functional.normalize(torch.randn(t_len, n_h, dk, device=dev), dim=-1)
+        v = torch.randn(t_len, n_h, dv, device=dev)
+        beta = torch.sigmoid(torch.randn(t_len, n_h, device=dev))
+        g = -torch.nn.functional.softplus(torch.randn(t_len, n_h, device=dev)) * 0.2
+        s0 = torch.randn(1, n_h, dv, dk, device=dev) * 0.1
+        a0 = torch.randn(1, n_h, dk, dk, device=dev) * 0.1
+        b0 = torch.randn(1, n_h, dv, dk, device=dev) * 0.1
+
+        out_wy, s_wy, (a_wy, b_wy) = _chunkwise_wy_gdn(
+            q, k, v, beta, g, s0.clone(), (a0.clone(), b0.clone()), chunk_size=csz
+        )
+
+        s_ref = s0.clone()
+        a_ref, b_ref = a0.clone(), b0.clone()
+        outs_ref = []
+        for t in range(t_len):
+            kt, vt, bt = k[t : t + 1], v[t : t + 1], beta[t : t + 1]
+            dt = torch.exp(g[t : t + 1])
+            s_ref = s_ref * dt.unsqueeze(-1).unsqueeze(-1)
+            v_hat = torch.matmul(s_ref, kt.unsqueeze(-1)).squeeze(-1)
+            s_ref = s_ref + (bt.unsqueeze(-1) * (vt - v_hat)).unsqueeze(-1) * kt.unsqueeze(-2)
+            outs_ref.append(torch.matmul(s_ref, q[t : t + 1].unsqueeze(-1)).squeeze(-1))
+            a_ref, b_ref = update_gdn_affine_rank1(a_ref, b_ref, kt, vt, bt, dt)
+        out_ref = torch.cat(outs_ref, dim=0)
+
+        assert torch.allclose(out_wy, out_ref, atol=1e-4, rtol=1e-4), f"out mismatch T={t_len}"
+        assert torch.allclose(s_wy, s_ref, atol=1e-4, rtol=1e-4), f"state mismatch T={t_len}"
+        assert torch.allclose(a_wy, a_ref, atol=1e-4, rtol=1e-4), f"A mismatch T={t_len}"
+        assert torch.allclose(b_wy, b_ref, atol=1e-4, rtol=1e-4), f"B mismatch T={t_len}"
+
