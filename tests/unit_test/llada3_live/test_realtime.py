@@ -13,6 +13,7 @@ from sglang_omni.models.llada3_live.config import (
 from sglang_omni.models.llada3_live.realtime import (
     LLaDA3LiveRealtimeAdapter,
     create_realtime_deployment,
+    warm_up,
 )
 from sglang_omni.proto.streams import (
     AUDIO,
@@ -172,6 +173,43 @@ async def test_instructions_with_a_framing_token_are_refused_before_the_open() -
         await harness.adapter.open("call", config, harness.sink)
     assert refusal.value.code == "invalid_value"
     assert not harness.client.opened
+
+
+@pytest.mark.asyncio
+async def test_failed_warm_up_closes_every_session_it_opened(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed: list[LLaDA3LiveRealtimeAdapter] = []
+
+    async def open_session(self, session_id, config, emit) -> None:
+        pass
+
+    async def process(self, unit: Unit) -> int:
+        raise RuntimeError("step failed")
+
+    async def close(self) -> None:
+        closed.append(self)
+        if len(closed) == 1:
+            raise RuntimeError("close failed")
+
+    monkeypatch.setattr(LLaDA3LiveRealtimeAdapter, "open", open_session)
+    monkeypatch.setattr(LLaDA3LiveRealtimeAdapter, "process", process)
+    monkeypatch.setattr(LLaDA3LiveRealtimeAdapter, "close", close)
+    config = LLaDA3LivePipelineConfig(model_path="LLaDA3.0-Live", max_sessions=2)
+    with pytest.raises(RuntimeError, match="step failed"):
+        await warm_up(FakeSessionClient(), config, 1.0)
+    assert len(closed) == 1
+    closed.clear()
+
+    async def step(self, unit: Unit) -> int:
+        if len(closed) == 1:
+            raise RuntimeError("step failed")
+        return unit.real_samples
+
+    monkeypatch.setattr(LLaDA3LiveRealtimeAdapter, "process", step)
+    with pytest.raises(RuntimeError, match="step failed"):
+        await warm_up(FakeSessionClient(), config, 1.0)
+    assert len(closed) == 3
 
 
 def test_deployment_grants_speech_and_the_delegation_function() -> None:

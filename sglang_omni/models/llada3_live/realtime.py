@@ -198,8 +198,9 @@ async def warm_up(
                     )
                 )
         finally:
-            for adapter in adapters:
-                await adapter.close()
+            await asyncio.gather(
+                *(adapter.close() for adapter in adapters), return_exceptions=True
+            )
 
 
 def create_realtime_deployment(
