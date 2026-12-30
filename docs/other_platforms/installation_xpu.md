@@ -1143,7 +1143,7 @@ sgl-omni serve \
   --lm.engine.mem_fraction_static 0.80
 ```
 
-The default `mem_fraction_static` of 0.3 is below the model's weights on a 24 GB card. At 0.80 the KV cache covers the whole 8192-position context, about 10.9 minutes of conversation, and the three stages hold 21.3 GiB of the card. At 0.70 it holds 4437 positions, about 5.9 minutes.
+The default `mem_fraction_static` of 0.3 is below the model's weights on a 24 GB card. At 0.80 the KV cache covers the whole 8192-position context, about 10.9 minutes of conversation.
 
 **Request**
 
@@ -1153,13 +1153,7 @@ curl -fS http://127.0.0.1:8000/v1/realtime/capabilities
 
 **Expected result:** The response contains `"native_full_duplex":true` and `"native_unit_ms":80`. Talk to the model through the [realtime playground](../cookbook/moshi.md#live-full-duplex-serving), which works unchanged.
 
-Every stage of a live frame replays an XPU graph: Mimi encode, the backbone, the Depformer and Mimi decode. On one B60, with a microphone streaming 80 ms frames in real time, each reply frame arrived a median 75 ms after its input frame, and conversations stayed live until they filled the context. A throwaway conversation warms every stage up before the server reports ready, which adds 1.5 to 5 s to the startup; without it the first conversation opens 0.8 to 1 s behind. With `--lm.engine.disable_cuda_graph true` a frame takes about 95 ms and the conversation falls behind the clock.
-
-When input waits, a frame takes 57 to 59 ms, so a conversation that fell behind recovers about 3.5 s per 10 s. `--lm.engine.quantization fp8` stores the backbone's weights in FP8 and takes 53 ms; its answers were compared on 20 questions only. See [Realtime capacity on Intel XPU](../cookbook/moshi.md#realtime-capacity-on-intel-xpu) for the measurements, CPU placement and what happens under overload.
-
-Two conversations on one card do not keep up, with any stage placement, so leave `--max_sessions` at 1 and run one server per card; a second caller gets HTTP 503.
-
-Offline requests take the same `--lm.engine.mem_fraction_static` flag with the [cookbook's commands](../cookbook/moshi.md#offline-and-http-serving). A 45 s recording took 26 s.
+The [Moshi cookbook](../cookbook/moshi.md#intel-xpu) has the commands for recordings, the memory and session settings, the measured latency and capacity, and troubleshooting.
 
 ### MIBURI (speech-to-speech with body motion, single XPU)
 
