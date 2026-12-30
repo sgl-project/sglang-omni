@@ -7,6 +7,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -54,7 +55,7 @@ type meetingProblemViewState struct {
 	Key    string `json:"key"`
 	Text   string `json:"text"`
 	Short  string `json:"short"`
-	Action string `json:"action,omitempty"` // Allow…, or Retry for a failed mode or Resume
+	Action string `json:"action,omitempty"` // Allow…, Retry, a model download, or Meeting settings
 	// ActionKind selects which existing card action the button runs. ActionID
 	// is the mode to retry, when ActionKind is meetingProblemActionMode.
 	ActionKind string `json:"action_kind,omitempty"`
@@ -144,6 +145,7 @@ type meetingCardInput struct {
 	// CaptionsTop and OnlyTranslation are the settings' for Subtitles.
 	CaptionsTop, OnlyTranslation bool
 	Question                     string
+	SpeakerModel                 models.Status // live speaker model status, for the shared unavailable notice
 	// After: the meeting ended, and its card says where it went. Saved: its summary is written, or none is.
 	After, Saved bool
 	// Finishing: the ended meeting's final pass still runs, Percent (0 to 100) done.
@@ -238,7 +240,7 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	if !paused {
 		state.Dot = meetingDotLive
 	}
-	state.Problem = meetingCardProblem(translator, snapshot, input.App)
+	state.Problem = meetingCardProblem(translator, snapshot, input.App, input.SpeakerModel)
 	if actionProblem := meetingCardActionProblem(translator, input.ActionError); actionProblem != nil {
 		state.Problem = actionProblem
 	}
@@ -349,7 +351,7 @@ func meetingCardActionProblem(translator *i18n.Translator, action *meetingAction
 	return problem
 }
 
-func meetingCardProblem(translator *i18n.Translator, snapshot meeting.Snapshot, app string) *meetingProblemViewState {
+func meetingCardProblem(translator *i18n.Translator, snapshot meeting.Snapshot, app string, speakerModel models.Status) *meetingProblemViewState {
 	if snapshot.Problem == nil {
 		if snapshot.CaptionMissed {
 			return &meetingProblemViewState{Key: "caption_missed", Text: translator.T("A caption was skipped. Check the meeting language model and connection."), Short: translator.T("A caption was skipped")}
@@ -357,8 +359,15 @@ func meetingCardProblem(translator *i18n.Translator, snapshot meeting.Snapshot, 
 		return nil
 	}
 	key := snapshot.Problem.Key
+	if key == meeting.ProblemKeySpeakerStopped {
+		if speakerModel.Installed && !snapshot.SpeakerFailed {
+			return nil // the model is back; a stale snapshot must not keep warning
+		}
+		return meetingSpeakerProblem(translator, speakerModel)
+	}
 	problem := &meetingProblemViewState{Key: key, Text: meetingOverlayStateProblemText(translator, key), Short: translator.T("Recording problem")}
 	if key == meeting.ProblemKeySystemSilent {
+		problem.ActionKind = meetingProblemActionSystemAudio
 		problem.Action = translator.T("Allow…")
 		if app == "" {
 			problem.Text = translator.T("No sound from the other apps for 30 seconds. If others are talking, Voxt needs permission to hear them")

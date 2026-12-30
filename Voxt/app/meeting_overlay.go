@@ -321,6 +321,10 @@ func meetingCardNotice(c *ui.Context, problem *meetingProblemViewState, height i
 			}
 			if allow.Children(func() { cardNote(c, problem.Action).TextColor(k.AccentInk).SingleLine() }).Clicked() {
 				switch problem.ActionKind {
+				case meetingProblemActionDownload:
+					actions.downloadMeetingSpeakerModel()
+				case meetingProblemActionSettings:
+					actions.openMeetingSpeechModels()
 				case meetingProblemActionMode:
 					actions.meetingSetModeID(problem.ActionID)
 				case meetingProblemActionResume:

@@ -157,7 +157,7 @@ func meetingOverlayStateProblemText(translator *i18n.Translator, key string) str
 	case meeting.ProblemKeyLiveBacklog:
 		return translator.T("Live captions are falling behind. The final transcript will catch up after you end the meeting.")
 	case meeting.ProblemKeySpeakerStopped:
-		return translator.T("Live speaker labels are unavailable. Recording continues. Check the speaker model in Meeting settings before your next meeting.")
+		return meetingSpeakerServiceProblemText(translator)
 	case meeting.ProblemKeyDiskLow:
 		return i18n.PlatformFor(translator, "Disk space is running low. End the meeting soon or free space on this Mac.", "Disk space is running low. End the meeting soon or free space on this PC.")
 	case meeting.ProblemKeyHelperOld:

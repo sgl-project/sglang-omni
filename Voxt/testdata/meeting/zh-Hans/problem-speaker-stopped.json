@@ -187,8 +187,10 @@
     ],
     "problem": {
       "key": "meeting.speaker.stopped",
-      "text": "无法实时区分说话人，录音仍在继续。请在下次会议前到会议设置里检查说话人模型。",
-      "short": "录制出了问题"
+      "text": "无法实时区分说话人：尚未安装说话人模型 Nemotron 3 Diarization (fp16)。录音和转录会继续。",
+      "short": "无法区分说话人",
+      "action": "下载说话人模型",
+      "action_kind": "download"
     },
     "rows": [
       {
