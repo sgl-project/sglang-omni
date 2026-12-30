@@ -979,6 +979,29 @@ def test_a_revision_is_a_whole_word(text: str, revises: bool) -> None:
     assert bool(listen_ahead.REVISION.search(text)) is revises
 
 
+@pytest.mark.parametrize("target", ["input", "label"])
+def test_draft_cannot_turn_a_checkbox_back_on(target: str) -> None:
+    """A click planned before a setting synced turned it back on after it was off."""
+    reply = ""
+
+    async def check(session: Session) -> None:
+        nonlocal reply
+        await session.page.set_content(
+            """<input id="analytics" type="checkbox" checked onchange="document.title='changed'">"""
+            '<label for="analytics">Analytics</label>'
+        )
+        x, y = await session.grid(target)
+        reply = f"click {x} {y} Analytics"
+        await session.draft("turn off analytics")
+        await session.page.locator("input").evaluate("box => box.checked = false")
+        reply = "done off"
+        await session.say_final("turn off analytics")
+        assert not await session.page.is_checked("input")
+        assert await session.page.title() == ""
+
+    run(check, lambda text: reply)
+
+
 def test_draft_is_dropped_when_its_row_moved() -> None:
     state: dict = {}
 

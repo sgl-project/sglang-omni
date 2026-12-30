@@ -73,6 +73,7 @@ PAGE_JS = (
     f"||e.name||''){ONE_WORD}.slice(0,30):'';const e=point?document.elementFromPoint(x,y):null;"
     "const c=e&&(e.closest('button,a,input,select,textarea,label,[role=button]')||e);"
     "const p=c&&c.tagName==='LABEL'&&c.control||e&&e.closest('button,input')||c;"
+    "const checked=p?.matches('input[type=checkbox]')?p.checked:null;"
     "const submits=!!p&&!!p.form&&p.matches('button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]');"
     "const a=document.activeElement;const typing=!!a&&(a.isContentEditable||a.matches('textarea,input')&&"
     "!a.matches('input[type=submit],input[type=button],input[type=reset],input[type=image],input[type=checkbox],input[type=radio]'));"
@@ -80,7 +81,7 @@ PAGE_JS = (
     "const row=r?(r.innerText||'').slice(0,200):'';"
     "const field=c&&c.matches('textarea,input')&&['text','search','email','tel','url','textarea'].includes(c.type)"
     "&&!c.disabled&&!c.readOnly?(c.getAttribute('aria-label')||c.placeholder||'').slice(0,100):'';"
-    "return {url:location.href,elem:point?d(c):'',focus:d(a),submits,typing,row,field}}"
+    "return {url:location.href,elem:point?d(c):'',focus:d(a),submits,typing,row,field,checked}}"
 )
 
 
@@ -109,6 +110,7 @@ class Draft:
     generation: int = 0
     queued: bool = False
     field: str = ""
+    checked: bool | None = None
     native_prefill: FramePrefill | None = None
     native_target: str | None = None
 
@@ -322,6 +324,7 @@ class ListenAhead:
             if draft.action:
                 state = await self.read_page(planner, draft.action)
                 draft.field = state["field"]
+                draft.checked = state["checked"]
                 draft.url, draft.elem, draft.row, draft.focus = (
                     state["url"],
                     state["elem"],
@@ -446,6 +449,7 @@ class ListenAhead:
             state["elem"] != draft.elem
             or state["row"] != draft.row
             or state["field"] != draft.field
+            or state["checked"] != draft.checked
         ):
             return "target changed"
         if state["submits"] or RISKY.search(state["elem"]):
