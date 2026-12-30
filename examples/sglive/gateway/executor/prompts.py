@@ -48,7 +48,8 @@ type_json JSON_STRING    replaces the focused field with one complete JSON strin
 append_json JSON_STRING  adds one complete decoded JSON string at the end, preserving all whitespace; never put JSON strings after plain append
 enter
 select X Y OPTION    for a dropdown; never click its options
-scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
+scroll DY            scroll at the pointer by DY pixels (positive down, negative up, for example scroll 500)
+scroll X Y DY        scroll a specific area at X Y by DY pixels without clicking first
 annotate KIND TEXT   only when asked to mark visible page text. Use highlight, circle (word), ring (passage) or arrow and copy the exact text. Add a short label after " | ", e.g. annotate arrow HTTP | protocol. Use annotate clear to remove all marks.
 tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; key Alt+ArrowLeft goes back a page, key Alt+ArrowRight forward, key F5 reloads; games such as 2048 are played with the arrow keys, never by clicking tiles
