@@ -2,6 +2,7 @@ package lang
 
 import (
 	_ "embed"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -33,12 +34,36 @@ var traditionalToSimplified = sync.OnceValue(func() *chineseConversion {
 	return newChineseConversion(traditionalSimplifiedCharacters, traditionalSimplifiedPhrases)
 })
 
+// simplifiedOnly and traditionalOnly are the characters the other script
+// does not have: the table gives each another character and not itself
+// (显 and 顯, but not 著 or 乾, which both scripts write).
+var (
+	simplifiedOnly  = sync.OnceValue(func() map[rune]bool { return charactersOnlyIn(simplifiedTraditionalCharacters) })
+	traditionalOnly = sync.OnceValue(func() map[rune]bool { return charactersOnlyIn(traditionalSimplifiedCharacters) })
+)
+
+func charactersOnlyIn(characterPairs string) map[rune]bool {
+	only := map[rune]bool{}
+	for line := range strings.Lines(characterPairs) {
+		source, targets, _ := strings.Cut(strings.TrimSpace(line), "\t")
+		if r := []rune(source); len(r) == 1 && !slices.Contains(strings.Fields(targets), source) {
+			only[r[0]] = true
+		}
+	}
+	return only
+}
+
 // RenderChineseScript renders Chinese text in the script the language tag
 // names. A tag without a Hans or Hant script leaves the text unchanged.
 func RenderChineseScript(text, languageTag string) string {
 	languageTag = strings.ToLower(strings.ReplaceAll(languageTag, "_", "-"))
 	switch {
 	case strings.Contains(languageTag, "hans"):
+		// Text with a Simplified character and no Traditional one is Simplified already, and a conversion takes
+		// the characters both scripts write for Traditional ones (显著 became 显着).
+		if strings.ContainsFunc(text, func(r rune) bool { return simplifiedOnly()[r] }) && !strings.ContainsFunc(text, func(r rune) bool { return traditionalOnly()[r] }) {
+			return text
+		}
 		return renderChineseConversion(text, "Traditional-Simplified", traditionalToSimplified())
 	case strings.Contains(languageTag, "hant"):
 		return renderChineseConversion(text, "Simplified-Traditional", simplifiedToTraditional())

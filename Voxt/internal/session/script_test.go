@@ -41,9 +41,11 @@ func TestDictationScript(t *testing.T) {
 	}
 	// Japanese said by a user whose main language is Chinese keeps its
 	// kanji: the speech model names the language, or the text has kana.
+	// Simplified text keeps the characters Traditional also has (乾, 著).
 	for _, c := range []struct {
 		name, heard, said string
 	}{
+		{"Simplified already", "乾县的旅游收入增长显著", ""},
 		{"Japanese by its kana", "東京駅で会いましょう", ""},
 		{"Japanese the model named", "東京駅", "ja"},
 		{"Japanese by name and kana", "資料を確認してください", "Japanese"},
