@@ -5,6 +5,105 @@ import VoxtDesign
 import UIKit
 #endif
 
+/// Shared layout geometry for the full-bleed 248 pt spring-plate keyboard.
+public enum FullPadLayout {
+    /// Aligns top controls, transcript left edge, and bottom Cancel with the
+    /// system Globe key center across iPhone portrait widths and landscape.
+    public static func horizontalInset(forWidth width: CGFloat) -> CGFloat {
+        guard width > 0 else { return 16 }
+        if width > 500 { return 20 }
+        return min(max((width * 0.096 - 20.0).rounded(), 16), 22)
+    }
+}
+
+/// Pure alpha stop model for the seamless silk-ribbon transcript mask.
+public struct FullPadMaskStop: Equatable, Sendable {
+    public let location: CGFloat
+    public let opacity: Double
+
+    public init(location: CGFloat, opacity: Double) {
+        self.location = location
+        self.opacity = opacity
+    }
+}
+
+/// Dynamic 7-stop cosine S-curve fades eliminating Mach-band cutoff lines
+/// where transcripts slide behind the top edge or the 148..174 pt wave ribbon.
+public enum FullPadLyricsMask {
+    public static func stops(hasTop: Bool, hasBottom: Bool) -> [FullPadMaskStop] {
+        if !hasTop && !hasBottom {
+            return [FullPadMaskStop(location: 0.0, opacity: 1.0)]
+        }
+        var result: [FullPadMaskStop] = []
+        if hasTop {
+            result.append(contentsOf: [
+                FullPadMaskStop(location: 0.00, opacity: 0.00),
+                FullPadMaskStop(location: 0.04, opacity: 0.06),
+                FullPadMaskStop(location: 0.08, opacity: 0.24),
+                FullPadMaskStop(location: 0.125, opacity: 0.54),
+                FullPadMaskStop(location: 0.17, opacity: 0.84),
+                FullPadMaskStop(location: 0.20, opacity: 0.97),
+                FullPadMaskStop(location: 0.23, opacity: 1.00),
+            ])
+        } else {
+            result.append(FullPadMaskStop(location: 0.00, opacity: 1.00))
+        }
+        if hasBottom {
+            result.append(contentsOf: [
+                FullPadMaskStop(location: 0.71, opacity: 1.00),
+                FullPadMaskStop(location: 0.75, opacity: 0.96),
+                FullPadMaskStop(location: 0.80, opacity: 0.82),
+                FullPadMaskStop(location: 0.85, opacity: 0.56),
+                FullPadMaskStop(location: 0.90, opacity: 0.28),
+                FullPadMaskStop(location: 0.95, opacity: 0.08),
+                FullPadMaskStop(location: 1.00, opacity: 0.00),
+            ])
+        } else {
+            result.append(FullPadMaskStop(location: 1.00, opacity: 1.00))
+        }
+        return result
+    }
+
+    public static func gradientStops(hasTop: Bool, hasBottom: Bool) -> [Gradient.Stop] {
+        stops(hasTop: hasTop, hasBottom: hasBottom).map {
+            Gradient.Stop(color: .black.opacity($0.opacity), location: $0.location)
+        }
+    }
+}
+
+private enum RecoveryDismissStyle {
+    case ignoredUp
+    case confirmedUp
+    case dismissedInPlace
+
+    var duration: TimeInterval {
+        switch self {
+        case .ignoredUp: return 0.22
+        case .confirmedUp, .dismissedInPlace: return 0.18
+        }
+    }
+
+    var offsetY: CGFloat {
+        switch self {
+        case .ignoredUp: return -10
+        case .confirmedUp: return -6
+        case .dismissedInPlace: return 0
+        }
+    }
+
+    var scale: CGFloat {
+        switch self {
+        case .ignoredUp, .dismissedInPlace: return 0.94
+        case .confirmedUp: return 0.96
+        }
+    }
+}
+
+private struct FullPadScrollEdgeState: Equatable {
+    var hasTop: Bool = false
+    var hasBottom: Bool = false
+}
+
 /// Full-bleed 248 pt pressable glass keyboard sharing ONE unified `VoxtSiriWave` ribbon
 /// language across streaming and non-streaming capture, Direction A inline mic switching,
 /// and live UI Lab toggling between `.tactile` (finalized press-down glass) and
@@ -35,6 +134,10 @@ struct KeyboardFullPadView: View {
     @State private var touchNorm = CGPoint(x: 0.5, y: 0.5)
     @State private var rippleOrigin: CGPoint = .zero
     @State private var rippleToken = 0
+    @State private var departingRecoveryText: String?
+    @State private var departingRecoveryAnimated = false
+    @State private var departingRecoveryStyle: RecoveryDismissStyle = .ignoredUp
+    @State private var departingRecoveryToken = 0
 
     #if os(iOS)
     init(
@@ -74,6 +177,19 @@ struct KeyboardFullPadView: View {
 
     private var glassStyle: UILabKeyboardGlassStyle {
         model.uiLab.glassStyle
+    }
+
+    private var horizontalInset: CGFloat {
+        FullPadLayout.horizontalInset(forWidth: padSize.width)
+    }
+
+    private var hasIdleTransientNotice: Bool {
+        model.showPausedWhileClosedPill
+            || currentIdleWarning != nil
+            || model.learnedDictionaryTerm != nil
+            || model.dictionarySuggestion != nil
+            || model.recoveryText != nil
+            || model.compileNeededModel != nil
     }
 
     private var isRecording: Bool {
@@ -155,6 +271,9 @@ struct KeyboardFullPadView: View {
                                 rippleToken &+= 1
                             }
                             if model.stage == nil {
+                                if let recovered = model.recoveryText {
+                                    triggerDepartingRecovery(recovered, style: .ignoredUp)
+                                }
                                 wasLatchedOnTouchDown = false
                                 model.press()
                             } else {
@@ -183,15 +302,15 @@ struct KeyboardFullPadView: View {
                 if !isActive {
                     topBar
                         .padding(.top, 12)
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, horizontalInset)
                         .transition(.opacity)
                 }
 
                 openVoiceStage
 
                 bottomDock
-                    .padding(.top, 196)
-                    .padding(.horizontal, 16)
+                    .padding(.top, 202)
+                    .padding(.horizontal, horizontalInset)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .scaleEffect(stageScale)
@@ -321,25 +440,30 @@ struct KeyboardFullPadView: View {
         let showLyrics = (isRecording && model.supportsRealtimeLiveCaptions)
             || (isProcessing && model.hadLiveTranscriptInCurrentTake)
         let isNonStreamingRecording = isRecording && !model.supportsRealtimeLiveCaptions
-        let waveTop: CGFloat = isNonStreamingRecording ? 46 : 128
-        let waveHeight: CGFloat = isNonStreamingRecording ? 108 : 34
-        let hintTop: CGFloat = isNonStreamingRecording ? 164 : 170
+        let waveTop: CGFloat = isNonStreamingRecording ? 46 : 148
+        let waveHeight: CGFloat = isNonStreamingRecording ? 108 : 26
+        let hintTop: CGFloat = isNonStreamingRecording ? 164 : 178
         let hintHeight: CGFloat = isNonStreamingRecording ? 18 : 16
 
         return ZStack(alignment: .top) {
             if !isActive {
+                idleTransientNotice
+                    .padding(.top, 78)
+                    .padding(.horizontal, horizontalInset)
+
                 Text(K("Tap anywhere to speak"))
                     .font(.system(size: 14.5, weight: .medium))
                     .foregroundStyle(theme.colors.textSecondary.color)
                     .frame(maxWidth: .infinity)
                     .frame(height: 24)
-                    .padding(.top, 112)
+                    .padding(.top, hasIdleTransientNotice ? 126 : 112)
                     .allowsHitTesting(false)
                     .transition(.opacity)
-
-                idleTransientNotice
-                    .padding(.top, 152)
-                    .padding(.horizontal, 16)
+                    .animation(
+                        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.88),
+                        value: hasIdleTransientNotice
+                    )
+                    .accessibilityIdentifier("keyboard.idleHint")
             }
 
             if showLyrics {
@@ -356,9 +480,9 @@ struct KeyboardFullPadView: View {
                         model.finish()
                     }
                 )
-                .frame(height: 108)
-                .padding(.top, 10)
-                .padding(.horizontal, 20)
+                .frame(height: 184)
+                .padding(.top, 0)
+                .padding(.horizontal, horizontalInset)
                 .transition(.opacity)
                 .accessibilityIdentifier("keyboard.liveTranscript")
             } else if isNonStreamingRecording && model.noisyEnvironmentNudge {
@@ -419,10 +543,21 @@ struct KeyboardFullPadView: View {
                 ProgressView()
                     .tint(theme.colors.textSecondary.color)
                     .frame(maxWidth: .infinity)
-                    .frame(height: showLyrics ? 34 : 108)
-                    .padding(.top, showLyrics ? 136 : 62)
+                    .frame(height: showLyrics ? 26 : 108)
+                    .padding(.top, showLyrics ? 148 : 62)
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("keyboard.processingSpinner")
+            }
+
+            if let ghostText = departingRecoveryText {
+                recoveryStripCapsule(ghostText, interactive: false)
+                    .padding(.top, 78)
+                    .padding(.horizontal, horizontalInset)
+                    .offset(y: (departingRecoveryAnimated && !reduceMotion) ? departingRecoveryStyle.offsetY : 0)
+                    .scaleEffect((departingRecoveryAnimated && !reduceMotion) ? departingRecoveryStyle.scale : 1.0)
+                    .opacity(departingRecoveryAnimated ? 0.0 : 1.0)
+                    .allowsHitTesting(false)
+                    .zIndex(14)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -506,37 +641,7 @@ struct KeyboardFullPadView: View {
                 .accessibilityLabel(K("Dismiss"))
             }
         } else if let recovered = model.recoveryText {
-            HStack(spacing: 6) {
-                Button {
-                    VoxtHaptics.lightImpact()
-                    model.insertRecovery()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "text.insert")
-                            .font(.system(size: 11.5, weight: .semibold))
-                        Text(K("Insert"))
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(KeyboardView.compactRecoveryPreview(recovered))
-                            .font(.system(size: 12, weight: .regular))
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    .foregroundStyle(theme.colors.textPrimary.color)
-                }
-                .buttonStyle(.plain)
-                Button {
-                    VoxtHaptics.lightImpact()
-                    model.dismissRecovery()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(theme.colors.textMuted.color)
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(K("Dismiss"))
-            }
+            recoveryStripCapsule(recovered, interactive: true)
         } else if let compileModel = model.compileNeededModel {
             Button {
                 VoxtHaptics.lightImpact()
@@ -547,6 +652,82 @@ struct KeyboardFullPadView: View {
                     .foregroundStyle(theme.colors.textPrimary.color)
             }
             .buttonStyle(.plain)
+        }
+    }
+
+    private func recoveryStripCapsule(_ recovered: String, interactive: Bool) -> some View {
+        let maxStripWidth = min(340, max(200, padSize.width - horizontalInset * 2))
+        return HStack(spacing: 8) {
+            Button {
+                guard interactive else { return }
+                VoxtHaptics.lightImpact()
+                triggerDepartingRecovery(recovered, style: .confirmedUp)
+                model.insertRecovery()
+            } label: {
+                HStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(K("Insert Last"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .fixedSize()
+                    }
+                    .foregroundStyle(theme.colors.textPrimary.color)
+
+                    Text(KeyboardView.compactRecoveryPreview(recovered, maxChars: 24))
+                        .font(.system(size: 12.5, weight: .regular))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .frame(height: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(interactive ? "keyboard.recovery.insert" : "keyboard.recovery.ghostInsert")
+
+            Button {
+                guard interactive else { return }
+                VoxtHaptics.lightImpact()
+                triggerDepartingRecovery(recovered, style: .dismissedInPlace)
+                model.dismissRecovery()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(theme.colors.textMuted.color)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(K("Dismiss"))
+            .accessibilityIdentifier(interactive ? "keyboard.recovery.dismiss" : "keyboard.recovery.ghostDismiss")
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .frame(height: 32)
+        .frame(maxWidth: maxStripWidth)
+        .modifier(FullPadGlassModifier(style: glassStyle, pressAmount: interactive ? pressAmount : 0))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(interactive ? "keyboard.recovery.strip" : "keyboard.recovery.ghost")
+    }
+
+    private func triggerDepartingRecovery(_ text: String, style: RecoveryDismissStyle) {
+        departingRecoveryToken &+= 1
+        let token = departingRecoveryToken
+        departingRecoveryText = text
+        departingRecoveryStyle = style
+        departingRecoveryAnimated = false
+        Task { @MainActor in
+            await Task.yield()
+            guard departingRecoveryToken == token else { return }
+            let duration = reduceMotion ? 0.16 : style.duration
+            withAnimation(.easeOut(duration: duration)) {
+                departingRecoveryAnimated = true
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard departingRecoveryToken == token else { return }
+            departingRecoveryText = nil
+            departingRecoveryAnimated = false
         }
     }
 
@@ -1187,8 +1368,9 @@ private struct KeyboardFullPadLyricsView: View {
     @Environment(\.voxtTheme) private var theme
     @State private var text: String
     @State private var contentHeight: CGFloat = 0
-    @State private var viewportHeight: CGFloat = 108
+    @State private var viewportHeight: CGFloat = 184
     @State private var userInteracting = false
+    @State private var scrollEdges = FullPadScrollEdgeState()
 
     init(
         model: KeyboardModel,
@@ -1213,6 +1395,18 @@ private struct KeyboardFullPadLyricsView: View {
     var body: some View {
         let ink = theme.colors.textPrimary.color.opacity(dimmed ? 0.50 : 1.0)
         let isOverflowing = contentHeight > viewportHeight + 2
+        let hasTopFade: Bool = {
+            if #available(iOS 18.0, macOS 15.0, *) {
+                return scrollEdges.hasTop
+            }
+            return isOverflowing
+        }()
+        let hasBottomFade: Bool = {
+            if #available(iOS 18.0, macOS 15.0, *) {
+                return scrollEdges.hasBottom
+            }
+            return isOverflowing && isScrolledBack
+        }()
 
         Group {
             if !text.isEmpty {
@@ -1220,13 +1414,13 @@ private struct KeyboardFullPadLyricsView: View {
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 0) {
                             Text(text)
-                                .font(.system(size: 17, weight: .medium))
+                                .font(.system(size: 16.5, weight: .regular))
                                 .foregroundStyle(ink)
-                                .lineSpacing(5)
+                                .lineSpacing(6)
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.top, 22)
-                                .padding(.bottom, 4)
+                                .padding(.top, 14)
+                                .padding(.bottom, 46)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
                                     contentHeight = newHeight
                                 }
@@ -1244,6 +1438,7 @@ private struct KeyboardFullPadLyricsView: View {
                         }
                     }
                     .defaultScrollAnchor(.bottom)
+                    .modifier(FullPadScrollEdgeObserver(scrollEdges: $scrollEdges))
                     .voxtDisableScrollEdgeEffects()
                     .clipped()
                     .simultaneousGesture(
@@ -1262,22 +1457,14 @@ private struct KeyboardFullPadLyricsView: View {
                             }
                     )
                     .mask {
-                        if isOverflowing {
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .clear, location: 0.0),
-                                    .init(color: .clear, location: 0.08),
-                                    .init(color: .black.opacity(0.32), location: 0.24),
-                                    .init(color: .black, location: 0.42),
-                                    .init(color: .black, location: 0.94),
-                                    .init(color: .clear, location: 1.0),
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        } else {
-                            Color.black
-                        }
+                        LinearGradient(
+                            stops: FullPadLyricsMask.gradientStops(
+                                hasTop: hasTopFade,
+                                hasBottom: hasBottomFade
+                            ),
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     }
                     .onChange(of: text) { _, _ in
                         guard isOverflowing, !isScrolledBack, !userInteracting else { return }
@@ -1335,6 +1522,27 @@ private struct FullPadContactRipple: View {
                     expanded = true
                 }
             }
+    }
+}
+
+private struct FullPadScrollEdgeObserver: ViewModifier {
+    @Binding var scrollEdges: FullPadScrollEdgeState
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            content.onScrollGeometryChange(for: FullPadScrollEdgeState.self) { geo in
+                let hasTop = (geo.contentOffset.y + geo.contentInsets.top) > 2
+                let hasBottom = (geo.contentOffset.y + geo.containerSize.height)
+                    < (geo.contentSize.height - geo.contentInsets.bottom - 2)
+                return FullPadScrollEdgeState(hasTop: hasTop, hasBottom: hasBottom)
+            } action: { _, next in
+                if next != scrollEdges {
+                    scrollEdges = next
+                }
+            }
+        } else {
+            content
+        }
     }
 }
 

@@ -14,6 +14,7 @@
 "History" = "इतिहास";
 "Hold to speak, or tap to keep going" = "बोलने के लिए दबाए रखें, या जारी रखने के लिए टैप करें";
 "Insert" = "डालें";
+"Insert Last" = "पिछला डालें";
 "Keep recording" = "रिकॉर्डिंग जारी रखें";
 "Mic closes after %d min idle. Tap to open Voxt" = "%d मिनट निष्क्रिय रहने पर माइक बंद हो गया। Voxt खोलने के लिए टैप करें";
 "Mic closes after each take. Tap to open Voxt" = "हर रिकॉर्डिंग के बाद माइक बंद हो जाता है। Voxt खोलने के लिए टैप करें";
@@ -60,3 +61,6 @@
 "Tap anywhere to speak" = "बोलने के लिए कहीं भी टैप करें";
 "Tap anywhere to finish" = "समाप्त करने के लिए कहीं भी टैप करें";
 "Back to bottom" = "नीचे लौटें";
+"Connection dropped. Tap Retry." = "कनेक्शन बीच में टूट गया। पुनः प्रयास करें।";
+"Couldn't reach server. Tap Retry." = "सर्वर से जुड़ नहीं सके। पुनः प्रयास करें।";
+"Request timed out. Tap Retry." = "समय समाप्त हो गया। पुनः प्रयास करें।";

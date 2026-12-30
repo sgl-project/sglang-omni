@@ -14,6 +14,7 @@
 "History" = "История";
 "Hold to speak, or tap to keep going" = "Удерживайте, чтобы говорить, или нажмите для записи";
 "Insert" = "Вставить";
+"Insert Last" = "Вставить прошлое";
 "Keep recording" = "Продолжать запись";
 "Mic closes after %d min idle. Tap to open Voxt" = "Микрофон выключается через %d мин простоя. Нажмите, чтобы открыть Voxt";
 "Mic closes after each take. Tap to open Voxt" = "Микрофон выключается после каждой записи. Нажмите, чтобы открыть Voxt";
@@ -60,3 +61,6 @@
 "Tap anywhere to speak" = "Нажмите в любом месте, чтобы говорить";
 "Tap anywhere to finish" = "Нажмите в любом месте для завершения";
 "Back to bottom" = "Вниз";
+"Connection dropped. Tap Retry." = "Соединение прервалось. Нажмите Повторить.";
+"Couldn't reach server. Tap Retry." = "Сервер недоступен. Нажмите Повторить.";
+"Request timed out. Tap Retry." = "Время ожидания истекло. Нажмите Повторить.";

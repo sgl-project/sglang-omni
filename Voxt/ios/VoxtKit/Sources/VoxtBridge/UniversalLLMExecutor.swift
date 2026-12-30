@@ -104,6 +104,26 @@ public enum TransientHTTPRetry {
         }
         return false
     }
+
+    private static let retryableStreamErrorMarkers: [String] = [
+        "peer closed connection",
+        "incomplete chunked read",
+        "connection reset",
+        "broken pipe",
+        "unexpected eof",
+        "connection aborted",
+        "temporarily unavailable",
+        "bad gateway",
+        "gateway timeout",
+        "overloaded",
+    ]
+
+    /// True when an SSE error event carries a transient upstream gateway/socket drop
+    /// (e.g., httpx `peer closed connection without sending complete message body`).
+    public static func isRetryableStreamErrorMessage(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return retryableStreamErrorMarkers.contains(where: { lower.contains($0) })
+    }
 }
 
 private struct HTTPStatusWithRetryAfter: Error {

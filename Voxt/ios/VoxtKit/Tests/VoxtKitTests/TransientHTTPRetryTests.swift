@@ -339,4 +339,15 @@ import Testing
         }
         #expect(StubURLProtocol.stats().count == 1)
     }
+
+    @Test func classifiesRetryableStreamErrorMessages() {
+        #expect(TransientHTTPRetry.isRetryableStreamErrorMessage("peer closed connection without sending complete message body (incomplete chunked read)"))
+        #expect(TransientHTTPRetry.isRetryableStreamErrorMessage("Connection reset by peer"))
+        #expect(TransientHTTPRetry.isRetryableStreamErrorMessage("unexpected EOF"))
+        #expect(TransientHTTPRetry.isRetryableStreamErrorMessage("upstream temporarily unavailable"))
+        #expect(TransientHTTPRetry.isRetryableStreamErrorMessage("502 Bad Gateway"))
+        #expect(!TransientHTTPRetry.isRetryableStreamErrorMessage("Incorrect API key provided"))
+        #expect(!TransientHTTPRetry.isRetryableStreamErrorMessage("insufficient_quota"))
+        #expect(!TransientHTTPRetry.isRetryableStreamErrorMessage("invalid audio format"))
+    }
 }

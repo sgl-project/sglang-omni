@@ -14,6 +14,7 @@
 "History" = "Historique";
 "Hold to speak, or tap to keep going" = "Maintenez pour parler, ou touchez pour continuer";
 "Insert" = "Insérer";
+"Insert Last" = "Insérer le dernier";
 "Keep recording" = "Continuer l’enregistrement";
 "Mic closes after %d min idle. Tap to open Voxt" = "Le micro se ferme après %d min d’inactivité. Touchez pour ouvrir Voxt";
 "Mic closes after each take. Tap to open Voxt" = "Le micro se ferme après chaque prise. Touchez pour ouvrir Voxt";
@@ -60,3 +61,6 @@
 "Tap anywhere to speak" = "Touchez n’importe où pour parler";
 "Tap anywhere to finish" = "Touchez n’importe où pour terminer";
 "Back to bottom" = "Retour en bas";
+"Connection dropped. Tap Retry." = "Connexion interrompue. Touchez Réessayer.";
+"Couldn't reach server. Tap Retry." = "Serveur inaccessible. Touchez Réessayer.";
+"Request timed out. Tap Retry." = "Délai dépassé. Touchez Réessayer.";

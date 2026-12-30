@@ -96,7 +96,7 @@ struct KeyboardAuditHostView: View {
             onLevel(0.42)
             if emitPartials {
                 if longPartials {
-                    partialHandler?("这是一段用来测试长句溢出滚动、向上回看历史记录、回到底部按钮以及顶部渐进淡出遮罩的完整测试语音。我们需要确认手指上下滑动时不会误触发结束，点击回到底部后提示会恢复，再轻点文字区域可以立刻结束并插入结果。再补一句确保总高度一定超过一百零八点，触发真正的滚动容器溢出状态。")
+                    partialHandler?("这是一段用来测试长句溢出滚动、向上回看历史记录、回到底部按钮以及顶部和底部余弦 S 曲线渐进融化遮罩的完整测试语音。我们需要确认手指上下滑动时不会误触发结束，点击回到底部后提示会恢复，再轻点文字区域可以立刻结束并插入结果。再补两句确保总高度稳定超过一百八十四点，即使在六点九寸大屏手机上也一定会触发真正的滚动容器溢出状态，让上下两端都能看到丝带融化过渡。")
                 } else {
                     partialHandler?("这是一段在真实模拟器里验证点击开始和点击结束的测试语音。")
                 }
@@ -217,6 +217,12 @@ struct KeyboardAuditHostView: View {
             let channel = DictationChannel(directory: tempDir, name: "dev.voxt.audit.\(UUID().uuidString)")
             try? channel.setLanguage("zh-Hans")
             try? channel.setUILabConfig(UILabConfig(keyboardRecordingUX: ux, glassStyle: glass))
+            if scene == "interactive-fullPad-recovery" {
+                channel.savePendingInKeyboardResult(PendingInKeyboardResult(
+                    text: "那就要看你觉得这个事情应该怎么安排了。",
+                    documentID: nil
+                ))
+            }
             try? channel.publish(DictationState(
                 phase: .ready,
                 result: "",
@@ -264,6 +270,13 @@ struct KeyboardAuditHostView: View {
             switch suffix {
             case "idle-dark", "idle-light":
                 km.configureForVisualAudit(uiLab: cfg, status: .ready, stage: nil)
+            case "recovery-dark", "recovery-light":
+                km.configureForVisualAudit(
+                    uiLab: cfg,
+                    status: .ready,
+                    stage: nil,
+                    recoveryText: "那就要看你觉得这个事情应该怎么安排了。如果今晚先发出内测版，明天早上收集完反馈再决定要不要推给外部测试组。"
+                )
             case "recording-long-dark", "recording-long-light":
                 km.configureForVisualAudit(
                     uiLab: cfg,

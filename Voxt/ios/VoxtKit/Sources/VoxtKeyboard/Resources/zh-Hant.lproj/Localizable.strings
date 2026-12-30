@@ -14,6 +14,7 @@
 "History" = "歷史";
 "Hold to speak, or tap to keep going" = "按住說話，或點一下持續錄音";
 "Insert" = "插入";
+"Insert Last" = "插入上次";
 "Keep recording" = "收起時繼續錄音";
 "Mic closes after %d min idle. Tap to open Voxt" = "閒置 %d 分鐘已自動關麥，點此打開 Voxt 繼續";
 "Mic closes after each take. Tap to open Voxt" = "說完後已自動關麥，點此打開 Voxt 繼續";
@@ -60,3 +61,6 @@
 "Tap anywhere to speak" = "按任意處說話";
 "Tap anywhere to finish" = "輕點任意處結束";
 "Back to bottom" = "回到底部";
+"Connection dropped. Tap Retry." = "網路中途斷開，請點重試";
+"Couldn't reach server. Tap Retry." = "暫時連不上伺服器，請點重試";
+"Request timed out. Tap Retry." = "請求逾時，請點重試";

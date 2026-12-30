@@ -2611,6 +2611,18 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                         return try await executeStreamAttempt(freshSession)
                     }
                     throw err
+                } catch let err as OpenAITranscriptionSSEParser.StreamError where !deltaFlag.get() {
+                    if TransientHTTPRetry.isRetryableStreamErrorMessage(err.message),
+                       let delayNs = TransientHTTPRetry.delayNanoseconds(attempt: 1, retryAfterHeader: nil) {
+                        try await Task.sleep(nanoseconds: delayNs)
+                        let freshCfg = URLSessionConfiguration.ephemeral
+                        freshCfg.waitsForConnectivity = false
+                        freshCfg.timeoutIntervalForRequest = first.timeoutInterval
+                        let freshSession = URLSession(configuration: freshCfg)
+                        defer { freshSession.finishTasksAndInvalidate() }
+                        return try await executeStreamAttempt(freshSession)
+                    }
+                    throw err
                 }
             }
 

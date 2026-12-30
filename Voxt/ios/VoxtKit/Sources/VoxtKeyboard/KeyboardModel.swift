@@ -154,7 +154,12 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var isRepolishing = false
     /// Delay before offering the slow-polish "Use raw text" escape hatch.
     public var slowPolishDelay: Duration = .milliseconds(2500)
+    /// Injectable clock so race-condition cooldown tests advance deterministically.
+    public var currentDate: () -> Date = Date.init
+    private static let undoPostSkipCooldown: TimeInterval = 0.85
     private var slowPolishTimer: Task<Void, Never>?
+    private var lastSlowPolishSkipDismissedAt: Date?
+    private var undoArmedAfter: Date?
 
     /// True while processing can be interrupted to insert the raw ASR transcript immediately.
     public var canUseRawNow: Bool {
@@ -642,6 +647,8 @@ public final class KeyboardModel: ObservableObject {
         awaitingRepolishResult = false
         hadLiveTranscriptInCurrentTake = false
         resetSlowPolishSkip()
+        undoArmedAfter = nil
+        lastSlowPolishSkipDismissedAt = nil
         inKeyboardError = nil
         noisyEnvironmentNudge = false
         updateProbeTask?.cancel()
@@ -868,8 +875,9 @@ public final class KeyboardModel: ObservableObject {
                         self.show(.ready)
                     }
                 case .failure(let error):
-                    let message = error.localizedDescription.isEmpty ? "Transcription failed." : error.localizedDescription
-                    self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.finish_error", detail: message)
+                    let rawMessage = error.localizedDescription.isEmpty ? "Transcription failed." : error.localizedDescription
+                    let message = Self.friendlyFailureMessage(for: rawMessage, language: self.language)
+                    self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.finish_error", detail: rawMessage)
                     self.syncRetryableInKeyboardTake(now: Date())
                     if self.retryableInKeyboardTake == nil,
                        let fallbackPCM = self.inKeyboardBackend?.snapshotCapturedPCM(),
@@ -1004,7 +1012,8 @@ public final class KeyboardModel: ObservableObject {
                         self.show(.ready)
                     }
                 case .failure(let error):
-                    let message = error.localizedDescription.isEmpty ? "Transcription failed." : error.localizedDescription
+                    let rawMessage = error.localizedDescription.isEmpty ? "Transcription failed." : error.localizedDescription
+                    let message = Self.friendlyFailureMessage(for: rawMessage, language: self.language)
                     let updated = RetryableInKeyboardTake(
                         id: take.id,
                         feature: take.feature,
@@ -1025,8 +1034,9 @@ public final class KeyboardModel: ObservableObject {
                 inKeyboardProcessing = false
                 retryableInKeyboardTake = take
                 saved = take.id
-                inKeyboardError = take.errorMessage
-                show(.failed(take.errorMessage))
+                let friendly = Self.friendlyFailureMessage(for: take.errorMessage, language: language)
+                inKeyboardError = friendly
+                show(.failed(friendly))
             }
             return
         }
@@ -1265,6 +1275,7 @@ public final class KeyboardModel: ObservableObject {
             }
             return
         }
+        guard case .processing = status else { return }
         send(.useRaw)
     }
 
@@ -1347,8 +1358,47 @@ public final class KeyboardModel: ObservableObject {
         slowPolishTimer?.cancel()
         slowPolishTimer = nil
         if showSlowPolishSkip {
+            lastSlowPolishSkipDismissedAt = currentDate()
             showSlowPolishSkip = false
         }
+    }
+
+    /// Maps raw transport/proxy exceptions into concise localized copy for the
+    /// keyboard surface while diagnostics keep the verbatim upstream string.
+    public static func friendlyFailureMessage(for raw: String, language: String) -> String {
+        let lower = raw.lowercased()
+        let droppedMarkers = [
+            "peer closed connection",
+            "incomplete chunked read",
+            "connection reset",
+            "broken pipe",
+            "unexpected eof",
+            "network connection was lost",
+            "connection aborted",
+        ]
+        if droppedMarkers.contains(where: { lower.contains($0) }) {
+            return K("Connection dropped. Tap Retry.", language: language)
+        }
+        let unreachableMarkers = [
+            "cannot connect to host",
+            "could not connect to the server",
+            "connection refused",
+        ]
+        if unreachableMarkers.contains(where: { lower.contains($0) }) {
+            return K("Couldn't reach server. Tap Retry.", language: language)
+        }
+        let timeoutMarkers = [
+            "the request timed out",
+            "request timed out",
+            "etimedout",
+            "socket timeout",
+            "gateway timeout",
+            "deadline exceeded",
+        ]
+        if timeoutMarkers.contains(where: { lower.contains($0) }) {
+            return K("Request timed out. Tap Retry.", language: language)
+        }
+        return raw
     }
 
     /// Opens the Voxt app when no session is alive; otherwise refreshes state
@@ -1390,6 +1440,7 @@ public final class KeyboardModel: ObservableObject {
             preferRouteAWhileHostAlive = true
         }
         insertion = nil
+        undoArmedAfter = nil
         clearPersistedRecovery(acknowledgeHost: true)
         retryableInKeyboardTake = nil
         channel.clearRetryableInKeyboardTake()
@@ -1599,10 +1650,11 @@ public final class KeyboardModel: ObservableObject {
                 }
             case .failure(let error):
                 let rescued = self.channel?.rescueInterruptedRecordingToPendingHistory(now: Date(), forceEvenIfFresh: true) ?? false
-                let message = error.localizedDescription.isEmpty ? "Transcription failed." : error.localizedDescription
+                let rawMessage = error.localizedDescription.isEmpty ? "Transcription failed." : error.localizedDescription
+                let message = Self.friendlyFailureMessage(for: rawMessage, language: self.language)
                 self.channel?.appendKeyboardDiagnostic(
                     event: "kb.webkit.interrupted_failed",
-                    detail: "rescued=\(rescued) err=\(message)"
+                    detail: "rescued=\(rescued) err=\(rawMessage)"
                 )
                 self.note = Self.dismissSavedToHistoryNote(language: self.language)
                 self.inKeyboardError = message
@@ -1639,6 +1691,7 @@ public final class KeyboardModel: ObservableObject {
         initialSpoolPCM: Data = Data()
     ) -> Bool {
         insertion = nil
+        undoArmedAfter = nil
         clearPersistedRecovery(acknowledgeHost: true)
         retryableInKeyboardTake = nil
         channel?.clearRetryableInKeyboardTake()
@@ -1916,6 +1969,10 @@ public final class KeyboardModel: ObservableObject {
     /// Rechecks the caret because the host may not report a change.
     /// Restores replaced text, but the keyboard cannot reselect it.
     public func undo() {
+        if let armedAfter = undoArmedAfter, currentDate() < armedAfter {
+            return
+        }
+        undoArmedAfter = nil
         guard let insertion else { return }
         self.insertion = nil
         pendingUndoCandidate = nil
@@ -1945,6 +2002,7 @@ public final class KeyboardModel: ObservableObject {
         let post = Field(input)
         if post.id == now.id, Self.answerAtCaret(readBack: post.before, answer: text), post.selected?.isEmpty != false {
             insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: post)
+            armUndoCooldownIfSkipRecentlyShown()
             pendingUndoCandidate = nil
             if acknowledgeOnSuccess {
                 clearPersistedRecovery(acknowledgeHost: true)
@@ -1976,6 +2034,7 @@ public final class KeyboardModel: ObservableObject {
             let settled = Field(self.input)
             if settled.id == now.id, Self.answerAtCaret(readBack: settled.before, answer: text), settled.selected?.isEmpty != false {
                 self.insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: settled)
+                self.armUndoCooldownIfSkipRecentlyShown()
                 self.pendingUndoCandidate = nil
                 if acknowledgeOnSuccess {
                     self.clearPersistedRecovery(acknowledgeHost: true)
@@ -1990,6 +2049,7 @@ public final class KeyboardModel: ObservableObject {
                 let retried = Field(self.input)
                 if retried.id == now.id, Self.answerAtCaret(readBack: retried.before, answer: text), retried.selected?.isEmpty != false {
                     self.insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: retried)
+                    self.armUndoCooldownIfSkipRecentlyShown()
                     self.pendingUndoCandidate = nil
                     if acknowledgeOnSuccess {
                         self.clearPersistedRecovery(acknowledgeHost: true)
@@ -2006,6 +2066,17 @@ public final class KeyboardModel: ObservableObject {
                 self.channel?.appendKeyboardDiagnostic(event: "kb.insert.recovery", detail: "not_on_screen_or_not_ready")
                 self.persistRecovery(text, documentID: now.id?.uuidString, note: nil)
             }
+        }
+    }
+
+    private func armUndoCooldownIfSkipRecentlyShown() {
+        let now = currentDate()
+        if let dismissedAt = lastSlowPolishSkipDismissedAt,
+           now.timeIntervalSince(dismissedAt) < 1.5 {
+            undoArmedAfter = now.addingTimeInterval(Self.undoPostSkipCooldown)
+            lastSlowPolishSkipDismissedAt = nil
+        } else {
+            undoArmedAfter = nil
         }
     }
 
@@ -2332,6 +2403,7 @@ public final class KeyboardModel: ObservableObject {
         hadLiveTranscript: Bool = false,
         showPausedWhileClosed: Bool = false,
         canUndo: Bool = false,
+        recoveryText: String? = nil,
         startedAt: Date? = nil
     ) {
         self.isVisualAuditLocked = true
@@ -2345,6 +2417,7 @@ public final class KeyboardModel: ObservableObject {
         self.hadLiveTranscriptInCurrentTake = hadLiveTranscript
         self.showPausedWhileClosedPill = showPausedWhileClosed
         self.canUndo = canUndo
+        self.recoveryText = recoveryText
         self.startedAt = startedAt
     }
     #endif

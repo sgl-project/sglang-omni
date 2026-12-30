@@ -176,8 +176,10 @@ final class VoxtUITests: XCTestCase {
         let fullPadScenes = [
             "fullpad-tactile-idle-dark",
             "fullpad-tactile-recording-long-dark",
+            "fullpad-tactile-recovery-dark",
             "fullpad-tactile-idle-light",
             "fullpad-tactile-recording-long-light",
+            "fullpad-tactile-recovery-light",
             "fullpad-liquid-idle-dark",
             "fullpad-liquid-recording-long-dark",
         ]
@@ -196,8 +198,25 @@ final class VoxtUITests: XCTestCase {
                 let finishHint = kbApp.staticTexts["keyboard.finishHint"].firstMatch
                 XCTAssertTrue(finishHint.waitForExistence(timeout: 2.0), "\(scene) missing keyboard.finishHint while recording")
                 XCTAssertFalse(kbApp.buttons["keyboard.returnKey"].exists, "\(scene) return key must be hidden while recording")
+            } else if scene.contains("recovery-") {
+                let returnKey = kbApp.buttons["keyboard.returnKey"].firstMatch
+                let insertBtn = kbApp.buttons["keyboard.recovery.insert"].firstMatch
+                let dismissBtn = kbApp.buttons["keyboard.recovery.dismiss"].firstMatch
+                let idleHint = kbApp.staticTexts["keyboard.idleHint"].firstMatch
+                XCTAssertTrue(returnKey.waitForExistence(timeout: 2.0), "\(scene) return key must exist during recovery")
+                XCTAssertTrue(insertBtn.waitForExistence(timeout: 2.0), "\(scene) missing keyboard.recovery.insert")
+                XCTAssertTrue(dismissBtn.waitForExistence(timeout: 2.0), "\(scene) missing keyboard.recovery.dismiss")
+                XCTAssertTrue(idleHint.waitForExistence(timeout: 2.0), "\(scene) missing keyboard.idleHint")
+                XCTAssertLessThan(insertBtn.frame.maxY, idleHint.frame.minY, "\(scene) recovery strip must sit strictly ABOVE idle hint")
+                XCTAssertEqual(idleHint.frame.midX, slot.frame.midX, accuracy: 3.0, "\(scene) idleHint must stay horizontally centered")
+                XCTAssertFalse(insertBtn.frame.intersects(returnKey.frame), "\(scene) recovery strip must not overlap return key")
             } else {
-                XCTAssertTrue(kbApp.buttons["keyboard.returnKey"].waitForExistence(timeout: 2.0), "\(scene) return key must exist while idle")
+                let returnKey = kbApp.buttons["keyboard.returnKey"].firstMatch
+                let idleHint = kbApp.staticTexts["keyboard.idleHint"].firstMatch
+                XCTAssertTrue(returnKey.waitForExistence(timeout: 2.0), "\(scene) return key must exist while idle")
+                XCTAssertTrue(idleHint.waitForExistence(timeout: 2.0), "\(scene) missing keyboard.idleHint while idle")
+                XCTAssertEqual(idleHint.frame.midX, slot.frame.midX, accuracy: 3.0, "\(scene) idleHint must be horizontally centered")
+                XCTAssertEqual(idleHint.frame.midY, slot.frame.minY + 124.0, accuracy: 4.0, "\(scene) idleHint must anchor at 124 pt custom-area center")
             }
 
             let shot = kbApp.screenshot()
@@ -536,6 +555,49 @@ final class VoxtUITests: XCTestCase {
             center.tap()
             XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "done", timeout: 4.0), "slowFinish restarted take failed to finish")
             XCTAssertTrue(waitForLabel(kbApp, id: "audit.insertedCount", expected: "1", timeout: 2.0), "slowFinish expected insertedCount == 1")
+            kbApp.terminate()
+        }
+
+        // 8. Full-pad recovery strip pass: Insert Last + Undo, and tap-open-pad ignores strip & starts recording.
+        do {
+            // 8a. Tap Insert Last -> inserts recovery text without starting recording -> Undo reverts.
+            let kbApp = XCUIApplication()
+            kbApp.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            kbApp.launchEnvironment["VOXT_TEST_KEYBOARD_SCENE"] = "interactive-fullPad-recovery"
+            kbApp.launchEnvironment["VOXT_DISABLE_UPDATE_CHECK"] = "1"
+            kbApp.launch()
+
+            let insertBtn = kbApp.buttons["keyboard.recovery.insert"].firstMatch
+            XCTAssertTrue(insertBtn.waitForExistence(timeout: 6), "recovery pass 8a missing keyboard.recovery.insert")
+            insertBtn.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.docText", expected: "那就要看你觉得这个事情应该怎么安排了。", timeout: 2.0), "recovery insert did not insert text")
+            XCTAssertNotEqual(kbApp.staticTexts["audit.state"].label, "recording", "recovery insert must not start recording")
+            let undoBtn = kbApp.buttons["keyboard.undo"].firstMatch
+            XCTAssertTrue(undoBtn.waitForExistence(timeout: 2.0), "recovery insert must enable Undo pill")
+            undoBtn.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.docText", expected: "", timeout: 2.0), "undo after recovery insert did not clear docText")
+            kbApp.terminate()
+        }
+
+        do {
+            // 8b. Tap open pad below strip -> dismisses strip and starts recording immediately -> finish inserts new take.
+            let kbApp = XCUIApplication()
+            kbApp.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            kbApp.launchEnvironment["VOXT_TEST_KEYBOARD_SCENE"] = "interactive-fullPad-recovery"
+            kbApp.launchEnvironment["VOXT_DISABLE_UPDATE_CHECK"] = "1"
+            kbApp.launch()
+
+            let slot = kbApp.descendants(matching: .any)["audit.keyboardSlot"].firstMatch
+            XCTAssertTrue(slot.waitForExistence(timeout: 6), "recovery pass 8b missing audit.keyboardSlot")
+            let insertBtn = kbApp.buttons["keyboard.recovery.insert"].firstMatch
+            XCTAssertTrue(insertBtn.waitForExistence(timeout: 4), "recovery pass 8b missing keyboard.recovery.insert")
+            let openPad = slot.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+            openPad.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "tapping open pad during recovery failed to start recording")
+            XCTAssertFalse(insertBtn.exists, "recovery strip must dismiss when starting recording")
+            openPad.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "done", timeout: 3.0), "recovery pass 8b tap-to-finish failed")
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.insertedCount", expected: "1", timeout: 2.0), "recovery pass 8b expected insertedCount == 1")
             kbApp.terminate()
         }
     }

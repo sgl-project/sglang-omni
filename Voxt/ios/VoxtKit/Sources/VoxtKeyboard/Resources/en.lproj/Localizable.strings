@@ -14,6 +14,7 @@
 "History" = "History";
 "Hold to speak, or tap to keep going" = "Hold to speak, or tap to keep going";
 "Insert" = "Insert";
+"Insert Last" = "Insert Last";
 "Keep recording" = "Keep recording";
 "Mic closes after %d min idle. Tap to open Voxt" = "Mic closes after %d min idle. Tap to open Voxt";
 "Mic closes after each take. Tap to open Voxt" = "Mic closes after each take. Tap to open Voxt";
@@ -60,3 +61,6 @@
 "Tap anywhere to speak" = "Tap anywhere to speak";
 "Tap anywhere to finish" = "Tap anywhere to finish";
 "Back to bottom" = "Back to bottom";
+"Connection dropped. Tap Retry." = "Connection dropped. Tap Retry.";
+"Couldn't reach server. Tap Retry." = "Couldn't reach server. Tap Retry.";
+"Request timed out. Tap Retry." = "Request timed out. Tap Retry.";

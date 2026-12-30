@@ -14,6 +14,7 @@
 "History" = "履歴";
 "Hold to speak, or tap to keep going" = "長押しで話す、またはタップで続けて録音";
 "Insert" = "挿入";
+"Insert Last" = "前回を挿入";
 "Keep recording" = "閉じても録音を続ける";
 "Mic closes after %d min idle. Tap to open Voxt" = "%d 分間の無操作でマイクを閉じました。タップして Voxt を開く";
 "Mic closes after each take. Tap to open Voxt" = "発話後にマイクを自動で閉じます。タップして Voxt を開く";
@@ -60,3 +61,6 @@
 "Tap anywhere to speak" = "どこでもタップして話す";
 "Tap anywhere to finish" = "どこでもタップして終了";
 "Back to bottom" = "一番下へ戻る";
+"Connection dropped. Tap Retry." = "接続が途中で切れました。再試行してください";
+"Couldn't reach server. Tap Retry." = "サーバーに接続できません。再試行してください";
+"Request timed out. Tap Retry." = "タイムアウトしました。再試行してください";
