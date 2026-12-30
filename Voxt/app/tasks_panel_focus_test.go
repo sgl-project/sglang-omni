@@ -7,16 +7,26 @@ import (
 )
 
 func TestTaskPanelKeyboardWindow(t *testing.T) {
-	desktop := taskPanelWindowOptions(nil, false)
+	desktop := taskPanelWindowOptions(nil, false, false)
 	if desktop.Panel || desktop.NonActivating || !desktop.Hidden || !desktop.AlwaysOnTop {
 		t.Fatal("desktop task editor must activate on click and start hidden")
 	}
-	if desktop.Vibrancy != mygo.VibrancyNone {
-		t.Fatal("folded capsule must not get an opaque window-wide HUD backdrop")
-	}
-	fullscreen := taskPanelWindowOptions(nil, true)
+	fullscreen := taskPanelWindowOptions(nil, true, false)
 	if !fullscreen.Panel || fullscreen.NonActivating {
 		t.Fatal("full-screen fallback must accept keyboard input")
+	}
+}
+
+func TestTaskPanelCapsuleWindowMaterial(t *testing.T) {
+	for _, fullscreen := range []bool{false, true} {
+		folded := taskPanelWindowOptions(nil, fullscreen, false)
+		if folded.Vibrancy != mygo.VibrancyNone {
+			t.Errorf("folded capsule (fullscreen=%t) has window material %q, want none", fullscreen, folded.Vibrancy)
+		}
+		card := taskPanelWindowOptions(nil, fullscreen, true)
+		if card.Vibrancy != mygo.VibrancyHUD {
+			t.Errorf("open card (fullscreen=%t) has window material %q, want HUD", fullscreen, card.Vibrancy)
+		}
 	}
 }
 
