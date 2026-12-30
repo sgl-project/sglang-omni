@@ -1922,26 +1922,62 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         return URLSession(configuration: cfg)
     }()
 
-    /// Executes an idempotent POST with an automatic 1× fresh-socket retry on transient
-    /// mobile HTTP/2 keep-alive drops (`NSURLErrorNetworkConnectionLost` -1005) or
-    /// zombie half-open sockets that stall past the first-attempt timeout.
+    /// Executes an idempotent POST with bounded same-model fresh-socket retries on transient
+    /// mobile HTTP/2 keep-alive drops (`NSURLErrorNetworkConnectionLost` -1005), zombie
+    /// half-open sockets, and retryable HTTP 429 / 5xx (including incomplete chunked reads).
     nonisolated private static func performRequestWithRetry(
         _ request: URLRequest,
         firstAttemptTimeout: TimeInterval = 8,
         taskDelegate: (any URLSessionTaskDelegate)? = nil
     ) async throws -> (Data, URLResponse) {
-        var first = request
-        first.timeoutInterval = min(request.timeoutInterval, firstAttemptTimeout)
-        do {
-            return try await ephemeralSession.data(for: first, delegate: taskDelegate)
-        } catch let err as URLError where isTransientSocketError(err) {
-            let freshCfg = URLSessionConfiguration.ephemeral
-            freshCfg.waitsForConnectivity = false
-            freshCfg.timeoutIntervalForRequest = request.timeoutInterval
-            let freshSession = URLSession(configuration: freshCfg)
-            defer { freshSession.finishTasksAndInvalidate() }
-            return try await freshSession.data(for: request, delegate: taskDelegate)
+        let maxRetries = 2
+        for attempt in 0...maxRetries {
+            let isFirst = (attempt == 0)
+            let sessionToUse: URLSession
+            let ownsSession: Bool
+            var req = request
+            if isFirst {
+                sessionToUse = ephemeralSession
+                ownsSession = false
+                req.timeoutInterval = min(request.timeoutInterval, firstAttemptTimeout)
+            } else {
+                let freshCfg = URLSessionConfiguration.ephemeral
+                freshCfg.waitsForConnectivity = false
+                freshCfg.timeoutIntervalForRequest = request.timeoutInterval
+                sessionToUse = URLSession(configuration: freshCfg)
+                ownsSession = true
+            }
+            defer {
+                if ownsSession {
+                    sessionToUse.finishTasksAndInvalidate()
+                }
+            }
+            do {
+                let (data, response) = try await sessionToUse.data(for: req, delegate: taskDelegate)
+                if let http = response as? HTTPURLResponse,
+                   !(200..<300).contains(http.statusCode),
+                   attempt < maxRetries {
+                    let msg = String(data: data.prefix(4096), encoding: .utf8) ?? ""
+                    let detail = UniversalLLMExecutor.extractHTTPErrorDetail(from: msg)
+                    if TransientHTTPRetry.isRetryableHTTPStatus(http.statusCode, detail: detail),
+                       let delayNs = TransientHTTPRetry.delayNanoseconds(
+                           attempt: attempt + 1,
+                           retryAfterHeader: http.value(forHTTPHeaderField: "Retry-After")
+                       ) {
+                        try await Task.sleep(nanoseconds: delayNs)
+                        continue
+                    }
+                }
+                return (data, response)
+            } catch let err as URLError where isTransientSocketError(err) && attempt < maxRetries {
+                if attempt >= 1,
+                   let delayNs = TransientHTTPRetry.delayNanoseconds(attempt: attempt, retryAfterHeader: nil) {
+                    try await Task.sleep(nanoseconds: delayNs)
+                }
+                continue
+            }
         }
+        preconditionFailure("performRequestWithRetry loop must return or throw on final attempt")
     }
 
     nonisolated private static func isTransientSocketError(_ error: URLError) -> Bool {
@@ -2562,6 +2598,19 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     let freshSession = URLSession(configuration: freshCfg)
                     defer { freshSession.finishTasksAndInvalidate() }
                     return try await executeStreamAttempt(freshSession)
+                } catch let err as PipelineError where !deltaFlag.get() {
+                    if case .httpStatus(let code, let detail) = err,
+                       TransientHTTPRetry.isRetryableHTTPStatus(code, detail: detail),
+                       let delayNs = TransientHTTPRetry.delayNanoseconds(attempt: 1, retryAfterHeader: nil) {
+                        try await Task.sleep(nanoseconds: delayNs)
+                        let freshCfg = URLSessionConfiguration.ephemeral
+                        freshCfg.waitsForConnectivity = false
+                        freshCfg.timeoutIntervalForRequest = first.timeoutInterval
+                        let freshSession = URLSession(configuration: freshCfg)
+                        defer { freshSession.finishTasksAndInvalidate() }
+                        return try await executeStreamAttempt(freshSession)
+                    }
+                    throw err
                 }
             }
 

@@ -28,11 +28,7 @@ func BackupFile(ctx context.Context, src, dst string) (err error) {
 	if err = sqlite.Load(); err != nil {
 		return err
 	}
-	path, err := sqlite.LibraryPath()
-	if err != nil {
-		return err
-	}
-	sym, release, err := backupSymbols(path)
+	sym, release, err := openBackupSymbols()
 	if err != nil {
 		return err
 	}

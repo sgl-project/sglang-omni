@@ -1,5 +1,88 @@
 import Foundation
 
+/// Bounded same-model transient HTTP retry policy shared by `UniversalLLMExecutor` and
+/// `KeyboardDirectPipeline` (never switches providers or models).
+public enum TransientHTTPRetry {
+    public static let retryableServerStatuses: Set<Int> = [500, 502, 503, 504, 529]
+    private static let nonRetryableQuotaMarkers: [String] = [
+        "insufficient_quota",
+        "quota",
+        "billing",
+        "credit",
+        "balance",
+        "usage_limit",
+        "plan_type",
+    ]
+
+    public static func isRetryableHTTPStatus(_ status: Int, detail: String) -> Bool {
+        if retryableServerStatuses.contains(status) {
+            return true
+        }
+        if status == 429 {
+            let lower = detail.lowercased()
+            return !nonRetryableQuotaMarkers.contains(where: { lower.contains($0) })
+        }
+        return false
+    }
+
+    public static func parseRetryAfterSeconds(_ header: String?) -> TimeInterval? {
+        guard let raw = header?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let seconds = TimeInterval(raw),
+              seconds.isFinite,
+              seconds >= 0 else {
+            return nil
+        }
+        return seconds
+    }
+
+    public static func delayNanoseconds(
+        attempt: Int,
+        retryAfterHeader: String?,
+        maxAcceptedRetryAfter: TimeInterval = 8.0,
+        baseSeconds: TimeInterval = 0.45,
+        maxBackoffSeconds: TimeInterval = 2.0,
+        jitterFraction: Double = 0.25,
+        jitterValue: Double? = nil
+    ) -> UInt64? {
+        if let retryAfter = parseRetryAfterSeconds(retryAfterHeader) {
+            if retryAfter > maxAcceptedRetryAfter {
+                return nil
+            }
+            let clamped = max(0.1, retryAfter)
+            return UInt64((clamped * 1_000_000_000).rounded())
+        }
+        let exp = pow(2.0, Double(max(0, attempt - 1)))
+        let base = min(maxBackoffSeconds, baseSeconds * exp)
+        let j = max(0.0, min(1.0, jitterValue ?? Double.random(in: 0.0...1.0)))
+        let delaySeconds = base + base * jitterFraction * j
+        return UInt64((delaySeconds * 1_000_000_000).rounded())
+    }
+}
+
+private struct HTTPStatusWithRetryAfter: Error {
+    let status: Int
+    let detail: String
+    let retryAfter: String?
+
+    var publicError: UniversalLLMError {
+        .httpStatus(status, detail)
+    }
+}
+
+private final class AtomicBoolFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    func setTrue() {
+        lock.withLock { value = true }
+    }
+
+    func get() -> Bool {
+        lock.withLock { value }
+    }
+}
+
 public enum UniversalLLMError: Error, LocalizedError, Sendable {
     case badEndpoint
     case unsupportedWireAPI(String)
@@ -417,9 +500,17 @@ public struct UniversalLLMExecutor: Sendable {
     public static let shared = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
 
     public let tokenCache: OAuthRefreshTokenCache
+    private let retrySleep: @Sendable (UInt64) async throws -> Void
+    private static let maxTransientRetries = 2
 
-    public init(tokenCache: OAuthRefreshTokenCache = OAuthRefreshTokenCache()) {
+    public init(
+        tokenCache: OAuthRefreshTokenCache = OAuthRefreshTokenCache(),
+        retrySleep: (@Sendable (UInt64) async throws -> Void)? = nil
+    ) {
         self.tokenCache = tokenCache
+        self.retrySleep = retrySleep ?? { nanoseconds in
+            try await Task.sleep(nanoseconds: nanoseconds)
+        }
     }
 
     public func execute(
@@ -479,7 +570,8 @@ public struct UniversalLLMExecutor: Sendable {
         allowExtras: Bool,
         allowPrediction: Bool,
         allowReasoningEffort: Bool,
-        forceOAuthRefresh: Bool
+        forceOAuthRefresh: Bool,
+        transientAttempt: Int = 0
     ) async throws -> String {
         let useStream = plan.streamRequired || (onDelta != nil && plan.wireAPI != "anthropic_messages")
         let body = buildRequestBody(
@@ -509,12 +601,20 @@ public struct UniversalLLMExecutor: Sendable {
         )
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
+        let emittedAnyDelta = AtomicBoolFlag()
+        let wrappedOnDelta: (@Sendable (String) -> Void)? = onDelta.map { callback in
+            { text in
+                emittedAnyDelta.setTrue()
+                callback(text)
+            }
+        }
+
         do {
             if useStream {
                 return try await performStreaming(
                     request: req,
                     plan: plan,
-                    onDelta: onDelta,
+                    onDelta: wrappedOnDelta,
                     session: session,
                     taskDelegate: taskDelegate
                 )
@@ -526,8 +626,10 @@ public struct UniversalLLMExecutor: Sendable {
                     taskDelegate: taskDelegate
                 )
             }
-        } catch let err as UniversalLLMError {
-            if case .httpStatus(401, _) = err,
+        } catch let httpErr as HTTPStatusWithRetryAfter {
+            let status = httpErr.status
+            let detail = httpErr.detail
+            if status == 401,
                plan.auth.kind == "oauth_refresh",
                !forceOAuthRefresh {
                 await tokenCache.invalidate(cacheKey: oauthCacheKey(plan: plan, secret: latestSecret))
@@ -548,11 +650,37 @@ public struct UniversalLLMExecutor: Sendable {
                     allowExtras: allowExtras,
                     allowPrediction: allowPrediction,
                     allowReasoningEffort: allowReasoningEffort,
-                    forceOAuthRefresh: true
+                    forceOAuthRefresh: true,
+                    transientAttempt: transientAttempt
                 )
             }
-            if case .httpStatus(let code, let detail) = err,
-               (code == 400 || code == 422) {
+            if !emittedAnyDelta.get(),
+               transientAttempt < Self.maxTransientRetries,
+               TransientHTTPRetry.isRetryableHTTPStatus(status, detail: detail),
+               let delayNs = TransientHTTPRetry.delayNanoseconds(
+                   attempt: transientAttempt + 1,
+                   retryAfterHeader: httpErr.retryAfter
+               ) {
+                try await retrySleep(delayNs)
+                return try await executeWithAuthRetry(
+                    url: url,
+                    plan: plan,
+                    secret: latestSecret,
+                    system: system,
+                    user: user,
+                    prediction: prediction,
+                    onDelta: onDelta,
+                    onRotatedSecret: onRotatedSecret,
+                    session: session,
+                    taskDelegate: taskDelegate,
+                    allowExtras: allowExtras,
+                    allowPrediction: allowPrediction,
+                    allowReasoningEffort: allowReasoningEffort,
+                    forceOAuthRefresh: forceOAuthRefresh,
+                    transientAttempt: transientAttempt + 1
+                )
+            }
+            if status == 400 || status == 422 {
                 let lowerDetail = detail.lowercased()
                 let isReasoningRejection = allowReasoningEffort
                     && Self.isReasoningModel(plan.model)
@@ -572,7 +700,8 @@ public struct UniversalLLMExecutor: Sendable {
                         allowExtras: allowExtras,
                         allowPrediction: allowPrediction,
                         allowReasoningEffort: false,
-                        forceOAuthRefresh: forceOAuthRefresh
+                        forceOAuthRefresh: forceOAuthRefresh,
+                        transientAttempt: transientAttempt
                     )
                 }
                 let isParamRejection = lowerDetail.contains("extra")
@@ -597,15 +726,18 @@ public struct UniversalLLMExecutor: Sendable {
                         allowExtras: false,
                         allowPrediction: false,
                         allowReasoningEffort: allowReasoningEffort,
-                        forceOAuthRefresh: forceOAuthRefresh
+                        forceOAuthRefresh: forceOAuthRefresh,
+                        transientAttempt: transientAttempt
                     )
                 }
             }
+            throw httpErr.publicError
+        } catch let err as UniversalLLMError {
             throw err
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            if useStream && !plan.streamRequired {
+            if useStream && !plan.streamRequired && !emittedAnyDelta.get() {
                 // Seamless fallback to standard non-streaming POST if a proxy/network drops SSE.
                 let fallbackBody = buildRequestBody(
                     plan: plan,
@@ -618,7 +750,11 @@ public struct UniversalLLMExecutor: Sendable {
                 )
                 var fallbackReq = req
                 fallbackReq.httpBody = try JSONSerialization.data(withJSONObject: fallbackBody)
-                return try await performNonStreaming(request: fallbackReq, plan: plan, session: session, taskDelegate: taskDelegate)
+                do {
+                    return try await performNonStreaming(request: fallbackReq, plan: plan, session: session, taskDelegate: taskDelegate)
+                } catch let httpErr as HTTPStatusWithRetryAfter {
+                    throw httpErr.publicError
+                }
             }
             throw error
         }
@@ -790,7 +926,8 @@ public struct UniversalLLMExecutor: Sendable {
         taskDelegate: (any URLSessionTaskDelegate)? = nil
     ) async throws -> String {
         let (bytes, response) = try await session.bytes(for: request, delegate: taskDelegate)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let httpResp = response as? HTTPURLResponse
+        let status = httpResp?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             var errText = ""
             for try await line in bytes.lines {
@@ -798,7 +935,11 @@ public struct UniversalLLMExecutor: Sendable {
                 errText += "\n"
                 if errText.count >= 4096 { break }
             }
-            throw UniversalLLMError.httpStatus(status, Self.extractHTTPErrorDetail(from: errText))
+            throw HTTPStatusWithRetryAfter(
+                status: status,
+                detail: Self.extractHTTPErrorDetail(from: errText),
+                retryAfter: httpResp?.value(forHTTPHeaderField: "Retry-After")
+            )
         }
 
         if plan.wireAPI == "responses" {
@@ -897,10 +1038,15 @@ public struct UniversalLLMExecutor: Sendable {
         taskDelegate: (any URLSessionTaskDelegate)? = nil
     ) async throws -> String {
         let (data, response) = try await session.data(for: request, delegate: taskDelegate)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let httpResp = response as? HTTPURLResponse
+        let status = httpResp?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             let raw = String(data: data.prefix(4096), encoding: .utf8) ?? ""
-            throw UniversalLLMError.httpStatus(status, Self.extractHTTPErrorDetail(from: raw))
+            throw HTTPStatusWithRetryAfter(
+                status: status,
+                detail: Self.extractHTTPErrorDetail(from: raw),
+                retryAfter: httpResp?.value(forHTTPHeaderField: "Retry-After")
+            )
         }
         switch plan.wireAPI {
         case "responses":
