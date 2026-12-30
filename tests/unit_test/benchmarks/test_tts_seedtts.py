@@ -27,7 +27,6 @@ from aiohttp import web
 from pydantic import JsonValue
 
 from benchmarks.benchmarker import runner as runner_module
-
 from benchmarks.benchmarker import speech
 from benchmarks.benchmarker.data import FinishReason
 from benchmarks.benchmarker.options import (
@@ -64,10 +63,9 @@ from benchmarks.metrics.wer import (
 )
 from benchmarks.tasks import asr
 from benchmarks.tasks import tts as tts_tasks
-from benchmarks.tasks.audio_artifacts import TtsAudioArtifacts
-
-from benchmarks.tasks import asr, tts_benchmark
+from benchmarks.tasks import tts_benchmark
 from benchmarks.tasks import tts_seedtts as tts
+from benchmarks.tasks.audio_artifacts import TtsAudioArtifacts
 from benchmarks.tasks.tts import (
     _build_tts_payload,
     make_tts_send_fn,
@@ -203,7 +201,9 @@ def test_max_new_tokens_default_applies_without_cli(model, max_new_tokens):
     payload = _build_tts_payload(
         SEEDTTS_SAMPLE,
         model,
-        **tts._build_generation_kwargs(config),  # noqa: leading-underscore  # production name
+        **tts._build_generation_kwargs(
+            config
+        ),  # noqa: leading-underscore  # production name
     )
     assert payload.get("max_new_tokens") == max_new_tokens
 
@@ -239,6 +239,29 @@ def test_stream_send_fn_records_the_ids_the_outcome_collector_needs():
     assert result.server_worker_id == "worker-b"
 
     session.get.assert_not_called()
+
+
+@pytest.mark.parametrize("save_audio_dir", ["out", None])
+def test_removed_save_audio_dir_fails_before_post(
+    tmp_path: Path, save_audio_dir: str | None
+) -> None:
+    session = MagicMock()
+    removed_dir = str(tmp_path) if save_audio_dir is not None else None
+    with pytest.raises(TypeError, match="audio_artifacts") as exc_info:
+        make_tts_send_fn(
+            "tts",
+            "http://host/v1/audio/speech",
+            save_audio_dir=removed_dir,
+        )
+    assert "await artifacts.flush()" in str(exc_info.value)
+    session.post.assert_not_called()
+    with pytest.raises(TypeError, match="audio_artifacts") as payload_exc_info:
+        _build_tts_payload(
+            SEEDTTS_SAMPLE,
+            "tts",
+            save_audio_dir=removed_dir,
+        )
+    assert "await artifacts.flush()" in str(payload_exc_info.value)
 
 
 @pytest.mark.asyncio

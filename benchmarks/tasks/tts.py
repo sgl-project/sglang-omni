@@ -19,6 +19,7 @@ import logging
 import os
 import time
 import wave
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Literal, Protocol, TypedDict
 from urllib.parse import quote
@@ -1053,6 +1054,16 @@ class VoiceCloneOmni:
 # ---------------------------------------------------------------------------
 
 
+def _reject_removed_tts_kwargs(gen_kwargs: Mapping[str, object]) -> None:
+    if "save_audio_dir" in gen_kwargs:
+        raise TypeError(
+            "save_audio_dir was removed; pass audio_artifacts and call "
+            "await artifacts.flush()"
+        )
+    else:
+        pass
+
+
 def _build_tts_payload(
     sample: SampleInput,
     model_name: str,
@@ -1068,6 +1079,7 @@ def _build_tts_payload(
     instructions: str | None = None,
     **gen_kwargs,
 ) -> dict:
+    _reject_removed_tts_kwargs(gen_kwargs)
     payload: dict = {
         "model": model_name,
         "input": sample.target_text,
@@ -1441,6 +1453,7 @@ def make_tts_send_fn(
     **gen_kwargs,
 ) -> SendFn:
     """Return a send function; flush audio_artifacts after the runner finishes."""
+    _reject_removed_tts_kwargs(gen_kwargs)
 
     async def send_fn(
         session: aiohttp.ClientSession, sample: SampleInput
