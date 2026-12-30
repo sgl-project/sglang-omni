@@ -254,7 +254,11 @@ func settingsCatalogPage(c *ui.Context, state settingsDialogViewState, actions s
 							path := settingsPath + "/" + id
 							item := ui.SidebarItem(c, path, settingsSectionIcon(id).Get(path == *selected), section.Title)
 							if path == *selected {
-								item.Background(k.Pressed).FontWeight(600)
+								// Back keeps this row selected for arrow navigation.
+								// Clicking it again does not fire Sidebar.OnChange.
+								item.Background(k.Pressed).FontWeight(600).OnClick(func() {
+									actions.navigate(path)
+								})
 							}
 						}
 					}

@@ -137,3 +137,39 @@ func TestSettingsNavKeyboard(t *testing.T) {
 		t.Fatalf("Down then Enter opened %q, want Shortcuts", got)
 	}
 }
+
+// Back keeps the directory's keyboard selection. Clicking that same item
+// must open it again, even after a search navigated to another section.
+func TestSettingsReopenSelectedSection(t *testing.T) {
+	for _, name := range []string{"direct", "search", "clear"} {
+		t.Run(name, func(t *testing.T) {
+			a, _, tt := newTestApp(t)
+			a.navigate(settingsPath)
+			frames(tt)
+			clickControl(t, tt, "Languages")
+			if got := a.shownPath(); got != "/settings/languages" {
+				t.Fatalf("Languages opened %q", got)
+			}
+			if name != "direct" {
+				click(t, tt, "Find in settings")
+				tt.Type("m")
+				frames(tt)
+				click(t, tt, "Speech models")
+				if got := a.shownPath(); got != modelsPath {
+					t.Fatalf("Speech models opened %q", got)
+				}
+				if name == "clear" {
+					a.settingsForm.search = ""
+					frames(tt)
+				}
+			}
+			for range 2 {
+				clickControl(t, tt, "Back to Settings")
+				clickControl(t, tt, "Languages")
+				if got := a.shownPath(); got != "/settings/languages" {
+					t.Fatalf("clicking the selected Languages row after Back opened %q", got)
+				}
+			}
+		})
+	}
+}
