@@ -1800,6 +1800,63 @@ def test_screen_sample_inherits_only_computed_features_for_identical_bytes():
     assert "pacing_thumbnail" not in vars(different)
 
 
+def test_screen_sample_shares_decoding_only_within_comparison(monkeypatch):
+    samples = [
+        jpeg_frame(Image.new("RGB", (160, 100), (35, 100, 180))),
+        jpeg_frame(Image.new("L", (160, 100), 85)),
+    ]
+    original_open = Image.open
+    expected = []
+    for sample in samples:
+        with original_open(io.BytesIO(sample.data)) as image:
+            expected.append(
+                [
+                    image.convert("L").tobytes(),
+                    image.convert("RGB").tobytes(),
+                    image.convert("L").resize((128, 80)).tobytes(),
+                    image.convert("RGB").resize(screen.PACING_THUMBNAIL_SIZE).tobytes(),
+                ]
+            )
+    opens = []
+
+    def count_open(*args, **kwargs):
+        opens.append(True)
+        return original_open(*args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", count_open)
+    for sample, features in zip(samples, expected):
+        opens.clear()
+        identical = ScreenSample(sample.data)
+        assert classify_wait_change(sample, identical) is VisualChange.UNCHANGED
+        assert not opens
+        with sample._comparison_scope():
+            assert not opens
+            assert sample.gray_image.tobytes() == features[0]
+            with sample._comparison_scope():
+                comparison = sample.comparison_image
+                assert comparison.tobytes() == features[1]
+                comparison.putpixel((0, 0), (0, 0, 0))
+                assert sample.comparison_image.tobytes() == features[1]
+                assert sample.thumbnail.tobytes() == features[2]
+                assert sample.pacing_thumbnail.tobytes() == features[3]
+            assert sample._source_image is not None and len(opens) == 1
+            identical.inherit_features_from(sample)
+            assert identical._source_image is None and not identical._comparison_active
+            assert identical == sample
+        assert sample._source_image is None and not sample._comparison_active
+        with pytest.raises(ValueError), sample._comparison_scope():
+            _ = sample.comparison_image
+            raise ValueError("comparison failed")
+        assert len(opens) == 2 and sample._source_image is None
+
+    before, after = ScreenSample(samples[0].data), ScreenSample(samples[1].data)
+    opens.clear()
+    classify_wait_change(before, after, strong_only=True)
+    assert len(opens) == 2
+    assert "gray_image" not in vars(before) and "gray_image" not in vars(after)
+    assert before._source_image is None and after._source_image is None
+
+
 def test_lazy_effect_is_discarded_or_consumed_at_observation_boundaries(
     virtual_clock, monkeypatch
 ):
