@@ -190,6 +190,7 @@ func (a *app) sgliveMicIs(start int, on bool) {
 	if on {
 		a.warmSpeech() // it unloads when it is not used
 	}
+	a.logSGLive("debug", "SGLive says its microphone is "+onOff(on))
 	b.wantMic = on
 	view := b.view
 	view.Mic = on
@@ -208,6 +209,7 @@ func (a *app) sgliveTyping(start int, on bool) {
 // sgliveKeyPressed is SGLive's shortcut.
 func (a *app) sgliveKeyPressed() {
 	b := &a.bar
+	a.logSGLive("debug", "SGLive's shortcut asks for the microphone "+onOff(!b.wantMic))
 	switch on := !b.wantMic; {
 	case b.view.Phase != sgliveOpen:
 		a.openSGLive(true)
@@ -386,6 +388,21 @@ func (a *app) sgliveMicSound(on bool) {
 	if sound.Kind != sounds.KindNone && !a.sgliveHolds.held() {
 		a.async(func() { play(sound) })
 	}
+}
+
+// meetingTurnsSGLiveMicOff is a meeting, subtitles or a voice memo that begins.
+func (a *app) meetingTurnsSGLiveMicOff() {
+	if a.bar.wantMic {
+		a.logSGLive("debug", "a meeting turns SGLive's microphone off")
+	}
+	a.setSGLiveMic(false)
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }
 
 func (a *app) logSGLive(level, message string) {
