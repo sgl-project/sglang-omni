@@ -382,6 +382,21 @@ def test_a_note_is_prose_while_screenshots_are_kept(monkeypatch) -> None:
     assert not play.runner.notes and "saved under Notes" not in json.dumps(play.bodies)
 
 
+def test_the_partial_result_is_told_from_the_whole_conversation(monkeypatch) -> None:
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 2)
+    replies = ["click 1 1 A", "click 2 2 B", "Both records say 40."]
+    play = Play(monkeypatch, replies, lambda i, n: picture(i * 60)).start()
+    system, *sent = play.bodies[-1]["messages"]
+    assert "ran out of steps" in system["content"]
+    assert "the screenshots;" in system["content"]
+    assert [len(urls) for urls in play.pictures()] == [1, 2, 3]
+    assert "Request: Compare both records" in sent[0]["content"][-1]["text"]
+    assert "click 1 1 A" in json.dumps(sent) and "click 2 2 B" in json.dumps(sent[-1])
+    assert "write click X Y NAME" not in play.newest_texts()[-1]
+    done = [event for event in play.events if event["type"] == "done"]
+    assert [event["partial_result"] for event in done] == ["Both records say 40."]
+
+
 def test_notes_are_asked_for_on_no_other_screenshots(monkeypatch) -> None:
     monkeypatch.setattr(Executor, "kept_screens", 4)
     replies = [f"click {n} {n} Item {n}" for n in range(12)]

@@ -461,9 +461,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     shot = look.image
                 self.remind_before_leaving = False
                 text = await self.step_text(task, history, controls=())
+                system = OUT_OF_STEPS
+                if self.kept_screens:
+                    # Note (Jiaxin Deng): what a step adds after this text is only how to act.
+                    text = self.asked.text
+                    system = system.replace("the screenshot;", "the screenshots;", 1)
+                else:
+                    pass
                 if self.chinese:
                     text += "\nReply in Chinese."
-                reply = self.deltas(client, data_url(shot), text, OUT_OF_STEPS)
+                reply = self.deltas(client, data_url(shot), text, system)
                 async with aclosing(reply) as deltas:
                     async for delta in deltas:
                         result += delta

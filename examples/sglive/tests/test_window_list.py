@@ -157,12 +157,11 @@ NO_CONTROLS = "Controls:\nnone here; write click X Y NAME\n"
 def test_a_kept_screen_without_controls_says_so(
     model: str, desktop: bool, client: bool, controls: list[dict], expected: str
 ) -> None:
-    agent = Executor(
-        "", model, Tabs([ScriptedMac("Notes")]), AsyncMock(), AsyncMock()
-    )
+    agent = Executor("", model, Tabs([ScriptedMac("Notes")]), AsyncMock(), AsyncMock())
     with (
         patched_all("executor", DESKTOP=desktop, CLIENT=client, MACOS=False),
         patch.object(agent, "offers", AsyncMock(return_value=("", "", ""))),
+        patch.object(agent, "page_controls", AsyncMock(return_value="")),
         patch.object(Tabs, "describe_for_executor", AsyncMock(return_value="")),
     ):
         text = asyncio.run(agent.step_text("Save it", [], controls=controls))
