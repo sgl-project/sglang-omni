@@ -38,7 +38,7 @@ Add `"return_spec_tokens_details": true` to a chat request to get the acceptance
 
 ## Thinking in chat
 
-Set `"chat_template_kwargs": {"enable_thinking": true, "thinking_budget": 400}` in a chat request to let the model think before it answers. `thinking_budget` is optional and limits the thought to that many tokens, after which the answer starts. A server with a draft model refuses it. The thought comes back in `reasoning_content` and the answer in `content`, also when streaming.
+Set `"chat_template_kwargs": {"enable_thinking": true, "thinking_budget": 400}` in a chat request to let the model think before it answers. `thinking_budget` is optional and limits the thought to that many tokens, after which the answer starts. It is refused on a server with a draft model, and together with a `beam_width` above 1. The thought comes back in `reasoning_content` and the answer in `content`, also when streaming.
 
 ## Full-duplex Agent (FC)
 

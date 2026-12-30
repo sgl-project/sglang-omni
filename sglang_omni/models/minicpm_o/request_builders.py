@@ -248,6 +248,12 @@ def build_sglang_thinker_request(
         )
     elif beam_width > 1 and bool(params.get("return_logprob")):
         raise ValueError("beam_width > 1 does not support logprobs")
+    elif (
+        beam_width > 1
+        and bool(params.get("enable_thinking"))
+        and bool(params.get("thinking_budget"))
+    ):
+        raise ValueError("beam_width > 1 does not support thinking_budget")
     else:
         pass
     temperature = params.get("temperature", 0.0 if beam_width > 1 else 1.0)

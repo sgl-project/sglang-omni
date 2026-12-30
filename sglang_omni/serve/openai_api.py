@@ -1093,20 +1093,30 @@ def common_model_info_value(
 class ThoughtSplitter:
     """Tell a thinking reply's thought from its answer, whole or in pieces."""
 
-    # note (wilsonzheng0327): the end mark is one token, so a streamed piece never holds half of it.
     END = "</think>"
 
     def __init__(self, *, thinking: bool = False) -> None:
         self.in_thought = thinking
         self.at_answer_start = False
+        self.held = ""
 
     def split(self, text: str) -> tuple[str, str]:
         """Return the thought and the answer in text."""
         thought = ""
         if self.in_thought:
-            thought, mark, text = text.partition(self.END)
+            thought, mark, text = (self.held + text).partition(self.END)
             self.in_thought = not mark
             self.at_answer_start = bool(mark)
+            # note (wilsonzheng0327): the end mark is one token, but a stop string that starts like its end can cut it in two.
+            self.held = next(
+                (
+                    self.END[:size]
+                    for size in range(len(self.END) - 1, 0, -1)
+                    if not mark and thought.endswith(self.END[:size])
+                ),
+                "",
+            )
+            thought = thought.removesuffix(self.held)
         else:
             pass
         if self.at_answer_start:
@@ -1115,6 +1125,11 @@ class ThoughtSplitter:
         else:
             pass
         return thought, text
+
+    def finish(self) -> str:
+        """Return the end of a thought that only looked like the start of the mark."""
+        held, self.held = self.held, ""
+        return held
 
 
 def register_chat_completions(app: FastAPI) -> None:
@@ -1154,10 +1169,14 @@ def register_chat_completions(app: FastAPI) -> None:
         else:
             pass
 
+        is_minicpm_o = "MiniCPMO" in app.state.architectures
+        if not is_minicpm_o:
+            # note (wilsonzheng0327): Sophon also reads enable_thinking, and keeps its own field for it.
+            req.chat_template_kwargs = None
+        else:
+            pass
         gen_req = build_chat_generate_request(req)
-        thoughts = ThoughtSplitter(
-            thinking=bool(req.thinking) and "MiniCPMO" in app.state.architectures
-        )
+        thoughts = ThoughtSplitter(thinking=bool(req.thinking) and is_minicpm_o)
 
         # Determine audio format from request
         audio_format = "wav"
@@ -1235,8 +1254,10 @@ async def chat_non_stream(
     # Build message content
     message: dict[str, str | dict[str, str | None]] = {"role": "assistant"}
 
-    thought, answer = (thoughts or ThoughtSplitter()).split(result.text or "")
-    if thought:
+    thoughts = thoughts or ThoughtSplitter()
+    thought, answer = thoughts.split(result.text or "")
+    thought += thoughts.finish()
+    if "text" in requested_modalities and thought:
         message["reasoning_content"] = thought
     else:
         pass
@@ -1476,7 +1497,7 @@ async def chat_stream_events(
                 pass
             yield f"data: {json.dumps(data)}\n\n"
 
-    # Finish chunk: empty delta + finish_reason.
+    # Finish chunk: finish_reason, and an empty delta unless the thought broke off.
     finish_resp = ChatCompletionStreamResponse(
         id=response_id,
         created=created,
@@ -1484,7 +1505,9 @@ async def chat_stream_events(
         choices=[
             ChatCompletionStreamChoice(
                 index=0,
-                delta=ChatCompletionStreamDelta(),
+                delta=ChatCompletionStreamDelta(
+                    reasoning_content=thoughts.finish() or None
+                ),
                 finish_reason=finish_reason or "stop",
             )
         ],

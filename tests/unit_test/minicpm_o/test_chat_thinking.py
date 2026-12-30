@@ -25,8 +25,9 @@ NEWLINE, END = 1, 2
 class ThinkingClient:
     pieces = ["The button", " is top left.", "\n", "</think>", "\n\n", "click 5", " 6"]
 
-    def __init__(self) -> None:
+    def __init__(self, pieces: list[str] | None = None) -> None:
         self.request = None
+        self.pieces = pieces or self.pieces
 
     async def completion(self, request, *, request_id, audio_format):
         self.request = request
@@ -60,6 +61,11 @@ def test_thought_and_answer_come_back_apart() -> None:
         "thinking_budget": 9,
     }
 
+    assert streamed(http) == ("The button is top left.\n", "click 5 6")
+
+
+def streamed(http: TestClient) -> tuple[str, str]:
+    """The thought and the answer of a streamed reply."""
     lines = http.post("/v1/chat/completions", json=body(stream=True, **THINK)).text
     deltas = [
         json.loads(line[6:])["choices"][0]["delta"]
@@ -67,25 +73,55 @@ def test_thought_and_answer_come_back_apart() -> None:
         if line.startswith("data: {")
     ]
     joined = lambda key: "".join(delta.get(key, "") for delta in deltas)
-    assert joined("reasoning_content") == "The button is top left.\n"
-    assert joined("content") == "click 5 6"
+    return joined("reasoning_content"), joined("content")
 
 
 @pytest.mark.parametrize(
-    "architecture, extra",
+    "pieces, thought, answer",
     [
-        ("MiniCPMO", {}),
-        ("Other", THINK),
-        ("MiniCPMO", {"enable_thinking": False, **THINK}),
+        # A stop string such as ">DONE" holds the last character of the mark back.
+        (["left", "</think", ">", "\n\nclick 5"], "left", "click 5"),
+        (["a <", "b </", "b"], "a <b </b", ""),
+        (["it broke off </thi"], "it broke off </thi", ""),
     ],
 )
-def test_reply_is_left_alone_without_thinking(architecture: str, extra: dict) -> None:
-    http = TestClient(create_app(ThinkingClient(), architectures=[architecture]))
+def test_an_end_mark_in_two_pieces_still_ends_the_thought(
+    pieces: list[str], thought: str, answer: str
+) -> None:
+    app = create_app(ThinkingClient(pieces), architectures=["MiniCPMO"])
+    assert streamed(TestClient(app)) == (thought, answer)
+
+
+def test_a_reply_in_audio_alone_holds_no_thought() -> None:
+    http = TestClient(create_app(ThinkingClient(), architectures=["MiniCPMO"]))
+    reply = http.post("/v1/chat/completions", json=body(modalities=["audio"], **THINK))
+    assert "reasoning_content" not in reply.json()["choices"][0]["message"]
+
+
+@pytest.mark.parametrize(
+    "architecture, extra, forwarded",
+    [
+        ("MiniCPMO", {}, {}),
+        ("Other", THINK, {}),
+        ("Other", {"enable_thinking": True, **THINK}, {"enable_thinking": True}),
+        (
+            "MiniCPMO",
+            {"enable_thinking": False, **THINK},
+            {"enable_thinking": False, "thinking_budget": 9},
+        ),
+    ],
+)
+def test_reply_is_left_alone_without_thinking(
+    architecture: str, extra: dict, forwarded: dict
+) -> None:
+    client = ThinkingClient()
+    http = TestClient(create_app(client, architectures=[architecture]))
     message = http.post("/v1/chat/completions", json=body(**extra)).json()["choices"][
         0
     ]["message"]
     assert message["content"] == "".join(ThinkingClient.pieces)
     assert "reasoning_content" not in message
+    assert client.request.extra_params == forwarded
 
 
 def test_budget_ends_the_thought_with_a_newline_and_the_end_mark() -> None:
