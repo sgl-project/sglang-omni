@@ -25,6 +25,7 @@ def in_simplified(text: str) -> str:
 
 OWN_NAME = r"(?:s\.?[ \t]*g\.?[ \t]*live(?![a-z0-9_])|小助手)"
 OWN_NAMES = "SGLive or 小助手"
+CALLED_FIRST = re.compile(rf"^\s*{OWN_NAME}[\s,，:：!！、.。]*", re.IGNORECASE)
 # 急停, 停下来 and "stop it|now" stop like the other words, only as the whole last sentence: "不要停下来，继续玩", "让音乐停下来"
 # and "Don't stop now" are no stop here.
 STOP_WORDS = re.compile(

@@ -790,3 +790,75 @@ def test_readings_that_decide_do_not_wait_for_one_that_fails_or_hangs(
             assert len(left) == asked.count("never")
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("fits", "who", "verdict"),
+    [
+        ("change", "agent", "change"),
+        ("change", "Agent.", "change"),
+        ("change", "other", "unsure"),
+        ("change", "not agent", "unsure"),
+        ("change", "agent is not the addressee", "unsure"),
+        ("change", "", "unsure"),
+        # Without the reading of who the words are for there is no verdict, and the question stays open.
+        ("change", 503, None),
+        ("change", "never", None),
+        # A stop is the safe direction and waits for nobody.
+        ("stop", "never", "stop"),
+        ("ignore", "agent", "ignore"),
+        ("other", 503, "other"),
+    ],
+)
+def test_words_reply_to_a_question_only_when_they_are_also_said_to_the_agent(
+    fits: str, who: str | int, verdict: str | None
+) -> None:
+    """Words whose content fitted the question were the reply, also when they were said to a person in the room."""
+    asked, left = [], []
+
+    async def reply(request: httpx.Request) -> httpx.Response:
+        system, heard = (
+            message["content"] for message in json.loads(request.content)["messages"]
+        )
+        is_who = "Decide only who" in system
+        asked.append((is_who, heard))
+        content = who if is_who else fits
+        if content == "never":
+            try:
+                await asyncio.Event().wait()
+            finally:
+                left.append(content)
+        elif isinstance(content, int):
+            return httpx.Response(content)
+        else:
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": content}}]}
+            )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            words = "medium rare is fine for me, thanks"
+            request = http, "http://model/v1", "model", words, ["Book it"], [], "", ""
+            options = {"asked": "Which seat?", "to_agent": True}
+            if verdict is None:
+                with pytest.raises((httpx.HTTPError, ValueError, TimeoutError)):
+                    async with asyncio.timeout(1):
+                        await router.judge_for_task(*request, **options)
+            else:
+                async with asyncio.timeout(1):
+                    assert await router.judge_for_task(*request, **options) == verdict
+            await asyncio.sleep(0.05)
+            # Both are asked at once, and nothing is left running after the verdict.
+            assert [is_who for is_who, _ in asked].count(False) == 1
+            assert len(asked) == 2 or fits != "change"
+            assert len(left) == sum(is_who for is_who, _ in asked if who == "never")
+            assert all(
+                '"Which seat?"' in heard and words in heard for _, heard in asked
+            )
+            asked.clear()
+            # A confirmation is judged as before, by the one reading.
+            del options["to_agent"]
+            assert await router.judge_for_task(*request, **options) == fits
+            assert [is_who for is_who, _ in asked] == [False]
+
+    asyncio.run(run())
