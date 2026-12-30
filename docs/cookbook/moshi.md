@@ -17,7 +17,7 @@ Follow [Installation](../get_started/installation.md). No extra packages or Hugg
 hf download kyutai/moshiko-pytorch-bf16
 ```
 
-Everything runs on one GPU. On an 80 GB H100/H200, the LM reserves `mem_fraction_static=0.3` and both Mimi codec instances stay under 1 GB each; raise `--lm.engine.mem_fraction_static` on smaller GPUs. On Intel Xeon CPUs, follow the [PersonaPlex Intel CPU section](personaplex.md#intel-cpu) with this checkpoint.
+Everything runs on one GPU. On an 80 GB H100/H200, the LM reserves `mem_fraction_static=0.3` and both Mimi codec instances stay under 1 GB each; raise `--lm.engine.mem_fraction_static` on smaller GPUs. On Intel GPUs, follow [Intel XPU](#intel-xpu). On Intel Xeon CPUs, follow the [PersonaPlex Intel CPU section](personaplex.md#intel-cpu) with this checkpoint.
 
 ## Live full-duplex serving
 
@@ -43,8 +43,6 @@ Continue when this returns JSON containing `"native_full_duplex":true` and `"nat
 python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080
 ```
 
-For Intel GPUs, follow the [Moshi XPU recipe](../other_platforms/installation_xpu.md#moshi-full-duplex-speech-to-speech-single-xpu).
-
 See [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-personaplex) for session flags, concurrency settings, and the `/v1/realtime` protocol.
 
 ### Interrupting the reply
@@ -52,6 +50,70 @@ See [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-
 `response.cancel` ends the reply at once and keeps the conversation. It is not available on Intel CPU. The model goes on hearing the caller and stays silent until the caller has spoken again: at least `--cancel_silence_frames` frames (12, about 1 s) and at most `--max_cancel_silence_frames` (125, 10 s). Audio that was already waiting when the cancel arrived is heard but not answered aloud. The answer to the new speech is a new response. The playground's stop button sends the event; the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-personaplex) has the details.
 
 The model decides itself what to say after that. Most of the time it answers the new question; now and then it ends its old sentence first.
+
+## Offline and HTTP serving
+
+Run one caller recording directly:
+
+```bash
+python examples/run_personaplex.py \
+  --model-path kyutai/moshiko-pytorch-bf16 \
+  --audio /path/to/caller.wav \
+  --out reply.wav
+```
+
+Or serve offline HTTP endpoints (`/generate` and `/v1/chat/completions`):
+
+```bash
+sgl-omni serve --model-path kyutai/moshiko-pytorch-bf16 --port 8000
+```
+
+```bash
+curl -fS http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model": "kyutai/moshiko-pytorch-bf16",
+  "messages": [{"role": "user", "content": ""}],
+  "audios": ["/path/to/caller.wav"],
+  "modalities": ["text", "audio"]
+}'
+```
+
+## Intel XPU
+
+Follow the [Intel XPU installation guide](../other_platforms/installation_xpu.md), then download the checkpoint as in [Prerequisites](#prerequisites). Moshi was validated with `kyutai/moshiko-pytorch-bf16` on the 24 GB Intel Arc Pro B60. `kyutai/moshika-pytorch-bf16` and the playground page in a browser have not been tested on XPU.
+
+Every command needs a larger `mem_fraction_static` than the default 0.3, which is below the model's weights on a 24 GB card. For live conversations:
+
+```bash
+sgl-omni serve \
+  --model-path kyutai/moshiko-pytorch-bf16 \
+  --variant session \
+  --enable-realtime \
+  --port 8000 \
+  --lm.engine.mem_fraction_static 0.80
+```
+
+The server is ready 25 to 75 s after launch. The readiness check, the playground command and [interruption](#interrupting-the-reply) are the same as on other GPUs.
+
+For one recording without a server:
+
+```bash
+python examples/run_personaplex.py \
+  --model-path kyutai/moshiko-pytorch-bf16 \
+  --audio /path/to/caller.wav \
+  --out reply.wav \
+  --lm.engine.mem_fraction_static 0.80
+```
+
+For recordings over HTTP, with the request of [Offline and HTTP serving](#offline-and-http-serving):
+
+```bash
+sgl-omni serve \
+  --model-path kyutai/moshiko-pytorch-bf16 \
+  --port 8000 \
+  --lm.engine.mem_fraction_static 0.80
+```
+
+A 45 s recording took 26 s over HTTP, and 29 s as the first request after startup.
 
 ### Realtime capacity on Intel XPU
 
@@ -94,32 +156,6 @@ host load while behind: busiest thread scheduler-lm ran 92 ms and waited for a C
 A long wait means that other work holds the server's CPUs. A short wait with a low clock points to the host's power or thermal limit, and a short wait at a normal clock to the card. A summary of the frame ages follows when the conversation ends. For the time of each stage, use the [request profiler](../developer_reference/profiler.md).
 
 No CPU placement protects a conversation from every load. In one earlier session frames took about 100 ms for 140 s while test suites ran on the shared host, and the lag reached 39.8 s. It never happened again, so its cause is not known.
-
-## Offline and HTTP serving
-
-Run one caller recording directly:
-
-```bash
-python examples/run_personaplex.py \
-  --model-path kyutai/moshiko-pytorch-bf16 \
-  --audio /path/to/caller.wav \
-  --out reply.wav
-```
-
-Or serve offline HTTP endpoints (`/generate` and `/v1/chat/completions`):
-
-```bash
-sgl-omni serve --model-path kyutai/moshiko-pytorch-bf16 --port 8000
-```
-
-```bash
-curl -fS http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{
-  "model": "kyutai/moshiko-pytorch-bf16",
-  "messages": [{"role": "user", "content": ""}],
-  "audios": ["/path/to/caller.wav"],
-  "modalities": ["text", "audio"]
-}'
-```
 
 ## Differences from PersonaPlex
 
