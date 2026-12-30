@@ -779,7 +779,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         if EVENT_DRIVEN and wait_pace is None:
             logger.warning("Adaptive WAIT is unavailable outside browser line mode")
         pending_frame = None
-        pure_wait_frame = None
+        pending_pure_wait = False
         settle_origin: ScreenSample | None = None
         settle_region = None
         settle_surface = None
@@ -1213,8 +1213,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         self.table = controls
                 else:
                     pending, pending_frame = pending_frame, None
-                    from_pure_wait = pending is not None and pending is pure_wait_frame
-                    pure_wait_frame = None
+                    from_pure_wait, pending_pure_wait = pending_pure_wait, False
                     if pending is not None and not (
                         self.may_act.is_set()
                         and not self.stopped.is_set()
@@ -1275,6 +1274,18 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     elif settled_shot is not None and self.page is settled_page:
                         shot = settled_shot
                     else:
+                        if from_pure_wait and not terminal_only:
+                            decision_capture = WaitCapture(
+                                self.page, self.tabs.generation, self.may_act.generation
+                            )
+                            frame_scope.enter_context(decision_capture.track())
+                            terminal_decision_surface = (
+                                self.page,
+                                self.tabs.generation,
+                                self.page.url,
+                                self.may_act.generation,
+                                decision_capture.revision,
+                            )
                         observed_at = monotonic() if wait_pace is not None else None
                         shot = await self.screenshot()
                 # Drawing and later actions in the same reply can refresh the screenshot before dispatch.
@@ -1354,6 +1365,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if previous_shot is not None
                         else ScreenSample(shot)
                     )
+                if decision_capture is not None and decision_sample is None:
+                    decision_sample = sample
                 if pending is not None:
                     sample.inherit_features_from(pending[1])
                 if DUMP_DIR:
@@ -3215,14 +3228,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                                 capture.capture
                                             )
                                         observed_wait = True
+                                        pending_pure_wait = (
+                                            len(results) == communication_results
+                                            and not DESKTOP
+                                            and not CLIENT
+                                        )
                                         if released is not None:
                                             pending_frame = capture, released
-                                            if (
-                                                len(results) == communication_results
-                                                and not DESKTOP
-                                                and not CLIENT
-                                            ):
-                                                pure_wait_frame = pending_frame
                                         else:
                                             await frame_scope.aclose()
                                     else:

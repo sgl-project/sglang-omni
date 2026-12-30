@@ -970,6 +970,9 @@ def test_observed_wait_feedback_does_not_claim_it_is_your_move(monkeypatch, mode
                         runner.tabs.opening.add(page)
                     yield "progress Waiting for the application\nwait\n"
                 else:
+                    # The opening tab has finished by the time the model replies.
+                    if mode == "opening":
+                        runner.tabs.opening.discard(page)
                     yield "done finished\n"
 
             monkeypatch.setattr(Executor, "deltas", deltas)
@@ -1968,6 +1971,9 @@ def test_a_scroll_on_a_page_that_hangs_still_succeeds():
         "slow-changed",
         "popup-before",
         "popup-during",
+        "deadline-unchanged",
+        "deadline-changed",
+        "expired-changed",
     ],
 )
 def test_pure_wait_terminal_freshness(monkeypatch, scenario):
@@ -1979,6 +1985,7 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
         async with browser_page(html) as page:
             runner = runner_for(page)
             frames, releases, refreshes, events, normal_shots = [], [], [], [], []
+            fallback_shots = []
             capture = browser.WaitCapture.capture
             adaptive = wait.WaitPace.wait
             screenshot = runner.screenshot
@@ -1996,6 +2003,8 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                 shot = await screenshot()
                 if len(frames) == 2:
                     normal_shots.append(shot)
+                elif len(frames) == 1:
+                    fallback_shots.append(shot)
                 return shot
 
             async def emit(event):
@@ -2009,11 +2018,20 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                     sample = await capture(deadline)
                     if first:
                         first = False
-                        await page.evaluate("document.body.style.background = 'blue'")
+                        if scenario not in ("deadline-unchanged", "deadline-changed"):
+                            await page.evaluate(
+                                "document.body.style.background = 'blue'"
+                            )
                     return sample
 
                 result = await adaptive(self, capture_transition)
                 releases.append(result)
+                if scenario in ("deadline-unchanged", "deadline-changed"):
+                    assert result is None
+                    await page.evaluate("document.body.style.background = 'blue'")
+                elif scenario == "expired-changed":
+                    assert result is not None
+                    capture.__self__.started_at -= 1
                 return result
 
             async def probe(self, deadline):
@@ -2044,8 +2062,22 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                 if len(frames) == 1:
                     yield "wait\n"
                 elif len(frames) == 2:
-                    assert frames[-1] == releases[0].data
-                    if scenario in ("changed", "slow-changed"):
+                    if scenario in (
+                        "deadline-unchanged",
+                        "deadline-changed",
+                        "expired-changed",
+                    ):
+                        assert (
+                            len(fallback_shots) == 1 and frames[-1] == fallback_shots[0]
+                        )
+                    else:
+                        assert frames[-1] == releases[0].data
+                    if scenario in (
+                        "changed",
+                        "slow-changed",
+                        "deadline-changed",
+                        "expired-changed",
+                    ):
                         await page.evaluate("document.body.style.background = 'lime'")
                     elif scenario == "navigation":
                         await page.goto(
@@ -2061,10 +2093,25 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                     proposing = True
                     yield (
                         "progress Checking the result\nnote Finish button appeared\ndone old answer\n"
-                        if scenario in ("changed", "slow-changed")
+                        if scenario
+                        in (
+                            "changed",
+                            "slow-changed",
+                            "deadline-changed",
+                            "expired-changed",
+                        )
                         else "done old answer\n"
                     )
-                elif scenario in ("changed", "slow-changed") and len(frames) == 3:
+                elif (
+                    scenario
+                    in (
+                        "changed",
+                        "slow-changed",
+                        "deadline-changed",
+                        "expired-changed",
+                    )
+                    and len(frames) == 3
+                ):
                     if scenario == "slow-changed":
                         assert len(normal_shots) == 1
                         assert frames[-1] == normal_shots[0]
@@ -2081,7 +2128,12 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                     assert not any(e.get("status") == "completed" for e in events)
                     yield "click 500 500 Finish\n"
                 else:
-                    if scenario in ("changed", "slow-changed"):
+                    if scenario in (
+                        "changed",
+                        "slow-changed",
+                        "deadline-changed",
+                        "expired-changed",
+                    ):
                         assert await page.evaluate("window.finished === true")
                     yield "done new answer\n"
 
@@ -2093,7 +2145,7 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
             monkeypatch.setattr(runner, "screenshot", normal_screenshot)
             monkeypatch.setattr(Executor, "deltas", deltas)
             result = await runner.run("Finish when ready")
-            if scenario in ("unchanged", "slow-unchanged"):
+            if scenario in ("unchanged", "slow-unchanged", "deadline-unchanged"):
                 assert result == "old answer" and len(frames) == 2
                 assert len(refreshes) == 1
                 assert not normal_shots
@@ -2108,7 +2160,14 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                 )
                 assert len(refreshes) == int(
                     scenario
-                    in ("changed", "slow-changed", "unavailable", "popup-during")
+                    in (
+                        "changed",
+                        "slow-changed",
+                        "deadline-changed",
+                        "expired-changed",
+                        "unavailable",
+                        "popup-during",
+                    )
                 )
                 if scenario in ("slow-changed", "popup-before", "popup-during"):
                     assert len(normal_shots) == 1 and frames[2] == normal_shots[0]
