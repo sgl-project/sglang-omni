@@ -68,14 +68,17 @@ def test_packed_speaker_encoder_matches_one_row_at_a_time() -> None:
             assert not batch_mask[row, tokens:].any()
 
 
-def cuda_flash_available() -> bool:
-    return (
+@pytest.fixture
+def require_cuda_flash() -> None:
+    if not (
         torch.cuda.is_available()
         and flash_kernels(torch.device("cuda"), torch.bfloat16) is not None
-    )
+    ):
+        pytest.skip("needs FlashAttention")
 
 
-@pytest.mark.skipif(not cuda_flash_available(), reason="needs FlashAttention")
+@pytest.mark.accelerator
+@pytest.mark.usefixtures("require_cuda_flash")
 def test_graphed_text_backbone_matches_eager_runs_within_a_bucket() -> None:
     torch.manual_seed(0)
     fields = {**tiny_text_encoder_config(), "global_attn_every_n_layers": 2}
@@ -131,7 +134,8 @@ def test_condition_projection_matches_each_blocks_own_modules() -> None:
                 torch.testing.assert_close(projected[name].values[layer], values)
 
 
-@pytest.mark.skipif(not cuda_flash_available(), reason="needs FlashAttention")
+@pytest.mark.accelerator
+@pytest.mark.usefixtures("require_cuda_flash")
 def test_encoder_graphs_capture_while_another_thread_uses_the_gpu() -> None:
     torch.manual_seed(0)
     backbone = (
