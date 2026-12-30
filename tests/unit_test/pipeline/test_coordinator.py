@@ -753,6 +753,55 @@ def test_completed_stream_allows_request_id_reuse_after_owner_closes() -> None:
     asyncio.run(run())
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broadcast_fails", [False, True])
+async def test_late_failure_preserves_the_next_submission_error(
+    broadcast_fails: bool,
+) -> None:
+    """An old failure replaced the stage's rejection of a resubmitted request ID."""
+    coordinator = Coordinator(
+        "inproc://complete", "inproc://abort", entry_stage="decode"
+    )
+    coordinator.register_stage("decode", "inproc://decode")
+    control_plane = RecordingCoordinatorControlPlane()
+    coordinator.control_plane = control_plane
+    broadcast_started = asyncio.Event()
+    finish_broadcast = asyncio.Event()
+    broadcast_abort = control_plane.broadcast_abort
+
+    async def delayed_abort(message: AbortMessage) -> None:
+        broadcast_started.set()
+        await finish_broadcast.wait()
+        if broadcast_fails:
+            raise RuntimeError("abort unavailable")
+        else:
+            await broadcast_abort(message)
+
+    original = asyncio.create_task(coordinator.submit("req", "original"))
+    await asyncio.sleep(0)
+    control_plane.broadcast_abort = delayed_abort
+    failure = asyncio.create_task(
+        coordinator.handle_completion(
+            CompleteMessage("req", "decode", False, error="original failed")
+        )
+    )
+    await asyncio.wait_for(broadcast_started.wait(), timeout=5)
+    control_plane.broadcast_abort = broadcast_abort
+    assert await coordinator.abort("req")
+    with pytest.raises(asyncio.CancelledError):
+        await original
+
+    replacement = asyncio.create_task(coordinator.submit("req", "replacement"))
+    await asyncio.sleep(0)
+    finish_broadcast.set()
+    await failure
+    await coordinator.handle_completion(
+        CompleteMessage("req", "decode", False, error="use a fresh request ID")
+    )
+    with pytest.raises(RuntimeError, match="use a fresh request ID"):
+        await asyncio.wait_for(replacement, timeout=5)
+
+
 def test_stream_abort_reserves_request_id_while_broadcast_is_in_flight() -> None:
     class BlockingAbortControlPlane(RecordingCoordinatorControlPlane):
         def __init__(self) -> None:

@@ -1525,16 +1525,22 @@ class Coordinator(SessionGraphRunner):
                     AbortMessage(request_id=request_id)
                 )
             except Exception:
-                # Other stages may still hold this request, so keep its ID and
-                # admission slot until a later abort or stop releases them.
+                abort_sent = False
                 logger.warning(
-                    "Failed to abort failed request %s, keeping it owned",
-                    request_id,
+                    f"Could not broadcast abort for failed request {request_id}",
                     exc_info=True,
                 )
             else:
+                abort_sent = True
+            # note (shichangs): An explicit abort can free the ID during broadcast.
+            if self.requests.get(request_id) is not info:
+                return
+            elif abort_sent:
                 self.requests.pop(request_id, None)
                 self.clear_request_sampling(request_id)
+            else:
+                # note (shichangs): Other stages may still hold this request.
+                pass
             self.partial_results.pop(request_id, None)
             self.reject_completion_future(
                 request_id, QueueFullError.from_message(msg.error)
