@@ -20,7 +20,12 @@ THINKER_STAGE = "thinker"
 # The reference session's cache capacity: about 47 tokens per second of a silent call.
 CONTEXT_LENGTH = 32_768
 INPUT_SAMPLE_RATE_HZ = 16_000
+OUTPUT_SAMPLE_RATE_HZ = 24_000
 NATIVE_UNIT_MILLISECONDS = 400
+# The tool a delegation tag names in the release's protocol: the client runs the goal as a background task.
+DELEGATION_FUNCTION = "start_task"
+# {"state": str, "text": str, "attributes": [str], "turn_eos": bool, "delegation_started": bool, "delegations": [str]}; the Thinker's decision for one input chunk
+DECISION_FORMAT = "llada3_live_decision"
 
 
 def stages() -> list[StageConfig]:
