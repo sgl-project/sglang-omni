@@ -178,6 +178,17 @@ A long wait means that other work holds the server's CPUs. A short wait with a l
 
 No CPU placement protects a conversation from every load. In one earlier session frames took about 100 ms for 140 s while test suites ran on the shared host, and the lag reached 39.8 s. It never happened again, so its cause is not known.
 
+### XPU troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| Startup fails with `Loaded weights leave no GPU memory for the KV cache` | `mem_fraction_static` is too low for the card. The message names the minimum, 0.614 on a B60; use 0.80 |
+| A second caller gets HTTP 503 | The card already holds a conversation. Start one server per card |
+| A conversation ends with WebSocket close code 1013 and `session_capacity_exhausted` | It filled the KV cache. Reconnect to start a new one; `mem_fraction_static` 0.80 gives the longest |
+| `/generate` or `/v1/chat/completions` fails on the live server | The `session` variant serves `/v1/realtime` only. Start the default pipeline without `--variant session` for recordings |
+| The reply comes later and later | The server takes more than 80 ms per frame. Read the `host load while behind` line as described above, and check that no other process uses the card |
+| The model stays silent after an interruption | It waits until the caller has spoken, and it sometimes chooses not to answer. Ask again |
+
 ## Differences from PersonaPlex
 
 Moshi runs with the reference Moshi server's framing and prompt rules:
