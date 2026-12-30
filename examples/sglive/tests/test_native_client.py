@@ -450,7 +450,7 @@ def test_failed_or_interrupted_swiftc_build_never_poisons_cached_executable(
 def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
     tmp_path: Path,
 ) -> None:
-    """VPIO must preserve uplink speech and is not requested for virtual inputs."""
+    """VPIO conversion and native input stubs must preserve physical-mic speech."""
     sglive = Path(__file__).resolve().parents[1]
     source = tmp_path / "main.swift"
     source.write_bytes((sglive / "gateway" / "native_mic.swift").read_bytes())
@@ -483,7 +483,7 @@ def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
         text=True,
         timeout=10,
     )
-    conversions, routes = map(json.loads, result.stdout.splitlines())
+    conversions, routes, inputs = map(json.loads, result.stdout.splitlines())
     assert all(case["frames"] > 0 for case in conversions.values())
     assert conversions["processed_microphone"]["channel_map"] == [0]
     assert 7_000 < conversions["processed_microphone"]["peak"] < 10_000
@@ -495,6 +495,20 @@ def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
         "unknown_input": True,
         "virtual_input": False,
     }
+    physical = inputs["physical_vpio"]
+    assert physical["voice_processing"] is True
+    assert physical["advanced_ducking"] is True
+    assert physical["minimum_ducking"] is True
+    assert physical["nonzero_pcm"] is True
+    assert physical["exit_codes"] == []
+    # Contention is only a stub model of Core Audio: it shows the symptom a
+    # physical retest must look for, not a hardware-confirmed root cause.
+    contention = inputs["capture_contention"]
+    assert contention["all_zero_pcm"] is True
+    assert contention["exit_codes"] == []
+    assert inputs["vpio_format_change"]["exit_codes"] == [3]
+    assert inputs["vpio_format_change"]["pcm_frames"] == 0
+    assert "ERROR microphone configuration changed; start listening again" in result.stderr
 
 
 @pytest.mark.skipif(
