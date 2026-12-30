@@ -227,6 +227,7 @@ def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
         session_adapter.prompt_builder.shutdown()
 
 
+@pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA graph replay")
 def test_audio_head_replay_preserves_each_conversations_feedback() -> None:
     from sglang_omni.models.haru.meanflow_head import MeanFlowHead
@@ -263,7 +264,10 @@ def test_audio_head_replay_preserves_each_conversations_feedback() -> None:
         assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
 
 
-@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.accelerator)],
+)
 @pytest.mark.parametrize("mode", ["greedy", "top_k", "mixed"])
 def test_text_draws_preserve_each_conversations_generator(
     device: str, mode: str
