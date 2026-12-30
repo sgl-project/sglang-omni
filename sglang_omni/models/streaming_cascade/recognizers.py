@@ -6,13 +6,14 @@ import base64
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import ClassVar, Literal
+from functools import partial
+from typing import Annotated, ClassVar, Literal
 from urllib.parse import urlencode
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
@@ -28,6 +29,7 @@ from sglang_omni.models.streaming_cascade.base import (
     StreamComponent,
     audio_bytes,
     bearer_headers,
+    check_extra_body_fields,
     early_transcript_chunk,
     early_transcript_withdrawn_chunk,
     iterate,
@@ -293,6 +295,24 @@ class TurnEndJudgeConfig(BaseModel):
     extra_body: ChatExtraBody = Field(default_factory=dict)
 
 
+# The form fields this kind sets itself; extra_body adds others.
+TRANSCRIPTION_REQUEST_FIELDS = frozenset(
+    {
+        "file",
+        "model",
+        "language",
+        "response_format",
+        "stream",
+    }
+)
+TranscriptionExtraBody = Annotated[
+    dict[str, object],
+    AfterValidator(
+        partial(check_extra_body_fields, reserved_fields=TRANSCRIPTION_REQUEST_FIELDS)
+    ),
+]
+
+
 class OpenAITranscriptionRecognizerConfig(ComponentConfig):
     """Whole-utterance /v1/audio/transcriptions; one final transcript per utterance.
 
@@ -312,6 +332,7 @@ class OpenAITranscriptionRecognizerConfig(ComponentConfig):
     language: str = ""
     response_format: Literal["json", "verbose_json"] = "verbose_json"
     api_key_env: str = "OPENAI_API_KEY"
+    extra_body: TranscriptionExtraBody = Field(default_factory=dict)
     turn_end_judge: TurnEndJudgeConfig | None = None
 
 
@@ -347,13 +368,31 @@ async def request_transcription(
     *,
     language: str | None,
     response_format: Literal["json", "verbose_json"],
+    extra_body: Mapping[str, object] | None = None,
 ) -> httpx.Response:
     """POST signed 16-bit PCM as a WAV file to the /audio/transcriptions endpoint of the OpenAI-compatible service at base_url."""
+    form_data = with_language(
+        {"model": model, "response_format": response_format}, language
+    )
+    if extra_body:
+        for field_name, field_value in extra_body.items():
+            if field_value is None:
+                pass
+            elif isinstance(field_value, bool):
+                form_data[field_name] = "true" if field_value else "false"
+            elif isinstance(field_value, str):
+                form_data[field_name] = field_value
+            elif isinstance(field_value, (int, float)):
+                form_data[field_name] = str(field_value)
+            elif isinstance(field_value, (list, dict)):
+                form_data[field_name] = json.dumps(field_value)
+            else:
+                form_data[field_name] = str(field_value)
+    else:
+        pass
     return await client.post(
         f"{base_url.rstrip('/')}/audio/transcriptions",
-        data=with_language(
-            {"model": model, "response_format": response_format}, language
-        ),
+        data=form_data,
         files={"file": ("audio.wav", pcm16_wav(pcm16, sample_rate_hz), "audio/wav")},
     )
 
@@ -497,6 +536,7 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
             SESSION_INPUT_SAMPLE_RATE_HZ,
             language=self.config.language or None,
             response_format=self.config.response_format,
+            extra_body=self.config.extra_body,
         )
         response.raise_for_status()
         return TranscriptionResult.model_validate(response.json())

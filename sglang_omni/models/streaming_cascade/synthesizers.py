@@ -5,11 +5,12 @@ import asyncio
 import logging
 import re
 from collections.abc import AsyncIterator
-from typing import ClassVar, Literal
+from functools import partial
+from typing import Annotated, ClassVar, Literal
 
 import httpx
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from sglang_omni.models.streaming_cascade.base import (
     SENTENCE_END,
@@ -21,6 +22,7 @@ from sglang_omni.models.streaming_cascade.base import (
     audio_chunk,
     bearer_headers,
     blank_screen_blocks,
+    check_extra_body_fields,
     control_chunk,
     iterate,
     replying,
@@ -110,6 +112,27 @@ class SpeechReference(BaseModel):
     text: str
 
 
+# The request fields this kind sets itself; extra_body adds others.
+SPEECH_REQUEST_FIELDS = frozenset(
+    {
+        "model",
+        "voice",
+        "input",
+        "response_format",
+        "sample_rate",
+        "stream",
+        "language",
+        "references",
+    }
+)
+SpeechExtraBody = Annotated[
+    dict[str, object],
+    AfterValidator(
+        partial(check_extra_body_fields, reserved_fields=SPEECH_REQUEST_FIELDS)
+    ),
+]
+
+
 class OpenAISpeechSynthesizerConfig(ComponentConfig):
     """Sentence-chunked /v1/audio/speech streaming PCM, one request per sentence.
 
@@ -152,6 +175,7 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     sentence_pause_ms: float = Field(default=0, ge=0)
     skip_screen_blocks: bool = False
     api_key_env: str = "OPENAI_API_KEY"
+    extra_body: SpeechExtraBody = Field(default_factory=dict)
 
 
 class TurnSpeaker(Replier):
@@ -479,7 +503,9 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
         else:
             pass
         async with self.client.stream(
-            "POST", f"{self.config.base_url.rstrip('/')}/audio/speech", json=body
+            "POST",
+            f"{self.config.base_url.rstrip('/')}/audio/speech",
+            json={**body, **self.config.extra_body},
         ) as response:
             response.raise_for_status()
             rate = response.headers.get("X-Sample-Rate")

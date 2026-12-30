@@ -1922,6 +1922,7 @@ With `turn_end_judge`, each of those pauses also asks a chat service whether the
 | `language` | string | `""` | Sent as the `language` hint when set. |
 | `response_format` | `verbose_json` or `json` | `verbose_json` | `verbose_json` reports the language heard in each utterance; `json` suits a service without it and reports none. |
 | `api_key_env` | string | `OPENAI_API_KEY` | As above. |
+| `extra_body` | object | `{}` | Additional multipart form fields beyond the ones the request sets, such as `prompt`, `keyterms`, `temperature`, or `return_no_speech_prob`. Booleans are sent as `true` / `false`, lists and mappings as JSON strings, and `null` values are omitted. |
 | `timeout_s` | number > 0 | `120` | The request timeout, also of the judge's request. |
 | `turn_end_judge` | mapping or `null` | `null` | The judge asked at each pause, with the fields below; `null` asks none. |
 
@@ -1948,6 +1949,7 @@ Sends each finished utterance as a 16 kHz WAV to `<base_url>/audio/transcription
 | `speaker_model_path` | string | `csukuangfj/speaker-embedding-models` | The speaker model: a Hugging Face repository, a directory, or the ONNX file itself, whose SHA-256 must match the pinned model. The node downloads and checks it when it starts. |
 | `speaker_similarity` | number from -1 to 1 | `0.3` | Lower merges different speakers into one label; higher splits one speaker into several. |
 | `api_key_env` | string | `OPENAI_API_KEY` | As above. |
+| `extra_body` | object | `{}` | Additional multipart form fields beyond the ones the request sets, such as `prompt`, `keyterms`, or `temperature`, encoded the same way as on `openai_transcription`. |
 | `timeout_s` | number > 0 | `120` | The timeout of each request. |
 
 To use it, replace the `asr` node of a profile and tell the language model what the labels mean in the `dialog` node's `system_prompt`. With `method: forced`, leave the aligner's `heard_asr_url` unset or point it at a recognizer without labels, since the words of this service's transcripts come after a label.
@@ -2038,6 +2040,7 @@ Each request ends at its last word, so the sentences of a reply play with about 
 | `sentence_pause_ms` | number ≥ 0 | `0` | Silence sent before the audio of each sentence after the reply's first audio, not between the parts of a sentence cut by `max_sentence_words`, after a title such as "Dr.", or after a sentence end inside a skipped `<screen>` block, and counted in `reply.progress`. A sentence that plays nothing, such as one `drop_quiet_start` drops whole, sends no pause. |
 | `skip_screen_blocks` | boolean | `false` | Never send what the reply writes between `<screen>` and `</screen>`, a block the reply leaves open included, nor a stray `</screen>`; their characters still count in `reply.progress`. Give the `alignment` node the same value. Off, a screen tag is spoken like any other text. |
 | `api_key_env` | string | `OPENAI_API_KEY` | As above. |
+| `extra_body` | object | `{}` | Additional JSON request fields beyond the ones the request sets, such as `speed`, `temperature`, or `stage_params`. |
 | `timeout_s` | number > 0 | `120` | The request timeout. |
 
 (alignment)=
@@ -2254,8 +2257,7 @@ Each rule is followed by the error it raises.
 - Only one of `heard_asr_url` and `heard_asr_model` — `heard_asr_url and heard_asr_model go together`.
 - `method: asr` without them — `the asr method needs heard_asr_url and heard_asr_model`.
 - `heard_asr_url` with `method: sentence` — `heard_asr_url belongs to the asr and forced methods`.
-- `extra_body` sets `model`, `messages`, `stream`, `max_tokens`, `temperature`, `tools`, `tool_choice` or `continue_final_message` — `extra_body cannot set [...]`.
-- A `turn_end_judge` whose `extra_body` sets one of those fields — `extra_body cannot set [...]`.
+- `extra_body` sets `model`, `messages`, `stream`, `max_tokens`, `temperature`, `tools`, `tool_choice` or `continue_final_message` on `openai_chat` or `turn_end_judge`, `model`, `voice`, `input`, `response_format`, `sample_rate`, `stream`, `language` or `references` on `openai_speech`, or `file`, `model`, `language`, `response_format` or `stream` on `openai_transcription` or `speaker_transcription` — `extra_body cannot set [...]`.
 - A `turn_end_judge` whose node is not the source of a `speech.pause.complete` control edge into the `vad` node, or that edge from a node without a `turn_end_judge` — `nodes [...] set turn_end_judge, but the vad node takes speech.pause.complete on a control edge from [...]; each needs the other`.
 - A `dialog` `language` that is not one of the `supported_languages` of an `openai_speech` node with `language: auto`, also when an open frame or a `configure` sets either — `language '<language>' of node '<name>' is not one of the supported_languages of node '<name>': [...]`.
 - `temperature` outside 0 to 2, a non-positive `max_tokens`, `max_sentence_words`, `max_history_chars`, `max_text_chars` or `timeout_s`, or a negative `tail_ms` or `sentence_pause_ms` — a pydantic range error naming the field.

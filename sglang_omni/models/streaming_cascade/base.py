@@ -568,6 +568,16 @@ class ComponentConfig(BaseModel):
     timeout_s: float = Field(default=120, gt=0)
 
 
+def check_extra_body_fields(
+    extra_body: dict[str, object], reserved_fields: frozenset[str]
+) -> dict[str, object]:
+    overlap = reserved_fields & set(extra_body)
+    if overlap:
+        raise ValueError(f"extra_body cannot set {sorted(overlap)}")
+    else:
+        return extra_body
+
+
 def bearer_headers(api_key_env: str) -> dict[str, str]:
     api_key = os.environ.get(api_key_env)
     return {"Authorization": f"Bearer {api_key}"} if api_key else {}
