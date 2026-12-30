@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hehehai/actnowkit/sounds"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -88,6 +89,31 @@ func TestSGLiveDuringAMeeting(t *testing.T) {
 			t.Errorf("%s: the pause or the end turned the microphone off", mode)
 		}
 	}
+}
+
+// TestSGLiveMeetingBeginsWhileItStarts: a meeting that begins before SGLive is
+// ready turns the microphone it was opened with off; the bar opens without it.
+func TestSGLiveMeetingBeginsWhileItStarts(t *testing.T) {
+	needsAllOfMacOS(t)
+	b := newBarApp(t, "", func(s *settings.Settings) {
+		s.Features.Meeting.NoFinalPass, s.Features.Meeting.NoAutoSummary = true, true
+	})
+	useTestSounds(t, b.app)
+	b.playSound = func(sounds.Target) {}
+	waitForPermissions(t, time.Minute)
+	b.gateway.Allow(t, allowed(false, false, false))
+	b.press()
+	b.pump("the wait for a permission", func() bool { return b.sgliveNow().Missing != "" })
+	b.startMeetingThen(meeting.ModeMeeting, func(msg string, err error) { t.Errorf("%s %v", msg, err) })
+	b.pump("the meeting", func() bool { return b.meetSnap.State == meeting.StateRecording })
+	b.drain(50 * time.Millisecond)
+	b.gateway.Allow(t, allowed(true, true, true))
+	b.phase(sgliveOpen)
+	if b.bar.wantMic {
+		t.Fatal("the bar opened with the microphone that the meeting turned off")
+	}
+	b.press()
+	b.said(`{"mic":true}`, 1)
 }
 
 // TestSGLiveWhileAShortcutIsRecorded: the keys go to the button, so SGLive's own
