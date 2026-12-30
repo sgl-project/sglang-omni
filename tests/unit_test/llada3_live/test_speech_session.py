@@ -234,6 +234,19 @@ async def test_client_stop_mutes_the_rest_of_the_turn() -> None:
 
 
 @pytest.mark.asyncio
+async def test_second_client_stop_keeps_the_turn_muted() -> None:
+    """A repeated stop unmuted the turn the first one stopped, and the rest of that turn came back as a new reply."""
+    call = Call()
+    await call.step(state="response", tokens=(1,), text="一")
+    await call.session.stop()
+    await call.session.stop()
+    await call.step(state="response", tokens=(2,), text="二")
+    assert call.kinds()[-1] == (TURN_INTERRUPTED, 1)
+    assert len(call.service.streams) == 1
+    await call.session.close()
+
+
+@pytest.mark.asyncio
 async def test_delegation_closes_the_speech_and_calls_on_the_same_reply() -> None:
     call = Call()
     await call.step(

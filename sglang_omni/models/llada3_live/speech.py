@@ -311,7 +311,11 @@ class SpeechSession:
 
     async def stop(self) -> None:
         """The client stopped the reply: what the Thinker still writes of that turn stays silent."""
-        self.is_muted = self.is_input_open
+        if self.is_input_open:
+            self.is_muted = True
+        else:
+            # note (Junnan Li): A second stop finds the input already closed; the turn the first one muted stays muted until the Thinker ends it.
+            pass
         self.interrupt()
 
     async def delivered(self, turn: int) -> None:
