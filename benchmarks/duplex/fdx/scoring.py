@@ -291,6 +291,9 @@ def cascade_diagnostic(
         for event in interaction
         if event["command"] == "stop"
         or (
+            event["command"] == "replaced" and (event.get("discarded_samples") or 0) > 0
+        )
+        or (
             event["command"] == "terminal"
             and event["status"] == "cancelled"
             and event["reason"] in ("interrupted", "turn_detected")
@@ -358,7 +361,8 @@ def cascade_diagnostic(
         and playback_end is not None
         and playback_end <= cutoff
         and not any(
-            event["command"] in ("pause", "replaced")
+            event["command"] == "pause"
+            or (event["command"] == "replaced" and event.get("discarded_samples") != 0)
             for event in events
             if event["t_s"] >= u2_start_s
         )
