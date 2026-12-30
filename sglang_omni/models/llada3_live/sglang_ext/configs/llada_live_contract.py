@@ -1,11 +1,6 @@
 """Versioned LLaDA-Live export contract; also usable before importing the runtime."""
 
-import argparse
-import json
-from pathlib import Path
-
 BIKDA_ALGORITHM = "llada_hybrid_bikda_ar2bd_v1"
-RIGHT_CONV_SUFFIXES = tuple(f"{name}_conv1d_right.weight" for name in "qkv")
 
 
 def linear_layers(text):
@@ -73,57 +68,3 @@ def validate_llada_live_contract(root):
 def validate_bikda_block_size(width):
     if type(width) is not int or width <= 0:
         raise ValueError("Clover block_size must be a positive integer")
-
-
-def inspect_checkpoint(checkpoint):
-    checkpoint = Path(checkpoint)
-    root = json.loads((checkpoint / "config.json").read_text())
-    text = validate_llada_live_contract(root)["text_config"]
-    weights = checkpoint / "model.safetensors"
-    if (
-        not weights.is_file()
-        or set(checkpoint.glob("*.safetensors")) != {weights}
-        or any(checkpoint.glob("*.safetensors.index.json"))
-    ):
-        raise ValueError("Expected only model.safetensors in the Thinker directory")
-    with weights.open("rb") as stream:
-        size = int.from_bytes(stream.read(8), "little")
-        if not 0 < size <= 100_000_000 or size + 8 >= weights.stat().st_size:
-            raise ValueError("Invalid safetensors header size")
-        header = json.loads(stream.read(size))
-    header.pop("__metadata__", None)
-    if not header or not all(name.startswith("thinker.") for name in header):
-        raise ValueError("Expected a Thinker-only LLaDA3.0-Live checkpoint")
-    expected = {
-        f"thinker.language_model.model.layers.{i}.attention.{suffix}"
-        for i in linear_layers(text)
-        for suffix in RIGHT_CONV_SUFFIXES
-    }
-    actual = {
-        name for name in header if "_conv1d_right" in name or ".bd_softmax_" in name
-    }
-    if actual != expected:
-        raise ValueError(
-            f"Clover tensor index mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}"
-        )
-    shape = [
-        text["num_attention_heads"] * text["head_dim"],
-        1,
-        text["short_conv_kernel_size"] - 1,
-    ]
-    for name in sorted(expected):
-        tensor = header[name]
-        if tensor.get("dtype") != "F32" or tensor.get("shape") != shape:
-            raise ValueError(f"BiKDA right convolution requires FP32 {shape}: {name}")
-    return dict(
-        algorithm=BIKDA_ALGORITHM,
-        clover_tensor_count=len(expected),
-        block_size=text["self_spec_config"]["block_size"],
-    )
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("checkpoint")
-    args = parser.parse_args()
-    print(json.dumps(inspect_checkpoint(args.checkpoint), sort_keys=True))

@@ -2,13 +2,13 @@
 
 import itertools
 
+from sglang_omni.models.llada3_live.duplex_live.duplex_protocol import ATTRIBUTES
 from sglang_omni.models.llada3_live.duplex_live.talker_instruct import (
     DIALECTS,
     EMOTIONS,
     STYLES,
     select_instruct,
 )
-from sglang_omni.models.llada3_live.duplex_live.thinker_api import ATTRIBUTES
 
 assert select_instruct(None) == select_instruct([]) == ""
 for attribute in ATTRIBUTES:

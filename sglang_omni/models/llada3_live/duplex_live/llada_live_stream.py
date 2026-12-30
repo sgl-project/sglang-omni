@@ -13,8 +13,7 @@ from sglang_omni.models.llada3_live.duplex_live.duplex_protocol import MAX_DUPLE
 from sglang_omni.models.llada3_live.duplex_live.left_context_encoder import (
     LeftContextEncoder,
 )
-from sglang_omni.models.llada3_live.duplex_live.thinker_api import (
-    DuplexProtocol,
+from sglang_omni.models.llada3_live.duplex_live.system_prompt import (
     resolve_system_prompt,
     session_prompt,
 )

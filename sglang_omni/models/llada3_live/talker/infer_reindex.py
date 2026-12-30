@@ -687,16 +687,6 @@ def sample_codec0_with_seg(
     return idx.gather(-1, pick).reshape(1, 1)
 
 
-def _clone_state(tcache, mcache, cstate, feedback, detail):
-    return (
-        [x.clone() for x in tcache],
-        [x.clone() for x in mcache],
-        {k: v.clone() for k, v in cstate.items()},
-        feedback.clone(),
-        detail.clone(),
-    )
-
-
 # =============================================================================
 # 5. 中英统一方案 2 真流式 MTP 推理引擎
 # =============================================================================

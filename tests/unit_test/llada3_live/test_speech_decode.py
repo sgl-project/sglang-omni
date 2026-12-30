@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import torch
 
 from sglang_omni.models.llada3_live.duplex_live.speech_decode import SpeechDecoding
-from sglang_omni.models.llada3_live.duplex_live.thinker_api import session_prompt
+from sglang_omni.models.llada3_live.duplex_live.system_prompt import session_prompt
 
 
 class SpeechTest(unittest.TestCase):

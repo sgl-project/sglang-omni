@@ -1,6 +1,6 @@
 """CPU regression tests for per-session LLaDA-Live framing, speech and private tasks."""
 
-from sglang_omni.models.llada3_live.duplex_live.thinker_api import DelegationStream
+from sglang_omni.models.llada3_live.duplex_live.duplex_protocol import DelegationStream
 
 ids = dict(silence=1, response=2, backchannel=3, listen=4, turn_eos=5, im_end=6)
 attrs = {7: "喜悦", 8: "语速慢"}
