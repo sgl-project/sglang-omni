@@ -63,6 +63,26 @@ The process peaks at about 121 GiB of RAM while loading and then holds 92 to 94 
 
 The server binds one NUMA node and starts 32 OpenMP threads on it, or a quarter of the node's physical cores when that is fewer. More threads were slower: in a separate sweep, a 4.62-second clip took 1.65 s at 32 threads and 3.3 s at 128. `--asr.env.OMP_NUM_THREADS` overrides the count. To choose the node, set `SGLANG_OMNI_CPU_NUMA_MAP="asr=1"`; see [NUMA placement](../other_platforms/installation_cpu.md#numa). Keep other busy processes off that node: they slow decoding several times over.
 
+Measured on one socket of a two-socket Intel Xeon 6980P (128 physical cores, AMX BF16) with PyTorch 2.14.0+cpu, SGLang 1.0.0 and checkpoint revision `c17667641642c4265ff2b7037dd101b7d4567634`, with the default launch above. The server was ready 107 s after launch. Each row is one request, except the second, which is the median of eight with their range:
+
+| Request | Complete transcript | Processing time / audio time | WER |
+| --- | ---: | ---: | ---: |
+| `tests/data/query_to_cars.wav`, 4.62 seconds, first request | 4.03 s | 0.87 | 0% |
+| The same clip, 8 more requests | 1.71 s (1.68-1.80) | 0.37 | 0% |
+| English speech, 61.2 seconds | 18.4 s | 0.30 | 0% |
+| English speech, 180.7 seconds, `stream=true` | 53.8 s, first text after 7.3 s | 0.30 | 1.3% |
+| English speech, 604.7 seconds | 180.7 s | 0.30 | 1.3% |
+
+The three long recordings are SeedTTS English clips joined with 0.4-second gaps, scored against the clips' reference text after lowercasing and removing punctuation.
+
+On the first 50 SeedTTS English clips with the [corpus benchmark](#benchmark-on-a-corpus), one request at a time reached 1.86 RTFx at 0.44% corpus WER, with a mean latency of 2.57 s and a p95 of 3.41 s. Four concurrent requests over 40 distinct clips reached 2.47 RTFx at 0.55% corpus WER, with a mean latency of 7.78 s. Heavier concurrency and recordings longer than ten minutes have not been measured on CPU.
+
+Troubleshooting:
+
+- `Invalid quantization method on CPU: modelopt_fp8` or `modelopt_mixed`: the checkpoint is FP8 or NVFP4. Serve the BF16 one.
+- Requests take several times longer than the table: another process is busy on the same NUMA node, or `OMP_NUM_THREADS` was raised to the core count. Move the stage with `SGLANG_OMNI_CPU_NUMA_MAP`, or remove the override.
+- A recording with no speech still returns text: five seconds of digital silence came back as an invented sentence. Trim or drop silent uploads before sending them.
+
 ## Transcribe an upload
 
 ```bash
