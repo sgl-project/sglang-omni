@@ -28,6 +28,7 @@ from gateway.executor.page_scripts import (
     ON_AREA_JS,
     OWN_NAMES_JS,
     PAGE_LINES_JS,
+    PAST_MIDDLE_JS,
     SAME_ICON_JS,
     STROKES_JS,
 )
@@ -60,6 +61,7 @@ from gateway.executor.screen import (
     sequence_feedback,
 )
 from gateway.executor.tabs import Tabs
+from gateway.model_profiles import model_profile
 from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
@@ -1405,6 +1407,17 @@ class BrowserActions:
             if DESKTOP:
                 await self.page.mouse.drag(start_x, start_y, end_x, end_y)
             else:
+                # A page can answer anything: without two numbers, the drop stays where it was asked for.
+                with suppress(
+                    PlaywrightError, asyncio.TimeoutError, TypeError, ValueError
+                ):
+                    drop = await asyncio.wait_for(
+                        self.page.evaluate(
+                            PAST_MIDDLE_JS, [start_x, start_y, end_x, end_y]
+                        ),
+                        timeout=0.5,
+                    )
+                    end_x, end_y = map(float, drop)
                 # A short native drag must still cross the browser's drag threshold.
                 delta_x, delta_y = end_x - start_x, end_y - start_y
                 distance = max(abs(delta_x), abs(delta_y))
@@ -1655,6 +1668,10 @@ class BrowserActions:
             else:
                 pass
             await select.select_option(label=match, timeout=5000)
+            if model_profile(self.model).page_controls:
+                # It types next without a click, and the text replaced that of the field it had filled in before.
+                with suppress(PlaywrightError):
+                    await select.evaluate("e=>e.focus()")
             if picker_open:
                 # The option can open another page, and then there is no picker left to close.
                 with suppress(PlaywrightError):
@@ -1845,8 +1862,11 @@ class BrowserActions:
                 self.capture_generation = None
 
     async def read_page_lines(self) -> list[str] | None:
-        """The text the page shows, or None on the desktop and while the page cannot be read."""
-        if DESKTOP:
+        """The text the page shows, or None on the desktop and while the page cannot be read. The look at the screen of a Mac
+        has it for a model whose profile lists the controls."""
+        if MACOS and model_profile(self.model).page_controls:
+            return self.page.text.lines or None
+        elif DESKTOP:
             return None
         else:
             try:

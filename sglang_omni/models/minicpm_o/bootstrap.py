@@ -342,6 +342,11 @@ def create_thinker_scheduler(
         for token in ("<|tts_eos|>", "<|im_end|>", "</s>")
     ]
     model_runner = MiniCPMOThinkerModelRunner(model_worker, output_proc, eos_token_ids)
+    # "Ċ" is the newline's spelling in the vocabulary.
+    model_runner.thought_end_ids = (
+        int(tokenizer.convert_tokens_to_ids("Ċ")),
+        int(tokenizer.convert_tokens_to_ids("</think>")),
+    )
     if (
         speculative_algorithm.is_dflash() or speculative_algorithm.is_dspark()
     ) and current_platform.is_cuda():

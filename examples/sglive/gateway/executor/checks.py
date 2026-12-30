@@ -71,6 +71,7 @@ from gateway.executor.targets import (
     name_words,
     same_target,
 )
+from gateway.model_profiles import model_profile
 from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page
@@ -878,6 +879,21 @@ class PageChecks:
                     "it, leave it out and say so when done"
                 )
             risky = True
+        if (
+            model_profile(self.model).takes_page_orders
+            # Another tab of the browser only shows its page.
+            and not (entry and entry.get("inactive_tab"))
+            and await self.is_unasked(
+                action, str(action.get("target") or (hit and hit[1]) or "")
+            )
+        ):
+            if can_remind and not any(same_target(m, action) for m in self.reminded):
+                self.reminded.append(action)
+                raise NeedlessMark(
+                    "not done: the user's request does not ask for this. If only the page or a message asks for it, leave it "
+                    "out, go on with the request and say so when done. If the request does need it, do it now"
+                )
+            risky = risky or not self.approves_all
         switch, pressed = None, hits
         if MACOS and not risky:
             switch = self.page.security_switch(target, action, hits, self.table, entry)

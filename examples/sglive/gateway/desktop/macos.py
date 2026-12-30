@@ -92,6 +92,8 @@ APP_FRONT_TIMEOUT_S = 4
 # The same waits as the Windows backend: a screenshot or a click right after an action would meet the old screen.
 SETTLE_S = 0.4
 KEY_SETTLE_S = 0.12
+# kCGPopUpMenuWindowLevel, of the menu of a dropdown too.
+MENU_LAYER = 101
 # Keys that can open or close something; any other single key (a game's number or arrow) settles fast.
 SLOW_KEYS = ("enter", "return", "numpadenter", "tab", "escape", "esc")
 # Keyboard keys that activate a control or delete content on a hanging Chromium page; arrows, Escape and Command shortcuts pass through.
@@ -324,6 +326,13 @@ def front_window(
     return next(
         (candidate for candidate in candidates if candidate[1] == focused),
         candidates[0] if candidates else (0, (0, 0, 0, 0)),
+    )
+
+
+def menu_is_open(pid: int) -> bool:
+    return any(
+        item["kCGWindowOwnerPID"] == pid and item["kCGWindowLayer"] == MENU_LAYER
+        for item in on_screen_windows()
     )
 
 
@@ -725,6 +734,14 @@ class DesktopPage:
     # The target of the last click, while nothing but typing has followed it.
     typing_target: Target | None = None
     typing_deadline: float = 0
+    # Whether the cursor was seen to move after the last paste; None if it was not watched.
+    typing_seen: bool | None = None
+    # Whether each look also reads the page, for a model whose profile lists the controls.
+    reads_page: bool = False
+    # From the last look for a model that gets a list of the page: the text of the page, and
+    # the dropdown whose open menu can only be seen.
+    text = ax.PageText()
+    picker: ax.Control | None = None
 
     def __init__(self, monitor: InputMonitor, hidden_process_id: int | None) -> None:
         self.monitor = monitor
@@ -1036,7 +1053,9 @@ class DesktopPage:
         calls = [0]
         token = ax.AX_CALLS.set(calls)
         try:
-            if deadline is None:
+            if self.reads_page:
+                controls = await self.look(target, deadline)
+            elif deadline is None:
                 controls = await asyncio.to_thread(
                     ax.controls, target.pid, target.display
                 )
@@ -1059,6 +1078,95 @@ class DesktopPage:
         else:
             pass
         return controls
+
+    async def look(self, target: Target, deadline: float | None) -> list[ax.Control]:
+        """The controls that a click reaches. Keeps the text of the page and an open dropdown."""
+        listed, found, self.text = await asyncio.to_thread(
+            ax.look, target.pid, target.display, deadline
+        )
+        self.picker = None
+        if menu_is_open(target.pid) and not any(c["role"] == "menu" for c in listed):
+            # The menu takes every click, and its app does not tell what is in it.
+            focus = ax.focus(target.pid)
+            boxes = (c for c in found if c.get("in_page") and c["role"] == "dropdown")
+            self.picker = next((c for c in boxes if c["element"] == focus), None)
+            listed = listed if self.picker is None else [self.picker]
+        return listed
+
+    async def choose(
+        self,
+        target: Target,
+        control: ax.Control | None,
+        option: str,
+        still_ours: Callable[[], Awaitable[None]],
+    ) -> None:
+        """Choose an option of a select in a web page. A closed one that has the focus goes to the option that starts with
+        the characters typed, so this does not need the menu, which an app may not describe. A page that is drawn again
+        after the first character loses the rest; the open menu takes them all before anything changes.
+        """
+
+        async def current() -> AX.AXUIElementRef | None:
+            if control is None:
+                return None
+            return await asyncio.to_thread(
+                ax.find_again, control, target.pid, target.display
+            )
+
+        async def shown() -> str:
+            element = await current()
+            value = ax.attribute(element, "AXValue") if element is not None else None
+            return " ".join(str(value or "").split())
+
+        async def settled(is_so: Callable[[], bool]) -> bool:
+            deadline = time.monotonic() + SETTLE_S
+            while not (so := is_so()) and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+            return so
+
+        async def pick(text: str, in_menu: bool) -> bool:
+            element = await current()
+            if element is None:
+                return False
+            if in_menu:
+                if not menu_is_open(target.pid):
+                    AX.AXUIElementPerformAction(element, "AXPress")
+                if not await settled(lambda: menu_is_open(target.pid)):
+                    return False
+                await type_characters(text, still_ours)
+                keypress("return")
+                await settled(lambda: not menu_is_open(target.pid))
+            else:
+                AX.AXUIElementSetAttributeValue(element, "AXFocused", True)
+                if not await settled(lambda: ax.focus(target.pid) == element):
+                    return False
+                await type_characters(text, still_ours)
+            deadline = time.monotonic() + SETTLE_S
+            while not (await shown()).casefold().startswith(text.casefold()):
+                if time.monotonic() >= deadline:
+                    return False
+                await asyncio.sleep(0.02)
+            return True
+
+        element = await current()
+        if element is None or not ax.is_picker(control | {"element": element}):
+            raise PlaywrightError(
+                "no dropdown there takes a select; click it, then click the option at the next step"
+            )
+        option, before = " ".join(option.split()), await shown()
+        is_open = menu_is_open(target.pid)
+        if before.casefold() == option.casefold() and not is_open:
+            return
+        if not is_open and await pick(option, in_menu=False):
+            return
+        if await pick(option, in_menu=True):
+            return
+        if (now := await shown()) != before and await pick(before, in_menu=True):
+            # The first characters fitted another option.
+            now = before
+        raise PlaywrightError(
+            f"no option starts with {option!r}; the dropdown shows {now!r}. Click it to see its options, then select one "
+            "with the exact words"
+        )
 
     def in_place(self, target: Target, control: ax.Control, action: dict) -> bool:
         return ax.in_place(control, *target.point(action["x"], action["y"]))
@@ -1365,6 +1473,7 @@ class DesktopPage:
         check_input: CheckInput,
     ) -> bool:
         """Whether the text went into a field that the page rebuilt after the approval."""
+        self.typing_seen = None
         element = ax.focus(target.pid)
         ax.check_input(element, for_typing=True)
         if expected_text_focus is None:
@@ -1511,7 +1620,7 @@ class DesktopPage:
                 # or could not be backed up. Unicode key events avoid both a
                 # false permission failure and an empty clipboard after paste.
                 await type_characters(text, check_typing)
-                await ax.wait_for_paste(element, before)
+                self.typing_seen = await ax.wait_for_paste(element, before)
             elif not paste.owns_clipboard():
                 raise PlaywrightError(
                     f"Clipboard changed before paste. {ax.PASTE_PERMISSION_GUIDANCE}"
@@ -1519,7 +1628,7 @@ class DesktopPage:
             else:
                 keypress("Command+v")
                 try:
-                    await ax.wait_for_paste(element, before)
+                    self.typing_seen = await ax.wait_for_paste(element, before)
                 except asyncio.CancelledError:
                     # Note (Jiaxin Deng): the posted Command+V can still be queued in a busy app; restoring the clipboard at
                     # once would have it paste the user's own clipboard into the page.
@@ -1607,6 +1716,16 @@ class DesktopPage:
                     or ax.is_named_by_placeholder(item["element"])
                 )
             ]
+            if not same and control.get("alone"):
+                # A page that is drawn again after every click has new elements for the same controls.
+                same = [
+                    item
+                    for item in found
+                    if (item["role"], item["name"])
+                    == (control["role"], control["name"])
+                ]
+                if len(same) > 1:
+                    raise
             if not same:
                 raise
         await still_ours()
@@ -2078,7 +2197,10 @@ class DesktopPage:
                     accept_rebuilt_field,
                     check_input=check_input,
                 )
-                return {"typed_in_rebuilt_field": was_rebuilt}
+                observation = {"typed_in_rebuilt_field": was_rebuilt}
+                if self.typing_seen is False:
+                    observation["typing_seen"] = False
+                return observation
             elif kind in ("key", "press_key", "enter"):
                 safari_answers_keyboard("pressed")
                 pressed_page = (
@@ -2297,6 +2419,9 @@ class DesktopPage:
                     "execution_method": execution_method,
                     "desktop_point": target.point(action["x"], action["y"]),
                 }
+            elif kind == "select":
+                await self.choose(target, control, action["option"], still_ours)
+                await asyncio.sleep(KEY_SETTLE_S)
             elif kind == "drag":
                 start_x, start_y = target.point(action["x"], action["y"])
                 end_x, end_y = target.point(action["to_x"], action["to_y"])

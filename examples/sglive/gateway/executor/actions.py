@@ -183,6 +183,11 @@ CLICK_KEY = "|".join(CLICK_KEYS)
 HELD_CLICK_LINE = re.compile(
     rf"^click\s+((?:{CLICK_KEY})(?:\+(?:{CLICK_KEY}))*)\s+(?=#?-?\d)", re.IGNORECASE
 )
+# "hold Control 201 495 Report.pdf" is a click with the key held; "hold Shift 800" holds the key alone.
+HOLD_AND_CLICK = re.compile(
+    rf"^hold(?=\s+(?:{CLICK_KEY})(?:\+(?:{CLICK_KEY}))*\s+\d+[\s,]+\d+(?:\s|$))",
+    re.IGNORECASE,
+)
 
 # Actions the model can mark with "ask" in front, so the user confirms them first.
 ASKABLE = (
@@ -227,7 +232,9 @@ def is_command(line: str, in_text: bool = False) -> bool:
         return not DESKTOP and bool(DRAW_LINE.match(rest.strip()))
     elif kind == "hold":
         arguments = rest.strip()
-        if not DESKTOP and MOUSE_HOLD_LINE.match(arguments):
+        if HOLD_AND_CLICK.match(cleaned):
+            return True
+        elif not DESKTOP and MOUSE_HOLD_LINE.match(arguments):
             return True
         return not CLIENT and bool(HOLD_LINE.match(arguments))
     else:
@@ -269,6 +276,7 @@ def parse_action(line: str) -> dict:
         pass
     lines = cleaned.splitlines()
     line = next(part for part in lines if part.strip()).strip()
+    line = HOLD_AND_CLICK.sub("click", line)
     if held := HELD_CLICK_LINE.match(line):
         return {
             **parse_action("click " + line[held.end() :]),
@@ -498,6 +506,15 @@ SENDS = re.compile(
     r"(?>\W*(?:(?:re)?send|submit)(?:\W+(?:(?:re)?send|submit|it|now|all|this|the|a|your|e-?mail|mail|message|reply|review|"
     r"comment|feedback|form|request|button|ctrl|control|command|cmd|enter|return)|\W*⌘\W*enter)*\W*|"
     r"\W*(?:立即|确认|確認)?(?:(?:发送|提交|發送|傳送|送出)(?:邮件|郵件|消息|訊息|信息|回复|回覆|评论|評論|审核|表单|全部|按钮|按鈕)*\W*)+){1,2}",
+    re.I,
+)
+# The label of a control that does more than open, choose or fill in: it reaches others, deletes, agrees or changes what holds.
+EFFECT = re.compile(
+    r"^\W*(?:re-?|un)?(?:send|submit|post|publish|tweet|share|invite|notify|delete|remove|erase|clear|empty|wipe|reset|restore|archive|"
+    r"approve|accept|agree|decline|reject|allow|grant|confirm|join|leave|follow|subscribe|sign up|upgrade|"
+    r"pay|buy|book|reserve|transfer|donate|turn (?:on|off)|enable|disable|activate|deactivate|block|report|sync)\b"
+    r"|发送|提交|发布|发表|分享|共享|公开|邀请|删除|移除|清空|清除|重置|恢复|归档|批准|同意|接受|接收|拒绝|允许|授权|启用|停用"
+    r"|关注|订阅|支付|付款|购买|下单|预订|转账|加入(?!购物)|退出|注销|确认|确定|拉黑|举报|(?:通知|同步|开启|关闭)(?=\S{2})",
     re.I,
 )
 # Note (cosekii): A subject describes a message, not what opening it does. Keep the accessible names of a button separate.
