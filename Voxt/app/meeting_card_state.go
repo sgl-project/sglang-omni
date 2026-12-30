@@ -331,7 +331,10 @@ func meetingFinishingNote(translator *i18n.Translator, snapshot meeting.Snapshot
 		}
 		return note
 	default:
-		return translator.T("Finishing the meeting…")
+		if snapshot.State == meeting.StateFinishing {
+			return translator.T("Finishing the meeting…")
+		}
+		return translator.T("Writing the summary")
 	}
 }
 
