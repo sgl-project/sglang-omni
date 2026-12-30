@@ -5,6 +5,7 @@ from pathlib import Path
 
 import torch
 from safetensors import safe_open
+from tokenizers import Tokenizer
 
 from sglang_omni.models.llada3_live.talker.mtp_streaming.graphs import (
     Acoustic,
@@ -236,8 +237,6 @@ class Checkpoint:
 
     @torch.inference_mode()
     def conditioning(self, embedding):
-        from tokenizers import Tokenizer
-
         tokenizer = Tokenizer.from_file(str(self.tokenizer / "tokenizer.json"))
         ids = tokenizer.encode("<|im_start|>assistant\n", add_special_tokens=False).ids
         if len(ids) != 3:

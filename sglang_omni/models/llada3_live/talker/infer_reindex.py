@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from sglang_omni.models.llada3_live.duplex_live.mtp_sglang import srt_classes
 from sglang_omni.models.llada3_live.talker.external_rope_runtime import (
     patch_external_rope,
 )
@@ -722,10 +723,6 @@ class LLaDA3LiveTalker:
 
         classes = None
         if backend == "sglang":
-            from sglang_omni.models.llada3_live.duplex_live.mtp_sglang import (
-                srt_classes,
-            )
-
             classes = srt_classes(device)
         elif backend != "torch":
             raise ValueError(f"Unknown MTP backend: {backend}")

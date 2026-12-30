@@ -4,6 +4,8 @@ import codecs
 import queue
 import time
 
+import torch
+
 from sglang_omni.models.llada3_live.duplex_live.qwen_token_stream import QwenTokenStream
 
 
@@ -156,8 +158,6 @@ class OnlineChunk:
         self.owner.check_cancelled()
 
     def values(self, rt):
-        import torch
-
         decoder = codecs.getincrementaldecoder("utf-8")()
         count = 0
         packet = self.first

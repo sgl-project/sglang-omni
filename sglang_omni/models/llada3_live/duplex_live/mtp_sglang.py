@@ -1,5 +1,7 @@
 """MTP on SGLang SRT kernels with bounded, stage-local CUDA graphs."""
 
+from types import SimpleNamespace
+
 import torch
 from sglang.kernels.ops.attention.decode_attention import decode_attention_fwd
 from sglang.srt.layers.activation import SiluAndMul
@@ -178,8 +180,6 @@ class GraphStage:
 
 
 def attach_sglang(runtime, capacity, wait_ms):
-    from types import SimpleNamespace
-
     adapters, proxies = {}, {"mtp_prefix": SimpleNamespace(inputs=[])}
     for name in ("talker", "acoustic"):
         stage = runtime.stages[name]
