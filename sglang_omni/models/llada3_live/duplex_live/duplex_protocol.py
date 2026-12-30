@@ -189,7 +189,8 @@ class DuplexProtocol:
         self.special = set(tokenizer.all_special_ids)
         self.im_end = special_id(tokenizer, "<|im_end|>")
         self.tags = DelegationStream(
-            special_id(tokenizer, "<delegation>"), special_id(tokenizer, "</delegation>")
+            special_id(tokenizer, "<delegation>"),
+            special_id(tokenizer, "</delegation>"),
         )
         ids = {name: special_id(tokenizer, f"<{name}>") for name in STATES}
         ids.update(turn_eos=special_id(tokenizer, "<|turn_eos|>"), im_end=self.im_end)
@@ -208,21 +209,34 @@ class DuplexProtocol:
         self.pad = special_id(tokenizer, "<|audio_pad|>")
         start = special_id(tokenizer, "<|audio_start|>")
         end = special_id(tokenizer, "<|audio_end|>")
-        self.boundaries = {special_id(tokenizer, "<|im_start|>"), self.im_end, start, self.pad, end}
+        self.boundaries = {
+            special_id(tokenizer, "<|im_start|>"),
+            self.im_end,
+            start,
+            self.pad,
+            end,
+        }
         self.newline = encode(tokenizer, "\n")
         self.user = role_header_ids(tokenizer, "user") + [start]
         self.audio = [self.pad] * 5 + [end]
-        self.assistant = [self.im_end] + self.newline + role_header_ids(tokenizer, "assistant")
+        self.assistant = (
+            [self.im_end] + self.newline + role_header_ids(tokenizer, "assistant")
+        )
 
     def _content(self, text):
         ids = encode(self.tokenizer, text)
         if self.boundaries.intersection(ids):
-            raise ValueError("Message content cannot introduce ChatML or audio boundaries")
+            raise ValueError(
+                "Message content cannot introduce ChatML or audio boundaries"
+            )
         return ids
 
     def system_ids(self, text):
         return (
-            role_header_ids(self.tokenizer, "system") + self._content(text) + [self.im_end] + self.newline
+            role_header_ids(self.tokenizer, "system")
+            + self._content(text)
+            + [self.im_end]
+            + self.newline
         )
 
     def chunk_ids(self, first, prefix=""):
@@ -236,6 +250,8 @@ class DuplexProtocol:
         self.tags.reset()
 
     def parse(self, ids):
-        parsed = self.tags.parse(ids, self.ids, self.special, self.attrs, self.tokenizer.decode)
+        parsed = self.tags.parse(
+            ids, self.ids, self.special, self.attrs, self.tokenizer.decode
+        )
         parsed["delegations"] = [dict(content=goal) for goal in parsed["delegations"]]
         return parsed

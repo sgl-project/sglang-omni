@@ -30,7 +30,8 @@ class LLaDA3LiveTextModel(BailingMoeV3ForCausalLM):
 
     def load_weights(self, weights, is_nextn=False):
         loaded = super().load_weights(
-            filter_weights_by_prefix(weights, "thinker.language_model."), is_nextn=is_nextn
+            filter_weights_by_prefix(weights, "thinker.language_model."),
+            is_nextn=is_nextn,
         )
         if not loaded:
             raise ValueError("No language_model weights in the LLaDA-Live checkpoint")

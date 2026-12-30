@@ -190,7 +190,9 @@ class Checkpoint:
             with safe_open(self.weights, framework="pt") as f:
                 # Match the BF16 load followed by FP32 export used by the training runtime.
                 weights = {
-                    k.removeprefix("speech_decoder."): f.get_tensor(k).bfloat16().float()
+                    k.removeprefix("speech_decoder."): f.get_tensor(k)
+                    .bfloat16()
+                    .float()
                     for k in f.keys()
                     if k.startswith("speech_decoder.")
                 }
@@ -219,9 +221,7 @@ class Checkpoint:
             )
         ).split(1, 1)
         with safe_open(self.weights, framework="pt") as f:
-            codec = f.get_tensor(
-                "talker.model.codec_embedding.weight"
-            ).float()
+            codec = f.get_tensor("talker.model.codec_embedding.weight").float()
         tc = self.talker
         result = {
             "pad": pad,

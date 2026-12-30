@@ -15,9 +15,9 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import torch
+from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
-from sglang.srt.hf_transformers import get_tokenizer
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.prefill_inputs import (
@@ -33,9 +33,14 @@ from sglang_omni.scheduling.sglang_backend.request_data import (
 )
 
 from .left8_graphs import Left8Graphs
-from .llada_live_stream import LLaDA3LiveAudio, LLaDA3LivePromptMixin, LLaDA3LiveResultAdapter, thinker_config
-from .thinker_api import ATTRIBUTES, DelegationStream
+from .llada_live_stream import (
+    LLaDA3LiveAudio,
+    LLaDA3LivePromptMixin,
+    LLaDA3LiveResultAdapter,
+    thinker_config,
+)
 from .speech_decode import SpeechDecoding
+from .thinker_api import ATTRIBUTES, DelegationStream
 
 
 class LLaDA3LiveAdapter(LLaDA3LiveResultAdapter, ARSessionAdapter):
@@ -54,7 +59,9 @@ class LLaDA3LiveAdapter(LLaDA3LiveResultAdapter, ARSessionAdapter):
         engine.first.add(sid)
         engine.audio.open_context(sid)
         # Preserve the original prefill block boundaries for KDA numerics.
-        count = ((len(ids) - 1) // engine.prefill_chunk_size) * engine.prefill_chunk_size
+        count = (
+            (len(ids) - 1) // engine.prefill_chunk_size
+        ) * engine.prefill_chunk_size
         if count:
             engine.primed[sid] = count + 1
             return TimedChunk("text", 0, 0, -1, {})
@@ -182,7 +189,9 @@ class LLaDA3LiveAdapter(LLaDA3LiveResultAdapter, ARSessionAdapter):
                     meta["audio_timing"],
                     total=(time.perf_counter() - meta["started"]) * 1000,
                 )
-                payload.data["spoken_text"] = self.spoken_text(identity.id, payload.data)
+                payload.data["spoken_text"] = self.spoken_text(
+                    identity.id, payload.data
+                )
             data.model_inputs["result"] = payload
         return data.model_inputs["result"]
 

@@ -3,7 +3,10 @@
 import threading
 from types import SimpleNamespace
 
-from sglang_omni.models.llada3_live.duplex_live.mtp_runtime import OnlineInput, SpeechCancelled
+from sglang_omni.models.llada3_live.duplex_live.mtp_runtime import (
+    OnlineInput,
+    SpeechCancelled,
+)
 
 
 class Embedding:

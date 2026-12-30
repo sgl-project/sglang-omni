@@ -1,9 +1,9 @@
 """Verify MTP cancellation, slot ownership and post-warmup collection."""
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
 from sglang_omni.models.llada3_live.duplex_live.mtp_speech import MTPSpeech, Speech

@@ -5,15 +5,17 @@ import os
 import unittest
 from pathlib import Path
 
-from sglang_omni.models.llada3_live.duplex_live.router.qwen_chunk_router import QwenChunkRouter
+from sglang_omni.models.llada3_live.duplex_live.router.qwen_chunk_router import (
+    QwenChunkRouter,
+)
 
 
 class BundledRouterTest(unittest.TestCase):
     def test_packets(self):
-        router = QwenChunkRouter(Path(os.environ["DUPLEX_LLADA_LIVE_MODEL"]).parent / "router")
-        cases = json.loads(
-            (Path(__file__).with_name("router_cases.json")).read_text()
+        router = QwenChunkRouter(
+            Path(os.environ["DUPLEX_LLADA_LIVE_MODEL"]).parent / "router"
         )
+        cases = json.loads((Path(__file__).with_name("router_cases.json")).read_text())
         self.assertTrue(cases)
         for case in cases:
             with self.subTest(case=case["id"]):
@@ -28,7 +30,9 @@ class BundledRouterTest(unittest.TestCase):
                 self.assertEqual(packets, case["immediate"]["packets"])
 
     def test_truncated_utf8_tail(self):
-        router = QwenChunkRouter(Path(os.environ["DUPLEX_LLADA_LIVE_MODEL"]).parent / "router")
+        router = QwenChunkRouter(
+            Path(os.environ["DUPLEX_LLADA_LIVE_MODEL"]).parent / "router"
+        )
         character = "好".encode()
         head = router.live_bytes.index(character[:2])
         tail = router.live_bytes.index(character[2:])

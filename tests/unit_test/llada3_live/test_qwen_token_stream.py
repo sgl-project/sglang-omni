@@ -1,6 +1,5 @@
 """Cross-packet merge, immediate start, bounded tail and byte conservation."""
 
-
 from sglang_omni.models.llada3_live.duplex_live.qwen_token_stream import QwenTokenStream
 
 WORDS = ["你", "好", "你好", "今天", "我们", "今天我们", "。", "!"]

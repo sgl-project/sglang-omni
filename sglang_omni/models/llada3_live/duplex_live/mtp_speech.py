@@ -194,9 +194,9 @@ class MTPSpeech:
                     for name, adapter in self.batch_adapters.items()
                 },
                 "max_batch_size": self.slots if self.batch_adapters else 1,
-                "steady_max_batch_size": min(self.slots, 4)
-                if self.batch_adapters
-                else 1,
+                "steady_max_batch_size": (
+                    min(self.slots, 4) if self.batch_adapters else 1
+                ),
                 "reindex_stride": (
                     getattr(self.runtime.config, "reindex_stride", 0)
                     if self.runtime

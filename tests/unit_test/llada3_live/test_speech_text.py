@@ -1,4 +1,7 @@
-from sglang_omni.models.llada3_live.duplex_live.speech_text import SpeechTextNormalizer, chinese_integer
+from sglang_omni.models.llada3_live.duplex_live.speech_text import (
+    SpeechTextNormalizer,
+    chinese_integer,
+)
 
 CASES = [
     (

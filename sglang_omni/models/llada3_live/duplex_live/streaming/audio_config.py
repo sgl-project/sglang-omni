@@ -54,5 +54,7 @@ class LLaDA3LiveAudioEncoderConfig(PretrainedConfig):
         self.adapter_hidden_dim = adapter_hidden_dim
         # Old packages shared the activation between both projectors.
         self.adapter_origin_activation = (
-            adapter_activation if adapter_origin_activation is None else adapter_origin_activation
+            adapter_activation
+            if adapter_origin_activation is None
+            else adapter_origin_activation
         )

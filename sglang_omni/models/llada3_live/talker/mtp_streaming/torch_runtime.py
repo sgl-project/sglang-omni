@@ -2,7 +2,7 @@
 
 import torch
 
-from .checkpoint import Checkpoint, STAGES, signature
+from .checkpoint import STAGES, Checkpoint, signature
 from .talker_runtime import StreamingRuntime
 
 

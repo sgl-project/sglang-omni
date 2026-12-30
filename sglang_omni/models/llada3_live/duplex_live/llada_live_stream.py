@@ -31,7 +31,9 @@ class LLaDA3LiveResultAdapter:
             return payload
         natural = bool(ids and ids[-1] == engine.ids["im_end"])
         if not natural:
-            raise RuntimeError(f"LLaDA-Live missing im_end within generation budget: {ids}")
+            raise RuntimeError(
+                f"LLaDA-Live missing im_end within generation budget: {ids}"
+            )
         owner = meta.get("owner")
         parsed = engine.delegation_streams[owner].parse(
             ids, engine.ids, engine.special, engine.attributes, engine.tokenizer.decode
@@ -119,12 +121,18 @@ class LLaDA3LiveAudio:
         self.encoder = LLaDA3LiveAudioEncoder(config).to(dtype=torch.bfloat16)
         self.projector = LLaDA3LiveMultiModalProjector(config).to(dtype=torch.bfloat16)
         encoder, projector = {}, {}
-        with safe_open(source / "model.safetensors", framework="pt", device="cpu") as weights:
+        with safe_open(
+            source / "model.safetensors", framework="pt", device="cpu"
+        ) as weights:
             for key in weights.keys():
                 if key.startswith("thinker.audio_encoder."):
-                    encoder[key.removeprefix("thinker.audio_encoder.")] = weights.get_tensor(key)
+                    encoder[key.removeprefix("thinker.audio_encoder.")] = (
+                        weights.get_tensor(key)
+                    )
                 elif key.startswith("thinker.multi_modal_projector."):
-                    projector[key.removeprefix("thinker.multi_modal_projector.")] = weights.get_tensor(key)
+                    projector[key.removeprefix("thinker.multi_modal_projector.")] = (
+                        weights.get_tensor(key)
+                    )
         self.encoder.load_state_dict(encoder, strict=True)
         self.projector.load_state_dict(projector, strict=True)
         self.encoder.to(device).eval()
@@ -156,7 +164,9 @@ class LLaDA3LiveAudio:
             return_tensors="np",
         ).input_features[0]
         if features.shape != (128, 40):
-            raise ValueError(f"LLaDA-Live expects 128x40 mel features, got {features.shape}")
+            raise ValueError(
+                f"LLaDA-Live expects 128x40 mel features, got {features.shape}"
+            )
         mel = torch.nn.functional.pad(torch.as_tensor(features).float(), (0, 60))[
             None
         ].to(self.device, torch.bfloat16)
@@ -179,5 +189,7 @@ class LLaDA3LiveAudio:
         b.record()
         b.synchronize()
         if encoded.shape != (5, 1536):
-            raise ValueError(f"LLaDA-Live audio embedding shape mismatch: {encoded.shape}")
+            raise ValueError(
+                f"LLaDA-Live audio embedding shape mismatch: {encoded.shape}"
+            )
         return encoded, {"prepare": preprocess, "audio_encoder": a.elapsed_time(b)}

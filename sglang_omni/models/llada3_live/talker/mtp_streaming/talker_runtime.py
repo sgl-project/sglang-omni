@@ -1,4 +1,5 @@
 """Streaming lag=0 text-streaming CustomVoice + Instruct runtime for LLaDA-Live Temporal MTP."""
+
 import time
 
 import numpy as np
@@ -8,7 +9,9 @@ from transformers import PreTrainedTokenizerFast
 TTS_PAD_TOKEN_ID = 151671
 
 
-def _insert_tts_pad(ids: torch.Tensor, pad_after: int, preceding_tokens: int = 0) -> torch.Tensor:
+def _insert_tts_pad(
+    ids: torch.Tensor, pad_after: int, preceding_tokens: int = 0
+) -> torch.Tensor:
     if pad_after <= 0:
         return ids
     offset = pad_after - preceding_tokens
@@ -72,19 +75,33 @@ class StreamingRuntime:
         self.vocab_size = int(self.manifest["vocab_size"])
         self.eos_id = int(self.manifest["codec_eos_id"])
         self.logits_topk = int(self.manifest.get("logits_topk", 50))
-        self.zero_gumbel = torch.zeros((1, 15, self.logits_topk), device=self.device, dtype=torch.float32)
+        self.zero_gumbel = torch.zeros(
+            (1, 15, self.logits_topk), device=self.device, dtype=torch.float32
+        )
         self.one_inv_temp = torch.ones((1, 1), device=self.device, dtype=torch.float32)
 
     def clear_prefix_cache(self):
         self.prefix_cache.clear()
 
-    def _talker(self, embeds: torch.Tensor, logical_position: int, cache: list[torch.Tensor], *, pin: bool = False):
+    def _talker(
+        self,
+        embeds: torch.Tensor,
+        logical_position: int,
+        cache: list[torch.Tensor],
+        *,
+        pin: bool = False,
+    ):
         m = self.manifest
         seq = embeds.shape[1]
         past = cache[0].shape[2]
         if past + seq > m["max_past"] + m["max_prefix_tokens"] + 1:
             raise ValueError(f"Talker cache {past}+{seq} exceeds the cache limit")
-        positions = torch.arange(logical_position, logical_position + seq, device=self.device, dtype=torch.long)
+        positions = torch.arange(
+            logical_position,
+            logical_position + seq,
+            device=self.device,
+            dtype=torch.long,
+        )
         positions = positions.reshape(1, 1, seq, 1).expand(1, 3, seq, 1).contiguous()
         mask = torch.zeros(1, 1, seq, past + seq, device=self.device)
         mask[:, :, :, 0] = -1e4
@@ -93,7 +110,11 @@ class StreamingRuntime:
             values[f"talker_past_{i}_k"] = k
             values[f"talker_past_{i}_v"] = v
         out = self.stages["talker"].run(values, pin=pin)
-        new_cache = [out[f"talker_present_{i}_{s}"] for i in range(m["talker_layers"]) for s in ("k", "v")]
+        new_cache = [
+            out[f"talker_present_{i}_{s}"]
+            for i in range(m["talker_layers"])
+            for s in ("k", "v")
+        ]
         return out["hidden"], out["logits0"], new_cache
 
     def _normalize_lang(self, language: str) -> str:
@@ -117,22 +138,42 @@ class StreamingRuntime:
             raise ValueError(f"Missing conditioning header: {header_key}")
         header = self.conditioning[header_key]
         if ins:
-            ins_ids = self.tokenizer(f"<|im_start|>user\n{ins}<|im_end|>\n", return_tensors="pt", padding=False)["input_ids"]
+            ins_ids = self.tokenizer(
+                f"<|im_start|>user\n{ins}<|im_end|>\n",
+                return_tensors="pt",
+                padding=False,
+            )["input_ids"]
             ins_ids = ins_ids.to(device=self.device, dtype=torch.long)
-            ins_emb = self.stages["text_embedding"].run({"text_ids": ins_ids})["text_values"].clone()
+            ins_emb = (
+                self.stages["text_embedding"]
+                .run({"text_ids": ins_ids})["text_values"]
+                .clone()
+            )
             header = torch.cat((ins_emb, header), dim=1)
         if header.shape[1] > m["max_prefix_tokens"]:
-            raise ValueError(f"Prefix length {header.shape[1]} exceeds max_prefix_tokens={m['max_prefix_tokens']}")
+            raise ValueError(
+                f"Prefix length {header.shape[1]} exceeds max_prefix_tokens={m['max_prefix_tokens']}"
+            )
         cache = [
-            torch.zeros(1, m["talker_kv_heads"], 1, m["talker_head_dim"], device=self.device)
+            torch.zeros(
+                1, m["talker_kv_heads"], 1, m["talker_head_dim"], device=self.device
+            )
             for _ in range(2 * m["talker_layers"])
         ]
         hidden, _, cache = self._talker(header, 0, cache, pin=True)
-        positions = torch.arange(header.shape[1], device=self.device, dtype=torch.long).reshape(1, -1)
-        pref = self.stages["mtp_prefix"].run(dict(prefix_hidden=hidden, prefix_positions=positions), pin=True)
+        positions = torch.arange(
+            header.shape[1], device=self.device, dtype=torch.long
+        ).reshape(1, -1)
+        pref = self.stages["mtp_prefix"].run(
+            dict(prefix_hidden=hidden, prefix_positions=positions), pin=True
+        )
         state = dict(
             talker=[v.clone() for v in cache],
-            mtp=[pref[f"mtp_present_{i}_{s}"].clone() for i in range(m["mtp_layers"]) for s in ("k", "v")],
+            mtp=[
+                pref[f"mtp_present_{i}_{s}"].clone()
+                for i in range(m["mtp_layers"])
+                for s in ("k", "v")
+            ],
             prefix_len=header.shape[1],
         )
         if use_cache:
@@ -140,7 +181,12 @@ class StreamingRuntime:
         return state, False
 
     @torch.inference_mode()
-    def prewarm(self, speaker: str = "llada_female", language: str = "Chinese", instruct: str = ""):
+    def prewarm(
+        self,
+        speaker: str = "llada_female",
+        language: str = "Chinese",
+        instruct: str = "",
+    ):
         self._prefix(speaker, language, instruct, use_cache=True)
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
@@ -150,10 +196,14 @@ class StreamingRuntime:
         if not text.strip():
             raise ValueError("Text is empty")
         raw = f"<|im_start|>assistant\n{text}<|im_end|>\n<|im_start|>assistant\n"
-        ids = self.tokenizer(raw, return_tensors="pt", padding=False)["input_ids"][:, 3:-5]
+        ids = self.tokenizer(raw, return_tensors="pt", padding=False)["input_ids"][
+            :, 3:-5
+        ]
         ids = _insert_tts_pad(ids, self.pad_after)
         if ids.shape[1] < 1 or ids.shape[1] > self.manifest["max_text_tokens"]:
-            raise ValueError(f"Text token count {ids.shape[1]} outside [1, {self.manifest['max_text_tokens']}]")
+            raise ValueError(
+                f"Text token count {ids.shape[1]} outside [1, {self.manifest['max_text_tokens']}]"
+            )
         return ids.to(device=self.device, dtype=torch.long)
 
     def stream(self, text: str, speaker: str = "llada_female", **kwargs):
@@ -178,30 +228,38 @@ class StreamingRuntime:
         for unit in text_units:
             if not isinstance(unit, str) or not unit:
                 raise ValueError("Text fragments must be non-empty strings")
-            stats['input_fragments'] += 1
+            stats["input_fragments"] += 1
             unit = unit.replace("#3", "，").replace("#4", "。")
             if carry_space:
                 unit = pending_space + unit
                 pending_space = ""
                 stripped = unit.rstrip(" ")
                 if len(stripped) < len(unit):
-                    pending_space = unit[len(stripped):]
+                    pending_space = unit[len(stripped) :]
                     unit = stripped
                 if not unit:
                     continue
             raw = f"<|im_start|>assistant\n{unit}<|im_end|>\n<|im_start|>assistant\n"
-            ids = self.tokenizer(raw, return_tensors="pt", padding=False)["input_ids"][:, 3:-5]
-            ids = _insert_tts_pad(ids, self.pad_after, stats['text_tokens'])
+            ids = self.tokenizer(raw, return_tensors="pt", padding=False)["input_ids"][
+                :, 3:-5
+            ]
+            ids = _insert_tts_pad(ids, self.pad_after, stats["text_tokens"])
             count = int(ids.shape[1])
-            stats['text_tokens'] += count
-            if stats['text_tokens'] > self.manifest['max_text_tokens']:
-                raise ValueError(f"Text token count {stats['text_tokens']} exceeds max_text_tokens={self.manifest['max_text_tokens']}")
+            stats["text_tokens"] += count
+            if stats["text_tokens"] > self.manifest["max_text_tokens"]:
+                raise ValueError(
+                    f"Text token count {stats['text_tokens']} exceeds max_text_tokens={self.manifest['max_text_tokens']}"
+                )
             if not count:
                 continue
             ids = ids.to(device=self.device, dtype=torch.long)
-            values = self.stages['text_embedding'].run({'text_ids': ids})['text_values'].clone()
+            values = (
+                self.stages["text_embedding"]
+                .run({"text_ids": ids})["text_values"]
+                .clone()
+            )
             for index in range(count):
-                yield values[:, index:index + 1]
+                yield values[:, index : index + 1]
 
     @torch.inference_mode()
     def stream_units(
@@ -235,9 +293,14 @@ class StreamingRuntime:
         max_allowed = m["max_past"] - prefix_len
         eff_max_frames = min(int(max_frames), max_allowed)
         if eff_max_frames < 2:
-            raise ValueError(f"Prefix {prefix_len} leaves no room in max_past={m['max_past']}")
+            raise ValueError(
+                f"Prefix {prefix_len} leaves no room in max_past={m['max_past']}"
+            )
 
-        cstate = {n: torch.zeros(shape, device=self.device) for n, shape in m["c2w_state_shapes"]}
+        cstate = {
+            n: torch.zeros(shape, device=self.device)
+            for n, shape in m["c2w_state_shapes"]
+        }
         detail = torch.zeros(1, 1, m["mtp_config"]["backbone_dim"], device=self.device)
         feedback = self.conditioning["codec_bos"]
         pad = self.conditioning["pad"]
@@ -253,15 +316,17 @@ class StreamingRuntime:
             seen_mask = torch.zeros(3072, device=self.device, dtype=torch.bool)
 
         inv_temp = (
-            torch.full((1, 1), 1.0 / temperature, device=self.device, dtype=torch.float32)
+            torch.full(
+                (1, 1), 1.0 / temperature, device=self.device, dtype=torch.float32
+            )
             if (temperature > 0.0 and sample_sub_codebooks)
             else self.one_inv_temp
         )
 
         self.last_stats = dict(
             prefix_cache_hit=hit,
-            text_tokens=input_stats['text_tokens'],
-            input_fragments=input_stats['input_fragments'],
+            text_tokens=input_stats["text_tokens"],
+            input_fragments=input_stats["input_fragments"],
             text_tokens_consumed=0,
             input_complete=False,
             first_pcm_input_fragments=None,
@@ -283,11 +348,11 @@ class StreamingRuntime:
         for frame in range(eff_max_frames):
             if frame == 0:
                 text_add = first_text_value
-                self.last_stats['text_tokens_consumed'] += 1
+                self.last_stats["text_tokens_consumed"] += 1
             elif not input_complete:
                 try:
                     text_add = next(text_values)
-                    self.last_stats['text_tokens_consumed'] += 1
+                    self.last_stats["text_tokens_consumed"] += 1
                 except StopIteration:
                     input_complete = True
                     text_add = eos
@@ -295,7 +360,9 @@ class StreamingRuntime:
                 text_add = pad
             self.last_stats.update(input_stats, input_complete=input_complete)
 
-            hidden, logits, tnew = self._talker(feedback + text_add, prefix_len + frame, tcache, pin=frame < 4)
+            hidden, logits, tnew = self._talker(
+                feedback + text_add, prefix_len + frame, tcache, pin=frame < 4
+            )
             if frame == 0:
                 if self.device.type == "cuda":
                     torch.cuda.synchronize(self.device)
@@ -322,13 +389,17 @@ class StreamingRuntime:
                 seen_mask[selected] = True
 
             if temperature > 0.0 and sample_sub_codebooks:
-                u = torch.empty((1, 15, self.logits_topk), device=self.device, dtype=torch.float32).uniform_(1e-6, 1.0 - 1e-6, generator=gen)
+                u = torch.empty(
+                    (1, 15, self.logits_topk), device=self.device, dtype=torch.float32
+                ).uniform_(1e-6, 1.0 - 1e-6, generator=gen)
                 sub_gumbel = -torch.log(-torch.log(u))
             else:
                 sub_gumbel = self.zero_gumbel
 
             length = prefix_len + frame
-            positions = torch.arange(length, device=self.device, dtype=torch.long).reshape(1, -1)
+            positions = torch.arange(
+                length, device=self.device, dtype=torch.long
+            ).reshape(1, -1)
             bias = torch.zeros(1, 1, 1, 72, device=self.device)
             invalid = max(0, 71 - frame)
             if invalid:
@@ -340,7 +411,9 @@ class StreamingRuntime:
                 detail=detail,
                 inv_temp=inv_temp,
                 sub_gumbel=sub_gumbel,
-                positions=torch.tensor([[length]], device=self.device, dtype=torch.long),
+                positions=torch.tensor(
+                    [[length]], device=self.device, dtype=torch.long
+                ),
                 past_positions=positions,
                 past_valid=torch.ones_like(positions, dtype=torch.bool),
                 cache_position=torch.tensor([[float(frame)]], device=self.device),
@@ -359,19 +432,32 @@ class StreamingRuntime:
             elapsed = (time.perf_counter() - start) * 1000.0
             if frame == 0:
                 self.last_stats["first_pcm_ms"] = elapsed
-                self.last_stats['first_pcm_input_fragments'] = input_stats['input_fragments']
+                self.last_stats["first_pcm_input_fragments"] = input_stats[
+                    "input_fragments"
+                ]
             if frame == 3:
                 self.last_stats["four_frame_pcm_ms"] = elapsed
 
             tcache = tnew
-            mcache = [out[f"mtp_present_{i}_{s}"] for i in range(m["mtp_layers"]) for s in ("k", "v")]
+            mcache = [
+                out[f"mtp_present_{i}_{s}"]
+                for i in range(m["mtp_layers"])
+                for s in ("k", "v")
+            ]
             cstate = {n: out["c2w_new_" + n] for n in cstate}
             feedback = out["feedback"]
             detail = out["next_detail"]
             self.last_stats["frames"] = frame + 1
-            yield dict(pcm=pcm, frame_index=frame, elapsed_ms=elapsed, sample_rate=m["sample_rate"])
+            yield dict(
+                pcm=pcm,
+                frame_index=frame,
+                elapsed_ms=elapsed,
+                sample_rate=m["sample_rate"],
+            )
         else:
             self.last_stats["status"] = "frame_limit"
 
         self.last_stats["total_ms"] = (time.perf_counter() - start) * 1000.0
-        self.last_stats["rtf"] = self.last_stats["total_ms"] / max(1.0, self.last_stats["frames"] * 80.0)
+        self.last_stats["rtf"] = self.last_stats["total_ms"] / max(
+            1.0, self.last_stats["frames"] * 80.0
+        )

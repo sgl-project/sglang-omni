@@ -17,26 +17,29 @@
 
 from __future__ import annotations
 
+import re
+import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-import re
-import time
-from typing import Iterator, Iterable, Optional
+from typing import Iterable, Iterator, Optional
 
 import numpy as np
 import torch
-
-# =============================================================================
-# 1. 路径与固定 Token ID 常量
-# =============================================================================
 
 from .external_rope_runtime import patch_external_rope
 from .mtp_streaming.torch_runtime import TorchRuntime
 from .text_normalization import strip_emoji as _strip_emoji
 
-SEG_TEXT_EOS_ID = 151690   # 文本侧非末块结束符 <seg_text_eos>
-CODEC_SEG_EOS_ID = 2158    # 声学侧非末块结束符 <codec_seg_eos>（最终结束符 codec_eos = 2150）
+# =============================================================================
+# 1. 路径与固定 Token ID 常量
+# =============================================================================
+
+
+SEG_TEXT_EOS_ID = 151690  # 文本侧非末块结束符 <seg_text_eos>
+CODEC_SEG_EOS_ID = (
+    2158  # 声学侧非末块结束符 <codec_seg_eos>（最终结束符 codec_eos = 2150）
+)
 
 CODEC_LANGUAGE_ID_MAP = {
     "chinese": 2055,
@@ -64,6 +67,7 @@ LANGUAGE_ALIASES = {
 # 2. 语种配置与推理超参
 # =============================================================================
 
+
 @dataclass
 class LanguageProfile:
     canonical_lang: str
@@ -71,7 +75,7 @@ class LanguageProfile:
     codec_language_id: int
     target_chars: int
     max_chars: int
-    max_weighted_units: int       # 展开加权词/字上限（防止原始数字/缩写表塞进单块过载）
+    max_weighted_units: int  # 展开加权词/字上限（防止原始数字/缩写表塞进单块过载）
     max_frames: int
     chunk_max_frames_min: int
     chunk_max_frames_mult: float
@@ -103,7 +107,7 @@ LANG_PROFILES: dict[str, LanguageProfile] = {
         codec_language_id=2050,
         target_chars=320,
         max_chars=480,
-        max_weighted_units=75,    # 数字/小数/全大写缩写按 3x 折算，防止 1118.48/%Chg/MMLU 密集块超长
+        max_weighted_units=75,  # 数字/小数/全大写缩写按 3x 折算，防止 1118.48/%Chg/MMLU 密集块超长
         max_frames=22000,
         chunk_max_frames_min=250,
         chunk_max_frames_mult=14.0,
@@ -118,35 +122,44 @@ LANG_PROFILES: dict[str, LanguageProfile] = {
 @dataclass
 class ReindexConfig:
     """方案 2（s2_chunk_reindex + 配方 C）流式推理参数。"""
+
     # === 流式与文本对齐 ===
-    pad_after: int = 4                 # 每块第 4 个 text token 后插 1 个 tts_pad
+    pad_after: int = 4  # 每块第 4 个 text token 后插 1 个 tts_pad
     carry_trailing_space: bool = True  # 英文尾空格顺延
-    whole_chunk_tok: bool = True       # 每块整块 tokenize（不词中硬切）
+    whole_chunk_tok: bool = True  # 每块整块 tokenize（不词中硬切）
 
     # === 采样参数（Recipe C） ===
     temperature: float = 0.70
     top_k: int = 30
     top_p: float = 0.90
     repetition_penalty: float = 1.05
-    sliding_seen: int = 128            # 滑动重复惩罚窗口（128 帧 ≈ 10.2s）
+    sliding_seen: int = 128  # 滑动重复惩罚窗口（128 帧 ≈ 10.2s）
 
     # === 跨块 Reindex KV 缓存窗口 ===
     do_reindex: bool = True
-    reindex_stride: int = 0  # Optional intra-segment high-water mark above anchor + recent.
-    anchor_frames: int = 64            # 永久保留 prefix + 首块前 64 帧音色/注意力锚点
-    keep_recent_frames: int = 256      # Talker KV 保留最近 256 帧（~20s）
-    mtp_keep_recent_frames: int = 32   # MTP KV 保留 prefix + 最近 32 帧
+    reindex_stride: int = (
+        0  # Optional intra-segment high-water mark above anchor + recent.
+    )
+    anchor_frames: int = 64  # 永久保留 prefix + 首块前 64 帧音色/注意力锚点
+    keep_recent_frames: int = 256  # Talker KV 保留最近 256 帧（~20s）
+    mtp_keep_recent_frames: int = 32  # MTP KV 保留 prefix + 最近 32 帧
 
     # === 零首包延迟的在线静音早停与跨块容错推进（替代块后回滚） ===
-    silence_early_stop_frames: int = 38   # text_done 后连续 >=38 帧（3.04s）静音即强制切块/收尾（0=禁用）
+    silence_early_stop_frames: int = (
+        38  # text_done 后连续 >=38 帧（3.04s）静音即强制切块/收尾（0=禁用）
+    )
     silence_rms_threshold: float = 0.003
-    advance_on_chunk_limit: bool = True   # 非末块触及帧上限时强制 Reindex 切入下一块，不丢弃/污染后续段落
+    advance_on_chunk_limit: bool = (
+        True  # 非末块触及帧上限时强制 Reindex 切入下一块，不丢弃/污染后续段落
+    )
 
     # === 离线块级回滚重试（默认关闭！开启后必须缓冲整块才能判定重试，会抬高 TTFA） ===
     enable_retry: bool = False
     max_retries: int = 2
 
-    pin_first_frames: int = 4          # 仅 pin 前 4 帧（4 个固定 shape），后续动态长帧仍走有界 LRU
+    pin_first_frames: int = (
+        4  # 仅 pin 前 4 帧（4 个固定 shape），后续动态长帧仍走有界 LRU
+    )
 
     # Streaming text normalization
     enable_tn: bool = True
@@ -159,7 +172,6 @@ class ReindexConfig:
     target_chars_override: Optional[int] = None
     max_chars_override: Optional[int] = None
     max_frames_override: Optional[int] = None
-
 
 
 # =============================================================================
@@ -183,7 +195,6 @@ except Exception as _exc2:  # pragma: no cover
     _WeTextProcessingZh = None
 
 
-
 def _get_shared_wetext_zh():
     """Load the shared Chinese text normalizer from either supported package."""
     global _SHARED_WETEXT_ZH
@@ -191,9 +202,13 @@ def _get_shared_wetext_zh():
         if _wetext is not None:
             _SHARED_WETEXT_ZH = _wetext.Normalizer(lang="zh", operator="tn")
         elif _WeTextProcessingZh is not None:
-            _SHARED_WETEXT_ZH = _WeTextProcessingZh(full_to_half=False, overwrite_cache=False)
+            _SHARED_WETEXT_ZH = _WeTextProcessingZh(
+                full_to_half=False, overwrite_cache=False
+            )
         else:
-            raise RuntimeError(f"Neither wetext nor tn.chinese.normalizer is available: {_TN_IMPORT_ERROR}")
+            raise RuntimeError(
+                f"Neither wetext nor tn.chinese.normalizer is available: {_TN_IMPORT_ERROR}"
+            )
     return _SHARED_WETEXT_ZH
 
 
@@ -328,7 +343,7 @@ class StreamingTextNormalizer:
         pkt_list = list(packets)
         now = 0.0
         for idx, pkt in enumerate(pkt_list):
-            is_last = (idx == len(pkt_list) - 1)
+            is_last = idx == len(pkt_list) - 1
             emitted, pending, recs = self.feed(pkt, final=is_last, now=now)
             if emitted:
                 out_parts.append(emitted)
@@ -365,12 +380,17 @@ def resolve_language(language: str | int | None, text: str = "") -> LanguageProf
             )
     cjk = len(re.findall(r"[\u4e00-\u9fff]", text))
     en_letters = len(re.findall(r"[A-Za-z]", text))
-    return LANG_PROFILES["chinese"] if cjk >= max(4, en_letters // 4) else LANG_PROFILES["english"]
+    return (
+        LANG_PROFILES["chinese"]
+        if cjk >= max(4, en_letters // 4)
+        else LANG_PROFILES["english"]
+    )
 
 
 # =============================================================================
 # 3. 语种分块器（含高密度数字/缩写折算限长）
 # =============================================================================
+
 
 def estimate_en_weighted_words(s: str) -> int:
     """估算英文实际口语词数：普通词计 1，数字/小数/百分比/全大写缩写按展开后实际读法折算。"""
@@ -454,7 +474,9 @@ def split_zh_chunks(text: str, target_chars: int = 100) -> list[str]:
         return []
     if len(text) <= target_chars + 48:
         return [text]
-    src = _ZhTextSegments((text[i : i + 32] for i in range(0, len(text), 32)), target=target_chars)
+    src = _ZhTextSegments(
+        (text[i : i + 32] for i in range(0, len(text), 32)), target=target_chars
+    )
     src.fill()
     chunks = []
     while True:
@@ -475,7 +497,10 @@ def split_en_chunks(
     text = text.replace("\r\n", "\n").strip()
     if not text:
         return []
-    if len(text) <= max_chars and estimate_en_weighted_words(text) <= max_weighted_words:
+    if (
+        len(text) <= max_chars
+        and estimate_en_weighted_words(text) <= max_weighted_words
+    ):
         return [text]
 
     def _split_long_piece(s: str) -> list[str]:
@@ -486,7 +511,10 @@ def split_en_chunks(
         cur = ""
         for cl in clauses:
             cand = cl if not cur else (cur + " " + cl)
-            if not cur or (len(cand) <= target_chars and estimate_en_weighted_words(cand) <= max_weighted_words):
+            if not cur or (
+                len(cand) <= target_chars
+                and estimate_en_weighted_words(cand) <= max_weighted_words
+            ):
                 cur = cand
             else:
                 out.append(cur)
@@ -496,13 +524,19 @@ def split_en_chunks(
         # 二次兜底：若单个子句仍超长/超密，按空格切词（绝不词中截断）
         final: list[str] = []
         for piece in out:
-            if len(piece) <= max_chars and estimate_en_weighted_words(piece) <= max_weighted_words:
+            if (
+                len(piece) <= max_chars
+                and estimate_en_weighted_words(piece) <= max_weighted_words
+            ):
                 final.append(piece)
             else:
                 buf = ""
                 for w in piece.split():
                     cand = w if not buf else (buf + " " + w)
-                    if not buf or (len(cand) <= target_chars and estimate_en_weighted_words(cand) <= max_weighted_words):
+                    if not buf or (
+                        len(cand) <= target_chars
+                        and estimate_en_weighted_words(cand) <= max_weighted_words
+                    ):
                         buf = cand
                     else:
                         final.append(buf)
@@ -525,7 +559,10 @@ def split_en_chunks(
     buf = ""
     for a in atoms:
         cand = a if not buf else (buf + " " + a)
-        if not buf or (len(cand) <= target_chars and estimate_en_weighted_words(cand) <= max_weighted_words):
+        if not buf or (
+            len(cand) <= target_chars
+            and estimate_en_weighted_words(cand) <= max_weighted_words
+        ):
             buf = cand
         else:
             chunks.append(buf)
@@ -536,7 +573,8 @@ def split_en_chunks(
         len(chunks) >= 2
         and len(chunks[-1]) < 60
         and len(chunks[-2]) + 1 + len(chunks[-1]) <= max_chars + 80
-        and estimate_en_weighted_words(chunks[-2] + " " + chunks[-1]) <= max_weighted_words + 15
+        and estimate_en_weighted_words(chunks[-2] + " " + chunks[-1])
+        <= max_weighted_words + 15
     ):
         chunks[-2] = chunks[-2] + " " + chunks[-1]
         chunks.pop()
@@ -555,9 +593,13 @@ def count_spoken_units(text: str, canonical_lang: str) -> int:
 # 4. RoPE Delta 重索引 & 双通道采样
 # =============================================================================
 
+
 def rotate_delta(key: torch.Tensor, delta: torch.Tensor, layout: str) -> torch.Tensor:
     dim = key.shape[-1]
-    freq = 1.0 / (1000000.0 ** (torch.arange(0, dim, 2, device=key.device, dtype=torch.float32) / dim))
+    freq = 1.0 / (
+        1000000.0
+        ** (torch.arange(0, dim, 2, device=key.device, dtype=torch.float32) / dim)
+    )
     angles = delta.to(torch.float32).reshape(1, 1, -1, 1) * freq.reshape(1, 1, 1, -1)
     c, s = angles.cos(), angles.sin()
     x = key.float()
@@ -653,19 +695,28 @@ def _clone_state(tcache, mcache, cstate, feedback, detail):
 # 5. 中英统一方案 2 真流式 MTP 推理引擎
 # =============================================================================
 
+
 class LLaDA3LiveTalker:
     """
     Streaming MTP synthesis from an HF Talker snapshot.
     """
 
-    def __init__(self, model_dir: str | Path, config: Optional[ReindexConfig] = None,
-                 *, backend="torch", device="cpu"):
+    def __init__(
+        self,
+        model_dir: str | Path,
+        config: Optional[ReindexConfig] = None,
+        *,
+        backend="torch",
+        device="cpu",
+    ):
         self.model_dir = Path(model_dir)
         self.config = config or ReindexConfig()
 
         classes = None
         if backend == "sglang":
-            from sglang_omni.models.llada3_live.duplex_live.mtp_sglang import srt_classes
+            from sglang_omni.models.llada3_live.duplex_live.mtp_sglang import (
+                srt_classes,
+            )
 
             classes = srt_classes(device)
         elif backend != "torch":
@@ -685,20 +736,43 @@ class LLaDA3LiveTalker:
         self._initial_detail = torch.zeros(
             1, 1, self.rt.manifest["mtp_config"]["backbone_dim"], device=self.rt.device
         )
-        self.codec_seg_eos_emb = self.rt.segment.to(self.rt.device, torch.float32).reshape(1, 1, -1)
-        self.seg_text_eos_emb = self.rt.stages["text_embedding"].run(
-            {"text_ids": torch.tensor([[SEG_TEXT_EOS_ID]], device=self.rt.device, dtype=torch.long)}
-        )["text_values"].clone()
+        self.codec_seg_eos_emb = self.rt.segment.to(
+            self.rt.device, torch.float32
+        ).reshape(1, 1, -1)
+        self.seg_text_eos_emb = (
+            self.rt.stages["text_embedding"]
+            .run(
+                {
+                    "text_ids": torch.tensor(
+                        [[SEG_TEXT_EOS_ID]], device=self.rt.device, dtype=torch.long
+                    )
+                }
+            )["text_values"]
+            .clone()
+        )
 
-    def _apply_reindex(self, tcache, mcache, plen, anchor_end, chunk_start_kv, kv_len, cfg: ReindexConfig):
+    def _apply_reindex(
+        self,
+        tcache,
+        mcache,
+        plen,
+        anchor_end,
+        chunk_start_kv,
+        kv_len,
+        cfg: ReindexConfig,
+    ):
         rt = self.rt
-        recent_start = max(anchor_end, max(chunk_start_kv, kv_len - cfg.keep_recent_frames))
+        recent_start = max(
+            anchor_end, max(chunk_start_kv, kv_len - cfg.keep_recent_frames)
+        )
         if recent_start <= anchor_end:
             return tcache, mcache, kv_len, False
-        sel = torch.cat((
-            torch.arange(anchor_end, device=rt.device),
-            torch.arange(recent_start, kv_len, device=rt.device),
-        ))
+        sel = torch.cat(
+            (
+                torch.arange(anchor_end, device=rt.device),
+                torch.arange(recent_start, kv_len, device=rt.device),
+            )
+        )
         t_sel = torch.cat((torch.zeros(1, device=rt.device, dtype=torch.long), sel + 1))
         delta = torch.arange(sel.shape[0], device=rt.device) - sel
         tcache = _compact_kv(tcache, t_sel, delta, "half", skip=1)
@@ -706,10 +780,12 @@ class LLaDA3LiveTalker:
 
         mn = mcache[0].shape[2]
         if mn > plen + cfg.mtp_keep_recent_frames:
-            msel = torch.cat((
-                torch.arange(plen, device=rt.device),
-                torch.arange(mn - cfg.mtp_keep_recent_frames, mn, device=rt.device),
-            ))
+            msel = torch.cat(
+                (
+                    torch.arange(plen, device=rt.device),
+                    torch.arange(mn - cfg.mtp_keep_recent_frames, mn, device=rt.device),
+                )
+            )
             mdelta = torch.arange(msel.shape[0], device=rt.device) - msel
             mcache = _compact_kv(mcache, msel, mdelta, "interleaved")
         return tcache, mcache, kv_len, True
@@ -747,7 +823,7 @@ class LLaDA3LiveTalker:
                 ambiguity_policy=cfg.tn_ambiguity_policy,
             )
             text = tn_engine.normalize_full(text)
-            tn_applied = (text != raw_input_text)
+            tn_applied = text != raw_input_text
 
         target_chars = cfg.target_chars_override or lang.target_chars
         max_chars = cfg.max_chars_override or lang.max_chars
@@ -764,7 +840,13 @@ class LLaDA3LiveTalker:
 
         if not seg_texts:
             if stats_out is not None:
-                stats_out.update(language=lang.canonical_lang, codec_language_id=lang.codec_language_id, status="empty", eos=False, frames=0)
+                stats_out.update(
+                    language=lang.canonical_lang,
+                    codec_language_id=lang.codec_language_id,
+                    status="empty",
+                    eos=False,
+                    frames=0,
+                )
             return
 
         rt = self.rt
@@ -784,7 +866,9 @@ class LLaDA3LiveTalker:
 
         gen = torch.Generator(device=rt.device)
         gen.manual_seed(int(seed))
-        inv_temp = torch.full((1, 1), 1.0 / cfg.temperature, device=rt.device, dtype=torch.float32)
+        inv_temp = torch.full(
+            (1, 1), 1.0 / cfg.temperature, device=rt.device, dtype=torch.float32
+        )
 
         kv_len = plen
         anchor_end = plen
@@ -799,12 +883,17 @@ class LLaDA3LiveTalker:
 
         total_chunks = len(seg_texts)
         for k, stext in enumerate(seg_texts):
-            is_last = (k == total_chunks - 1)
+            is_last = k == total_chunks - 1
             input_stats = dict(text_tokens=0, input_fragments=0)
             if cfg.whole_chunk_tok:
                 toks = list(rt._fragment_text_values([stext], input_stats))
             else:
-                toks = list(rt._fragment_text_values((stext[i : i + 32] for i in range(0, len(stext), 32)), input_stats))
+                toks = list(
+                    rt._fragment_text_values(
+                        (stext[i : i + 32] for i in range(0, len(stext), 32)),
+                        input_stats,
+                    )
+                )
             n_tok = len(toks)
             n_units = count_spoken_units(stext, lang.canonical_lang)
 
@@ -814,7 +903,10 @@ class LLaDA3LiveTalker:
             budget_basis = n_units if lang.canonical_lang == "english" else len(stext)
             chunk_max_frames = min(
                 max_frames - global_frame,
-                max(lang.chunk_max_frames_min, int(budget_basis * lang.chunk_max_frames_mult)),
+                max(
+                    lang.chunk_max_frames_min,
+                    int(budget_basis * lang.chunk_max_frames_mult),
+                ),
             )
             consec_silence = 0
             chunk_done = False
@@ -835,8 +927,10 @@ class LLaDA3LiveTalker:
                     text_done = True
 
                 max_pos = max(max_pos, kv_len)
-                pin_this = (k == 0 and global_frame < cfg.pin_first_frames)
-                hidden, logits, tnew = rt._talker(feedback + text_add, kv_len, tcache, pin=pin_this)
+                pin_this = k == 0 and global_frame < cfg.pin_first_frames
+                hidden, logits, tnew = rt._talker(
+                    feedback + text_add, kv_len, tcache, pin=pin_this
+                )
                 allow_e = (cf >= 2) and text_done and is_last
                 allow_se = (cf >= 2) and text_done and (not is_last)
 
@@ -875,7 +969,13 @@ class LLaDA3LiveTalker:
                         anchor_end = min(kv_len, plen + cfg.anchor_frames)
                     if cfg.do_reindex and k >= 1:
                         tcache, mcache, kv_len, evicted = self._apply_reindex(
-                            tcache, mcache, plen, anchor_end, chunk_start_kv, kv_len, cfg
+                            tcache,
+                            mcache,
+                            plen,
+                            anchor_end,
+                            chunk_start_kv,
+                            kv_len,
+                            cfg,
                         )
                         if evicted:
                             evictions += 1
@@ -887,12 +987,14 @@ class LLaDA3LiveTalker:
                 else:
                     seen_mask[selected] = True
 
-                u = torch.empty((1, 15, rt.logits_topk), device=rt.device, dtype=torch.float32).uniform_(
-                    1e-6, 1.0 - 1e-6, generator=gen
-                )
+                u = torch.empty(
+                    (1, 15, rt.logits_topk), device=rt.device, dtype=torch.float32
+                ).uniform_(1e-6, 1.0 - 1e-6, generator=gen)
                 sub_gumbel = -torch.log(-torch.log(u))
                 m_len = mcache[0].shape[2]
-                positions = torch.arange(m_len, device=rt.device, dtype=torch.long).reshape(1, -1)
+                positions = torch.arange(
+                    m_len, device=rt.device, dtype=torch.long
+                ).reshape(1, -1)
                 bias = torch.zeros(1, 1, 1, 72, device=rt.device)
                 invalid = max(0, 71 - global_frame)
                 if invalid:
@@ -904,10 +1006,14 @@ class LLaDA3LiveTalker:
                     detail=detail,
                     inv_temp=inv_temp,
                     sub_gumbel=sub_gumbel,
-                    positions=torch.tensor([[m_len]], device=rt.device, dtype=torch.long),
+                    positions=torch.tensor(
+                        [[m_len]], device=rt.device, dtype=torch.long
+                    ),
                     past_positions=positions,
                     past_valid=torch.ones_like(positions, dtype=torch.bool),
-                    cache_position=torch.tensor([[float(global_frame)]], device=rt.device),
+                    cache_position=torch.tensor(
+                        [[float(global_frame)]], device=rt.device
+                    ),
                     c2w_attention_bias=bias,
                 )
                 for i, (mk, mv) in enumerate(zip(mcache[::2], mcache[1::2])):
@@ -925,7 +1031,11 @@ class LLaDA3LiveTalker:
                 yield frame_pcm
 
                 tcache = tnew
-                mcache = [out[f"mtp_present_{i}_{s}"] for i in range(m["mtp_layers"]) for s in ("k", "v")]
+                mcache = [
+                    out[f"mtp_present_{i}_{s}"]
+                    for i in range(m["mtp_layers"])
+                    for s in ("k", "v")
+                ]
                 cstate = {n: out["c2w_new_" + n] for n in cstate}
                 feedback = out["feedback"]
                 detail = out["next_detail"]
@@ -944,7 +1054,9 @@ class LLaDA3LiveTalker:
                             tcache, mcache, plen, anchor, anchor, kv_len, cfg
                         )
                         if evicted:
-                            chunk_start_kv = max(anchor, chunk_start_kv - (before - kv_len))
+                            chunk_start_kv = max(
+                                anchor, chunk_start_kv - (before - kv_len)
+                            )
                             evictions += 1
 
                 # 在线防静音卡死兜底（text_done 后连续 >=3s 静音即主动切块/收尾）
@@ -962,8 +1074,16 @@ class LLaDA3LiveTalker:
                                 if k == 0:
                                     anchor_end = min(kv_len, plen + cfg.anchor_frames)
                                 if cfg.do_reindex and k >= 1:
-                                    tcache, mcache, kv_len, evicted = self._apply_reindex(
-                                        tcache, mcache, plen, anchor_end, chunk_start_kv, kv_len, cfg
+                                    tcache, mcache, kv_len, evicted = (
+                                        self._apply_reindex(
+                                            tcache,
+                                            mcache,
+                                            plen,
+                                            anchor_end,
+                                            chunk_start_kv,
+                                            kv_len,
+                                            cfg,
+                                        )
                                     )
                                     if evicted:
                                         evictions += 1
@@ -973,13 +1093,23 @@ class LLaDA3LiveTalker:
                         consec_silence = 0
 
             if (not chunk_done) and status not in ("eos", "kv_limit"):
-                if (not is_last) and cfg.advance_on_chunk_limit and global_frame < max_frames:
+                if (
+                    (not is_last)
+                    and cfg.advance_on_chunk_limit
+                    and global_frame < max_frames
+                ):
                     forced_chunk_advances += 1
                     if k == 0:
                         anchor_end = min(kv_len, plen + cfg.anchor_frames)
                     if cfg.do_reindex and k >= 1:
                         tcache, mcache, kv_len, evicted = self._apply_reindex(
-                            tcache, mcache, plen, anchor_end, chunk_start_kv, kv_len, cfg
+                            tcache,
+                            mcache,
+                            plen,
+                            anchor_end,
+                            chunk_start_kv,
+                            kv_len,
+                            cfg,
                         )
                         if evicted:
                             evictions += 1
@@ -1048,7 +1178,9 @@ class LLaDA3LiveTalker:
 
         gen = torch.Generator(device=rt.device)
         gen.manual_seed(int(seed))
-        inv_temp = torch.full((1, 1), 1.0 / cfg.temperature, device=rt.device, dtype=torch.float32)
+        inv_temp = torch.full(
+            (1, 1), 1.0 / cfg.temperature, device=rt.device, dtype=torch.float32
+        )
 
         kv_len = plen
         anchor_end = plen
@@ -1087,17 +1219,30 @@ class LLaDA3LiveTalker:
                         text_done = True
                         is_last = chunk.is_last
                         text_add = eos if is_last else self.seg_text_eos_emb
-                        basis = count_spoken_units(chunk.text, lang.canonical_lang) if lang.canonical_lang == "english" else len(chunk.text)
-                        chunk_max_frames = min(max_frames - global_frame + cf,
-                            max(lang.chunk_max_frames_min, int(basis * lang.chunk_max_frames_mult)))
+                        basis = (
+                            count_spoken_units(chunk.text, lang.canonical_lang)
+                            if lang.canonical_lang == "english"
+                            else len(chunk.text)
+                        )
+                        chunk_max_frames = min(
+                            max_frames - global_frame + cf,
+                            max(
+                                lang.chunk_max_frames_min,
+                                int(basis * lang.chunk_max_frames_mult),
+                            ),
+                        )
                 else:
                     text_add = pad
                 if cf >= chunk_max_frames:
-                    raise RuntimeError(f"MTP chunk frame budget exhausted: chunk={k}, frame={cf}, chars={len(chunk.text)}, global_frames={global_frame}, evictions={evictions}")
+                    raise RuntimeError(
+                        f"MTP chunk frame budget exhausted: chunk={k}, frame={cf}, chars={len(chunk.text)}, global_frames={global_frame}, evictions={evictions}"
+                    )
 
                 max_pos = max(max_pos, kv_len)
-                pin_this = (k == 0 and global_frame < cfg.pin_first_frames)
-                hidden, logits, tnew = rt._talker(feedback + text_add, kv_len, tcache, pin=pin_this)
+                pin_this = k == 0 and global_frame < cfg.pin_first_frames
+                hidden, logits, tnew = rt._talker(
+                    feedback + text_add, kv_len, tcache, pin=pin_this
+                )
                 allow_e = (cf >= 2) and text_done and is_last
                 allow_se = (cf >= 2) and text_done and (not is_last)
 
@@ -1136,7 +1281,13 @@ class LLaDA3LiveTalker:
                         anchor_end = min(kv_len, plen + cfg.anchor_frames)
                     if cfg.do_reindex and k >= 1:
                         tcache, mcache, kv_len, evicted = self._apply_reindex(
-                            tcache, mcache, plen, anchor_end, chunk_start_kv, kv_len, cfg
+                            tcache,
+                            mcache,
+                            plen,
+                            anchor_end,
+                            chunk_start_kv,
+                            kv_len,
+                            cfg,
                         )
                         if evicted:
                             evictions += 1
@@ -1148,12 +1299,14 @@ class LLaDA3LiveTalker:
                 else:
                     seen_mask[selected] = True
 
-                u = torch.empty((1, 15, rt.logits_topk), device=rt.device, dtype=torch.float32).uniform_(
-                    1e-6, 1.0 - 1e-6, generator=gen
-                )
+                u = torch.empty(
+                    (1, 15, rt.logits_topk), device=rt.device, dtype=torch.float32
+                ).uniform_(1e-6, 1.0 - 1e-6, generator=gen)
                 sub_gumbel = -torch.log(-torch.log(u))
                 m_len = mcache[0].shape[2]
-                positions = torch.arange(m_len, device=rt.device, dtype=torch.long).reshape(1, -1)
+                positions = torch.arange(
+                    m_len, device=rt.device, dtype=torch.long
+                ).reshape(1, -1)
                 bias = torch.zeros(1, 1, 1, 72, device=rt.device)
                 invalid = max(0, 71 - global_frame)
                 if invalid:
@@ -1165,10 +1318,14 @@ class LLaDA3LiveTalker:
                     detail=detail,
                     inv_temp=inv_temp,
                     sub_gumbel=sub_gumbel,
-                    positions=torch.tensor([[m_len]], device=rt.device, dtype=torch.long),
+                    positions=torch.tensor(
+                        [[m_len]], device=rt.device, dtype=torch.long
+                    ),
                     past_positions=positions,
                     past_valid=torch.ones_like(positions, dtype=torch.bool),
-                    cache_position=torch.tensor([[float(global_frame)]], device=rt.device),
+                    cache_position=torch.tensor(
+                        [[float(global_frame)]], device=rt.device
+                    ),
                     c2w_attention_bias=bias,
                 )
                 for i, (mk, mv) in enumerate(zip(mcache[::2], mcache[1::2])):
@@ -1186,7 +1343,11 @@ class LLaDA3LiveTalker:
                 yield frame_pcm
 
                 tcache = tnew
-                mcache = [out[f"mtp_present_{i}_{s}"] for i in range(m["mtp_layers"]) for s in ("k", "v")]
+                mcache = [
+                    out[f"mtp_present_{i}_{s}"]
+                    for i in range(m["mtp_layers"])
+                    for s in ("k", "v")
+                ]
                 cstate = {n: out["c2w_new_" + n] for n in cstate}
                 feedback = out["feedback"]
                 detail = out["next_detail"]
@@ -1205,7 +1366,9 @@ class LLaDA3LiveTalker:
                             tcache, mcache, plen, anchor, anchor, kv_len, cfg
                         )
                         if evicted:
-                            chunk_start_kv = max(anchor, chunk_start_kv - (before - kv_len))
+                            chunk_start_kv = max(
+                                anchor, chunk_start_kv - (before - kv_len)
+                            )
                             evictions += 1
 
                 # 在线防静音卡死兜底（text_done 后连续 >=3s 静音即主动切块/收尾）
@@ -1223,8 +1386,16 @@ class LLaDA3LiveTalker:
                                 if k == 0:
                                     anchor_end = min(kv_len, plen + cfg.anchor_frames)
                                 if cfg.do_reindex and k >= 1:
-                                    tcache, mcache, kv_len, evicted = self._apply_reindex(
-                                        tcache, mcache, plen, anchor_end, chunk_start_kv, kv_len, cfg
+                                    tcache, mcache, kv_len, evicted = (
+                                        self._apply_reindex(
+                                            tcache,
+                                            mcache,
+                                            plen,
+                                            anchor_end,
+                                            chunk_start_kv,
+                                            kv_len,
+                                            cfg,
+                                        )
                                     )
                                     if evicted:
                                         evictions += 1
@@ -1234,13 +1405,23 @@ class LLaDA3LiveTalker:
                         consec_silence = 0
 
             if (not chunk_done) and status not in ("eos", "kv_limit"):
-                if (not is_last) and cfg.advance_on_chunk_limit and global_frame < max_frames:
+                if (
+                    (not is_last)
+                    and cfg.advance_on_chunk_limit
+                    and global_frame < max_frames
+                ):
                     forced_chunk_advances += 1
                     if k == 0:
                         anchor_end = min(kv_len, plen + cfg.anchor_frames)
                     if cfg.do_reindex and k >= 1:
                         tcache, mcache, kv_len, evicted = self._apply_reindex(
-                            tcache, mcache, plen, anchor_end, chunk_start_kv, kv_len, cfg
+                            tcache,
+                            mcache,
+                            plen,
+                            anchor_end,
+                            chunk_start_kv,
+                            kv_len,
+                            cfg,
                         )
                         if evicted:
                             evictions += 1
@@ -1304,7 +1485,9 @@ class LLaDA3LiveTalker:
                     stats_out=meta,
                 )
             )
-            audio = np.concatenate(frames) if frames else np.zeros(1920, dtype=np.float32)
+            audio = (
+                np.concatenate(frames) if frames else np.zeros(1920, dtype=np.float32)
+            )
             return audio, meta
 
         raise ValueError("Offline retry is unavailable in the streaming server")

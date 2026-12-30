@@ -4,10 +4,11 @@ Input is ordinary Live IDs, never upstream text. Internally, raw token bytes are
 reassembled and retokenized with the packaged Qwen BPE tokenizer.
 One router shares immutable assets; each utterance needs its own stream.
 """
-from collections import deque
-from dataclasses import dataclass
+
 import codecs
 import json
+from collections import deque
+from dataclasses import dataclass
 from numbers import Integral
 from pathlib import Path
 
@@ -15,8 +16,10 @@ from tokenizers import Tokenizer
 
 from .qwen_id_router import QwenIdRouter
 
-QWEN_PATTERN = (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}|"
-                r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+")
+QWEN_PATTERN = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}|"
+    r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
 
 
 def _byte_alphabet_inverse():
@@ -43,14 +46,19 @@ class QwenTextChunk:
     text_length counts only ordinary text. This is NOT an audio attention mask:
     the Talker may continue generating codec frames after text has ended.
     """
+
     ids: tuple
     text_length: int
     valid_length: int
     is_final: bool
 
     def to_dict(self):
-        return dict(qwen_ids=list(self.ids), text_length=self.text_length,
-                    valid_length=self.valid_length, is_final=self.is_final)
+        return dict(
+            qwen_ids=list(self.ids),
+            text_length=self.text_length,
+            valid_length=self.valid_length,
+            is_final=self.is_final,
+        )
 
 
 class QwenChunkRouter:
@@ -58,29 +66,55 @@ class QwenChunkRouter:
         package = Path(package)
         config = json.loads((package / "stream_config.json").read_text())
         self.router = QwenIdRouter(package / "mapping.json")
-        self.tokenizer = Tokenizer.from_file(str(package / "qwen_ordinary_tokenizer.json"))
+        self.tokenizer = Tokenizer.from_file(
+            str(package / "qwen_ordinary_tokenizer.json")
+        )
         spec = json.loads(self.tokenizer.to_str())
-        expected_pre = {"type": "Sequence", "pretokenizers": [
-            {"type": "Split", "pattern": {"Regex": QWEN_PATTERN},
-             "behavior": "Isolated", "invert": False},
-            {"type": "ByteLevel", "add_prefix_space": False,
-             "trim_offsets": True, "use_regex": False}]}
-        if (spec["normalizer"] != {"type": "NFC"}
-                or spec["pre_tokenizer"] != expected_pre
-                or spec["added_tokens"] or spec.get("padding") or spec.get("truncation")):
-            raise ValueError("Unsupported normalization/pretokenization or special-token handling")
+        expected_pre = {
+            "type": "Sequence",
+            "pretokenizers": [
+                {
+                    "type": "Split",
+                    "pattern": {"Regex": QWEN_PATTERN},
+                    "behavior": "Isolated",
+                    "invert": False,
+                },
+                {
+                    "type": "ByteLevel",
+                    "add_prefix_space": False,
+                    "trim_offsets": True,
+                    "use_regex": False,
+                },
+            ],
+        }
+        if (
+            spec["normalizer"] != {"type": "NFC"}
+            or spec["pre_tokenizer"] != expected_pre
+            or spec["added_tokens"]
+            or spec.get("padding")
+            or spec.get("truncation")
+        ):
+            raise ValueError(
+                "Unsupported normalization/pretokenization or special-token handling"
+            )
         model = spec["model"]
-        if (model["type"] != "BPE" or model.get("dropout") is not None
-                or model.get("continuing_subword_prefix") or model.get("end_of_word_suffix")
-                or model.get("byte_fallback") or model.get("ignore_merges")):
+        if (
+            model["type"] != "BPE"
+            or model.get("dropout") is not None
+            or model.get("continuing_subword_prefix")
+            or model.get("end_of_word_suffix")
+            or model.get("byte_fallback")
+            or model.get("ignore_merges")
+        ):
             raise ValueError("Expected the original deterministic ByteLevel BPE")
         vocab = model["vocab"]
         if set(vocab.values()) != set(range(self.router.qwen_ordinary_size)):
             raise ValueError("Ordinary Qwen vocabulary mismatch")
         reverse = {i: token for token, i in vocab.items()}
         self.qwen_bytes = tuple(byte_level_bytes(reverse[i]) for i in range(len(vocab)))
-        self.live_bytes = tuple(b"".join(self.qwen_bytes[i] for i in ids)
-                                for ids in self.router.mapping)
+        self.live_bytes = tuple(
+            b"".join(self.qwen_bytes[i] for i in ids) for ids in self.router.mapping
+        )
         # Incoming Live IDs already identify their exact bytes. Re-normalizing
         # individual chunks can change them, and waiting for a normalization
         # boundary would add forbidden lookahead. Keep NFC only on the reference
@@ -92,7 +126,9 @@ class QwenChunkRouter:
         self.config = config
 
     def new_stream(self, *, mode="immediate", lookahead_live_tokens=0):
-        return QwenChunkStream(self, mode=mode, lookahead_live_tokens=lookahead_live_tokens)
+        return QwenChunkStream(
+            self, mode=mode, lookahead_live_tokens=lookahead_live_tokens
+        )
 
 
 class QwenChunkStream:
@@ -107,14 +143,20 @@ class QwenChunkStream:
     Output batching is independent: fewer than 5 converted Qwen IDs wait in the
     FIFO until another push or finish(), without any resegmentation/retraction.
     """
+
     INPUT_SIZE = 5
     OUTPUT_SIZE = 5
 
     def __init__(self, assets, *, mode, lookahead_live_tokens):
         if mode != "immediate":
-            raise ValueError("Only immediate mode is supported: no lookahead or boundary waiting")
-        if (isinstance(lookahead_live_tokens, bool)
-                or not isinstance(lookahead_live_tokens, Integral) or lookahead_live_tokens != 0):
+            raise ValueError(
+                "Only immediate mode is supported: no lookahead or boundary waiting"
+            )
+        if (
+            isinstance(lookahead_live_tokens, bool)
+            or not isinstance(lookahead_live_tokens, Integral)
+            or lookahead_live_tokens != 0
+        ):
             raise ValueError("lookahead_live_tokens must be 0: lookahead is disabled")
         self.assets, self.mode = assets, mode
         self.lookahead_live_tokens = int(lookahead_live_tokens)
@@ -133,13 +175,19 @@ class QwenChunkStream:
     @property
     def status(self):
         _, used = codecs.utf_8_decode(self._pending, "strict", False)
-        return dict(mode=self.mode, input_live_tokens=self.input_tokens,
-                    lookahead_live_tokens=0,
-                    converted_qwen_text_tokens=self.output_text_tokens,
-                    emitted_qwen_text_tokens=self.emitted_text_tokens,
-                    pending_source_tokens=len(self._live_lengths),
-                    pending_bytes=len(self._pending), utf8_tail_bytes=len(self._pending) - used,
-                    queued_ids=len(self._output), closed=self._closed, drained=self.drained)
+        return dict(
+            mode=self.mode,
+            input_live_tokens=self.input_tokens,
+            lookahead_live_tokens=0,
+            converted_qwen_text_tokens=self.output_text_tokens,
+            emitted_qwen_text_tokens=self.emitted_text_tokens,
+            pending_source_tokens=len(self._live_lengths),
+            pending_bytes=len(self._pending),
+            utf8_tail_bytes=len(self._pending) - used,
+            queued_ids=len(self._output),
+            closed=self._closed,
+            drained=self.drained,
+        )
 
     def push(self, live_ids, *, final=False):
         """Accept exactly 5 ordinary IDs; final=True allows 0..5 and appends EOD.
@@ -149,11 +197,15 @@ class QwenChunkStream:
         For explicit upstream turn-end, call finish() instead of passing its ID.
         """
         if self._closed:
-            raise RuntimeError("Stream has ended; create a new stream for the next utterance")
+            raise RuntimeError(
+                "Stream has ended; create a new stream for the next utterance"
+            )
         if type(final) is not bool:
             raise TypeError("final must be bool")
         raw = [self.assets.router._ordinary_id(i) for i in live_ids]
-        if (not final and len(raw) != self.INPUT_SIZE) or (final and len(raw) > self.INPUT_SIZE):
+        if (not final and len(raw) != self.INPUT_SIZE) or (
+            final and len(raw) > self.INPUT_SIZE
+        ):
             raise ValueError("Expected 5 Live IDs, or 0..5 IDs with final=True")
         parts = [self.assets.live_bytes[i] for i in raw]
         pending = self._pending + b"".join(parts)
@@ -162,7 +214,11 @@ class QwenChunkStream:
         # Strict UTF-8 errors (including an incomplete final character) are not
         # converted to U+FFFD or silently dropped. The caller can retry the input.
         text, complete_bytes = codecs.utf_8_decode(pending, "strict", final)
-        ids = self.assets.immediate_tokenizer.encode(text, add_special_tokens=False).ids if text else []
+        ids = (
+            self.assets.immediate_tokenizer.encode(text, add_special_tokens=False).ids
+            if text
+            else []
+        )
         consumed = complete_bytes
         self._pending = pending[consumed:]
         while consumed and lengths:
@@ -191,7 +247,9 @@ class QwenChunkStream:
         as necessary. Never insert a Live control ID, EOS codec ID, or duplicate
         ordinary token for padding. Text EOD does not terminate audio generation.
         """
-        if not self._output or (len(self._output) < self.OUTPUT_SIZE and not self._closed):
+        if not self._output or (
+            len(self._output) < self.OUTPUT_SIZE and not self._closed
+        ):
             return None
         n = min(self.OUTPUT_SIZE, len(self._output))
         ids = [self._output.popleft() for _ in range(n)]

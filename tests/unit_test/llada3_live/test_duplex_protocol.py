@@ -1,8 +1,5 @@
 """CPU regression tests for per-session LLaDA-Live framing, speech and private tasks."""
 
-import sys
-from pathlib import Path
-
 from sglang_omni.models.llada3_live.duplex_live.thinker_api import DelegationStream
 
 ids = dict(silence=1, response=2, backchannel=3, listen=4, turn_eos=5, im_end=6)

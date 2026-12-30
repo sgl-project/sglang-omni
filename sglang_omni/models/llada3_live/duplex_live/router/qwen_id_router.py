@@ -1,10 +1,9 @@
 """Map Thinker IDs to Talker text IDs without changing the underlying bytes."""
+
+import json
 from numbers import Integral
 from pathlib import Path
 from types import MappingProxyType
-import json
-
-
 
 
 class QwenIdRouter:
@@ -25,8 +24,13 @@ class QwenIdRouter:
         self.protocol = MappingProxyType(payload["protocol"])
         if len(self.mapping) != self.ordinary_size:
             raise ValueError("Mapping must cover every ordinary Live ID")
-        if any(not ids or any(type(i) is not int or not 0 <= i < self.qwen_ordinary_size
-                              for i in ids) for ids in self.mapping):
+        if any(
+            not ids
+            or any(
+                type(i) is not int or not 0 <= i < self.qwen_ordinary_size for i in ids
+            )
+            for ids in self.mapping
+        ):
             raise ValueError("Mapping contains nonordinary Qwen IDs")
 
     def _ordinary_id(self, token_id):
@@ -34,7 +38,9 @@ class QwenIdRouter:
             raise TypeError("Expected an integer Live token ID")
         token_id = int(token_id)
         if not 0 <= token_id < self.ordinary_size:
-            raise ValueError("Route Live added/control/turn-end IDs separately from ordinary text")
+            raise ValueError(
+                "Route Live added/control/turn-end IDs separately from ordinary text"
+            )
         return token_id
 
     def expand_one(self, token_id):
