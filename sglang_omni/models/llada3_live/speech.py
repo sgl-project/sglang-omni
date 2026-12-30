@@ -6,10 +6,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import threading
-from collections.abc import Callable, Coroutine
+from collections.abc import Coroutine
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, Protocol, TypedDict
 
 import numpy as np
 
@@ -50,6 +50,10 @@ ROUTER_SUBDIRECTORY = "router"
 SPEAKING_STATES = ("response", "backchannel")
 PCM16_SCALE = 32768
 TRUNCATED_REPLY_ERROR = "the reply ended inside a UTF-8 character"
+
+
+class OutputFailure(Protocol):
+    def __call__(self, error: BaseException) -> None: ...
 
 
 class Delegation(TypedDict):
@@ -94,7 +98,7 @@ class SpeechSession:
         self.service = service
         # The scheduler attaches both as it opens the session, before any chunk.
         self.emit: ChunkEmitter
-        self.fail: Callable[[BaseException], None]
+        self.fail: OutputFailure
         # Every interruption starts a new epoch; commands and audio of an earlier one are dropped.
         self.epoch = 0
         self.is_muted = False
@@ -429,7 +433,7 @@ class SpeechHooks(SessionHooks):
         self.loop.call_soon_threadsafe(session.start)
 
     def attach_output_error_handler(
-        self, session_identity: SessionIdentity, fail: Callable[[BaseException], None]
+        self, session_identity: SessionIdentity, fail: OutputFailure
     ) -> None:
         self.sessions[session_identity].fail = fail
 
