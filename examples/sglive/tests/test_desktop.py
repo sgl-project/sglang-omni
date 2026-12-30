@@ -7026,6 +7026,44 @@ def test_a_press_that_may_lose_something_waits_for_the_words(
     asyncio.run(run())
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_the_close_button_of_a_window_waits_for_the_words_but_does_not_ask(
+    quartz_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The red button has no title. The name SGLive gives it asked for confirmation on every click."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    tree = {
+        "close": {
+            "AXRole": "AXButton",
+            "AXSubrole": "AXCloseButton",
+            "AXParent": "window",
+        },
+        "window": {"AXRole": "AXWindow", "AXSubrole": "AXStandardWindow"},
+    }
+    monkeypatch.setattr(ax, "attribute", lambda element, name: tree[element].get(name))
+    monkeypatch.setattr(
+        ax, "attributes", lambda element, names: [tree[element].get(n) for n in names]
+    )
+    monkeypatch.setattr(ax, "hit", lambda x, y: "close")
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    confirm = AsyncMock(return_value=False)
+    hear_out = AsyncMock(return_value=False)
+
+    async def run() -> None:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        runner.hear_out = hear_out
+        action = {"action": "click", "x": 5, "y": 5}
+        assert await runner.allowed(action, target, None)
+
+    asyncio.run(run())
+    hear_out.assert_awaited_once()
+    confirm.assert_not_awaited()
+
+
 # Role, name, parent, and the text beside it that names it.
 SETTINGS_TREE = {
     "switch": ("AXCheckBox", "", "group", "beside"),
