@@ -69,7 +69,6 @@ from gateway.executor.options import (
     DESKTOP,
     DUMP_DIR,
     MACOS,
-    NOTES,
     STYLE,
     VIEWPORT,
     dump,
@@ -468,9 +467,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     shot = look.image
                 self.remind_before_leaving = False
                 text = await self.step_text(task, history, controls=())
+                system = OUT_OF_STEPS
+                if self.kept_screens:
+                    # Note (Jiaxin Deng): what a step adds after this text is only how to act.
+                    text = self.asked.text
+                    system = system.replace("the screenshot;", "the screenshots;", 1)
+                else:
+                    pass
                 if self.chinese:
                     text += "\nReply in Chinese."
-                reply = self.deltas(client, data_url(shot), text, OUT_OF_STEPS)
+                reply = self.deltas(client, data_url(shot), text, system)
                 async with aclosing(reply) as deltas:
                     async for delta in deltas:
                         result += delta
@@ -577,6 +583,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         async with (
             client_context as client,
             self.drawing(),
+            self.conversation(client),
             self.prefilling(client),
             self.reading(),
             AsyncExitStack() as frame_scope,
@@ -1306,7 +1313,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                     return None
                 # Read with the screenshot: a click earlier in the reply may have replaced the page the note is about.
-                if NOTES:
+                if self.takes_notes:
                     left_page, left_label = noted_page, label
                     if CLIENT:
                         title = look.title or self.page.url
@@ -1806,7 +1813,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             continue
                         # A goto or an open that starts the request leaves nothing worth a note.
                         if (
-                            NOTES
+                            self.takes_notes
                             and (
                                 (
                                     action["action"] == "tab"
@@ -3048,6 +3055,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             ),
                         }
                     )
+                elif self.kept_screens:
+                    self.keep_turn(sample, calls)
                 if CLICK_SEQUENCE_HINT and len(results) > communication_results:
                     count = len(results) - communication_results
                     if (

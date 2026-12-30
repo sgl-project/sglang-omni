@@ -179,6 +179,12 @@ class Settings(BaseModel):
         "executor",
         "compare the request with the page before a task counts as done, in line style",
     )
+    executor_screens: int | None = option(
+        None,
+        "executor",
+        "earlier screenshots a desktop request keeps, in line style; 0 for none (default: by model)",
+        ge=0,
+    )
     executor_notes: bool = option(
         True, "executor", "keep notes across pages or windows, in line style"
     )
