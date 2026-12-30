@@ -2,16 +2,39 @@
 
 [MiniCPM-o 5.5](https://huggingface.co/openbmb/MiniCPM-o-5_5) is a native full-duplex omni-modal agent model from OpenBMB with a 35B-A3B MoE hybrid backbone. It accepts text, images, audio, and video, and responds with text or speech. In one continuous full-duplex stream it can reason, speak, and call tools. It supports the same chat, text-to-speech, and full-duplex endpoints as [MiniCPM-o 4.5](minicpm_o_4_5.md), and its Omni Agent checkpoints add the full-duplex Agent (FC) tool-calling protocol.
 
-Installation requirements, chat requests, [Text to speech](minicpm_o_4_5.md#text-to-speech), and the continuous-stream [Full duplex](minicpm_o_4_5.md#full-duplex) protocol are the same as for MiniCPM-o 4.5. See the [MiniCPM-o 4.5 cookbook](minicpm_o_4_5.md) for those sections. The [Realtime-Venus checkpoints](minicpm_o_4_5.md#realtime-venus-checkpoints) and the speculative decoding drafts in that cookbook are for MiniCPM-o 4.5 only and do not apply to MiniCPM-o 5.5.
+Installation requirements, chat requests, [Text to speech](minicpm_o_4_5.md#text-to-speech), and the continuous-stream [Full duplex](minicpm_o_4_5.md#full-duplex) protocol are the same as for MiniCPM-o 4.5. See the [MiniCPM-o 4.5 cookbook](minicpm_o_4_5.md) for those sections. The [Realtime-Venus checkpoints](minicpm_o_4_5.md#realtime-venus-checkpoints) and the speculative decoding drafts in that cookbook are for MiniCPM-o 4.5 only and do not apply to MiniCPM-o 5.5. MiniCPM-o 5.5 has its own [speculative decoding draft](#speculative-decoding).
 
 MiniCPM-o 5.5 uses the example configurations under `examples/configs/minicpm_o5_5_*.yaml`. The hybrid backbone needs about 72 GB for BF16 weights and cannot restore its linear-attention state from the radix cache, so the single-GPU configurations target a large-memory GPU, the TP=2 configurations spread the thinker across 2x H100 80GB servers, and every configuration disables the radix cache. Replace each `model_path` placeholder with the local MiniCPM-o 5.5 checkpoint directory before launching.
 
 | Mode | Example configuration |
 |---|---|
 | Chat (text output) | `examples/configs/minicpm_o5_5_chat.yaml` or `examples/configs/minicpm_o5_5_chat_tp2.yaml` |
+| Chat with DSpark draft | `examples/configs/minicpm_o5_5_chat_dspark.yaml` |
 | Text to speech | `examples/configs/minicpm_o5_5_speech.yaml` or `examples/configs/minicpm_o5_5_speech_tp2.yaml` |
 | Native full duplex | `examples/configs/minicpm_o5_5_session.yaml` |
 | Full-duplex Agent (FC) | `examples/configs/minicpm_o5_5_duplex_fc.yaml` or `examples/configs/minicpm_o5_5_duplex_fc_tp2.yaml` |
+
+## Speculative decoding
+
+MiniCPM-o 5.5 simplex chat can use the [VL-only DSpark draft](https://huggingface.co/openbmb/MiniCPM-o-5_5-VL-only-DSpark) for text and vision prompts. This draft is for simplex chat only: it is not for full-duplex sessions or speech output, and it does not apply to MiniCPM-o 4.5. It stays off by default because it has not been validated on GPU. The draft revision is pinned in `sglang_omni/speculative/draft_registry.py`.
+
+Start a simplex chat server with the draft:
+
+```bash
+sgl-omni serve --config examples/configs/minicpm_o5_5_chat_dspark.yaml --port 8000
+```
+
+Or pass the draft to a simplex chat server on the command line. The engine fills the pinned revision for this draft path:
+
+```bash
+sgl-omni serve --model-path openbmb/MiniCPM-o-5_5 --port 8000 \
+  --thinker.engine.speculative_algorithm DSPARK \
+  --thinker.engine.speculative_draft_model_path openbmb/MiniCPM-o-5_5-VL-only-DSpark
+```
+
+The draft has a 15-token block and verifies 16 tokens per step, so the thinker reserves 32 extra KV slots per request. Speculative thinker decoding turns mixed chunk off. The draft weights and its KV cache also need GPU memory beside the target model: on a single GPU, lower `--thinker.engine.max_total_tokens` or `--thinker.engine.max_running_requests` if the server runs out of memory. To serve without the draft, add `--thinker.engine.disable_speculative_decoding true`.
+
+Add `"return_spec_tokens_details": true` to a chat request to get the acceptance statistics in `sglext.spec_tokens_details`.
 
 ## Full-duplex Agent (FC)
 
