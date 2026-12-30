@@ -52,11 +52,13 @@ from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.platforms import cpu_numa_memory, cpu_numa_topology, current_platform
 from sglang_omni.utils.cpu import cgroup_memory_limits_and_usage
 from sglang_omni.utils.gpu_memory import (
+    ProcessGpuMemoryUnavailableError,
     calculate_stage_budget_available_bytes,
     calculate_stage_load_delta_bytes,
     format_bytes_gib,
     get_gpu_device_info,
     get_process_gpu_memory_bytes,
+    is_process_scoped_gpu_memory_required,
 )
 
 if current_platform.is_cuda():
@@ -147,10 +149,23 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
     """
 
     total_gpu_memory_fraction: float | None = None
+    process_total_gpu_memory_fraction: float | None = None
     kv_cache_bytes: int | None = None
     mem_fraction_static_explicit: bool = False
     # Container cap on the budget SGLang splits between the hybrid state pool and the KV pool.
     native_budget_cap_bytes: int | None = dataclasses.field(default=None, init=False)
+
+    def process_memory_fraction(self) -> float | None:
+        if self.process_total_gpu_memory_fraction is not None:
+            return self.process_total_gpu_memory_fraction
+        else:
+            return self.total_gpu_memory_fraction
+
+    def stage_memory_fraction(self) -> float | None:
+        if self.total_gpu_memory_fraction is not None:
+            return self.total_gpu_memory_fraction
+        else:
+            return self.process_total_gpu_memory_fraction
 
     def _profile_available_bytes(self, pre_model_load_memory: float) -> int:
         """Profile KV-cache headroom for colocated SGLang AR stages.
@@ -229,22 +244,26 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             pass
 
         # Like the GPU path, an explicit static fraction without a stage budget keeps SGLang's own sizing.
+        process_fraction = self.process_memory_fraction()
         cpu_budget = (
             self.profile_available_bytes_from_numa_nodes()
             if str(self.device) == "cpu"
-            and (
-                self.total_gpu_memory_fraction is not None
-                or not self.mem_fraction_static_explicit
-            )
+            and (process_fraction is not None or not self.mem_fraction_static_explicit)
             else None
         )
         if cpu_budget is not None:
             available_bytes = cpu_budget
-        elif self.total_gpu_memory_fraction is None or str(self.device) == "cpu":
+        elif process_fraction is None or str(self.device) == "cpu":
             if str(self.device) != "cpu":
-                return KVCacheConfigurator._profile_available_bytes(
-                    self, pre_model_load_memory
-                )
+                if is_process_scoped_gpu_memory_required():
+                    raise ProcessGpuMemoryUnavailableError(
+                        "Cannot fall back to device-wide free-memory KV profiling "
+                        "while holding a shared GPU startup lock"
+                    )
+                else:
+                    return KVCacheConfigurator._profile_available_bytes(
+                        self, pre_model_load_memory
+                    )
             else:
                 pass
 
@@ -297,6 +316,12 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                 pass
 
             if process_memory is None or process_memory <= 0:
+                if is_process_scoped_gpu_memory_required():
+                    raise ProcessGpuMemoryUnavailableError(
+                        f"NVML reported no active GPU memory for PID on gpu_id={self.gpu_id}"
+                    )
+                else:
+                    pass
                 available_bytes = self.profile_available_bytes_from_stage_load_delta(
                     pre_model_load_memory,
                     total_memory,
@@ -405,14 +430,15 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             int(os.environ.get(cpu_numa_memory.KV_WORKER_COUNT_ENV, "1")), 1
         )
         budgets = []
+        process_fraction = self.process_memory_fraction()
         for cgroup_limit_bytes, cgroup_usage_bytes in limits_and_usage:
-            if self.total_gpu_memory_fraction is not None:
+            if process_fraction is not None:
                 # A declared fraction is the stage's own share of the limit, as on a GPU.
                 available_bytes = min(
                     calculate_stage_budget_available_bytes(
                         total_memory_bytes=cgroup_limit_bytes,
                         accounted_memory_bytes=process_memory,
-                        memory_fraction=self.total_gpu_memory_fraction,
+                        memory_fraction=process_fraction,
                         accounted_memory_label="process_used",
                     ),
                     (cgroup_limit_bytes - cgroup_usage_bytes) // kv_worker_count,
@@ -480,9 +506,10 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                 pass
             # The static fraction leaves the activation and runtime reserve SGLang sizes for the node.
             node_share = cpu_numa_memory.node_memory_share()
+            process_fraction = self.process_memory_fraction()
             fraction = (
-                self.total_gpu_memory_fraction
-                if self.total_gpu_memory_fraction is not None
+                process_fraction
+                if process_fraction is not None
                 else node_share * get_schedule().mem_fraction_static
             )
             process_memory = cpu_numa_memory.process_node_bytes(nodes)
@@ -513,7 +540,7 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                         pass
                     non_static_slack_bytes = (
                         0
-                        if self.total_gpu_memory_fraction is not None
+                        if process_fraction is not None
                         else int(node_total * (1 - get_schedule().mem_fraction_static))
                     )
                     available_bytes = min(
@@ -568,16 +595,17 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             pre_model_load_memory_gib=pre_model_load_memory,
             post_model_load_memory_gib=post_model_load_memory,
         )
+        stage_fraction = self.stage_memory_fraction()
         available_bytes = calculate_stage_budget_available_bytes(
             total_memory_bytes=total_memory,
             accounted_memory_bytes=stage_load_bytes,
-            memory_fraction=self.total_gpu_memory_fraction,
+            memory_fraction=stage_fraction,
             accounted_memory_label="stage_load_used",
         )
         logger.info(
             f"SGLang AR memory profile: gpu_mem_accounting=stage_load_fallback "
             f"gpu_id={self.gpu_id} "
-            f"total_gpu_memory_fraction={self.total_gpu_memory_fraction:.3f} "
+            f"total_gpu_memory_fraction={stage_fraction:.3f} "
             f"mem_fraction_static={get_schedule().mem_fraction_static:.3f} "
             f"total={format_bytes_gib(total_memory)} "
             f"stage_load_used={format_bytes_gib(stage_load_bytes)} "
@@ -590,16 +618,17 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         total_memory: int,
         process_memory: int,
     ) -> int:
+        process_fraction = self.process_memory_fraction()
         available_bytes = calculate_stage_budget_available_bytes(
             total_memory_bytes=total_memory,
             accounted_memory_bytes=process_memory,
-            memory_fraction=self.total_gpu_memory_fraction,
+            memory_fraction=process_fraction,
             accounted_memory_label="process_used",
         )
         logger.info(
             f"SGLang AR memory profile: gpu_mem_accounting=nvml_process "
             f"gpu_id={self.gpu_id} "
-            f"total_gpu_memory_fraction={self.total_gpu_memory_fraction:.3f} "
+            f"total_gpu_memory_fraction={process_fraction:.3f} "
             f"mem_fraction_static={get_schedule().mem_fraction_static:.3f} "
             f"total={format_bytes_gib(total_memory)} "
             f"process_used={format_bytes_gib(process_memory)} "
@@ -714,10 +743,12 @@ class SGLModelRunner(ModelRunner):
         model_arch_override: str | None = None,
         weight_prefix: str | None = None,
         total_gpu_memory_fraction: float | None = None,
+        process_total_gpu_memory_fraction: float | None = None,
         kv_cache_bytes: int | None = None,
     ) -> None:
         self.weight_prefix = weight_prefix
         self.total_gpu_memory_fraction = total_gpu_memory_fraction
+        self.process_total_gpu_memory_fraction = process_total_gpu_memory_fraction
         self.kv_cache_bytes = kv_cache_bytes
         self.model_arch_override = model_arch_override
         self.weight_share_config = None
@@ -1191,6 +1222,7 @@ class SGLModelRunner(ModelRunner):
                 if field.init
             },
             total_gpu_memory_fraction=self.total_gpu_memory_fraction,
+            process_total_gpu_memory_fraction=self.process_total_gpu_memory_fraction,
             kv_cache_bytes=self.kv_cache_bytes,
             mem_fraction_static_explicit=os.environ.get(
                 cpu_numa_memory.MEM_FRACTION_STATIC_SET_ENV

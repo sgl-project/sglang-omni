@@ -4,11 +4,19 @@ from __future__ import annotations
 import fcntl
 import os
 import sys
+import threading
+from contextlib import contextmanager
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
 import torch
 
+import sglang_omni.model_runner.sglang_model_runner as sglang_model_runner
+import sglang_omni.models.higgs_tts.stages as higgs_tts_stages
+import sglang_omni.models.qwen3_tts.stages as qwen3_tts_stages
+import sglang_omni.models.voxcpm_common.stages as voxcpm_stages
+import sglang_omni.pipeline.stage_workers as stage_workers
 import sglang_omni.utils.gpu_memory as gpu_memory
 
 ACCELERATOR_ONLY = pytest.mark.skipif(
@@ -430,3 +438,286 @@ def test_get_gpu_device_info_returns_unknown_without_nvml(
     assert info.device_id == 0
     assert info.name is None
     assert info.total_memory_bytes is None
+
+
+def test_gpu_startup_lock_allows_concurrent_shared_holders(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    lock_path = tmp_path / "shared_gpu_startup.lock"
+    monkeypatch.setattr(
+        gpu_memory,
+        "get_gpu_startup_lock_path",
+        lambda logical_gpu_id: lock_path,
+    )
+    both_entered = threading.Barrier(2, timeout=5.0)
+    errors: list[BaseException] = []
+
+    def hold_shared() -> None:
+        try:
+            with gpu_memory.gpu_startup_lock(0, shared=True):
+                both_entered.wait()
+        except BaseException as exc:
+            errors.append(exc)
+
+    first = threading.Thread(target=hold_shared)
+    second = threading.Thread(target=hold_shared)
+    first.start()
+    second.start()
+    first.join(timeout=5.0)
+    second.join(timeout=5.0)
+
+    assert not first.is_alive() and not second.is_alive(), "shared holders deadlocked"
+    assert errors == [], f"shared lock holders raised: {errors}"
+
+
+def test_gpu_startup_lock_excludes_exclusive_holder_while_shared_held(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    lock_path = tmp_path / "rw_gpu_startup.lock"
+    monkeypatch.setattr(
+        gpu_memory,
+        "get_gpu_startup_lock_path",
+        lambda logical_gpu_id: lock_path,
+    )
+    monkeypatch.setattr(gpu_memory, "STARTUP_LOCK_POLL_INTERVAL_SECONDS", 0.01)
+    shared_acquired = threading.Event()
+    release_shared = threading.Event()
+    exclusive_acquired = threading.Event()
+    waited_polls = 0
+
+    def hold_shared() -> None:
+        with gpu_memory.gpu_startup_lock(0, shared=True):
+            shared_acquired.set()
+            assert release_shared.wait(timeout=5.0), "shared holder timed out waiting"
+
+    def record_poll() -> None:
+        nonlocal waited_polls
+        waited_polls += 1
+        if waited_polls >= 2:
+            release_shared.set()
+        else:
+            pass
+
+    holder = threading.Thread(target=hold_shared)
+    holder.start()
+    assert shared_acquired.wait(timeout=5.0), "shared holder did not acquire lock"
+
+    with gpu_memory.gpu_startup_lock(0, record_poll, shared=False):
+        exclusive_acquired.set()
+    holder.join(timeout=5.0)
+
+    assert exclusive_acquired.is_set(), "exclusive holder never acquired lock"
+    assert waited_polls >= 2, "exclusive holder did not wait for shared holder"
+
+
+@pytest.mark.parametrize(
+    (
+        "allow_child_processes",
+        "holds_kv_cache",
+        "kv_cache_bytes",
+        "delivered_fraction",
+        "supports_process_scoped_fraction",
+        "nvml_process_accounting",
+        "requires_exclusive",
+        "expected_shared",
+    ),
+    [
+        (False, False, None, None, False, False, False, True),
+        (False, False, None, None, False, True, True, False),
+        (False, True, 4 * 1024**3, None, False, False, False, True),
+        (False, True, None, 0.35, True, True, False, True),
+        (False, True, None, 0.35, False, True, False, False),
+        (False, True, None, 0.35, True, False, False, False),
+        (False, True, None, None, True, True, False, False),
+        (True, True, None, 0.35, True, True, False, False),
+        (True, False, None, None, False, True, False, False),
+    ],
+)
+def test_stage_uses_shared_gpu_startup_lock_matches_kv_budget_contract(
+    monkeypatch: pytest.MonkeyPatch,
+    allow_child_processes: bool,
+    holds_kv_cache: bool,
+    kv_cache_bytes: int | None,
+    delivered_fraction: float | None,
+    supports_process_scoped_fraction: bool,
+    nvml_process_accounting: bool,
+    requires_exclusive: bool,
+    expected_shared: bool,
+) -> None:
+    monkeypatch.setattr(
+        stage_workers,
+        "can_account_process_gpu_memory",
+        lambda gpu_id: nvml_process_accounting,
+    )
+    factory_args: dict[str, object] = {}
+    if delivered_fraction is not None:
+        factory_args["total_gpu_memory_fraction"] = delivered_fraction
+    else:
+        pass
+    factory = SimpleNamespace(
+        requires_exclusive_gpu_startup_lock=requires_exclusive,
+        supports_process_scoped_gpu_memory_fraction=supports_process_scoped_fraction,
+    )
+    spec = stage_workers.StageLaunchConfig(
+        stage_name="stage_a",
+        gpu_id=0,
+        allow_child_processes=allow_child_processes,
+        holds_kv_cache=holds_kv_cache,
+        kv_cache_bytes=kv_cache_bytes,
+        factory_arg_defaults={"total_gpu_memory_fraction": 0.35},
+    )
+
+    result = stage_workers.stage_uses_shared_gpu_startup_lock(
+        spec, 0, factory_args, factory=factory
+    )
+
+    assert result is expected_shared, "shared lock eligibility did not match KV budget"
+
+
+def test_real_model_factories_fail_closed_for_mem_fraction_static_only_builders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        stage_workers, "can_account_process_gpu_memory", lambda gpu_id: True
+    )
+    spec = stage_workers.StageLaunchConfig(
+        stage_name="tts_engine",
+        gpu_id=0,
+        holds_kv_cache=True,
+        factory_arg_defaults={"total_gpu_memory_fraction": 0.85},
+    )
+    factory_args = {"total_gpu_memory_fraction": 0.85}
+
+    higgs_shared = stage_workers.stage_uses_shared_gpu_startup_lock(
+        spec,
+        0,
+        factory_args,
+        factory=higgs_tts_stages.create_sglang_tts_engine_executor,
+    )
+    voxcpm_shared = stage_workers.stage_uses_shared_gpu_startup_lock(
+        spec,
+        0,
+        factory_args,
+        factory=voxcpm_stages.create_voxcpm_tts_engine_executor,
+    )
+    qwen3_tts_shared = stage_workers.stage_uses_shared_gpu_startup_lock(
+        spec,
+        0,
+        factory_args,
+        factory=qwen3_tts_stages.create_sglang_tts_engine_executor,
+    )
+
+    assert higgs_shared is False, "Higgs TTS builder only sets mem_fraction_static"
+    assert voxcpm_shared is False, "VoxCPM builder only sets mem_fraction_static"
+    assert qwen3_tts_shared is True, "Qwen3-TTS wires OmniKVCacheConfigurator fractions"
+
+
+def test_omni_kv_cache_configurator_uses_stage_fraction_on_ex_delta_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    total_memory = 100 * 1024**3
+    vocoder_memory = 10 * 1024**3
+    engine_weights_memory = 10 * 1024**3
+    expected_kv_bytes = 20 * 1024**3
+    configurator = object.__new__(sglang_model_runner.OmniKVCacheConfigurator)
+    configurator.device = "cuda"
+    configurator.gpu_id = 0
+    configurator.total_gpu_memory_fraction = 0.30
+    configurator.process_total_gpu_memory_fraction = 0.40
+    monkeypatch.setattr(
+        sglang_model_runner,
+        "get_parallel",
+        lambda: SimpleNamespace(
+            world_group=SimpleNamespace(world_size=1, cpu_group=None)
+        ),
+    )
+    monkeypatch.setattr(
+        sglang_model_runner,
+        "get_schedule",
+        lambda: SimpleNamespace(mem_fraction_static=0.30),
+    )
+    monkeypatch.setattr(
+        sglang_model_runner,
+        "get_available_gpu_memory",
+        lambda *args, **kwargs: 80.0,
+    )
+
+    nvml_kv_bytes = configurator.profile_available_bytes_from_process_memory(
+        total_memory=total_memory,
+        process_memory=vocoder_memory + engine_weights_memory,
+    )
+    fallback_kv_bytes = configurator.profile_available_bytes_from_stage_load_delta(
+        pre_model_load_memory=90.0,
+        total_memory=total_memory,
+    )
+
+    assert (
+        nvml_kv_bytes == expected_kv_bytes
+    ), "NVML path uses cumulative process fraction against full process memory"
+    assert (
+        fallback_kv_bytes == expected_kv_bytes
+    ), "EX fallback uses stage fraction against stage load delta without over-allocating"
+
+
+def test_construct_scheduler_fails_closed_when_process_memory_accounting_drops(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    observed_locks: list[bool] = []
+    factory_calls = 0
+
+    @contextmanager
+    def recording_lock(
+        gpu_id: int,
+        startup_lock_wait_callback: object = None,
+        *,
+        shared: bool = False,
+    ):
+        observed_locks.append(shared)
+        yield tmp_path / f"gpu-{gpu_id}-{startup_lock_wait_callback is not None}.lock"
+
+    def flaky_factory(*, total_gpu_memory_fraction: float | None = None) -> str:
+        nonlocal factory_calls
+        factory_calls += 1
+        if (
+            total_gpu_memory_fraction is not None
+            and gpu_memory.is_process_scoped_gpu_memory_required()
+        ):
+            raise gpu_memory.ProcessGpuMemoryUnavailableError("nvml disappeared")
+        else:
+            return "unexpected_scheduler"
+
+    flaky_factory.supports_process_scoped_gpu_memory_fraction = True
+
+    class RecordingLog:
+        def __init__(self) -> None:
+            self.messages: list[str] = []
+
+        def info(self, message: str, *args: object) -> None:
+            self.messages.append(message % args if args else message)
+
+        def warning(self, message: str, *args: object) -> None:
+            self.messages.append(message % args if args else message)
+
+    monkeypatch.setattr(stage_workers, "import_string", lambda path: flaky_factory)
+    monkeypatch.setattr(stage_workers, "gpu_startup_lock", recording_lock)
+    monkeypatch.setattr(
+        stage_workers, "can_account_process_gpu_memory", lambda gpu_id: True
+    )
+    spec = stage_workers.StageLaunchConfig(
+        stage_name="tts_engine",
+        factory="fake.factory",
+        gpu_id=0,
+        holds_kv_cache=True,
+        factory_arg_defaults={"total_gpu_memory_fraction": 0.25},
+    )
+
+    with pytest.raises(
+        gpu_memory.ProcessGpuMemoryUnavailableError, match="nvml disappeared"
+    ):
+        stage_workers.construct_scheduler(spec, 0, RecordingLog())
+
+    assert observed_locks == [True], "shared failure never retries in-place"
+    assert factory_calls == 1, "factory runs at most once per worker process"

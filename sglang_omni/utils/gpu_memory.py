@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 import time
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
@@ -369,21 +370,67 @@ def get_gpu_startup_lock_path(
     return lock_dir / f"sglang_omni_gpu_{safe_device}_startup.lock"
 
 
+class ProcessGpuMemoryUnavailableError(RuntimeError):
+    """Raised when process-scoped GPU memory accounting is required but unavailable."""
+
+
+class ProcessScopedMemoryRequirement(threading.local):
+    depth: int = 0
+
+
+PROCESS_SCOPED_MEMORY_REQUIREMENT = ProcessScopedMemoryRequirement()
+
+
+@contextmanager
+def require_process_scoped_gpu_memory() -> Generator[None, None, None]:
+    """Forbid silent fallback to device-wide memory deltas on this thread."""
+
+    PROCESS_SCOPED_MEMORY_REQUIREMENT.depth += 1
+    try:
+        yield
+    finally:
+        PROCESS_SCOPED_MEMORY_REQUIREMENT.depth -= 1
+
+
+def is_process_scoped_gpu_memory_required() -> bool:
+    """Return whether this thread forbids device-wide free-memory fallback."""
+
+    return PROCESS_SCOPED_MEMORY_REQUIREMENT.depth > 0
+
+
+def can_account_process_gpu_memory(logical_gpu_id: int) -> bool:
+    """Return whether NVML attributes active GPU memory on logical_gpu_id to this PID."""
+
+    if not is_process_scoped_memory_available():
+        return False
+    else:
+        pass
+    if get_gpu_device_info(logical_gpu_id).total_memory_bytes is None:
+        return False
+    else:
+        pass
+    process_memory = get_process_gpu_memory_bytes(logical_gpu_id)
+    return process_memory is not None and process_memory > 0
+
+
 @contextmanager
 def gpu_startup_lock(
     logical_gpu_id: int,
     startup_lock_wait_callback: StartupLockWaitCallback | None = None,
+    *,
+    shared: bool = False,
 ) -> Generator[Path, None, None]:
-    """Serialize heavyweight scheduler construction on one visible GPU."""
+    """Coordinate heavyweight scheduler construction on one visible GPU."""
 
     import fcntl
 
+    lock_mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
     lock_path = get_gpu_startup_lock_path(logical_gpu_id)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "a+") as lock_file:
         while True:
             try:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(lock_file.fileno(), lock_mode | fcntl.LOCK_NB)
             except BlockingIOError:
                 if startup_lock_wait_callback is not None:
                     startup_lock_wait_callback()

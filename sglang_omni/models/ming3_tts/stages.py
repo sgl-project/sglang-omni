@@ -784,6 +784,9 @@ def create_tts_engine_executor(
     )
 
 
+create_tts_engine_executor.supports_process_scoped_gpu_memory_fraction = True
+
+
 __all__ = [
     "create_preprocessing_executor",
     "create_tts_engine_executor",

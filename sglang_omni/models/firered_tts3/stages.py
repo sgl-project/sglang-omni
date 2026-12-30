@@ -154,6 +154,8 @@ def create_talker_executor(
     async_decode_min_batch_size: int,
     device: str | None = None,
     gpu_id: int | None = None,
+    total_gpu_memory_fraction: float | None = None,
+    process_total_gpu_memory_fraction: float | None = None,
     server_args_overrides: dict[str, JsonValue] | None = None,
 ) -> OmniScheduler[FireRedTTS3SGLangRequestData]:
     require_serving_device(resolve_concrete_device(device, gpu_id), stage_name="talker")
@@ -177,7 +179,12 @@ def create_talker_executor(
         gpu_id=gpu_id,
         dtype=precision,
         server_args_overrides=server_args_overrides,
+        total_gpu_memory_fraction=total_gpu_memory_fraction,
+        process_total_gpu_memory_fraction=process_total_gpu_memory_fraction,
     )
+
+
+create_talker_executor.supports_process_scoped_gpu_memory_fraction = True
 
 
 def create_vocoder_executor(

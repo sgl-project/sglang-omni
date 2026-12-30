@@ -53,7 +53,12 @@ from sglang_omni.utils.gpu_compat import (
     apply_gpu_compat_env_defaults,
     get_gpu_compat_env_defaults,
 )
-from sglang_omni.utils.gpu_memory import StartupLockWaitCallback, gpu_startup_lock
+from sglang_omni.utils.gpu_memory import (
+    StartupLockWaitCallback,
+    can_account_process_gpu_memory,
+    gpu_startup_lock,
+    require_process_scoped_gpu_memory,
+)
 from sglang_omni.utils.imports import import_string
 from sglang_omni.utils.ipc_weights import prepare_weight_share_process_compat
 from sglang_omni.utils.logging import configure_dependency_loggers
@@ -1386,6 +1391,39 @@ def apply_total_reserve_cap(
     )
 
 
+def stage_uses_shared_gpu_startup_lock(
+    spec: StageLaunchConfig,
+    gpu_id: int,
+    factory_args: Mapping[str, object] | None = None,
+    factory: object | None = None,
+) -> bool:
+    """Return whether a stage can safely share the GPU startup lock."""
+
+    if spec.allow_child_processes or getattr(
+        factory, "requires_exclusive_gpu_startup_lock", False
+    ):
+        return False
+    else:
+        pass
+    if not spec.holds_kv_cache or spec.kv_cache_bytes is not None:
+        return True
+    else:
+        pass
+    resolved_args = factory_args if factory_args is not None else {}
+    # note (0xtoward): require explicit process-scoped fraction support on the factory so builders that only set mem_fraction_static fail closed to LOCK_EX.
+    has_delivered_fraction_budget = getattr(
+        factory, "supports_process_scoped_gpu_memory_fraction", False
+    ) and (
+        resolved_args.get("total_gpu_memory_fraction") is not None
+        or resolved_args.get("process_total_gpu_memory_fraction") is not None
+    )
+    if not has_delivered_fraction_budget:
+        return False
+    else:
+        # note (0xtoward): fail closed to an exclusive lock when NVML cannot attribute this process.
+        return can_account_process_gpu_memory(gpu_id)
+
+
 def construct_scheduler(
     spec: StageLaunchConfig,
     gpu_id: int | None,
@@ -1434,9 +1472,29 @@ def construct_scheduler(
     else:
         pass
 
-    with gpu_startup_lock(int(gpu_id), startup_lock_wait_callback) as lock_path:
-        log.info(f"Acquired GPU startup lock for stage {spec.stage_name}: {lock_path}")
-        return _invoke()
+    shared_lock = stage_uses_shared_gpu_startup_lock(
+        spec, int(gpu_id), factory_args, factory=factory
+    )
+    enforce_process_memory = (
+        shared_lock and spec.holds_kv_cache and kv_cache_bytes is None
+    )
+    lock_mode = "shared" if shared_lock else "exclusive"
+    with gpu_startup_lock(
+        int(gpu_id),
+        startup_lock_wait_callback,
+        shared=shared_lock,
+    ) as lock_path:
+        log.info(
+            f"Acquired {lock_mode} GPU startup lock for stage {spec.stage_name}: {lock_path}"
+        )
+        # note (0xtoward): never retry in-place after partial SGLang runtime init; fail closed under shared lock instead.
+        accounting_guard = (
+            require_process_scoped_gpu_memory()
+            if enforce_process_memory
+            else nullcontext()
+        )
+        with accounting_guard:
+            return _invoke()
 
 
 def prepare_accelerator_environment(

@@ -359,6 +359,7 @@ def create_sglang_tts_engine_executor(
     )
 
 
+create_sglang_tts_engine_executor.supports_process_scoped_gpu_memory_fraction = True
 create_tts_engine_executor = create_sglang_tts_engine_executor
 
 

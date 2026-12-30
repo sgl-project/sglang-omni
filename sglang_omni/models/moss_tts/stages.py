@@ -235,16 +235,17 @@ def create_sglang_tts_engine_executor(
     # vocoder process has nothing left to claim. The process total is the right
     # denominator when the group hosts more than this one GPU stage.
     if current_platform.is_cpu():
-        engine_fraction = None
+        stage_fraction = None
+        process_fraction = None
     else:
-        engine_fraction = (
-            process_total_gpu_memory_fraction
-            if process_total_gpu_memory_fraction is not None
-            else total_gpu_memory_fraction
-        )
-    if engine_fraction is not None and "mem_fraction_static" not in overrides:
+        stage_fraction = total_gpu_memory_fraction
+        process_fraction = process_total_gpu_memory_fraction
+    effective_fraction = (
+        process_fraction if process_fraction is not None else stage_fraction
+    )
+    if effective_fraction is not None and "mem_fraction_static" not in overrides:
         overrides["mem_fraction_static"] = float(
-            total_gpu_memory_fraction or engine_fraction
+            stage_fraction if stage_fraction is not None else effective_fraction
         )
     else:
         pass
@@ -252,7 +253,8 @@ def create_sglang_tts_engine_executor(
         enable_async_decode=enable_async_decode,
         async_decode_min_batch_size=async_decode_min_batch_size,
         async_decode_mode=async_decode_mode,
-        total_gpu_memory_fraction=engine_fraction,
+        total_gpu_memory_fraction=stage_fraction,
+        process_total_gpu_memory_fraction=process_fraction,
     ).build(
         model_path,
         device=device,
@@ -262,6 +264,7 @@ def create_sglang_tts_engine_executor(
     )
 
 
+create_sglang_tts_engine_executor.supports_process_scoped_gpu_memory_fraction = True
 create_tts_engine_executor = create_sglang_tts_engine_executor
 
 

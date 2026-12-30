@@ -3092,3 +3092,7 @@ def create_vocoder_executor(
         pass
     scheduler.warmup_now()
     return scheduler
+
+
+# note (0xtoward): vocoder profiles prefix_graph_bytes from device-wide free-memory deltas.
+create_vocoder_executor.requires_exclusive_gpu_startup_lock = True

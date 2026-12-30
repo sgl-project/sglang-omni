@@ -415,6 +415,8 @@ def create_sglang_tts_engine_executor(
     device: str | None = None,
     gpu_id: int | None = None,
     dtype: str = "bfloat16",
+    total_gpu_memory_fraction: float | None = None,
+    process_total_gpu_memory_fraction: float | None = None,
     attn_implementation: str | None = None,
     async_decode: bool = True,
     mixed_prefill_decode: bool = True,
@@ -446,7 +448,12 @@ def create_sglang_tts_engine_executor(
         gpu_id=gpu_id,
         dtype=dtype,
         server_args_overrides=server_args_overrides,
+        total_gpu_memory_fraction=total_gpu_memory_fraction,
+        process_total_gpu_memory_fraction=process_total_gpu_memory_fraction,
     )
+
+
+create_sglang_tts_engine_executor.supports_process_scoped_gpu_memory_fraction = True
 
 
 create_tts_engine_executor = create_sglang_tts_engine_executor

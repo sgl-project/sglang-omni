@@ -1600,3 +1600,9 @@ def create_talker_ar_executor_from_config(
         f" post_load_process_mem={format_bytes_gib(post_load_process_mem)}"
     )
     return scheduler
+
+
+create_sglang_thinker_executor_from_config.supports_process_scoped_gpu_memory_fraction = (
+    True
+)
+create_talker_ar_executor_from_config.supports_process_scoped_gpu_memory_fraction = True

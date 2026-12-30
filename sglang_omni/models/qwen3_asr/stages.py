@@ -41,6 +41,8 @@ def create_sglang_qwen3_asr_executor(
     pre_lm_max_batch_wait_ms: int = 0,
     enable_encoder_cuda_graph: bool = True,
     max_audio_clip_s: float | None = None,
+    total_gpu_memory_fraction: float | None = None,
+    process_total_gpu_memory_fraction: float | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
 ) -> OmniScheduler[Qwen3ASRRequestData]:
     builder = Qwen3ASREngineBuilder(
@@ -81,6 +83,8 @@ def create_sglang_qwen3_asr_executor(
             gpu_id=gpu_id,
             dtype=dtype,
             server_args_overrides=server_args_overrides,
+            total_gpu_memory_fraction=total_gpu_memory_fraction,
+            process_total_gpu_memory_fraction=process_total_gpu_memory_fraction,
         )
     finally:
         if builder.draft_checkpoint is not None:
@@ -91,6 +95,10 @@ def create_sglang_qwen3_asr_executor(
 
 def create_qwen3_asr_executor(*args, **kwargs):
     return create_sglang_qwen3_asr_executor(*args, **kwargs)
+
+
+create_sglang_qwen3_asr_executor.supports_process_scoped_gpu_memory_fraction = True
+create_qwen3_asr_executor.supports_process_scoped_gpu_memory_fraction = True
 
 
 __all__ = ["create_sglang_qwen3_asr_executor", "create_qwen3_asr_executor"]

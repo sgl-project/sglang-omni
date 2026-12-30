@@ -731,6 +731,9 @@ def create_thinker_scheduler(
             )
 
 
+create_thinker_scheduler.supports_process_scoped_gpu_memory_fraction = True
+
+
 def create_speech_scheduler(
     model_path: str,
     *,

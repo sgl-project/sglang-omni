@@ -268,6 +268,8 @@ def create_sglang_omni_tts_engine_executor(
     device: str | None = None,
     gpu_id: int | None = None,
     dtype: str = "bfloat16",
+    total_gpu_memory_fraction: float | None = None,
+    process_total_gpu_memory_fraction: float | None = None,
     mem_fraction_static: float | None = None,
     fp8: bool = False,
     frame_graph: bool = False,
@@ -297,4 +299,11 @@ def create_sglang_omni_tts_engine_executor(
         gpu_id=gpu_id,
         dtype=dtype,
         server_args_overrides=server_args_overrides,
+        total_gpu_memory_fraction=total_gpu_memory_fraction,
+        process_total_gpu_memory_fraction=process_total_gpu_memory_fraction,
     )
+
+
+create_sglang_omni_tts_engine_executor.supports_process_scoped_gpu_memory_fraction = (
+    True
+)

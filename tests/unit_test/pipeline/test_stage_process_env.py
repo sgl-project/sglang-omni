@@ -689,7 +689,10 @@ def test_scheduler_applies_child_defaults_without_overriding_explicit_args(
 
     @contextmanager
     def fake_lock(
-        gpu_id: int, startup_lock_wait_callback: StartupLockWaitCallback | None
+        gpu_id: int,
+        startup_lock_wait_callback: StartupLockWaitCallback | None,
+        *,
+        shared: bool = False,
     ):
         seen_gpu_ids.append(gpu_id)
         yield Path("/tmp/test.lock")
@@ -748,7 +751,10 @@ def test_construct_stage_uses_placement_gpu_id_for_device_and_startup_lock(
 
     @contextmanager
     def fake_lock(
-        gpu_id: int, startup_lock_wait_callback: StartupLockWaitCallback | None
+        gpu_id: int,
+        startup_lock_wait_callback: StartupLockWaitCallback | None,
+        *,
+        shared: bool = False,
     ):
         seen_gpu_ids.append(gpu_id)
         yield Path("/tmp/test.lock")
@@ -794,7 +800,10 @@ def test_construct_stage_skips_device_pinning_for_child_process_engines(
 
     @contextmanager
     def _fake_lock(
-        gpu_id: int, startup_lock_wait_callback: StartupLockWaitCallback | None
+        gpu_id: int,
+        startup_lock_wait_callback: StartupLockWaitCallback | None,
+        *,
+        shared: bool = False,
     ):
         yield Path("/tmp/test.lock")
 
@@ -834,7 +843,10 @@ def test_narrowed_tp_child_locks_its_local_device(monkeypatch) -> None:
 
     @contextmanager
     def fake_lock(
-        gpu_id: int, startup_lock_wait_callback: StartupLockWaitCallback | None
+        gpu_id: int,
+        startup_lock_wait_callback: StartupLockWaitCallback | None,
+        *,
+        shared: bool = False,
     ):
         seen_gpu_ids.append(gpu_id)
         yield get_gpu_startup_lock_path(gpu_id)
@@ -882,7 +894,10 @@ def test_waiting_for_the_gpu_startup_lock_counts_as_startup_progress(
 
     @contextmanager
     def contended_lock(
-        gpu_id: int, startup_lock_wait_callback: StartupLockWaitCallback | None
+        gpu_id: int,
+        startup_lock_wait_callback: StartupLockWaitCallback | None,
+        *,
+        shared: bool = False,
     ) -> Generator[Path, None, None]:
         for _ in range(3):
             startup_lock_wait_callback()

@@ -482,6 +482,11 @@ def create_sglang_talker_executor_from_config(
     return scheduler
 
 
+create_sglang_talker_executor_from_config.supports_process_scoped_gpu_memory_fraction = (
+    True
+)
+
+
 def create_sglang_session_talker_executor_from_config(
     model_path: str,
     *,
@@ -499,6 +504,11 @@ def create_sglang_session_talker_executor_from_config(
         total_gpu_memory_fraction=total_gpu_memory_fraction,
         session_mode=True,
     )
+
+
+create_sglang_session_talker_executor_from_config.supports_process_scoped_gpu_memory_fraction = (
+    True
+)
 
 
 def vocode_code2wav_payloads(
@@ -807,3 +817,8 @@ def create_sglang_thinker_executor_from_config(
         f"post_load_avail_mem={avail_gpu_mem(gpu_id)} pid={os.getpid()}"
     )
     return scheduler
+
+
+create_sglang_thinker_executor_from_config.supports_process_scoped_gpu_memory_fraction = (
+    True
+)

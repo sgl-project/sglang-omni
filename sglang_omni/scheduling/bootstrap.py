@@ -52,6 +52,7 @@ class InfrastructureOptions(TypedDict, total=False):
     model_arch_override: str | None
     weight_prefix: str | None
     total_gpu_memory_fraction: float | None
+    process_total_gpu_memory_fraction: float | None
     enable_prefill_input_embeds: bool
     before_memory_pool: Callable[["ModelWorker"], None] | None
     supports_speculative_decoding: bool
@@ -121,6 +122,7 @@ def create_sglang_infrastructure(
     model_arch_override: str | None = None,
     weight_prefix: str | None = None,
     total_gpu_memory_fraction: float | None = None,
+    process_total_gpu_memory_fraction: float | None = None,
     defer_cuda_graph_capture: bool = False,
     enable_prefill_input_embeds: bool = False,
     before_memory_pool: Callable[["ModelWorker"], None] | None = None,
@@ -188,6 +190,7 @@ def create_sglang_infrastructure(
         weight_prefix=weight_prefix,
         nccl_port=nccl_port,
         total_gpu_memory_fraction=total_gpu_memory_fraction,
+        process_total_gpu_memory_fraction=process_total_gpu_memory_fraction,
         kv_cache_bytes=kv_cache_bytes,
         enable_prefill_input_embeds=enable_prefill_input_embeds,
     )
