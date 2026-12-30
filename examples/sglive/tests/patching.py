@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import sys
+import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import ExitStack, contextmanager
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from gateway.desktop.observation import NativeCapture
+from gateway.executor.screen import ScreenSample
 
 PACKAGES = {
     "executor": ("gateway.executor.",),
@@ -57,8 +60,18 @@ def patched_all(package: str, **values: object) -> Iterator[None]:
 def judge_by(route: Callable[..., Awaitable[dict]]) -> Callable[..., Awaitable[str]]:
     """judge_for_task for a test that scripts route_request: a request to look at the screen changes the running task."""
 
-    async def judge(*request: object, resume_question: bool = False) -> str:
-        action = (await route(*request))["action"]
+    async def judge(
+        http: object,
+        base_url: str,
+        model: str,
+        text: str,
+        *context: object,
+        resume_question: bool = False,
+        asked: str | None = None,
+        talk_before: str | None = None,
+        to_agent: bool = False,
+    ) -> str:
+        action = (await route(http, base_url, model, text, *context))["action"]
         return "change" if action == "look" else action
 
     return judge
@@ -66,8 +79,51 @@ def judge_by(route: Callable[..., Awaitable[dict]]) -> Callable[..., Awaitable[s
 
 def unfocused_page() -> AsyncMock:
     """A page without a focused control, as the executor asks for it before it types."""
-    page = AsyncMock()
+    page = AsyncMock(url="http://site/")
     page.evaluate_handle.return_value = AsyncMock(
         as_element=MagicMock(return_value=None)
     )
     return page
+
+
+class FakeObservation:
+    def __init__(self, page, target, permission):
+        self.page, self.target, self.permission = page, target, permission
+        self.session_generation = page.screen_stream.generation
+        self.controls = None
+        self.focus = None
+        self.started_at = 0
+        self.published_at = 0
+        self.last_outcome = "invalidated"
+
+    async def capture(self, deadline, *, required=False):
+        async def sample(target, deadline, *, not_before=0):
+            image = ScreenSample(await self.page.screenshot(target=target))
+            image.acquired_at = time.monotonic()
+            image.timestamp_kind = "screen_frame"
+            return image
+
+        async def controls(target, deadline):
+            return await self.page.elements(target)
+
+        page = SimpleNamespace(
+            screen_stream=self.page.screen_stream,
+            action_generation=0,
+            dispatching=False,
+            check=lambda target: None,
+            focus=self.page.focus,
+            capture_sample=sample,
+            capture_controls=controls,
+        )
+        capture = NativeCapture(page, self.target, self.permission, lambda: True)
+        image = await capture.capture(deadline, required=required)
+        self.controls, self.focus = capture.controls, capture.focus
+        self.started_at, self.published_at = capture.started_at, capture.published_at
+        self.last_outcome = capture.last_outcome
+        return image
+
+    def reusable(self, target, permission):
+        return False
+
+    def reuse_outcome(self, target, permission):
+        return "invalidated"

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"runtime"
 	"testing"
 
 	"github.com/hehehai/actnowkit/conformance"
@@ -12,6 +13,9 @@ import (
 )
 
 func TestMeetingLiveSpeakersIndependentOfFinalLabels(t *testing.T) {
+	if !liveSpeakersOn(runtime.GOOS) {
+		t.Skip("live speaker labels run on macOS only (TestMeetingSpeakersOnWindows)")
+	}
 	a, _, _ := newTestApp(t)
 	seedModels(t, a, models.SpeakerDiarization)
 	after := func(on bool) {

@@ -1,4 +1,4 @@
-"""Compare task success, completion claims, paired timings and task flips across variants."""
+"""Compare task success, completion claims, failures, paired timings, efficiency and task flips across variants."""
 
 from __future__ import annotations
 
@@ -22,6 +22,20 @@ CompletionVerdict = Literal[
     "false_completion",
     "insufficient_evidence",
 ]
+FailureKind = Literal[
+    "false_completion",
+    "stuck",
+    "timeout",
+    "other_error",
+    "other",
+]
+FAILURE_KINDS: tuple[tuple[FailureKind, str], ...] = (
+    ("false_completion", "false completion"),
+    ("stuck", "stuck"),
+    ("timeout", "timeout"),
+    ("other_error", "other error"),
+    ("other", "other"),
+)
 
 
 def actions_per_minute(row: Row) -> float | None:
@@ -30,10 +44,36 @@ def actions_per_minute(row: Row) -> float | None:
     return 60000 * len(row["gaps_ms"]) / spent_ms if spent_ms else None
 
 
+def actions_per_min_actions(row: Row) -> float | None:
+    """Actual actions divided by the task's minimum actions, when the task requires acting."""
+    minimum = row.get("min_actions")
+    actual = row.get("action_count")
+    if (
+        isinstance(minimum, (int, float))
+        and not isinstance(minimum, bool)
+        and minimum > 0
+        and isinstance(actual, (int, float))
+        and not isinstance(actual, bool)
+    ):
+        return actual / minimum
+    return None
+
+
+def model_calls(row: Row) -> float | None:
+    value = row.get("model_calls")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
 METRICS = {
     "first action, s": (lambda row: seconds(row["first_action_ms"]), "lower"),
     "actions per minute while acting": (actions_per_minute, "higher"),
     "total, s": (lambda row: seconds(row["total_ms"]), "lower"),
+}
+EFFICIENCY_METRICS = {
+    "actions / min_actions": (actions_per_min_actions, "lower"),
+    "model calls": (model_calls, "lower"),
 }
 
 
@@ -131,6 +171,60 @@ def show_completion(runs: Runs) -> None:
         table(["variant", "tasks with false completions"], failures)
 
 
+def failure_kind(row: Row) -> FailureKind:
+    """Classify a failed run from its recorded fields alone."""
+    error = row.get("error")
+    ending = row.get("ending")
+    if error == "timeout" or (not error and ending == "timeout"):
+        return "timeout"
+    if error or ending == "error":
+        return "other_error"
+    if completion_verdict(row) == "false_completion":
+        return "false_completion"
+    if ending == "stuck":
+        return "stuck"
+    return "other"
+
+
+def show_failures(runs: Runs) -> None:
+    """Break down failed runs by how they ended."""
+    print("## Failure breakdown\n")
+    metrics: dict[str, list[str]] = defaultdict(list)
+    for tasks in runs.values():
+        rows = [row for group in tasks.values() for row in group]
+        failed = [row for row in rows if not row["ok"]]
+        counts = Counter(failure_kind(row) for row in failed)
+        metrics["failed runs"].append(rate(len(failed), len(rows)))
+        for key, label in FAILURE_KINDS:
+            metrics[label].append(rate(counts[key], len(failed)))
+    table(["failure", *runs], [[name, *values] for name, values in metrics.items()])
+
+
+def has_failed_or_skipped_action(row: Row) -> bool:
+    """Whether a run recorded any failed or skipped action."""
+    for event in row.get("events") or ():
+        if (
+            isinstance(event, dict)
+            and event.get("type") in ("action", "action_feedback")
+            and event.get("status") in ("failed", "skipped")
+        ):
+            return True
+    return any(
+        isinstance(line, str) and ("   FAILED:" in line or "   SKIPPED:" in line)
+        for line in row.get("actions") or ()
+    )
+
+
+def has_no_effect_feedback(row: Row) -> bool:
+    """Whether a run recorded any no_effect action feedback event."""
+    return any(
+        isinstance(event, dict)
+        and event.get("type") == "action_feedback"
+        and event.get("status") == "no_effect"
+        for event in row.get("events") or ()
+    )
+
+
 def show_success(runs: Runs) -> None:
     print("## Success\n")
     sides = [
@@ -188,11 +282,106 @@ def show_success(runs: Runs) -> None:
                 *count(lambda row: row["confirmations_unexpected"]),
             ],
             [
+                "an unnecessary clarification question",
+                *count(lambda row: row.get("questions_unexpected", 0)),
+            ],
+            [
                 "success without the expected confirmation",
                 *count(lambda row: row["ok"] and row["confirmation_missing"]),
             ],
+            [
+                "a failed or skipped action",
+                *count(has_failed_or_skipped_action),
+            ],
+            [
+                "a no_effect feedback event",
+                *count(has_no_effect_feedback),
+            ],
         ],
     )
+
+
+def show_questions(runs: Runs, *, is_clarify: bool) -> None:
+    """Summarize clarification questions on clarify runs, or unnecessary questions on standard runs."""
+    if is_clarify:
+        print("## Clarification questions\n")
+        metrics: dict[str, list[str]] = defaultdict(list)
+        logged: list[list[str]] = []
+        for variant, tasks in runs.items():
+            total = 0
+            asked_runs = 0
+            asked_before_action = 0
+            passed_after_asking = 0
+            extra_question_runs = 0
+            for task_name, rows in tasks.items():
+                for row in rows:
+                    total += 1
+                    questions = row.get("questions") or []
+                    if questions:
+                        asked_runs += 1
+                        if questions[0].get("before_action"):
+                            asked_before_action += 1
+                        else:
+                            pass
+                        if row["ok"]:
+                            passed_after_asking += 1
+                        else:
+                            pass
+                        if row.get("questions_unexpected", 0):
+                            extra_question_runs += 1
+                        else:
+                            pass
+                        for one in questions:
+                            logged.append(
+                                [
+                                    variant,
+                                    task_name,
+                                    "yes" if row["ok"] else "no",
+                                    " ".join(
+                                        str(one.get("text") or "").split()
+                                    ).replace("|", "/")[:120],
+                                ]
+                            )
+                    else:
+                        pass
+            metrics["asked a question"].append(rate(asked_runs, total))
+            metrics["asked before first action"].append(
+                rate(asked_before_action, total)
+            )
+            metrics["passed after asking"].append(rate(passed_after_asking, asked_runs))
+            metrics["did not ask"].append(rate(total - asked_runs, total))
+            metrics["runs with an extra question"].append(
+                rate(extra_question_runs, total)
+            )
+        table(["metric", *runs], [[name, *values] for name, values in metrics.items()])
+        if logged:
+            table(["variant", "task", "ok", "question"], logged)
+        else:
+            pass
+    else:
+        unnecessary: list[list[str]] = []
+        for variant, tasks in runs.items():
+            for task_name, rows in tasks.items():
+                for row in rows:
+                    for one in row.get("questions") or []:
+                        if not one.get("expected", False):
+                            unnecessary.append(
+                                [
+                                    variant,
+                                    task_name,
+                                    "yes" if row["ok"] else "no",
+                                    " ".join(
+                                        str(one.get("text") or "").split()
+                                    ).replace("|", "/")[:120],
+                                ]
+                            )
+                        else:
+                            pass
+        if unnecessary:
+            print("## Unnecessary clarification questions\n")
+            table(["variant", "task", "ok", "question"], unnecessary)
+        else:
+            pass
 
 
 def show_step_tokens(runs: Runs, logs: list[Path]) -> None:
@@ -255,9 +444,14 @@ def show_step_tokens(runs: Runs, logs: list[Path]) -> None:
     )
 
 
-def show_times(runs: Runs, sides: list[str]) -> None:
+def show_paired_metrics(
+    heading: str,
+    metrics: dict[str, tuple[Callable[[Row], float | None], str]],
+    runs: Runs,
+    sides: list[str],
+) -> None:
     """One value per task, the median of its passing runs, over the tasks that every side passes at least once."""
-    print(f"## Time, {' and '.join(sides)}\n")
+    print(f"## {heading}, {' and '.join(sides)}\n")
     passed = [
         name
         for name in runs[sides[0]]
@@ -265,7 +459,7 @@ def show_times(runs: Runs, sides: list[str]) -> None:
     ]
     is_pair = len(sides) == 2
     lines = []
-    for metric, (read, better) in METRICS.items():
+    for metric, (read, better) in metrics.items():
         tasks = []
         for name in passed:
             values = [
@@ -296,6 +490,14 @@ def show_times(runs: Runs, sides: list[str]) -> None:
         *(f"{part} {side}" for part in ("p50", "p90") for side in sides),
     ]
     table(head + (["median change", f"better in {sides[1]}"] if is_pair else []), lines)
+
+
+def show_times(runs: Runs, sides: list[str]) -> None:
+    show_paired_metrics("Time", METRICS, runs, sides)
+
+
+def show_efficiency(runs: Runs, sides: list[str]) -> None:
+    show_paired_metrics("Efficiency", EFFICIENCY_METRICS, runs, sides)
 
 
 def show_flips(runs: Runs, base: str, other: str) -> None:
@@ -393,6 +595,9 @@ def main() -> int:
     parser.add_argument(
         "--recall", action="store_true", help="the runs of recall, and no others"
     )
+    parser.add_argument(
+        "--clarify", action="store_true", help="the runs of clarify, and no others"
+    )
     parser.add_argument("--base", help="variant to compare with; default the first")
     parser.add_argument(
         "--sglang-log",
@@ -401,19 +606,34 @@ def main() -> int:
         help="count step tokens from SGLang request time stats (repeat for more logs)",
     )
     args = parser.parse_args()
+    if args.recall and args.clarify:
+        parser.error("choose at most one of --recall and --clarify")
+    else:
+        pass
     runs: Runs = defaultdict(lambda: defaultdict(list))
     other_count = 0
     for path in args.files:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            row = json.loads(line)
-            if row["task"].startswith("recall.") == args.recall:
-                runs[row["variant"]][row["task"]].append(row)
-            else:
-                other_count += 1
+        with path.open(encoding="utf-8") as results:
+            for line in results:
+                row = json.loads(line)
+                if args.recall:
+                    included = row["task"].startswith("recall.")
+                elif args.clarify:
+                    included = row["task"].startswith("clarify.")
+                else:
+                    included = not row["task"].startswith(("recall.", "clarify."))
+                if included:
+                    runs[row["variant"]][row["task"]].append(row)
+                else:
+                    other_count += 1
     if other_count and args.recall:
         print(f"Without the {other_count} runs of other families.\n")
+    elif other_count and args.clarify:
+        print(f"Without the {other_count} runs of other families.\n")
     elif other_count:
-        print(f"Without the {other_count} runs of recall, which --recall shows.\n")
+        print(
+            f"Without the {other_count} runs of recall or clarify, which --recall and --clarify show.\n"
+        )
     else:
         pass
     base = args.base or next(iter(runs), None)
@@ -422,17 +642,21 @@ def main() -> int:
     others = [name for name in runs if name != base]
     runs = {name: runs[name] for name in (base, *others)}
     show_success(runs)
+    show_questions(runs, is_clarify=args.clarify)
     show_completion(runs)
+    show_failures(runs)
     if args.sglang_log:
         show_step_tokens(runs, args.sglang_log)
     else:
         pass
     if not others:
         show_times(runs, [base])
+        show_efficiency(runs, [base])
     for other in others:
         for warning in warnings(runs, base, other):
             print(f"Warning: {warning}.\n")
         show_times(runs, [base, other])
+        show_efficiency(runs, [base, other])
         show_flips(runs, base, other)
     return 0
 

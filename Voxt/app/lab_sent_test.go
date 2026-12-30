@@ -148,4 +148,7 @@ func TestLabPictureShowsModelsInUse(t *testing.T) {
 	if strings.Contains(view.Polishes[0].Features+view.Polishes[1].Features, "Transcribe") {
 		t.Errorf("Transcribe polishes nothing, but the picture has it: %+v", view.Polishes)
 	}
+	if strings.Contains(view.Polishes[0].Features+view.Polishes[1].Features, "Notes") {
+		t.Errorf("Notes shares Transcribe's cleanup switch, which is off, but the picture has it polishing: %+v", view.Polishes)
+	}
 }

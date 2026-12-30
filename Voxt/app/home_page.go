@@ -13,32 +13,35 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 )
 
+// homeBrandH is the height of the names in Home's title bar.
+const homeBrandH = 20
+
 func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 	c.After(time.Minute) // the rolling usage windows change at local midnight
-	topBarWithMark(c, i18n.T("Home"), "", func() { homeMascot(c, state.Outfit) }, nil)
+	topBarWithMark(c, i18n.T("Home"), "", func() { homeMascot(c, state.Outfit) }, func() { homeBrand(c) })
 	pageScroll(c, "home-scroll").Grow(1).MinHeight(0).Children(func() {
 		pageColumn(c).Gap(px(c.Theme(), sp4)).Children(func() {
 			if state.Error != "" {
 				notice(c, "home-history-error", noticeError, i18n.T("Could not read the history."), state.Error, nil, nil)
 			}
 			homeActivitySection(c, state, actions)
-			homeInsights(c, state)
+			homeRecent(c, state, actions)
 			homeReadiness(c, state, actions)
 			homeSteps(c, state, actions)
 			homeModels(c, state, actions)
-			homeRecent(c, state, actions)
 			homeNext(c, state, actions)
 		})
 	})
 }
 
-// homeInsights is the share card's own face, directly on Home. It uses the
-// same component and settled layout as Share, without opening the deck.
-func homeInsights(c *ui.Context, state *homeViewState) {
-	if state.Insights == nil || !state.KeepHistory {
-		return
-	}
-	insightsCardFace(c, state.Insights, insightsSettled, false)
+// homeBrand is "Voxt by SGLang Omni" at the right of Home's title bar.
+// Note (Jiaxin Deng): in the title bar and not in a card, as it left Home with the card that held it.
+func homeBrand(c *ui.Context) {
+	t := c.Theme()
+	h := px(t, homeBrandH)
+	ui.Row(c.Key("home-brand")).Gap(h * .3).AlignItems(ui.Center).Shrink(0).Role(ui.RoleImage).Label("Voxt by SGLang Omni").PassThrough().Children(func() {
+		brandNames(c, h, tok(t).Text)
+	})
 }
 
 // homeSection is a card under its title, with trailing at the title's right.
@@ -113,7 +116,7 @@ func homeModels(c *ui.Context, state *homeViewState, actions homeActions) {
 			actions.navigate("/settings/models")
 		}
 	}, func() {
-		groupCard(c).Row().Wrap().Padding(px(t, sp1)).Children(func() {
+		groupCard(c).Row().Wrap().AlignItems(ui.Stretch).Padding(px(t, sp1)).Children(func() {
 			for _, model := range state.Models {
 				ic, path := icons.VoxtMicrophone, "/settings/models"
 				if model.ID == "home-llm" {
@@ -126,12 +129,13 @@ func homeModels(c *ui.Context, state *homeViewState, actions homeActions) {
 				case "danger":
 					col = k.Danger
 				}
-				cell := ui.Row(c.Key(model.ID)).Grow(1).Basis(px(t, 250)).MinWidth(0).Padding(px(t, 10), px(t, sp3)).Gap(px(t, sp3)).AlignItems(ui.Center).Radius(px(t, 7))
+				// The button goes under the text when both do not fit on a line, and its label wraps when the cell is narrower still.
+				cell := ui.Row(c.Key(model.ID)).Wrap().Grow(1).Basis(px(t, 250)).MinWidth(0).Padding(px(t, 10), px(t, sp3)).Gap(px(t, sp3)).AlignItems(ui.Center).Radius(px(t, 7))
 				if cell.Hovered() {
 					cell.Background(k.Hover)
 				}
 				cell.Children(func() {
-					open := ui.ButtonBase(c.Key("open")).Grow(1).MinWidth(0).Gap(px(t, sp3)).Justify(ui.Start).AlignItems(ui.Center).Label(model.Role + ": " + model.Name)
+					open := ui.ButtonBase(c.Key("open")).Grow(1).Shrink(1).Basis(px(t, 148)).MinWidth(0).Gap(px(t, sp3)).Justify(ui.Start).AlignItems(ui.Center).Label(model.Role + ": " + model.Name)
 					open.Children(func() {
 						ui.Box(c).Size(px(t, 30), px(t, 30)).Radius(px(t, 8)).Background(k.AccentSoft).Center().Shrink(0).Children(func() {
 							ui.Icon(c, ic.Linear).Size(px(t, 16), px(t, 16)).TextColor(k.AccentInk)
@@ -148,7 +152,11 @@ func homeModels(c *ui.Context, state *homeViewState, actions homeActions) {
 					if open.Clicked() {
 						actions.navigate(path)
 					}
-					if model.Action != "" && ui.Button(c.Key("fix"), model.Action).Label(model.Role+": "+model.Action).Shrink(0).Clicked() {
+					if model.Action == "" {
+						return
+					}
+					fix := ui.Button(c.Key("fix"), "").Label(model.Role + ": " + model.Action).Shrink(1).MinWidth(0).Children(func() { ui.Text(c, model.Action).TextAlign(ui.Center) })
+					if fix.Clicked() {
 						actions.fixHomeReadiness(model.Fix)
 					}
 				})
@@ -163,7 +171,7 @@ func homeRecent(c *ui.Context, state *homeViewState, actions homeActions) {
 	}
 	t := c.Theme()
 	k := tok(t)
-	homeSection(c, "home-recent", i18n.T("Recent"), func() {
+	homeSection(c, "home-recent", i18n.T("Recent transcripts"), func() {
 		if len(state.Recent) > 0 && ghostButton(c.Key("history"), i18n.T("All history")).Clicked() {
 			actions.navigate("/history")
 		}
@@ -189,10 +197,17 @@ func homeRecent(c *ui.Context, state *homeViewState, actions homeActions) {
 						actions.copyHistoryText(item.Text)
 					}
 				}
-				listRow(c, item.Kind+item.ID, false, nil, func() {
+				var pick func()
+				if !open {
+					pick = func() {
+						actions.navigate("/history")
+						actions.openHistoryDetail(item.ID)
+					}
+				}
+				listRow(c, item.Kind+item.ID, false, pick, func() {
 					rowText(c).Grow(1).Children(func() {
 						ui.Text(c, strings.ReplaceAll(item.Text, "\n", " ")).FontWeight(500).SingleLine().Ellipsis("…").MinWidth(0)
-						ui.Text(c, item.Meta).FontSize(px(t, fsCaption)).TextColor(k.Ink(.55)).SingleLine().Ellipsis("…").MinWidth(0)
+						ui.Text(c, item.Meta).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0)
 					})
 				}, func() {
 					if ui.Button(c.Key("act"), label).Label(label + ": " + item.Meta).Clicked() {

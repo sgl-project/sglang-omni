@@ -6,12 +6,14 @@ import io
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
-from unittest.mock import create_autospec
+from unittest.mock import AsyncMock, create_autospec
 
 import httpx
 import pytest
+from gateway import config
 from gateway.executor import browser, executor, model, wait
 from gateway.executor.executor import Executor, Tabs
 from gateway.executor.prefill import FramePrefill
@@ -24,7 +26,8 @@ from gateway.executor.screen import (
 )
 from gateway.executor.targets import changed_under
 from PIL import Image
-from playwright.async_api import async_playwright
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Locator, Page, async_playwright
 
 
 @pytest.fixture(autouse=True)
@@ -857,7 +860,7 @@ def test_mixed_wait_coalesces_eligible_weak_wakes_before_ready(monkeypatch):
                 pacing, capture, *, post_action_surface, release_not_before
             ):
                 assert post_action_surface is not None and not releases
-                assert pacing.remaining_steps == 24
+                assert pacing.remaining_steps == executor.MAX_STEPS - 1
                 entered = now()
 
                 async def capture_state(deadline):
@@ -1460,7 +1463,9 @@ def test_releasing_frame_is_handed_to_next_decision_once(
         (True, False, "line", None, True),
         (False, False, "line", None, False),
         (True, True, "line", None, False),
+        (False, True, "line", None, False),
         (True, False, "tools", None, False),
+        (False, False, "tools", None, False),
         (True, False, "line", False, True),
         (True, False, "line", True, True),
     ],
@@ -1468,7 +1473,9 @@ def test_releasing_frame_is_handed_to_next_decision_once(
         "browser",
         "disabled",
         "desktop",
+        "desktop-default",
         "tools",
+        "tools-default",
         "pending-adoption",
         "resolved-adoption",
     ],
@@ -1503,7 +1510,7 @@ def test_adaptive_wait_eligibility_and_prompt(
             prompt = (await runner.step_request("request", [], b"jpeg"))["messages"][0][
                 "content"
             ]
-            if eligible:
+            if not desktop and style == "line":
                 assert prompt.count(executor.WAIT_INSTRUCTION) == 1
                 assert f"{executor.WAIT_INSTRUCTION}\ndone ANSWER" in prompt
                 assert (
@@ -1597,6 +1604,133 @@ def test_streaming_log_finishes_before_step_cap(monkeypatch):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("elapsed", [0.25, 1.0])
+def test_zoom_probe_shares_the_screenshot_deadline(
+    monkeypatch: pytest.MonkeyPatch, elapsed: float
+) -> None:
+    monkeypatch.setattr(
+        config, "settings", SimpleNamespace(browser_profile="temporary")
+    )
+    clock = iter([0.0, elapsed])
+    monkeypatch.setattr(browser, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    page = SimpleNamespace(
+        evaluate=AsyncMock(return_value=[1, 0]),
+        screenshot=AsyncMock(return_value=b"frame"),
+    )
+    if elapsed == 1:
+        with pytest.raises(PlaywrightError, match="timed out"):
+            asyncio.run(browser.capture_viewport(page, 1000))
+        page.screenshot.assert_not_awaited()
+    else:
+        asyncio.run(browser.capture_viewport(page, 1000))
+        assert page.screenshot.await_args.kwargs["timeout"] == 750
+
+
+@asynccontextmanager
+async def profile_page(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> AsyncIterator[tuple[Page, Locator]]:
+    monkeypatch.setattr(
+        config,
+        "settings",
+        executor.settings.model_copy(update={"browser_profile": str(tmp_path)}),
+    )
+
+    async with async_playwright() as playwright:
+        context = await playwright.chromium.launch_persistent_context(
+            str(tmp_path),
+            channel="chromium",
+            viewport=executor.VIEWPORT,
+            offline=True,
+            args=["--disable-gpu"],
+        )
+        try:
+            settings = context.pages[0]
+            await settings.goto("chrome://settings/appearance")
+            zoom = settings.locator('select:has(option[value="1.5"])')
+            yield await context.new_page(), zoom
+        finally:
+            await context.close()
+
+
+def test_an_intermediate_screenshot_cannot_hide_a_zoom_change(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with profile_page(monkeypatch, tmp_path) as (page, zoom):
+            await page.set_content(
+                '<canvas width="1280" height="800"></canvas><script>let points=[];'
+                "document.onpointerdown=e=>points.push(e.clientX)</script>"
+            )
+            runner = runner_for(page)
+            replies = iter(["click 200 250\nclick 600 250\n", "done finished\n"])
+
+            async def deltas(
+                self: Executor, client: httpx.AsyncClient, image: str, text: str
+            ) -> AsyncIterator[str]:
+                yield next(replies)
+
+            async def emit(event: dict[str, str | dict[str, int]]) -> None:
+                if event["type"] == "action":
+                    await zoom.select_option(value="1.5", timeout=5000)
+                    await page.wait_for_function(
+                        "devicePixelRatio === 1.5", timeout=5000
+                    )
+                else:
+                    pass
+
+            monkeypatch.setattr(Executor, "deltas", deltas)
+            runner.emit = emit
+            await runner.run("Mark two points")
+            assert await page.evaluate("points") == [256]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("zoom", [1, 1.25, 1.5, 2])
+@pytest.mark.parametrize("model_name", ["local", "deepseek-flash"])
+def test_zoomed_profile_selects_at_the_dropdown_in_the_scrolled_screenshot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, zoom: float, model_name: str
+) -> None:
+    """The dropdown hint used CSS coordinates even when the model saw a zoomed screenshot."""
+
+    async def run() -> None:
+        async with profile_page(monkeypatch, tmp_path) as (page, setting):
+            await setting.select_option(value=str(zoom), timeout=5000)
+            await page.wait_for_function(
+                "z => devicePixelRatio === z", arg=zoom, timeout=5000
+            )
+            await page.set_content(
+                """<style>select, ::picker(select) {appearance:base-select}</style>
+                <body style="height:1600px"><select style="position:absolute;left:428px;top:196px;
+                width:120px;height:40px;box-sizing:border-box;border:none;background:black;color:black">
+                <option>Small<option>Large</select>
+                <script>scrollTo(0,64)</script>"""
+            )
+            runner = runner_for(page)
+            runner.model = model_name
+            with Image.open(io.BytesIO(await runner.screenshot())) as image:
+                assert image.size == (1280, 800)
+                mark = (
+                    image.convert("L").point(lambda p: 255 if p < 64 else 0).getbbox()
+                )
+                assert mark is not None
+                left, top, right, bottom = mark
+                x, y = (left + right) / 2, (top + bottom) / 2
+                assert (x, y) == pytest.approx((488 * zoom, (216 - 64) * zoom), abs=1)
+                width, height = runner.coordinate_range
+                point = f"{round(x * width / image.width)} {round(y * height / image.height)}"
+            await runner.execute(runner.read_action(f"click {point} Size"))
+            position = await runner.open_dropdown_position()
+            assert position == point
+            await runner.execute(runner.read_action(f"select {position} Large"))
+            assert await page.locator("select").input_value() == "Large"
+            with pytest.raises(PlaywrightError, match=r"no dropdown at \(320, 120\)"):
+                await runner.execute(runner.read_action("select 320 120 Small"))
+
+    asyncio.run(run())
+
+
 def test_the_screenshot_after_a_scroll_shows_the_page_there():
     async def run():
         rows = "".join(
@@ -1611,6 +1745,56 @@ def test_the_screenshot_after_a_scroll_shows_the_page_there():
                 shot = await runner.screenshot()
                 await asyncio.sleep(0.3)
                 assert shot == await runner.screenshot(), f"scroll {dy}"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("move_pointer", [True, False])
+def test_scroll_snapshot_shows_the_button_where_the_list_snaps(
+    move_pointer: bool,
+) -> None:
+    """A button moved after the executor had already shown its position to the model."""
+
+    async def run() -> None:
+        rows = "".join(
+            f'<div style="height:150px;scroll-snap-align:start"><button>Open {i}</button></div>'
+            for i in range(10)
+        )
+        async with browser_page(
+            f'<body style="margin:0"><div id="items" style="height:400px;overflow:auto;scroll-snap-type:y mandatory">{rows}</div>'
+        ) as page:
+            runner = runner_for(page)
+            if move_pointer:
+                await page.mouse.move(300, 200)
+            else:
+                # Chromium waits for a non-passive listener before acknowledging the wheel.
+                await page.evaluate(
+                    "document.addEventListener('wheel', () => {}, {passive: false})"
+                )
+            await runner.execute({"action": "scroll", "dy": 400})
+            shot = await runner.screenshot()
+            await page.wait_for_function(
+                "document.querySelector('#items').scrollTop === 450"
+            )
+            assert shot == await runner.screenshot()
+
+    asyncio.run(run())
+
+
+def test_scroll_in_quirks_mode_without_a_scrolling_element() -> None:
+    """Observing a document scroll raised a page error when scrollingElement was null."""
+
+    async def run() -> None:
+        async with browser_page(
+            '<style>html,body{overflow:auto}</style><div style="height:2000px"></div>'
+        ) as page:
+            errors = []
+            page.on("pageerror", errors.append)
+            assert await page.evaluate("document.scrollingElement === null")
+            await page.mouse.move(300, 200)
+            await runner_for(page).execute({"action": "scroll", "dy": 400})
+            assert await page.evaluate("scrollY") == 400
+            assert not errors
 
     asyncio.run(run())
 
@@ -1635,6 +1819,59 @@ def test_only_a_scroll_to_an_end_of_the_page_waits_for_the_bounce(monkeypatch):
             runner = runner_for(page)
             await page.mouse.move(100, 100)
             assert await seconds(runner, 500) < 1
+
+        async with browser_page(
+            '<body style="height:2000px"><div id="items" style="height:400px;overflow:auto;scroll-snap-type:y mandatory">'
+            + '<div style="height:150px;scroll-snap-align:start">Article</div>' * 10
+            + "</div>"
+        ) as page:
+            runner = runner_for(page)
+            await page.mouse.move(100, 100)
+            assert await seconds(runner, 400) < 1
+            assert await page.evaluate(
+                "[scrollY, document.querySelector('#items').scrollTop]"
+            ) == [0, 450]
+            await page.evaluate("items.firstElementChild.style.width='120%'")
+            assert await seconds(runner, -150) < 1
+            assert await page.evaluate("[scrollY, items.scrollTop]") == [0, 300]
+            await runner.execute({"action": "scroll", "dy": -400})
+            assert await page.evaluate("[scrollY, items.scrollTop]") == [0, 0]
+            assert await seconds(runner, -400) >= 1
+
+        async with browser_page(
+            '<body style="height:2000px"><div id="items" style="height:400px;overflow:hidden">'
+            '<div style="height:2000px">Articles</div></div>'
+        ) as page:
+            runner = runner_for(page)
+            await page.mouse.move(100, 100)
+            await page.evaluate(
+                "items.scrollTop=800; items.addEventListener('wheel', e=>items.scrollTop+=e.deltaY, {passive:true})"
+            )
+            assert await seconds(runner, -400) >= 1
+            assert await page.evaluate("[scrollY, items.scrollTop]") == [0, 400]
+
+        async with browser_page(
+            '<body style="height:2000px"><div id="rail" style="width:300px;height:180px;display:flex;overflow:auto;scroll-snap-type:x mandatory" '
+            'onwheel="this.scrollLeft+=event.deltaY">'
+            + '<div style="flex:0 0 300px;scroll-snap-align:start">Card</div>' * 4
+            + "</div>"
+        ) as page:
+            runner = runner_for(page)
+            await page.evaluate("rail.scrollLeft=900")
+            await page.mouse.move(100, 100)
+            assert await seconds(runner, -300) >= 1
+            await page.evaluate(
+                "rail.firstElementChild.style.height='300px'; rail.scrollLeft=900"
+            )
+            assert await seconds(runner, -300) >= 1
+            assert await page.evaluate(
+                "[scrollY, rail.scrollTop, rail.scrollLeft]"
+            ) == [0, 0, 600]
+            await page.evaluate(
+                "rail.addEventListener('wheel', e=>e.preventDefault(), {passive:false})"
+            )
+            assert await seconds(runner, -300) < 1
+            assert await page.evaluate("[scrollY, rail.scrollLeft]") == [0, 300]
 
     monkeypatch.setattr(browser, "EDGE_BOUNCE_S", 1)
     asyncio.run(run())

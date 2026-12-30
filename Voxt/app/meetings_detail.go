@@ -165,7 +165,7 @@ func meetingMoreMenu(c *ui.Context, state *meetingDetailViewState, actions meeti
 // meetingProgress is what the app is still doing with the meeting, or that it was left unfinished.
 func meetingProgress(c *ui.Context, state *meetingDetailViewState, actions meetingsActions) {
 	if state.Filling {
-		meetingWorkRow(c, i18n.T("Checking speaker labels on this Mac…"), nil)
+		meetingWorkRow(c, i18n.Platform("Checking speaker labels on this Mac…", "Checking speaker labels on this PC…"), nil)
 	}
 	if state.Correcting {
 		meetingWorkRow(c, i18n.T("Correcting the transcript with the language model…"), nil)
@@ -203,6 +203,12 @@ func meetingSummaryCard(c *ui.Context, state *meetingDetailViewState, actions me
 			}
 			if body := state.Summary.Body; body != "" {
 				readingFont(meetingSummaryText(c, body, state.Summary.BodyParts).FontSize(px(t, fsBody)).LineHeight(1.65).Selectable(), state.ReadingFont)
+			}
+			if takeaways := state.Summary.Takeaways; len(takeaways) > 0 {
+				caption(c, i18n.T("Key takeaways")).FontWeight(600).Margin(px(t, 6), 0, 0)
+				meetingSummaryList(c, "mt-takeaway", takeaways, state.Summary.TakeawayParts, state.ReadingFont, func() {
+					statusDot(c, k.Text3).Margin(px(t, 6), px(t, 4), 0)
+				})
 			}
 		})
 		meetingTodos(c, state.Summary.Todos, state.Summary.TodoParts, state.ReadingFont, actions)
@@ -384,17 +390,24 @@ func meetingTodos(c *ui.Context, todos []string, parts [][]meetingTextPart, font
 	colors := tok(t)
 	copyBlock(c, "mt-todos", i18n.T("Copy to-dos"), func() { actions.copyHistoryText("- " + strings.Join(todos[:n], "\n- ")) }, func() {
 		caption(c, i18n.T("To-dos")).FontWeight(600)
-		for index, todo := range todos[:n] {
-			ui.Row(c.Key(fmt.Sprintf("mt-todo-%d", index))).Gap(px(t, sp2)).AlignItems(ui.Start).Children(func() {
-				ui.Icon(c, icons.CheckCircle.Linear).Size(px(t, 14), px(t, 14)).TextColor(colors.Accent).Shrink(0).Margin(px(t, 2), 0, 0, 0)
-				var runs []meetingTextPart
-				if index < len(parts) {
-					runs = parts[index]
-				}
-				readingFont(meetingSummaryText(c, todo, runs).Grow(1).MinWidth(0).Selectable(), font)
-			})
-		}
+		meetingSummaryList(c, "mt-todo", todos[:n], parts, font, func() {
+			ui.Icon(c, icons.CheckCircle.Linear).Size(px(t, 14), px(t, 14)).TextColor(colors.Accent).Shrink(0).Margin(px(t, 2), 0, 0, 0)
+		})
 	})
+}
+
+// meetingSummaryList is a summary's items, one to a line, each after a mark.
+func meetingSummaryList(c *ui.Context, key string, items []string, parts [][]meetingTextPart, font string, mark func()) {
+	for index, item := range items {
+		ui.Row(c.Key(fmt.Sprintf("%s-%d", key, index))).Gap(px(c.Theme(), sp2)).AlignItems(ui.Start).Children(func() {
+			mark()
+			var runs []meetingTextPart
+			if index < len(parts) {
+				runs = parts[index]
+			}
+			readingFont(meetingSummaryText(c, item, runs).Grow(1).MinWidth(0).Selectable(), font)
+		})
+	}
 }
 
 // summaryFadeRunes is how many of a draft's newest runes fade in.

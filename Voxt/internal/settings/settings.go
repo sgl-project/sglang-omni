@@ -92,17 +92,14 @@ type Privacy struct {
 	// what they and Export text get.
 	HistoryAccess    bool `json:"historyAccess,omitempty"`
 	HistorySelection bool `json:"historySelection,omitempty"`
-	// SendWindow sends a picture of the window the user speaks into to
-	// the language model, with the text (session/window.go); off by
-	// default.
+	// Deprecated: no feature captures a window automatically. This field
+	// remains only so older settings documents still decode; it has no effect.
+	// A composer paste or drop is the only way to attach an image.
 	SendWindow bool `json:"sendWindow,omitempty"`
-	// SendClipboardImage sends the picture on the clipboard with
-	// Rewrite's text to the language model (session/window.go); off by
-	// default.
-	SendClipboardImage bool `json:"sendClipboardImage,omitempty"`
-	// SendClipboardImageWithSelection deliberately includes that picture
-	// with selected text too; off unless the user turns it on, in fresh
-	// installs and in documents migrated from before version 5 alike.
+	// Deprecated: no feature reads the clipboard or attaches a selection's
+	// image automatically. These fields remain only so older settings
+	// documents still decode; nothing reads them anymore.
+	SendClipboardImage              bool `json:"sendClipboardImage,omitempty"`
 	SendClipboardImageWithSelection bool `json:"sendClipboardImageWithSelection,omitempty"`
 }
 
@@ -426,6 +423,7 @@ func Migrate(data []byte) (Settings, error) {
 	migratePanelPlace(&s)
 	migrateReadingFont(data, &s)
 	migrateReturnFinishes(data, &s.Features)
+	migrateTaskAccount(data, &s.Features)
 	migratePickedTarget(data, &s)
 	migrateSoundPreset(&s.Audio)
 	migrateOptionsJSON(data, &s.Providers)

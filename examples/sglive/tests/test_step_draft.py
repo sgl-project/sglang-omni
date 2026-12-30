@@ -190,9 +190,9 @@ def test_same_request_uses_the_draft(
         executor_requests.LINE_MAX_TOKENS,
         executor_requests.LINE_MAX_TOKENS,
     ]
-    assert run.bodies[1]["messages"][0]["content"].count(
-        executor.WAIT_INSTRUCTION
-    ) == int(event_driven)
+    system = run.bodies[0]["messages"][0]
+    assert system["content"].count(executor.WAIT_INSTRUCTION) == 1
+    assert run.bodies[1]["messages"][0] == system
     assert [event["drafted"] for event in run.events("done")] == [True]
     assert run.load_checks == 2 and run.draft_posts == 1
     assert [event["action"]["action"] for event in run.actions] == ["click"]
@@ -413,12 +413,16 @@ def test_terminal_verification_at_the_action_limit(
             "reload": HeldReply("done stale\n"),
             "stopped": HeldReply("done stale\n"),
             "unconfirmed": "done\n",
-            "plain": "done finished\n",
+            "plain": "note 42\ndone finished\n",
             "failed": "done unexpected\n",
             "uncertain": "done unexpected\n",
         }[case]
         second = "click 20 20 next\n"
         draft_text = second
+        if case == "plain":
+            second += "note 41\n"
+        else:
+            pass
         if case == "wait":
             draft_text = "wait\n"
         elif case == "unconfirmed":

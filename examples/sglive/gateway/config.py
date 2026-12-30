@@ -117,6 +117,11 @@ class Settings(BaseModel):
     front_hooks: str = option(
         "", "models", "module:Class of hooks for a front that does more than talk"
     )
+    front_frames_on_change: bool = option(
+        False,
+        "models",
+        "send the front a screen frame soon after the screen changes instead of every 4 s",
+    )
 
     vocabulary: str = option(
         "SGLang, SGLive, vLLM", "voice", "names the recognizer tends to mangle"
@@ -129,7 +134,7 @@ class Settings(BaseModel):
     polish_requests: bool = option(
         False,
         "voice",
-        "have the server of --asr-base-url clean up a spoken request before the screen model plans it, at its /polish",
+        "have the server of --asr-base-url clean up what the user says, at its /polish, and use that text for the request",
     )
     vad_rms: float = option(
         500,
@@ -137,6 +142,9 @@ class Settings(BaseModel):
         "how loud a chunk must be to count as speech",
         gt=0,
         allow_inf_nan=False,
+    )
+    tts_progress: bool = option(
+        True, "voice", "read automatic task progress updates aloud"
     )
     tts_barge_in: bool = option(True, "voice", "let speech interrupt a spoken reply")
     tts_barge_in_min_seconds: float = option(
@@ -152,7 +160,7 @@ class Settings(BaseModel):
         "executor",
         "action lines, streamed function calls, or a policy that decides every 0.2 s",
     )
-    max_steps: int = option(25, "executor", "most steps in one request", ge=1, le=100)
+    max_steps: int = option(50, "executor", "most steps in one request", ge=1, le=100)
     approve_all: bool = option(
         False,
         "executor",
@@ -172,10 +180,15 @@ class Settings(BaseModel):
         "compare the request with the page before a task counts as done, in line style",
     )
     executor_notes: bool = option(
-        False, "executor", "keep notes across pages or windows, in line style"
+        True, "executor", "keep notes across pages or windows, in line style"
     )
 
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
+    annotate: bool = option(
+        False,
+        "screen",
+        "let the model draw on-screen highlights, circles and arrows in desktop mode",
+    )
     client_screen: bool = option(
         False,
         "screen",
@@ -284,7 +297,15 @@ class Settings(BaseModel):
             )
         return values
 
-    @field_validator("port", "cdp_port", "max_steps", "vad_rms", mode="before")
+    @field_validator(
+        "port",
+        "cdp_port",
+        "max_steps",
+        "vad_rms",
+        "reply_seconds",
+        "tts_barge_in_min_seconds",
+        mode="before",
+    )
     @classmethod
     def reject_bool_number(cls, value: object) -> object:
         # YAML reads bare on/yes as booleans, which Python treats as 1.

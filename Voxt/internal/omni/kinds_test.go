@@ -44,6 +44,11 @@ func TestWhisperFinalBatchesQuietCuts(t *testing.T) {
 			if res.Text != tc.want || len(finals) != tc.requests {
 				t.Fatalf("%q in %d requests, want %q in %d requests", res.Text, len(finals), tc.want, tc.requests)
 			}
+			for i, final := range finals {
+				if got := final.Fields["max_new_tokens"]; got != "1024" {
+					t.Errorf("request %d: budget %q, want 1024", i, got)
+				}
+			}
 			audio, err := base64.StdEncoding.DecodeString(finals[0].Audio)
 			if err != nil {
 				t.Fatal(err)
@@ -105,7 +110,7 @@ func TestKinds(t *testing.T) {
 		if qwen != (s.Binary == "") || takesContext != (s.ASR.ContextTerms > 0) || qwen != (s.ASR.TokensPerSecond > 0) {
 			t.Errorf("%s: kind %s, binary %q, context %d, %v tokens a second", s.ID, s.Kind, s.Binary, s.ASR.ContextTerms, s.ASR.TokensPerSecond)
 		}
-		if args := strings.Join(s.launchArgs(true), " "); !qwen && args != "--model-kind "+s.Kind {
+		if args := strings.Join(s.launchArgs(true, true), " "); !qwen && args != "--model-kind "+s.Kind {
 			t.Errorf("%s: launch args %q", s.ID, args)
 		}
 		if realtime := s.Kind == kindQwen3ASR || s.Kind == kindNemotron || s.Kind == kindMoss; realtime != s.ASR.Realtime {

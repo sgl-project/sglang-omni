@@ -78,9 +78,11 @@ class VideoRecordingProcessor(RecordingProcessor):
         audio_parts: list[list[int]] | None = None,
         max_slice_nums: int | None = None,
         use_image_id: bool | None = None,
+        downsample_mode: str | None = None,
     ) -> ProcessorOutput:
         self.max_slice_nums = max_slice_nums
         self.use_image_id = use_image_id
+        self.downsample_mode = downsample_mode
         return super().__call__(
             prompt_text,
             images=images,
@@ -551,7 +553,7 @@ def test_top_level_video_question_audio_retains_legacy_inputs(
     assert video_processor.max_slice_nums == 1
     assert video_processor.use_image_id is False
     image_cache_key = result.data["mm_inputs"]["image"]["cache_key"]
-    assert image_cache_key.endswith("|policy=video-v1")
+    assert image_cache_key.endswith("|policy=video-v1|downsample=16x")
     assert (
         result.data["encoder_inputs"]["image_encoder"]["cache_key"] == image_cache_key
     )
@@ -785,6 +787,7 @@ def test_warm_image_cache_uses_frame_sizes_for_top_level_videos(
         audio_parts: list[list[int]] | None = None,
         max_slice_nums: int | None = None,
         use_image_id: bool | None = None,
+        downsample_mode: str | None = None,
     ) -> ProcessorOutput:
         recorded_images.append(images)
         return original_call(
@@ -796,6 +799,7 @@ def test_warm_image_cache_uses_frame_sizes_for_top_level_videos(
             audio_parts=audio_parts,
             max_slice_nums=max_slice_nums,
             use_image_id=use_image_id,
+            downsample_mode=downsample_mode,
         )
 
     monkeypatch.setattr(VideoRecordingProcessor, "__call__", record_call)
@@ -1478,6 +1482,23 @@ def test_cuda_image_packing_matches_reference(
             torch.testing.assert_close(
                 actual_slice.cpu(), expected_slice, rtol=0, atol=0
             )
+        # The checkpoint processor expands each image sentinel into the token
+        # count these fields carry, so they must match the reference exactly.
+        if "grids" in expected:
+            assert actual["grids"] == [
+                [[int(x) for x in grid] for grid in per_batch]
+                for per_batch in expected["grids"]
+            ]
+        if "source_image_visual_tokens" in expected:
+            assert actual["source_image_visual_tokens"] == [
+                [int(x) for x in per_image]
+                for per_image in expected["source_image_visual_tokens"]
+            ]
+        if "patch_visual_tokens" in expected:
+            assert actual["patch_visual_tokens"] == [
+                [int(x) for x in per_image]
+                for per_image in expected["patch_visual_tokens"]
+            ]
 
 
 def test_cpu_processor_preserves_reference(

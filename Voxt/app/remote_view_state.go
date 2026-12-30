@@ -178,14 +178,25 @@ func buildRemoteCardsViewState(translator *i18n.Translator, input remoteCardsSta
 	for i := range online {
 		online[i].Where = ""
 	}
+	// A custom OpenAI-compatible server is the least overhead way in: put it
+	// before the named cloud presets, without moving any local service.
+	var custom, presets []remoteProviderCardState
+	for _, card := range online {
+		if llm.IsCustom(card.ID) {
+			custom = append(custom, card)
+		} else {
+			presets = append(presets, card)
+		}
+	}
+	online = append(custom, presets...)
 	if len(mine) > 0 {
 		state.Groups = append(state.Groups, remoteServiceGroupState{Key: "remote-mine", Title: translator.T("Set up"), Cards: mine})
 	}
-	if len(here) > 0 {
-		state.Groups = append(state.Groups, remoteServiceGroupState{Key: "remote-here", Title: i18n.PlatformFor(translator, "On this Mac", "On this PC"), Caption: i18n.PlatformFor(translator, "Free, and the text stays on this Mac.", "Free, and the text stays on this PC."), Cards: here})
-	}
 	if len(online) > 0 {
 		state.Groups = append(state.Groups, remoteServiceGroupState{Key: "remote-online", Title: translator.T("Online services"), Cards: online})
+	}
+	if len(here) > 0 {
+		state.Groups = append(state.Groups, remoteServiceGroupState{Key: "remote-here", Title: i18n.PlatformFor(translator, "On this Mac", "On this PC"), Caption: i18n.PlatformFor(translator, "Free, and the text stays on this Mac.", "Free, and the text stays on this PC."), Cards: here})
 	}
 	return state
 }

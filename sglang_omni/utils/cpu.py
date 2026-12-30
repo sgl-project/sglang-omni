@@ -6,8 +6,9 @@ from __future__ import annotations
 import logging
 import math
 import os
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from pathlib import Path
+from typing import Protocol
 
 from sglang_omni.utils.gpu_memory import (
     get_device_handle,
@@ -26,6 +27,10 @@ _PROC_SELF_CGROUP = Path("/proc/self/cgroup")
 PCI_DEVICES_ROOT = Path("/sys/bus/pci/devices")
 # note (ratish): 16 beat the reader's own 8 threads on Video-MME CI videos; larger values are unmeasured.
 MAX_VIDEO_DECODE_THREADS = 16
+# Memory bandwidth limits the LM stages, so more threads than this add little.
+CPU_STAGE_MAX_THREADS = 32
+# libgomp stops spinning at barriers once a process has more OpenMP threads than allowed CPUs, which made small operators 40 times slower. An engine runs two OpenMP pools, and two engines may share a node.
+CPU_NODE_POOLS = 4
 
 
 def read_self_cgroup_paths(
@@ -247,6 +252,33 @@ def bounded_intraop_threads(*, worker_count: int, max_threads: int) -> int:
     else:
         pass
     return min(max(effective_cpu_count() // worker_count, 1), max_threads)
+
+
+class ThreadBudgetPlatform(Protocol):
+    def is_cpu(self) -> bool: ...
+
+    def get_process_thread_budget(self) -> int | None: ...
+
+
+def compute_thread_defaults(
+    stage_name: str,
+    model_stages: Container[str],
+    platform: ThreadBudgetPlatform,
+    pools: int = CPU_NODE_POOLS,
+) -> dict[str, str]:
+    """OpenMP default for a pipeline's model stages on CPU, with a node's cores split over *pools* OpenMP pools."""
+    if platform.is_cpu() and stage_name in model_stages:
+        node_cores = platform.get_process_thread_budget()
+        cores = effective_cpu_count()
+        if node_cores is not None:
+            cores = min(cores, node_cores)
+        else:
+            pass
+        return {
+            "OMP_NUM_THREADS": str(min(max(cores // pools, 1), CPU_STAGE_MAX_THREADS))
+        }
+    else:
+        return {}
 
 
 def automatic_video_decode_threads(worker_count: int) -> int:

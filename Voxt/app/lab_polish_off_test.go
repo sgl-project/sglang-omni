@@ -39,10 +39,10 @@ func TestLabWithPolishOff(t *testing.T) {
 	if got := previews(); got != 2 { // what you say, and the same typed
 		t.Errorf("the preview shows the words as heard %d times", got)
 	}
-	if !has(tt, "Nothing is sent to the AI while this is off") {
+	if !has(tt, "Nothing is sent to the LLM while this is off") {
 		t.Errorf("no word on why: %q", tt.Texts())
 	}
-	clickControl(t, tt, "AI polish")
+	clickControl(t, tt, "LLM polish")
 	frames(tt)
 	if got := previews(); got != 1 {
 		t.Errorf("polished, the preview shows the words as heard %d times", got)

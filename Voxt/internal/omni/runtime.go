@@ -26,6 +26,9 @@ const EnvRuntime = "VOXTNEW_OMNI_RUNTIME"
 // ServerBinary is the server's path in a runtime directory.
 const ServerBinary = "bin/qwen3_asr_server"
 
+// CPUBinary is the pure-CPU server's path in a runtime directory.
+const CPUBinary = "bin/cpu_asr_server"
+
 // Timeouts and limits of a Runtime (Config's zero values).
 const (
 	DefaultIdleTimeout  = 10 * time.Minute
@@ -92,7 +95,7 @@ func Locate(exe string) (string, error) {
 		if p, ok := try(env); ok {
 			return p, nil
 		}
-		return "", fmt.Errorf("omni: %s=%s has no %s", EnvRuntime, env, ServerBinary)
+		return "", fmt.Errorf("omni: %s=%s has no %s or %s", EnvRuntime, env, ServerBinary, CPUBinary)
 	}
 	if exe != "" {
 		dir := filepath.Dir(exe)
@@ -108,14 +111,32 @@ func Locate(exe string) (string, error) {
 
 // runtimeBinary is the server binary in a runtime directory: with the
 // .exe Windows gives it, without it for the bundles and unpacked trees
-// that keep the plain name.
+// that keep the plain name. It prefers qwen3_asr_server and falls back
+// to cpu_asr_server for pure-CPU distributions.
 func runtimeBinary(dir string) (string, error) {
-	plain := filepath.Join(dir, ServerBinary)
-	fi, err := os.Stat(plain)
-	if runtime.GOOS != "windows" || (err == nil && fi.Mode().IsRegular()) {
-		return plain, err
+	if p, ok := resolveBinary(dir, ServerBinary); ok {
+		return p, nil
 	}
-	return filepath.Join(dir, ServerBinary+".exe"), nil
+	if p, ok := resolveBinary(dir, CPUBinary); ok {
+		return p, nil
+	}
+	plain := filepath.Join(dir, ServerBinary)
+	_, err := os.Stat(plain)
+	return plain, err
+}
+
+func resolveBinary(dir, rel string) (string, bool) {
+	plain := filepath.Join(dir, rel)
+	if fi, err := os.Stat(plain); err == nil && fi.Mode().IsRegular() {
+		return plain, true
+	}
+	if runtime.GOOS == "windows" {
+		win := plain + ".exe"
+		if fi, err := os.Stat(win); err == nil && fi.Mode().IsRegular() {
+			return win, true
+		}
+	}
+	return "", false
 }
 
 // Runtime supervises the servers: one per model, one speech model at a
@@ -139,7 +160,11 @@ type Runtime struct {
 	closed   bool
 
 	cacheLimitOnce  sync.Once
-	cacheLimitKnown bool // the binary knows --cache-limit-mb (knowsCacheLimit)
+	cacheLimitKnown bool // the binary knows --cache-limit-mb (knowsFlag)
+
+	keepResident      atomic.Bool // SetKeepResident
+	keepResidentOnce  sync.Once
+	keepResidentKnown bool // the binary knows --keep-weights-resident (knowsFlag)
 }
 
 // NewRuntime is a runtime that starts no server until one is used.
@@ -172,12 +197,32 @@ func (rt *Runtime) cacheLimit(spec Spec) bool {
 		return false
 	}
 	rt.cacheLimitOnce.Do(func() {
-		rt.cacheLimitKnown = knowsCacheLimit(rt.cfg)
+		rt.cacheLimitKnown = knowsFlag(rt.cfg, "--cache-limit-mb", "-2")
 		if !rt.cacheLimitKnown {
 			rt.logf("warning", "%s does not know --cache-limit-mb (an older runtime): MLX's cache stays unbounded", rt.cfg.Binary)
 		}
 	})
 	return rt.cacheLimitKnown
+}
+
+// SetKeepResident: Qwen3-ASR's servers started from now on keep their
+// model's weights in memory while idle, so macOS does not swap them out.
+// The servers already running stay as they are.
+func (rt *Runtime) SetKeepResident(on bool) { rt.keepResident.Store(on) }
+
+// keepsResident reports whether spec's server gets --keep-weights-resident:
+// the binary is asked once, and only when the setting is on.
+func (rt *Runtime) keepsResident(spec Spec) bool {
+	if spec.Kind != kindQwen3ASR || !rt.keepResident.Load() {
+		return false
+	}
+	rt.keepResidentOnce.Do(func() {
+		rt.keepResidentKnown = knowsFlag(rt.cfg, "--keep-weights-resident", "invalid")
+		if !rt.keepResidentKnown {
+			rt.logf("warning", "%s does not know --keep-weights-resident: macOS may swap the speech model out", rt.cfg.Binary)
+		}
+	})
+	return rt.keepResidentKnown
 }
 
 // IdleTimeout is how long an unused server stays (< 0: until Close).

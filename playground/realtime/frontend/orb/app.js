@@ -70,6 +70,8 @@ let mutedAt = -Infinity;
 let lastInputSpeechAt = -Infinity;
 // A response is open but has not produced audio yet.
 let awaitingAudio = false;
+// The open response has not produced text yet.
+let awaitingText = false;
 // When the server last confirmed a stop with a cancelled response.done.
 let stoppedAt = -Infinity;
 let lastSpokeAt = 0;
@@ -172,7 +174,7 @@ function mood(micLevel, modelLevel, now) {
   if (muted) return { mood: "idle", level: 0, line: "Microphone muted" };
   if (!captureStream) return { mood: "idle", level: 0, line: startingMic ? "Allow the microphone to start" : "Microphone off" };
   if (now - lastMicLoudAt < MIC_HOLD_MS) return { mood: "user", level: micLevel, line: "Listening" };
-  if (session.responseOpen && awaitingAudio) return { mood: "thinking", level: 0, line: "Thinking…" };
+  if (session.responseOpen && awaitingAudio && awaitingText) return { mood: "thinking", level: 0, line: "Thinking…" };
   return { mood: "listening", level: micLevel, line: "Listening" };
 }
 
@@ -180,7 +182,7 @@ function mood(micLevel, modelLevel, now) {
 // the output level only covers the tail still playing after response.done.
 function turnMood(micLevel, modelLevel, now) {
   if (session.userSpeaking) return { mood: "user", level: micLevel, line: "Listening" };
-  if (session.responseOpen && awaitingAudio) return { mood: "thinking", level: 0, line: "Thinking…" };
+  if (session.responseOpen && awaitingAudio && awaitingText) return { mood: "thinking", level: 0, line: "Thinking…" };
   if (session.responseOpen || now - lastModelLoudAt < MODEL_HOLD_MS) return { mood: "speaking", level: modelLevel, line: "" };
   if (muted) return { mood: "idle", level: 0, line: "Microphone muted" };
   if (!captureStream) return { mood: "idle", level: 0, line: startingMic ? "Allow the microphone to start" : "Microphone off" };
@@ -333,12 +335,25 @@ async function ensurePlayback(rate) {
 const STREAMING_UNIT_MS = 500;
 const NATIVE_PLAYBACK = { jitterMs: JITTER_MS, maxJitterMs: JITTER_MS, maxMs: 2500, keepMs: 1500, catchUp: { slow: 0.2, fast: 0.7, skip: 1.5, slowRate: 1.12, fastRate: 1.25 } };
 const STREAMING_PLAYBACK = { jitterMs: 400, maxJitterMs: 900, maxMs: 3500, keepMs: 2200, catchUp: { slow: 0.5, fast: 1.0, skip: 2.0, slowRate: 1.06, fastRate: 1.12 } };
+// MiniCPM-o 5.5 starts with most of one 1 s unit buffered, adapts upward on underruns,
+// and keeps long replies intact unless a low-latency skip policy is explicitly configured.
+const MINICPMO55_NATIVE_PLAYBACK = { jitterMs: 900, maxJitterMs: 3000, maxMs: 60000, keepMs: 45000, catchUp: { slow: 0.2, fast: 0.7, skip: null, slowRate: 1.12, fastRate: 1.25 } };
+const MINICPMO55_STREAMING_PLAYBACK = { jitterMs: 400, maxJitterMs: 900, maxMs: 60000, keepMs: 45000, catchUp: { slow: 0.5, fast: 1.0, skip: null, slowRate: 1.06, fastRate: 1.12 } };
+
+function usesMiniCPMO55Playback() {
+  const model = String((settings.capabilities && settings.capabilities.model) || "").toLowerCase();
+  return model.includes("minicpm-o-5_5") || model.includes("minicpm-o-5.5");
+}
 
 function configurePlayback(unitMs, turnBased, controlPlayback) {
   if (!playbackNode) return;
   const samples = (ms) => Math.round((playbackContext.sampleRate * ms) / 1000);
   const nativeUnitSamples = Number.isFinite(unitMs) && unitMs > 0 ? samples(unitMs) : 0;
-  const { jitterMs, maxJitterMs, maxMs, keepMs, catchUp } = nativeUnitSamples > 0 && unitMs < STREAMING_UNIT_MS ? STREAMING_PLAYBACK : NATIVE_PLAYBACK;
+  const miniCPMO55 = !turnBased && usesMiniCPMO55Playback();
+  const profile = nativeUnitSamples > 0 && unitMs < STREAMING_UNIT_MS
+    ? miniCPMO55 ? MINICPMO55_STREAMING_PLAYBACK : STREAMING_PLAYBACK
+    : miniCPMO55 ? MINICPMO55_NATIVE_PLAYBACK : NATIVE_PLAYBACK;
+  const { jitterMs, maxJitterMs, maxMs, keepMs, catchUp } = profile;
   playbackNode.port.postMessage({ type: "config", initialSamples: samples(jitterMs), maxJitterSamples: samples(maxJitterMs), maxSamples: samples(maxMs), keepSamples: samples(keepMs), catchUp, nativeUnitSamples, turnBased, controlPlayback });
 }
 
@@ -463,6 +478,7 @@ function sessionListeners(activeSession) {
       // Only the server's cancelled response.done confirms a stop.
       if (stopConfirmed) stoppedAt = performance.now();
       awaitingAudio = open;
+      awaitingText = open;
       setButtons();
       if (playbackNode) {
         if (open && !activeSession.controlledPlayback && activeSession.turnBased && lastResponseId !== null) {
@@ -474,17 +490,24 @@ function sessionListeners(activeSession) {
         else playbackNode.port.postMessage({ type: "flush", responseId: id });
         if (open) lastResponseId = id;
       }
-      // A new answer means whatever is still queued belongs to the previous one.
-      // note (Haoling Pu): After a response that ended on a pause the model's audio goes on in the next one, so what is queued still plays.
-      if (open && playbackNode && !activeSession.turnBased && !afterPause) playbackNode.port.postMessage({ type: "trim", keepSamples: Math.round(playbackContext.sampleRate * 0.5) });
-      afterPause = !open && status === "completed" && reason === "pause";
+      if (!usesMiniCPMO55Playback()) {
+        // A new answer means whatever is still queued belongs to the previous one.
+        // note (Haoling Pu): After a response that ended on a pause the model's audio goes on in the next one, so what is queued still plays.
+        if (open && playbackNode && !activeSession.turnBased && !afterPause) playbackNode.port.postMessage({ type: "trim", keepSamples: Math.round(playbackContext.sampleRate * 0.5) });
+        afterPause = !open && status === "completed" && reason === "pause";
+      } else {
+        // A native MiniCPM-o 5.5 reply keeps its queued audio across a new response: only an explicit stop or cancel clears it.
+      }
       renderTranscript();
     },
-    text: renderTranscript,
+    text: () => {
+      awaitingText = false;
+      renderTranscript();
+    },
     unit: (unit) => {
       // The model stopped talking (a unit without audio): what is still queued was
       // generated before that decision, keep at most one unit of it.
-      if (canPresent() && unit && unit.decision === "listen" && playbackNode) playbackNode.port.postMessage({ type: "trim", keepSamples: Math.round(playbackContext.sampleRate * 1.0) });
+      if (!usesMiniCPMO55Playback() && canPresent() && unit && unit.decision === "listen" && playbackNode) playbackNode.port.postMessage({ type: "trim", keepSamples: Math.round(playbackContext.sampleRate * 1.0) });
     },
     drained: () => {},
     image: () => setButtons(),
@@ -736,7 +759,7 @@ setButtons();
 tick();
 requestAnimationFrame(render);
 settings.init().then(() => {
-  const model = window.DEMO_MODEL_NAME || settings.capabilities?.model;
+  const model = (window.DEMO_MODEL_NAME || settings.capabilities?.model || "").split("/").pop();
   if (model) {
     ui.brandName.textContent = model;
     document.title = `${model} Live`;

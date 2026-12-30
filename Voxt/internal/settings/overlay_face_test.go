@@ -14,7 +14,7 @@ func TestOverlayFace(t *testing.T) {
 		system, want bool
 	}{
 		{"", ThemeSystem, true, true}, {"", ThemeSystem, false, false}, {"", ThemeTransparent, true, true},
-		{"", ThemeDark, false, true}, {"", ThemeLight, true, false},
+		{"", ThemeDark, false, true}, {"", ThemeBlack, false, true}, {"", ThemeLight, true, false},
 		{FaceLight, ThemeDark, true, false}, {FaceDark, ThemeLight, false, true},
 	} {
 		s.Overlay.Face, s.Appearance.Theme = tc.face, tc.theme
