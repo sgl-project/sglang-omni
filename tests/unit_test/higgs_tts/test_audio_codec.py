@@ -11,6 +11,7 @@ import torch
 from transformers import HiggsAudioV2TokenizerConfig, HiggsAudioV2TokenizerModel
 
 from sglang_omni.models.higgs_tts import audio_codec
+from tests.unit_test.fixtures.accelerator import require_cuda
 
 
 def test_higgs_codec_uses_upstream_transformers_architecture() -> None:
@@ -323,9 +324,10 @@ def test_overlapping_reference_encodes_restore_cudnn(
     assert torch.backends.cuda.cudnn_sdp_enabled() == cudnn_sdp_before
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.accelerator
 @pytest.mark.parametrize("is_cudnn_enabled", [False, True])
 def test_reference_encodes_run_without_cudnn(is_cudnn_enabled: bool) -> None:
+    require_cuda()
     seen: list[bool] = []
 
     class FakeModel:
