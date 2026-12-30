@@ -1012,8 +1012,12 @@ def test_a_send_dropped_before_the_tap_is_not_a_repeat() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "submitter", ["<button>Next</button>", "<input type=image alt=Next>"]
+)
 def test_a_stop_after_the_check_keeps_a_post_tap_back(
     monkeypatch: pytest.MonkeyPatch,
+    submitter: str,
 ) -> None:
     """A tap on Next submitted a POST form after speech began during the last page read."""
     allowed = TickExecutor.allowed
@@ -1028,7 +1032,7 @@ def test_a_stop_after_the_check_keeps_a_post_tap_back(
         result = await allowed(
             executor, action, target, decision_permission=decision_permission
         )
-        executor.hears_words = lambda since, *, before_post=False: True
+        executor.hears_words = lambda check: True
         return result
 
     async def check(phone: Phone, page: Page) -> None:
@@ -1038,7 +1042,8 @@ def test_a_stop_after_the_check_keeps_a_post_tap_back(
     monkeypatch.setattr(TickExecutor, "allowed", speak_after_check)
     on_a_phone(
         "<script>window.hits=0</script><form method=post onsubmit='hits++;return false'>"
-        '<button style="position:fixed;inset:0">Next</button></form>',
+        "<style>button,input{position:fixed;inset:0;width:100%;height:100%}</style>"
+        f"{submitter}</form>",
         check,
     )
 

@@ -8,6 +8,7 @@ import re
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, field
 from typing import Awaitable, Sequence
 
 from gateway.config import settings
@@ -51,6 +52,7 @@ from gateway.executor.page_scripts import (
     PRESSES_BUTTON_JS,
     READ_ICON_JS,
     SNAP_JS,
+    SUBMITS,
     TEXT_INPUTS,
 )
 from gateway.executor.screen import (
@@ -93,6 +95,16 @@ DIALOGS = "dialog,[role=dialog],[role=alertdialog],[aria-modal=true]"
 
 
 APPROVE_ALL = settings.approve_all
+# A step that cannot be undone but neither sends, deletes nor pays waits at most this long.
+CAREFUL_WAIT_S = 1.5
+
+
+@dataclass(frozen=True, kw_only=True)
+class SpeechCheck:
+    """The first wait and the look before the press share one time limit."""
+
+    started_at: float = field(default_factory=time.monotonic)
+    limit_s: float | None = CAREFUL_WAIT_S
 
 
 class DropdownOpen(PlaywrightError):
@@ -713,7 +725,7 @@ class PageChecks:
                 (waits, link, labels) = await self.read_pressed(
                     f"e=>{{{PRESSED_JS}{BUTTON_LABEL_JS}const label={json.dumps(not activates)}?buttonLabel(e):null;"
                     f"const b=up(label?.control||e,'{PLAIN_BUTTONS}');"
-                    "const posts=b?.type==='submit'&&!!b.form&&(b.hasAttribute('formmethod')?b.formMethod==='post':"
+                    f"const posts=b?.matches('{SUBMITS}')&&!!b.form&&(b.hasAttribute('formmethod')?b.formMethod==='post':"
                     "b.form.matches('form[method=post i]'));"
                     f"return [posts?'post':!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
                     f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}')),up(e,'a[href]')?.href||'',b&&[t(b),t(label),...said(b).map(s=>s||'')]]}}",
@@ -723,7 +735,7 @@ class PageChecks:
                 return True
             else:
                 if waits == "post":
-                    self.post_checked_at = time.monotonic()
+                    self.heard_out_at = SpeechCheck()
                     return True
                 return bool(
                     waits
@@ -800,7 +812,6 @@ class PageChecks:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         previous, self.retry_candidate = self.retry_candidate, None
         self.heard_out_at = None
-        self.post_checked_at = None
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
@@ -893,13 +904,12 @@ class PageChecks:
         )
         # Note (Jiaxin Deng): taken before the wait. "停" began while a Send waited for the verdict on talk, was in
         # no list of that wait, and the press went out 0.33 s after its first sound.
-        heard_from = time.monotonic()
+        if final:
+            self.heard_out_at = SpeechCheck(limit_s=None)
         if (final or await self.may_lose(action, pressed)) and self.hear_out:
-            is_answered = await self.hear_out(final)
-        else:
-            is_answered = False
-        # After the user's answer the step is not heard out a second time.
-        self.heard_out_at = heard_from if final and not is_answered else None
+            # After the user's answer the step is not heard out a second time.
+            if await self.hear_out(self.heard_out_at or SpeechCheck()):
+                self.heard_out_at = None
         # A deletion meant for a text must not reach a file or a message, so the field is checked again right before the press.
         deletes_text = (
             MACOS
@@ -1142,12 +1152,9 @@ class PageChecks:
         """
         if not self.words_wait():
             return False
-        elif self.post_checked_at is not None:
-            checked_at, self.post_checked_at = self.post_checked_at, None
-            await self.hear_out(False, post_checked_at=checked_at)
         else:
-            self.heard_out_at = None
-            await self.hear_out(True)
+            check, self.heard_out_at = self.heard_out_at, None
+            await self.hear_out(check)
         await self.may_act.wait()
         return True
 
