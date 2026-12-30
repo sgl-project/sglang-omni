@@ -13,6 +13,8 @@ def patch_external_rope(rt):
         raise ValueError(
             "This external RoPE export requires verified head_dim=128 and theta=1000000"
         )
+    else:
+        pass
     freq = 1.0 / (
         1000000.0
         ** (torch.arange(0, 128, 2, device=rt.device, dtype=torch.float32) / 128)
@@ -21,6 +23,8 @@ def patch_external_rope(rt):
         stage = rt.stages[name]
         if "rope_cos" not in stage.inputs:
             continue
+        else:
+            pass
         run = stage.run
         expected = set(stage.inputs)
 
@@ -38,6 +42,8 @@ def patch_external_rope(rt):
             )
             if name == "talker":
                 angle = torch.cat([angle, angle], dim=-1)
+            else:
+                pass
             copied = {k: v for k, v in values.items() if k in expected}
             copied.update(
                 rope_cos=angle.cos().contiguous(), rope_sin=angle.sin().contiguous()

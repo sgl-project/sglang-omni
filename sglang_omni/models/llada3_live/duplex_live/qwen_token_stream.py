@@ -27,6 +27,8 @@ class QwenTokenStream:
     def remaining(self, now=None):
         if self.pending_since is None:
             return None
+        else:
+            pass
         now = time.monotonic() if now is None else now
         return max(0.0, self.max_wait_s - (now - self.pending_since))
 
@@ -36,6 +38,8 @@ class QwenTokenStream:
         raw = b"".join(self.byte_table[i] for i in self.ids)
         if raw != self.text.encode():
             raise ValueError("Qwen tokenizer changed speech text bytes")
+        else:
+            pass
         if self.ids[: len(self.sent)] != self.sent:
             # A deadline/first-token commit can precede a later BPE merge. Keep
             # the already submitted prefix and tokenize only its remaining text.
@@ -44,6 +48,8 @@ class QwenTokenStream:
             self.sent, self.sent_bytes = [], 0
             encoded = self.tokenizer.encode(self.text, add_special_tokens=False)
             self.ids = list(encoded.ids if hasattr(encoded, "ids") else encoded)
+        else:
+            pass
 
     def _trim(self):
         if self.pre_tokenizer and self.sent_bytes:
@@ -62,12 +68,18 @@ class QwenTokenStream:
                 self.sent = self.sent[n:]
                 self.ids = self.ids[n:]
                 self.sent_bytes -= size
+            else:
+                pass
+        else:
+            pass
         if len(self.text) > 2048 and self.sent_bytes:
             # A very long uninterrupted pre-token must not grow indefinitely.
             self.text = self.text.encode()[self.sent_bytes :].decode()
             self.sent, self.sent_bytes = [], 0
             self.context_resets += 1
             self._encode()
+        else:
+            pass
 
     def _take(self, flush, now):
         start = len(self.sent)
@@ -91,6 +103,8 @@ class QwenTokenStream:
                     break
                 except UnicodeDecodeError:
                     continue
+        else:
+            pass
         out = self.ids[start:end]
         self.sent, self.sent_bytes = self.ids[:end], offsets[end]
         if out:
@@ -99,8 +113,12 @@ class QwenTokenStream:
             self.pending_since = now if end < len(self.ids) else None
         elif end < len(self.ids) and self.pending_since is None:
             self.pending_since = now
+        else:
+            pass
         if end == len(self.ids):
             self.pending_since = None
+        else:
+            pass
         self.max_pending_tokens = max(self.max_pending_tokens, len(self.ids) - end)
         self._trim()
         return out

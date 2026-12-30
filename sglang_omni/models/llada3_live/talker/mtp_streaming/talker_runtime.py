@@ -14,9 +14,13 @@ def _insert_tts_pad(
 ) -> torch.Tensor:
     if pad_after <= 0:
         return ids
+    else:
+        pass
     offset = pad_after - preceding_tokens
     if not 0 < offset <= ids.shape[1]:
         return ids
+    else:
+        pass
     pad = ids.new_full((ids.shape[0], 1), TTS_PAD_TOKEN_ID)
     return torch.cat((ids[:, :offset], pad, ids[:, offset:]), dim=1)
 
@@ -38,14 +42,20 @@ def sample_codec0_gpu(
     if repetition_penalty != 1.0 and seen_mask is not None:
         penalized = torch.where(x < 0, x * repetition_penalty, x / repetition_penalty)
         x = torch.where(seen_mask, penalized, x)
+    else:
+        pass
     # Mask disallowed IDs
     cols = torch.arange(x.shape[-1], device=x.device)
     allowed = cols < vocab_size
     if allow_eos:
         allowed = allowed | (cols == eos_id)
+    else:
+        pass
     x = x.masked_fill(~allowed, -torch.inf)
     if temperature <= 0.0:
         return x.argmax().reshape(1, 1)
+    else:
+        pass
     x = x / temperature
     if top_k > 0 and top_k < x.shape[-1]:
         vals, idx = torch.topk(x, top_k)
@@ -54,8 +64,12 @@ def sample_codec0_gpu(
             cum = probs.cumsum(-1) - probs
             probs = probs.masked_fill(cum > top_p, 0.0)
             probs = probs / probs.sum().clamp_min(1e-12)
+        else:
+            pass
         pick = torch.multinomial(probs, 1, generator=generator)
         return idx.gather(-1, pick).reshape(1, 1)
+    else:
+        pass
     probs = torch.softmax(x, dim=-1)
     return torch.multinomial(probs, 1, generator=generator).reshape(1, 1)
 
@@ -96,6 +110,8 @@ class StreamingRuntime:
         past = cache[0].shape[2]
         if past + seq > m["max_past"] + m["max_prefix_tokens"] + 1:
             raise ValueError(f"Talker cache {past}+{seq} exceeds the cache limit")
+        else:
+            pass
         positions = torch.arange(
             logical_position,
             logical_position + seq,
@@ -121,8 +137,12 @@ class StreamingRuntime:
         lang = (language or "auto").strip().lower()
         if lang in ("zh", "chinese"):
             return "chinese"
+        else:
+            pass
         if lang in ("en", "english"):
             return "english"
+        else:
+            pass
         return "auto"
 
     def _prefix(self, speaker: str, language: str, instruct: str, use_cache: bool):
@@ -132,10 +152,14 @@ class StreamingRuntime:
         key = (spk, lang, ins)
         if use_cache and key in self.prefix_cache:
             return self.prefix_cache[key], True
+        else:
+            pass
         m = self.manifest
         header_key = f"header_{spk}_{lang}"
         if header_key not in self.conditioning:
             raise ValueError(f"Missing conditioning header: {header_key}")
+        else:
+            pass
         header = self.conditioning[header_key]
         if ins:
             ins_ids = self.tokenizer(
@@ -150,10 +174,14 @@ class StreamingRuntime:
                 .clone()
             )
             header = torch.cat((ins_emb, header), dim=1)
+        else:
+            pass
         if header.shape[1] > m["max_prefix_tokens"]:
             raise ValueError(
                 f"Prefix length {header.shape[1]} exceeds max_prefix_tokens={m['max_prefix_tokens']}"
             )
+        else:
+            pass
         cache = [
             torch.zeros(
                 1, m["talker_kv_heads"], 1, m["talker_head_dim"], device=self.device
@@ -178,6 +206,8 @@ class StreamingRuntime:
         )
         if use_cache:
             self.prefix_cache[key] = state
+        else:
+            pass
         return state, False
 
     @torch.inference_mode()
@@ -190,11 +220,15 @@ class StreamingRuntime:
         self._prefix(speaker, language, instruct, use_cache=True)
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
+        else:
+            pass
 
     def encode_text(self, text: str) -> torch.Tensor:
         text = text.replace("#3", "，").replace("#4", "。")
         if not text.strip():
             raise ValueError("Text is empty")
+        else:
+            pass
         raw = f"<|im_start|>assistant\n{text}<|im_end|>\n<|im_start|>assistant\n"
         ids = self.tokenizer(raw, return_tensors="pt", padding=False)["input_ids"][
             :, 3:-5
@@ -204,12 +238,16 @@ class StreamingRuntime:
             raise ValueError(
                 f"Text token count {ids.shape[1]} outside [1, {self.manifest['max_text_tokens']}]"
             )
+        else:
+            pass
         return ids.to(device=self.device, dtype=torch.long)
 
     def stream(self, text: str, speaker: str = "llada_female", **kwargs):
         """Stream a complete text input."""
         if not isinstance(text, str) or not text.strip():
             raise ValueError("Text is empty")
+        else:
+            pass
         yield from self.stream_units([text], speaker, **kwargs)
 
     def _fragment_text_values(self, text_units, stats):
@@ -228,6 +266,8 @@ class StreamingRuntime:
         for unit in text_units:
             if not isinstance(unit, str) or not unit:
                 raise ValueError("Text fragments must be non-empty strings")
+            else:
+                pass
             stats["input_fragments"] += 1
             unit = unit.replace("#3", "，").replace("#4", "。")
             if carry_space:
@@ -237,8 +277,14 @@ class StreamingRuntime:
                 if len(stripped) < len(unit):
                     pending_space = unit[len(stripped) :]
                     unit = stripped
+                else:
+                    pass
                 if not unit:
                     continue
+                else:
+                    pass
+            else:
+                pass
             raw = f"<|im_start|>assistant\n{unit}<|im_end|>\n<|im_start|>assistant\n"
             ids = self.tokenizer(raw, return_tensors="pt", padding=False)["input_ids"][
                 :, 3:-5
@@ -250,8 +296,12 @@ class StreamingRuntime:
                 raise ValueError(
                     f"Text token count {stats['text_tokens']} exceeds max_text_tokens={self.manifest['max_text_tokens']}"
                 )
+            else:
+                pass
             if not count:
                 continue
+            else:
+                pass
             ids = ids.to(device=self.device, dtype=torch.long)
             values = (
                 self.stages["text_embedding"]
@@ -296,6 +346,8 @@ class StreamingRuntime:
             raise ValueError(
                 f"Prefix {prefix_len} leaves no room in max_past={m['max_past']}"
             )
+        else:
+            pass
 
         cstate = {
             n: torch.zeros(shape, device=self.device)
@@ -310,10 +362,14 @@ class StreamingRuntime:
         if seed is not None:
             gen = torch.Generator(device=self.device)
             gen.manual_seed(int(seed))
+        else:
+            pass
 
         seen_mask = None
         if repetition_penalty != 1.0:
             seen_mask = torch.zeros(3072, device=self.device, dtype=torch.bool)
+        else:
+            pass
 
         inv_temp = (
             torch.full(
@@ -366,7 +422,11 @@ class StreamingRuntime:
             if frame == 0:
                 if self.device.type == "cuda":
                     torch.cuda.synchronize(self.device)
+                else:
+                    pass
                 self.last_stats["prefill_ms"] = (time.perf_counter() - start) * 1000.0
+            else:
+                pass
 
             allow_eos = (frame >= 2) and input_complete
             codec0 = sample_codec0_gpu(
@@ -385,8 +445,12 @@ class StreamingRuntime:
             if selected == self.eos_id:
                 self.last_stats["status"] = "eos"
                 break
+            else:
+                pass
             if seen_mask is not None:
                 seen_mask[selected] = True
+            else:
+                pass
 
             if temperature > 0.0 and sample_sub_codebooks:
                 u = torch.empty(
@@ -404,6 +468,8 @@ class StreamingRuntime:
             invalid = max(0, 71 - frame)
             if invalid:
                 bias[:, :, :, :invalid] = -1e4
+            else:
+                pass
 
             values = dict(
                 hidden=hidden,
@@ -429,14 +495,20 @@ class StreamingRuntime:
             pcm = out["wav"][0].float().cpu().numpy().copy()
             if pcm.shape != (m["samples_per_chunk"],) or not np.isfinite(pcm).all():
                 raise RuntimeError(f"Invalid PCM frame shape={pcm.shape}")
+            else:
+                pass
             elapsed = (time.perf_counter() - start) * 1000.0
             if frame == 0:
                 self.last_stats["first_pcm_ms"] = elapsed
                 self.last_stats["first_pcm_input_fragments"] = input_stats[
                     "input_fragments"
                 ]
+            else:
+                pass
             if frame == 3:
                 self.last_stats["four_frame_pcm_ms"] = elapsed
+            else:
+                pass
 
             tcache = tnew
             mcache = [

@@ -41,7 +41,11 @@ def select_instruct(attributes):
         label = LABELS.get(attribute, attribute)
         if label not in PRIORITIES:
             raise ValueError(f"Unsupported Talker instruction: {attribute!r}")
+        else:
+            pass
         rank = PRIORITIES[label]
         if rank < priority:
             selected, priority = label, rank
+        else:
+            pass
     return selected

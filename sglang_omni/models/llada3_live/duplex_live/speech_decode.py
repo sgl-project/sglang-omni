@@ -26,6 +26,8 @@ class SpeechDecoding:
             and 1 <= self.window <= 1024
         ):
             raise ValueError("Invalid speech decoding parameters")
+        else:
+            pass
         self.sampling = dict(
             temperature=self.temperature, top_p=self.top_p, top_k=self.top_k
         )
@@ -56,10 +58,14 @@ class SpeechDecoding:
             self.histories.pop(sid, None)
         elif self.active and body and state in ("response", "backchannel"):
             self.histories[sid] = (self.histories.get(sid, []) + body)[-self.window :]
+        else:
+            pass
 
     def process(self, row, sid, generated, in_delegation):
         if not self.active:
             return
+        else:
+            pass
         # Select state and protocol boundaries from the original distribution.
         best = row.argmax().reshape(1)
         if (
@@ -71,6 +77,8 @@ class SpeechDecoding:
             row.fill_(-torch.inf)
             row.index_fill_(0, best, 0.0)
             return
+        else:
+            pass
         prefix = [t for t in generated[1:] if t not in self.special]
         recent = (self.histories.get(sid, []) + prefix)[-self.window :]
         if recent and self.penalty != 1:
@@ -83,6 +91,8 @@ class SpeechDecoding:
                 ids,
                 torch.where(scores < 0, scores * self.penalty, scores / self.penalty),
             )
+        else:
+            pass
         # A control winner stays deterministic. Otherwise only speech can be sampled.
         control = self.control[: row.numel()]
         forced = control.index_select(0, best)

@@ -24,6 +24,8 @@ class QwenIdRouter:
         self.protocol = MappingProxyType(payload["protocol"])
         if len(self.mapping) != self.ordinary_size:
             raise ValueError("Mapping must cover every ordinary Live ID")
+        else:
+            pass
         if any(
             not ids
             or any(
@@ -32,15 +34,21 @@ class QwenIdRouter:
             for ids in self.mapping
         ):
             raise ValueError("Mapping contains nonordinary Qwen IDs")
+        else:
+            pass
 
     def _ordinary_id(self, token_id):
         if isinstance(token_id, bool) or not isinstance(token_id, Integral):
             raise TypeError("Expected an integer Live token ID")
+        else:
+            pass
         token_id = int(token_id)
         if not 0 <= token_id < self.ordinary_size:
             raise ValueError(
                 "Route Live added/control/turn-end IDs separately from ordinary text"
             )
+        else:
+            pass
         return token_id
 
     def expand_one(self, token_id):

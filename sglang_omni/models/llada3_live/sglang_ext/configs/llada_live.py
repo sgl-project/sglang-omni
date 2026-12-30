@@ -29,6 +29,8 @@ class LLaDA3LiveConfig(BailingHybridConfig):
             text = deepcopy(thinker_config["text_config"])
             audio_config = thinker_config["audio_config"]
             text.pop("self_spec_config")
+        else:
+            pass
         kwargs.pop("auto_map", None)
         for key in ("model_type", "architectures", "auto_map"):
             text.pop(key, None)

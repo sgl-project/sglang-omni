@@ -58,11 +58,15 @@ class DelegationStream:
                 if self.depth:
                     self.invalid = True
                     errors.append("nested_delegation")
+                else:
+                    pass
                 self.depth += 1
             elif token == self.closing:
                 if not self.depth:
                     errors.append("unexpected_delegation_close")
                     continue
+                else:
+                    pass
                 self.depth -= 1
                 if not self.depth:
                     if not self.invalid:
@@ -71,11 +75,17 @@ class DelegationStream:
                             goals.append(goal)
                         else:
                             errors.append("empty_delegation")
+                    else:
+                        pass
                     self._clear_task()
+                else:
+                    pass
             elif token == ids["turn_eos"]:
                 if self.depth:
                     errors.append("unclosed_delegation_at_turn_end")
                     self._clear_task()
+                else:
+                    pass
             elif self.depth:
                 if token in special:
                     self.invalid = True
@@ -95,10 +105,16 @@ class DelegationStream:
         errors, body, attrs = [], [], []
         if state == "listen":
             self.reset()
+        else:
+            pass
         if state == "invalid":
             errors.append("invalid_first_state")
+        else:
+            pass
         if not chunk:
             errors.append("missing_im_end")
+        else:
+            pass
 
         # A missing state may put the opening tag at offset zero. Keep
         # tracking a malformed task until its matching close, even across ticks.
@@ -111,10 +127,16 @@ class DelegationStream:
                 name = attributes[token]
                 if self.active:
                     errors.append("attribute_in_continuation")
+                else:
+                    pass
                 if body:
                     errors.append("attribute_after_body")
+                else:
+                    pass
                 if name in attrs:
                     errors.append("duplicate_attribute")
+                else:
+                    pass
                 attrs.append(name)
             elif token in special:
                 errors.append("extra_protocol_token_in_body")
@@ -122,20 +144,34 @@ class DelegationStream:
                 body.append(token)
         if len(body) > 5:
             errors.append("more_than_5_body_tokens")
+        else:
+            pass
         if state in {"silence", "listen"}:
             if body or attrs or turn:
                 errors.append("quiet_state_payload")
+            else:
+                pass
             if goals or self.opening in tokens:
                 errors.append("delegation_in_quiet_state")
+            else:
+                pass
+        else:
+            pass
         if turn and (
             tokens[-2:] != [ids["turn_eos"], ids["im_end"]]
             or tokens.count(ids["turn_eos"]) != 1
         ):
             errors.append("turn_end_not_followed_by_chunk_end")
+        else:
+            pass
         if errors and self.depth:
             self.invalid = True
+        else:
+            pass
         if state == "invalid" or not chunk:
             body, attrs = [], []
+        else:
+            pass
         self.active = bool((self.active or body) and not turn and state != "listen")
         return dict(
             state=state,
@@ -161,13 +197,19 @@ def special_id(tokenizer, token):
     if cache is None:
         cache = {}
         tokenizer._llada_live_chatml_ids = cache
+    else:
+        pass
     if token not in cache:
         ids = tokenizer.encode(token, add_special_tokens=False)
         if len(ids) != 1 or ids[0] not in tokenizer.all_special_ids:
             raise ValueError(
                 f"Register {token} as an atomic special token before using {CONVERSATION_FORMAT}"
             )
+        else:
+            pass
         cache[token] = ids[0]
+    else:
+        pass
     return cache[token]
 
 
@@ -178,6 +220,8 @@ def encode(tokenizer, text):
 def role_header_ids(tokenizer, role):
     if role not in ROLES:
         raise ValueError(f"Unsupported role: {role}")
+    else:
+        pass
     return [special_id(tokenizer, "<|im_start|>")] + encode(tokenizer, role + "\n")
 
 
@@ -203,6 +247,8 @@ class DuplexProtocol:
             or tokenizer.eos_token_id != self.im_end
         ):
             raise ValueError("Expected a matching 400 ms duplex protocol and tokenizer")
+        else:
+            pass
         self.ids = ids
         vocab = tokenizer.get_vocab()
         self.attrs = {vocab[f"<|{a}|>"]: a for a in ATTRIBUTES if f"<|{a}|>" in vocab}
@@ -229,6 +275,8 @@ class DuplexProtocol:
             raise ValueError(
                 "Message content cannot introduce ChatML or audio boundaries"
             )
+        else:
+            pass
         return ids
 
     def system_ids(self, text):
@@ -242,6 +290,8 @@ class DuplexProtocol:
     def chunk_ids(self, first, prefix=""):
         if not isinstance(prefix, str):
             raise ValueError("prefix must be a string")
+        else:
+            pass
         head = self.user if first else self.newline + self.user
         feedback = self._content("\n" + prefix) if prefix else []
         return head + self.audio + feedback + self.assistant, len(head)

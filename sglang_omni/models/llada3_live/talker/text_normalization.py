@@ -37,6 +37,8 @@ def is_emoji_char(ch: str) -> bool:
     """Return True for emoji code points and emoji sequence components."""
     if not ch:
         return False
+    else:
+        pass
     codepoint = ord(ch)
     return (
         codepoint in _EMOJI_CODEPOINTS
@@ -54,15 +56,21 @@ def _keycap_sequence_len(text: str, index: int) -> int:
     ch = text[index]
     if ch not in "0123456789#*":
         return 0
+    else:
+        pass
     next_index = index + 1
     if next_index < len(text) and ord(text[next_index]) == 0x20E3:
         return 2
+    else:
+        pass
     if (
         next_index + 1 < len(text)
         and ord(text[next_index]) == 0xFE0F
         and ord(text[next_index + 1]) == 0x20E3
     ):
         return 3
+    else:
+        pass
     return 0
 
 
@@ -73,8 +81,12 @@ def _next_non_emoji_char(text: str, start: int) -> str:
         if keycap_len:
             i += keycap_len
             continue
+        else:
+            pass
         if not is_emoji_char(text[i]):
             break
+        else:
+            pass
         i += 1
     return text[i] if i < len(text) else ""
 
@@ -83,6 +95,8 @@ def strip_emoji(text: str) -> str:
     """Remove emoji while keeping normal text and punctuation intact."""
     if not text:
         return ""
+    else:
+        pass
 
     out: list[str] = []
     i = 0
@@ -93,17 +107,25 @@ def strip_emoji(text: str) -> str:
             next_ch = _next_non_emoji_char(text, i + keycap_len)
             if out and _is_ascii_word_char(out[-1]) and _is_ascii_word_char(next_ch):
                 out.append(" ")
+            else:
+                pass
             i += keycap_len
             continue
+        else:
+            pass
 
         if not is_emoji_char(ch):
             out.append(ch)
             i += 1
             continue
+        else:
+            pass
 
         next_ch = _next_non_emoji_char(text, i + 1)
         if out and _is_ascii_word_char(out[-1]) and _is_ascii_word_char(next_ch):
             out.append(" ")
+        else:
+            pass
 
         i += 1
         while i < len(text):
@@ -111,8 +133,12 @@ def strip_emoji(text: str) -> str:
             if keycap_len:
                 i += keycap_len
                 continue
+            else:
+                pass
             if not is_emoji_char(text[i]):
                 break
+            else:
+                pass
             i += 1
 
     return "".join(out)

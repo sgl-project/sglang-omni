@@ -198,6 +198,8 @@ try:
 except Exception as _exc2:  # pragma: no cover
     if _TN_IMPORT_ERROR is None:
         _TN_IMPORT_ERROR = _exc2
+    else:
+        pass
     _WeTextProcessingZh = None
 
 
@@ -215,6 +217,8 @@ def _get_shared_wetext_zh():
             raise RuntimeError(
                 f"Neither wetext nor tn.chinese.normalizer is available: {_TN_IMPORT_ERROR}"
             )
+    else:
+        pass
     return _SHARED_WETEXT_ZH
 
 
@@ -282,16 +286,22 @@ class StreamingTextNormalizer:
         """零挂起消费单个增量包，立刻返回 (本包输出文本, "", 提交记录)。"""
         if not self.enabled or not delta:
             return (delta or ""), "", []
+        else:
+            pass
 
         pkt = _strip_emoji(delta)
         if not pkt:
             return "", "", []
+        else:
+            pass
 
         # 规则 1：本包无数字 -> 不管，原样直出
         if not _HAS_DIGIT_RE.search(pkt):
             self._left_hist = (self._left_hist + pkt)[-16:]
             self._prev_ended_num = False
             return pkt, "", [{"raw": pkt, "tts": pkt, "action": "pass_no_digit"}]
+        else:
+            pass
 
         # 将本包拆成 [可能承接上包截断的开头数字段] + [中间完整可TN段] + [可能被本包尾部截断的末尾数字段]
         lead_raw = ""
@@ -305,6 +315,10 @@ class StreamingTextNormalizer:
                 # 保留紧随开头数字后的单位/标点之前的部分原样透传
                 lead_raw = mid[: m_lead.end()]
                 mid = mid[m_lead.end() :]
+            else:
+                pass
+        else:
+            pass
 
         # 包尾以数字或开放连接符结尾（仅非 final 时）-> 尾部数字不 TN，原样透传
         ends_num = False
@@ -316,6 +330,10 @@ class StreamingTextNormalizer:
                 ends_num = True
             elif (not mid) and _ENDS_WITH_NUM_RE.search(lead_raw):
                 ends_num = True
+            else:
+                pass
+        else:
+            pass
 
         mid_out = mid
         action = "skip_digit"
@@ -327,6 +345,10 @@ class StreamingTextNormalizer:
             if has_post_unit or has_left_ctx:
                 mid_out = self._normalizer.normalize(mid)
                 action = "tn_post_unit" if has_post_unit else "tn_left_ctx"
+            else:
+                pass
+        else:
+            pass
 
         emitted = lead_raw + mid_out + tail_raw
         self._left_hist = (self._left_hist + pkt)[-16:]
@@ -353,6 +375,8 @@ class StreamingTextNormalizer:
             emitted, pending, recs = self.feed(pkt, final=is_last, now=now)
             if emitted:
                 out_parts.append(emitted)
+            else:
+                pass
             trace.append(
                 {
                     "pkt_idx": idx,
@@ -368,8 +392,12 @@ class StreamingTextNormalizer:
     def normalize_full(self, text: str) -> str:
         if not self.enabled or not text:
             return text
+        else:
+            pass
         if not _HAS_DIGIT_RE.search(text):
             return _strip_emoji(text)
+        else:
+            pass
         return self._normalizer.normalize(_strip_emoji(text))
 
 
@@ -379,11 +407,17 @@ def resolve_language(language: str | int | None, text: str = "") -> LanguageProf
         canonical = LANGUAGE_ALIASES.get(key)
         if canonical in LANG_PROFILES:
             return LANG_PROFILES[canonical]
+        else:
+            pass
         if canonical != "auto":
             raise ValueError(
                 f"Unsupported language/language_id={language!r}; "
                 f"expected zh/Chinese/2055, en/English/2050, or auto."
             )
+        else:
+            pass
+    else:
+        pass
     cjk = len(re.findall(r"[\u4e00-\u9fff]", text))
     en_letters = len(re.findall(r"[A-Za-z]", text))
     return (
@@ -417,6 +451,8 @@ class _ZhTextSegments:
     def __init__(self, units: Iterable[str], target: int = 100, reserve: int = 48):
         if target < 32 or reserve < 1:
             raise ValueError("invalid segment size")
+        else:
+            pass
         self.units = iter(units)
         self.target = target
         self.reserve = reserve
@@ -432,6 +468,8 @@ class _ZhTextSegments:
                 break
             if piece:
                 self.pending.append(piece)
+            else:
+                pass
         return bool(self.pending)
 
     def take(self):
@@ -448,12 +486,18 @@ class _ZhTextSegments:
                 ):
                     end = i
                     break
+                else:
+                    pass
             if end is None:
                 n += len(piece)
                 yield piece
                 continue
+            else:
+                pass
             if end < len(piece):
                 self.pending.appendleft(piece[end:])
+            else:
+                pass
             self.fill(self.reserve + 1)
             tail = "".join(self.pending)
             k = len(tail) - len(tail.lstrip("”’」』）》】。！？… \n\t\r"))
@@ -464,13 +508,19 @@ class _ZhTextSegments:
                     take_n = min(rem, len(item))
                     if take_n < len(item):
                         self.pending.appendleft(item[take_n:])
+                    else:
+                        pass
                     rem -= take_n
                 self.fill(self.reserve)
+            else:
+                pass
             closing = tail[:k]
             yield piece[:end] + closing
             if self.exhausted and sum(map(len, self.pending)) < self.reserve:
                 while self.pending:
                     yield self.pending.popleft()
+            else:
+                pass
             return
 
 
@@ -478,8 +528,12 @@ def split_zh_chunks(text: str, target_chars: int = 100) -> list[str]:
     text = text.replace("\r\n", "\n").strip()
     if not text:
         return []
+    else:
+        pass
     if len(text) <= target_chars + 48:
         return [text]
+    else:
+        pass
     src = _ZhTextSegments(
         (text[i : i + 32] for i in range(0, len(text), 32)), target=target_chars
     )
@@ -489,8 +543,12 @@ def split_zh_chunks(text: str, target_chars: int = 100) -> list[str]:
         s = "".join(src.take()).strip()
         if s:
             chunks.append(s)
+        else:
+            pass
         if not src.fill():
             break
+        else:
+            pass
     return chunks
 
 
@@ -503,15 +561,21 @@ def split_en_chunks(
     text = text.replace("\r\n", "\n").strip()
     if not text:
         return []
+    else:
+        pass
     if (
         len(text) <= max_chars
         and estimate_en_weighted_words(text) <= max_weighted_words
     ):
         return [text]
+    else:
+        pass
 
     def _split_long_piece(s: str) -> list[str]:
         if len(s) <= max_chars and estimate_en_weighted_words(s) <= max_weighted_words:
             return [s]
+        else:
+            pass
         out: list[str] = []
         clauses = re.split(r"(?<=[,:;—–])\s+", s)
         cur = ""
@@ -527,6 +591,8 @@ def split_en_chunks(
                 cur = cl
         if cur:
             out.append(cur)
+        else:
+            pass
         # 二次兜底：若单个子句仍超长/超密，按空格切词（绝不词中截断）
         final: list[str] = []
         for piece in out:
@@ -549,6 +615,8 @@ def split_en_chunks(
                         buf = w
                 if buf:
                     final.append(buf)
+                else:
+                    pass
         return final
 
     atoms: list[str] = []
@@ -556,10 +624,14 @@ def split_en_chunks(
         para = para.strip()
         if not para:
             continue
+        else:
+            pass
         for sent in re.split(r"(?<=[.!?;])\s+", para):
             sent = sent.strip()
             if sent:
                 atoms.extend(_split_long_piece(sent))
+            else:
+                pass
 
     chunks: list[str] = []
     buf = ""
@@ -575,6 +647,8 @@ def split_en_chunks(
             buf = a
     if buf:
         chunks.append(buf)
+    else:
+        pass
     if (
         len(chunks) >= 2
         and len(chunks[-1]) < 60
@@ -584,12 +658,16 @@ def split_en_chunks(
     ):
         chunks[-2] = chunks[-2] + " " + chunks[-1]
         chunks.pop()
+    else:
+        pass
     return chunks
 
 
 def count_spoken_units(text: str, canonical_lang: str) -> int:
     if canonical_lang == "english":
         return estimate_en_weighted_words(text)
+    else:
+        pass
     cjk = len(re.findall(r"[\u4e00-\u9fff]", text))
     en = len(re.findall(r"[A-Za-z0-9]+", text))
     return max(1, cjk + en * 2)
@@ -630,6 +708,8 @@ def _compact_kv(cache, indices, delta, layout, skip=0):
             view = key[:, :, skip:]
             view.copy_(rotate_delta(view, delta, layout))
         return values
+    else:
+        pass
 
     # The batcher tags a single session's interleaved K/V views. Gather all
     # layers together; never rotate keys in the shared graph output in place.
@@ -660,13 +740,19 @@ def sample_codec0_with_seg(
     if repetition_penalty != 1.0 and seen_mask is not None:
         penalized = torch.where(x < 0, x * repetition_penalty, x / repetition_penalty)
         x = torch.where(seen_mask, penalized, x)
+    else:
+        pass
 
     cols = torch.arange(x.shape[-1], device=x.device)
     allowed = cols < vocab_size
     if allow_eos:
         allowed = allowed | (cols == eos_id)
+    else:
+        pass
     if allow_seg_eos:
         allowed = allowed | (cols == seg_eos_id)
+    else:
+        pass
     x = x.masked_fill(~allowed, -torch.inf)
     x = x / max(temperature, 1e-5)
 
@@ -682,6 +768,8 @@ def sample_codec0_with_seg(
         keep[0] = True
         probs = torch.where(keep, probs, torch.zeros_like(probs))
         probs = probs / probs.sum()
+    else:
+        pass
 
     pick = torch.multinomial(probs, 1, generator=generator)
     return idx.gather(-1, pick).reshape(1, 1)
@@ -717,11 +805,15 @@ class LLaDA3LiveTalker:
             classes = srt_classes(device)
         elif backend != "torch":
             raise ValueError(f"Unknown MTP backend: {backend}")
+        else:
+            pass
         self.rt = TorchRuntime(self.model_dir, device, classes=classes)
         self.rt.carry_trailing_space = self.config.carry_trailing_space
         self.rt.pad_after = self.config.pad_after
         if any("rope_cos" in st.inputs for st in self.rt.stages.values()):
             patch_external_rope(self.rt)
+        else:
+            pass
 
         # Read-only inputs for the first acoustic frame. Each step replaces
         # these references with private decoder outputs, including after a cancel.
@@ -763,6 +855,8 @@ class LLaDA3LiveTalker:
         )
         if recent_start <= anchor_end:
             return tcache, mcache, kv_len, False
+        else:
+            pass
         sel = torch.cat(
             (
                 torch.arange(anchor_end, device=rt.device),
@@ -784,6 +878,8 @@ class LLaDA3LiveTalker:
             )
             mdelta = torch.arange(msel.shape[0], device=rt.device) - msel
             mcache = _compact_kv(mcache, msel, mdelta, "interleaved")
+        else:
+            pass
         return tcache, mcache, kv_len, True
 
     def synthesize_stream(
@@ -820,6 +916,8 @@ class LLaDA3LiveTalker:
             )
             text = tn_engine.normalize_full(text)
             tn_applied = text != raw_input_text
+        else:
+            pass
 
         target_chars = cfg.target_chars_override or lang.target_chars
         max_chars = cfg.max_chars_override or lang.max_chars
@@ -843,7 +941,11 @@ class LLaDA3LiveTalker:
                     eos=False,
                     frames=0,
                 )
+            else:
+                pass
             return
+        else:
+            pass
 
         rt = self.rt
         m = rt.manifest
@@ -909,6 +1011,8 @@ class LLaDA3LiveTalker:
                 if kv_len >= m["max_past"] - 2:
                     status = "kv_limit"
                     break
+                else:
+                    pass
 
                 if cf < n_tok:
                     text_add = toks[cf]
@@ -932,6 +1036,10 @@ class LLaDA3LiveTalker:
                     seen_mask.zero_()
                     if seen_win:
                         seen_mask[list(seen_win)] = True
+                    else:
+                        pass
+                else:
+                    pass
 
                 codec0 = sample_codec0_with_seg(
                     logits,
@@ -953,6 +1061,8 @@ class LLaDA3LiveTalker:
                     status = "eos"
                     chunk_done = True
                     break
+                else:
+                    pass
 
                 if selected == CODEC_SEG_EOS_ID:
                     seg_eos_hits += 1
@@ -961,6 +1071,8 @@ class LLaDA3LiveTalker:
                     kv_len += 1
                     if k == 0:
                         anchor_end = min(kv_len, plen + cfg.anchor_frames)
+                    else:
+                        pass
                     if cfg.do_reindex and k >= 1:
                         tcache, mcache, kv_len, evicted = self._apply_reindex(
                             tcache,
@@ -973,8 +1085,14 @@ class LLaDA3LiveTalker:
                         )
                         if evicted:
                             evictions += 1
+                        else:
+                            pass
+                    else:
+                        pass
                     feedback = self.codec_seg_eos_emb
                     break
+                else:
+                    pass
 
                 if cfg.sliding_seen > 0:
                     seen_win.append(selected)
@@ -993,6 +1111,8 @@ class LLaDA3LiveTalker:
                 invalid = max(0, 71 - global_frame)
                 if invalid:
                     bias[:, :, :, :invalid] = -1e4
+                else:
+                    pass
 
                 values = dict(
                     hidden=hidden,
@@ -1020,6 +1140,8 @@ class LLaDA3LiveTalker:
                 frame_pcm = out["wav"][0].float().cpu().numpy().copy()
                 if ttfa_ms is None:
                     ttfa_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                else:
+                    pass
 
                 # 即时吐出当前 80ms 帧（1920 samples @ 24kHz），零块级缓冲！
                 yield frame_pcm
@@ -1052,6 +1174,12 @@ class LLaDA3LiveTalker:
                                 anchor, chunk_start_kv - (before - kv_len)
                             )
                             evictions += 1
+                        else:
+                            pass
+                    else:
+                        pass
+                else:
+                    pass
 
                 # 在线防静音卡死兜底（text_done 后连续 >=3s 静音即主动切块/收尾）
                 if cfg.silence_early_stop_frames > 0 and text_done:
@@ -1067,6 +1195,8 @@ class LLaDA3LiveTalker:
                                 seg_eos_hits += 1
                                 if k == 0:
                                     anchor_end = min(kv_len, plen + cfg.anchor_frames)
+                                else:
+                                    pass
                                 if cfg.do_reindex and k >= 1:
                                     tcache, mcache, kv_len, evicted = (
                                         self._apply_reindex(
@@ -1081,10 +1211,18 @@ class LLaDA3LiveTalker:
                                     )
                                     if evicted:
                                         evictions += 1
+                                    else:
+                                        pass
+                                else:
+                                    pass
                                 feedback = self.codec_seg_eos_emb
                             break
+                        else:
+                            pass
                     else:
                         consec_silence = 0
+                else:
+                    pass
 
             if (not chunk_done) and status not in ("eos", "kv_limit"):
                 if (
@@ -1095,6 +1233,8 @@ class LLaDA3LiveTalker:
                     forced_chunk_advances += 1
                     if k == 0:
                         anchor_end = min(kv_len, plen + cfg.anchor_frames)
+                    else:
+                        pass
                     if cfg.do_reindex and k >= 1:
                         tcache, mcache, kv_len, evicted = self._apply_reindex(
                             tcache,
@@ -1107,13 +1247,21 @@ class LLaDA3LiveTalker:
                         )
                         if evicted:
                             evictions += 1
+                        else:
+                            pass
+                    else:
+                        pass
                     feedback = self.codec_seg_eos_emb
                 else:
                     status = "chunk_frame_limit"
                     break
+            else:
+                pass
 
             if status in ("eos", "kv_limit") or global_frame >= max_frames:
                 break
+            else:
+                pass
 
         if stats_out is not None:
             stats_out.update(
@@ -1137,6 +1285,8 @@ class LLaDA3LiveTalker:
                 retries=0,
                 wall_s=round(time.perf_counter() - t0, 2),
             )
+        else:
+            pass
 
     def synthesize_units(
         self,
@@ -1202,6 +1352,8 @@ class LLaDA3LiveTalker:
                 if kv_len >= m["max_past"] - 2:
                     status = "kv_limit"
                     break
+                else:
+                    pass
 
                 chunk.check_cancelled()
                 if not text_done:
@@ -1229,6 +1381,8 @@ class LLaDA3LiveTalker:
                     raise RuntimeError(
                         f"MTP chunk frame budget exhausted: chunk={k}, frame={cf}, chars={len(chunk.text)}, global_frames={global_frame}, evictions={evictions}"
                     )
+                else:
+                    pass
 
                 max_pos = max(max_pos, kv_len)
                 pin_this = k == 0 and global_frame < cfg.pin_first_frames
@@ -1242,6 +1396,10 @@ class LLaDA3LiveTalker:
                     seen_mask.zero_()
                     if seen_win:
                         seen_mask[list(seen_win)] = True
+                    else:
+                        pass
+                else:
+                    pass
 
                 codec0 = sample_codec0_with_seg(
                     logits,
@@ -1263,6 +1421,8 @@ class LLaDA3LiveTalker:
                     status = "eos"
                     chunk_done = True
                     break
+                else:
+                    pass
 
                 if selected == CODEC_SEG_EOS_ID:
                     seg_eos_hits += 1
@@ -1271,6 +1431,8 @@ class LLaDA3LiveTalker:
                     kv_len += 1
                     if k == 0:
                         anchor_end = min(kv_len, plen + cfg.anchor_frames)
+                    else:
+                        pass
                     if cfg.do_reindex and k >= 1:
                         tcache, mcache, kv_len, evicted = self._apply_reindex(
                             tcache,
@@ -1283,8 +1445,14 @@ class LLaDA3LiveTalker:
                         )
                         if evicted:
                             evictions += 1
+                        else:
+                            pass
+                    else:
+                        pass
                     feedback = self.codec_seg_eos_emb
                     break
+                else:
+                    pass
 
                 if cfg.sliding_seen > 0:
                     seen_win.append(selected)
@@ -1303,6 +1471,8 @@ class LLaDA3LiveTalker:
                 invalid = max(0, 71 - global_frame)
                 if invalid:
                     bias[:, :, :, :invalid] = -1e4
+                else:
+                    pass
 
                 values = dict(
                     hidden=hidden,
@@ -1330,6 +1500,8 @@ class LLaDA3LiveTalker:
                 frame_pcm = out["wav"][0].float().cpu().numpy().copy()
                 if ttfa_ms is None:
                     ttfa_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                else:
+                    pass
 
                 # 即时吐出当前 80ms 帧（1920 samples @ 24kHz），零块级缓冲！
                 yield frame_pcm
@@ -1362,6 +1534,12 @@ class LLaDA3LiveTalker:
                                 anchor, chunk_start_kv - (before - kv_len)
                             )
                             evictions += 1
+                        else:
+                            pass
+                    else:
+                        pass
+                else:
+                    pass
 
                 # 在线防静音卡死兜底（text_done 后连续 >=3s 静音即主动切块/收尾）
                 if cfg.silence_early_stop_frames > 0 and text_done:
@@ -1377,6 +1555,8 @@ class LLaDA3LiveTalker:
                                 seg_eos_hits += 1
                                 if k == 0:
                                     anchor_end = min(kv_len, plen + cfg.anchor_frames)
+                                else:
+                                    pass
                                 if cfg.do_reindex and k >= 1:
                                     tcache, mcache, kv_len, evicted = (
                                         self._apply_reindex(
@@ -1391,10 +1571,18 @@ class LLaDA3LiveTalker:
                                     )
                                     if evicted:
                                         evictions += 1
+                                    else:
+                                        pass
+                                else:
+                                    pass
                                 feedback = self.codec_seg_eos_emb
                             break
+                        else:
+                            pass
                     else:
                         consec_silence = 0
+                else:
+                    pass
 
             if (not chunk_done) and status not in ("eos", "kv_limit"):
                 if (
@@ -1405,6 +1593,8 @@ class LLaDA3LiveTalker:
                     forced_chunk_advances += 1
                     if k == 0:
                         anchor_end = min(kv_len, plen + cfg.anchor_frames)
+                    else:
+                        pass
                     if cfg.do_reindex and k >= 1:
                         tcache, mcache, kv_len, evicted = self._apply_reindex(
                             tcache,
@@ -1417,13 +1607,21 @@ class LLaDA3LiveTalker:
                         )
                         if evicted:
                             evictions += 1
+                        else:
+                            pass
+                    else:
+                        pass
                     feedback = self.codec_seg_eos_emb
                 else:
                     status = "chunk_frame_limit"
                     break
+            else:
+                pass
 
             if status in ("eos", "kv_limit") or global_frame >= max_frames:
                 break
+            else:
+                pass
 
         if stats_out is not None:
             stats_out.update(
@@ -1447,6 +1645,8 @@ class LLaDA3LiveTalker:
                 retries=0,
                 wall_s=round(time.perf_counter() - t0, 2),
             )
+        else:
+            pass
 
     def synthesize(
         self,
@@ -1481,5 +1681,7 @@ class LLaDA3LiveTalker:
                 np.concatenate(frames) if frames else np.zeros(1920, dtype=np.float32)
             )
             return audio, meta
+        else:
+            pass
 
         raise ValueError("Offline retry is unavailable in the streaming server")

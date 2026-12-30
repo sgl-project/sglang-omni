@@ -22,6 +22,8 @@ class TorchStage:
         result = self.module(*(values[key] for key in self.inputs))
         if isinstance(result, torch.Tensor):
             result = (result,)
+        else:
+            pass
         return dict(zip(self.outputs, result, strict=True))
 
 
@@ -41,5 +43,7 @@ class TorchRuntime(StreamingRuntime):
                 self.conditioning = {
                     k: v.to(self.device) for k, v in conditioning.items()
                 }
+            else:
+                pass
             self.stages[name] = TorchStage(name, module.to(self.device))
         self._initialize(raw.tokenizer)

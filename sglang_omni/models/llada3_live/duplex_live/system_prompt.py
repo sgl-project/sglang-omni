@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 def resolve_system_prompt(value, default):
     if value is not None and not isinstance(value, str):
         raise ValueError("system_prompt must be a string or null")
+    else:
+        pass
     default = default.strip()
     text = (value or "").strip() or default
     return {

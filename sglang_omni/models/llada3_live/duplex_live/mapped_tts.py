@@ -31,8 +31,12 @@ class MappedInput:
             ids = list(packet.ids[: packet.text_length])
             if ids:
                 await self.ingress.push(ids)
+            else:
+                pass
             if packet.is_final:
                 await self.ingress.finish()
+            else:
+                pass
 
     async def push(self, ids):
         # Validate the entire request before changing the pending input.

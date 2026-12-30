@@ -41,15 +41,23 @@ def signature(stage):
     rope = ["rope_cos", "rope_sin"]
     if stage == "text_embedding":
         return ["text_ids"], ["text_values"]
+    else:
+        pass
     if stage == "mtp_prefix":
         return ["prefix_hidden", "prefix_positions"] + rope, keys("mtp_present", 19)
+    else:
+        pass
     if stage == "talker":
         return ["input_embeds", "attention_bias"] + rope + keys("talker_past", 28), [
             "hidden",
             "logits0",
         ] + keys("talker_present", 28)
+    else:
+        pass
     if stage != "acoustic":
         raise ValueError(stage)
+    else:
+        pass
     states = [name for name, _ in waveform_states()]
     inputs = [
         "hidden",
@@ -80,6 +88,8 @@ def require(config, **fields):
             raise ValueError(
                 f"Unsupported {name}: expected {value}, got {config.get(name)}"
             )
+        else:
+            pass
 
 
 class Checkpoint:
@@ -100,6 +110,8 @@ class Checkpoint:
         self.feedback = config["feedback_codebooks"]
         if not self.speakers or self.feedback not in (2, 16):
             raise ValueError("Expected a speaker table and 2 or 16 feedback codebooks")
+        else:
+            pass
         require(
             self.mtp,
             backbone_dim=2048,
@@ -146,6 +158,8 @@ class Checkpoint:
         ):
             if not file.is_file():
                 raise FileNotFoundError(file)
+            else:
+                pass
 
     def manifest(self, *, format_name="llada_live_tts"):
         return dict(
@@ -174,6 +188,8 @@ class Checkpoint:
     def graph(self, stage, shared=None, *, classes=None):
         if stage not in STAGES:
             raise ValueError(stage)
+        else:
+            pass
         selected = {
             "text_embedding": ("model.text_embedding.", "text_projection."),
             "talker": ("codec_head.", "model.layers.", "model.norm."),
@@ -191,6 +207,10 @@ class Checkpoint:
                         params[name] = f.get_tensor(key).float()
                         if shared is not None and name.startswith("mtp."):
                             shared[name] = params[name]
+                        else:
+                            pass
+                else:
+                    pass
         classes = classes or {}
         if stage == "acoustic":
             with safe_open(self.weights, framework="pt") as f:
@@ -205,6 +225,8 @@ class Checkpoint:
             return classes.get(stage, Acoustic)(
                 params, WaveDecoder(weights), self.feedback
             ).eval()
+        else:
+            pass
         cls = {
             "text_embedding": TextEmbedding,
             "talker": Talker,
@@ -220,6 +242,8 @@ class Checkpoint:
         ids = tokenizer.encode("<|im_start|>assistant\n", add_special_tokens=False).ids
         if len(ids) != 3:
             raise ValueError("Unexpected assistant role tokenization")
+        else:
+            pass
         role = embedding(torch.tensor([ids]))
         start, end, pad = embedding(
             torch.tensor(

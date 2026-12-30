@@ -99,6 +99,8 @@ class QwenChunkRouter:
             raise ValueError(
                 "Unsupported normalization/pretokenization or special-token handling"
             )
+        else:
+            pass
         model = spec["model"]
         if (
             model["type"] != "BPE"
@@ -109,9 +111,13 @@ class QwenChunkRouter:
             or model.get("ignore_merges")
         ):
             raise ValueError("Expected the original deterministic ByteLevel BPE")
+        else:
+            pass
         vocab = model["vocab"]
         if set(vocab.values()) != set(range(self.router.qwen_ordinary_size)):
             raise ValueError("Ordinary Qwen vocabulary mismatch")
+        else:
+            pass
         reverse = {i: token for token, i in vocab.items()}
         self.qwen_bytes = tuple(byte_level_bytes(reverse[i]) for i in range(len(vocab)))
         self.live_bytes = tuple(
@@ -154,12 +160,16 @@ class QwenChunkStream:
             raise ValueError(
                 "Only immediate mode is supported: no lookahead or boundary waiting"
             )
+        else:
+            pass
         if (
             isinstance(lookahead_live_tokens, bool)
             or not isinstance(lookahead_live_tokens, Integral)
             or lookahead_live_tokens != 0
         ):
             raise ValueError("lookahead_live_tokens must be 0: lookahead is disabled")
+        else:
+            pass
         self.assets, self.mode = assets, mode
         self.lookahead_live_tokens = int(lookahead_live_tokens)
         self._pending = b""
@@ -202,13 +212,19 @@ class QwenChunkStream:
             raise RuntimeError(
                 "Stream has ended; create a new stream for the next utterance"
             )
+        else:
+            pass
         if type(final) is not bool:
             raise TypeError("final must be bool")
+        else:
+            pass
         raw = [self.assets.router._ordinary_id(i) for i in live_ids]
         if (not final and len(raw) != self.INPUT_SIZE) or (
             final and len(raw) > self.INPUT_SIZE
         ):
             raise ValueError("Expected 5 Live IDs, or 0..5 IDs with final=True")
+        else:
+            pass
         parts = [self.assets.live_bytes[i] for i in raw]
         pending = self._pending + b"".join(parts)
         lengths = deque(self._live_lengths)
@@ -229,6 +245,8 @@ class QwenChunkStream:
             consumed -= n
             if not lengths[0]:
                 lengths.popleft()
+            else:
+                pass
         self._live_lengths = lengths
         self._output.extend(ids)
         self.input_tokens += len(raw)
@@ -236,6 +254,8 @@ class QwenChunkStream:
         if final:
             self._output.append(self.assets.eod_id)
             self._closed = True
+        else:
+            pass
         return self.status
 
     def finish(self):
@@ -253,6 +273,8 @@ class QwenChunkStream:
             len(self._output) < self.OUTPUT_SIZE and not self._closed
         ):
             return None
+        else:
+            pass
         n = min(self.OUTPUT_SIZE, len(self._output))
         ids = [self._output.popleft() for _ in range(n)]
         is_final = self._closed and not self._output

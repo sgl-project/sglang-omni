@@ -15,6 +15,8 @@ def pack(name, rows, bucket=0):
     lengths = [row[key].shape[2] for row in rows]
     if len(rows) == 1 and not bucket:
         return rows[0], lengths
+    else:
+        pass
     longest = max(bucket, max(lengths))
     merged = {}
     # Move all layers of one row together. Padding each layer on its own
@@ -31,11 +33,17 @@ def pack(name, rows, bucket=0):
             source = getattr(row[keys[0]], "_mtp_bank", None)
             if source is None:
                 source = torch.stack([row[key] for key in keys])
+            else:
+                pass
             bank[:, i : i + 1, :, longest - length :].copy_(source)
         merged.update(zip(keys, bank.unbind()))
+    else:
+        pass
     for key in rows[0]:
         if key in merged:
             continue
+        else:
+            pass
         values = []
         for row, length in zip(rows, lengths):
             value, missing = row[key], longest - length
@@ -51,6 +59,8 @@ def pack(name, rows, bucket=0):
                 )
             ):
                 value = F.pad(value, (missing, 0))
+            else:
+                pass
             values.append(value)
         merged[key] = torch.cat(values, dim=0)
     return merged, lengths
@@ -68,9 +78,13 @@ def unpack(output, lengths):
             value = value[i : i + 1]
             if key.startswith(("talker_present_", "mtp_present_")):
                 value = value[:, :, -(length + 1) :, :]
+            else:
+                pass
             row[key] = value
         if slab is not None:
             row[keys[0]]._mtp_bank = slab[:, i : i + 1, :, -(length + 1) :]
+        else:
+            pass
         rows.append(row)
     return rows
 
@@ -98,14 +112,20 @@ class BatchStage:
     def run(self, values, pin=False):
         if self.name == "talker" and values["input_embeds"].shape[1] != 1:
             return self.stage.execute(values, pin=pin)
+        else:
+            pass
         if self.closed:
             raise RuntimeError("MTP batch scheduler is closed")
+        else:
+            pass
         ready = torch.cuda.Event()
         ready.record()
         future = concurrent.futures.Future()
         # All buckets use the same sample to build shape-specific graphs.
         if pin and self.warm_inputs is not None and not self.warm_inputs:
             self.warm_inputs.append(values)
+        else:
+            pass
         self.queue.put_nowait((values, ready, future, pin, time.perf_counter()))
         output, complete = future.result()
         torch.cuda.current_stream().wait_event(complete)
@@ -119,6 +139,8 @@ class BatchStage:
             pending = None
             if first is None:
                 return
+            else:
+                pass
             jobs = [first]
             # Bound collection by the arrival of the oldest queued frame.
             # Once the queue is backlogged, dispatch immediately.
@@ -131,6 +153,8 @@ class BatchStage:
                 and first[0][self.past_key].size(2) <= self.buckets[0]
             ):
                 limit = self.opening_batch
+            else:
+                pass
             while len(jobs) < limit:
                 try:
                     timeout = max(0, end - time.perf_counter())
@@ -138,19 +162,27 @@ class BatchStage:
                     # without holding a full four-way call for the entire window.
                     if len(jobs) == self.max_batch:
                         timeout = min(timeout, 0.00035)
+                    else:
+                        pass
                     job = self.queue.get(timeout=timeout)
                 except queue.Empty:
                     break
                 if job is None:
                     self.queue.put_nowait(None)
                     break
+                else:
+                    pass
                 if limit > self.max_batch and (
                     not job[3] or job[0][self.past_key].size(2) > self.buckets[0]
                 ):
                     if len(jobs) >= self.max_batch:
                         pending = job  # Preserve FIFO order and the original deadline.
                         break
+                    else:
+                        pass
                     limit = self.max_batch
+                else:
+                    pass
                 jobs.append(job)
             try:
                 for _, ready, *_ in jobs:
@@ -165,6 +197,8 @@ class BatchStage:
                     length = max(row[self.past_key].shape[2] for row in inputs)
                     bucket = next((b for b in self.buckets if b >= length), 0)
                     self.steady_batches += int(bool(bucket))
+                else:
+                    pass
                 values, lengths = pack(self.name, inputs, bucket)
                 self.pack_ms += (time.perf_counter() - began) * 1000
                 stage = self.stage
@@ -175,6 +209,10 @@ class BatchStage:
                     self.opening_rows += opening
                     if stage.entries.get(key, {}).get("graph") is not None:
                         self.opening_graph_rows += opening
+                    else:
+                        pass
+                else:
+                    pass
                 output = stage.run(values, pin=False)
                 began = time.perf_counter()
                 rows = unpack(output, lengths)
@@ -191,6 +229,8 @@ class BatchStage:
     def warm(self):
         if not self.warm_inputs:
             raise RuntimeError("Run prefix and first-frame warmup before graph capture")
+        else:
+            pass
         sample = self.warm_inputs[0]
         buckets = (64, 192, 384, 512)
         for size in range(1, self.opening_batch + 1):

@@ -69,17 +69,25 @@ class MTPSpeech:
         self.backend = backend
         if self.backend not in ("torch", "sglang"):
             raise ValueError("backend must be torch or sglang")
+        else:
+            pass
         self.device = device
         self.batch_adapters = {}
         self.batch_wait_ms = batch_wait_ms
         if not 0 <= self.batch_wait_ms <= 10:
             raise ValueError("batch_wait_ms must be between 0 and 10")
+        else:
+            pass
         self.pin_first_frames = pin_first_frames
         if not 1 <= self.pin_first_frames <= 4:
             raise ValueError("pin_first_frames must be 1 through 4")
+        else:
+            pass
         self.reindex_stride = reindex_stride
         if self.reindex_stride < 0:
             raise ValueError("reindex_stride must be nonnegative")
+        else:
+            pass
         self.reference = infer_reindex
         self.jobs = {}
         self.cleanup_tasks = set()
@@ -88,8 +96,12 @@ class MTPSpeech:
         self.slots = slots
         if self.backend == "torch":
             self.slots = 1  # One eager stream per worker.
+        else:
+            pass
         if not 1 <= self.slots <= 8:
             raise ValueError("slots must be 1 through 8")
+        else:
+            pass
         self.executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=self.slots, thread_name_prefix="mtp"
         )
@@ -104,6 +116,8 @@ class MTPSpeech:
 
         if self.backend == "sglang":
             torch.set_num_threads(1)
+        else:
+            pass
         config = self.reference.ReindexConfig(
             pin_first_frames=self.pin_first_frames, reindex_stride=self.reindex_stride
         )
@@ -126,6 +140,8 @@ class MTPSpeech:
             self.pin_first_frames = 0
             self.runtime.rt.prewarm(self.speaker, "chinese", "")
             return
+        else:
+            pass
         from sglang_omni.models.llada3_live.duplex_live.mtp_sglang import attach_sglang
 
         self.batch_adapters = attach_sglang(
@@ -146,10 +162,14 @@ class MTPSpeech:
                 )
                 if not metrics.get("eos") or metrics.get("silence_early_stops"):
                     raise RuntimeError(f"MTP warmup failed: {metrics}")
+                else:
+                    pass
         for adapter in self.batch_adapters.values():
             adapter.warm()
         if self.batch_adapters:
             torch.cuda.empty_cache()
+        else:
+            pass
 
     async def start(self):
         await asyncio.get_running_loop().run_in_executor(self.executor, self.initialize)
@@ -158,6 +178,8 @@ class MTPSpeech:
             # frontend process. Session objects remain subject to normal GC.
             gc.collect()
             gc.freeze()
+        else:
+            pass
 
     def health(self):
         active = sum(not j.done for j in self.jobs.values())
@@ -223,6 +245,8 @@ class MTPSpeech:
             from fastapi import HTTPException
 
             raise HTTPException(429, "MTP synthesis slots busy")
+        else:
+            pass
         j = Speech()
         j.cancelled = threading.Event()
         j.input = OnlineInput(
@@ -272,6 +296,8 @@ class MTPSpeech:
                     pcm = np.asarray(pcm, dtype="<f4")
                     if len(pcm) != 1920 or not np.isfinite(pcm).all():
                         raise RuntimeError("MTP returned invalid PCM frame")
+                    else:
+                        pass
                     j.samples += len(pcm)
                     self.total_steps += 1
                     emit(
@@ -298,6 +324,8 @@ class MTPSpeech:
             self.total_prefills += not metrics.get("prefix_cache_hit", False)
             if not j.input_done or not metrics.get("eos") or not j.samples:
                 raise RuntimeError(f"MTP incomplete output: {metrics}")
+            else:
+                pass
             self.total_eos += 1
             emit(
                 {
@@ -320,6 +348,8 @@ class MTPSpeech:
                         "metrics": metrics,
                     }
                 )
+            else:
+                pass
         finally:
             # A slot remains reserved until its GPU thread has really returned.
             loop.call_soon_threadsafe(setattr, j, "done", True)
@@ -328,6 +358,8 @@ class MTPSpeech:
         j = self.jobs.get(rid)
         if j is None:
             return
+        else:
+            pass
         async with j.lock:
             j.cancelled.set()
             await asyncio.shield(j.future)

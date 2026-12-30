@@ -24,6 +24,8 @@ class SRTLayers:
             name = key.replace("__", ".")
             if not name.endswith(".weight"):
                 continue
+            else:
+                pass
             if value.ndim == 1:
                 norm = RMSNorm(value.numel(), eps=1e-6)
                 norm.weight = torch.nn.Parameter(value.bfloat16(), requires_grad=False)
@@ -42,6 +44,8 @@ class SRTLayers:
                 and not name.endswith(".up.weight")
             ):
                 setattr(self, key, value.bfloat16())
+            else:
+                pass
 
     def norm(self, x, name, eps=1e-6):
         norm = self.norms[(name + ".weight").replace(".", "__")]
@@ -57,6 +61,8 @@ class SRTLayers:
     def prepare_mask(self, mask):
         if mask.size(-2) != 1:
             return mask
+        else:
+            pass
         b = mask.size(0)
         # The scheduler left-pads KV. Compact valid positions for each request
         # into SRT's page-size-one index vector without any host synchronization.
@@ -71,6 +77,8 @@ class SRTLayers:
     def attention(self, q, k, v, mask, dim, groups):
         if q.size(2) != 1:
             return super().attention(q.float(), k.float(), v.float(), mask, dim, groups)
+        else:
+            pass
         b, heads, _, _ = q.shape
         indptr, indices = mask
         query = q.squeeze(2).contiguous().bfloat16()
@@ -116,6 +124,8 @@ class SRTAcoustic(SRTLayers, Acoustic):
 def srt_classes(device):
     if torch.device(device).type != "cuda" or not torch.cuda.is_bf16_supported():
         raise ValueError("SGLang MTP requires a BF16-capable NVIDIA GPU")
+    else:
+        pass
     return {"talker": SRTTalker, "acoustic": SRTAcoustic}
 
 
@@ -148,9 +158,13 @@ class GraphStage:
             self.entries[key] = dict(
                 graph=graph, inputs=inputs, result=result, bank=bank, keys=keys
             )
+        else:
+            pass
         entry = self.entries.get(key)
         if entry is None:
             return self.execute(values)
+        else:
+            pass
         torch._foreach_copy_(
             list(entry["inputs"].values()), [values[k] for k in entry["inputs"]]
         )

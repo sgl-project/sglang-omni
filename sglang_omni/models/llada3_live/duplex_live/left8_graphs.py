@@ -77,11 +77,15 @@ class Left8Graphs:
         ).input_features
         if features.shape != (size, 128, 40):
             raise ValueError(f"Invalid batched Mel shape: {features.shape}")
+        else:
+            pass
         with torch.cuda.stream(self.stream):
             mel[:size].copy_(F.pad(torch.as_tensor(features), (0, 60)))
             if n > 1:
                 for row, ctx in enumerate(contexts):
                     torch.stack(list(ctx.history)[1 - n :], out=history[row])
+            else:
+                pass
             prepare = (time.perf_counter() - started) * 1000
             start, stop = (torch.cuda.Event(enable_timing=True) for _ in range(2))
             start.record()
@@ -98,6 +102,8 @@ class Left8Graphs:
                 ctx.history.append(cnn[i])
                 ctx.seen += 1
                 ctx.record()
+            else:
+                pass
         timing = dict(
             prepare=prepare,
             audio_encoder=start.elapsed_time(stop),

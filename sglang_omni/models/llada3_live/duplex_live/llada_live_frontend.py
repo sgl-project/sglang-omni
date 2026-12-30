@@ -68,6 +68,8 @@ class LLaDA3LiveAdapter(LLaDA3LiveResultAdapter, ARSessionAdapter):
         if count:
             engine.primed[sid] = count + 1
             return TimedChunk("text", 0, 0, -1, {})
+        else:
+            pass
         return None
 
     def close(self, identity):
@@ -106,10 +108,14 @@ class LLaDA3LiveAdapter(LLaDA3LiveResultAdapter, ARSessionAdapter):
         wave = np.frombuffer(chunk.payload, dtype="<i2").astype(np.float32) / 32768
         if wave.shape != (6400,):
             raise ValueError("Expected exactly 6400 PCM16 samples at 16 kHz")
+        else:
+            pass
         context = engine.audio.contexts[sid]
         encoded, finite, timing = engine.audio_graphs.encode([context], [wave])
         if not finite[0]:
             raise RuntimeError("Nonfinite audio embedding")
+        else:
+            pass
         engine.audio.context_audit[sid] = context.audit.pop()
         encoded = encoded[0]
         system, _ = engine.session_systems[sid]
@@ -195,7 +201,11 @@ class LLaDA3LiveAdapter(LLaDA3LiveResultAdapter, ARSessionAdapter):
                 payload.data["spoken_text"] = self.spoken_text(
                     identity.id, payload.data
                 )
+            else:
+                pass
             data.model_inputs["result"] = payload
+        else:
+            pass
         return data.model_inputs["result"]
 
     def spoken_text(self, sid, result):
@@ -209,12 +219,16 @@ class LLaDA3LiveAdapter(LLaDA3LiveResultAdapter, ARSessionAdapter):
             stable = text.rstrip("\ufffd")
             delta = stable[len(emitted) :]
             spoken[sid] = (tokens, stable)
+        else:
+            pass
         if (
             result["state"] == "listen"
             or result["turn_eos"]
             or result["delegation_started"]
         ):
             spoken.pop(sid, None)
+        else:
+            pass
         return delta
 
 
@@ -231,6 +245,8 @@ class LLaDA3LiveRunner(ModelRunner):
                 event = torch.cuda.Event(enable_timing=True)
                 event.record()
                 data.model_inputs["prefill_start"] = event
+            else:
+                pass
             prefix_tokens = forward_batch.extend_prefix_lens_cpu[i]
             extend_tokens = schedule_batch.extend_lens[i]
             data.model_inputs["prefill_window_end"] = prefix_tokens + extend_tokens
@@ -256,6 +272,8 @@ class LLaDA3LiveRunner(ModelRunner):
             request.data.model_inputs["end_event"] = event
             if phase == "prefill" and not request.data.req.output_ids:
                 request.data.model_inputs["prefill_end"] = event
+            else:
+                pass
 
     def post_prefill(self, result, forward_batch, schedule_batch, requests):
         self.record_step(result, requests, "prefill")
@@ -271,12 +289,16 @@ class LLaDA3LiveRunner(ModelRunner):
                 self.engine.logit_trace.append(
                     logits.next_token_logits[i].detach().float().cpu()
                 )
+            else:
+                pass
             meta = data.model_inputs["meta"]
             row = logits.next_token_logits[i]
             if meta.get("mode") == "system_prefill":
                 row.fill_(-torch.inf)
                 row[meta["force_token"]] = 0
                 continue
+            else:
+                pass
             sid = meta["owner"]
             self.engine.speech_decode.process(
                 row, sid, req.output_ids, self.engine.delegation_streams[sid].depth > 0

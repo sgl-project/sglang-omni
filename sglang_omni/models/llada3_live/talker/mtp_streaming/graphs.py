@@ -48,17 +48,23 @@ class Weights(nn.Module):
         v = self.linear(z, attn + "v_proj").reshape(b, t, heads, dim).transpose(1, 2)
         if not decoder:
             q, k = self.norm(q, attn + "q_norm"), self.norm(k, attn + "k_norm")
+        else:
+            pass
         q = rotate(q.transpose(1, 2), cos, sin, dim // 2)
         k = rotate(k.transpose(1, 2), cos, sin, dim // 2)
         k = torch.cat((kv[0], k), 2)
         v = torch.cat((kv[1], v), 2)
         if decoder:
             k, v = k[:, :, -72:], v[:, :, -72:]
+        else:
+            pass
         z = self.linear(
             self.attention(q, k, v, bias, dim, 16 // heads), attn + "o_proj"
         )
         if decoder:
             z = z * self[prefix + ".self_attn_layer_scale.scale"]
+        else:
+            pass
         x = x + z
         z = self.norm(x, prefix + ".post_attention_layernorm", eps)
         mlp = prefix + ".mlp."
@@ -68,6 +74,8 @@ class Weights(nn.Module):
         )
         if decoder:
             z = z * self[prefix + ".mlp_layer_scale.scale"]
+        else:
+            pass
         return x + z, k, v
 
 
@@ -79,6 +87,8 @@ def attend(q, k, v, bias, dim, groups):
     if groups > 1:
         k = k.repeat_interleave(groups, dim=1)
         v = v.repeat_interleave(groups, dim=1)
+    else:
+        pass
     scores = (q @ k.transpose(-1, -2)) * (dim**-0.5)
     out = (scores + bias).softmax(-1) @ v
     return out.transpose(1, 2).reshape(q.shape[0], q.shape[2], 16 * dim)
@@ -138,6 +148,8 @@ class Temporal(Weights):
         )
         if extra is not None:
             e = e + extra
+        else:
+            pass
         h = h + self.linear(
             torch.cat((self.norm(e, p + "e_norm"), self.norm(h, p + "h_norm")), -1),
             p + "merge",
@@ -154,6 +166,8 @@ class Temporal(Weights):
         if past:
             k = torch.cat((past[0], k), 2)
             v = torch.cat((past[1], v), 2)
+        else:
+            pass
         z = self.attention(q, k, v, mask, 128, 2)
         h = h + self.linear(z * g.sigmoid(), a + "out")
         z = self.norm(h, p + "ffn_norm")
@@ -231,6 +245,8 @@ class Acoustic(Temporal):
                     main = main + emb
                 else:
                     side = side + emb
+            else:
+                pass
         full = torch.stack(codes, -1)
         feedback = F.embedding(codec0, self["model.codec_embedding.weight"]) + main
         wave, *state = self.decoder(full, frame, bias, past[38:])

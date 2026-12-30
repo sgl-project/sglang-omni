@@ -35,6 +35,8 @@ class LLaDA3LiveTextModel(BailingMoeV3ForCausalLM):
         )
         if not loaded:
             raise ValueError("No language_model weights in the LLaDA-Live checkpoint")
+        else:
+            pass
         return loaded
 
 

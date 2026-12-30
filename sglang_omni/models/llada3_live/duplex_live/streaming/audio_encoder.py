@@ -27,6 +27,8 @@ def repeat_kv(
     """
     if n_rep == 1:
         return hidden_states
+    else:
+        pass
     if head_first:
         batch, num_key_value_heads, slen, head_dim = hidden_states.shape
         hidden_states = hidden_states[:, :, None, :, :].expand(
@@ -56,6 +58,8 @@ def eager_attention_forward(
     attn_weights = torch.matmul(query, key_states.transpose(2, 3)) * scaling
     if attention_mask is not None:
         attn_weights = attn_weights + attention_mask
+    else:
+        pass
     attn_weights = nn.functional.softmax(attn_weights, dim=-1, dtype=torch.float32).to(
         query.dtype
     )
@@ -181,6 +185,8 @@ class LLaDA3LiveAudioEncoderLayer(GradientCheckpointingLayer):
             hidden_states = torch.clamp(
                 hidden_states, min=-clamp_value, max=clamp_value
             )
+        else:
+            pass
 
         return (hidden_states,)
 
@@ -234,6 +240,8 @@ def _get_audio_cu_seqlens(chunk_lengths, feature_lens, n_window_infer, n_window)
         remainder = cnn_len % window_aftercnn
         if remainder != 0:
             cu_chunk_lens += [remainder]
+        else:
+            pass
 
     return torch.tensor(cu_chunk_lens, device=feature_lens.device).cumsum(
         -1, dtype=torch.int32
@@ -302,14 +310,20 @@ class LLaDA3LiveAudioEncoder(PreTrainedModel):
             module.weight.data.normal_(mean=0.0, std=std)
             if module.bias is not None:
                 module.bias.data.zero_()
+            else:
+                pass
         elif isinstance(module, nn.Conv2d):
             module.weight.data.normal_(mean=0.0, std=std)
             if module.bias is not None:
                 module.bias.data.zero_()
+            else:
+                pass
         elif isinstance(module, SinusoidsPositionEmbedding):
             module.positional_embedding = module._compute_embedding().to(
                 module.positional_embedding.device
             )
+        else:
+            pass
 
     @staticmethod
     def _post_cnn_length(lengths: torch.Tensor) -> torch.Tensor:
@@ -333,6 +347,8 @@ class LLaDA3LiveAudioEncoder(PreTrainedModel):
                 f"LLaDA3LiveAudioEncoder expects padded_feature_length to be a multiple of "
                 f"n_window * 2 ({chunk_len}), but got {padded_feature_length}."
             )
+        else:
+            pass
 
         num_chunks = padded_feature_length // chunk_len
 
@@ -412,11 +428,17 @@ class LLaDA3LiveMultiModalProjector(nn.Module):
 
         if audio_cfg.adapter_num_layers < 1:
             raise ValueError("AudioAdapter num_layers must be at least 1")
+        else:
+            pass
         hidden_dim = audio_cfg.adapter_hidden_dim
         if hidden_dim is None:
             hidden_dim = audio_cfg.adapter_output_dim
+        else:
+            pass
         if hidden_dim < 1:
             raise ValueError("AudioAdapter hidden_dim must be positive")
+        else:
+            pass
         dims = (
             [input_dim]
             + [hidden_dim] * (audio_cfg.adapter_num_layers - 1)
@@ -426,6 +448,8 @@ class LLaDA3LiveMultiModalProjector(nn.Module):
         for index, (input_dim, output_dim) in enumerate(zip(dims, dims[1:])):
             if index:
                 layers.append(ACT2FN[audio_cfg.adapter_activation])
+            else:
+                pass
             layers.append(nn.Linear(input_dim, output_dim))
         self.projector = nn.Sequential(*layers)
 
@@ -433,5 +457,7 @@ class LLaDA3LiveMultiModalProjector(nn.Module):
         hidden_states = audio_features
         if self.origin_projector is not None:
             hidden_states = self.origin_projector(hidden_states)
+        else:
+            pass
         hidden_states = self.projector(hidden_states)
         return hidden_states

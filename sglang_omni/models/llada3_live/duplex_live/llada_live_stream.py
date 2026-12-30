@@ -32,13 +32,19 @@ class LLaDA3LiveResultAdapter:
                 raise RuntimeError(
                     "System prefill did not retain the known prefix token"
                 )
+            else:
+                pass
             payload.data = {"cache_tokens": len(data.req.origin_input_ids) + 1}
             return payload
+        else:
+            pass
         natural = bool(ids and ids[-1] == engine.ids["im_end"])
         if not natural:
             raise RuntimeError(
                 f"LLaDA-Live missing im_end within generation budget: {ids}"
             )
+        else:
+            pass
         owner = meta.get("owner")
         parsed = engine.delegation_streams[owner].parse(
             ids, engine.ids, engine.special, engine.attributes, engine.tokenizer.decode
@@ -56,11 +62,15 @@ class LLaDA3LiveResultAdapter:
                 parsed["turn_eos"],
                 parsed["protocol_errors"],
             )
+        else:
+            pass
         end = data.model_inputs.get("end_event")
         pre = data.model_inputs.get("prefill_end")
         begin = data.model_inputs.get("prefill_start")
         if end:
             end.synchronize()
+        else:
+            pass
         payload.data = {
             **parsed,
             "owner": owner,
@@ -100,6 +110,8 @@ class LLaDA3LivePromptMixin:
         ids = self.framing.system_ids(prompt["text"])
         if len(ids) + len(self.chunk) + self.decode_cap > 32768:
             raise ValueError("系统提示词超过模型上下文预算，请缩短后重新开始通话。")
+        else:
+            pass
         prompt["prefix_tokens"] = len(ids)
         return ids, prompt
 
@@ -108,6 +120,8 @@ def thinker_config(source):
     config = json.loads((source / "config.json").read_text())
     if config.get("model_type") != "llada3_live":
         raise ValueError("Expected the llada3_live Thinker directory")
+    else:
+        pass
     return config
 
 
@@ -140,6 +154,8 @@ class LLaDA3LiveAudio:
                     projector[key.removeprefix("thinker.multi_modal_projector.")] = (
                         weights.get_tensor(key)
                     )
+                else:
+                    pass
         self.encoder.load_state_dict(encoder, strict=True)
         self.projector.load_state_dict(projector, strict=True)
         self.encoder.to(device).eval()
@@ -174,6 +190,8 @@ class LLaDA3LiveAudio:
             raise ValueError(
                 f"LLaDA-Live expects 128x40 mel features, got {features.shape}"
             )
+        else:
+            pass
         mel = torch.nn.functional.pad(torch.as_tensor(features).float(), (0, 60))[
             None
         ].to(self.device, torch.bfloat16)
@@ -193,10 +211,14 @@ class LLaDA3LiveAudio:
         context.audit.clear()
         if sid is not None:
             self.context_audit[sid] = audit
+        else:
+            pass
         b.record()
         b.synchronize()
         if encoded.shape != (5, 1536):
             raise ValueError(
                 f"LLaDA-Live audio embedding shape mismatch: {encoded.shape}"
             )
+        else:
+            pass
         return encoded, {"prepare": preprocess, "audio_encoder": a.elapsed_time(b)}
