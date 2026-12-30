@@ -5432,6 +5432,7 @@ class LargeDisplay:
     size: tuple[int, int] = (2560, 1440)
     image_size: tuple[int, int] = (1280, 720)
     display_id: int = 1
+    window: int = 1
 
     def point(self, x: int, y: int) -> tuple[float, float]:
         return x / 1000 * self.size[0], y / 1000 * self.size[1]

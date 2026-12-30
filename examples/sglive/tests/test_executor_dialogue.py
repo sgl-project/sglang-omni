@@ -1065,6 +1065,8 @@ def test_looking_again_does_not_repeat_a_navigation_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A fresh look after two replies without actions counted the same failure twice."""
+    # Without a note, the last navigation would be held once and not run.
+    patch_all(monkeypatch, "executor", "NOTES", False)
 
     async def run() -> None:
         navigate = "goto https://course.test/guide\n"
@@ -1093,7 +1095,8 @@ def test_failed_navigation_restarts_count_on_a_changed_screen(
 
     async def run() -> None:
         agent, prompts, _ = fake_browser_executor(
-            monkeypatch, ["goto http://127.0.0.1:1/\n"] * 3 + ["done Finished\n"]
+            monkeypatch,
+            ["note offline\ngoto http://127.0.0.1:1/\n"] * 3 + ["done Finished\n"],
         )
         agent.execute = AsyncMock(
             side_effect=PlaywrightError("net::ERR_CONNECTION_REFUSED")
@@ -1106,6 +1109,7 @@ def test_failed_navigation_restarts_count_on_a_changed_screen(
         )
         agent.may_act.set()
         assert await agent.run("Open the website") == "Finished"
+        assert agent.execute.await_count == 3
 
     asyncio.run(run())
 

@@ -141,6 +141,9 @@ def test_executor_streams_desktop_annotations_and_finishes_in_one_step(
         url = "desktop://screen"
         mouse = StubMouse()
 
+        async def title(self) -> str:
+            return "Screen"
+
         async def screenshot(self, **kwargs) -> bytes:
             return frame
 

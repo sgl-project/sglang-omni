@@ -211,7 +211,7 @@ def test_a_goto_that_timed_out_is_a_failed_step(
     async def run() -> None:
         async with browsing(monkeypatch) as (base, page, _, start):
             monkeypatch.setattr(Page, "goto", quick)
-            task = start(f"goto {base}/hung", f"goto {base}/other")
+            task = start(f"goto {base}/hung", f"note hung\ngoto {base}/other")
             await asyncio.wait_for(task, timeout=5)
             assert page.url == f"{base}/other"
 
@@ -241,7 +241,7 @@ def test_a_hung_link_leaves_the_old_page_usable(
     async def run() -> None:
         async with browsing(monkeypatch) as (base, page, _, start):
             monkeypatch.setattr(Page, "screenshot", quick)
-            task = start("click 100 100 Next", f"goto {base}/other")
+            task = start("click 100 100 Next", f"note hung\ngoto {base}/other")
             await asyncio.wait_for(task, timeout=10)
             assert page.url == f"{base}/other"
             # A form may have reached the site all the same, so the model must not take it for a click that missed.

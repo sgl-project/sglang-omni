@@ -860,7 +860,7 @@ def test_mixed_wait_coalesces_eligible_weak_wakes_before_ready(monkeypatch):
                 pacing, capture, *, post_action_surface, release_not_before
             ):
                 assert post_action_surface is not None and not releases
-                assert pacing.remaining_steps == 24
+                assert pacing.remaining_steps == executor.MAX_STEPS - 1
                 entered = now()
 
                 async def capture_state(deadline):

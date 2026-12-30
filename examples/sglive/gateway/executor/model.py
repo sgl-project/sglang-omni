@@ -286,6 +286,14 @@ def missing_rows(rows: list[str], *, answering: bool = False) -> list[str]:
     return missing
 
 
+def newest_rows(earlier: list[str], rows: list[str]) -> list[str]:
+    """The rows of a check, with those of an earlier reply that this one does not repeat."""
+    asked = {row.partition("|")[0].strip(" -") for row in rows}
+    return [
+        row for row in earlier if row.partition("|")[0].strip(" -") not in asked
+    ] + rows
+
+
 def progress_report(rows: list[str], held: str = "") -> str:
     """What the user is told when a check cannot finish the request."""
     missing = missing_rows(rows)
