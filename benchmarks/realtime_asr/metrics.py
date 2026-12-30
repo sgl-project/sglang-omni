@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Pure derivations over a :class:`SessionTrace`.
+"""Pure derivations over a SessionTrace.
 
 Three groups, each a function of the trace alone:
 
-* :func:`check_invariants` - protocol rules that must hold for the trace to be
+* check_invariants - protocol rules that must hold for the trace to be
   worth measuring. Returns the violations instead of asserting so a sweep can
   keep going and CI can assert on an empty list.
-* :func:`latency_metrics` - client-observed latencies. Definitions are fixed
+* latency_metrics - client-observed latencies. Definitions are fixed
   here so numbers stay comparable across runs:
 
   - first_partial_latency_s: per segment, from the send time of the first
-    packet whose cumulative audio reached ``segment_start + decode_interval``
+    packet whose cumulative audio reached segment_start + decode_interval
     (the server's first refresh point) to the first non-final
     transcription.segment for that segment. Segment start is the
     audio_start_ms every transcription.segment carries, so segments opened
@@ -22,7 +22,7 @@ Three groups, each a function of the trace alone:
   - done_to_completed_s: transcription.done sent to
     transcription.completed received.
 
-* :func:`wer_metrics` - transcription.completed text against a reference,
+* wer_metrics - transcription.completed text against a reference,
   reusing the SeedTTS ASR normalization and jiwer path.
 """
 
@@ -162,9 +162,9 @@ def _segment_starts_ms(trace: SessionTrace) -> dict[Any, float]:
 
 
 def _packet_reaching(trace: SessionTrace, audio_ms: float) -> float | None:
-    """Send time of the first packet whose cumulative audio reaches ``audio_ms``.
+    """Send time of the first packet whose cumulative audio reaches audio_ms.
 
-    Mirrors the server's ``buffer_end >= start + interval`` check in samples.
+    Mirrors the server's buffer_end >= start + interval check in samples.
     """
     threshold_samples = math.ceil(audio_ms * SAMPLE_RATE / 1000.0)
     for packet in trace.sent:
@@ -228,7 +228,7 @@ def latency_metrics(trace: SessionTrace) -> dict[str, Any]:
 def wer_metrics(trace: SessionTrace, ref_text: str, *, lang: str) -> SampleOutput:
     """Score transcription.completed against ref_text.
 
-    Returns the same :class:`SampleOutput` the HTTP ASR benchmarks use, so the
+    Returns the same SampleOutput the HTTP ASR benchmarks use, so the
     result can be fed to calculate_wer_metrics for corpus-level numbers.
     """
     output = SampleOutput(target_text=ref_text, audio_duration_s=trace.audio_duration_s)
@@ -252,7 +252,7 @@ def paired_corpus_wer(
     Corpus WER silently drops failed samples, so subtracting two corpus WERs
     computed over different successful sets measures the set difference, not
     the transcripts. The delta here is taken over the intersection only and is
-    ``None`` when the intersection is empty.
+    None when the intersection is empty.
     """
     stream_ok = {o.sample_id: o for o in stream_outputs if o.is_success}
     http_ok = {o.sample_id: o for o in http_outputs if o.is_success}

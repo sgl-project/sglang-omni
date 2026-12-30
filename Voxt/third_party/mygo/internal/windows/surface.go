@@ -209,8 +209,11 @@ func (s *surface) Native() platform.SurfaceNative {
 func (s *surface) viaComposition() bool { return s.w.noRedirect || s.layer != nil }
 
 // ShowsMaterial reports whether the window shows its material behind the
-// content: it has one, and no redirection bitmap to cover it.
-func (s *surface) ShowsMaterial() bool { return s.w.noRedirect && s.w.vibrancy != "" }
+// content: it has one, which this Windows can draw, and no redirection
+// bitmap to cover it.
+func (s *surface) ShowsMaterial() bool {
+	return s.w.noRedirect && systemBackdrops() && shownMaterial(s.w.vibrancy, s.w.vstyle) != ""
+}
 
 func (s *surface) freeComp() {
 	if s.comp != nil {

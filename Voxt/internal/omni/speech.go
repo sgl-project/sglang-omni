@@ -33,7 +33,7 @@ func (a *ASR) speechOnlyTimed(ctx context.Context, requestID uint64, pcm []byte)
 		return pcm, true
 	}
 	started := time.Now()
-	segs, err := a.vad.speechTimed(ctx, requestID, pcm, sampleRate)
+	segs, err := a.vad.speechTimed(ctx, requestID, pcm, sampleRate, *a.vad.spec.VAD)
 	logRequestStage(a.rt, requestID, "vad", "total", started, len(pcm), 0)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -45,9 +45,56 @@ func (a *ASR) speechOnlyTimed(ctx context.Context, requestID uint64, pcm []byte)
 		return nil, false
 	}
 	started = time.Now()
-	compacted := vad.Compact(pcm, sampleRate, vad.Analysis{Segments: segs, Speech: true}, vad.Params{})
+	params := vad.Params{}
+	if a.spec.Kind == kindMoss && len(pcm) > mossWindowBytes {
+		// Whatever it saves: what is saved so far must not decide whether the
+		// first window is the one the Final sends (prefillWindow).
+		params.MinSavingMS = 1
+	}
+	compacted := vad.Compact(pcm, sampleRate, vad.Analysis{Segments: segs, Speech: true}, params)
 	logRequestStage(a.rt, requestID, "compact", "total", started, len(pcm), len(compacted.PCM))
 	return compacted.PCM, true
+}
+
+// speechFreeBelow is Silero's speech probability under which audio counts
+// as having no speech when the question is whether to recognise it at
+// all. It is lower than the detector's own (VADTuning.Threshold), and the
+// question has no shortest speech (VADTuning.MinSpeech, which drops a
+// word of 100 ms): leaving speech out loses the user's words, while
+// recognising audio without speech only does what it did before
+// (behavior.md 3.6b).
+const speechFreeBelow = 0.2
+
+// anySpeech is t for the question whether audio has speech at all.
+func anySpeech(t VADTuning) VADTuning {
+	t.Threshold, t.MinSpeech = speechFreeBelow, 0
+	return t
+}
+
+// speechFree says whether pcm, the audio of one request, has no speech, so
+// that there is nothing in it to recognise. Told the language, Qwen3-ASR
+// writes words for such audio: its context when it has one, else words of
+// its own ("Okay."); it does not once the request has speech (#5224).
+// False without Silero, when it fails, and when it has not answered within
+// vad.ModelTimeout: Stop waits for the answer about the tail.
+func (a *ASR) speechFree(ctx context.Context, pcm []byte) bool {
+	if a.vad == nil {
+		return false
+	}
+	vadContext, cancel := context.WithTimeout(ctx, vad.ModelTimeout)
+	segs, err := a.vad.speechTimed(vadContext, 0, pcm, sampleRate, anySpeech(*a.vad.spec.VAD))
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			a.rt.logf("warning", "%s: looking for speech before recognising: %v", a.spec.ID, err)
+		}
+		return false
+	}
+	if len(segs) > 0 {
+		return false
+	}
+	a.rt.logf("info", "%s: no speech in %v of audio, which is not recognised", a.spec.ID, asr.Duration(pcm, sampleRate).Round(10*time.Millisecond))
+	return true
 }
 
 // pauseCut keeps a SpeechOnly model's live pauses and background noise off its
@@ -66,6 +113,8 @@ type pauseCut struct {
 	keep          int  // bytes passed after the speech
 	preRoll       int  // bytes
 	after         int  // bytes passed since the speech
+	heard         bool // there was speech; writer goroutine only
+	silent        int  // bytes since the speech; writer goroutine only
 	held          []byte
 }
 
@@ -142,8 +191,10 @@ func (c *pauseCut) push(pcm []byte) (out []byte, dropped int) {
 			out = append(out, c.held...)
 			out = append(out, frame...)
 			c.held, c.after = nil, 0
+			c.heard, c.silent = true, 0
 			continue
 		}
+		c.silent += len(frame)
 		if c.after < c.keep {
 			c.after += len(frame)
 			out = append(out, frame...)

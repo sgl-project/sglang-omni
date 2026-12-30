@@ -1,0 +1,3 @@
+/* The permission prompts (project.yml's INFOPLIST_KEY_* values). */
+"NSMicrophoneUsageDescription" = "Voxt는 음성을 받아쓰기, 번역 또는 다시 쓰기 위해 마이크를 사용합니다.";
+"NSSpeechRecognitionUsageDescription" = "Voxt는 Apple의 음성 인식으로 음성을 인식하며, 사용자가 선택한 경우 이 iPhone에서만 처리합니다.";

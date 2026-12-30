@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from benchmarks.tasks.asr import AsrOptions, add_asr_arguments
+from benchmarks.tasks.omni_seedtts import TalkerOptions, add_talker_arguments
 from benchmarks.tasks.omni_understanding import OmniOptions, add_omni_arguments
 from benchmarks.tasks.tts_seedtts import TtsOptions, add_tts_arguments
 
@@ -65,6 +66,7 @@ class RunOptions:
     asr: AsrOptions = field(default_factory=AsrOptions)
     omni: OmniOptions = field(default_factory=OmniOptions)
     tts: TtsOptions = field(default_factory=TtsOptions)
+    talker: TalkerOptions = field(default_factory=TalkerOptions)
 
     output_dir: Path | None = None
     progress: bool = False
@@ -237,7 +239,7 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
         "--request-rate",
         type=positive_float,
         default=None,
-        help="Open loop: Poisson arrivals at this many requests per second, with --concurrency as the cap on requests in flight. Transcribe-diarize and omni benchmarks only, for now.",
+        help="Open loop: Poisson arrivals at this many requests per second, with --concurrency as the cap on requests in flight. Transcribe-diarize, omni and TTS benchmarks only, for now.",
     )
     load.add_argument(
         "--arrival-seed",
@@ -261,7 +263,7 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
         "--max-tokens",
         type=positive_int,
         default=None,
-        help="Token budget sent with each request. Unset, the benchmark's own default applies; transcribe-diarize and omni benchmarks only, for now.",
+        help="Token budget sent with each request. Unset, the benchmark's own default applies; transcribe-diarize, omni and TTS benchmarks only, for now.",
     )
 
     sampling = parser.add_argument_group("sampling")
@@ -280,7 +282,7 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
         "--seed",
         type=int,
         default=None,
-        help="Sampler seed sent with each request; it also shuffles MMSU, MMAU and MMAR before --max-samples. Omni benchmarks only, for now.",
+        help="Sampler seed sent with each request; it also shuffles MMSU, MMAU and MMAR before --max-samples. Omni and TTS benchmarks only, for now.",
     )
 
     output = parser.add_argument_group("output")
@@ -296,6 +298,7 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
     add_asr_arguments(parser.add_argument_group("asr options"))
     add_omni_arguments(parser.add_argument_group("omni options"))
     add_tts_arguments(parser.add_argument_group("tts options"))
+    add_talker_arguments(parser.add_argument_group("talker options"))
 
     observability = parser.add_argument_group("observability")
     observability.add_argument(
@@ -354,7 +357,7 @@ def run_options_from_arguments(arguments: argparse.Namespace) -> RunOptions:
         **{
             name: values[name]
             for name in RunOptions.__dataclass_fields__
-            if name not in ("server_info", "asr", "omni", "tts")
+            if name not in ("server_info", "asr", "omni", "tts", "talker")
         },
         asr=AsrOptions(
             **{name: values[name] for name in AsrOptions.__dataclass_fields__}
@@ -364,6 +367,9 @@ def run_options_from_arguments(arguments: argparse.Namespace) -> RunOptions:
         ),
         tts=TtsOptions(
             **{name: values[name] for name in TtsOptions.__dataclass_fields__}
+        ),
+        talker=TalkerOptions(
+            **{name: values[name] for name in TalkerOptions.__dataclass_fields__}
         ),
     )
     options.server_info = dict(arguments.server_info)

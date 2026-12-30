@@ -13,6 +13,7 @@ from sglang_omni.admission import REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_K
 from sglang_omni.config.resolver import ConfigResolver
 from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.config.sources import patches_from_stages_mapping
+from sglang_omni.models.personaplex import config as personaplex_config
 from sglang_omni.models.personaplex import stages
 from sglang_omni.models.personaplex.architecture import SAMPLES_PER_FRAME
 from sglang_omni.models.personaplex.components.mimi import MimiCodec
@@ -21,17 +22,27 @@ from sglang_omni.models.personaplex.config import (
     PersonaPlexSessionPipelineConfig,
     PersonaPlexSessionSampling,
 )
-from sglang_omni.models.personaplex.payload_types import PersonaPlexState
+from sglang_omni.models.personaplex.payload_types import (
+    INPUT_END_FORMAT,
+    UNIT_FORMAT,
+    PersonaPlexState,
+)
 from sglang_omni.models.personaplex.prompts import (
     DEFAULT_TEXT_PROMPT,
     DEFAULT_VOICE,
     VoicePrompt,
     tokenize_text_prompt,
 )
+from sglang_omni.models.personaplex.session_hooks import PERSONAPLEX_REPLY
 from sglang_omni.preprocessing import resource_connector
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.serve.openai_errors import is_bad_request_error
+from tests.unit_test.fixtures.personaplex_checkpoint import (
+    MOSHI_DEPFORMER_STEPS,
+    PERSONAPLEX_DEPFORMER_STEPS,
+    write_lm_weights,
+)
 
 CALLER_SAMPLES = 2000
 
@@ -66,6 +77,7 @@ def preprocess(monkeypatch, tmp_path):
     monkeypatch.setattr(stages, "load_audio", load_audio)
     monkeypatch.setattr(stages, "resolve_voice_path", lambda _, voice: f"{voice}.pt")
     monkeypatch.setattr(stages, "load_voice_prompt", load_voice_prompt)
+    write_lm_weights(tmp_path, PERSONAPLEX_DEPFORMER_STEPS)
     scheduler = stages.create_preprocessing_executor(str(tmp_path))
 
     def run(inputs=None, **params):
@@ -152,6 +164,36 @@ def test_caller_audio_follows_the_server_media_policy(
         with pytest.raises(ValueError, match="not within allowed directory"):
             preprocess(inputs=inputs)
     assert preprocess.sources == []
+
+
+def test_a_moshi_checkpoint_opens_without_a_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Moshi accepts unprompted requests and rejects voice or role prompts as HTTP 400."""
+    monkeypatch.setattr(stages, "load_text_tokenizer", lambda _: FakeTokenizer())
+    caller = np.zeros((1, 2 * SAMPLES_PER_FRAME), dtype=np.float32)
+    monkeypatch.setattr(stages, "load_audio", lambda source, **_: caller)
+    write_lm_weights(tmp_path, MOSHI_DEPFORMER_STEPS)
+    scheduler = stages.create_preprocessing_executor(str(tmp_path))
+
+    def run(**params: str) -> PersonaPlexState:
+        payload = StagePayload(
+            "r",
+            request=OmniRequest(inputs={"audio_path": "caller.wav"}, params=params),
+            data={},
+        )
+        return PersonaPlexState.from_dict(scheduler.fn(payload).data)
+
+    state = run()
+    empty_prompt_state = run(voice="", instructions="")
+
+    assert state.moshi and empty_prompt_state.moshi
+    assert state.text_prompt_ids == [] and state.voice_frames == 0
+    assert state.voice_embeddings is None and state.voice_waveform is None
+    for name in ("voice", "text_prompt", "instructions"):
+        with pytest.raises(ValueError, match=f"Moshi takes no {name}") as error:
+            run(**{name: "NATF2"})
+        assert is_bad_request_error(error.value)
 
 
 def test_engine_context_length_reaches_the_builder(monkeypatch):
@@ -241,6 +283,7 @@ def test_realtime_session_stages_hold_max_sessions_calls_and_run_codecs_serially
     monkeypatch.setattr(stages, "load_codec", load_codec)
     decode_slots = Mock()
     monkeypatch.setattr(stages, "MimiDecodeSlots", decode_slots)
+    write_lm_weights(tmp_path, PERSONAPLEX_DEPFORMER_STEPS)
     prompt = stages.create_session_preprocessing_executor(
         str(tmp_path), max_open_sessions=3
     )
@@ -255,11 +298,34 @@ def test_realtime_session_stages_hold_max_sessions_calls_and_run_codecs_serially
     assert loaded_modes == ["encode", "decode"]
 
 
-def test_a_call_follows_the_realtime_stages_and_streams_nothing():
+def test_a_call_follows_the_realtime_stages_and_streams_nothing(monkeypatch):
+    monkeypatch.setattr(personaplex_config.current_platform, "is_cpu", lambda: False)
     config = PersonaPlexSessionPipelineConfig(model_path="personaplex")
     assert config.session_route() == ["preprocessing", "mimi_encode", "lm", "code2wav"]
     assert config.session_graph() is None
     assert not any(stage.stream_to for stage in config.stages)
+
+
+def test_a_cpu_call_overlaps_its_units_across_one_node_per_model_stage(monkeypatch):
+    monkeypatch.setattr(personaplex_config.current_platform, "is_cpu", lambda: True)
+    config = PersonaPlexSessionPipelineConfig(model_path="personaplex", max_sessions=3)
+    graph = config.session_graph()
+
+    assert {name: node.stages for name, node in graph.nodes.items()} == {
+        "mimi_encode": ("preprocessing", "mimi_encode"),
+        "lm": ("lm",),
+        "code2wav": ("code2wav",),
+    }
+    assert graph.nodes["lm"].inputs == (f"mimi_encode:{UNIT_FORMAT}",)
+    assert graph.nodes["code2wav"].inputs == (
+        f"lm:{UNIT_FORMAT}",
+        f"mimi_encode:{INPUT_END_FORMAT}",
+    )
+    assert graph.publish == {"code2wav": (PERSONAPLEX_REPLY,)}
+    assert config.stage_factory_kwargs("mimi_encode") == {
+        "max_open_sessions": 3,
+        "overlaps_units": True,
+    }
 
 
 def test_realtime_factories_get_no_offline_factory_fields_after_an_override():
@@ -277,7 +343,8 @@ def test_realtime_factories_get_no_offline_factory_fields_after_an_override():
     assert "chunk_ramp_frames" not in code2wav_args
 
 
-def test_every_realtime_stage_holds_max_sessions_calls():
+def test_every_realtime_stage_holds_max_sessions_calls(monkeypatch):
+    monkeypatch.setattr(personaplex_config.current_platform, "is_cpu", lambda: False)
     assert PersonaPlexSessionPipelineConfig(model_path="personaplex").max_sessions == 1
     config = PersonaPlexSessionPipelineConfig(
         model_path="personaplex",
@@ -312,6 +379,7 @@ def test_session_stage_settings_reach_their_factories(monkeypatch, tmp_path):
     cache = Mock()
     monkeypatch.setattr(stages, "StageOutputCache", cache)
     monkeypatch.setattr(stages, "load_text_tokenizer", lambda _: FakeTokenizer())
+    write_lm_weights(tmp_path, PERSONAPLEX_DEPFORMER_STEPS)
     config = resolve_session_config(
         str(tmp_path),
         preprocessing={"factory": {"voice_prompt_cache_bytes": 1024}},
@@ -427,6 +495,21 @@ def test_mimi_encode_replaces_caller_and_voice_waveforms_with_codes(monkeypatch)
 
     no_voice = run(PersonaPlexState(waveform=torch.ones(SAMPLES_PER_FRAME)))
     assert no_voice.user_codes.shape == (1, 8) and no_voice.voice_codes is None
+
+    # note (Chen Cheng): Moshi never reads the first frame, so a recording is
+    # encoded after it, as a session is.
+    moshi_waveform = torch.cat(
+        [
+            torch.full((SAMPLES_PER_FRAME,), 3.0),
+            torch.full((2 * SAMPLES_PER_FRAME,), 4.0),
+        ]
+    )
+    moshi = run(PersonaPlexState(waveform=moshi_waveform, moshi=True))
+    assert moshi.user_codes.shape == (2, 8) and torch.all(moshi.user_codes == 4)
+    one_frame = run(
+        PersonaPlexState(waveform=torch.ones(SAMPLES_PER_FRAME), moshi=True)
+    )
+    assert one_frame.user_codes.shape == (0, 8)
 
 
 def test_selective_codec_stages_preserve_caller_voice_and_reply(

@@ -662,6 +662,39 @@ def test_request_builder_uses_default_prompt_for_empty_transcription_prompt() ->
     )
 
 
+@pytest.mark.parametrize(
+    ("prompt", "expected_instruction"),
+    [
+        (None, f"{DEFAULT_TRANSCRIBE_DIARIZE_PROMPT}热词提示：RadixArk, 赵晨阳"),
+        ("请转写这段音频。", "请转写这段音频。热词提示：RadixArk, 赵晨阳"),
+        ("Transcribe the audio.", "Transcribe the audio. Hotwords: RadixArk, 赵晨阳"),
+    ],
+)
+def test_request_builder_appends_keyterms_in_the_instruction_language(
+    prompt: str | None, expected_instruction: str
+) -> None:
+    """The label follows the instruction's language, not the terms'."""
+    processor = FakeProcessor()
+    request_builder = make_request_builder(processor)
+
+    request_builder(payload(prompt=prompt, params={"keyterms": ["RadixArk", "赵晨阳"]}))
+
+    assert processor.messages is not None
+    assert processor.messages[0]["content"][1]["text"] == expected_instruction
+
+
+def test_request_builder_rejects_keyterms_on_a_full_template_prompt() -> None:
+    request_builder = make_request_builder()
+
+    with pytest.raises(ValueError, match="keyterms cannot extend a prompt"):
+        request_builder(
+            payload(
+                prompt="<|im_start|>user\n<|audio_pad|><|im_end|>",
+                params={"keyterms": ["SGLang"]},
+            )
+        )
+
+
 def test_request_builder_rejects_direct_waveform_list() -> None:
     request_builder = make_request_builder()
 

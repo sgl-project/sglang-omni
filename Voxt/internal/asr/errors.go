@@ -46,6 +46,14 @@ const (
 	KindTimeout Kind = "timeout"
 )
 
+// CodeTokenLimit is the Code of an answer the model's token budget cut
+// short: less audio in the request may fit.
+const CodeTokenLimit = "token_limit"
+
+// ErrNoGPU: the computer has no GPU a local runtime runs on (Windows: an
+// NVIDIA one, compute capability 7.5 or newer, with a CUDA 13 driver).
+var ErrNoGPU = errors.New("no usable GPU for the local speech model")
+
 // Error is every error this package and the speech models return.
 type Error struct {
 	Kind     Kind

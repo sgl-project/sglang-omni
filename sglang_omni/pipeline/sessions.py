@@ -9,6 +9,7 @@ import math
 import uuid
 from collections import Counter, deque
 from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol
 
@@ -179,7 +180,7 @@ class Session:
 
 @dataclass(kw_only=True)
 class NodeInbox:
-    """What one node of a graph has not taken yet: (source, chunk, client seq) in arrival order, the chunks each source's edge holds, and `wake`, set whenever either changes."""
+    """What one node of a graph has not taken yet: (source, chunk, client seq) in arrival order, the chunks each source's edge holds, and wake, set whenever either changes."""
 
     queued: deque[tuple[str, TimedChunk, int | None]] = field(default_factory=deque)
     counts: Counter[str] = field(default_factory=Counter)
@@ -190,14 +191,14 @@ class NodeInbox:
 class SessionGraphRuntime:
     """One open of a session graph: one node session per node, routed by format.
 
-    Client input goes to every node reading `input`; a node output goes to
+    Client input goes to every node reading input; a node output goes to
     the nodes reading that format from it and, when published, to the
-    client. Each node numbers its own input, so `client_sequences` maps a node's
+    client. Each node numbers its own input, so client_sequences maps a node's
     input seq back to the client seq it carries, and the client's input_done
     arrives once every input node has confirmed its copy. A node's inbox
     holds what its edges carry until its node session accepts it, each
     edge within its own bound. A node that publishes audio publishes
-    through its pacer in `pacers`.
+    through its pacer in pacers.
     """
 
     session_identity: SessionIdentity
@@ -220,6 +221,8 @@ class SessionGraphRuntime:
     held_turn: int | None = None
     interrupted_output: dict[int, dict[str, float]] = field(default_factory=dict)
     output_control_sink: OutputControlSink | None = None
+    reply_admission_queue: asyncio.Queue[TimedChunk] | None = None
+    reply_admission_task: asyncio.Task[None] | None = None
     tentative_barge_in_policy: TentativeBargeInPolicy | None = None
     tentative_barge_in_sources: TentativeBargeInSources | None = None
     client_sequences: dict[str, dict[int, int]] = field(default_factory=dict)
@@ -242,6 +245,11 @@ class SessionGraphRuntime:
     is_closing: bool = False
     has_output_consumer: bool = False
     close_task: asyncio.Task[None] | None = None
+
+    @property
+    def reply_admission_target(self) -> str | None:
+        sources = self.tentative_barge_in_sources
+        return sources.reply_admission_target if sources is not None else None
 
 
 class CoordinatorSessions:
@@ -297,6 +305,14 @@ class CoordinatorSessions:
             raise ValueError("an output control sink is already registered")
         else:
             graph.output_control_sink = sink
+
+    def tentative_barge_in_enabled(self, session_identity: SessionIdentity) -> bool:
+        graph = self.graphs.get(session_identity.id)
+        return bool(
+            graph is not None
+            and graph.session_identity == session_identity
+            and graph.tentative_barge_in_policy is not None
+        )
 
     def observe_graph_output(
         self,
@@ -480,7 +496,7 @@ class CoordinatorSessions:
             pass
         bindings = (
             assign_replica_bindings(
-                self.logical_process_plan, self.binding_policy, session_id
+                self.logical_process_plan, self.session_binding_policy, session_id
             )
             or {}
         )
@@ -513,7 +529,7 @@ class CoordinatorSessions:
         """Accept input in global seq order, independently of output consumption.
 
         Rejected input keeps its seq for retry; accepted input must not be
-        resubmitted. A chunk that `continues` is a fragment of a graph node's
+        resubmitted. A chunk that continues is a fragment of a graph node's
         chunk over max_chunk_bytes, and the next input continues it.
         """
         graph = self.graphs.get(session_identity.id)
@@ -589,8 +605,9 @@ class CoordinatorSessions:
         """
         graph = self.graphs.get(session_identity.id)
         if graph is not None and graph.session_identity == session_identity:
-            async for output in self.graph_outputs(graph):
-                yield output
+            async with aclosing(self.graph_outputs(graph)) as outputs:
+                async for output in outputs:
+                    yield output
             return
         else:
             pass
@@ -782,6 +799,8 @@ class CoordinatorSessions:
                     session.pending_count -= 1
                     session.pending_bytes -= pending_chunk.encoded_bytes
                     session.wake.set()
+                # note (shichangs): The next input may not arrive before the idle timeout.
+                del pending_chunk, chunk
         except Exception as exc:
             self.fail_session(session, exc)
 
@@ -822,6 +841,7 @@ class CoordinatorSessions:
         stages: list[str] | None = None,
         should_preempt: bool = False,
         is_ordered: bool = True,
+        is_returned_turn_end: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
     ) -> None:
         """Deliver a control event to the named logical stages, or to every stage of the route.
@@ -832,6 +852,8 @@ class CoordinatorSessions:
         still in flight. A control that is not ordered goes out at once and
         only holds the appends after it. A graph orders the client's
         controls and sends its node control edges' events at once.
+        Only the coordinator's acknowledgement of a delivered turn.done
+        bypasses admission, even if a client sends the same event.
         """
         if control_type(event) in (YIELD_OUTPUT, RESUME_OUTPUT):
             raise ValueError("yield and resume are internal output controls")
@@ -846,8 +868,6 @@ class CoordinatorSessions:
         session = self.get_session(session_identity)
         if session.is_closing or session.is_closed:
             raise RuntimeError("session is closing")
-        elif control_type(event) == INTERRUPT and session.pacer is not None:
-            session.output_bytes -= session.pacer.purge(event.turn)
         else:
             pass
         owners = [
@@ -859,6 +879,8 @@ class CoordinatorSessions:
             raise ValueError(
                 f"control stages {stages} are not all on the session route"
             )
+        elif control_type(event) == INTERRUPT and session.pacer is not None:
+            session.output_bytes -= session.pacer.purge(event.turn)
         else:
             pass
         barrier = (session.next_input, object())
@@ -892,6 +914,7 @@ class CoordinatorSessions:
                     "control",
                     owner=owner,
                     chunk=event,
+                    is_returned_turn_end=is_returned_turn_end,
                     should_preempt=should_preempt,
                     preempted_request_ids=preempted_request_ids,
                 )
@@ -914,6 +937,7 @@ class CoordinatorSessions:
         owner: str | None = None,
         chunk: TimedChunk | None = None,
         request_id: str | None = None,
+        is_returned_turn_end: bool = False,
         should_preempt: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
     ) -> None:
@@ -923,6 +947,7 @@ class CoordinatorSessions:
             owner=owner,
             chunk=chunk,
             request_id=request_id,
+            is_returned_turn_end=is_returned_turn_end,
             should_preempt=should_preempt,
             preempted_request_ids=preempted_request_ids,
         )
@@ -936,6 +961,7 @@ class CoordinatorSessions:
         owner: str | None = None,
         chunk: TimedChunk | None = None,
         request_id: str | None = None,
+        is_returned_turn_end: bool = False,
         should_preempt: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
     ) -> str:
@@ -992,7 +1018,8 @@ class CoordinatorSessions:
                     else {self.replica_topology.logical_name(session.stages[-1])}
                 ),
                 replica_bindings=session.bindings,
-                should_bypass_admission=operation in ("close", "read"),
+                should_bypass_admission=is_returned_turn_end
+                or operation in ("close", "read", "reply_admission"),
             )
         except BaseException:
             self.session_stream_handlers.pop(request_id, None)
@@ -1001,18 +1028,29 @@ class CoordinatorSessions:
         return request_id
 
     async def finish_session_operation(
-        self, session: Session, operation: SessionOperationKind, request_id: str
+        self,
+        session: Session,
+        operation: SessionOperationKind,
+        request_id: str,
+        *,
+        deadline: float | None = None,
     ) -> None:
-        """Await the operation's completion within the operation timeout; a close and a read have none."""
+        """Await completion within the operation timeout or its shared deadline."""
 
         async def run() -> None:
             await self.completion_futures[request_id]
 
+        clean_close = False
         try:
             if operation in ("close", "read"):
                 await run()
             else:
-                await asyncio.wait_for(run(), session.limits.operation_timeout_s)
+                timeout_s = session.limits.operation_timeout_s
+                if deadline is not None:
+                    timeout_s = max(0, deadline - asyncio.get_running_loop().time())
+                else:
+                    pass
+                await asyncio.wait_for(run(), timeout_s)
         except asyncio.TimeoutError as exc:
             error = TimeoutError(f"session {operation} timed out")
             self.fail_session(session, error)
@@ -1030,12 +1068,13 @@ class CoordinatorSessions:
                 and not future.cancelled()
                 and isinstance(future.exception(), asyncio.CancelledError)
             )
-            if (
+            clean_close = (
                 operation == "read"
                 and isinstance(exc, asyncio.CancelledError)
                 and session.is_closing
                 and not is_aborted
-            ):
+            )
+            if clean_close:
                 # note (CuzMi): Closing a session cancels its read, so a read cancel after the close began is the expected end.
                 pass
             else:
@@ -1057,7 +1096,9 @@ class CoordinatorSessions:
             self.session_stream_handlers.pop(request_id, None)
             future = self.completion_futures.get(request_id)
             if future is not None:
-                await self.release_submission(request_id, future)
+                await self.release_submission(
+                    request_id, future, clean_session_close=clean_close
+                )
             else:
                 pass
 
@@ -1207,7 +1248,10 @@ class CoordinatorSessions:
         if control_type(output) == TURN_DONE:
             self.owned_session_task(
                 self.control_session(
-                    session_identity, output_chunk(output), is_ordered=False
+                    session_identity,
+                    output_chunk(output),
+                    is_ordered=False,
+                    is_returned_turn_end=True,
                 )
             )
         else:

@@ -8,34 +8,46 @@ import logging
 import pickle
 import threading
 import time
+import weakref
+from typing import Literal
 from unittest.mock import Mock
 
 import pytest
 import torch
+import zmq.asyncio
 
 import sglang_omni.platforms as platforms
 from sglang_omni.comm import stage_io
 from sglang_omni.comm.data_ref import DataRef, TransportKind
-from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
+from sglang_omni.pipeline.control_plane import (
+    ControlPlaneContext,
+    PullSocket,
+    PushSocket,
+    deserialize_message,
+    serialize_message,
+)
 from sglang_omni.pipeline.local_dispatch import LocalStageDispatcher
 from sglang_omni.pipeline.stage import runtime as stage_runtime_module
 from sglang_omni.pipeline.stage.input import AggregatedInput
 from sglang_omni.pipeline.stage.runtime import Stage
 from sglang_omni.pipeline.stage.stream_queue import StreamQueue
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig, construct_stage
+from sglang_omni.pipeline.tp_control import TPWorkMessage
 from sglang_omni.proto import (
+    CompleteMessage,
     DataReadyMessage,
     ShutdownMessage,
     StagePayload,
     SubmitMessage,
 )
-from sglang_omni.proto.messages import StreamChunkBatchMessage
+from sglang_omni.proto.messages import StreamChunkBatchMessage, StreamMessage
 from sglang_omni.proto.session import (
     SESSION_METADATA_KEY,
     SessionIdentity,
     SessionOperation,
     TimedChunk,
 )
+from sglang_omni.proto.streams import CONTROL, SESSION_CONTROL, YIELD_OUTPUT
 from sglang_omni.scheduling import omni_scheduler as omni_scheduler_module
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -268,6 +280,44 @@ def test_stage_process_accepts_iterable_dynamic_wait_sources() -> None:
 
     assert merged is not None
     assert merged.data["merged_sources"] == ["preprocess", "thinker"]
+
+
+@pytest.mark.parametrize("role", ["single", "follower"])
+def test_idle_stage_releases_processed_payloads(
+    role: Literal["single", "follower"]
+) -> None:
+    """The stage held the last request and result while waiting for more work."""
+
+    async def run() -> None:
+        control_plane = RecordingStageControlPlane()
+        scheduler = FakeScheduler()
+        stage = make_stage(role=role, scheduler=scheduler, control_plane=control_plane)
+        running = asyncio.create_task(stage.run())
+        try:
+            payload = make_stage_payload()
+            request_reference = weakref.ref(payload)
+            message_type = TPWorkMessage if role == "follower" else SubmitMessage
+            control_plane.inbox.put_nowait(message_type("req-1", payload))
+            received = await asyncio.to_thread(scheduler.inbox.get, timeout=2)
+            assert received.data is payload
+            del received, payload
+
+            result = make_result_message()
+            result_released = threading.Event()
+            weakref.finalize(result.data, result_released.set)
+            scheduler.outbox.put(result)
+            del result
+            assert await asyncio.to_thread(result_released.wait, 2)
+            assert request_reference() is None
+            assert [message.result for message in control_plane.completions] == (
+                [] if role == "follower" else [{"result": "ok"}]
+            )
+            assert not running.done()
+        finally:
+            control_plane.inbox.put_nowait(ShutdownMessage())
+            await asyncio.wait_for(running, timeout=2)
+
+    asyncio.run(run())
 
 
 def test_stage_run_raises_when_scheduler_thread_crashes() -> None:
@@ -659,6 +709,89 @@ def test_relay_payload_and_cross_gpu_stream_contracts() -> None:
         stream_ref = DataRef.from_dict(msg.data_ref)
         assert stream_ref.metadata["token_id"] == 1
         assert [ref.path for ref in stream_ref.metadata_tensors] == ["hidden"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_audio_messages_survive_queued_sends(monkeypatch, stream: bool) -> None:
+    async def run() -> None:
+        context = zmq.asyncio.Context()
+        monkeypatch.setattr(ControlPlaneContext, "context", context)
+        receiver = PullSocket("inproc://audio")
+        sender = PushSocket(receiver.endpoint)
+        await receiver.start()
+        await sender.connect()
+        accepted = Mock()
+        sizes = (zmq.COPY_THRESHOLD - 1, zmq.COPY_THRESHOLD, 2**20, 2, 2**21)
+        try:
+            for index, size in enumerate(sizes):
+                audio = bytes([index]) * size
+                payload = {"audio_data": memoryview(audio) if index % 2 else audio}
+                if stream:
+                    message = StreamMessage(
+                        request_id=str(index), from_stage="vocoder", chunk=payload
+                    )
+                else:
+                    message = CompleteMessage(
+                        request_id=str(index),
+                        from_stage="vocoder",
+                        success=True,
+                        result=payload,
+                    )
+                await sender.send(message, on_submitted=accepted)
+            assert accepted.call_count == len(sizes)
+            for index, size in enumerate(sizes):
+                if index == 0:
+                    received = await asyncio.wait_for(receiver.recv(), timeout=2)
+                else:
+                    received = await receiver.recv_nowait()
+                assert received.request_id == str(index)
+                expected = {"audio_data": bytes([index]) * size}
+                if stream:
+                    assert isinstance(received, StreamMessage)
+                    assert received.chunk == expected
+                else:
+                    assert isinstance(received, CompleteMessage)
+                    assert received.result == expected
+            assert await receiver.recv_nowait() is None
+        finally:
+            sender.close()
+            receiver.close()
+            context.destroy(linger=0)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_audio_send_cancellation_reports_transport_acceptance(accepted) -> None:
+    async def run() -> None:
+        message = CompleteMessage(
+            request_id="audio",
+            from_stage="vocoder",
+            success=True,
+            result={"audio_data": bytes(zmq.COPY_THRESHOLD)},
+        )
+        raw = asyncio.get_running_loop().create_future()
+        sender = PushSocket("unused")
+        sender.socket = Mock()
+        sender.socket.send_multipart.return_value = raw
+        submitted = Mock()
+        pending = asyncio.create_task(sender.send(message, on_submitted=submitted))
+        await asyncio.sleep(0)
+        sender.socket.send_multipart.assert_called_once()
+        header, audio = sender.socket.send_multipart.call_args.args[0]
+        assert deserialize_message(header).result == {"audio_data": None}
+        assert audio is message.result["audio_data"]
+        assert sender.socket.send_multipart.call_args.kwargs == {"copy": False}
+        if accepted:
+            raw.set_result(None)
+        else:
+            pass
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert submitted.call_count == int(accepted)
 
     asyncio.run(run())
 
@@ -1320,6 +1453,7 @@ def test_stage_sends_same_process_stream_chunk_as_local_object(monkeypatch) -> N
             "stage": "talker",
             "event_name": "stage_stream_chunk_received",
             "metadata": {"from_stage": "thinker", "chunk_id": 0},
+            "sampling_session_identity": None,
         }
     ]
 
@@ -2054,6 +2188,42 @@ def test_a_session_append_reaches_the_next_owner_before_the_stream() -> None:
             "vocoder",
         ]
         assert control_plane.sent_to_stage[1][2].is_done
+
+    asyncio.run(run())
+
+
+def test_invalid_reply_admission_does_not_preempt_requests() -> None:
+    async def run() -> None:
+        control_plane = RecordingStageControlPlane()
+        scheduler = FakeScheduler()
+        stage = make_stage(
+            name="tts",
+            scheduler=scheduler,
+            control_plane=control_plane,
+        )
+        operation = SessionOperation(
+            "reply_admission",
+            SessionIdentity("graph:tts"),
+            ("tts",),
+            TimedChunk(
+                CONTROL,
+                0,
+                0,
+                0,
+                {"type": YIELD_OUTPUT},
+                SESSION_CONTROL,
+                turn=1,
+            ),
+            preempted_request_ids=("append-1",),
+        )
+        payload = make_stage_payload(request_id="admission-1")
+        payload.request.metadata[SESSION_METADATA_KEY] = operation.to_dict()
+
+        await stage.execute(payload)
+
+        assert scheduler.aborted == []
+        assert control_plane.completions[0].success is False
+        assert "invalid reply admission" in control_plane.completions[0].error
 
     asyncio.run(run())
 

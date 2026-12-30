@@ -20,6 +20,7 @@ from sglang_omni.models.whisper_asr.encoder_service import (
     expected_audio_tokens,
 )
 from sglang_omni.scheduling.pre_lm_encoder import QueueEntry, QueueSignal
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 
 HIDDEN_SIZE = 8
 TOKENS = 4
@@ -306,7 +307,9 @@ def test_encode_item_attaches_and_clears_feature() -> None:
 
 def test_encode_item_hits_cache_on_second_call() -> None:
     model = StubModel()
-    service = make_service(model)
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        service = make_service(model, cache_max_entries=1)
     first = make_item(fingerprint="same", fill=2.0)
     second = make_item(fingerprint="same", fill=9.0)
     service.encode_item(first)
@@ -314,6 +317,17 @@ def test_encode_item_hits_cache_on_second_call() -> None:
     assert model.encode_calls == 1
     assert service.stats()["hits"] == 1
     assert torch.equal(first.precomputed_embeddings, second.precomputed_embeddings)
+
+    service.encode_item(make_item(fingerprint="other"))
+    (counters,) = registry.cache_stats().values()
+    assert counters == {
+        "hits": 1,
+        "misses": 2,
+        "merged": 0,
+        "evictions": 1,
+        "entries": 1,
+        "bytes": service.cache.current_bytes,
+    }
 
 
 def test_lookup_cached_embedding_skips_worker() -> None:

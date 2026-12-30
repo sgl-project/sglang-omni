@@ -6,7 +6,48 @@ orphan: true
 
 [Back to the Fish Audio Drama 3 quick start](../fishaudio_drama3.md).
 
-The CUDA server on the [Fish Audio Drama 3](../fishaudio_drama3.md) page is the primary path. This page covers the native Apple Silicon runtime.
+The CUDA server on the [Fish Audio Drama 3](../fishaudio_drama3.md) page is the primary path. This page covers native Intel CPU and the native Apple Silicon runtime.
+
+## Intel CPU
+
+Both checkpoints, `fishaudio/drama-3` and `fishaudio/drama-3-int4`, run on an Intel Xeon CPU with AMX. Follow [Intel CPU installation](../../other_platforms/installation_cpu.md), including its [preload](../../other_platforms/installation_cpu.md#preload), then add the codec dependencies. The override keeps the installed `protobuf`, which `descript-audiotools` would otherwise replace with 3.19.6:
+
+```bash
+echo "protobuf" > /tmp/dac-overrides.txt
+uv pip install --overrides /tmp/dac-overrides.txt \
+  "descript-audiotools==0.7.2" \
+  "descript-audio-codec==1.0.0" \
+  hydra-core
+```
+
+Start the server with the CPU engine:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path fishaudio/drama-3 \
+  --port 8000
+```
+
+For the int4 weights, change the model path to `fishaudio/drama-3-int4`. The requests on the [main page](../fishaudio_drama3.md#synthesizing-speech) work unchanged. Plain synthesis, voice cloning, point tags and PCM streaming were checked with speech in English; the output is a mono 44.1 kHz WAV or raw PCM, as on CUDA.
+
+The backbone decodes eagerly in bf16 on the `intel_amx` attention backend. FP8 experts run on SGLang's AMX FP8 kernel. Int4 weights run on its AMX int4 kernels, which also quantize the activations to 8 bits, where GPTQ-Marlin keeps them in bf16. The codec runs in fp32. CUDA graphs, Triton sampling, fused tower layers and incremental streaming decode do not apply.
+
+**Scenes with several characters.** The server accepts only speaker 0 in one request on every platform ([#3379](https://github.com/sgl-project/sglang-omni/issues/3379)). Send one request per turn with that character's reference and join the clips. In a six-turn scene with two voices, every turn on both checkpoints was closer to its own reference voice than to the other one.
+
+**Memory.** The KV pool is capped at `max_running_requests` × `context_length`, 262,144 tokens by default, instead of being sized from free host RAM. `--tts_engine.engine.max_total_tokens` replaces the cap.
+
+**Threads.** The engine process runs three OpenMP teams. With libgomp, a process whose teams total more threads than its NUMA node has cores generates about ten times slower, so the server sets `OMP_NUM_THREADS` to a third of the node's cores, at most 32. Keep to that limit when you set `OMP_NUM_THREADS` or `SGLANG_CPU_OMP_THREADS_BIND` yourself.
+
+Measured on an Intel Xeon 6980P (128 cores per NUMA node) with PyTorch 2.14.0+cpu and SGLang 1.0.0, one request at a time on a host shared with other jobs:
+
+| Metric | `drama-3` (FP8) | `drama-3-int4` |
+|---|---:|---:|
+| Server ready, weights in the page cache | 44-48 s | 108-119 s |
+| RTF, non-streaming | 1.8-1.9 | 1.8-2.1 |
+| Time to first audio, streaming | 0.6 s | 0.6 s |
+| Peak resident memory of the engine process | 55 GiB | 38 GiB |
+
+Generation runs at about half of real-time speed. Four concurrent requests on FP8 finished 14 s of audio in 12 s.
 
 ## Apple Silicon: native MLX
 
@@ -51,6 +92,8 @@ The server reads the request fields the CUDA server reads and refuses the same u
 | Streaming | `"stream": true` with `"response_format": "pcm"` | The same, with audio every 7 frames (0.33 s) |
 
 `fishaudio_drama3_synthesize` runs one request from the command line and prints its timings; with `--codes-output` it also writes the first chunk's prompt ids and every frame's codes, for parity checks. Parity with mlx-audio and the measured speed of both checkpoints are in [Benchmarks](benchmarks.md#native-mlx-parity-and-performance).
+
+The DAC codec's encoding weights (about 0.8 GB resident) are loaded only to encode a voice that is not among the last four, once for all of its references, and freed after them, so a server that clones no new voice does not hold them; the seeded golden outputs, cloned voices included, are unchanged.
 
 ### Optional native expert offload
 

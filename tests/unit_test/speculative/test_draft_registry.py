@@ -20,6 +20,7 @@ from sglang_omni.cli.config import config_app
 from sglang_omni.cli.serve import apply_default_draft_engine_overrides
 from sglang_omni.config.manager import ConfigManager, normalize_flag_key
 from sglang_omni.config.schema import EngineArgs
+from sglang_omni.models.minicpm_o.config import MiniCPMOPipelineConfig
 from sglang_omni.models.nemotron_transcribe.config import (
     NemotronTranscribePipelineConfig,
 )
@@ -149,8 +150,17 @@ def test_registry_pins_each_draft_and_turns_on_at_most_one_per_stage() -> None:
     for draft in DRAFT_REGISTRY:
         assert re.fullmatch(r"[0-9a-f]{40}", draft.draft_model_revision), draft
         assert all(key.startswith("speculative_") for key in draft.engine_settings)
-    draft_repos = Counter(draft.draft_model_path for draft in DRAFT_REGISTRY)
+    # EngineArgs.overrides looks the revision up by draft path, so targets that share a draft share its revision.
+    pinned_revisions = {
+        (draft.draft_model_path, draft.draft_model_revision) for draft in DRAFT_REGISTRY
+    }
+    draft_repos = Counter(draft_path for draft_path, _ in pinned_revisions)
     assert all(count == 1 for count in draft_repos.values()), draft_repos
+    targets = Counter(
+        (draft.model_path, draft.stage, draft.draft_model_path)
+        for draft in DRAFT_REGISTRY
+    )
+    assert all(count == 1 for count in targets.values()), targets
     default_on = Counter(
         (draft.model_path, draft.stage)
         for draft in DRAFT_REGISTRY
@@ -170,6 +180,29 @@ def test_only_a_licensed_draft_is_on_by_default() -> None:
         assert draft.license is not None or not (
             draft.is_default_on or draft.is_default_on_xpu
         ), draft
+
+
+def test_minicpm_o_5_5_thinker_draft_is_pinned_and_off_by_default() -> None:
+    (draft,) = [
+        draft for draft in DRAFT_REGISTRY if draft.model_path == "openbmb/MiniCPM-o-5_5"
+    ]
+    assert draft.stage == "thinker"
+    assert draft.algorithm == "DSPARK"
+    assert draft.draft_model_path == "openbmb/MiniCPM-o-5_5-VL-only-DSpark"
+    assert draft.draft_model_revision == "efff87e91521f08351929323db606f89cfd15f85"
+    assert draft.license == "apache-2.0"
+    assert not draft.is_default_on
+    assert not draft.is_default_on_xpu
+
+
+def test_minicpm_o_5_5_serves_no_draft_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    launched = apply_default_draft_engine_overrides(
+        MiniCPMOPipelineConfig(model_path="openbmb/MiniCPM-o-5_5")
+    )
+    assert engine_draft_keys(launched.stage_named("thinker").engine) == {}
 
 
 def test_every_draft_flag_in_the_docs_names_one_stage_engine_key() -> None:

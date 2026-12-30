@@ -28,6 +28,18 @@ MARKER="${INKLING_VENV}/.sglang-commit"
 install() {
   if [[ -f "${MARKER}" && "$(cat "${MARKER}")" == "${SGLANG_COMMIT}" ]]; then
     echo "Inkling venv at ${INKLING_VENV} already has SGLang ${SGLANG_COMMIT}"
+
+    if PYTHONPATH="${REPO_ROOT}" FLASHINFER_DISABLE_JIT=1 "${INKLING_PYTHON}" - <<'PY'
+import sglang  # noqa: F401
+
+from flashinfer.sampling import get_sampling_module
+
+get_sampling_module()
+PY
+    then
+      echo "Compatible FlashInfer sampling AOT is already available"
+      return 0
+    fi
   else
     rm -rf "${INKLING_VENV}"
     echo "Building the Inkling venv at ${INKLING_VENV} with SGLang ${SGLANG_COMMIT}"
@@ -74,6 +86,8 @@ PY
 
   # Load DSpark's sampling module here so any JIT fallback runs during installation.
   PYTHONPATH="${REPO_ROOT}" "${INKLING_PYTHON}" - <<'PY'
+import sglang  # noqa: F401
+
 from flashinfer.sampling import get_sampling_module
 
 get_sampling_module()

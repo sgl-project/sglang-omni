@@ -21,10 +21,11 @@ import pytest
 import soundfile as sf
 import torch
 
+import sglang_omni.platforms as platforms
 from sglang_omni.client.client import build_params
 from sglang_omni.config import FactoryArgs, StageConfig
 from sglang_omni.config.placement import build_stage_placement_plan
-from sglang_omni.models.minicpm_o import stages
+from sglang_omni.models.minicpm_o import native_stages, stages
 from sglang_omni.models.minicpm_o.components import code2wav
 from sglang_omni.models.minicpm_o.components.code2wav import (
     SAMPLES_PER_CODEC_TOKEN,
@@ -46,7 +47,11 @@ from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     SpeakerPrompt,
     SpeakerReferenceFeatures,
 )
-from sglang_omni.models.minicpm_o.config import MiniCPMOSpeechPipelineConfig
+from sglang_omni.models.minicpm_o.components.tts_runtime import MiniCPMOVocoderRuntime
+from sglang_omni.models.minicpm_o.config import (
+    CODE2WAV_DECODE_STREAM_PRIORITY,
+    MiniCPMOSpeechPipelineConfig,
+)
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.routing import (
     code2wav_reference_audio,
@@ -55,9 +60,13 @@ from sglang_omni.models.minicpm_o.routing import (
 )
 from sglang_omni.models.minicpm_o.stages import vocode_code2wav_payloads
 from sglang_omni.pipeline.stage.input import AggregatedInput
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 from sglang_omni.serve.openai_api import (
     ChatCompletionRequest,
     build_chat_generate_request,
@@ -188,6 +197,11 @@ def install_offline_cuda_streams(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(torch.cuda, "current_stream", current_offline_cuda_stream)
 
 
+class UnwarmedVocoderRuntime(MiniCPMOVocoderRuntime):
+    def warm_up(self, reference_audio: bytes, *, chunk_graph_max_streams: int) -> None:
+        pass
+
+
 def capture_flow_compile(
     monkeypatch: pytest.MonkeyPatch,
 ) -> list[dict[str, bool | dict[str, bool]]]:
@@ -287,6 +301,43 @@ def build_code2wav_model(
     yield build
     for model in built_models:
         model.close_reference_pool()
+
+
+def test_resolve_token2wav_assets_accepts_the_causal_vocoder_bundle(
+    tmp_path: Path,
+) -> None:
+    assets = tmp_path / "assets"
+    causal_directory = assets / "token2wav_causal_vocoder"
+    causal_directory.mkdir(parents=True)
+    (causal_directory / "hift_original.pt").write_bytes(b"non-causal")
+    assert code2wav.resolve_token2wav_assets(str(tmp_path)) == (
+        str(causal_directory),
+        "hift_original.pt",
+    )
+    default_directory = assets / "token2wav"
+    default_directory.mkdir()
+    assert code2wav.resolve_token2wav_assets(str(tmp_path)) == (
+        str(default_directory),
+        "hift.pt",
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(FileNotFoundError, match="token2wav assets"):
+        code2wav.resolve_token2wav_assets(str(empty))
+
+
+def test_default_reference_audio_prefers_the_legacy_voice(
+    tmp_path: Path,
+) -> None:
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    assert code2wav.default_reference_audio(str(tmp_path)) is None
+    english_voice = assets / "ref_audio_en.wav"
+    english_voice.write_bytes(b"voice")
+    assert code2wav.default_reference_audio(str(tmp_path)) == str(english_voice)
+    legacy_voice = assets / "HT_ref_audio.wav"
+    legacy_voice.write_bytes(b"voice")
+    assert code2wav.default_reference_audio(str(tmp_path)) == str(legacy_voice)
 
 
 def test_native_vocoder_import_does_not_require_legacy_packages() -> None:
@@ -969,6 +1020,46 @@ def test_vocode_prepares_and_decodes_on_its_private_stream(
     assert torch.cpu.current_stream() == caller_stream
 
 
+@pytest.mark.parametrize(
+    ("platform", "stream_priority"),
+    [
+        (XPUOmniPlatform(), 0),
+        (CUDAOmniPlatform(), CODE2WAV_DECODE_STREAM_PRIORITY),
+    ],
+    ids=["xpu", "cuda"],
+)
+def test_duplex_speech_decode_stream_uses_the_platform_priority(
+    platform: OmniPlatform,
+    stream_priority: int,
+    tmp_path: Path,
+    fake_token2wav: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A priority -1 decode stream crashed the duplex speech stage on the first XPU card."""
+    reference_audio_path = tmp_path / "reference.wav"
+    reference_audio_path.write_bytes(DEFAULT_REFERENCE_AUDIO)
+    device_module = torch.get_device_module(platform.device_type)
+    fake_token2wav.device = torch.device(platform.device_type, 0)
+    monkeypatch.setattr(platforms, "current_platform", platform)
+    monkeypatch.setattr(code2wav, "current_platform", platform)
+    monkeypatch.setattr(device_module, "Stream", OfflineCudaStream)
+    monkeypatch.setattr(device_module, "current_stream", current_offline_cuda_stream)
+    monkeypatch.setattr(device_module, "device", lambda device: nullcontext())
+    monkeypatch.setattr(native_stages, "MiniCPMOVocoderRuntime", UnwarmedVocoderRuntime)
+
+    scheduler = native_stages.create_speech_scheduler(
+        str(tmp_path),
+        gpu_id=0,
+        reference_audio=str(reference_audio_path),
+        batch_sessions=False,
+    )
+    codec = scheduler.session_hooks.runtime.code2wav
+    try:
+        assert codec.decode_stream.priority == stream_priority
+    finally:
+        codec.close_reference_pool()
+
+
 def test_code2wav_executor_uses_the_stage_batch_window(
     build_code2wav_model: Code2WavBuilder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1347,6 +1438,39 @@ def test_prefetched_reference_serves_its_batch_without_second_preparation(
     fake_token2wav.prepare_prompt.assert_called_once()
 
 
+def test_flush_refuses_reserved_speaker_prompts_then_clears_them_after_release(
+    build_code2wav_model: Code2WavBuilder, fake_token2wav: MagicMock
+) -> None:
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        model = build_code2wav_model(reference_workers=1)
+    model.prefetch_reference("req-a", b"a")
+    drain_reference_worker(model)
+
+    (counters,) = registry.cache_stats().values()
+    assert counters == {
+        "hits": None,
+        "misses": None,
+        "merged": None,
+        "evictions": None,
+        "entries": 1,
+        "bytes": None,
+    }
+    expected_ids = list(registry.cache_stats())
+    assert expected_ids == ["prompt_cache:1"]
+    assert registry.busy_cache_ids() == expected_ids
+    assert registry.clear() == ([], expected_ids)
+    model.prepare_references([b"a"])
+    fake_token2wav.prepare_prompt.assert_called_once()
+
+    model.release_reference("req-a")
+    assert registry.busy_cache_ids() == []
+    assert registry.clear() == (expected_ids, [])
+    assert tuple(registry.cache_stats().values()) == ({**counters, "entries": 0},)
+    model.prepare_references([b"a"])
+    assert fake_token2wav.prepare_prompt.call_count == 2
+
+
 def test_queued_references_survive_cache_overflow(
     build_code2wav_model: Code2WavBuilder, fake_token2wav: MagicMock
 ) -> None:
@@ -1652,6 +1776,9 @@ def test_a_reference_the_stage_cannot_encode_fails_in_the_stage(
 
     monkeypatch.setattr(stages, "SpeakerReferenceEncoder", MagicMock())
     monkeypatch.setattr(stages, "resolve_model_path", lambda path: path)
+    monkeypatch.setattr(
+        stages, "resolve_token2wav_assets", lambda _path: ("unused", "hift.pt")
+    )
     monkeypatch.setattr(stages, "ReferenceEncodeService", RejectingService)
     factory = speech_stage("reference").factory
     scheduler = stages.create_reference_executor(

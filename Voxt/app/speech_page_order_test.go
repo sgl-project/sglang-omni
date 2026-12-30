@@ -16,8 +16,12 @@ func TestSpeechModelsPageOrder(t *testing.T) {
 	a.navigate(modelsPath)
 	frames(tt)
 	texts := tt.Texts()
-	local, dictation, online := slices.Index(texts, "On this Mac"), slices.Index(texts, "System dictation"), slices.Index(texts, "Online services")
+	local, dictation := slices.Index(texts, "Speech models"), slices.Index(texts, "System dictation")
+	online := slices.Index(texts[dictation+1:], "Online services")
+	if online >= 0 {
+		online += dictation + 1
+	}
 	if local < 0 || dictation < 0 || online < 0 || !(local < dictation && dictation < online) {
-		t.Fatalf("On this Mac %d, System dictation %d, Online services %d: %q", local, dictation, online, texts)
+		t.Fatalf("Speech models %d, System dictation %d, Online services %d: %q", local, dictation, online, texts)
 	}
 }

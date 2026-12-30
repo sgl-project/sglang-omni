@@ -74,8 +74,9 @@ esac
 mkdir -p "$FAKE_SWIFT_PRODUCTS"
 version="$(sed -n 's/^  "version": *"\([^"]*\)".*/\1/p' ../mygo.json)"
 printf '<key>CFBundleShortVersionString</key>\n<string>%s</string>\n' "$version" > "$FAKE_SWIFT_PRODUCTS/voxtnew-helper"
+echo ane > "$FAKE_SWIFT_PRODUCTS/voxtnew-ane"
 `,
-				"codesign": "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FAKE_CODESIGN_LOG\"\n",
+				"codesign": "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$FAKE_CODESIGN_LOG\"\n",
 			}
 			for name, script := range fakes {
 				if err := os.WriteFile(filepath.Join(fakeBinDir, name), []byte(script), 0o755); err != nil {
@@ -83,9 +84,8 @@ printf '<key>CFBundleShortVersionString</key>\n<string>%s</string>\n' "$version"
 				}
 			}
 			outDir := filepath.Join(root, "staged")
-			command := exec.Command("bash", filepath.Join(root, "scripts/build-helper.sh"), "--out", outDir)
-			command.Env = append(os.Environ(),
-				"PATH="+fakeBinDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			command := shellWithFakeBin("bash", fakeBinDir, filepath.Join(root, "scripts/build-helper.sh"), "--out", outDir)
+			command.Env = append(command.Env,
 				"FAKE_SWIFT_PRODUCTS="+productDir,
 				"FAKE_CODESIGN_LOG="+codesignLogPath,
 				"FAKE_SWIFT_LOG="+swiftLogPath)
@@ -111,8 +111,18 @@ printf '<key>CFBundleShortVersionString</key>\n<string>%s</string>\n' "$version"
 			if err != nil {
 				t.Fatalf("codesign did not run: %v\n%s", err, output)
 			}
-			if !strings.Contains(string(codesignLog), filepath.Join(outDir, "voxtnew-helper")) {
-				t.Fatalf("codesign ran on something else:\n%s", codesignLog)
+			stagedDirOut, err := exec.Command("bash", "-c", "cd \"$1\" && pwd", "bash", outDir).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stagedDir := strings.TrimSpace(string(stagedDirOut))
+			for _, name := range []string{"voxtnew-helper", "voxtnew-ane"} {
+				if !strings.Contains(string(codesignLog), stagedDir+"/"+name) {
+					t.Fatalf("codesign did not sign the staged %s:\n%s", name, codesignLog)
+				}
+			}
+			if ane, err := os.ReadFile(filepath.Join(outDir, "voxtnew-ane")); err != nil || string(ane) != "ane\n" {
+				t.Fatalf("voxtnew-ane not staged from %s: %q %v", testCase.productDir, ane, err)
 			}
 			swiftLog, err := os.ReadFile(swiftLogPath)
 			if err != nil {

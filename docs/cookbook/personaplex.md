@@ -2,7 +2,7 @@
 
 [nvidia/personaplex-7b-v1](https://huggingface.co/nvidia/personaplex-7b-v1) is a 7B full-duplex speech-to-speech model built on [Moshi](https://arxiv.org/abs/2410.00037): every 80 ms it reads one text token and 16 [Mimi](https://huggingface.co/kyutai/mimi) codes (8 for what it says, 8 for what it hears) and writes the next frame. A voice prompt and a `<system>` role prompt set the persona, and the model decides for itself when to speak; there is no VAD.
 
-SGLang-Omni serves it two ways: an **offline** pipeline (one recording of the caller's side in, the agent's reply as text and 24 kHz audio of the same length out) and a **session** variant that holds live full-duplex sessions over `/v1/realtime` ([#1909](https://github.com/sgl-project/sglang-omni/issues/1909)).
+SGLang-Omni serves it two ways: an **offline** pipeline (one recording of the caller's side in, the agent's reply as text and 24 kHz audio of the same length out) and a **session** variant that holds live full-duplex sessions over `/v1/realtime` (see [Full duplex](#full-duplex)).
 
 ## Prerequisites
 
@@ -14,11 +14,41 @@ hf download nvidia/personaplex-7b-v1
 
 It ships the 7B weights, the Mimi codec, the SentencePiece text model and `voices.tgz`, which is unpacked into `voices/` next to the checkpoint on first use, or into the temp directory when that folder cannot be written. Recorded voice prompts (`--voice some.wav`) also need `pip install pyloudnorm`; the packaged `.pt` voices do not.
 
-Everything runs on one GPU. On an H200 the LM engine reserves `mem_fraction_static=0.3` and the two Mimi instances stay under 1 GB each. This value is a fraction of total device memory, so a smaller-memory device can need a higher fraction to fit the model weights.
+On a GPU, everything runs on one device. On an H200 the LM engine reserves `mem_fraction_static=0.3` and the two Mimi instances stay under 1 GB each. This value is a fraction of total device memory, so a smaller-memory device can need a higher fraction to fit the model weights. On CPU, the LM has no default memory fraction; see [Intel CPU](#intel-cpu).
 
 The Mimi encoder stage loads only its encoding path, and Code2Wav loads only its
 decoding path. Both retain the codebooks and quantizer projections their path
 needs, reducing the combined FP32 codec weights and buffers by about 302 MiB.
+
+<span id="serving-over-http"></span>
+
+## Server configuration
+
+The default pipeline answers one recording per request on `POST /generate` and `POST /v1/chat/completions`:
+
+```bash
+python -m sglang_omni.cli serve --model-path nvidia/personaplex-7b-v1 --port 8000
+```
+
+Run the following check in another terminal. Wait for HTTP 200, which means the server reports ready. Send the request below to check inference.
+
+```bash
+curl -fS http://localhost:8000/health
+```
+
+Send the recording as the `prompt` of `POST /generate` (a path, URL or `data:` URI, with `"return_logprob": false`), or as the single entry of `audios` in `POST /v1/chat/completions` with `"modalities": ["text", "audio"]`; the reply audio comes back base64-encoded as WAV. Options with no request field of their own go under `stage_params`: `voice` and `text_prompt` under `preprocessing`, `audio_temperature`, `audio_top_k` and `seed` under `lm`.
+
+```bash
+curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model": "nvidia/personaplex-7b-v1",
+  "messages": [{"role": "user", "content": ""}],
+  "audios": ["/path/to/caller.wav"],
+  "modalities": ["text", "audio"],
+  "stage_params": {"preprocessing": {"voice": "NATM1"}, "lm": {"audio_temperature": 0.8}}
+}'
+```
+
+For live conversations, use the `session` variant in [Full duplex](#full-duplex).
 
 ## Running the offline example
 
@@ -38,31 +68,56 @@ Five stages run under `MultiProcessPipelineRunner` (preprocessing, Mimi encode, 
 - Prompt plus reply must fit the LM context, 8192 positions by default (about 10.8 minutes); a longer recording is rejected with the limit in the message and needs `--lm.engine.context_length`.
 - The reply text is the model's inner monologue with the frame markers (`PAD`, `EPAD`, `BOS`, `EOS`) removed.
 
-For Intel GPUs, follow the [PersonaPlex XPU recipe](../other_platforms/installation_xpu.md#personaplex-speech-to-speech-single-xpu).
+For Intel GPUs, follow the [PersonaPlex XPU recipe](../other_platforms/installation_xpu.md#personaplex-speech-to-speech-single-xpu). For Intel CPUs, see [Intel CPU](#intel-cpu).
 
-## Serving over HTTP
+<span id="native-full-duplex-ability"></span>
+
+## Full duplex
+
+The `session` variant holds live full-duplex voice sessions on `/v1/realtime`. It is for live sessions only: send recordings over `POST /generate` and `POST /v1/chat/completions` to the default pipeline in [Server configuration](#server-configuration). It refuses to start without `--enable-realtime`. Its launch command, settings and protocol are in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-personaplex). A session can choose only a packaged voice; see [Known limitations](#known-limitations).
+
+## Kyutai Moshi
+
+The ungated [Kyutai Moshi](moshi.md) base checkpoints (`kyutai/moshiko-pytorch-bf16` and `kyutai/moshika-pytorch-bf16`) are detected automatically and served on the same `session` and offline pipelines without a voice or role prompt. See the [Moshi Cookbook](moshi.md) for commands and framing differences.
+
+## Intel CPU
+
+PersonaPlex and Moshi run on Intel Xeon CPUs with AMX, and refuse to start without it. Install `sglang-omni` as in the [Intel CPU installation guide](../other_platforms/installation_cpu.md); no extra packages are needed. A manual install also needs the [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload).
+
+Serve recordings over HTTP, with the requests of [Server configuration](#server-configuration):
 
 ```bash
-python -m sglang_omni.cli serve --model-path nvidia/personaplex-7b-v1 --port 8000
+SGLANG_USE_CPU_ENGINE=1 python -m sglang_omni.cli serve \
+  --model-path nvidia/personaplex-7b-v1 --port 8000
 ```
 
-Send the recording as the `prompt` of `POST /generate` (a path, URL or `data:` URI, with `"return_logprob": false`), or as the single entry of `audios` in `POST /v1/chat/completions` with `"modalities": ["text", "audio"]`; the reply audio comes back base64-encoded as WAV. Options with no request field of their own go under `stage_params`: `voice` and `text_prompt` under `preprocessing`, `audio_temperature`, `audio_top_k` and `seed` under `lm`.
+Or hold a live conversation, with the protocol of the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-personaplex):
 
 ```bash
-curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{
-  "model": "nvidia/personaplex-7b-v1",
-  "messages": [{"role": "user", "content": ""}],
-  "audios": ["/path/to/caller.wav"],
-  "modalities": ["text", "audio"],
-  "stage_params": {"preprocessing": {"voice": "NATM1"}, "lm": {"audio_temperature": 0.8}}
-}'
+SGLANG_USE_CPU_ENGINE=1 python -m sglang_omni.cli serve \
+  --model-path nvidia/personaplex-7b-v1 --variant session \
+  --enable-realtime --port 8000
 ```
 
-## Native Full-Duplex Ability
+The LM and the Depformer run in bf16 and Mimi in fp32, without graphs. For live conversations the LM's backbone runs in INT8, converted from the checkpoint at startup, and each stage works on its own 80 ms unit at the same time as the others. `--lm.engine.quantization unquant` restores bf16 there, and `--lm.engine.quantization w8a8_int8` selects INT8 for recordings.
 
-PersonaPlex also serves live full-duplex voice sessions on `/v1/realtime` with its `session` variant. Launching, settings and the protocol are in [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-personaplex).
+Tested with `kyutai/moshiko-pytorch-bf16`, which has the same architecture; the PersonaPlex weights themselves have not been run on CPU yet. On one otherwise idle socket of an Intel Xeon 6980P (128 cores) with PyTorch 2.14.0+cpu and SGLang 1.0.0:
+
+| Metric | bf16 | INT8 |
+|---|---:|---:|
+| Recording of 10 to 22 s, time per second of reply | 1.0-1.3 s | 0.7-0.8 s |
+| Live conversation, time per 80 ms unit | 91 ms | 63 ms |
+| Resident memory, live conversation server | 25 GiB | 19 GiB |
+
+With INT8 one conversation keeps up on that socket: over a 4.5 minute call its speech stayed about 120 ms behind the input, 180 ms at most, using about 95 cores. It does not keep up with two conversations at once (1.6 times as long as the audio), with 48 cores (1.3 times), or when other jobs use the same cores. The first conversation after startup starts up to 2 s behind and catches up.
+
+INT8 can word a reply differently: given the same history, it picked the same most likely text token as bf16 on all of 150 frames, and a different most likely audio code in 17 of 1200.
+
+The KV pool holds `max_running_requests` contexts of `context_length` positions, 0.5 GiB per 1024 positions, instead of a share of host memory. `--lm.engine.max_total_tokens` or `--lm.engine.kv_cache_bytes` overrides it. Each model stage takes a quarter of a NUMA node's cores as OpenMP threads, at most 32; `--lm.env.OMP_NUM_THREADS`, or the same flag for `mimi_encode` or `code2wav`, changes it.
 
 ## Request parameters
+
+These parameters apply to recordings, offline or over HTTP. For `/v1/realtime` sessions, see [Full duplex](#full-duplex).
 
 | Parameter | Effect |
 |---|---|
@@ -113,6 +168,7 @@ These results cover offline requests, not full-duplex sessions. FP8 KV was teste
 - Streaming Mimi decode follows `--code2wav.factory.chunk_ramp_frames` (default `[1, 4]`: the first frame alone, then four at a time; a finished stream flushes its shorter remainder). Ready requests whose chunks share a width decode in one batched step of up to `max_batch_size` (default 8), each at its own decode position. `num_decode_slots` resident decode states default to the LM's effective `max_running_requests`, and a smaller explicit value is rejected; a stream that finds every slot taken while another stream's tail drains waits for the next free slot, so sustained overload is not bounded by this queue.
 - The temporal attention window follows the streaming ring, including the masked oldest slot once its 3000-position cache fills. Boundary tests check this rule; they do not measure long-input audio quality.
 - Radix caching stays off: the stage refuses `--lm.engine.disable_radix_cache false` at startup. The prompt ids do not identify the voice, so a radix hit could reuse another voice's prompt KV.
+- Over `/v1/realtime`, `sglang.voice` must be one of the packaged voices listed by `/v1/realtime/capabilities`. A custom `.pt` file, a recording or an empty string works only as the deployment `--voice`.
 
 ### CUDA
 
@@ -128,9 +184,18 @@ These results cover offline requests, not full-duplex sessions. FP8 KV was teste
 - On Ascend NPU the backbone graph is off by default; pass `--lm.engine.disable_cuda_graph false` to replay the backbone's NPU graph.
 - On Ascend NPU, the platform enables the same Mimi graph ladder; the capture temporarily disables internal formats so Mimi's convolutions run through [aclnn](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850/API/aolapi/context/ops-math/op_api_list.md).
 
+### Intel XPU
+
+- On Intel XPU the backbone's decode step and all 8 Depformer steps replay XPU graphs, with the same buckets and the same flags to disable them as on CUDA.
+
 ## Tests
 
-`tests/unit_test/personaplex/` runs on CPU without weights: the delayed timeline, chunked Mimi against whole-sequence Mimi, the depformer, checkpoint weight routing, the model-runner hooks, the streaming codec stage, the checkpoint shim, preprocessing and voice unpacking, and request lowering.
+`tests/unit_test/personaplex/` runs on CPU without weights: the delayed timeline, chunked Mimi against whole-sequence Mimi, the depformer, checkpoint weight routing, the model-runner hooks, the streaming codec stage, the checkpoint shim, preprocessing and voice unpacking, and request lowering. The session path is covered mainly by:
+
+- `test_realtime.py` checks what the `/v1/realtime` deployment grants, that a session is one response, and the events a WebSocket session streams.
+- `test_lm_session.py` steps a session unit by unit through the LM session adapter and compares it with the offline request.
+- `test_session_hooks.py` checks the per-session codec state of the stages around the LM, batched decode, and the start-up warm-up.
+- `test_stages.py` checks the session stage route, its per-stage overlap on CPU, synchronous decode, that the stages around the LM hold `max_sessions` conversations while the LM gets `max_sessions + 1` slots, and that fewer LM slots are rejected.
 
 ```bash
 pytest tests/unit_test/personaplex/ -q

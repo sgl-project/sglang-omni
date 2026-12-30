@@ -29,6 +29,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
 )
 from sglang_omni.scheduling.types import (
     DeferredAdmission,
+    DeferredResult,
     RequestDataT,
     StreamOutputBuilder,
 )
@@ -105,8 +106,8 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
 
     Model-specific builders provide checkpoint preprocessing, model setup,
     request/result adapters, validation policy, and any stage-owned resources.
-    Family-specific builders such as :class:`AsrEngineBuilder` and
-    :class:`TtsEngineBuilder` define the lifecycle policy for each modality.
+    Family-specific builders such as AsrEngineBuilder and
+    TtsEngineBuilder define the lifecycle policy for each modality.
     """
 
     model_name: str
@@ -137,7 +138,7 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
         """Prefill graph backends the policy may accept for this model.
 
         The breakable backend stays in the set for every builder because
-        ``build`` refuses it separately with a message naming the contract;
+        build refuses it separately with a message naming the contract;
         the full backend is only valid where the model declares it.
         """
         if self.supports_full_prefill_cuda_graph:
@@ -494,7 +495,7 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
     @abstractmethod
     def make_adapters(self, model: torch.nn.Module) -> tuple[
         Callable[[StagePayload], RequestDataT | DeferredAdmission[RequestDataT]] | None,
-        Callable[[RequestDataT], StagePayload] | None,
+        Callable[[RequestDataT], StagePayload | DeferredResult] | None,
     ]:
         raise NotImplementedError
 
@@ -556,7 +557,7 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
             Callable[[StagePayload], RequestDataT | DeferredAdmission[RequestDataT]]
             | None
         ),
-        result_adapter: Callable[[RequestDataT], StagePayload] | None,
+        result_adapter: Callable[[RequestDataT], StagePayload | DeferredResult] | None,
         extra_scheduler_kwargs: SchedulerExtras[RequestDataT],
     ) -> "OmniScheduler[RequestDataT]":
         from sglang_omni.scheduling import omni_scheduler
@@ -606,8 +607,6 @@ class AsrEngineBuilder(SGLangGenerationEngineBuilder[RequestDataT]):
         model_worker: ModelWorker,
         output_proc: SGLangOutputProcessor,
     ) -> ModelRunner[RequestDataT]:
-        from sglang_omni.model_runner.base import ModelRunner
-
         return ModelRunner(model_worker, output_proc)
 
 
@@ -664,7 +663,7 @@ class TtsEngineBuilder(SGLangGenerationEngineBuilder[RequestDataT]):
             Callable[[StagePayload], RequestDataT | DeferredAdmission[RequestDataT]]
             | None
         ),
-        result_adapter: Callable[[RequestDataT], StagePayload] | None,
+        result_adapter: Callable[[RequestDataT], StagePayload | DeferredResult] | None,
     ) -> "OmniScheduler[RequestDataT]":
         return super().make_scheduler(
             model_worker=model_worker,

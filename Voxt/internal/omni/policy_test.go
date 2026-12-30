@@ -12,7 +12,7 @@ import (
 
 func TestModels(t *testing.T) {
 	asrs := ASRModels()
-	if len(asrs) != 11 || asrs[0].ID != ASRAccurate || asrs[1].ID != ASRFast {
+	if len(asrs) != 12 || asrs[0].ID != ASRAccurate || asrs[1].ID != ASRFast {
 		t.Fatalf("speech models %+v", asrs)
 	}
 	for _, s := range Models() {
@@ -31,13 +31,13 @@ func TestModels(t *testing.T) {
 	if fresh, _ := Lookup(ASRFast); fresh.ASR.MaxTokens != 8192 || fresh.Languages[0] != "zh" {
 		t.Error("Lookup returned the table itself")
 	}
-	if args := strings.Join(again(ASRAccurate).launchArgs(true), " "); args != "--model-kind qwen3_asr --first-decode-ms 100 --decode-interval-ms 1000 --max-segment-seconds 30 --cache-limit-mb 512" {
+	if args := strings.Join(again(ASRAccurate).launchArgs(true, false), " "); args != "--model-kind qwen3_asr --first-decode-ms 100 --decode-interval-ms 1000 --max-segment-seconds 30 --cache-limit-mb 512" {
 		t.Errorf("launch args %q", args)
 	}
-	if args := strings.Join(again(ASRAccurate).launchArgs(false), " "); strings.Contains(args, "--cache-limit-mb") {
+	if args := strings.Join(again(ASRAccurate).launchArgs(false, false), " "); strings.Contains(args, "--cache-limit-mb") {
 		t.Errorf("launch args for an older server %q", args)
 	}
-	if args := strings.Join(again(VADSilero).launchArgs(true), " "); args != "--model-kind silero_vad" {
+	if args := strings.Join(again(VADSilero).launchArgs(true, false), " "); args != "--model-kind silero_vad" {
 		t.Errorf("launch args %q", args)
 	}
 }
@@ -201,6 +201,10 @@ func TestPlainText(t *testing.T) {
 		{"see [1] and [x]", "see [1] and [x]"},
 		{"a 3.5] rating", "a 3.5] rating"},
 		{"no tags", "no tags"},
+		{"[0.00]致使大酋长\n普图阿塔[2.10]", "致使大酋长普图阿塔"},
+		{"[0.00]the same man.\n1.20]Oh, owing", "the same man. Oh, owing"},
+		{"hello there[12.40][S03][12.", "hello there"},
+		{"[0.00]the same man.[2.10][S0\n[61.20][S01]Oh, owing[63.00][", "the same man. Oh, owing"},
 	} {
 		if got := moss.plainText(c.in); got != c.want {
 			t.Errorf("plainText(%q) = %q, want %q", c.in, got, c.want)
@@ -254,6 +258,16 @@ func TestLocate(t *testing.T) {
 	t.Setenv(EnvRuntime, "")
 	if got, err := Locate(exe); err != nil || got != bin {
 		t.Errorf("bundle: %q %v", got, err)
+	}
+	side := filepath.Join(dir, "side", "omni", ServerBinary)
+	if err := os.MkdirAll(filepath.Dir(side), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(side, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Locate(filepath.Join(dir, "side", "VoxtNew")); err != nil || got != side {
+		t.Errorf("beside the executable: %q %v", got, err)
 	}
 	if _, err := Locate(filepath.Join(dir, "elsewhere", "VoxtNew")); err == nil || !strings.Contains(err.Error(), EnvRuntime) {
 		t.Errorf("none: %v", err)

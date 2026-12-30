@@ -196,6 +196,9 @@ class Client:
     ) -> None:
         self.coordinator.set_output_control_sink(session_identity, sink)
 
+    def tentative_barge_in_enabled(self, session_identity: SessionIdentity) -> bool:
+        return self.coordinator.tentative_barge_in_enabled(session_identity)
+
     async def close_session(self, session_identity: SessionIdentity) -> None:
         await self.coordinator.close_session(session_identity)
 
@@ -238,7 +241,7 @@ class Client:
     ) -> CompletionResult:
         """Run a non-streaming completion and return an aggregated result.
 
-        Iterates ``generate()``, accumulates text, concatenates audio chunks,
+        Iterates generate(), accumulates text, concatenates audio chunks,
         and encodes audio to base64.
 
         Raises:
@@ -252,6 +255,7 @@ class Client:
         logprobs_parts: list[list[float | int]] = []
         saw_output_token_logprobs = False
         omni_rollout: dict[str, object] | None = None
+        text_logprobs: list[dict[str, object]] | None = None
         weight_version: str | None = None
         spec_tokens_details: SpecTokensDetailsDict | None = None
         language: str | None = None
@@ -295,6 +299,10 @@ class Client:
                 pass
             if chunk.omni_rollout is not None:
                 omni_rollout = chunk.omni_rollout
+            else:
+                pass
+            if chunk.text_logprobs is not None:
+                text_logprobs = chunk.text_logprobs
             else:
                 pass
             if chunk.weight_version is not None:
@@ -360,6 +368,7 @@ class Client:
                 logprobs_parts if saw_output_token_logprobs else None
             ),
             omni_rollout=omni_rollout,
+            text_logprobs=text_logprobs,
             weight_version=weight_version,
             spec_tokens_details=spec_tokens_details,
             language=language,
@@ -389,7 +398,7 @@ class Client:
         request_id: str,
         audio_format: str = "wav",
     ) -> AsyncIterator[CompletionStreamChunk]:
-        """Iterate ``generate()`` and yield high-level stream chunks.
+        """Iterate generate() and yield high-level stream chunks.
 
         Audio data is base64-encoded before yielding so that callers never
         need to touch numpy / raw bytes.
@@ -502,7 +511,15 @@ class Client:
         last_chunk: GenerateChunk | None = None
         extra_params = dict(request.extra_params)
         extra_params.pop("stream", None)
-        request = replace(request, stream=False, extra_params=extra_params)
+        metadata = dict(request.metadata)
+        metadata["accept_pcm16"] = (
+            response_format.strip().lower() in ("wav", "pcm")
+            and output_sample_rate is None
+            and speed == 1.0
+        )
+        request = replace(
+            request, stream=False, extra_params=extra_params, metadata=metadata
+        )
 
         async for chunk in self.generate(request, request_id=request_id):
             if chunk.audio_data is not None:
@@ -606,12 +623,14 @@ class Client:
         *,
         stages: list[str] | None = None,
         timeout_s: float = 60.0,
+        include_api_process_caches: bool = False,
     ) -> AdminResponse:
         return await self.coordinator.admin(
             action,
             payload,
             stages=stages,
             timeout_s=timeout_s,
+            include_api_process_caches=include_api_process_caches,
         )
 
     async def model_info(
@@ -740,7 +759,12 @@ class Client:
         else:
             pass
         if audio_data is not None:
-            chunk.audio_data = audio_data
+            # note (XXXXRT666): local completions can carry a PCM view. A MessagePack round trip already produces bytes.
+            chunk.audio_data = (
+                audio_data.tobytes()
+                if isinstance(audio_data, memoryview)
+                else audio_data
+            )
             chunk.modality = "audio"
         else:
             pass
@@ -824,7 +848,7 @@ class Client:
             audio_result = None
             image_result = None
             if "decode" in result:
-                for audio_stage in ("code2wav", "talker", "talker_stream"):
+                for audio_stage in ("code2wav", "talker", "talker_stream", "vocoder"):
                     if audio_stage in result:
                         audio_result = result[audio_stage] or {}
                         break
@@ -882,6 +906,7 @@ class Client:
                 chunk.omni_rollout = omni_rollout
             else:
                 pass
+            chunk.text_logprobs = result.get("text_logprobs")
             weight_version = result.get("weight_version")
             if weight_version is not None:
                 chunk.weight_version = weight_version
@@ -1011,12 +1036,23 @@ class Client:
                 chunk.omni_rollout = omni_rollout
             else:
                 pass
+            chunk.text_logprobs = data.get("text_logprobs")
             weight_version = data.get("weight_version")
             if weight_version is not None:
                 chunk.weight_version = weight_version
             else:
                 pass
             chunk.spec_tokens_details = data.get("spec_tokens_details")
+            no_speech_prob = data.get("no_speech_prob")
+            chunk.no_speech_prob = (
+                no_speech_prob if isinstance(no_speech_prob, float) else None
+            )
+            language_probability = data.get("language_probability")
+            chunk.language_probability = (
+                language_probability
+                if isinstance(language_probability, float)
+                else None
+            )
             finish_reason = data.get("finish_reason")
             if finish_reason is not None:
                 chunk.finish_reason = finish_reason

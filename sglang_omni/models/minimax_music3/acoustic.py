@@ -15,15 +15,21 @@ from dataclasses import dataclass, field
 import torch
 from torch import Tensor
 
+from sglang_omni.models.minimax_music3.amx_linear import pack_linear_layers
 from sglang_omni.models.minimax_music3.serial_offload import (
     get_coordinator,
     torch_memory_saver,
 )
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.pipeline_state import build_usage
-from sglang_omni.scheduling.stage_residency import StageResidency
+from sglang_omni.scheduling.stage_residency import (
+    StageResidency,
+    device_fingerprint,
+    require_offload_memory_saver,
+)
 from sglang_omni.scheduling.streaming_simple_scheduler import StreamingSimpleScheduler
 from sglang_omni.scheduling.weight_cache import checkpoint_identity
 from sglang_omni.utils.audio_payload import audio_waveform_payload
@@ -195,6 +201,15 @@ class MiniMaxMusic3AcousticDecoder:
             raise ValueError(
                 "MiniMax Music 3 cache_dit and breakable_cuda_graph cannot be enabled together"
             )
+        elif (
+            self.serial_offload_enabled
+            and self.breakable_cuda_graph_requested
+            and not current_platform.supports_graph_replay_after_memory_remap()
+        ):
+            raise ValueError(
+                "MiniMax Music 3 breakable_cuda_graph cannot be combined with serial "
+                f"offload on {current_platform.device_type}"
+            )
         else:
             pass
         if breakable_cuda_graph_min_free_gb is None:
@@ -220,16 +235,7 @@ class MiniMaxMusic3AcousticDecoder:
         load_started = time.perf_counter()
         coordinator = get_coordinator()
         if self.serial_offload_enabled:
-            if torch_memory_saver is None:
-                raise RuntimeError(
-                    "Music3 CUDA offload requires torch_memory_saver==0.0.10"
-                )
-            else:
-                pass
-            if self.device.type != "cuda":
-                raise ValueError("Music3 serial offload requires CUDA")
-            else:
-                pass
+            require_offload_memory_saver(self.device, "Music3")
             coordinator.pause_ar_for_startup()
         else:
             pass
@@ -270,7 +276,7 @@ class MiniMaxMusic3AcousticDecoder:
                 checkpoint_contents=checkpoint_identity(
                     [paths.dit_path, paths.dav_path]
                 ),
-                folding_backend=f"{self.device.type}-{torch.cuda.get_device_capability(self.device)}-weight-norm",
+                folding_backend=f"{self.device.type}-{device_fingerprint(self.device)}-weight-norm",
                 staging_ring=coordinator.staging_ring,
             )
             self.residency.sleep()
@@ -326,6 +332,14 @@ class MiniMaxMusic3AcousticDecoder:
         self.dit.load_state_dict(state, strict=True, assign=True)
         del state
         self.dit = self.dit.to(device=self.device, dtype=self.dtype).eval()
+        if self.device.type == "cpu":
+            # CPU AMX path: only the block matmuls round to bf16, which moves the float32 latent by 0.18%.
+            packed_layers = pack_linear_layers(
+                self.dit.diffusion_transformer.transformer.layers
+            )
+            logger.info(f"MiniMax Music 3 DIT AMX packed layers={packed_layers}")
+        else:
+            pass
         if self.cache_dit:
             self.dit.enable_cache_dit(
                 num_steps=self.dit_steps,

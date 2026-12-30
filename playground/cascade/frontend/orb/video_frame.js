@@ -9,6 +9,7 @@ export class VideoFrameView {
     this.onReplyShown = onReplyShown;
     this.onError = onError;
     this.decode = decode || ((bytes) => createImageBitmap(new Blob([bytes], { type: "image/jpeg" })));
+    this.sequence = 0;
     this.reset();
   }
 
@@ -71,7 +72,7 @@ export class VideoFrameView {
     this.shown = new Set();
     this.dropped = new Set();
     // Note (Junnan Li): The newest decode wins; an older one finishing later is not drawn.
-    this.sequence = 0;
+    this.sequence++;
   }
 
   draw() {

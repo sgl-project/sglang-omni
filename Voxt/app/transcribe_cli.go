@@ -14,9 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -28,9 +26,11 @@ import (
 const exitUnreadable = 5
 
 const transcribeUsage = `usage:
-  Voxt transcribe [--format srt|txt] [-o OUT] [--lang CODE] FILE
+  Voxt transcribe [--format srt|txt] [-o OUT] [--lang CODE] [--speakers] FILE
 FILE is an audio file or a video (m4a, mp3, wav, aiff, caf, mp4, mov…);
-OUT "-" or none writes to standard output.`
+OUT "-" or none writes to standard output. --speakers starts each cue
+with its speaker ("Speaker 1: "); it needs MOSS-Transcribe-Diarize as
+Transcribe's speech model.`
 
 func runTranscribeCLI(args []string) int {
 	return transcribeCLI(args, os.Stdout, os.Stderr, filepath.Join(filepath.Dir(historySocketPath()), fileasr.SocketName), decodeAudio)
@@ -42,6 +42,7 @@ func transcribeCLI(args []string, stdout, stderr io.Writer, socket string, decod
 	format := fs.String("format", fileasr.FormatSRT, "")
 	out := fs.String("o", "-", "")
 	lang := fs.String("lang", "", "")
+	speakers := fs.Bool("speakers", false, "")
 	// Options may come after FILE too: flag stops at the first argument.
 	var files []string
 	for {
@@ -70,12 +71,23 @@ func transcribeCLI(args []string, stdout, stderr io.Writer, socket string, decod
 	}
 	total := time.Duration(len(pcm)/2) * time.Second / asr.SampleRate
 	var segs []fileasr.Segment
-	err = fileasr.Transcribe(socket, *lang, pcm, func(s fileasr.Segment) error {
+	shown := false
+	progress := func(at time.Duration) {
+		shown = true
+		fmt.Fprintf(stderr, "\r%s of %s", hms(at), hms(total))
+	}
+	each := func(s fileasr.Segment) error {
 		segs = append(segs, s)
-		fmt.Fprintf(stderr, "\r%s of %s", hms(s.End), hms(total))
+		progress(s.End)
 		return nil
-	})
-	if len(segs) > 0 {
+	}
+	if *speakers {
+		// The segments come together at the end: the parts done say how far it is.
+		err = fileasr.TranscribeSpeakers(socket, *lang, pcm, each, func(done float64) { progress(time.Duration(done * float64(total))) })
+	} else {
+		err = fileasr.Transcribe(socket, *lang, pcm, each)
+	}
+	if shown {
 		fmt.Fprintln(stderr)
 	}
 	switch {
@@ -106,35 +118,4 @@ func transcribeCLI(args []string, stdout, stderr io.Writer, socket string, decod
 func hms(d time.Duration) string {
 	s := int(d.Seconds())
 	return fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
-}
-
-// decodeAudio is the file's sound as Voxt's PCM (16-bit, mono, 16 kHz),
-// by macOS's afconvert, which reads the sound of mp4 and mov videos too.
-func decodeAudio(path string) ([]byte, error) {
-	if _, err := os.Stat(path); err != nil {
-		return nil, err
-	}
-	path, err := filepath.Abs(path) // a name starting with "-" is not an option to afconvert
-	if err != nil {
-		return nil, err
-	}
-	dir, err := os.MkdirTemp("", "voxt-transcribe-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	wav := filepath.Join(dir, "audio.wav")
-	msg, err := exec.Command("/usr/bin/afconvert", "-f", "WAVE", "-d", fmt.Sprintf("LEI16@%d", asr.SampleRate), "-c", "1", path, wav).CombinedOutput()
-	if err != nil {
-		if m := strings.TrimSpace(string(msg)); m != "" {
-			return nil, fmt.Errorf("not an audio or video file macOS can read (%s)", m)
-		}
-		return nil, err
-	}
-	data, err := os.ReadFile(wav)
-	if err != nil {
-		return nil, err
-	}
-	pcm, _, _, err := asr.ReadWAV(data)
-	return pcm, err
 }
