@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
-# Committed pre-commit gate: fast privacy, meta-eval, and product-principles checks
-# whenever a commit touches Voxt iOS, Go core, or CI config.
+# Committed pre-commit gate: fast privacy, meta-eval, product-principles checks,
+# AND mandatory full iOS Simulator XCUITest stamp check whenever ANY UI/UX file is staged.
 # Auto-installed by test-kit.sh, build-core.sh, ios-gate.sh, and Xcode builds.
 set -euo pipefail
 
 REPO_DIR="$(git rev-parse --show-toplevel)"
 WATCH_PATHS=("Voxt/ios" "Voxt/internal" "Voxt/cmd" "Voxt/scripts" ".github/workflows/mac-ci.yaml")
+UI_PATHS=(
+  "Voxt/ios/VoxtKit/Sources/VoxtUI"
+  "Voxt/ios/VoxtKit/Sources/VoxtKeyboard"
+  "Voxt/ios/VoxtKit/Sources/VoxtDesign"
+  "Voxt/ios/App/Sources"
+  "Voxt/ios/App/Keyboard"
+  "Voxt/ios/App/LiveActivity"
+)
 
 CHANGED="$(git -C "$REPO_DIR" diff --cached --name-only -- "${WATCH_PATHS[@]}" 2>/dev/null || true)"
 if [[ -z "$CHANGED" ]]; then
@@ -24,6 +32,12 @@ fi
 
 echo "=== [pre-commit] Gate integrity & governance meta-eval ==="
 python3 "$REPO_DIR/Voxt/ios/scripts/audit-gate-integrity.py"
+
+CHANGED_UI="$(git -C "$REPO_DIR" diff --cached --name-only -- "${UI_PATHS[@]}" 2>/dev/null || true)"
+if [[ -n "$CHANGED_UI" ]]; then
+  echo "=== [pre-commit] Mandatory iOS Simulator UI/UX verification stamp ==="
+  "$REPO_DIR/Voxt/ios/scripts/require-gate-stamp.sh" --mode pre-commit --require-ui
+fi
 
 if [[ "$(uname -s)" == "Darwin" && -f "$REPO_DIR/Voxt/ios/build/macos/libvoxtcore.a" ]]; then
   echo "=== [pre-commit] Fast principles, localization & screen evals ==="

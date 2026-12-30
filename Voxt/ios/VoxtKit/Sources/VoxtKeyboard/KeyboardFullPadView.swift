@@ -15,6 +15,7 @@ struct KeyboardFullPadView: View {
     let nextKeyboard: () -> Void
     let returnKeyTitle: String?
     let returnKeyProminent: Bool
+    let structuralRevision: UInt64
     #if os(iOS)
     let makeNextKeyboardButton: (() -> UIButton)?
     #endif
@@ -27,8 +28,13 @@ struct KeyboardFullPadView: View {
     @GestureState private var isPadTouched = false
     @State private var touchHandled = false
     @State private var wasLatchedOnTouchDown = false
+    @State private var gestureToken = 0
     @State private var isScrolledBack = false
     @State private var scrollToBottomTrigger = 0
+    @State private var padSize: CGSize = CGSize(width: 393, height: 248)
+    @State private var touchNorm = CGPoint(x: 0.5, y: 0.5)
+    @State private var rippleOrigin: CGPoint = .zero
+    @State private var rippleToken = 0
 
     #if os(iOS)
     init(
@@ -37,7 +43,8 @@ struct KeyboardFullPadView: View {
         nextKeyboard: @escaping () -> Void,
         returnKeyTitle: String? = nil,
         returnKeyProminent: Bool = false,
-        makeNextKeyboardButton: (() -> UIButton)? = nil
+        makeNextKeyboardButton: (() -> UIButton)? = nil,
+        structuralRevision: UInt64 = 0
     ) {
         self.model = model
         self.showsNextKeyboard = showsNextKeyboard
@@ -45,6 +52,7 @@ struct KeyboardFullPadView: View {
         self.returnKeyTitle = returnKeyTitle
         self.returnKeyProminent = returnKeyProminent
         self.makeNextKeyboardButton = makeNextKeyboardButton
+        self.structuralRevision = structuralRevision
     }
     #else
     init(
@@ -52,13 +60,15 @@ struct KeyboardFullPadView: View {
         showsNextKeyboard: Bool,
         nextKeyboard: @escaping () -> Void,
         returnKeyTitle: String? = nil,
-        returnKeyProminent: Bool = false
+        returnKeyProminent: Bool = false,
+        structuralRevision: UInt64 = 0
     ) {
         self.model = model
         self.showsNextKeyboard = showsNextKeyboard
         self.nextKeyboard = nextKeyboard
         self.returnKeyTitle = returnKeyTitle
         self.returnKeyProminent = returnKeyProminent
+        self.structuralRevision = structuralRevision
     }
     #endif
 
@@ -84,18 +94,27 @@ struct KeyboardFullPadView: View {
         isRecording || isProcessing
     }
 
+    private var isPhysicallyDepressed: Bool {
+        isPadTouched && !isProcessing && !model.isRepolishing
+    }
+
     private var pressAmount: Double {
-        if isPadTouched && !isProcessing && !model.isRepolishing { return 1.0 }
-        if isRecording { return 0.48 }
-        return 0.0
+        isPhysicallyDepressed ? 1.0 : 0.0
     }
 
     private var stageScale: CGFloat {
         guard !reduceMotion else { return 1.0 }
-        let maxCompress: Double = glassStyle == .tactile
-            ? (theme.isDark ? 0.016 : 0.009)
-            : (theme.isDark ? 0.010 : 0.008)
-        return CGFloat(1.0 - pressAmount * maxCompress)
+        return isPhysicallyDepressed ? 0.974 : 1.0
+    }
+
+    private var tiltX: Double {
+        guard !reduceMotion, isPhysicallyDepressed else { return 0 }
+        return Double(0.5 - touchNorm.y) * 2.4
+    }
+
+    private var tiltY: Double {
+        guard !reduceMotion, isPhysicallyDepressed else { return 0 }
+        return Double(touchNorm.x - 0.5) * 3.0
     }
 
     var body: some View {
@@ -103,19 +122,38 @@ struct KeyboardFullPadView: View {
             fullPadBackdrop
                 .allowsHitTesting(false)
 
+            // Whisper-soft monochrome glass contact ring originating at the finger point.
+            if rippleToken > 0 && !reduceMotion {
+                FullPadContactRipple(origin: rippleOrigin, isDark: theme.isDark)
+                    .id(rippleToken)
+                    .allowsHitTesting(false)
+            }
+
             // Whole-pad pressable hit surface sits behind buttons and scrollable lyrics.
-            Color.clear
+            Color.black.opacity(0.001)
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture(minimumDistance: 0)
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
                         .updating($isPadTouched) { _, state, _ in
                             state = true
                         }
-                        .onChanged { _ in
+                        .onChanged { value in
                             guard !isProcessing, !model.isRepolishing else { return }
+                            let nx = min(max(value.location.x / max(padSize.width, 1), 0), 1)
+                            let ny = min(max(value.location.y / max(padSize.height, 1), 0), 1)
+                            if !touchHandled || hypot(nx - touchNorm.x, ny - touchNorm.y) > 0.04 {
+                                touchNorm = CGPoint(x: nx, y: ny)
+                            }
+
                             guard !touchHandled else { return }
+                            gestureToken &+= 1
                             touchHandled = true
                             VoxtHaptics.keyClick()
+                            VoxtHaptics.padPressDown()
+                            if !reduceMotion {
+                                rippleOrigin = value.location
+                                rippleToken &+= 1
+                            }
                             if model.stage == nil {
                                 wasLatchedOnTouchDown = false
                                 model.press()
@@ -124,11 +162,13 @@ struct KeyboardFullPadView: View {
                             }
                         }
                         .onEnded { value in
+                            touchNorm = CGPoint(x: 0.5, y: 0.5)
                             guard touchHandled else { return }
                             touchHandled = false
+                            VoxtHaptics.padSpringUp()
                             let moved = hypot(value.translation.width, value.translation.height)
                             if wasLatchedOnTouchDown {
-                                if moved < 12 {
+                                if moved < 28 {
                                     VoxtHaptics.lightImpact()
                                     model.finish()
                                 }
@@ -140,24 +180,34 @@ struct KeyboardFullPadView: View {
                 )
 
             ZStack(alignment: .top) {
-                topBar
-                    .padding(.top, 12)
-                    .padding(.horizontal, 16)
-                    .opacity(isActive ? 0 : 1)
-                    .scaleEffect(isActive && !reduceMotion ? 0.965 : 1.0)
-                    .allowsHitTesting(!isActive)
+                if !isActive {
+                    topBar
+                        .padding(.top, 12)
+                        .padding(.horizontal, 16)
+                        .transition(.opacity)
+                }
 
                 openVoiceStage
 
                 bottomDock
-                    .padding(.top, 192)
+                    .padding(.top, 196)
                     .padding(.horizontal, 16)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .scaleEffect(stageScale)
+            .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.45)
+            .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.45)
             .animation(
-                reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.78),
-                value: pressAmount
+                reduceMotion
+                    ? nil
+                    : (isPhysicallyDepressed
+                        ? .spring(response: 0.16, dampingFraction: 0.86)
+                        : .spring(response: 0.36, dampingFraction: 0.54)),
+                value: isPhysicallyDepressed
+            )
+            .animation(
+                reduceMotion ? nil : .interactiveSpring(response: 0.14, dampingFraction: 0.88),
+                value: touchNorm
             )
             .animation(
                 reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.86),
@@ -165,6 +215,10 @@ struct KeyboardFullPadView: View {
             )
         }
         .frame(height: 248, alignment: .top)
+        .clipped()
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+            padSize = newSize
+        }
         .onChange(of: model.isHoldToTalkActive) { _, active in
             if active {
                 VoxtHaptics.lightImpact()
@@ -177,14 +231,22 @@ struct KeyboardFullPadView: View {
         }
         .onChange(of: isPadTouched) { wasTouched, nowTouched in
             if wasTouched && !nowTouched && touchHandled {
-                touchHandled = false
-                if !wasLatchedOnTouchDown {
-                    model.release()
+                let token = gestureToken
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(40))
+                    guard gestureToken == token, !isPadTouched, touchHandled else { return }
+                    touchHandled = false
+                    touchNorm = CGPoint(x: 0.5, y: 0.5)
+                    VoxtHaptics.padSpringUp()
+                    if !wasLatchedOnTouchDown {
+                        model.release()
+                    }
+                    wasLatchedOnTouchDown = false
                 }
-                wasLatchedOnTouchDown = false
             }
         }
         .onDisappear {
+            gestureToken &+= 1
             touchHandled = false
             wasLatchedOnTouchDown = false
         }
@@ -194,76 +256,8 @@ struct KeyboardFullPadView: View {
 
     @ViewBuilder
     private var fullPadBackdrop: some View {
-        switch glassStyle {
-        case .tactile:
-            ZStack(alignment: .top) {
-                if reduceTransparency {
-                    theme.colors.groupedCanvas.color
-                } else {
-                    Color.clear
-                        .background(.ultraThinMaterial)
-                }
-
-                // Calibrated monochrome density shift when pressing down (steady dark face, no flash).
-                Group {
-                    if theme.isDark {
-                        let topA = 0.24 + pressAmount * 0.20
-                        let botA = 0.30 + pressAmount * 0.16
-                        LinearGradient(
-                            colors: [Color.black.opacity(topA), Color.black.opacity(botA)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    } else {
-                        let washA = 0.28 - pressAmount * 0.08
-                        let pressTint = pressAmount * 0.075
-                        ZStack {
-                            Color.white.opacity(washA)
-                            Color.black.opacity(pressTint)
-                        }
-                    }
-                }
-
-                if theme.isDark && pressAmount > 0.01 {
-                    // Single-edge top overhang shadow directly under the host composer bar.
-                    LinearGradient(
-                        colors: [Color.black.opacity(0.45 * pressAmount), Color.clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: 6)
-                }
-
-                Rectangle()
-                    .fill(
-                        theme.isDark
-                            ? Color.white.opacity(0.24 - pressAmount * 0.14)
-                            : Color.white.opacity(0.76 - pressAmount * 0.42)
-                    )
-                    .frame(height: 0.5)
-            }
+        Color.clear
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-        case .liquidGlass:
-            if #available(iOS 26.0, macOS 26.0, *) {
-                Color.primary
-                    .opacity(pressAmount * (theme.isDark ? 0.05 : 0.035))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if reduceTransparency {
-                theme.colors.groupedCanvas.color
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ZStack(alignment: .top) {
-                    Color.clear
-                        .background(.ultraThinMaterial)
-                    Color.primary.opacity(pressAmount * (theme.isDark ? 0.06 : 0.04))
-                    Rectangle()
-                        .fill(theme.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.06))
-                        .frame(height: 0.5)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
     }
 
     // MARK: - Top Bar
@@ -327,28 +321,24 @@ struct KeyboardFullPadView: View {
         let showLyrics = (isRecording && model.supportsRealtimeLiveCaptions)
             || (isProcessing && model.hadLiveTranscriptInCurrentTake)
         let isNonStreamingRecording = isRecording && !model.supportsRealtimeLiveCaptions
-        let showWave = !isProcessing
-        let waveTop: CGFloat = isNonStreamingRecording ? 44 : 140
-        let waveHeight: CGFloat = isNonStreamingRecording ? 116 : 44
+        let waveTop: CGFloat = isNonStreamingRecording ? 46 : 128
+        let waveHeight: CGFloat = isNonStreamingRecording ? 108 : 34
+        let hintTop: CGFloat = isNonStreamingRecording ? 164 : 170
+        let hintHeight: CGFloat = isNonStreamingRecording ? 18 : 16
 
         return ZStack(alignment: .top) {
             if !isActive {
-                VStack(spacing: 6) {
-                    Image(systemName: "mic")
-                        .font(.system(size: 22, weight: .regular))
-                        .foregroundStyle(theme.colors.textMuted.color)
-                    Text(K("Tap anywhere to speak"))
-                        .font(.system(size: 14.5, weight: .medium))
-                        .foregroundStyle(theme.colors.textMuted.color)
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 64)
-                .padding(.top, 62)
-                .allowsHitTesting(false)
-                .transition(.opacity)
+                Text(K("Tap anywhere to speak"))
+                    .font(.system(size: 14.5, weight: .medium))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 24)
+                    .padding(.top, 112)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
 
                 idleTransientNotice
-                    .padding(.top, 118)
+                    .padding(.top, 152)
                     .padding(.horizontal, 16)
             }
 
@@ -366,8 +356,8 @@ struct KeyboardFullPadView: View {
                         model.finish()
                     }
                 )
-                .frame(height: 116)
-                .padding(.top, 14)
+                .frame(height: 108)
+                .padding(.top, 10)
                 .padding(.horizontal, 20)
                 .transition(.opacity)
                 .accessibilityIdentifier("keyboard.liveTranscript")
@@ -394,28 +384,43 @@ struct KeyboardFullPadView: View {
                 .accessibilityIdentifier("keyboard.noisyNudge")
             }
 
-            // ONE unified 3-layer VoxtSiriWave ribbon across idle, streaming, and non-streaming.
-            KeyboardFullPadWaveBand(
-                model: model,
-                isRecording: isRecording,
-                isExpanded: isNonStreamingRecording,
-                reduceMotion: reduceMotion
-            )
-            .frame(height: waveHeight)
-            .padding(.top, waveTop)
-            .opacity(showWave ? 1 : 0)
-            .allowsHitTesting(false)
-            .animation(
-                reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86),
-                value: isNonStreamingRecording
-            )
+            // Live 3-layer VoxtSiriWave ribbon appears strictly while recording (no dead idle line).
+            if isRecording {
+                KeyboardFullPadWaveBand(
+                    model: model,
+                    isRecording: true,
+                    isExpanded: isNonStreamingRecording,
+                    reduceMotion: reduceMotion
+                )
+                .frame(height: waveHeight)
+                .padding(.top, waveTop)
+                .allowsHitTesting(false)
+                .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .center)))
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86),
+                    value: isNonStreamingRecording
+                )
+            }
+
+            if isRecording && !isScrolledBack {
+                Text(model.isHoldToTalkActive ? K("Release to finish") : K("Tap anywhere to finish"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(theme.colors.textMuted.color)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: hintHeight)
+                    .padding(.top, hintTop)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("keyboard.finishHint")
+            }
 
             if isProcessing {
                 ProgressView()
                     .tint(theme.colors.textSecondary.color)
                     .frame(maxWidth: .infinity)
-                    .frame(height: showLyrics ? 36 : 112)
-                    .padding(.top, showLyrics ? 144 : 68)
+                    .frame(height: showLyrics ? 34 : 108)
+                    .padding(.top, showLyrics ? 136 : 62)
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("keyboard.processingSpinner")
             }
@@ -567,40 +572,46 @@ struct KeyboardFullPadView: View {
                 HStack(spacing: 0) {
                     bottomLeftControl
                     Spacer(minLength: 0)
-                    Button {
-                        VoxtHaptics.keyClick()
-                        VoxtHaptics.lightImpact()
-                        model.type("\n")
-                    } label: {
-                        Group {
-                            if let title = returnKeyTitle, !title.isEmpty {
-                                HStack(spacing: 4) {
-                                    Text(title)
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .lineLimit(1)
-                                        .fixedSize()
-                                    Image(systemName: returnKeyProminent ? "arrow.up" : "return")
-                                        .font(.system(size: 13, weight: .bold))
+                    if !isActive {
+                        Button {
+                            VoxtHaptics.keyClick()
+                            VoxtHaptics.lightImpact()
+                            model.type("\n")
+                        } label: {
+                            Group {
+                                if let title = returnKeyTitle, !title.isEmpty {
+                                    HStack(spacing: 4) {
+                                        Text(title)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .lineLimit(1)
+                                            .fixedSize()
+                                        Image(systemName: returnKeyProminent ? "arrow.up" : "return")
+                                            .font(.system(size: 13, weight: .bold))
+                                    }
+                                } else {
+                                    Image(systemName: "return")
+                                        .font(.system(size: 17, weight: .medium))
                                 }
-                            } else {
-                                Image(systemName: "return")
-                                    .font(.system(size: 17, weight: .medium))
                             }
+                            .foregroundStyle(returnKeyProminent ? theme.colors.onInk.color : theme.colors.textPrimary.color)
+                            .frame(width: returnWidth, height: 40)
+                            .contentShape(Capsule())
                         }
-                        .foregroundStyle(returnKeyProminent ? theme.colors.onInk.color : theme.colors.textPrimary.color)
-                        .frame(width: returnWidth, height: 44)
-                        .contentShape(Capsule())
+                        .buttonStyle(.plain)
+                        .modifier(FullPadGlassModifier(style: glassStyle, prominent: returnKeyProminent, pressAmount: pressAmount))
+                        .accessibilityLabel(returnLabel)
+                        .accessibilityIdentifier("keyboard.returnKey")
+                        .transition(.opacity)
+                    } else {
+                        Color.clear
+                            .frame(width: returnWidth, height: 40)
+                            .accessibilityHidden(true)
                     }
-                    .buttonStyle(.plain)
-                    .modifier(FullPadGlassModifier(style: glassStyle, prominent: returnKeyProminent, pressAmount: pressAmount))
-                    .opacity(isActive ? 0 : 1)
-                    .allowsHitTesting(!isActive)
-                    .accessibilityLabel(returnLabel)
                 }
 
                 bottomCenterControl
             }
-            .frame(height: 44)
+            .frame(height: 40)
         }
     }
 
@@ -610,7 +621,7 @@ struct KeyboardFullPadView: View {
             VoxtCancelConfirmButton(
                 cancelAccessibilityLabel: K("Cancel"),
                 confirmTitle: K("Discard?"),
-                height: 44
+                height: 40
             ) {
                 model.cancel()
             }
@@ -623,7 +634,7 @@ struct KeyboardFullPadView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(theme.colors.textPrimary.color)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 40, height: 40)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -635,11 +646,11 @@ struct KeyboardFullPadView: View {
             if let makeNextKeyboardButton {
                 NativeNextKeyboardKey(
                     accessibilityLabel: K("Next keyboard"),
-                    height: 44,
+                    height: 40,
                     transparentGlass: true,
                     makeButton: makeNextKeyboardButton
                 )
-                .frame(width: 44, height: 44)
+                .frame(width: 40, height: 40)
                 .modifier(FullPadGlassModifier(style: glassStyle, pressAmount: pressAmount))
                 .voxtGlassID("fp.left", in: glassNamespace)
             } else {
@@ -650,7 +661,7 @@ struct KeyboardFullPadView: View {
             #endif
         } else {
             Color.clear
-                .frame(width: 44, height: 44)
+                .frame(width: 40, height: 40)
                 .accessibilityHidden(true)
         }
     }
@@ -664,7 +675,7 @@ struct KeyboardFullPadView: View {
             Image(systemName: "globe")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(theme.colors.textPrimary.color)
-                .frame(width: 44, height: 44)
+                .frame(width: 40, height: 40)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -864,7 +875,7 @@ struct KeyboardFullPadView: View {
             }
         }
         .padding(.horizontal, 13)
-        .frame(height: 32)
+        .frame(height: 34)
         .modifier(FullPadGlassModifier(style: glassStyle, pressAmount: pressAmount))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("keyboard.dockCenter")
@@ -883,66 +894,29 @@ private struct FullPadGlassModifier: ViewModifier {
     let pressAmount: Double
 
     @Environment(\.voxtTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
+        let baseGlass = content
+            .voxtGlass(
+                .regular,
+                tint: prominent ? theme.colors.ink.color : nil,
+                interactive: true,
+                in: Capsule()
+            )
         switch style {
         case .liquidGlass:
-            content
-                .voxtGlass(
-                    .regular,
-                    tint: prominent ? theme.colors.ink.color : nil,
-                    interactive: true,
-                    in: Capsule()
-                )
+            baseGlass
         case .tactile:
-            if prominent {
-                content
-                    .background(Capsule().fill(theme.colors.ink.color))
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                Color.white.opacity(theme.isDark ? 0.22 : 0.16),
-                                lineWidth: 0.5
-                            )
-                    )
-                    .shadow(
-                        color: Color.black.opacity(theme.isDark ? 0.34 : 0.16),
-                        radius: 6 - pressAmount * 3,
-                        y: 2 - pressAmount * 1
-                    )
-            } else if theme.isDark {
-                // Steady dark floating key face; physical bottom lip compresses 2.0 -> 0.5 pt.
-                let lipY = 2.0 - pressAmount * 1.5
-                let rimA = 0.26 - pressAmount * 0.16
-                let ambRadius = 8.0 - pressAmount * 6.5
-                let ambY = 3.5 - pressAmount * 2.5
-                content
-                    .background(Capsule().fill(Color(white: 0.23, opacity: 0.90)))
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(rimA), Color.white.opacity(0.05)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                ),
-                                lineWidth: 0.75
-                            )
-                    )
-                    .shadow(color: Color.black.opacity(0.56 - pressAmount * 0.16), radius: 0, y: lipY)
-                    .shadow(color: Color.black.opacity(0.38 - pressAmount * 0.16), radius: ambRadius, y: ambY)
-            } else {
-                // Light floating glass key whose shadow flattens cleanly with pressAmount.
-                let ambRadius = 8.0 - pressAmount * 6.5
-                let ambY = 3.0 - pressAmount * 2.5
-                content
-                    .background(Capsule().fill(Color.white.opacity(0.92 - pressAmount * 0.06)))
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color.white.opacity(0.94), lineWidth: 0.75)
-                    )
-                    .shadow(color: Color.black.opacity(0.11 - pressAmount * 0.03), radius: ambRadius, y: ambY)
-            }
+            baseGlass
+                .scaleEffect(reduceMotion ? 1.0 : CGFloat(1.0 - pressAmount * 0.025))
+                .shadow(
+                    color: Color.black.opacity(
+                        theme.isDark ? max(0, 0.24 - pressAmount * 0.14) : max(0, 0.08 - pressAmount * 0.05)
+                    ),
+                    radius: max(1, 6 - pressAmount * 4),
+                    y: max(0.5, 2 - pressAmount * 1.5)
+                )
         }
     }
 }
@@ -1072,7 +1046,7 @@ private struct FullPadModeRail: View {
         } label: {
             Text(title)
                 .font(.system(size: 13, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? theme.colors.textPrimary.color : theme.colors.textMuted.color)
+                .foregroundStyle(active ? theme.colors.onInk.color : theme.colors.textSecondary.color)
                 .lineLimit(1)
                 .padding(.horizontal, 14)
                 .frame(height: 30)
@@ -1093,17 +1067,10 @@ private struct FullPadModeRail: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    @ViewBuilder
     private var thumbBackground: some View {
-        if glassStyle == .liquidGlass {
-            Capsule()
-                .fill(theme.isDark ? Color.white.opacity(0.20) : Color.white.opacity(0.84))
-                .shadow(color: Color.black.opacity(theme.isDark ? 0.24 : 0.08), radius: 4, y: 1.5)
-        } else {
-            Capsule()
-                .fill(theme.isDark ? Color(white: 0.30, opacity: 0.94) : Color.white.opacity(0.96))
-                .shadow(color: Color.black.opacity(theme.isDark ? 0.30 : 0.10), radius: 3, y: 1)
-        }
+        Capsule()
+            .fill(theme.colors.ink.color)
+            .shadow(color: Color.black.opacity(theme.isDark ? 0.26 : 0.10), radius: 4, y: 1)
     }
 }
 
@@ -1220,7 +1187,7 @@ private struct KeyboardFullPadLyricsView: View {
     @Environment(\.voxtTheme) private var theme
     @State private var text: String
     @State private var contentHeight: CGFloat = 0
-    @State private var viewportHeight: CGFloat = 116
+    @State private var viewportHeight: CGFloat = 108
     @State private var userInteracting = false
 
     init(
@@ -1258,8 +1225,8 @@ private struct KeyboardFullPadLyricsView: View {
                                 .lineSpacing(5)
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.top, 10)
-                                .padding(.bottom, 6)
+                                .padding(.top, 22)
+                                .padding(.bottom, 4)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
                                     contentHeight = newHeight
                                 }
@@ -1271,6 +1238,10 @@ private struct KeyboardFullPadLyricsView: View {
                             Spacer(minLength: 0)
                         }
                         .frame(minHeight: viewportHeight, alignment: .topLeading)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            onTapFinish()
+                        }
                     }
                     .defaultScrollAnchor(.bottom)
                     .voxtDisableScrollEdgeEffects()
@@ -1290,18 +1261,14 @@ private struct KeyboardFullPadLyricsView: View {
                                 userInteracting = false
                             }
                     )
-                    .simultaneousGesture(
-                        TapGesture().onEnded {
-                            onTapFinish()
-                        }
-                    )
                     .mask {
                         if isOverflowing {
                             LinearGradient(
                                 stops: [
                                     .init(color: .clear, location: 0.0),
-                                    .init(color: .black.opacity(0.28), location: 0.16),
-                                    .init(color: .black, location: 0.30),
+                                    .init(color: .clear, location: 0.08),
+                                    .init(color: .black.opacity(0.32), location: 0.24),
+                                    .init(color: .black, location: 0.42),
                                     .init(color: .black, location: 0.94),
                                     .init(color: .clear, location: 1.0),
                                 ],
@@ -1346,6 +1313,28 @@ private struct KeyboardFullPadLyricsView: View {
                 text = bounded
             }
         }
+    }
+}
+
+private struct FullPadContactRipple: View {
+    let origin: CGPoint
+    let isDark: Bool
+    @State private var expanded = false
+
+    var body: some View {
+        Circle()
+            .strokeBorder(
+                (isDark ? Color.white : Color.black).opacity(expanded ? 0 : (isDark ? 0.16 : 0.10)),
+                lineWidth: 1.25
+            )
+            .frame(width: 96, height: 96)
+            .scaleEffect(expanded ? 1.0 : 0.22)
+            .position(origin)
+            .onAppear {
+                withAnimation(.easeOut(duration: 0.36)) {
+                    expanded = true
+                }
+            }
     }
 }
 

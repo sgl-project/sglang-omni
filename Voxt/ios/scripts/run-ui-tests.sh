@@ -94,6 +94,7 @@ elif [[ "$CORE_ONLY" -eq 1 ]]; then
   XCTEST_ARGS+=(
     -only-testing:VoxtUITests/VoxtUITests/test0TabsShowTheThreeScreens
     -only-testing:VoxtUITests/VoxtUITests/test0KeyboardVisualAndGeometryAudit
+    -only-testing:VoxtUITests/VoxtUITests/test0KeyboardInteractiveStateMachine
     -only-testing:VoxtUITests/VoxtUITests/test0OnboardingStepsShowAllFourScreens
     -only-testing:VoxtUITests/VoxtUITests/test0CoreSettingsScreensAndNavigation
     -only-testing:VoxtUITests/VoxtUITests/test0DualRegionNeutralSelection

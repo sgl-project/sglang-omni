@@ -168,8 +168,96 @@ def main() -> int:
     if pre_commit.is_file() and "TelemetryAnalyticsTests" not in pre_commit.read_text(encoding="utf-8"):
         errors.append("Pre-commit hook missing TelemetryAnalyticsTests in fast test filter")
 
-    # No-upload-implying copy gate across all 10 Localizable.strings files.
+    # Universal Simulator UI/UX enforcement gate (prevents shipping untested views or modes).
     import re
+    dictation_swift = ios_dir / "VoxtKit/Sources/VoxtBridge/Dictation.swift"
+    ui_tests_swift = ios_dir / "App/UITests/VoxtUITests.swift"
+    if not ui_tests_swift.is_file():
+        errors.append("Missing App/UITests/VoxtUITests.swift")
+    else:
+        ui_txt = ui_tests_swift.read_text(encoding="utf-8")
+        for fn in ("func test0KeyboardInteractiveStateMachine()", "func test0KeyboardVisualAndGeometryAudit()"):
+            if fn not in ui_txt:
+                errors.append(f"VoxtUITests.swift missing required Simulator test: {fn}")
+        if "maxSeamDelta" not in ui_txt:
+            errors.append("VoxtUITests.swift missing bottom-seam RGB pixel audit (maxSeamDelta)")
+
+        if dictation_swift.is_file():
+            d_txt = dictation_swift.read_text(encoding="utf-8")
+            for enum_name in ("UILabKeyboardRecordingUX", "UILabKeyboardGlassStyle"):
+                em = re.search(rf"public enum {enum_name}\b[^{{]*\{{([\s\S]*?)^\}}", d_txt, re.M)
+                if not em:
+                    errors.append(f"Could not locate enum {enum_name} in Dictation.swift")
+                    continue
+                cases = re.findall(r"^\s*case\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", em.group(1), re.M)
+                if not cases:
+                    errors.append(f"No cases discovered in enum {enum_name}")
+                for c in cases:
+                    if c not in ui_txt:
+                        errors.append(f"Simulator UI coverage gap: {enum_name}.{c} is NOT exercised in VoxtUITests.swift")
+
+        # Auto-discover all *View.swift files under VoxtKeyboard/.
+        kb_views_dir = ios_dir / "VoxtKit/Sources/VoxtKeyboard"
+        kb_audit_host = ios_dir / "App/Sources/KeyboardAuditHostView.swift"
+        kb_host_txt = kb_audit_host.read_text(encoding="utf-8") if kb_audit_host.is_file() else ""
+        if "audit.systemGlobeBar" not in kb_host_txt:
+            errors.append("KeyboardAuditHostView.swift missing simulated 58 pt systemGlobeBar for seam audit")
+        for vf in sorted(kb_views_dir.glob("*View.swift")):
+            vname = vf.stem
+            if vname == "KeyboardFullPadView":
+                if "fullpad-tactile-" not in ui_txt or "fullpad-liquid-" not in ui_txt:
+                    errors.append("KeyboardFullPadView missing tactile/liquidGlass scenes in VoxtUITests.swift")
+            elif vname == "KeyboardView":
+                if "keyboard.idleOrb" not in ui_txt or "keyboard.waveOrb" not in ui_txt:
+                    errors.append("KeyboardView missing idleOrb/waveOrb coverage in VoxtUITests.swift")
+
+    # Staged new-*View.swift gate: any newly added View must be referenced in VoxtUITests.swift.
+    try:
+        added_views = subprocess.check_output(
+            ["git", "-C", str(repo_dir), "diff", "--cached", "--diff-filter=A", "--name-only"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).splitlines()
+        ui_prefixes = (
+            "Voxt/ios/VoxtKit/Sources/VoxtUI/",
+            "Voxt/ios/VoxtKit/Sources/VoxtKeyboard/",
+            "Voxt/ios/VoxtKit/Sources/VoxtDesign/",
+            "Voxt/ios/App/Sources/",
+            "Voxt/ios/App/Keyboard/",
+            "Voxt/ios/App/LiveActivity/",
+        )
+        ui_txt_check = ui_tests_swift.read_text(encoding="utf-8") if ui_tests_swift.is_file() else ""
+        for rel in added_views:
+            if rel.startswith(ui_prefixes) and rel.endswith("View.swift"):
+                vname = pathlib.Path(rel).stem
+                if vname not in ui_txt_check and vname.lower().replace("view", "") not in ui_txt_check.lower():
+                    errors.append(
+                        f"New UI view '{rel}' has NO real iOS Simulator coverage in VoxtUITests.swift (string-grep unit tests do NOT count)."
+                    )
+    except Exception:
+        pass
+
+    # Governance check: hooks + gate + stamp validator must all enforce UI Simulator verification.
+    req_stamp = ios_dir / "scripts/require-gate-stamp.sh"
+    if not req_stamp.is_file():
+        errors.append("Missing scripts/require-gate-stamp.sh")
+    elif not os.access(req_stamp, os.X_OK):
+        errors.append("scripts/require-gate-stamp.sh is not executable")
+    pre_push = ios_dir / "scripts/githooks/pre-push"
+    if not pre_push.is_file() or "require-gate-stamp.sh" not in pre_push.read_text(encoding="utf-8"):
+        errors.append("githooks/pre-push must delegate to require-gate-stamp.sh")
+    if pre_commit.is_file() and "require-gate-stamp.sh" not in pre_commit.read_text(encoding="utf-8"):
+        errors.append("githooks/pre-commit must enforce require-gate-stamp.sh --require-ui on UI diffs")
+    gate_sh = ios_dir / "scripts/ios-gate.sh"
+    if not gate_sh.is_file():
+        errors.append("Missing scripts/ios-gate.sh")
+    else:
+        gs_txt = gate_sh.read_text(encoding="utf-8")
+        for key in ("kb_interactive=", "kb_seam_audit=", "content_tree=", "ui_full="):
+            if key not in gs_txt:
+                errors.append(f"scripts/ios-gate.sh missing stamp key '{key}'")
+
+    # No-upload-implying copy gate across all 10 Localizable.strings files.
     line_re = re.compile(r'^"((?:\\.|[^"\\])*)"\s*=\s*"((?:\\.|[^"\\])*)";\s*$')
     res_dir = ios_dir / "VoxtKit/Sources/VoxtUI/Resources"
     for strings_file in sorted(res_dir.glob("*.lproj/Localizable.strings")):

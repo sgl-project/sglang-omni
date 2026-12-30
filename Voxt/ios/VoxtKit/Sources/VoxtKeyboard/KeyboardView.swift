@@ -88,7 +88,8 @@ public struct KeyboardView: View {
                     nextKeyboard: nextKeyboard,
                     returnKeyTitle: returnKeyTitle,
                     returnKeyProminent: returnKeyProminent,
-                    makeNextKeyboardButton: makeNextKeyboardButton
+                    makeNextKeyboardButton: makeNextKeyboardButton,
+                    structuralRevision: observer.revision
                 )
                 #else
                 KeyboardFullPadView(
@@ -96,7 +97,8 @@ public struct KeyboardView: View {
                     showsNextKeyboard: showsNextKeyboard,
                     nextKeyboard: nextKeyboard,
                     returnKeyTitle: returnKeyTitle,
-                    returnKeyProminent: returnKeyProminent
+                    returnKeyProminent: returnKeyProminent,
+                    structuralRevision: observer.revision
                 )
                 #endif
             } else if usesTopReclaimLayout, model.status != .off, model.status != .needsFullAccess {
@@ -1826,6 +1828,7 @@ final class KeyboardModelStructureObserver: ObservableObject {
 
     private var boundID: ObjectIdentifier?
     private var cancellables: Set<AnyCancellable> = []
+    private(set) var revision: UInt64 = 0
 
     init(model: KeyboardModel) {
         bind(model)
@@ -1838,7 +1841,9 @@ final class KeyboardModelStructureObserver: ObservableObject {
         cancellables.removeAll()
 
         let notify: () -> Void = { [weak self] in
-            self?.objectWillChange.send()
+            guard let self else { return }
+            self.revision &+= 1
+            self.objectWillChange.send()
         }
 
         model.$status

@@ -111,7 +111,7 @@ final class VoxtUITests: XCTestCase {
                 let transcriptID = scene == "processing-dark" ? "keyboard.processing.streamPreview" : "keyboard.liveTranscript"
                 let transcript = kbApp.descendants(matching: .any)[transcriptID].firstMatch
                 XCTAssertTrue(transcript.exists, "\(scene) missing \(transcriptID)")
-                let kbTopY = kbApp.frame.maxY - 248.0
+                let kbTopY = kbApp.frame.maxY - 248.0 - 58.0
                 XCTAssertGreaterThanOrEqual(transcript.frame.minY, kbTopY + 1.0, "\(scene) transcript too close to keyboard top edge")
                 XCTAssertLessThanOrEqual(transcript.frame.maxY, orbFrame.minY - 22.0, "\(scene) transcript too close to primary orb / halo (maxY=\(transcript.frame.maxY), orbMinY=\(orbFrame.minY))")
 
@@ -169,6 +169,373 @@ final class VoxtUITests: XCTestCase {
                 try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
                 try? shot.pngRepresentation.write(to: dirURL.appendingPathComponent("kb-audit-\(scene).png"))
             }
+            kbApp.terminate()
+        }
+
+        // Full-pad dual-glass visual & bottom-seam continuity audits (248 pt slot vs 58 pt system Globe bar).
+        let fullPadScenes = [
+            "fullpad-tactile-idle-dark",
+            "fullpad-tactile-recording-long-dark",
+            "fullpad-tactile-idle-light",
+            "fullpad-tactile-recording-long-light",
+            "fullpad-liquid-idle-dark",
+            "fullpad-liquid-recording-long-dark",
+        ]
+        for scene in fullPadScenes {
+            let kbApp = XCUIApplication()
+            kbApp.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            kbApp.launchEnvironment["VOXT_TEST_KEYBOARD_SCENE"] = scene
+            kbApp.launchEnvironment["VOXT_DISABLE_UPDATE_CHECK"] = "1"
+            kbApp.launch()
+
+            let slot = kbApp.descendants(matching: .any)["audit.keyboardSlot"].firstMatch
+            XCTAssertTrue(slot.waitForExistence(timeout: 6), "\(scene) missing audit.keyboardSlot")
+            usleep(350_000)
+
+            if scene.contains("recording-") {
+                let finishHint = kbApp.staticTexts["keyboard.finishHint"].firstMatch
+                XCTAssertTrue(finishHint.waitForExistence(timeout: 2.0), "\(scene) missing keyboard.finishHint while recording")
+                XCTAssertFalse(kbApp.buttons["keyboard.returnKey"].exists, "\(scene) return key must be hidden while recording")
+            } else {
+                XCTAssertTrue(kbApp.buttons["keyboard.returnKey"].waitForExistence(timeout: 2.0), "\(scene) return key must exist while idle")
+            }
+
+            let shot = kbApp.screenshot()
+            let att = XCTAttachment(screenshot: shot)
+            att.name = "kb-audit-\(scene)"
+            att.lifetime = .keepAlways
+            add(att)
+            if let exportDir, !exportDir.isEmpty {
+                let dirURL = URL(fileURLWithPath: exportDir, isDirectory: true)
+                try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                try? shot.pngRepresentation.write(to: dirURL.appendingPathComponent("kb-audit-\(scene).png"))
+            }
+
+            if let cgImage = shot.image.cgImage {
+                let scale = CGFloat(cgImage.width) / kbApp.frame.width
+                let imgW = cgImage.width
+                let imgH = cgImage.height
+                let bytesPerRow = imgW * 4
+                var pixels = [UInt8](repeating: 0, count: bytesPerRow * imgH)
+                if let ctx = CGContext(
+                    data: &pixels,
+                    width: imgW,
+                    height: imgH,
+                    bitsPerComponent: 8,
+                    bytesPerRow: bytesPerRow,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) {
+                    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: imgW, height: imgH))
+                    let kbBottomY = slot.frame.maxY
+                    let pyAbove = min(max(Int(((kbBottomY - 2.0) * scale).rounded()), 0), imgH - 1)
+                    let pyBelow = min(max(Int(((kbBottomY + 4.0) * scale).rounded()), 0), imgH - 1)
+                    let sampleRanges: [ClosedRange<Int>] = [80...120, 250...290]
+                    var maxSeamDelta = 0
+                    var worstX = 0
+                    for range in sampleRanges {
+                        for xPt in range {
+                            let px = min(max(Int((CGFloat(xPt) * scale).rounded()), 0), imgW - 1)
+                            let iA = pyAbove * bytesPerRow + px * 4
+                            let iB = pyBelow * bytesPerRow + px * 4
+                            let d = max(
+                                abs(Int(pixels[iA]) - Int(pixels[iB])),
+                                max(
+                                    abs(Int(pixels[iA + 1]) - Int(pixels[iB + 1])),
+                                    abs(Int(pixels[iA + 2]) - Int(pixels[iB + 2]))
+                                )
+                            )
+                            if d > maxSeamDelta {
+                                maxSeamDelta = d
+                                worstX = xPt
+                            }
+                        }
+                    }
+                    XCTAssertLessThanOrEqual(
+                        maxSeamDelta,
+                        4,
+                        "\(scene) bottom seam detected between 248 pt keyboard and 58 pt system Globe bar: maxRGBDelta=\(maxSeamDelta) at xPt=\(worstX)"
+                    )
+
+                    let pyBody = min(max(Int(((kbBottomY - 64.0) * scale).rounded()), 0), imgH - 1)
+                    let pyGlobe = min(max(Int(((kbBottomY + 12.0) * scale).rounded()), 0), imgH - 1)
+                    var maxBodyDelta = 0
+                    var worstDx = 0
+                    for dx in 0...24 {
+                        let pxBody = min(max(Int((CGFloat(20 + dx) * scale).rounded()), 0), imgW - 1)
+                        let pxGlobe = min(max(Int((CGFloat(80 + dx) * scale).rounded()), 0), imgW - 1)
+                        let iBody = pyBody * bytesPerRow + pxBody * 4
+                        let iGlobe = pyGlobe * bytesPerRow + pxGlobe * 4
+                        let d = max(
+                            abs(Int(pixels[iBody]) - Int(pixels[iGlobe])),
+                            max(
+                                abs(Int(pixels[iBody + 1]) - Int(pixels[iGlobe + 1])),
+                                abs(Int(pixels[iBody + 2]) - Int(pixels[iGlobe + 2]))
+                            )
+                        )
+                        if d > maxBodyDelta {
+                            maxBodyDelta = d
+                            worstDx = dx
+                        }
+                    }
+                    XCTAssertLessThanOrEqual(
+                        maxBodyDelta,
+                        4,
+                        "\(scene) two-tone slab detected between lower keyboard body and Globe bar: maxRGBDelta=\(maxBodyDelta) at dx=\(worstDx)"
+                    )
+                } else {
+                    XCTFail("\(scene) failed to allocate CGContext for bottom-seam audit")
+                }
+            }
+            kbApp.terminate()
+        }
+    }
+
+    func test0KeyboardInteractiveStateMachine() {
+        let modes: [(scene: String, isFullPad: Bool, hasMicMenu: Bool)] = [
+            ("interactive-legacy", false, false),
+            ("interactive-waveOrb", false, false),
+            ("interactive-fullPad-tactile", true, true),
+            ("interactive-fullPad-liquidGlass", true, true),
+        ]
+
+        func waitForLabel(_ app: XCUIApplication, id: String, expected: String, timeout: TimeInterval) -> Bool {
+            let el = app.staticTexts[id]
+            let predicate = NSPredicate(format: "label == %@", expected)
+            let exp = expectation(for: predicate, evaluatedWith: el, handler: nil)
+            let result = XCTWaiter.wait(for: [exp], timeout: timeout)
+            return result == .completed
+        }
+
+        for mode in modes {
+            let kbApp = XCUIApplication()
+            kbApp.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            kbApp.launchEnvironment["VOXT_TEST_KEYBOARD_SCENE"] = mode.scene
+            kbApp.launchEnvironment["VOXT_DISABLE_UPDATE_CHECK"] = "1"
+            kbApp.launch()
+
+            let slot = kbApp.descendants(matching: .any)["audit.keyboardSlot"].firstMatch
+            XCTAssertTrue(slot.waitForExistence(timeout: 6), "\(mode.scene) missing audit.keyboardSlot")
+            let stateEl = kbApp.staticTexts["audit.state"]
+            XCTAssertTrue(stateEl.waitForExistence(timeout: 4), "\(mode.scene) missing audit.state")
+
+            let primaryCoord: XCUICoordinate = {
+                if mode.isFullPad {
+                    return slot.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
+                } else if mode.scene == "interactive-legacy" {
+                    let speakBtn = kbApp.descendants(matching: .any)["说话"].firstMatch
+                    XCTAssertTrue(speakBtn.waitForExistence(timeout: 4), "\(mode.scene) missing Speak control")
+                    return speakBtn.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                } else {
+                    let orb = kbApp.descendants(matching: .any)["keyboard.idleOrb"].firstMatch
+                    XCTAssertTrue(orb.waitForExistence(timeout: 4), "\(mode.scene) missing keyboard.idleOrb")
+                    return orb.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                }
+            }()
+
+            // 1. Tap to start -> tap again to finish (mechanically catches Build 158 tap-to-stop deadlock).
+            primaryCoord.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "\(mode.scene) tap failed to start recording")
+            if mode.isFullPad {
+                let finishHint = kbApp.staticTexts["keyboard.finishHint"].firstMatch
+                XCTAssertTrue(finishHint.waitForExistence(timeout: 2.0), "\(mode.scene) missing keyboard.finishHint while recording")
+            }
+
+            let stopCoord: XCUICoordinate = {
+                if mode.isFullPad {
+                    return slot.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
+                } else if mode.scene == "interactive-legacy" {
+                    let finishBtn = kbApp.descendants(matching: .any)["结束"].firstMatch
+                    XCTAssertTrue(finishBtn.waitForExistence(timeout: 2.0), "\(mode.scene) missing Finish control")
+                    return finishBtn.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                } else {
+                    let waveOrb = kbApp.descendants(matching: .any)["keyboard.waveOrb"].firstMatch
+                    XCTAssertTrue(waveOrb.waitForExistence(timeout: 2.0), "\(mode.scene) missing keyboard.waveOrb")
+                    return waveOrb.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                }
+            }()
+            stopCoord.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "done", timeout: 3.0), "\(mode.scene) tap-to-stop DEADLOCKED (failed to finish)")
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.insertedCount", expected: "1", timeout: 2.0), "\(mode.scene) expected insertedCount == 1")
+
+            if mode.isFullPad {
+                // 1a. Undo pass: tapping centered Undo pill reverts inserted text without starting recording.
+                let undoBtn = kbApp.buttons["keyboard.undo"].firstMatch
+                XCTAssertTrue(undoBtn.waitForExistence(timeout: 2.0), "\(mode.scene) missing keyboard.undo after insertion")
+                undoBtn.tap()
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.docText", expected: "", timeout: 2.0), "\(mode.scene) undo did not revert docText")
+                XCTAssertNotEqual(kbApp.staticTexts["audit.state"].label, "recording", "\(mode.scene) undo accidentally started recording")
+
+                // 1b. Corner/edge tap pass: start near top-left open edge, finish near bottom-right open edge.
+                let beforeCornerCount = kbApp.staticTexts["audit.insertedCount"].label
+                let expectedAfterCorner = String((Int(beforeCornerCount) ?? 0) + 1)
+                slot.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.45)).tap()
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "\(mode.scene) edge tap failed to start recording")
+                slot.coordinate(withNormalizedOffset: CGVector(dx: 0.84, dy: 0.55)).tap()
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "done", timeout: 3.0), "\(mode.scene) opposite edge tap failed to finish recording")
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.insertedCount", expected: expectedAfterCorner, timeout: 2.0), "\(mode.scene) corner tap did not increment insertedCount")
+
+                // 1c. Top-bar mode rail, Return key, and Delete key idle pass (never trigger recording).
+                let translateBtn = kbApp.buttons["翻译"].firstMatch
+                XCTAssertTrue(translateBtn.waitForExistence(timeout: 2.0), "\(mode.scene) missing Translate mode button")
+                translateBtn.tap()
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.feature", expected: "translate", timeout: 2.0), "\(mode.scene) mode switch to translate failed")
+                let transcribeBtn = kbApp.buttons["转录"].firstMatch
+                XCTAssertTrue(transcribeBtn.waitForExistence(timeout: 2.0), "\(mode.scene) missing Transcribe mode button")
+                transcribeBtn.tap()
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.feature", expected: "transcribe", timeout: 2.0), "\(mode.scene) mode switch back to transcribe failed")
+                let returnBtn = kbApp.buttons["keyboard.returnKey"].firstMatch
+                XCTAssertTrue(returnBtn.waitForExistence(timeout: 2.0), "\(mode.scene) missing keyboard.returnKey while idle")
+                returnBtn.tap()
+                XCTAssertNotEqual(kbApp.staticTexts["audit.state"].label, "recording", "\(mode.scene) return key accidentally started recording")
+                XCTAssertTrue(kbApp.staticTexts["audit.docText"].label.hasSuffix("<NL>"), "\(mode.scene) return key did not append newline")
+                let deleteBtn = kbApp.buttons["删除"].firstMatch
+                XCTAssertTrue(deleteBtn.waitForExistence(timeout: 2.0), "\(mode.scene) missing Delete key")
+                deleteBtn.tap()
+                XCTAssertNotEqual(kbApp.staticTexts["audit.state"].label, "recording", "\(mode.scene) delete key accidentally started recording")
+                XCTAssertFalse(kbApp.staticTexts["audit.docText"].label.hasSuffix("<NL>"), "\(mode.scene) delete key did not remove newline")
+
+                // 1d. Slight-drift thumb tap (18 pt horizontal, 4 pt vertical) must still stop recording.
+                primaryCoord.tap()
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "\(mode.scene) drift test failed to start recording")
+                let beforeDriftCount = kbApp.staticTexts["audit.insertedCount"].label
+                let expectedAfterDrift = String((Int(beforeDriftCount) ?? 0) + 1)
+                let start = slot.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.50))
+                let drifted = start.withOffset(CGVector(dx: 18, dy: 4))
+                start.press(forDuration: 0.05, thenDragTo: drifted)
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "done", timeout: 3.0), "\(mode.scene) slight-drift thumb tap failed to finish recording")
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.insertedCount", expected: expectedAfterDrift, timeout: 2.0), "\(mode.scene) drift tap did not increment insertedCount")
+
+                // 1e. Direct tap on the live transcript lyrics area must also finish recording.
+                primaryCoord.tap()
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "\(mode.scene) lyrics tap test failed to start recording")
+                let beforeLyricsCount = kbApp.staticTexts["audit.insertedCount"].label
+                let expectedAfterLyrics = String((Int(beforeLyricsCount) ?? 0) + 1)
+                let lyrics = kbApp.descendants(matching: .any)["keyboard.liveTranscript"].firstMatch
+                XCTAssertTrue(lyrics.waitForExistence(timeout: 2.0), "\(mode.scene) missing keyboard.liveTranscript while recording")
+                lyrics.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "done", timeout: 3.0), "\(mode.scene) tap on lyrics failed to finish recording")
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.insertedCount", expected: expectedAfterLyrics, timeout: 2.0), "\(mode.scene) lyrics tap did not increment insertedCount")
+            }
+
+            // 2. Tap to start -> Cancel -> Discard? -> idle & cancelCount == 1.
+            primaryCoord.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "\(mode.scene) second tap failed to start recording")
+            let cancelBtn = kbApp.buttons["取消"].firstMatch
+            XCTAssertTrue(cancelBtn.waitForExistence(timeout: 2.0), "\(mode.scene) missing Cancel button")
+            cancelBtn.tap()
+            let confirmBtn = kbApp.buttons["放弃？"].firstMatch
+            XCTAssertTrue(confirmBtn.waitForExistence(timeout: 2.0), "\(mode.scene) missing Discard? confirm button")
+            confirmBtn.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.cancelCount", expected: "1", timeout: 2.0), "\(mode.scene) cancel did not increment cancelCount")
+
+            // 3. Mic menu hot-swap on fullPad.
+            if mode.hasMicMenu {
+                primaryCoord.tap()
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "\(mode.scene) tap failed to start for mic test")
+                let micBadge = kbApp.descendants(matching: .any)["keyboard.micBadge"].firstMatch
+                XCTAssertTrue(micBadge.waitForExistence(timeout: 2.0), "\(mode.scene) missing keyboard.micBadge")
+                micBadge.tap()
+                let airpodsItem = kbApp.buttons["AirPods Pro"].firstMatch
+                XCTAssertTrue(airpodsItem.waitForExistence(timeout: 2.0), "\(mode.scene) missing AirPods Pro menu item")
+                airpodsItem.tap()
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.activeMic", expected: "AirPods Pro", timeout: 2.0), "\(mode.scene) mic switch failed")
+                let stopForMic: XCUICoordinate = slot.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
+                stopForMic.tap()
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "done", timeout: 3.0), "\(mode.scene) tap-to-stop after mic switch failed")
+            }
+
+            // 4. Press-and-hold 0.8s -> release -> done.
+            let beforeHoldCount = kbApp.staticTexts["audit.insertedCount"].label
+            let expectedAfterHold = String((Int(beforeHoldCount) ?? 0) + 1)
+            primaryCoord.press(forDuration: 0.8)
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.insertedCount", expected: expectedAfterHold, timeout: 3.0), "\(mode.scene) hold-to-talk release failed to finish")
+
+            kbApp.terminate()
+        }
+
+        // 5. Non-streaming (MOSS/batch) full-pad pass: no lyrics flash, finish hint visible, tap + hold both complete.
+        do {
+            let kbApp = XCUIApplication()
+            kbApp.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            kbApp.launchEnvironment["VOXT_TEST_KEYBOARD_SCENE"] = "interactive-fullPad-nonStreaming"
+            kbApp.launchEnvironment["VOXT_DISABLE_UPDATE_CHECK"] = "1"
+            kbApp.launch()
+
+            let slot = kbApp.descendants(matching: .any)["audit.keyboardSlot"].firstMatch
+            XCTAssertTrue(slot.waitForExistence(timeout: 6), "nonStreaming missing audit.keyboardSlot")
+            let center = slot.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
+            center.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "nonStreaming failed to start")
+            XCTAssertTrue(kbApp.staticTexts["keyboard.finishHint"].waitForExistence(timeout: 2.0), "nonStreaming missing finishHint")
+            XCTAssertFalse(kbApp.descendants(matching: .any)["keyboard.liveTranscript"].exists, "nonStreaming must not show liveTranscript")
+            center.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "done", timeout: 3.0), "nonStreaming tap-to-stop failed")
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.insertedCount", expected: "1", timeout: 2.0), "nonStreaming expected insertedCount == 1")
+            center.press(forDuration: 0.8)
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.insertedCount", expected: "2", timeout: 3.0), "nonStreaming hold-to-talk failed")
+            kbApp.terminate()
+        }
+
+        // 6. Overflowing lyrics scroll-back pass: drag downward reveals Back to bottom without stopping recording.
+        do {
+            let kbApp = XCUIApplication()
+            kbApp.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            kbApp.launchEnvironment["VOXT_TEST_KEYBOARD_SCENE"] = "interactive-fullPad-longLyrics"
+            kbApp.launchEnvironment["VOXT_DISABLE_UPDATE_CHECK"] = "1"
+            kbApp.launch()
+
+            let slot = kbApp.descendants(matching: .any)["audit.keyboardSlot"].firstMatch
+            XCTAssertTrue(slot.waitForExistence(timeout: 6), "longLyrics missing audit.keyboardSlot")
+            let center = slot.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
+            center.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "longLyrics failed to start")
+            let lyrics = kbApp.descendants(matching: .any)["keyboard.liveTranscript"].firstMatch
+            XCTAssertTrue(lyrics.waitForExistence(timeout: 2.0), "longLyrics missing keyboard.liveTranscript")
+            usleep(250_000)
+
+            let dragStart = lyrics.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            let dragEnd = lyrics.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+            dragStart.press(forDuration: 0.05, thenDragTo: dragEnd)
+            XCTAssertEqual(kbApp.staticTexts["audit.state"].label, "recording", "longLyrics scroll gesture must not stop recording")
+            let backBtn = kbApp.buttons["keyboard.backToBottom"].firstMatch
+            XCTAssertTrue(backBtn.waitForExistence(timeout: 2.0), "longLyrics scroll-back must show keyboard.backToBottom")
+            backBtn.tap()
+            XCTAssertTrue(kbApp.staticTexts["keyboard.finishHint"].waitForExistence(timeout: 2.0), "longLyrics finishHint must return after Back to bottom")
+            lyrics.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "done", timeout: 3.0), "longLyrics tap-to-finish after Back to bottom failed")
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.insertedCount", expected: "1", timeout: 2.0), "longLyrics expected insertedCount == 1")
+            kbApp.terminate()
+        }
+
+        // 7. Processing-phase rapid-tap + cancel-during-processing pass.
+        do {
+            let kbApp = XCUIApplication()
+            kbApp.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            kbApp.launchEnvironment["VOXT_TEST_KEYBOARD_SCENE"] = "interactive-fullPad-slowFinish"
+            kbApp.launchEnvironment["VOXT_DISABLE_UPDATE_CHECK"] = "1"
+            kbApp.launch()
+
+            let slot = kbApp.descendants(matching: .any)["audit.keyboardSlot"].firstMatch
+            XCTAssertTrue(slot.waitForExistence(timeout: 6), "slowFinish missing audit.keyboardSlot")
+            let center = slot.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
+            center.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "slowFinish failed to start")
+            center.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "processing", timeout: 2.0), "slowFinish failed to enter processing")
+            // Rapid taps during processing must not crash or freeze.
+            center.tap()
+            center.tap()
+            let cancelBtn = kbApp.buttons["取消"].firstMatch
+            XCTAssertTrue(cancelBtn.waitForExistence(timeout: 2.0), "slowFinish missing Cancel button during processing")
+            cancelBtn.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "idle", timeout: 2.0), "slowFinish cancel during processing failed to return idle")
+            // Immediately start and finish a fresh take.
+            center.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "slowFinish failed to restart after cancel")
+            center.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "done", timeout: 4.0), "slowFinish restarted take failed to finish")
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.insertedCount", expected: "1", timeout: 2.0), "slowFinish expected insertedCount == 1")
             kbApp.terminate()
         }
     }

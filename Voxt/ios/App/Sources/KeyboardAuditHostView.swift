@@ -5,13 +5,16 @@ import VoxtDesign
 import VoxtKeyboard
 
 /// Simulator-only host view rendering the real `KeyboardView` inside the exact 248 pt
-/// extension slot so `VoxtUITests` can verify iOS 26/27 rendering, blur rules, alignment,
-/// zero collisions, and zero-jump orb continuity directly on the simulator.
+/// extension slot (plus the realistic 58 pt iOS system Globe bar underneath) so
+/// `VoxtUITests` can verify rendering, bottom-seam continuity, alignment, zero collisions,
+/// and REAL touch interactions across every `UILabKeyboardRecordingUX` and glass style.
 struct KeyboardAuditHostView: View {
     let scene: String
 
     @StateObject private var model: KeyboardModel
+    @StateObject private var interactiveState: AuditInteractiveState
     private let isDark: Bool
+    private let isInteractive: Bool
 
     @MainActor
     private final class AuditTextInput: TextInput {
@@ -19,19 +22,275 @@ struct KeyboardAuditHostView: View {
         var documentContextBeforeInput: String? = ""
         var documentContextAfterInput: String? = nil
         var selectedText: String? = nil
-        func insertText(_ text: String) {}
-        func deleteBackward() {}
+        let onInsert: ((String) -> Void)?
+        let onChange: ((String) -> Void)?
+
+        init(onInsert: ((String) -> Void)? = nil, onChange: ((String) -> Void)? = nil) {
+            self.onInsert = onInsert
+            self.onChange = onChange
+        }
+
+        func insertText(_ text: String) {
+            let next = (documentContextBeforeInput ?? "") + text
+            documentContextBeforeInput = next
+            onInsert?(text)
+            onChange?(next)
+        }
+
+        func deleteBackward() {
+            guard let before = documentContextBeforeInput, !before.isEmpty else { return }
+            let next = String(before.dropLast())
+            documentContextBeforeInput = next
+            onChange?(next)
+        }
+    }
+
+    @MainActor
+    fileprivate final class AuditInteractiveState: ObservableObject {
+        @Published var insertedCount = 0
+        @Published var cancelCount = 0
+        @Published var lastActionWasCancel = false
+        @Published var lastInsertedText = ""
+        @Published var docText = ""
+    }
+
+    @MainActor
+    private final class AuditInteractiveBackend: InKeyboardVoiceBackend {
+        var isAvailable = true
+        private let state: AuditInteractiveState
+        private let emitPartials: Bool
+        private let longPartials: Bool
+        private let finishDelayMs: Int
+        private var finishCallCount = 0
+        private let inputs: [AudioInputOption] = [
+            AudioInputOption(id: "builtin-iphone", name: "iPhone Microphone", portType: "MicrophoneBuiltIn", isBuiltIn: true),
+            AudioInputOption(id: "bt-airpods-pro", name: "AirPods Pro", portType: "BluetoothHFP", isBuiltIn: false),
+        ]
+        private var activeInputName = "iPhone Microphone"
+        private var partialHandler: (@MainActor (String) -> Void)?
+        private var inputDeviceHandler: (@MainActor (String?) -> Void)?
+        private var availableInputsHandler: (@MainActor ([AudioInputOption]) -> Void)?
+        private var startedHandler: (@MainActor () -> Void)?
+        private var activeFinishTask: Task<Void, Never>?
+
+        init(
+            state: AuditInteractiveState,
+            emitPartials: Bool = true,
+            longPartials: Bool = false,
+            finishDelayMs: Int = 120
+        ) {
+            self.state = state
+            self.emitPartials = emitPartials
+            self.longPartials = longPartials
+            self.finishDelayMs = finishDelayMs
+        }
+
+        func start(
+            onLevel: @escaping @MainActor (Float) -> Void,
+            onFailure: @escaping @MainActor (String) -> Void
+        ) -> Bool {
+            state.lastActionWasCancel = false
+            availableInputsHandler?(inputs)
+            inputDeviceHandler?(activeInputName)
+            startedHandler?()
+            onLevel(0.42)
+            if emitPartials {
+                if longPartials {
+                    partialHandler?("这是一段用来测试长句溢出滚动、向上回看历史记录、回到底部按钮以及顶部渐进淡出遮罩的完整测试语音。我们需要确认手指上下滑动时不会误触发结束，点击回到底部后提示会恢复，再轻点文字区域可以立刻结束并插入结果。再补一句确保总高度一定超过一百零八点，触发真正的滚动容器溢出状态。")
+                } else {
+                    partialHandler?("这是一段在真实模拟器里验证点击开始和点击结束的测试语音。")
+                }
+            }
+            return true
+        }
+
+        func finish(
+            feature: DictationFeature,
+            onComplete: @escaping @MainActor (Result<String, Error>) -> Void
+        ) {
+            activeFinishTask?.cancel()
+            finishCallCount += 1
+            let delay = (finishCallCount == 1) ? finishDelayMs : 120
+            activeFinishTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard !Task.isCancelled else { return }
+                onComplete(.success("模拟器交互测试完成"))
+            }
+        }
+
+        func transcribeInterruptedPCM(
+            _ pcm16: Data,
+            feature: DictationFeature,
+            liveTranscript: String,
+            onComplete: @escaping @MainActor (Result<String, Error>) -> Void
+        ) -> Bool {
+            false
+        }
+
+        func cancel() {
+            activeFinishTask?.cancel()
+            activeFinishTask = nil
+            state.cancelCount += 1
+            state.lastActionWasCancel = true
+        }
+
+        func teardown() {
+            activeFinishTask?.cancel()
+            activeFinishTask = nil
+        }
+
+        func setPartialHandler(_ handler: (@MainActor (String) -> Void)?) {
+            partialHandler = handler
+        }
+
+        func setInputDeviceHandler(_ handler: (@MainActor (String?) -> Void)?) {
+            inputDeviceHandler = handler
+        }
+
+        func setStartedHandler(_ handler: (@MainActor () -> Void)?) {
+            startedHandler = handler
+        }
+
+        func availableAudioInputs() -> [AudioInputOption] {
+            inputs
+        }
+
+        func setAvailableInputsHandler(_ handler: (@MainActor ([AudioInputOption]) -> Void)?) {
+            availableInputsHandler = handler
+            handler?(inputs)
+        }
+
+        func switchAudioInput(
+            to option: AudioInputOption?,
+            completion: @escaping @MainActor (Result<String?, Error>) -> Void
+        ) {
+            activeInputName = option?.name ?? "iPhone Microphone"
+            inputDeviceHandler?(activeInputName)
+            completion(.success(activeInputName))
+        }
     }
 
     init(scene: String) {
         self.scene = scene
         self.isDark = !scene.hasSuffix("-light")
+        self.isInteractive = scene.hasPrefix("interactive-")
+        let iState = AuditInteractiveState()
+        _interactiveState = StateObject(wrappedValue: iState)
+
+        let longText = "刚才检查了真机截图，顶部实时文字在系统滚动容器里被自动加了一层模糊遮罩，前两行几乎看不清。这次把边缘模糊关掉，把提示条压平，把底部文字改成绝对居中，确保每一行都清晰锐利、待机到录音主按钮零跳变。"
+
+        if scene.hasPrefix("interactive-") {
+            let ux: UILabKeyboardRecordingUX
+            let glass: UILabKeyboardGlassStyle
+            var emitPartials = true
+            var longPartials = false
+            var finishDelayMs = 120
+            if scene == "interactive-legacy" {
+                ux = .legacy
+                glass = .tactile
+            } else if scene == "interactive-waveOrb" {
+                ux = .waveOrb
+                glass = .tactile
+            } else if scene == "interactive-fullPad-liquidGlass" {
+                ux = .fullPad
+                glass = .liquidGlass
+            } else if scene == "interactive-fullPad-nonStreaming" {
+                ux = .fullPad
+                glass = .liquidGlass
+                emitPartials = false
+            } else if scene == "interactive-fullPad-longLyrics" {
+                ux = .fullPad
+                glass = .liquidGlass
+                longPartials = true
+            } else if scene == "interactive-fullPad-slowFinish" {
+                ux = .fullPad
+                glass = .liquidGlass
+                finishDelayMs = 15000
+            } else {
+                ux = .fullPad
+                glass = .tactile
+            }
+
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("voxt-ui-audit-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            let channel = DictationChannel(directory: tempDir, name: "dev.voxt.audit.\(UUID().uuidString)")
+            try? channel.setLanguage("zh-Hans")
+            try? channel.setUILabConfig(UILabConfig(keyboardRecordingUX: ux, glassStyle: glass))
+            try? channel.publish(DictationState(
+                phase: .ready,
+                result: "",
+                resultID: 0,
+                aliveUntil: Date().addingTimeInterval(600)
+            ))
+
+            let backend = AuditInteractiveBackend(
+                state: iState,
+                emitPartials: emitPartials,
+                longPartials: longPartials,
+                finishDelayMs: finishDelayMs
+            )
+            let input = AuditTextInput(
+                onInsert: { text in
+                    iState.insertedCount += 1
+                    iState.lastInsertedText = text
+                },
+                onChange: { doc in
+                    iState.docText = doc
+                }
+            )
+            let km = KeyboardModel(
+                channel: channel,
+                input: input,
+                openApp: { _ in },
+                inKeyboardBackend: backend
+            )
+            _model = StateObject(wrappedValue: km)
+            return
+        }
+
         let km = KeyboardModel(
             channel: nil,
             input: AuditTextInput(),
             openApp: { _ in }
         )
-        let longText = "刚才检查了真机截图，顶部实时文字在系统滚动容器里被自动加了一层模糊遮罩，前两行几乎看不清。这次把边缘模糊关掉，把提示条压平，把底部文字改成绝对居中，确保每一行都清晰锐利、待机到录音主按钮零跳变。"
+
+        if scene.hasPrefix("fullpad-tactile-") || scene.hasPrefix("fullpad-liquid-") {
+            let glass: UILabKeyboardGlassStyle = scene.hasPrefix("fullpad-liquid-") ? .liquidGlass : .tactile
+            let cfg = UILabConfig(keyboardRecordingUX: .fullPad, glassStyle: glass)
+            let suffix = scene
+                .replacingOccurrences(of: "fullpad-tactile-", with: "")
+                .replacingOccurrences(of: "fullpad-liquid-", with: "")
+            switch suffix {
+            case "idle-dark", "idle-light":
+                km.configureForVisualAudit(uiLab: cfg, status: .ready, stage: nil)
+            case "recording-long-dark", "recording-long-light":
+                km.configureForVisualAudit(
+                    uiLab: cfg,
+                    status: .recording(0.55),
+                    stage: .listening,
+                    asrStreamsPartials: true,
+                    liveTranscript: longText,
+                    hadLiveTranscript: true,
+                    startedAt: Date().addingTimeInterval(-32)
+                )
+            case "processing-dark":
+                km.configureForVisualAudit(
+                    uiLab: cfg,
+                    status: .processing(translating: false),
+                    stage: nil,
+                    asrStreamsPartials: true,
+                    liveTranscript: longText,
+                    rawSpeech: longText,
+                    hadLiveTranscript: true
+                )
+            default:
+                km.configureForVisualAudit(uiLab: cfg, status: .ready, stage: nil)
+            }
+            _model = StateObject(wrappedValue: km)
+            return
+        }
+
         switch scene {
         case "idle-dark", "idle-light":
             km.configureForVisualAudit(
@@ -82,6 +341,19 @@ struct KeyboardAuditHostView: View {
         _model = StateObject(wrappedValue: km)
     }
 
+    private var systemKeyboardSurface: Color {
+        isDark ? Color(red: 0.11, green: 0.11, blue: 0.118) : Color(red: 0.85, green: 0.86, blue: 0.88)
+    }
+
+    private var auditStateString: String {
+        if model.stage != nil { return "recording" }
+        if case .processing = model.status { return "processing" }
+        if interactiveState.insertedCount > 0 && !interactiveState.lastActionWasCancel {
+            return "done"
+        }
+        return "idle"
+    }
+
     private static let demoChunks: [String] = [
         "今天", "我们", "把键盘", "里的", "长句子", "实时",
         "流动", "效果", "完整", "跑一遍。",
@@ -96,17 +368,73 @@ struct KeyboardAuditHostView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if isInteractive {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(auditStateString)
+                        .font(.system(size: 16, weight: .bold))
+                        .accessibilityIdentifier("audit.state")
+                    Text("\(interactiveState.insertedCount)")
+                        .font(.system(size: 13))
+                        .accessibilityIdentifier("audit.insertedCount")
+                    Text("\(interactiveState.cancelCount)")
+                        .font(.system(size: 13))
+                        .accessibilityIdentifier("audit.cancelCount")
+                    Text(model.activeInputDevice ?? "none")
+                        .font(.system(size: 13))
+                        .accessibilityIdentifier("audit.activeMic")
+                    Text(interactiveState.lastInsertedText)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("audit.lastText")
+                    Text(interactiveState.docText.replacingOccurrences(of: "\n", with: "<NL>"))
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("audit.docText")
+                    Text(model.preferredChoice.rawValue)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("audit.feature")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.top, 56)
+            }
+
             Spacer(minLength: 0)
-            KeyboardView(
-                model: model,
-                showsNextKeyboard: false,
-                nextKeyboard: {},
-                returnKeyTitle: nil,
-                returnKeyProminent: false
-            )
-            .frame(maxWidth: .infinity)
-            .frame(height: 248)
-            .background(isDark ? Color(red: 0.11, green: 0.11, blue: 0.118) : Color(red: 0.85, green: 0.86, blue: 0.88))
+
+            // Unified host keyboard surface matching UIInputViewController's system container
+            // directly into the 58 pt Face ID Globe/Dictation bar below so pixel seam audits
+            // immediately catch any unintended backdrop slab ending at y = 248.
+            VStack(spacing: 0) {
+                KeyboardView(
+                    model: model,
+                    showsNextKeyboard: false,
+                    nextKeyboard: {},
+                    returnKeyTitle: nil,
+                    returnKeyProminent: false
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: 248)
+                .background(
+                    Color.clear
+                        .accessibilityElement()
+                        .accessibilityLabel("audit.keyboardSlot")
+                        .accessibilityIdentifier("audit.keyboardSlot")
+                )
+
+                HStack {
+                    Image(systemName: "globe")
+                        .font(.system(size: 21, weight: .regular))
+                        .foregroundStyle(isDark ? Color.white.opacity(0.75) : Color.black.opacity(0.68))
+                    Spacer()
+                }
+                .padding(.horizontal, 34)
+                .padding(.top, 8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 58, alignment: .top)
+                .accessibilityIdentifier("audit.systemGlobeBar")
+            }
+            .background(systemKeyboardSurface)
         }
         .background(isDark ? Color.black : Color(white: 0.96))
         .ignoresSafeArea(edges: .bottom)
@@ -119,11 +447,9 @@ struct KeyboardAuditHostView: View {
 
     @MainActor
     private func runLongStreamDemo() async {
-        // 0.0 - 1.0 s: Idle
         try? await Task.sleep(for: .milliseconds(1000))
         guard !Task.isCancelled else { return }
 
-        // 1.0 - ~10.0 s: Recording with natural 30 Hz speech envelope + streaming chunks
         let startDate = Date()
         let fullChunks = Self.demoChunks
         var built = ""
@@ -177,7 +503,6 @@ struct KeyboardAuditHostView: View {
             startedAt: startDate
         )
 
-        // Processing stage (~1.6 s)
         model.configureForVisualAudit(
             status: .processing(translating: false),
             stage: nil,
@@ -189,7 +514,6 @@ struct KeyboardAuditHostView: View {
         try? await Task.sleep(for: .milliseconds(1600))
         guard !Task.isCancelled else { return }
 
-        // Done stage (~1.8 s) showing Undo while orb stays locked at exact same center
         model.configureForVisualAudit(
             status: .ready,
             stage: nil,

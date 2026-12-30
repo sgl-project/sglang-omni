@@ -30,6 +30,18 @@ public enum VoxtHaptics {
         g.prepare()
         return g
     }()
+
+    private static let rigidGenerator: UIImpactFeedbackGenerator = {
+        let g = UIImpactFeedbackGenerator(style: .rigid)
+        g.prepare()
+        return g
+    }()
+
+    private static let softGenerator: UIImpactFeedbackGenerator = {
+        let g = UIImpactFeedbackGenerator(style: .soft)
+        g.prepare()
+        return g
+    }()
     #endif
 
     public static func lightImpact() {
@@ -70,6 +82,20 @@ public enum VoxtHaptics {
     public static func keyClick() {
         #if os(iOS)
         UIDevice.current.playInputClick()
+        #endif
+    }
+
+    public static func padPressDown() {
+        #if os(iOS)
+        rigidGenerator.impactOccurred(intensity: 0.72)
+        rigidGenerator.prepare()
+        #endif
+    }
+
+    public static func padSpringUp() {
+        #if os(iOS)
+        softGenerator.impactOccurred(intensity: 0.48)
+        softGenerator.prepare()
         #endif
     }
 }
