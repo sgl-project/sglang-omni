@@ -9,6 +9,7 @@ import math
 import uuid
 from collections import Counter, deque
 from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol
 
@@ -604,8 +605,9 @@ class CoordinatorSessions:
         """
         graph = self.graphs.get(session_identity.id)
         if graph is not None and graph.session_identity == session_identity:
-            async for output in self.graph_outputs(graph):
-                yield output
+            async with aclosing(self.graph_outputs(graph)) as outputs:
+                async for output in outputs:
+                    yield output
             return
         else:
             pass
@@ -797,6 +799,8 @@ class CoordinatorSessions:
                     session.pending_count -= 1
                     session.pending_bytes -= pending_chunk.encoded_bytes
                     session.wake.set()
+                # note (shichangs): The next input may not arrive before the idle timeout.
+                del pending_chunk, chunk
         except Exception as exc:
             self.fail_session(session, exc)
 
@@ -864,8 +868,6 @@ class CoordinatorSessions:
         session = self.get_session(session_identity)
         if session.is_closing or session.is_closed:
             raise RuntimeError("session is closing")
-        elif control_type(event) == INTERRUPT and session.pacer is not None:
-            session.output_bytes -= session.pacer.purge(event.turn)
         else:
             pass
         owners = [
@@ -877,6 +879,8 @@ class CoordinatorSessions:
             raise ValueError(
                 f"control stages {stages} are not all on the session route"
             )
+        elif control_type(event) == INTERRUPT and session.pacer is not None:
+            session.output_bytes -= session.pacer.purge(event.turn)
         else:
             pass
         barrier = (session.next_input, object())

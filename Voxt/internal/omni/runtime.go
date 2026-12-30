@@ -160,7 +160,11 @@ type Runtime struct {
 	closed   bool
 
 	cacheLimitOnce  sync.Once
-	cacheLimitKnown bool // the binary knows --cache-limit-mb (knowsCacheLimit)
+	cacheLimitKnown bool // the binary knows --cache-limit-mb (knowsFlag)
+
+	keepResident      atomic.Bool // SetKeepResident
+	keepResidentOnce  sync.Once
+	keepResidentKnown bool // the binary knows --keep-weights-resident (knowsFlag)
 }
 
 // NewRuntime is a runtime that starts no server until one is used.
@@ -193,12 +197,32 @@ func (rt *Runtime) cacheLimit(spec Spec) bool {
 		return false
 	}
 	rt.cacheLimitOnce.Do(func() {
-		rt.cacheLimitKnown = knowsCacheLimit(rt.cfg)
+		rt.cacheLimitKnown = knowsFlag(rt.cfg, "--cache-limit-mb", "-2")
 		if !rt.cacheLimitKnown {
 			rt.logf("warning", "%s does not know --cache-limit-mb (an older runtime): MLX's cache stays unbounded", rt.cfg.Binary)
 		}
 	})
 	return rt.cacheLimitKnown
+}
+
+// SetKeepResident: Qwen3-ASR's servers started from now on keep their
+// model's weights in memory while idle, so macOS does not swap them out.
+// The servers already running stay as they are.
+func (rt *Runtime) SetKeepResident(on bool) { rt.keepResident.Store(on) }
+
+// keepsResident reports whether spec's server gets --keep-weights-resident:
+// the binary is asked once, and only when the setting is on.
+func (rt *Runtime) keepsResident(spec Spec) bool {
+	if spec.Kind != kindQwen3ASR || !rt.keepResident.Load() {
+		return false
+	}
+	rt.keepResidentOnce.Do(func() {
+		rt.keepResidentKnown = knowsFlag(rt.cfg, "--keep-weights-resident", "invalid")
+		if !rt.keepResidentKnown {
+			rt.logf("warning", "%s does not know --keep-weights-resident: macOS may swap the speech model out", rt.cfg.Binary)
+		}
+	})
+	return rt.keepResidentKnown
 }
 
 // IdleTimeout is how long an unused server stays (< 0: until Close).
