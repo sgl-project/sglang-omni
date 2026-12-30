@@ -9,7 +9,7 @@ import weakref
 import pytest
 import torch
 
-from sglang_omni.models.irodori_tts.generator import GeneratedSpeech
+from sglang_omni.models.irodori_tts.generator import EncodedBatch, GeneratedSpeech
 from sglang_omni.models.irodori_tts.model import Conditions
 from sglang_omni.models.irodori_tts.request import (
     GenerationParameters,
@@ -162,6 +162,44 @@ def admit_chunks(
     )
     scheduler.accept(IncomingMessage(request_id=name, type="new_request", data=payload))
     scheduler.admit()
+
+
+def test_abort_during_preparation_skips_cancelled_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An abort during preparation used to send cancelled chunks to the sampler."""
+    model = tiny_model()
+    generator = generator_for(model)
+    batcher = FlowBatcher(
+        model=model, max_requests=2, device=CPU, graph_max_row_frames=0
+    )
+    scheduler = IrodoriGenerationScheduler(
+        generator, batcher, CPU, max_admit_requests=2
+    )
+    conditions = generator.conditions
+
+    def cancel_during_encoding(requests: list[IrodoriRequest]) -> EncodedBatch:
+        scheduler.abort("cancelled")
+        return conditions(requests)
+
+    monkeypatch.setattr(generator, "conditions", cancel_during_encoding)
+    chunk = request([1, 20, 21], seconds=0.6, seed=5, num_steps=1)
+    for name, chunks in [("peer", [chunk]), ("cancelled", [chunk, chunk])]:
+        payload = StagePayload(
+            request_id=name,
+            request=OmniRequest(inputs="", params={}),
+            data=IrodoriUtterance(chunks=chunks),
+        )
+        scheduler.accept(
+            IncomingMessage(request_id=name, type="new_request", data=payload)
+        )
+    scheduler.admit()
+    assert len(batcher.active) == 1
+    scheduler.step()
+    message = scheduler.outbox.get_nowait()
+    assert message.type == "result" and message.request_id == "peer"
+    assert scheduler.outbox.empty()
+    assert not scheduler.utterances and not scheduler.waiting
 
 
 def test_scheduler_releases_condition_storage_after_admission(

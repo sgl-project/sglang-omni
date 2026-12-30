@@ -151,10 +151,13 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
         for request_id in request_ids:
             self.utterances.pop(request_id, None)
 
-    def drop_aborted(self) -> None:
+    def drop_aborted(self, jobs: list[ChunkJob] | None = None) -> None:
+        request_ids = (
+            self.utterances if jobs is None else (job.request_id for job in jobs)
+        )
         aborted = {
             request_id
-            for request_id in self.utterances
+            for request_id in request_ids
             if self.consume_if_aborted(request_id)
         }
         if aborted:
@@ -192,6 +195,7 @@ class IrodoriGenerationScheduler(SimpleScheduler[StagePayload, StagePayload]):
                 self.emit_error(request_id, error, self.outbox)
             self.forget(failed)
             return
+        self.drop_aborted(jobs)
         # note (XXXXRT666): a failed update can retire an utterance with another chunk in this admission
         pending = [
             (job, item)
