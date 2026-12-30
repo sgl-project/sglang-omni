@@ -120,11 +120,10 @@ func TestSidebarAndShortcuts(t *testing.T) {
 	if len(shortcutPages) != 5 {
 		t.Errorf("%d shortcut pages", len(shortcutPages))
 	}
-	// Settings' directory is an ordinary page, and Settings is its selected
-	// sidebar item rather than a dialog over the previous page.
+	// Settings opens over the page, and is the sidebar's selected item.
 	tt.Key(ui.Cmd, ui.KeyComma)
 	frames(tt)
-	if a.settingsOpen || a.shownPath() != settingsPath || a.router.Path() != settingsPath || a.nav != settingsPath {
+	if !a.settingsOpen || a.shownPath() != "/settings/general" || a.router.Path() != "/dictionary" || a.nav != settingsPath {
 		t.Fatalf("settings: %v %s, chosen %s", a.settingsOpen, a.shownPath(), a.nav)
 	}
 	// The rail keeps the pages.
@@ -374,8 +373,8 @@ func TestProblemCards(t *testing.T) {
 		t.Errorf("dismissed: %+v", a.notices)
 	}
 	click(t, tt, "Settings")
-	if a.shownPath() != settingsPath || !has(tt, "General") {
-		t.Error("Settings directory without notifications")
+	if !a.settingsOpen {
+		t.Error("Settings without notifications")
 	}
 }
 

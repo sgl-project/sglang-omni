@@ -87,6 +87,13 @@ PLAIN_BUTTONS = (
 )
 # Any other kind waits for the words, such as a drag, which can drop a file into the trash.
 UNDONE = ("scroll", "select", "tab", "goto", "open_app", "draw", "wait")
+# Actions that do the same whichever window is in front.
+WINDOWLESS_ACTIONS = (
+    "open_app",
+    "set_system_volume",
+    "adjust_system_volume",
+    "set_system_mute",
+)
 # A single letter can be a shortcut: "e" archives a mail.
 CARET_KEYS = frozenset(
     "tab shift arrowup arrowdown arrowleft arrowright up down left right pageup pagedown home end".split()
@@ -732,9 +739,11 @@ class PageChecks:
             try:
                 (waits, link, labels) = await self.read_pressed(
                     f"e=>{{{PRESSED_JS}{BUTTON_LABEL_JS}const label={json.dumps(not activates)}?buttonLabel(e):null;"
-                    f"const b=up(label?.control||e,'{PLAIN_BUTTONS}');"
-                    f"const posts=b?.matches('{SUBMITS}')&&!!b.form&&(b.hasAttribute('formmethod')?b.formMethod==='post':"
-                    "b.form.matches('form[method=post i]'));"
+                    # note (shichangs): An ARIA role can change the label we inspect without changing which button submits the form.
+                    f"const control=label?.control||e,b=up(control,'{PLAIN_BUTTONS}');"
+                    f"const submitter=up(control,'{SUBMITS},a[href],input[type=checkbox],input[type=radio]');"
+                    f"const posts=submitter?.matches('{SUBMITS}')&&!!submitter.form&&(submitter.hasAttribute('formmethod')?"
+                    "submitter.formMethod==='post':submitter.form.matches('form[method=post i]'));"
                     f"return [posts?'post':!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
                     f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}')),up(e,'a[href]')?.href||'',b&&[t(b),t(label),...said(b).map(s=>s||'')]]}}",
                     *(() if activates else self.pixel(action)),
@@ -1123,7 +1132,12 @@ class PageChecks:
             )
         ):
             raise PlaywrightError("The confirmation target changed")
-        if DESKTOP and self.page.foreground() != target:
+        # Note (Jiaxin Deng): the app that the last request opened can come to the front at any moment.
+        if (
+            DESKTOP
+            and action["action"] not in WINDOWLESS_ACTIONS
+            and self.page.foreground() != target
+        ):
             if hasattr(self.page, "leave_system_prompts"):
                 # A routed action has no later look that would say why.
                 self.page.leave_system_prompts()
