@@ -22,9 +22,11 @@ from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
 from gateway.executor.requests import (
     MODEL_TIMING,
+    RequestOptions,
     executor_headers,
     least_reasoning,
     model_call,
+    request_options_kwargs,
     with_call_id,
     with_reasoning,
 )
@@ -617,15 +619,23 @@ def retry_wait_s(response: httpx.Response) -> float:
 
 
 async def ask_router(
-    http: httpx.AsyncClient, base_url: str, body: dict[str, object]
+    http: httpx.AsyncClient,
+    base_url: str,
+    body: dict[str, object],
+    *,
+    request_options: RequestOptions | None = None,
 ) -> object:
     try:
         async with model_call("route") as call_id, asyncio.timeout(ROUTE_LIMIT_S):
             for is_again in (False, True):
                 response = await http.post(
                     f"{base_url}/chat/completions",
-                    json=with_call_id(body, call_id, base_url),
-                    headers=executor_headers(),
+                    json=with_call_id(body, call_id, base_url, request_options),
+                    headers=(
+                        executor_headers(request_options.key_variable)
+                        if request_options is not None
+                        else executor_headers()
+                    ),
                 )
                 if response.status_code != 429 or is_again:
                     break
@@ -919,6 +929,7 @@ async def judge_for_task(
     asked: str | None = None,
     talk_before: str | None = None,
     to_agent: bool = False,
+    request_options: RequestOptions | None = None,
 ) -> str:
     """Classify words against the task and what it has asked the user, if anything.
 
@@ -935,7 +946,15 @@ async def judge_for_task(
         # 72 times of 120. Read by itself, as the reading of the task without the question loses short true replies.
         heard = f'The agent asked: "{asked}"\nHeard now: "{text}"'
         who = asyncio.ensure_future(
-            ask_about_task(http, base_url, model, REPLY_PROMPT, heard, *context)
+            ask_about_task(
+                http,
+                base_url,
+                model,
+                REPLY_PROMPT,
+                heard,
+                *context,
+                **request_options_kwargs(request_options),
+            )
         )
         try:
             verdict = await judge_for_task(
@@ -946,6 +965,7 @@ async def judge_for_task(
                 *context,
                 asked=asked,
                 talk_before=talk_before,
+                **request_options_kwargs(request_options),
             )
             if verdict != "change":
                 return verdict
@@ -979,6 +999,7 @@ async def judge_for_task(
             f'{opening}Heard now: "{text}"',
             *context,
             resume_question=resume_question,
+            **request_options_kwargs(request_options),
         )
 
     if resume_question:
@@ -1003,7 +1024,15 @@ async def judge_for_task(
 
     async def read(words: str | None) -> str | None:
         answer = await (
-            ask_about_task(http, base_url, model, TASK_PROMPT, words, *context)
+            ask_about_task(
+                http,
+                base_url,
+                model,
+                TASK_PROMPT,
+                words,
+                *context,
+                **request_options_kwargs(request_options),
+            )
             if words
             else whole()
         )
@@ -1096,6 +1125,7 @@ async def ask_about_task(
     reasoning: str | None,
     *,
     resume_question: bool = False,
+    request_options: RequestOptions | None = None,
 ) -> tuple[str, list[dict]]:
     """The model's answer without its reasoning, and the choices it came from."""
     target = (
@@ -1129,8 +1159,12 @@ async def ask_about_task(
             },
         ],
     }
-    body = with_reasoning(body, reasoning or least_reasoning(model), base_url)
-    reply = await ask_router(http, base_url, body)
+    if request_options is None or not request_options.native_reasoning_defaults:
+        reasoning = reasoning or least_reasoning(model, request_options)
+    body = with_reasoning(body, reasoning, base_url, request_options)
+    reply = await ask_router(
+        http, base_url, body, **request_options_kwargs(request_options)
+    )
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")

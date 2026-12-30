@@ -23,7 +23,12 @@ from gateway.executor.browser import (
 from gateway.executor.checks import SpeechCheck, Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
-from gateway.executor.requests import executor_headers, model_call, start_turn
+from gateway.executor.requests import (
+    executor_headers,
+    model_call,
+    request_options_kwargs,
+    start_turn,
+)
 from gateway.executor.speculation import Speculation
 from gateway.executor.tick_executor import TickExecutor
 from gateway.model_profiles import model_profile
@@ -56,6 +61,10 @@ from gateway.session.listen_ahead import ListenAhead, norm
 from gateway.session.memory import EventKind, SessionMemory, action_words
 from gateway.session.options import (
     ASR_URL,
+    DECISION_MODEL,
+    DECISION_REASONING,
+    DECISION_REQUEST_OPTIONS,
+    DECISION_URL,
     EXECUTOR_MODEL,
     EXECUTOR_REASONING,
     EXECUTOR_URL,
@@ -1060,14 +1069,15 @@ class Routing:
             async with asyncio.timeout(HEARD_LIMIT_S):
                 return await judge_for_task(
                     self.http,
-                    EXECUTOR_URL,
-                    EXECUTOR_MODEL,
+                    DECISION_URL,
+                    DECISION_MODEL,
                     text,
                     self.task_words,
                     self.task_actions,
                     await self.tabs.describe(),
                     VOCABULARY,
-                    EXECUTOR_REASONING,
+                    DECISION_REASONING,
+                    **request_options_kwargs(DECISION_REQUEST_OPTIONS),
                     **({"asked": asked} if asked else {}),
                     **({"to_agent": True} if to_agent else {}),
                 )
@@ -1191,8 +1201,8 @@ class Routing:
             judging = [
                 judge_for_task(
                     self.http,
-                    EXECUTOR_URL,
-                    EXECUTOR_MODEL,
+                    DECISION_URL,
+                    DECISION_MODEL,
                     words,
                     (
                         self.task_words + self.held_change.words
@@ -1202,7 +1212,8 @@ class Routing:
                     self.task_actions,
                     screen,
                     VOCABULARY,
-                    EXECUTOR_REASONING,
+                    DECISION_REASONING,
+                    **request_options_kwargs(DECISION_REQUEST_OPTIONS),
                     **({"resume_question": True} if resume_question else {}),
                     **(
                         {"talk_before": talk_before}

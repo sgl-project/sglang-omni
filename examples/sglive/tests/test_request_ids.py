@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 import websockets
-from gateway import server
+from gateway import config, server
 from gateway.bar.state import Bar, button_command
 from gateway.config import Settings
 from gateway.executor.executor import IGNORED, Executor, Ignored
@@ -2610,3 +2610,178 @@ def test_a_model_call_records_how_it_ended(body: str, outcome: str) -> None:
     asyncio.run(run())
     [event] = events
     assert event["outcome"] == outcome
+
+
+def test_decision_requests_use_their_own_credentials_and_shape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.executor.requests import REASONING_TOKENS, RequestOptions
+    from gateway.router import judge_for_task
+
+    monkeypatch.setenv("EXECUTOR_API_KEY", "router-secret")
+    monkeypatch.setenv("DECISION_API_KEY", "decision-secret")
+    monkeypatch.setattr(
+        config, "request_shape", config.RequestShape(extra_body={"router_only": True})
+    )
+    shape = config.RequestShape(
+        max_tokens_field="max_completion_tokens",
+        extra_body={"thinking": {"type": "disabled"}, "decision_only": 1},
+    )
+    options = RequestOptions("DECISION_API_KEY", shape, native_reasoning_defaults=True)
+    seen = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            (
+                str(request.url),
+                request.headers.get("authorization"),
+                json.loads(request.content),
+            )
+        )
+        if len(seen) == 1:
+            return httpx.Response(429, headers={"Retry-After": "0"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": "ignore"}}]
+            },
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+            await judge_for_task(
+                http,
+                "http://127.0.0.1:28910/v1",
+                "Kimi-K3",
+                "First sentence. Second sentence.",
+                ["task"],
+                [],
+                "screen",
+                "",
+                request_options=options,
+            )
+            await judge_for_task(
+                http,
+                "http://router/v1",
+                "router-model",
+                "hello",
+                ["task"],
+                [],
+                "screen",
+                "",
+            )
+            await judge_for_task(
+                http,
+                "http://127.0.0.1:28910/v1",
+                "Qwen3",
+                "resume",
+                ["task"],
+                [],
+                "screen",
+                "",
+                resume_question=True,
+                request_options=RequestOptions(
+                    "DECISION_API_KEY", None, native_reasoning_defaults=True
+                ),
+            )
+
+    asyncio.run(run())
+    assert len(seen) == 6
+    for url, key, body in seen[:4]:
+        assert (
+            url == "http://127.0.0.1:28910/v1/chat/completions"
+            and key == "Bearer decision-secret"
+        )
+        assert body["model"] == "Kimi-K3" and body["decision_only"] == 1
+        assert "router_only" not in body and "thinking" not in body
+        assert (
+            body["reasoning_effort"] == "low"
+            and body["max_completion_tokens"] == 300 + REASONING_TOKENS
+        )
+    assert sum(body == seen[0][2] for _, _, body in seen[:4]) == 2
+    assert (
+        seen[4][0] == "http://router/v1/chat/completions"
+        and seen[4][1] == "Bearer router-secret"
+    )
+    assert seen[4][2]["router_only"] is True and "decision_only" not in seen[4][2]
+
+    url, key, body = seen[5]
+    assert (
+        url == "http://127.0.0.1:28910/v1/chat/completions"
+        and key == "Bearer decision-secret"
+    )
+    assert body["model"] == "Qwen3" and body["max_tokens"] == 300 + REASONING_TOKENS
+    assert body["rid"].startswith("gateway-route-")
+    assert (
+        "router_only" not in body
+        and "chat_template_kwargs" not in body
+        and "reasoning_effort" not in body
+    )
+
+
+def test_decision_question_parallel_readings_share_request_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.executor.requests import REASONING_TOKENS, RequestOptions
+    from gateway.router import judge_for_task
+
+    monkeypatch.setenv("EXECUTOR_API_KEY", "router-secret")
+    monkeypatch.setenv("DECISION_API_KEY", "decision-secret")
+    monkeypatch.setattr(
+        config, "request_shape", config.RequestShape(extra_body={"router_only": True})
+    )
+    shape = config.RequestShape(
+        max_tokens_field="max_completion_tokens", extra_body={"decision_only": True}
+    )
+    options = RequestOptions("DECISION_API_KEY", shape, native_reasoning_defaults=True)
+    seen = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append((str(request.url), request.headers.get("authorization"), body))
+        is_addressee = "The agent asked:" in body["messages"][-1]["content"]
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": "agent" if is_addressee else "change"},
+                    }
+                ]
+            },
+        )
+
+    async def run() -> str:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+            return await judge_for_task(
+                http,
+                "http://127.0.0.1:28910/v1",
+                "Qwen3",
+                "blue",
+                ["task"],
+                [],
+                "screen",
+                "",
+                asked="Which color?",
+                to_agent=True,
+                request_options=options,
+            )
+
+    assert asyncio.run(run()) == "change"
+    assert len(seen) == 2
+    assert any(
+        "The agent asked:" in body["messages"][-1]["content"] for _, _, body in seen
+    )
+    for url, key, body in seen:
+        assert (
+            url == "http://127.0.0.1:28910/v1/chat/completions"
+            and key == "Bearer decision-secret"
+        )
+        assert body["model"] == "Qwen3" and body["decision_only"] is True
+        assert body["max_completion_tokens"] == 300 + REASONING_TOKENS
+        assert (
+            "router_only" not in body
+            and "reasoning_effort" not in body
+            and "rid" not in body
+        )

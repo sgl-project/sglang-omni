@@ -62,7 +62,9 @@ max_steps: 40
 vocabulary: SGLang, SGLive, vLLM
 ```
 
-A launch argument wins over the file. A misspelled name stops the start. API keys (`EXECUTOR_API_KEY`, `VISION_API_KEY`, `ANTHROPIC_API_KEY`, `TTS_API_KEY`) and the experimental switches written as `NAME=1` in [docs/settings.md](docs/settings.md) are read from the environment; nothing else is.
+Semantic judgments can use a separate model and endpoint through `--decision-model` and `--decision-base-url`. See [model settings](docs/settings.md#models) for credentials and reasoning.
+
+A launch argument wins over the file. A misspelled name stops the start. API keys (`EXECUTOR_API_KEY`, `DECISION_API_KEY`, `VISION_API_KEY`, `ANTHROPIC_API_KEY`, `TTS_API_KEY`) and the experimental switches written as `NAME=1` in [docs/settings.md](docs/settings.md) are read from the environment; nothing else is.
 
 What each setting does: [docs/settings.md](docs/settings.md)
 

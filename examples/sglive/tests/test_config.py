@@ -468,3 +468,59 @@ def test_malformed_yaml_reports_location_without_source_values(
     error = capsys.readouterr().err
     assert "--config: invalid YAML at line 2, column " in error
     assert "hunter2" not in error
+
+
+def test_decision_options_resolve_at_session_start() -> None:
+    script = """
+import json, sys
+from gateway import config
+config.settings = config.from_command_line(sys.argv[1:])
+from gateway.session import options as o
+print(json.dumps([o.DECISION_URL, o.DECISION_MODEL, o.DECISION_REASONING,
+                  o.DECISION_REQUEST_OPTIONS.key_variable if o.DECISION_REQUEST_OPTIONS else None,
+                  o.DECISION_REQUEST_OPTIONS.native_reasoning_defaults if o.DECISION_REQUEST_OPTIONS else False]))
+"""
+    import json
+
+    def resolve(*args: str) -> list:
+        return json.loads(
+            subprocess.check_output(
+                [
+                    sys.executable,
+                    "-c",
+                    script,
+                    "--executor-base-url",
+                    "http://router/v1",
+                    "--executor-model",
+                    "router",
+                    "--executor-reasoning",
+                    "high",
+                    *args,
+                ],
+                cwd=ROOT,
+            )
+        )
+
+    assert resolve() == ["http://router/v1", "router", "high", None, False]
+    assert resolve("--decision-model", "other") == [
+        "http://router/v1",
+        "other",
+        None,
+        "EXECUTOR_API_KEY",
+        True,
+    ]
+    assert resolve("--decision-base-url", "http://decision/v1/") == [
+        "http://decision/v1",
+        "router",
+        None,
+        "DECISION_API_KEY",
+        True,
+    ]
+    assert resolve(
+        "--decision-base-url",
+        "http://decision/v1",
+        "--decision-model",
+        "other",
+        "--decision-reasoning",
+        "low",
+    ) == ["http://decision/v1", "other", "low", "DECISION_API_KEY", True]

@@ -129,11 +129,30 @@ async def model_call(kind: str) -> AsyncIterator[str]:
             pass
 
 
-def with_call_id(body: dict, call_id: str, base_url: str) -> dict:
+@dataclass(frozen=True)
+class RequestOptions:
+    """Credentials and request shape for a separately configured service."""
+
+    key_variable: str
+    request_shape: config.RequestShape | None
+    native_reasoning_defaults: bool = False
+
+
+def request_options_kwargs(options: RequestOptions | None) -> dict[str, RequestOptions]:
+    return {"request_options": options} if options is not None else {}
+
+
+def request_shape(options: RequestOptions | None) -> config.RequestShape | None:
+    return config.request_shape if options is None else options.request_shape
+
+
+def with_call_id(
+    body: dict, call_id: str, base_url: str, options: RequestOptions | None = None
+) -> dict:
     """SGLang names its own records of a request after its rid; hosted APIs reject the field."""
     # Note (Jiaxin Deng): Voxt gives a custom service no request shape, also when it is a hosted one.
     if (
-        config.request_shape is None
+        request_shape(options) is None
         and model_profile(body["model"]).sglang_extensions
         and is_own_server(base_url)
     ):
@@ -162,9 +181,19 @@ def merge_patch(document: dict, patch: dict[str, JsonValue]) -> dict:
     return merged
 
 
-def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
+def with_reasoning(
+    body: dict,
+    reasoning: str | None,
+    base_url: str,
+    options: RequestOptions | None = None,
+) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
-    shape = config.request_shape
+    shape = request_shape(options)
+    native_defaults = (
+        options is not None and options.native_reasoning_defaults and not reasoning
+    )
+    if native_defaults:
+        body.pop("chat_template_kwargs", None)
     profile = model_profile(body["model"])
     extra_body = dict(shape.extra_body) if shape else {}
     if not profile.thinking_switch and extra_body.get("thinking") == THINKING_OFF:
@@ -178,7 +207,7 @@ def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
-    elif not profile.thinking_switch:
+    elif native_defaults or not profile.thinking_switch:
         body["max_tokens"] += REASONING_TOKENS
     # A custom service has no request shape, even when a hosted API rejects SGLang's fields.
     if shape or not profile.sglang_extensions or not is_own_server(base_url):
@@ -197,9 +226,10 @@ def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
     return body
 
 
-def least_reasoning(model: str) -> str | None:
+def least_reasoning(model: str, options: RequestOptions | None = None) -> str | None:
     """The effort for a one-word answer of a model that cannot stop thinking, unless the user set how it thinks."""
-    chosen = config.request_shape.extra_body if config.request_shape else {}
+    shape = request_shape(options)
+    chosen = shape.extra_body if shape else {}
     is_set = {"thinking", "reasoning", "reasoning_effort"} & chosen.keys()
     return None if model_profile(model).thinking_switch or is_set else "low"
 
