@@ -248,6 +248,10 @@ class BarControl:
                 {"type": "mic_state", "active": self.mic_active, "pending": True}
             )
             control = {"type": "mic_control", "active": requested}
+            if requested and self.raw_microphone:
+                control["raw"] = True
+            else:
+                pass
             if not DESKTOP and requested:
                 # Two open microphones would mix their sound; closing goes to every page.
                 if self.microphone_page is client:

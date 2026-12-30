@@ -207,6 +207,9 @@ func (a *app) meetingChanged(s meeting.Snapshot) {
 		if !s.State.Active() {
 			a.recorded = meetingRecorded{quietAsk: a.recorded.quietAsk} // meeting_detect_end.go
 		}
+		if a.bar.process != nil {
+			a.bar.process.SetRawMic(s.State.Active())
+		}
 		a.syncMeetingDetect() // an app that records is settled while Voxt does
 		a.holdMeetingANE(s.State.Active())
 		a.syncCaptionOffer()

@@ -64,6 +64,7 @@ func TestSGLiveDuringAMeeting(t *testing.T) {
 		b.startMeetingThen(mode, func(msg string, err error) { t.Errorf("%s: %s %v", mode, msg, err) })
 		b.pump(string(mode), recording)
 		b.said(`{"mic":false}`, i+1)
+		b.said(`{"raw_mic":true}`, i+1)
 		b.said(`{"hold":true}`, i)
 		b.press()
 		b.said(`{"mic":true}`, i+2)
@@ -76,6 +77,7 @@ func TestSGLiveDuringAMeeting(t *testing.T) {
 			t.Fatal(err)
 		}
 		b.pump("the rest", recording)
+		b.said(`{"raw_mic":false}`, i)
 
 		b.record(store.KindTranscribe)
 		b.said(`{"hold":true}`, i+1)
@@ -85,6 +87,7 @@ func TestSGLiveDuringAMeeting(t *testing.T) {
 			t.Fatal(err)
 		}
 		b.pump("the end of "+string(mode), func() bool { return !b.meetingActive() })
+		b.said(`{"raw_mic":false}`, i+1)
 		if b.said(`{"mic":false}`, i+1); !b.bar.wantMic {
 			t.Errorf("%s: the pause or the end turned the microphone off", mode)
 		}
@@ -112,6 +115,7 @@ func TestSGLiveMeetingBeginsWhileItStarts(t *testing.T) {
 	if b.bar.wantMic {
 		t.Fatal("the bar opened with the microphone that the meeting turned off")
 	}
+	b.said(`{"raw_mic":true}`, 1)
 	b.press()
 	b.said(`{"mic":true}`, 1)
 }
