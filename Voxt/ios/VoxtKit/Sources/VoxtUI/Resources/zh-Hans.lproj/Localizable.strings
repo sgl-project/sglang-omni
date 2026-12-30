@@ -134,7 +134,7 @@
 "CSV (.csv) — spreadsheet table with UTF-8 encoding." = "CSV (.csv) — 表格格式（UTF-8 编码，可直接用表格软件打开）。";
 "Cancel" = "取消";
 "Cancelled" = "已取消";
-"Capture messy voice fragments silently all day on your Lock Screen. Every evening, iOS merges them into one structured digest and files every action item into Apple Reminders." = "白天锁屏随手录下零碎想法，每晚自动合并成一份结构化总结，并把每条待办写入 Apple 提醒事项。";
+"Capture messy voice fragments silently all day on your Lock Screen. Every evening, iOS merges them into one structured digest and files every action item into Apple Reminders." = "白天锁屏录下零碎想法，每晚自动合并成一份结构化总结，并把每条待办写入 Apple 提醒事项。";
 "Change" = "更改";
 "ChatGPT sign-in powers text cleanup, translation, and summaries. Speech transcription uses on-device or a speech provider." = "ChatGPT 登录用于文本润色、翻译和会议总结。语音转录请使用本机模型或语音提供方。";
 "Check Settings → Language models." = "请检查「设置 → 语言模型」。";
@@ -634,7 +634,7 @@
 "Saved to %@" = "已保存到 %@";
 "Saved to Keychain." = "已保存至钥匙串。";
 "Saved." = "已保存。";
-"Say anything" = "随便说点什么";
+"Say anything" = "开始说话";
 "Say what to change in the answer." = "说出要对回答做什么修改。";
 "Search" = "搜索";
 "Search Notion pages…" = "搜索 Notion 页面…";
@@ -755,7 +755,7 @@
 "Tap Open Settings. If you see Keyboards under Voxt, turn on Voxt and Allow Full Access." = "点“打开设置”。如果 Voxt 页面里有“键盘”，点进去开启 Voxt 和“允许完全访问”。";
 "Tap a speaker label to rename" = "点击标签可改名";
 "Tap below to start recording" = "点击下方按钮开始录音";
-"Tap the microphone on the Voxt keyboard and say anything." = "点按 Voxt 键盘上的麦克风，随便说一句试试。";
+"Tap the microphone on the Voxt keyboard and say anything." = "点按 Voxt 键盘上的麦克风，然后说话即可。";
 "Tap to allow so iOS registers microphone access" = "点一下授权，让 Voxt 可以使用麦克风";
 "Template" = "模板";
 "Template language" = "模板语言";
@@ -770,7 +770,7 @@
 "Text to translate" = "要翻译的文本";
 "Text to translate (optional)" = "要翻译的文本（可不填）";
 "Thanks" = "谢谢";
-"That's it. Use it in any app." = "搞定了，去任意 App 里用吧。";
+"That's it. Use it in any app." = "设置已完成，可在任意 App 中使用。";
 "The answer stopped at the language model's length limit." = "回答达到语言模型的长度上限而中断。";
 "The connected app rejected the request." = "对方应用拒绝了本次请求。";
 "The exported file will hold your API keys in plain text. Send it only to your own devices via AirDrop, and delete it once imported." = "导出的文件会以明文保存你的 API 密钥。请仅通过隔空投送发给你自己的设备，导入后尽快删除。";

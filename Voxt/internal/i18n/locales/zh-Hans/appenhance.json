@@ -50,7 +50,7 @@
   "Never": "从不",
   "Match a site (github.com), part of it (github.com/acme/*) or its subdomains (*.notion.so). A website here wins over a rule for its browser.": "可以匹配整个网站（github.com）、网站的一部分（github.com/acme/*）或子域名（*.notion.so）。网站规则优先于浏览器的规则。",
   "Rule deleted": "规则已删除",
-  "This rule already has it": "这条规则里已经有它了",
+  "This rule already has it": "该项目已在此规则中",
   "Duplicate": "复制一份",
   "%s copy": "%s 副本",
   "Every app uses the features’ own instructions. Put them back in Settings, How it works": "所有 App 都用功能自己的指令。可以在“设置 › 工作原理”里恢复",

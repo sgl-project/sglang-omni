@@ -132,7 +132,7 @@
   "Times and settings": "时间与设置",
   "Answering": "回答",
   "No text box had the cursor, so it was copied instead": "光标不在输入框里，所以改为复制",
-  "The speech model heard no words. The microphone may have been muted.": "语音模型没有听到话。麦克风可能静音了。",
+  "The speech model heard no words. The microphone may have been muted.": "语音识别模型没有听到内容，麦克风可能已静音",
   "%d min ago": "%d 分钟前",
   "Not polished: %s": "没有整理：%s",
   "Retry “%s”": "重试“%s”",

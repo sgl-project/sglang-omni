@@ -1,7 +1,7 @@
 {
-  "When a site needs my account": "网站需要我的账号时",
+  "When a site needs my account": "网站需要你的账号时",
   "Use Voxt’s browser": "使用 Voxt 的浏览器",
-  "Use my Chrome (for developers)": "使用我的 Chrome（面向开发者）",
+  "Use my Chrome (for developers)": "使用你的 Chrome（面向开发者）",
   "Isolated Chrome opens HTTPS links in your request without asking, unless they contain “?”. You can allow opening, reading, typing and ordinary clicks on a site for this task. Sending, buying, deleting and signing in always ask.": "当前使用独立的 Chrome。你写明的 HTTPS 链接可直接打开，带“?”的除外。你可以允许任务在某个网站上打开网页、读取内容、填写和普通点击，授权在该任务内有效。发送、购买、删除和登录始终会询问。",
   "Not connected. Install the Voxt extension and its native host, then choose Connect in the extension after each start of Chrome.": "未连接。请安装 Voxt 扩展和本地桥接程序，并在每次启动 Chrome 后在扩展中点击“连接”",
   "Connected. Tasks open the sites you allow or name in background tabs of your Chrome.": "已连接。任务会在你的 Chrome 的后台标签页中打开你允许或在请求中写明的网站",

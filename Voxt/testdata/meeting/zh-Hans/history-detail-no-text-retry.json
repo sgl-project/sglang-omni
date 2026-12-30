@@ -40,7 +40,7 @@
       "id": "history-retry",
       "meta": "转录，在 Notes，5 分钟前",
       "failed": "没有收到内容",
-      "reason": "语音模型没有听到话。麦克风可能静音了。",
+      "reason": "语音识别模型没有听到内容，麦克风可能已静音",
       "text_blocks": null,
       "can_reveal": true,
       "retry": {

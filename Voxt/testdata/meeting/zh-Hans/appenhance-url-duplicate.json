@@ -64,7 +64,7 @@
         }
       ],
       "url_input": "GitHub.com/",
-      "url_error": "这条规则里已经有它了",
+      "url_error": "该项目已在此规则中",
       "auto_key": {
         "options": [
           {
@@ -162,7 +162,7 @@
         }
       ],
       "url_input": "GitHub.com/",
-      "url_error": "这条规则里已经有它了",
+      "url_error": "该项目已在此规则中",
       "auto_key": {
         "options": [
           {

@@ -941,9 +941,9 @@
       },
       {
         "id": "translate",
-        "title": "试一试翻译",
+        "title": "试用翻译",
         "text": "说话或选中文字，得到另一种语言",
-        "action": "试试"
+        "action": "试用"
       },
       {
         "id": "dictionary",

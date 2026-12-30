@@ -82,7 +82,7 @@ func TestSuggestionsSayWhy(t *testing.T) {
 	a, tt := suggestTester(t, twoSuggestions...)
 	a.navigate("/dictionary")
 	frames(tt)
-	if !has(tt, "点按“添加”后才会加入") || !has(tt, "从我的改正里学习") {
+	if !has(tt, "点按“添加”后才会加入") || !has(tt, "从改正记录中学习") {
 		t.Fatalf("no explanation: %q", firstTexts(tt))
 	}
 }
