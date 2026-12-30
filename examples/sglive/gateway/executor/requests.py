@@ -135,7 +135,6 @@ class RequestOptions:
 
     key_variable: str
     request_shape: config.RequestShape | None
-    native_reasoning_defaults: bool = False
 
 
 def request_options_kwargs(options: RequestOptions | None) -> dict[str, RequestOptions]:
@@ -189,11 +188,6 @@ def with_reasoning(
 ) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
     shape = request_shape(options)
-    native_defaults = (
-        options is not None and options.native_reasoning_defaults and not reasoning
-    )
-    if native_defaults:
-        body.pop("chat_template_kwargs", None)
     profile = model_profile(body["model"])
     extra_body = dict(shape.extra_body) if shape else {}
     if not profile.thinking_switch and extra_body.get("thinking") == THINKING_OFF:
@@ -207,7 +201,7 @@ def with_reasoning(
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
-    elif native_defaults or not profile.thinking_switch:
+    elif not profile.thinking_switch:
         body["max_tokens"] += REASONING_TOKENS
     # A custom service has no request shape, even when a hosted API rejects SGLang's fields.
     if shape or not profile.sglang_extensions or not is_own_server(base_url):

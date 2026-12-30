@@ -477,8 +477,7 @@ from gateway import config
 config.settings = config.from_command_line(sys.argv[1:])
 from gateway.session import options as o
 print(json.dumps([o.DECISION_URL, o.DECISION_MODEL, o.DECISION_REASONING,
-                  o.DECISION_REQUEST_OPTIONS.key_variable if o.DECISION_REQUEST_OPTIONS else None,
-                  o.DECISION_REQUEST_OPTIONS.native_reasoning_defaults if o.DECISION_REQUEST_OPTIONS else False]))
+                  o.DECISION_REQUEST_OPTIONS.key_variable if o.DECISION_REQUEST_OPTIONS else None]))
 """
     import json
 
@@ -501,20 +500,18 @@ print(json.dumps([o.DECISION_URL, o.DECISION_MODEL, o.DECISION_REASONING,
             )
         )
 
-    assert resolve() == ["http://router/v1", "router", "high", None, False]
+    assert resolve() == ["http://router/v1", "router", "high", None]
     assert resolve("--decision-model", "other") == [
         "http://router/v1",
         "other",
         None,
         "EXECUTOR_API_KEY",
-        True,
     ]
     assert resolve("--decision-base-url", "http://decision/v1/") == [
         "http://decision/v1",
         "router",
         None,
         "DECISION_API_KEY",
-        True,
     ]
     assert resolve(
         "--decision-base-url",
@@ -523,4 +520,4 @@ print(json.dumps([o.DECISION_URL, o.DECISION_MODEL, o.DECISION_REASONING,
         "other",
         "--decision-reasoning",
         "low",
-    ) == ["http://decision/v1", "other", "low", "DECISION_API_KEY", True]
+    ) == ["http://decision/v1", "other", "low", "DECISION_API_KEY"]

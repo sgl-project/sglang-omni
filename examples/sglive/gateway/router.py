@@ -1159,8 +1159,7 @@ async def ask_about_task(
             },
         ],
     }
-    if request_options is None or not request_options.native_reasoning_defaults:
-        reasoning = reasoning or least_reasoning(model, request_options)
+    reasoning = reasoning or least_reasoning(model, request_options)
     body = with_reasoning(body, reasoning, base_url, request_options)
     reply = await ask_router(
         http, base_url, body, **request_options_kwargs(request_options)

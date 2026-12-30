@@ -9,7 +9,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
   `EXECUTOR_API_KEY` to the Anthropic key; the router then omits `temperature`, which that endpoint rejects, and
   `priority`, which is for an SGLang server.
 
-* `--decision-base-url`, `--decision-model` and `--decision-reasoning` configure semantic judgments during tasks and pending prompts. They default to the Router configuration. A different endpoint or model uses native reasoning defaults unless reasoning is explicitly set.
+* `--decision-base-url`, `--decision-model` and `--decision-reasoning` configure semantic judgments during tasks and pending prompts. Without an independent endpoint or model, the Decision Model inherits the Router configuration. An independent Decision Model uses the existing low-latency judgment reasoning policy unless `--decision-reasoning` or a supported request shape override is explicitly configured.
 * A different endpoint uses `DECISION_API_KEY`; the same endpoint uses `EXECUTOR_API_KEY`. Supervised clients may supply `decision_key` and `decision_request` to configure credentials and request shape.
 
 * Set `EXECUTOR_API_KEY` to the raw token if the Chat Completions server requires Bearer authentication. Both the router and the screenshot executor use it for requests to `--executor-base-url` in line and tools modes. Leave it unset for servers without authentication. ASR, realtime and the Anthropic SDK use separate connections.

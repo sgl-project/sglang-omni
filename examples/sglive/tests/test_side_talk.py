@@ -3496,7 +3496,7 @@ def test_decision_configuration_reaches_native_judgment_entry_points(
 ) -> None:
     from gateway.executor.requests import RequestOptions
 
-    options = RequestOptions("DECISION_API_KEY", None, native_reasoning_defaults=True)
+    options = RequestOptions("DECISION_API_KEY", None)
     for module in (first_words, routing):
         monkeypatch.setattr(module, "DECISION_URL", "http://decision/v1")
         monkeypatch.setattr(module, "DECISION_MODEL", "decision")

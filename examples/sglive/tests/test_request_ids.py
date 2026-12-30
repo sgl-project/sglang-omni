@@ -2627,7 +2627,7 @@ def test_decision_requests_use_their_own_credentials_and_shape(
         max_tokens_field="max_completion_tokens",
         extra_body={"thinking": {"type": "disabled"}, "decision_only": 1},
     )
-    options = RequestOptions("DECISION_API_KEY", shape, native_reasoning_defaults=True)
+    options = RequestOptions("DECISION_API_KEY", shape)
     seen = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -2680,13 +2680,24 @@ def test_decision_requests_use_their_own_credentials_and_shape(
                 "screen",
                 "",
                 resume_question=True,
-                request_options=RequestOptions(
-                    "DECISION_API_KEY", None, native_reasoning_defaults=True
-                ),
+                request_options=RequestOptions("DECISION_API_KEY", None),
+            )
+            await judge_for_task(
+                http,
+                "http://127.0.0.1:28910/v1",
+                "Qwen3",
+                "resume",
+                ["task"],
+                [],
+                "screen",
+                "",
+                "high",
+                resume_question=True,
+                request_options=RequestOptions("DECISION_API_KEY", None),
             )
 
     asyncio.run(run())
-    assert len(seen) == 6
+    assert len(seen) == 7
     for url, key, body in seen[:4]:
         assert (
             url == "http://127.0.0.1:28910/v1/chat/completions"
@@ -2710,19 +2721,23 @@ def test_decision_requests_use_their_own_credentials_and_shape(
         url == "http://127.0.0.1:28910/v1/chat/completions"
         and key == "Bearer decision-secret"
     )
-    assert body["model"] == "Qwen3" and body["max_tokens"] == 300 + REASONING_TOKENS
+    assert body["model"] == "Qwen3" and body["max_tokens"] == 300
     assert body["rid"].startswith("gateway-route-")
     assert (
         "router_only" not in body
-        and "chat_template_kwargs" not in body
+        and body["chat_template_kwargs"] == {"enable_thinking": False}
         and "reasoning_effort" not in body
     )
+    explicit = seen[6][2]
+    assert explicit["reasoning_effort"] == "high"
+    assert explicit["max_tokens"] == 300 + REASONING_TOKENS
+    assert "chat_template_kwargs" not in explicit
 
 
 def test_decision_question_parallel_readings_share_request_options(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from gateway.executor.requests import REASONING_TOKENS, RequestOptions
+    from gateway.executor.requests import RequestOptions
     from gateway.router import judge_for_task
 
     monkeypatch.setenv("EXECUTOR_API_KEY", "router-secret")
@@ -2733,7 +2748,7 @@ def test_decision_question_parallel_readings_share_request_options(
     shape = config.RequestShape(
         max_tokens_field="max_completion_tokens", extra_body={"decision_only": True}
     )
-    options = RequestOptions("DECISION_API_KEY", shape, native_reasoning_defaults=True)
+    options = RequestOptions("DECISION_API_KEY", shape)
     seen = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -2779,7 +2794,7 @@ def test_decision_question_parallel_readings_share_request_options(
             and key == "Bearer decision-secret"
         )
         assert body["model"] == "Qwen3" and body["decision_only"] is True
-        assert body["max_completion_tokens"] == 300 + REASONING_TOKENS
+        assert body["max_completion_tokens"] == 300
         assert (
             "router_only" not in body
             and "reasoning_effort" not in body

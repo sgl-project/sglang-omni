@@ -25,7 +25,6 @@ DECISION_REQUEST_OPTIONS = (
     RequestOptions(
         "EXECUTOR_API_KEY" if DECISION_URL == EXECUTOR_URL else "DECISION_API_KEY",
         config.decision_request_shape,
-        native_reasoning_defaults=independent_target,
     )
     if independent_target or config.decision_request_shape is not None
     else None
