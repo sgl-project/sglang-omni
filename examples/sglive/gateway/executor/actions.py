@@ -655,8 +655,10 @@ def risky_control(name: str, *, content: bool = False) -> bool:
                 re.I,
             )
         )
+    # note (Songyi Li): Closing a window or an app needs no question, as with Command+W. The app itself asks about unsaved work.
     if RISKY.fullmatch(name) and not re.fullmatch(
-        r"send|submit|delete|remove|publish|发送|傳送|送出|發送|提交|删除|刪除|post comment|发表评论|發表評論|张贴评论|張貼評論",
+        r"send|submit|delete|remove|publish|发送|傳送|送出|發送|提交|删除|刪除|post comment|发表评论|發表評論|张贴评论|張貼評論"
+        r"|close window|退出应用|退出應用|結束應用",
         name,
         re.I,
     ):
