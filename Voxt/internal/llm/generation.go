@@ -79,7 +79,7 @@ func thinksOff(p Preset, model string) bool {
 		return true
 	case ThinkEffort:
 		if p.ID == "xai" && XAIEfforts(model) != nil {
-			return !xaiThinks(model, p.Generation.Thinking)
+			return !xaiThinks(model, XAIEffort(model, p.Generation.Thinking.Effort))
 		}
 		e := p.Generation.Thinking.Effort
 		return e == "none" || e == "minimal"
@@ -451,9 +451,9 @@ func XAIEffort(model, effort string) string {
 	return ""
 }
 
-// Known reasoning models think by default. Only Grok 4.3 can opt out.
-func xaiThinks(model string, t Thinking) bool {
-	return len(XAIEfforts(model)) > 0 && (t.Mode != ThinkEffort || XAIEffort(model, t.Effort) != "none")
+// Known reasoning models think by default unless the sent effort is none.
+func xaiThinks(model, effort string) bool {
+	return len(XAIEfforts(model)) > 0 && effort != "none"
 }
 
 // GeminiThinkingCaps describes the thinking choices and lowest default

@@ -531,7 +531,7 @@ func capOutput(b map[string]any, p Preset, model string, req Request, msgs []Mes
 		return
 	}
 	r := p.Generation.OutputPerInput
-	if r <= 0 || last < 0 || req.Skill != SkillTranscribeEnhance && req.Skill != SkillTranslateText || thinks(p, model, req) {
+	if r <= 0 || last < 0 || req.Skill != SkillTranscribeEnhance && req.Skill != SkillTranslateText || thinks(b, p, model, req) {
 		return // a rewrite's answer outgrows its instruction; thinking counts in the output
 	}
 	limit := max(minOutputTokens, int(math.Ceil(r*float64(EstimateTokens(msgs[last].Content)))))
@@ -540,15 +540,16 @@ func capOutput(b map[string]any, p Preset, model string, req Request, msgs []Mes
 	}
 }
 
-// thinks says whether req's model thinks before it answers: the request's
-// Thinking where it applies, else the service's.
-func thinks(p Preset, model string, req Request) bool {
+// thinks says whether the model thinks before it answers.
+func thinks(b map[string]any, p Preset, model string, req Request) bool {
+	if p.ID == "xai" && XAIEfforts(model) != nil {
+		// ExtraBody can replace or remove the effort after model selection.
+		effort, _ := b["reasoning_effort"].(string)
+		return xaiThinks(model, effort)
+	}
 	t := p.Generation.Thinking
 	if req.Thinking != nil && !(req.Thinking.Cap && thinksOff(p, model)) {
 		t = *req.Thinking
-	}
-	if p.ID == "xai" && XAIEfforts(model) != nil {
-		return xaiThinks(model, t)
 	}
 	switch t.Mode {
 	case ThinkOn, ThinkBudget:

@@ -44,6 +44,22 @@ func TestOutputPerInput(t *testing.T) {
 	if got := bodyFor(t, "xai", "grok-4.3", Generation{OutputPerInput: 1.5, Thinking: Thinking{Mode: ThinkEffort, Effort: "none"}}, clean(long))["max_tokens"]; got != 750.0 {
 		t.Errorf("Grok 4.3 can turn thinking off: max_tokens %v, want 750", got)
 	}
+	for _, c := range []struct {
+		thinking Thinking
+		override any
+		want     any
+	}{
+		{Thinking{Mode: ThinkDefault}, "none", 750.0},
+		{Thinking{Mode: ThinkEffort, Effort: "none"}, "low", nil},
+		{Thinking{Mode: ThinkEffort, Effort: "none"}, nil, nil},
+	} {
+		g := Generation{OutputPerInput: 1.5, Thinking: c.thinking, ExtraBody: map[string]any{"reasoning_effort": c.override}}
+		b := bodyFor(t, "xai", "grok-4.3", g, clean(long))
+		effort, sent := b["reasoning_effort"]
+		if sent != (c.override != nil) || effort != c.override || b["max_tokens"] != c.want {
+			t.Errorf("Grok 4.3 ExtraBody %v: want max_tokens %v, got %s", c.override, c.want, js(b))
+		}
+	}
 	if got := bodyFor(t, "gemini", "gemini-4-neon", Generation{OutputPerInput: 1.5}, clean(long))["max_tokens"]; got != nil {
 		t.Errorf("gemini low default thinks: max_tokens %v, want nil", got)
 	}

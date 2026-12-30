@@ -145,6 +145,7 @@ report	fix	symptom	level	check
 #5532	#5532	Open the chosen result without losing other grouped replies	L	TestTaskResultOpen
 #5532	#5532	Move a task result without opening it or snapping back on a new reply	L	TestTaskResultDrag
 #6115	#7004	Grok settings offer unsupported effort levels and keep them after switching models	L	TestXAIEffortSelection
+#6115	#7004	Grok output limits ignore reasoning effort overrides in Extra Body JSON	L	TestOutputPerInput
 #6048	#6496	A named on-device speech model that is not installed is replaced by a ready remote speech service in dictation and meetings	L	TestServicesSpeech
 #6048	#6496	Voxt transcribe and Home take a remote speech service for a named on-device speech model that is not installed	L	TestUnavailableFeatureChoiceDoesNotFallBack
 #4695	#4696	A streaming recording without speech past the silence hold inserts the dictionary's speech context	L	TestNoSpeechNotSent
