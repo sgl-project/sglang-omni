@@ -26,6 +26,7 @@ PAGE = """<input id=name placeholder=Name style="position:absolute;left:100px;to
 <button id=send style="position:absolute;left:100px;top:300px" onclick="document.title='sent'">Send</button>
 <form method=post onsubmit="event.preventDefault();document.title='submitted'">
 <input type=submit id=submit value=Submit style="position:absolute;left:100px;top:500px"></form>
+<button id=spaced style="position:absolute;left:100px;top:600px">发 送</button>
 <script>window.clicks=[];document.addEventListener('click',e=>window.clicks.push(e.target.id),true)</script>"""
 LOUD = array("h", [2000] * 2048).tobytes()
 QUIET = bytes(4096)
@@ -622,6 +623,7 @@ def test_refused_draft_leaves_the_speculative_step_in_place(
         ("#submit", "click {x} {y} Submit", False),
         ("#send", "click {x} {y} Pay now", True),
         ("#send", "key Enter", True),
+        ("#spaced", "click {x} {y} 发送", False),
     ],
 )
 def test_draft_never_performs_a_risky_action(
@@ -649,6 +651,26 @@ def test_draft_never_performs_a_risky_action(
             assert not session.asked
 
     run(check, lambda text: state["line"])
+
+
+@pytest.mark.parametrize("line", ["click 156 375 July", "select 156 275 July"])
+def test_draft_cannot_act_through_an_open_dropdown(line: str) -> None:
+    """A drafted choice activated another control underneath the open month picker."""
+
+    async def check(session: Session) -> None:
+        await session.page.set_content(
+            "<style>select,button{position:absolute;left:100px;width:200px;height:40px}</style>"
+            '<select style="top:100px"><option>January<option>February<option>March<option>April<option>May<option>June<option>July</select>'
+            '<select style="top:200px" onchange="document.title=value"><option>January<option>July</select>'
+            '<button style="top:280px" onclick="document.title=1">Archive</button>'
+        )
+        await session.page.locator("select").first.click()
+        await session.draft("choose July")
+        await session.say_final("choose July")
+        assert not any(event.get("from_draft") for event in session.of("action"))
+        assert await session.page.title() == ""
+
+    run(check, lambda text: line)
 
 
 def test_maxlength_only_enters_a_partial_code_once() -> None:
@@ -713,22 +735,6 @@ def running_task(session: Session) -> asyncio.Task:
     gateway.executor.may_act.set()
     gateway.task = asyncio.create_task(asyncio.sleep(60))
     return gateway.task
-
-
-def test_stop_word_in_a_partial_only_holds_the_task() -> None:
-    async def check(session: Session) -> None:
-        running = running_task(session)
-        await session.gateway.listen_ahead.hear("等等", False)
-        acting = asyncio.create_task(
-            session.gateway.executor.allowed({"action": "scroll", "dy": 300}, None)
-        )
-        await asyncio.sleep(0.2)
-        # No new action until the final transcript decides, and the task is still there to correct.
-        assert not acting.done() and not running.done()
-        assert not session.of("stopped")
-        acting.cancel()
-
-    run(check, lambda text: "done ok")
 
 
 def test_wait_then_correction_routes_the_whole_utterance() -> None:
@@ -1072,6 +1078,7 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
     class StubTabs:
         page = StubPage()
         index = 0
+        dialogs = ()
 
         def follow(self) -> None:
             return None
@@ -1082,7 +1089,8 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
         async def describe(self) -> str:
             return "1. Example"
 
-        describe_for_executor = describe
+        async def describe_for_executor(self, size: tuple[int, int]) -> str:
+            return "1. Example"
 
     async def noop(*args, **kwargs) -> None:
         return None

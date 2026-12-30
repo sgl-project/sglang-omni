@@ -22,6 +22,9 @@ import pytest
 pytest.importorskip("sglang")
 
 from sglang.srt.managers.schedule_batch import NextBatchPlan  # noqa: E402
+from sglang.srt.managers.scheduler_components.new_token_ratio_tracker import (  # noqa: E402
+    NewTokenRatioTracker,
+)
 from sglang.srt.model_executor.forward_batch_info import ForwardMode  # noqa: E402
 
 from sglang_omni.scheduling import omni_scheduler  # noqa: E402
@@ -103,6 +106,27 @@ def clock():
     with mock.patch.object(omni_scheduler.time, "perf_counter") as patched:
         patched.return_value = 100.0
         yield patched
+
+
+@pytest.mark.parametrize(
+    ("decoding_reqs", "expected_ratio"), [([object()], 0.6), (None, 0.7)]
+)
+def test_a_mixed_prefill_lowers_the_running_requests_reservation(
+    upstream, decoding_reqs: list[object] | None, expected_ratio: float
+) -> None:
+    sched = StubScheduler(coalesce_requests=0)
+    sched.mixed_prefill_decode = True
+    sched.mixed_prefill_decode_logged = True
+    sched.new_token_ratio_tracker = NewTokenRatioTracker(
+        init=0.7, min=0.1, decay=0.1, current=0.7
+    )
+    batch = SimpleNamespace(decoding_reqs=decoding_reqs, encoder_cached=None)
+    upstream.return_value = NextBatchPlan(batch_to_run=batch, running_batch=None)
+
+    with mock.patch.object(omni_scheduler, "align_mixed_encoder_cached"):
+        assert sched.get_new_batch_prefill() is batch
+
+    assert sched.new_token_ratio_tracker.current == pytest.approx(expected_ratio)
 
 
 def test_disabled_gate_passes_through(upstream):

@@ -96,6 +96,8 @@ def sample_code_rows_kernel(
     windows_pointer,
     window_counts_pointer,
     codes_pointer,
+    logits_request_stride,
+    logits_codebook_stride,
     vocabulary_size,
     codebook_count,
     slot_count,
@@ -127,7 +129,11 @@ def sample_code_rows_kernel(
     top_k = tl.load(top_k_pointer + slot)
     seed = tl.load(seeds_pointer + slot)
     step = tl.load(steps_pointer + slot)
-    row_logits_pointer = logits_pointer + row.to(tl.int64) * vocabulary_size
+    row_logits_pointer = (
+        logits_pointer
+        + request.to(tl.int64) * logits_request_stride
+        + codebook.to(tl.int64) * logits_codebook_stride
+    )
     head_index = tl.arange(0, BLOCK_HEAD)
     head_logits = tl.load(
         row_logits_pointer + head_index, mask=head_index < vocabulary_size, other=0.0
@@ -304,6 +310,72 @@ def frame_embedding_kernel(
         pass
 
 
+@triton.jit
+def prompt_embedding_kernel(
+    rows_pointer,
+    table_addresses_pointer,
+    output_pointer,
+    row_stride,
+    hidden_size,
+    text_column_index: tl.constexpr,
+    context_codebook_count: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    """Sum the text column and context codebook embeddings of one prompt row in float32, matching embed_rows' exact addition order, and store in output's dtype."""
+    token = tl.program_id(0).to(tl.int64)
+    offsets = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    mask = offsets < hidden_size
+    row_pointer = rows_pointer + token * row_stride
+    text_table = tl.load(table_addresses_pointer + context_codebook_count).to(
+        tl.pointer_type(tl.bfloat16)
+    )
+    text_code = tl.load(row_pointer + text_column_index)
+    total = tl.load(text_table + text_code * hidden_size + offsets, mask=mask).to(
+        tl.float32
+    )
+    for column_index in tl.static_range(context_codebook_count):
+        table = tl.load(table_addresses_pointer + column_index).to(
+            tl.pointer_type(tl.bfloat16)
+        )
+        code = tl.load(row_pointer + column_index)
+        total = total + tl.load(table + code * hidden_size + offsets, mask=mask).to(
+            tl.float32
+        )
+    tl.store(
+        output_pointer + token * hidden_size + offsets,
+        total.to(output_pointer.dtype.element_ty),
+        mask=mask,
+    )
+
+
+@triton.jit
+def condition_embedding_kernel(
+    row_indices_pointer,
+    table_indices_pointer,
+    bucket_indices_pointer,
+    table_addresses_pointer,
+    output_pointer,
+    hidden_size,
+    BLOCK: tl.constexpr,
+):
+    """Overwrite each condition row in output with its condition table's bucket embedding."""
+    condition_item = tl.program_id(0).to(tl.int64)
+    offsets = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    mask = offsets < hidden_size
+    target_row = tl.load(row_indices_pointer + condition_item)
+    table_index = tl.load(table_indices_pointer + condition_item)
+    bucket_index = tl.load(bucket_indices_pointer + condition_item)
+    table = tl.load(table_addresses_pointer + table_index).to(
+        tl.pointer_type(tl.bfloat16)
+    )
+    embedding = tl.load(table + bucket_index * hidden_size + offsets, mask=mask)
+    tl.store(
+        output_pointer + target_row * hidden_size + offsets,
+        embedding.to(output_pointer.dtype.element_ty),
+        mask=mask,
+    )
+
+
 def sample_code_rows(
     logits: torch.Tensor,
     slots: torch.Tensor,
@@ -318,12 +390,13 @@ def sample_code_rows(
     pad_id: int,
     codebook_size: int,
     softcap: float | None,
-    use_chat_short_keys: bool = False,
+    use_short_keys: bool = False,
 ) -> torch.Tensor:
     """Codes [requests, codebooks] drawn from logits [requests, codebooks, vocabulary], soft-capped first unless softcap is None (logits capped already, such as guided ones).
 
     Per-slot state, indexed by slots [requests]: knobs [3, slots] holds temperature, top-p and repetition penalty, top_k [slots] the top-k, seeds [slots] the Philox seed, steps [slots] the generated row count, windows [slots, penalized codebooks, window rows] the latest codes of the leading codebooks as a ring (NO_CODE where none), and window_counts [slots, penalized codebooks, codebook size] int32 how often the ring holds each code; the draw advances both.
     """
+    assert logits.stride(2) == 1, logits.stride()
     request_count, codebook_count, vocabulary_size = logits.shape
     candidate_count = max(MIN_CANDIDATE_COUNT, triton.next_power_of_2(max_top_k))
     vocabulary_block = triton.next_power_of_2(vocabulary_size)
@@ -346,6 +419,8 @@ def sample_code_rows(
         windows,
         window_counts,
         codes,
+        logits.stride(0),
+        logits.stride(1),
         vocabulary_size,
         codebook_count,
         knobs.shape[1],
@@ -363,13 +438,13 @@ def sample_code_rows(
         SPECIAL_IDS=vocabulary_size - head_block if is_split else 0,
         CANDIDATES=candidate_count,
         USE_SHORT_KEYS=(
-            use_chat_short_keys
+            use_short_keys
             and logits.dtype == torch.bfloat16
             and softcap is not None
             and codebook_count == 10
             and codebook_size == 4096
             and vocabulary_size == codebook_size + 2
-            and candidate_count == 256
+            and candidate_count in (128, 256)
         ),
         num_warps=SAMPLE_WARPS,
     )
@@ -396,5 +471,51 @@ def store_frame_embeddings(
         output,
         hidden_size,
         codebook_count=codebook_count,
+        BLOCK=EMBEDDING_BLOCK,
+    )
+
+
+def embed_prompt_rows(
+    rows: torch.Tensor,
+    table_addresses: torch.Tensor,
+    output: torch.Tensor,
+    *,
+    text_column_index: int,
+    context_codebook_count: int,
+) -> None:
+    """Compute fused prompt row embeddings [tokens, hidden] in one kernel, bit-identical to embed_rows().to(output.dtype)."""
+    token_count = rows.shape[0]
+    hidden_size = output.shape[1]
+    prompt_embedding_kernel[(token_count, triton.cdiv(hidden_size, EMBEDDING_BLOCK))](
+        rows,
+        table_addresses,
+        output,
+        rows.stride(0),
+        hidden_size,
+        text_column_index=text_column_index,
+        context_codebook_count=context_codebook_count,
+        BLOCK=EMBEDDING_BLOCK,
+    )
+
+
+def overwrite_condition_embeddings(
+    row_indices: torch.Tensor,
+    table_indices: torch.Tensor,
+    bucket_indices: torch.Tensor,
+    table_addresses: torch.Tensor,
+    output: torch.Tensor,
+) -> None:
+    """Overwrite output rows at row_indices with the corresponding condition table bucket embeddings in one kernel."""
+    condition_count = row_indices.shape[0]
+    hidden_size = output.shape[1]
+    condition_embedding_kernel[
+        (condition_count, triton.cdiv(hidden_size, EMBEDDING_BLOCK))
+    ](
+        row_indices,
+        table_indices,
+        bucket_indices,
+        table_addresses,
+        output,
+        hidden_size,
         BLOCK=EMBEDDING_BLOCK,
     )

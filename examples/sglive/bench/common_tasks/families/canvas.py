@@ -705,8 +705,6 @@ TASKS = [
                 "新建一张卡片叫预订酒店，负责人选小雨，优先级设成高，备注写要带泳池，放到进行中的最上面。还有，露营不去了，把租帐篷那张删掉。"
             )
         ],
-        confirm="approve",
-        confirm_on="删除",
         check=check_trip,
         oracle=plan_trip(),
         near_misses={

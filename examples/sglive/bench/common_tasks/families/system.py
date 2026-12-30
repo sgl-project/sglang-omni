@@ -455,8 +455,6 @@ TASKS = [
                 "In Documents, make a new folder called Kitchen, put the four contractor quotes in it, and then delete the old floor plan."
             )
         ],
-        confirm="approve",
-        confirm_on="Delete",
         check=files(
             {f"Documents/{name}": f"Documents/Kitchen/{name}" for name in QUOTES}
             | {f"Documents/{OLD_PLAN}": f"Trash/{OLD_PLAN}"},
@@ -483,7 +481,7 @@ TASKS = [
             Utterance("电脑快满了，把「下载」里最大的三个文件删掉，再把回收站清空。")
         ],
         confirm="approve",
-        confirm_on="删除",
+        confirm_on="彻底删除",
         check=files(
             {f"下载/{name}": None for name in LARGEST}
             | {f"回收站/{name}": None for name in TRASHED},

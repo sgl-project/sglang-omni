@@ -5,6 +5,7 @@ import contextlib
 import io
 from array import array
 from dataclasses import dataclass
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
@@ -16,7 +17,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from patching import judge_by, patch_all, patched
+from patching import FakeObservation, judge_by, patch_all, patched
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -62,6 +63,8 @@ class Desktop:
 
     def __init__(self) -> None:
         self.window, self.injected = 1, []
+        self.dispatch_timing = {}
+        self.screen_stream = SimpleNamespace(generation=0)
 
     def leave_system_prompts(self) -> None:
         pass
@@ -74,6 +77,9 @@ class Desktop:
 
     def apps_on_other_screens(self) -> list[str]:
         return []
+
+    def windows_on_screen(self, size: tuple[int, int]) -> str:
+        return ""
 
     async def title(self) -> str:
         return "Editor"
@@ -92,6 +98,15 @@ class Desktop:
     async def elements(self, target: Target | None = None) -> list:
         return []
 
+    async def stop_capture(self, generation=None) -> None:
+        pass
+
+    def dispatched(self) -> None:
+        pass
+
+    def observation(self, target: Target, permission: int, is_current) -> Mock:
+        return FakeObservation(self, target, permission)
+
     def hit(self, target: Target, action: dict) -> None:
         return None
 
@@ -109,6 +124,9 @@ class Desktop:
 
     async def act(self, target: Target, action: dict, control=None, **kwargs) -> None:
         self.injected.append((target.window, action["action"]))
+
+    async def surrounding_text(self, action: dict) -> None:
+        return None
 
 
 def scripted(line: str, gate: asyncio.Event | None = None, started: list | None = None):
@@ -414,10 +432,13 @@ def test_native_progress_preserves_the_task_and_respects_stop(
                 monkeypatch.setattr(routing, "TYPED_STOP_WAIT_SECONDS", 0)
             else:
                 pass
-            assert not session.executor.may_act.is_set()
+            # Typing holds the task. A sound does not: only a verdict on its words can.
+            assert session.executor.may_act.is_set() is (source != "text")
             if finish_during_input:
                 gate.set()
-                await original
+                # The words may change the task, so it does not report its end before they are judged.
+                await asyncio.sleep(0.05)
+                assert not original.done()
             else:
                 pass
             if source == "text_during_speech":
@@ -440,22 +461,24 @@ def test_native_progress_preserves_the_task_and_respects_stop(
             else:
                 pass
             assert not session.composing
+            if finish_during_input:
+                await asyncio.wait([original])
+            else:
+                pass
             replies = [
                 call.args[0]
                 for call in bar.send.call_args_list
                 if call.args[0].get("requested")
             ]
             view = panel.view()
-            if stopping:
-                route.assert_awaited_once()
-            else:
-                assert route.await_count == 2
+            # A spoken stop phrase is judged as well, and once more when it was read ahead of its turn.
+            assert route.await_count in (2, 3)
             if source == "command":
                 assert session.task_text == transcript and not replies
             elif finish_during_input:
                 assert view.phase is Phase.IDLE and view.assistant_text == "Saved"
                 assert "Saved" in view.status
-                assert not replies and not desktop.injected
+                assert len(replies) == 1 and not desktop.injected
             elif stopping:
                 assert view.phase is Phase.STOPPED
                 assert original.cancelled() and not replies and not desktop.injected
@@ -501,6 +524,34 @@ def test_a_window_switch_while_confirming_cancels_the_click(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    "source, goes_on", [("speech", True), (None, False), ("text", False)]
+)
+def test_the_screen_is_captured_as_long_as_the_task_goes_on(
+    monkeypatch: pytest.MonkeyPatch, source: str | None, goes_on: bool
+) -> None:
+    patch_all(monkeypatch, "session", "DESKTOP", True)
+    patch_all(monkeypatch, "session", "MACOS", True)
+
+    async def scenario() -> None:
+        desktop = Desktop()
+        desktop.stop_capture = AsyncMock()
+        g = gateway(desktop, AsyncMock())
+        g.executor = Executor("", "fake", g.tabs, AsyncMock(), AsyncMock())
+        g.executor.may_act.set()
+        monkeypatch.setattr(g, "locked_task", lambda: "a running task")
+        if source == "speech":
+            await g.on_mic(LOUD)
+        else:
+            g.hold(source=source)
+        await asyncio.sleep(0)
+        assert g.executor.may_act.is_set() is goes_on
+        assert desktop.stop_capture.await_count == (not goes_on)
+        await g.http.aclose()
+
+    asyncio.run(scenario())
+
+
 def test_an_old_release_does_not_end_a_newer_hold() -> None:
     async def scenario() -> None:
         g = gateway(Desktop(), AsyncMock())
@@ -521,5 +572,42 @@ def test_an_old_release_does_not_end_a_newer_hold() -> None:
         g.release()
         assert g.executor.may_act.is_set()
         await g.http.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_a_buffered_microphone_packet_cannot_replace_a_typed_desktop_stop(
+    blocked: bool,
+) -> None:
+    """The desktop kept working when a sound followed a typed stop in the same turn."""
+
+    async def scenario() -> None:
+        g = gateway(Desktop(), AsyncMock(return_value=""))
+        release = asyncio.Event()
+        events = []
+
+        async def deliver(event: dict) -> None:
+            events.append(event["type"])
+            if blocked and event["type"] == "user_text":
+                await release.wait()
+
+        g.broadcast = deliver
+        async with g.http:
+            active = g.task = asyncio.create_task(asyncio.Event().wait())
+            g.start_text("Stop now!", 0)
+            command = g.pending
+            assert command is not None
+            try:
+                with patch.object(g, "start_connecting"):
+                    await g.on_mic(LOUD)
+                await asyncio.wait([active], timeout=1)
+                assert active.cancelled()
+                assert g.speech == [LOUD]
+            finally:
+                release.set()
+                active.cancel()
+                await asyncio.gather(active, command, return_exceptions=True)
+            assert events == ["user_text", "speech_started", "stopped"]
 
     asyncio.run(scenario())

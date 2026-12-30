@@ -128,6 +128,10 @@ type StreamRequest struct {
 	// pass over the whole recording at Finish, where the model makes one
 	// (settings.Audio.LiveResult); the others ignore it.
 	LiveResult bool
+	// NoPauseFinal: the recording goes on after its pauses (a meeting), so a
+	// result recognised ahead in each of them would be thrown away. A model
+	// that recognises none ahead ignores it.
+	NoPauseFinal bool
 	// Speakers is a meeting's key: its streams go on numbering the same
 	// speakers, so one opened after a pause does not start again at s1
 	// (ane's stereo streams); the others ignore it.
@@ -282,6 +286,9 @@ type Config struct {
 	// App ID.
 	Key   string
 	AppID string
+	// Stream selects live streaming (true) or whole-recording upload (false)
+	// for services that support both. nil keeps the service's default route.
+	Stream *bool
 	// HTTPClient is the client requests go through, with the app's proxy
 	// (nil: a direct one); WebSockets use its proxy (WSClient).
 	HTTPClient *http.Client

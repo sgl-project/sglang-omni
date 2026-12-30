@@ -183,3 +183,36 @@ async def test_open_peer_answering_pings_is_closed_by_idle_timeout() -> None:
         )
         await assert_released(live_server, RELEASE_MARGIN_SECONDS)
         assert live_server.adapter.is_closed
+
+
+@pytest.mark.asyncio
+async def test_session_close_frees_its_slot_before_session_closed_reaches_the_client() -> (
+    None
+):
+    """A client reconnecting as soon as it sees session.closed must not get a capacity 503."""
+    async with serve_live(RuntimeLimits()) as live_server:
+        first = await connect(live_server.url, ping_interval=None)
+        try:
+            await open_session(first)
+            session = next(iter(live_server.session_manager.sessions.values()))
+            teardown_started = asyncio.Event()
+            release_teardown = asyncio.Event()
+
+            async def blocked_teardown() -> None:
+                teardown_started.set()
+                await release_teardown.wait()
+
+            session.teardown = blocked_teardown
+            await first.send(
+                json.dumps({"event_id": "client_close", "type": "session.close"})
+            )
+            await receive_until(first, "session.closed")
+
+            # The handler may still be finishing its teardown; the slot is already free.
+            assert not live_server.session_manager.sessions
+            async with connect(live_server.url, ping_interval=None) as second:
+                await open_session(second)
+            assert not teardown_started.is_set()
+        finally:
+            release_teardown.set()
+            await first.close()

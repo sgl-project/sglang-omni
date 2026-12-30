@@ -50,18 +50,16 @@ jobs:
         run: |
           touch ./docs/_build/html/.nojekyll
 
-      # The deploy replaces the whole branch, so carry the pull request
-      # previews that Docs Preview keeps under pr-preview/ into the new build.
-      # Docs Preview retries its own push when this deploy wins a race.
-      - name: Keep the pull request previews
-        run: |
-          git fetch --depth=1 origin gh-pages
-          if git cat-file -e origin/gh-pages:pr-preview 2>/dev/null; then
-            git archive origin/gh-pages pr-preview | tar -x -C ./docs/_build/html
-          fi
-
-      - name: Deploy
-        uses: peaceiris/actions-gh-pages@v4
+      - name: Checkout gh-pages
+        uses: actions/checkout@v4
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./docs/_build/html
+          ref: gh-pages
+          path: _gh-pages
+
+      # Docs Preview also pushes to gh-pages under pr-preview/.
+      # publish_docs.sh preserves pr-preview/ and retries on a lost push race.
+      - name: Deploy
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.sha }}
+        run: bash .github/scripts/publish_docs.sh ./docs/_build/html _gh-pages "$HEAD_SHA"

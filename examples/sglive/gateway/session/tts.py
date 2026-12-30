@@ -14,6 +14,7 @@ from typing import Literal, Protocol
 
 import httpx
 from gateway.bar.state import describe
+from gateway.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -23,13 +24,15 @@ PCM_BIT_DEPTH = 16
 PCM_BYTES_PER_SAMPLE = 2
 STREAM_CHUNK_BYTES = 4096
 TTS_API_KEY_ENV_VAR = "TTS_API_KEY"
+# The speaker holds about 0.2 s, so a reply is heard a little longer than the gateway estimates.
+PLAYBACK_TAIL_SECONDS = 0.3
 ESTIMATED_CJK_CHARS_PER_SECOND = 4.5  # conversational Mandarin speaking rate
 ESTIMATED_LATIN_CHARS_PER_SECOND = 14.0  # conversational English speaking rate
 CJK_CHARACTER = re.compile(r"[\u4e00-\u9fff]")
 ASCII_ALPHANUMERIC = string.ascii_letters + string.digits
 FAILURE_DONE_ANSWERS: frozenset[str] = frozenset(
     {
-        "The model wrote no command for this request.",
+        "The model gave no usable step. Say it again, or choose another model.",
         "The action limit was reached before the task was completed.",
         "The model stopped without completing the task.",
     }
@@ -53,6 +56,7 @@ class SpeechPlaybackState:
     speech_id: int
     text: str
     kind: SpeechKind
+    question: asyncio.Future[str] | None = None
     sample_rate_hz: int = DEFAULT_SAMPLE_RATE_HZ
     channel_count: int = DEFAULT_CHANNEL_COUNT
     streamed_seconds: float = 0.0
@@ -121,6 +125,8 @@ def speech_text_for_event(event: dict[str, object]) -> tuple[SpeechKind, str] | 
     if event_type == "done":
         answer = event.get("answer")
         text = answer.strip() if isinstance(answer, str) else ""
+        if event.get("status") == "failed" and event.get("reason") == "cannot" and text:
+            return "done", text
         if (
             event.get("status") in ("failed", "stuck")
             or not text
@@ -133,7 +139,12 @@ def speech_text_for_event(event: dict[str, object]) -> tuple[SpeechKind, str] | 
     elif event_type == "assistant_message":
         kind, message = event.get("kind"), event.get("text")
         text = message.strip() if isinstance(message, str) else ""
-        if not text or kind not in ("question", "progress"):
+        # The task can ask for confirmation next. A spoken side answer like "yes" could be heard as consent.
+        if event.get("side_answer") or not text or kind not in ("question", "progress"):
+            return None
+        elif kind == "progress" and not (
+            settings.tts_progress or event.get("requested") or event.get("offer")
+        ):
             return None
         else:
             return kind, text
@@ -232,15 +243,36 @@ class SpeechSynthesizer:
         self.next_speech_id: int = 0
         self.active_state: SpeechPlaybackState | None = None
         self.active_task: asyncio.Task[None] | None = None
-        self.cancel_generation: int = 0
+        self.speech_generation: int = 0
         self.speech_lock: asyncio.Lock = asyncio.Lock()
 
-    async def speak(self, text: str, kind: SpeechKind) -> int | None:
-        text = text.strip()
-        if not text:
+    def audible_speech_id(self) -> int | None:
+        """The reply whose sound the microphone may be picking up now."""
+        state = self.active_state
+        if state is None or state.playback_origin_seconds is None:
             return None
         else:
-            started_generation = self.cancel_generation
+            elapsed_seconds = self.clock() - state.playback_origin_seconds
+            is_audible = (
+                elapsed_seconds < state.streamed_seconds + PLAYBACK_TAIL_SECONDS
+            )
+            return state.speech_id if is_audible else None
+
+    async def speak(
+        self,
+        text: str,
+        kind: SpeechKind,
+        *,
+        confirmation: asyncio.Future[bool] | None = None,
+        question: asyncio.Future[str] | None = None,
+    ) -> int | None:
+        text = text.strip()
+        prompt = confirmation if confirmation is not None else question
+        if not text or (prompt is not None and prompt.done()):
+            return None
+        else:
+            self.speech_generation += 1
+            started_generation = self.speech_generation
             async with self.speech_lock:
                 await self.cancel_locked(
                     "superseded",
@@ -248,13 +280,18 @@ class SpeechSynthesizer:
                     record_interruption=False,
                     stop_queued_audio=True,
                 )
-                # Note (sglive): a barge-in or stop that arrived while superseding wins over the new reply.
-                if self.cancel_generation != started_generation:
+                # Note (Zihao Wang): answering the prompt while the previous audio stops need not start a new reply.
+                if self.speech_generation != started_generation or (
+                    prompt is not None and prompt.done()
+                ):
                     return None
                 else:
                     self.next_speech_id += 1
                     state = SpeechPlaybackState(
-                        speech_id=self.next_speech_id, text=text, kind=kind
+                        speech_id=self.next_speech_id,
+                        text=text,
+                        kind=kind,
+                        question=question,
                     )
                     self.active_state = state
                     self.active_task = asyncio.create_task(self.stream_speech(state))
@@ -330,6 +367,18 @@ class SpeechSynthesizer:
             else:
                 pass
 
+    async def stop_answered_question(self, question: asyncio.Future[str]) -> None:
+        async with self.speech_lock:
+            if self.active_state is not None and self.active_state.question is question:
+                await self.cancel_locked(
+                    "superseded",
+                    emit_stop=True,
+                    record_interruption=False,
+                    stop_queued_audio=True,
+                )
+            else:
+                pass
+
     async def cancel(
         self,
         reason: str,
@@ -339,7 +388,7 @@ class SpeechSynthesizer:
         stop_queued_audio: bool = False,
     ) -> InterruptedSpeech | None:
         """Serialize starts and stops so a barge-in during supersession also stops the replacement."""
-        self.cancel_generation += 1
+        self.speech_generation += 1
         async with self.speech_lock:
             return await self.cancel_locked(
                 reason,

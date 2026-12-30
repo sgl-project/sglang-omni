@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -13,12 +14,14 @@ from sglang_omni.models.cosmos3.config import (
     Variants,
 )
 from sglang_omni.models.cosmos3.umm_config import Cosmos3UMMPipelineConfig
+from sglang_omni.native_generation import cancellation
 from sglang_omni.native_generation.stage import native_server_kwargs
 from sglang_omni.pipeline import runtime_config
 from sglang_omni.pipeline.mp_runner import build_stage_groups
 from sglang_omni.pipeline.replicas import validate_device_assignment
 from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.native_chat_scheduler import native_chat_server_kwargs
+from sglang_omni.utils.device import resolve_native_device_index
 
 
 def config(devices=(1, 3)):
@@ -149,12 +152,14 @@ def test_generation_factory_rejects_cpu_before_native_startup(monkeypatch):
     from sglang_omni.native_generation.stage import create_generation_scheduler
     from sglang_omni.utils import device as device_utils
 
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: False)
+    monkeypatch.setattr(current_platform, "device_type", "cpu")
     monkeypatch.setattr(
         device_utils,
         "resolve_concrete_device",
         lambda device, index: SimpleNamespace(index=None),
     )
-    with pytest.raises(ValueError, match="indexed accelerator"):
+    with pytest.raises(ValueError, match="SGLANG_USE_CPU_ENGINE=1"):
         create_generation_scheduler("checkpoint", device="cpu")
 
 
@@ -277,6 +282,7 @@ def test_text_variant_serves_the_reasoner_as_an_engine_stage():
 @pytest.mark.parametrize("is_xpu", [False, True])
 def test_generation_streams_the_dit_on_xpu_under_user_overrides(monkeypatch, is_xpu):
     monkeypatch.setattr(current_platform, "is_xpu", lambda: is_xpu)
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: False)
     offload = {"layerwise_offload_components": ["dit"]} if is_xpu else {}
     default = {"server_args_overrides": offload} if offload else {}
     direct = Cosmos3PipelineConfig(model_path="checkpoint")
@@ -334,3 +340,65 @@ def test_reasoner_memory_fraction_is_the_stage_budget(
     assert reasoner_server_keyword_arguments.get("mem_fraction_static") == (
         expected_on_xpu if is_xpu else expected_without_xpu
     )
+
+
+@pytest.mark.parametrize("is_cpu", [False, True])
+@pytest.mark.parametrize(
+    "config_cls", [Cosmos3ReasonerPipelineConfig, Cosmos3UMMPipelineConfig]
+)
+@pytest.mark.parametrize(
+    "override, expected_without_cpu, expected_on_cpu",
+    [
+        (None, None, 262144),
+        (("reasoner.engine.max_total_tokens", "65536"), 65536, 65536),
+        (("reasoner.engine.max_total_tokens", "null"), None, None),
+    ],
+)
+def test_reasoner_kv_pool_is_capped_on_cpu_only(
+    monkeypatch, is_cpu, config_cls, override, expected_without_cpu, expected_on_cpu
+):
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: is_cpu)
+    config = config_cls(model_path="checkpoint")
+    if override is not None:
+        config = ConfigManager(config).merge_config([override])
+    else:
+        pass
+    reasoner_factory_keyword_arguments = resolve_stage_factory_args(
+        config.stage_named("reasoner"), config
+    )
+    reasoner_server_keyword_arguments = native_chat_server_kwargs(
+        "checkpoint", 0, reasoner_factory_keyword_arguments.get("server_args_overrides")
+    )
+    assert reasoner_server_keyword_arguments.get("max_total_tokens") == (
+        expected_on_cpu if is_cpu else expected_without_cpu
+    )
+
+
+def test_cpu_stage_starts_native_at_its_first_bind_group(monkeypatch):
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: True)
+    assert resolve_native_device_index("cpu", 1) == 0
+
+
+@pytest.mark.parametrize(
+    "allowed_plugins, is_refused",
+    [
+        ("omni_generation_cancellation", True),
+        ("omni_generation_cancellation, omni_model", False),
+        ("", False),
+    ],
+)
+def test_plugin_allowlist_must_admit_the_plugins_a_model_needs(
+    monkeypatch, tmp_path, allowed_plugins, is_refused
+):
+    monkeypatch.setenv("SGLANG_PLUGINS", allowed_plugins)
+    activation = cancellation.activation_environment(
+        str(tmp_path), {"omni_model": "package.module:register"}
+    )
+    with (
+        pytest.raises(ValueError, match="must list omni_model")
+        if is_refused
+        else nullcontext()
+    ):
+        with activation:
+            pass

@@ -8,28 +8,45 @@ or pay is never performed: that step is left to the executor and its own confirm
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import re
 import time
 from contextlib import aclosing
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import httpx
 from gateway.executor.actions import RISKY
 from gateway.executor.browser import released_on_cancel
 from gateway.executor.executor import Executor
-from gateway.executor.options import DESKTOP, STYLE
-from gateway.executor.requests import executor_headers, with_reasoning
+from gateway.executor.options import DESKTOP, MACOS, STYLE
+from gateway.executor.page_scripts import ONE_WORD
+from gateway.executor.prefill import FramePrefill, HostedDraft
+from gateway.executor.requests import executor_headers, is_own_server, with_reasoning
 from gateway.executor.screen import ScreenSample, looks_same
 from gateway.session import phrases
+from gateway.session.phrases import norm
+from gateway.session.speech import MIC_RATE
 from playwright.async_api import Error as PlaywrightError
 
+if TYPE_CHECKING:
+    from gateway.session.first_words import FirstWords
+else:
+    pass
+
 LISTEN_AHEAD = os.environ.get("LISTEN_AHEAD", "0") == "1"
-if LISTEN_AHEAD and DESKTOP:
+if LISTEN_AHEAD and DESKTOP and not MACOS:
     raise RuntimeError("LISTEN_AHEAD=1 requires the browser executor")
+elif LISTEN_AHEAD and STYLE == "tick":
+    raise RuntimeError("LISTEN_AHEAD=1 cannot plan a step for --executor-style tick")
+else:
+    pass
 # A new partial transcript every this much speech.
 # 0.6 s drafted 4.6 times a voice request against 3.4 at 1.0 s, with the same first action time.
 PARTIAL_EVERY_S = 1.0
+# Heard twice where long speech is cut, so that a word on the cut is whole once.
+OVERLAP_S = 0.5
 MIN_PARTIAL_CHARS = 4
 # Drafting stops once this many drafts in a row plan the same first action.
 STABLE_DRAFTS = 2
@@ -54,7 +71,7 @@ VERIFY_PROMPT = (
 # the row around the control, which tells one unlabelled checkbox from the next.
 PAGE_JS = (
     "([x,y,point])=>{const d=e=>e?e.tagName+'#'+(e.id||'')+':'+(e.innerText||e.value||e.getAttribute('aria-label')"
-    "||e.name||'').slice(0,30):'';const e=point?document.elementFromPoint(x,y):null;"
+    f"||e.name||''){ONE_WORD}.slice(0,30):'';const e=point?document.elementFromPoint(x,y):null;"
     "const c=e&&(e.closest('button,a,input,select,textarea,label,[role=button]')||e);"
     "const p=c&&c.tagName==='LABEL'&&c.control||e&&e.closest('button,input')||c;"
     "const submits=!!p&&!!p.form&&p.matches('button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]');"
@@ -66,10 +83,6 @@ PAGE_JS = (
     "&&!c.disabled&&!c.readOnly?(c.getAttribute('aria-label')||c.placeholder||'').slice(0,100):'';"
     "return {url:location.href,elem:point?d(c):'',focus:d(a),submits,typing,row,field}}"
 )
-
-
-def norm(text: str) -> str:
-    return re.sub(r"[\W_]+", "", text).lower()
 
 
 def literal(text: str) -> str:
@@ -93,6 +106,8 @@ class Draft:
     generation: int = 0
     queued: bool = False
     field: str = ""
+    native_prefill: FramePrefill | None = None
+    native_target: str | None = None
 
     def key(self) -> tuple:
         return (self.action["action"], self.elem) if self.elem else (self.line,)
@@ -118,6 +133,10 @@ class ListenAhead:
         self.sources: list[AsrPartials] = []
         # A draft is performed only within the utterance it was drafted for.
         self.generation = 0
+        self.native_prefill = None
+        self.hosted_sent = False
+        self.native_capture_lease = None
+        self.partial_text = None
         gateway.samples.update(draft_ms=[], partial_asr_ms=[])
 
     def reset(self, keep: Draft | None = None) -> None:
@@ -126,11 +145,33 @@ class ListenAhead:
             self.job.cancel()
         for source in self.sources:
             source.reset()
+        if isinstance(self.native_prefill, HostedDraft):
+            self.hosted_sent |= bool(self.native_prefill.sent)
+            # An unsent owner must not dispatch after being detached.
+            if not self.native_prefill.sent and keep is not None:
+                self.native_prefill.close()
+                keep.native_prefill = None
+        if self.native_prefill is not None and (
+            keep is None or keep.native_prefill is not self.native_prefill
+        ):
+            self.native_prefill.close()
+        self.native_prefill = None
+        if self.native_capture_lease is not None:
+            page, generation = self.native_capture_lease
+            task = self.gateway.task
+            if keep is None and (task is None or task.done()):
+                asyncio.create_task(page.stop_capture(generation))
+            self.native_capture_lease = None
+        self.partial_text = None
         self.pending_partial = None
         self.job, self.drafts = None, []
         self.generation += 1
         if keep is not None and keep.generation == self.generation - 1:
             keep.generation = self.generation
+
+    def start_utterance(self) -> None:
+        self.reset()
+        self.hosted_sent = False
 
     async def hear(self, text: str, is_final: bool) -> Draft | None:
         if is_final:
@@ -145,18 +186,32 @@ class ListenAhead:
         self.pending_partial = None
         gateway = self.gateway
         if phrases.is_stop(text):
+            # Note (Jiaxin Deng): "等等" opens corrections too ("等等，改搜 vLLM"), so nothing is drafted from it; the
+            # final transcript decides between stop and correction, as without listen ahead.
             self.reset()
-            # Note (Jiaxin Deng): "等等" opens corrections too ("等等，改搜 vLLM"), so a partial only holds the task;
-            # the final transcript decides between stop and correction, as without listen ahead.
-            if gateway.executor:
-                gateway.executor.may_act.clear()
+            return
+        if self.partial_text is not None and norm(self.partial_text) == norm(text):
             return
         if not self.can_draft(text):
+            if MACOS and self.native_prefill is not None:
+                self.native_prefill.close()
             return
         if self.job and not self.job.done():
-            self.pending_partial = text
+            if MACOS:
+                self.job.cancel()
+            else:
+                self.pending_partial = text
+                return
+        # Hosted requests can incur charges even when cancelled. The owner
+        # survives partial changes, and sent is incremented at HTTP dispatch.
+        if MACOS and self.native_prefill:
+            if isinstance(self.native_prefill, HostedDraft):
+                self.hosted_sent |= bool(self.native_prefill.sent)
+            self.native_prefill.close()
+        if MACOS and self.hosted_sent:
             return
         gateway.close_screen()
+        self.partial_text = text
         self.job = asyncio.create_task(self.plan_partials(text))
 
     def can_draft(self, text: str) -> bool:
@@ -210,6 +265,40 @@ class ListenAhead:
         planner = gateway.make_executor(True, gateway.broadcast, never)
         started = time.perf_counter()
         try:
+            if MACOS:
+                if planner.claude:
+                    draft.done = True
+                    return
+                target = planner.page.foreground()
+                self.native_capture_lease = (
+                    planner.page,
+                    planner.page.screen_stream.generation,
+                )
+                observation = planner.page.observation(
+                    target, 0, lambda: draft.generation == self.generation
+                )
+                sample = await observation.capture(time.monotonic() + 2)
+                if sample is None or observation.controls is None:
+                    draft.done = True
+                    return
+                planner.table = observation.controls
+                draft.shot = sample.data
+                draft.native_target = repr(target)
+                kind = FramePrefill if is_own_server(planner.base_url) else HostedDraft
+                if self.native_prefill is None:
+                    self.native_prefill = kind(
+                        planner.base_url,
+                        gateway.http,
+                        gateway.broadcast,
+                        planner.key_variable,
+                    )
+                draft.native_prefill = self.native_prefill
+                body = await planner.step_request(
+                    gateway.look_task(draft.text), [], draft.shot
+                )
+                draft.native_prefill.warm(body, origin="listen_ahead")
+                draft.done = True
+                return
             draft.shot = await planner.screenshot()
             prompt = gateway.look_task(draft.text)
             async with aclosing(
@@ -318,7 +407,9 @@ class ListenAhead:
         try:
             reply = await self.gateway.http.post(
                 f"{options.EXECUTOR_URL}/chat/completions",
-                json=with_reasoning(body, options.EXECUTOR_REASONING),
+                json=with_reasoning(
+                    body, options.EXECUTOR_REASONING, options.EXECUTOR_URL
+                ),
                 headers=executor_headers(),
             )
             answer = reply.raise_for_status().json()["choices"][0]["message"]
@@ -339,6 +430,8 @@ class ListenAhead:
         if await executor.is_risky(dict(action)):
             return "risky target"
         try:
+            if await executor.dropdown_blocks(action):
+                return "dropdown open"
             state = await self.read_page(executor, action)
         except PlaywrightError:
             return "page changed"
@@ -378,6 +471,15 @@ class ListenAhead:
         """Performs a settled draft as the task's first action; returns the note for the executor's prompt, or "".
         settle waits for the page after a click, for an executor that has not looked at the screen yet.
         """
+        if MACOS:
+            if not self.current(executor, draft):
+                if draft.native_prefill:
+                    draft.native_prefill.close()
+                return ""
+            executor.first_prefill = draft.native_prefill
+            executor.native_draft_target = draft.native_target
+            executor.native_draft_permission = executor.may_act.generation
+            return ""
         action = dict(draft.action)
         await executor.may_act.wait()
         why = "superseded"
@@ -427,35 +529,73 @@ class ListenAhead:
         routed = asyncio.ensure_future(routing)
         routed.add_done_callback(lambda task: task.cancelled() or task.exception())
         try:
+            if MACOS:
+                route = await routed
+                draft = next(
+                    (
+                        d
+                        for d in reversed(self.drafts)
+                        if d.done and d.native_prefill and d.text == text
+                    ),
+                    None,
+                )
+                if route.get("action") != "look":
+                    draft = None
+                if draft is None:
+                    self.reset()
+                return draft, route
             draft = await self.hear(text, True)
             if draft is not None:
                 return draft, {"action": "look"}
             return None, await routed
+        except BaseException:
+            if MACOS:
+                self.reset()
+            raise
         finally:
             routed.cancel()
 
 
 class AsrPartials:
-    """A transcript source: the speech so far, transcribed every PARTIAL_EVERY_S of speech, fed to the seam."""
+    """A transcript source: the speech so far, transcribed every every_s of speech, fed to the seam."""
 
-    def __init__(self, gateway, seam: ListenAhead) -> None:
-        self.gateway, self.seam = gateway, seam
+    def __init__(
+        self,
+        gateway,
+        seam: ListenAhead | FirstWords,
+        every_s: float = PARTIAL_EVERY_S,
+        longest_s: float = math.inf,
+    ) -> None:
+        self.gateway, self.seam, self.every_s = gateway, seam, every_s
+        self.longest_s = longest_s
         self.heard_s = 0.0
+        # The words of the first settled_bytes of the speech, which are not transcribed again.
+        self.settled_text, self.settled_bytes = "", 0
+        # The newest transcript of this speech that had words.
+        self.heard_text = ""
         self.job: asyncio.Task | None = None
         seam.sources.append(self)
 
     def reset(self) -> None:
+        self.pause()
+        self.settled_text, self.settled_bytes = "", 0
+        self.heard_text = ""
+
+    def pause(self) -> None:
+        """The user is silent for a moment and may go on with the same speech."""
         if self.job and not self.job.done() and self.job is not asyncio.current_task():
             self.job.cancel()
         self.job, self.heard_s = None, 0.0
 
     def feed(self, speech: list[bytes], spoken_s: float) -> None:
-        if spoken_s - self.heard_s < PARTIAL_EVERY_S or (
-            self.job and not self.job.done()
-        ):
+        if spoken_s - self.heard_s < self.every_s or (self.job and not self.job.done()):
             return
+        else:
+            pass
         self.heard_s = spoken_s
-        self.job = asyncio.create_task(self.transcribe(b"".join(speech)))
+        self.job = asyncio.create_task(
+            self.transcribe(b"".join(speech)[self.settled_bytes :])
+        )
 
     async def transcribe(self, pcm: bytes) -> None:
         try:
@@ -463,4 +603,13 @@ class AsrPartials:
         except httpx.HTTPError:
             return
         if text and self.job is asyncio.current_task():
+            text = f"{self.settled_text} {text}".strip()
+            self.heard_text = text
+            if len(pcm) >= self.longest_s * 2 * MIC_RATE:
+                self.settled_text = text
+                self.settled_bytes += len(pcm) - int(OVERLAP_S * MIC_RATE) * 2
+            else:
+                pass
             await self.seam.hear(text, False)
+        else:
+            pass

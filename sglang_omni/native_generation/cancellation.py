@@ -27,7 +27,7 @@ import inspect
 import logging
 import os
 import sys
-from collections.abc import Callable, Generator, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 
 logger = logging.getLogger(__name__)
@@ -68,19 +68,25 @@ def handshake_path(directory: str, rank: int) -> str:
     return os.path.join(directory, f"active-rank{rank}")
 
 
-def write_entry_point(directory: str) -> None:
-    """Declare the plugin entry point in a distribution under directory."""
+def write_entry_points(directory: str, worker_plugins: Mapping[str, str]) -> None:
+    """Declare the plugin entry points in a distribution under directory."""
     dist_info = os.path.join(directory, f"{PLUGIN_DIST}-0.dist-info")
     os.mkdir(dist_info)
     with open(os.path.join(dist_info, "METADATA"), "w") as handle:
         handle.write(f"Metadata-Version: 2.1\nName: {PLUGIN_DIST}\nVersion: 0\n")
     with open(os.path.join(dist_info, "entry_points.txt"), "w") as handle:
         handle.write(f"[{PLUGIN_GROUP}]\n{PLUGIN_NAME} = {__name__}:register\n")
+        for name, entry_point in worker_plugins.items():
+            handle.write(f"{name} = {entry_point}\n")
 
 
 @contextmanager
-def activation_environment(directory: str | None) -> Generator[None, None, None]:
+def activation_environment(
+    directory: str | None, worker_plugins: Mapping[str, str]
+) -> Generator[None, None, None]:
     """Arm the native workers started inside this block, then restore.
+
+    worker_plugins maps the names of a model's own native plugins to their entry points.
 
     The directory goes last on the import path, so it shadows no module, and
     leaves it on exit. Workers keep the copy of the path they started with.
@@ -90,7 +96,18 @@ def activation_environment(directory: str | None) -> Generator[None, None, None]
         return
     else:
         pass
-    write_entry_point(directory)
+    allowed_plugins = os.environ.get("SGLANG_PLUGINS")
+    refused_plugins = set(worker_plugins) - {
+        name.strip() for name in (allowed_plugins or "").split(",")
+    }
+    if allowed_plugins and refused_plugins:
+        raise ValueError(
+            f"SGLANG_PLUGINS must list {', '.join(sorted(refused_plugins))}, "
+            "which this model needs to generate on this platform"
+        )
+    else:
+        pass
+    write_entry_points(directory, worker_plugins)
     previous = os.environ.get(ACTIVATION_ENV)
     os.environ[ACTIVATION_ENV] = directory
     sys.path.append(directory)

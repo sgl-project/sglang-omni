@@ -223,7 +223,7 @@ func seedSnapshotMeetings(t *testing.T, a *app) {
 		}
 		segs := []store.MeetingSegment{{Source: store.SegmentMic, Speaker: "me", Text: "We should ship the export first.", EndMS: 6000, Final: true}}
 		if i == 0 {
-			sum = `{"title":"Ship the new meetings list this week","body":"Rebuild the list on the History layout, then move the summary above the transcript.","todos":["Ship the list redesign","Draft the detail panel layout","Review again on Friday"]}`
+			sum = `{"title":"Ship the new meetings list this week","body":"Rebuild the list on the History layout, then move the summary above the transcript.","takeaways":["Meetings are grouped by day, two lines per row","The list ships before the detail panel"],"todos":["Ship the list redesign","Draft the detail panel layout","Review again on Friday"]}`
 			segs = []store.MeetingSegment{
 				{Idx: 0, Source: store.SegmentMic, Speaker: "me", Text: "Let's start with the meetings list. It looks too small next to the search bar.", EndMS: 9000, Final: true},
 				{Idx: 1, Source: store.SegmentSystem, Speaker: "s1", Text: "Agreed. Mail and Voice Memos group by day and show two lines per row.", StartMS: 9000, EndMS: 21000, Final: true},
