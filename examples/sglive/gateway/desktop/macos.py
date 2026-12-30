@@ -1896,7 +1896,7 @@ class DesktopPage:
         async def page_is_ours() -> None:
             """Check the browser after the hover, before dispatching the press."""
             page = None
-            if is_chromium(target.pid):
+            if has_chromium_pages(target.pid):
                 page = self.clicked.setdefault(
                     (target.pid, target.window), ClickedPage()
                 )
@@ -1944,7 +1944,7 @@ class DesktopPage:
         async def drag_is_ours() -> None:
             """A page can answer after recovering but put a different control under the pointer."""
             page = None
-            if is_chromium(target.pid):
+            if has_chromium_pages(target.pid):
                 page = self.clicked.setdefault(
                     (target.pid, target.window), ClickedPage()
                 )
@@ -2004,7 +2004,7 @@ class DesktopPage:
 
         async def key_page_is_ours(record_press: bool, verb: str) -> ClickedPage | None:
             """Wait until a recently clicked Chromium web page with a known control has reacted."""
-            if not is_chromium(target.pid):
+            if not has_chromium_pages(target.pid):
                 return None
             else:
                 pass
@@ -2302,7 +2302,7 @@ class DesktopPage:
                 end_x, end_y = target.point(action["to_x"], action["to_y"])
                 drag_origin = (
                     drag_control(ax.hit(start_x, start_y))
-                    if is_chromium(target.pid)
+                    if has_chromium_pages(target.pid)
                     else None
                 )
                 check_input()

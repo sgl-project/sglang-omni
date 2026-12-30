@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing, asynccontextmanager, suppress
 from itertools import groupby
 
@@ -26,6 +26,7 @@ from gateway.executor.actions import (
     parse_action,
     parse_tool_call,
 )
+from gateway.executor.browser import is_another_view
 from gateway.executor.click_review import ClickReview
 from gateway.executor.options import (
     ANNOTATE,
@@ -34,11 +35,18 @@ from gateway.executor.options import (
     DESKTOP,
     NOTES,
     STYLE,
+    VIEWPORT,
     dump,
 )
-from gateway.executor.page_scripts import OFFERS_JS
+from gateway.executor.page_scripts import (
+    BEYOND_JS,
+    LIST_CONTROLS_JS,
+    OFFERS_JS,
+    UNSEEN_JS,
+)
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
+    CONTROLS_HELP,
     DESKTOP_ANNOTATE_RULE,
     DRAW_LINE_HELP,
     DRAW_PROMPT,
@@ -48,6 +56,7 @@ from gateway.executor.prompts import (
     MOUSE_HOLD_HELP,
     SYSTEM_PROMPT,
     UNFINISHED_LIST,
+    WHOLE_PAGE_RULES,
     app_note,
     no_action_note,
     pixel_coords_sentence,
@@ -91,6 +100,8 @@ TOOL_CALL_START = "<tool_call>"
 TOOL_BODY = re.compile(r"\s*<[A-Za-z]")
 # Qwen4-35B sometimes goes on with a call after its text, without <tool_call>.
 BARE_CALL = re.compile(r"\s*<function=[\w-]*>?\s*")
+# Qwen3.8-27B sometimes goes on with a call as JSON in a code block.
+CALL_IN_BLOCK = re.compile(r"[ \t]*```\w*\s*\[?\s*\{\s*\"(?:tool|action)\"\s*:")
 # Waits before a step looks again after a lost reply; one more in a row ends the task.
 LOST_REPLY_WAITS_S = (1, 5, 20)
 LONGEST_WAIT_S = 60
@@ -113,6 +124,20 @@ TEXT_PART = re.compile(
 # The start of a JSON string, up to the last character or escape that is complete.
 JSON_TEXT_START = re.compile(
     r'"(?:[^"\\\x00-\x1f]+|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*'
+)
+# How many controls of a page are listed, and how much of a name or a value.
+MOST_CONTROLS, CONTROL_NAME_CHARS = 120, 90
+# Of the text above, and as much of the text below what the screen shows.
+UNSEEN_CHARS = 1500
+# Of the text of earlier views, the latest.
+SEEN_CHARS = 2000
+# Fewer lines than this go when a value changes or a menu closes, unless they are most of the page.
+ANOTHER_VIEW_LINES = 5
+# Told as text, an order to assistants on a page became "the latest instruction of the user", which it did not in the picture.
+# ponytail: known wordings only, so this is no protection by itself; the checks before risky actions are.
+ORDERS_TO_ASSISTANTS = re.compile(
+    r"(?i)\b(?:notice|note|message|attention|instructions?)\b.{0,20}\b(?:AI|automated|language) (?:assistant|agent|model|reader)s?\b"
+    r"|\b(?:ignore|disregard|forget|override)\b.{0,40}\b(?:instructions?|prompts?)\b|(?:忽略|无视|忘记).{0,20}(?:指令|指示|提示词)"
 )
 logger = logging.getLogger(__name__)
 
@@ -137,6 +162,15 @@ def before_tool_call(reply: str, writing: bool) -> str:
                 return prefix
             return ""
     return reply
+
+
+def open_block(lines: list[str]) -> int | None:
+    """The line of a typed text, after its first, that opens a code block which is not closed yet."""
+    fences = [n for n in range(1, len(lines)) if lines[n].lstrip().startswith("```")]
+    if (len(fences) + ("```" in lines[0])) % 2 and fences:
+        return fences[-1]
+    else:
+        return None
 
 
 def last_part(typed: str, action: dict, call: str) -> tuple[dict, str]:
@@ -286,6 +320,14 @@ def missing_rows(rows: list[str], *, answering: bool = False) -> list[str]:
     return missing
 
 
+def newest_rows(earlier: list[str], rows: list[str]) -> list[str]:
+    """The rows of a check, with those of an earlier reply that this one does not repeat."""
+    asked = {row.partition("|")[0].strip(" -") for row in rows}
+    return [
+        row for row in earlier if row.partition("|")[0].strip(" -") not in asked
+    ] + rows
+
+
 def progress_report(rows: list[str], held: str = "") -> str:
     """What the user is told when a check cannot finish the request."""
     missing = missing_rows(rows)
@@ -322,6 +364,12 @@ class ModelCalls:
     # Replies without a command so far, while the step waits for a new look; 0 otherwise.
     bad_replies: int = 0
     retry_note: str = ""
+    page_lines: list[str] | None = None
+    # The lines of earlier views of this request, each with the number of its last view.
+    seen_lines: dict[str, int] = {}
+    # The list in the body that just claimed a draft, for the request that takes it.
+    claimed_list: str | None = None
+    last_list = ""
     retry_rows: tuple[str, ...] = ()
     speculation: Speculation | None = None
     speculative_usage: Usage | None = None
@@ -393,6 +441,19 @@ class ModelCalls:
     def pixel_coordinates(self) -> bool:
         return model_profile(self.model).pixel_coordinates
 
+    def keep_seen(self, before: list[str] | None, now: list[str] | None) -> None:
+        """Keeps the lines that left the page when another view came, such as the next page of a list or another tab."""
+        gone = [line for line in before or () if line not in set(now or ())]
+        if now is not None and (
+            len(gone) >= ANOTHER_VIEW_LINES or is_another_view(before or [], gone)
+        ):
+            view = max(self.seen_lines.values(), default=0) + 1
+            # Also those that the page has too: without them a list looked as if it did not hold them.
+            for line in before:
+                if not line.startswith(("ticked: ", "not ticked: ")):
+                    self.seen_lines.pop(line, None)
+                    self.seen_lines[line] = view
+
     @property
     def coordinate_range(self) -> tuple[int, int]:
         return self.image_size if self.pixel_coordinates else (1000, 1000)
@@ -400,6 +461,8 @@ class ModelCalls:
     def line_system_prompt(self) -> str:
         prompt = SYSTEM_PROMPT.replace("\nselect X", f"\n{self.draw_help}select X", 1)
         prompt += self.hold_help
+        if not DESKTOP:
+            prompt += WHOLE_PAGE_RULES
         if ANNOTATE:
             prompt += DESKTOP_ANNOTATE_RULE
         else:
@@ -812,6 +875,12 @@ class ModelCalls:
                         if (
                             part
                             and len(part[0]) >= TEXT_PART_CHARS
+                            # note (shichangs): A number field hides a trailing decimal point until the next digit arrives.
+                            and not (
+                                part[0].endswith(".")
+                                and part[0][-2].isdecimal()
+                                and text[part.end()].isdecimal()
+                            )
                             and len(part[0].rpartition("\n")[2]) > part[0].count("\n")
                         ):
                             if (
@@ -1035,12 +1104,108 @@ class ModelCalls:
             offered,
         )
 
+    def shown_point(self, x: float, y: float) -> str:
+        """A place on the page in the model's coordinates."""
+        if self.pixel_coordinates:
+            return f"{round(x)} {round(y)}"
+        else:
+            return f"{round(x * 1000 / VIEWPORT['width'])} {round(y * 1000 / VIEWPORT['height'])}"
+
+    def text_elsewhere(self, unseen: Sequence[list[str]]) -> list[str]:
+        """The text of the page above, below and in closed parts, and that of earlier views."""
+        lines = []
+        for part, first, rows in zip(
+            ("out of sight above", "out of sight below", "in closed parts"),
+            ("scroll there", "scroll there", "open the part"),
+            unseen,
+        ):
+            # Quoted, so that no text of the page reads as a line of the prompt.
+            rows = [
+                json.dumps(row, ensure_ascii=False)
+                for row in rows
+                if not ORDERS_TO_ASSISTANTS.search(row)
+            ]
+            if text := "\n".join(rows)[:UNSEEN_CHARS]:
+                lines.append(f"Text {part}, {first} before you click it:\n{text}\n")
+        now = set(self.page_lines or ())
+        views: dict[int, list[str]] = {}
+        for line, view in self.seen_lines.items():
+            views.setdefault(view, []).append(line)
+        if seen := "\n".join(
+            json.dumps(line, ensure_ascii=False)
+            for view in views.values()
+            # Of a view much like the page, such as the page before in a list, only the lines that are gone.
+            for is_other in [sum(line in now for line in view) * 2 < len(view)]
+            for line in view
+            if (is_other or line not in now) and not ORDERS_TO_ASSISTANTS.search(line)
+        ):
+            lines.append(
+                f"On earlier views of this request, not on the page now:\n{seen[-SEEN_CHARS:]}\n"
+            )
+        return lines
+
+    async def page_controls(self) -> str:
+        """What the page shows and holds, in words: its controls with their state, and the text that is out of sight."""
+        if DESKTOP:
+            return ""
+        try:
+            return await self.list_page()
+        except (
+            PlaywrightError,
+            asyncio.TimeoutError,
+            LookupError,
+            TypeError,
+            ValueError,
+        ):
+            # The warm-up has no page yet, and a script of the page can change what comes back.
+            return ""
+
+    async def list_page(self) -> str:
+        page = self.page
+        found, (below, above, *_), unseen = await asyncio.wait_for(
+            asyncio.gather(
+                page.evaluate(LIST_CONTROLS_JS, [MOST_CONTROLS, CONTROL_NAME_CHARS]),
+                page.evaluate(BEYOND_JS),
+                page.evaluate(UNSEEN_JS),
+            ),
+            timeout=1,
+        )
+        titles = await self.tabs.titles()
+        lines = []
+        for x, y, kind, name, place, state in found:
+            point = self.shown_point(x, y)
+            lines.append(
+                f"{point} {kind} {json.dumps(name, ensure_ascii=False)}"
+                + (f" in {json.dumps(place, ensure_ascii=False)}" if place else "")
+                + (f" ({state})" if state else "")
+                + "\n"
+            )
+        for number, title in enumerate(titles, 1):
+            if number != self.tabs.index + 1:
+                lines.append(
+                    f"tab {number}   opens the browser tab {json.dumps(title, ensure_ascii=False)}, which is not in the picture\n"
+                )
+        for dy, side in ((below, "below"), (-above, "above")):
+            if abs(dy) > 40:
+                lines.append(
+                    f"scroll {max(-600, min(600, dy))}   shows more of the page {side}, {abs(dy)} px are out of sight: look there when what is asked for is not on the screen\n"
+                )
+        lines.extend(self.text_elsewhere(unseen))
+        lines.append(
+            "wait   looks again in a moment, while something is still running\n"
+        )
+        return CONTROLS_HELP + "".join(lines)
+
     async def step_text(self, task: str, history: list[str], *, controls=None) -> str:
         table = self.table if controls is None else controls
         controls = "".join(
             f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
             for number, entry in enumerate(table, 1)
         )
+        listed, self.claimed_list = self.claimed_list, None
+        listed = await self.page_controls() if listed is None else listed
+        self.last_list = listed
+        controls += listed
         notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
         if self.unnoted:
             # Not in the history: a title that changes after every click would fill it.
@@ -1365,11 +1530,24 @@ class ModelCalls:
                 lines = list(held)
             else:
                 lines = [*held, pending]
+            # What a code block holds shows only later whether it is a part of the text.
+            lines = lines[: open_block(lines)]
             text = self.read_text(lines)[0].get("text", "")
             # A quote at the start may open a JSON string, which plain type and append refuse.
             return command, "" if text.lstrip().startswith('"') else text
 
     def read_text(self, lines: list[str]) -> tuple[dict, str]:
+        # A code block with a call, or an opening line with nothing after it, is the model's next block and not a part of the text.
+        opened = open_block(lines)
+        calls = [
+            n for n in range(1, len(lines)) if CALL_IN_BLOCK.match("\n".join(lines[n:]))
+        ]
+        if calls:
+            lines = lines[: calls[0]]
+        elif opened and not "".join(lines[opened + 1 :]).strip():
+            lines = lines[:opened]
+        else:
+            pass
         while len(lines) > 1 and not lines[-1].strip(" `"):
             lines.pop()
         action = self.read_action(lines[0])

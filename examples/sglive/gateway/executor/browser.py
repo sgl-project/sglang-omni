@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 import base64
 import datetime
+import math
 import os
 import re
 import sys
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
+from decimal import Decimal
+from os.path import commonprefix
 from typing import Literal, Protocol
 
 import httpx
@@ -63,6 +66,13 @@ from gateway.executor.tabs import Tabs
 from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
+
+NUMBER_KEYS = str.maketrans("０１２３４５６７８９．－＋−", "0123456789.-+-")
+NUMBER_VALUE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+READ_NUMBER = (
+    "field=>field.isConnected&&field.ownerDocument.hasFocus()&&field.getRootNode().activeElement===field"
+    "&&field.matches('input[type=number]:read-write')?[field.value,field.ownerDocument.getSelection().toString()]:null"
+)
 
 # Playwright knows these names only in this case, and the model writes them in lower case too.
 BROWSER_KEYS: dict[str, str] = {
@@ -219,6 +229,10 @@ def shortcut_key_names(shortcut: str) -> list[str]:
     return names
 
 
+def is_another_view(before: list[str], gone: list[str]) -> bool:
+    return len(gone) * 2 > len(before)
+
+
 def page_change(before: list[str] | None, now: list[str] | None) -> str:
     """The note on which text the last actions brought up and took away, or an empty string."""
     if before is None or now is None:
@@ -227,7 +241,7 @@ def page_change(before: list[str] | None, now: list[str] | None) -> str:
         old, new = set(before), set(now)
         appeared = [line for line in now if line not in old]
         gone = [line for line in before if line not in new]
-    if len(gone) * 2 > len(before):
+    if is_another_view(before, gone):
         # Another page or view: that all of the old one is gone says nothing.
         gone = []
     else:
@@ -388,15 +402,25 @@ def time_field_value(kind: str, text: str, order: list[str]) -> str | None:
 
 
 async def fill_time_field(
-    page: Page, text: str, focused: ElementHandle | None = None
+    page: Page,
+    text: str,
+    focused: ElementHandle | None = None,
+    *,
+    routed_by: BrowserActions | None = None,
 ) -> bool:
     """Sets a focused date or time field to text and reports whether the focus is in one. Typed keys go to its parts in the order the browser shows them, so 2026-03-05 became the year 60305 and 2:30 PM became 23:00."""
     if DESKTOP:
         return False
     owned_handle = None
-    if focused is None:
+    if routed_by is not None:
+        generation = routed_by.may_act.generation
+        target = routed_by.tabs.typing_target
+        focused = await routed_by.answered(routed_by.innermost())
+    elif focused is None:
         owned_handle = await page.evaluate_handle("document.activeElement")
         focused = owned_handle.as_element()
+    else:
+        pass
     try:
         if focused is None:
             return False
@@ -409,6 +433,23 @@ async def fill_time_field(
             raise PlaywrightError(
                 f"this is a {kind} field; type it as {TIME_FIELD_FORMS[kind]}"
             )
+        if routed_by is not None:
+            # note (shichangs): A fill would move focus back to a field the user left while its date format was being read.
+            active = await routed_by.answered(
+                focused.evaluate(
+                    "(e,kind)=>e.type===kind&&e.matches(':focus:read-write')&&e.ownerDocument.hasFocus()",
+                    kind,
+                )
+            )
+            routed_by.check_typing(page, generation)
+            if not active or routed_by.tabs.typing_target != target:
+                raise PlaywrightError(
+                    "The field changed before typing the date or time"
+                )
+            else:
+                pass
+        else:
+            pass
         await focused.fill(value, timeout=5000)
         # The picker would stay over the controls below it.
         if await focused.evaluate(
@@ -910,7 +951,7 @@ class BrowserActions:
         jpeg, self.browser_zoom = await capture_viewport(self.page, 2000)
         return jpeg
 
-    async def screenshot(self) -> bytes:
+    async def screenshot(self, may_stop_loading: bool = True) -> bytes:
         if MACOS:
             generation = self.page.screen_stream.generation
             if self.page.screen_stream.generation == generation:
@@ -929,7 +970,11 @@ class BrowserActions:
                     await self.tabs.reopen()
                 else:
                     await asyncio.sleep(0.2)
-        if self.accept_request is None and await self.stop_loading():
+        if (
+            may_stop_loading
+            and self.accept_request is None
+            and await self.stop_loading()
+        ):
             self.load_stopped = True
         else:
             pass
@@ -950,6 +995,7 @@ class BrowserActions:
         """An empty list while waiting for autofocus, otherwise the tag and any native limit."""
         return await self.read_pressed(
             "field=>!field||field.matches('body,html')?[]:"
+            "field.matches('input[type=number]:read-write')?['input','number']:"
             "field.matches('input,textarea')&&field.maxLength>=0&&"
             "['text','search','url','tel','email','password','textarea'].includes(field.type)"
             "?[field.localName,field.maxLength,field.value.length,"
@@ -963,8 +1009,8 @@ class BrowserActions:
         *,
         mode: Literal["type", "append", "dictate"],
         limits: list[str | int] | None = None,
-    ) -> None:
-        """Typing replaces the field, appending keeps it, and dictation replaces the selection."""
+    ) -> ElementHandle | None:
+        """Check native limits and keep a number field for verification after the keystrokes."""
         if limits is None:
             generation = self.may_act.generation
             page = self.page
@@ -974,6 +1020,14 @@ class BrowserActions:
             pass
         # note (Songyi Li): Chromium turns line breaks in an input into spaces and drops trailing ones.
         match limits:
+            case ["input", "number"]:
+                field = await self.answered(self.innermost())
+                if field is None:
+                    raise PlaywrightError(
+                        "Keyboard focus changed before typing the amount"
+                    )
+                else:
+                    return field
             case ["input", int(maximum), int(used), int(selected)]:
                 text = text.rstrip("\r\n")
             case ["textarea", int(maximum), int(used), int(selected)]:
@@ -1087,22 +1141,54 @@ class BrowserActions:
             progress = f"Entered {index} of {len(text)} characters."
         raise TextTooLong(f"{progress} Check the fields and focus before continuing.")
 
-    async def enter_text(self, text: str, inserted: bool = False) -> None:
+    async def enter_text(
+        self,
+        text: str,
+        inserted: bool = False,
+        *,
+        number: ElementHandle | None = None,
+        mode: Literal["type", "append", "dictate"] = "dictate",
+    ) -> None:
         """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
-        # note (Songyi Li): Chromium drops U+2212 in number fields, turning negative numbers positive.
-        if not DESKTOP and ("−" in text or "," in text):
+        if number is not None:
             page, generation = self.page, self.may_act.generation
-            number = await self.answered(
-                self.read_pressed("e=>[!!e?.matches('input[type=number]:read-write')]")
-            )
+            before = await self.answered(number.evaluate(READ_NUMBER))
             self.check_typing(page, generation)
-            if number == [True] and "," in text:
+            if before is None:
+                raise PlaywrightError("Keyboard focus changed before typing the amount")
+            else:
+                previous, selected = before
+            text = text.translate(NUMBER_KEYS)
+            if mode == "type":
+                candidates = [text]
+            elif mode == "append":
+                candidates = [previous + text]
+            else:
+                # note (shichangs): Units and punctuation are only at the edges when no old digits remain.
+                if previous == selected and not any(
+                    char.isnumeric() and not char.isascii() for char in text
+                ):
+                    text = re.sub(r"^[^\d.+-]*(?:([+-])[^\d.+-]*)?", r"\1", text)
+                    text = re.sub(r"(?<=\d)(?![eE.]\Z)[^\d+-]+\Z", "", text)
+                else:
+                    pass
+                # note (shichangs): Number inputs expose the selected text but no selection offsets.
+                candidates = (
+                    previous[:index] + text + previous[index + len(selected) :]
+                    for index in range(len(previous) - len(selected), -1, -1)
+                    if previous.startswith(selected, index)
+                )
+            amounts = (
+                Decimal(value)
+                for value in candidates
+                if NUMBER_VALUE.fullmatch(value) and math.isfinite(float(value))
+            )
+            expected = next(amounts, None)
+            if expected is None:
                 raise PlaywrightError(
-                    f"{NOT_TYPED}, a comma in a number field could change the amount. "
+                    f"{NOT_TYPED}, the amount is not a valid number. "
                     "Use a decimal point and no thousands separators."
                 )
-            elif number == [True]:
-                text = text.replace("−", "-")
             else:
                 pass
         else:
@@ -1112,6 +1198,18 @@ class BrowserActions:
         else:
             # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
             await self.page.keyboard.insert_text(text)
+        if number is not None:
+            after = await self.answered(number.evaluate(READ_NUMBER))
+            self.check_typing(page, generation)
+            actual = Decimal(after[0]) if after and after[0] else None
+            if actual is None or (actual != expected and actual not in amounts):
+                raise PlaywrightError(
+                    "Could not verify the amount after typing. Check the field before continuing."
+                )
+            else:
+                pass
+        else:
+            pass
 
     async def focused_kind(self) -> str:
         """What FOCUS_JS reads; "text" while the page cannot say, as it still takes keystrokes then."""
@@ -1152,6 +1250,83 @@ class BrowserActions:
         else:
             pass
 
+    async def type_on_page(
+        self, text: str, target: tuple[int, int]
+    ) -> Literal["failed", "uncertain", "succeeded"]:
+        """Send the full text once when the page itself can take keys without choosing a field."""
+        focused = await self.answered(self.innermost())
+        if focused is None:
+            return "failed"
+        before = await self.answered(
+            focused.evaluate(
+                """e=>{
+                  if(!e.matches('body,html,canvas'))return null;
+                  const body=e.ownerDocument.body;
+                  if(!e.matches('canvas')&&body.querySelector(
+                    'input:not([type=hidden]),textarea,select,[contenteditable]:read-write,[role=textbox],[role=searchbox],iframe,frame'
+                  ))return null;
+                  return [body.innerText, e.matches('canvas')];
+                }"""
+            )
+        )
+        if before is None:
+            return "failed"
+        old, on_canvas = before
+        if on_canvas:
+            canvas = focused
+        else:
+            canvases = await self.answered(focused.query_selector_all("canvas:visible"))
+            self.handles.extend(canvases)
+            canvas = canvases[0] if len(canvases) == 1 else None
+        # Note (XXXXRT666): A space can move the screenshot before the page reports the scroll. Compare the canvas itself.
+        changed = None
+        if canvas is not None:
+            with suppress(PlaywrightError):
+                changed = await self.answered(
+                    canvas.evaluate_handle(
+                        """c=>{
+                          const {width,height}=c, before=c.toDataURL();
+                          return ()=>c.isConnected&&c.width===width&&c.height===height&&c.toDataURL()!==before;
+                        }"""
+                    )
+                )
+                self.handles.append(changed)
+        else:
+            pass
+        if (
+            not await self.answered(
+                focused.evaluate("e=>e.isConnected&&e.getRootNode().activeElement===e")
+            )
+            or self.tabs.typing_target != target
+        ):
+            return "failed"
+        self.check_uninterrupted()
+        await self.enter_text(text)
+        deadline = time.perf_counter() + REACTION_S
+        with suppress(PlaywrightError):
+            while time.perf_counter() < deadline and self.tabs.typing_target == target:
+                new = await self.answered(
+                    focused.evaluate("e=>e.ownerDocument.body.innerText")
+                )
+                start = len(commonprefix((old, new)))
+                end = start + len(new) - len(old)
+                if (
+                    end > start
+                    and new[end:] == old[start:]
+                    and new[start:end].strip() == text.strip()
+                ):
+                    return "succeeded"
+                elif (
+                    changed is not None
+                    and await self.answered(changed.evaluate("read=>read()"))
+                    and self.tabs.typing_target == target
+                ):
+                    return "succeeded"
+                else:
+                    pass
+                await asyncio.sleep(0.05)
+        return "uncertain"
+
     async def type_into_page(self, text: str) -> None:
         """Types where no text field has the focus, as into a game; fails if neither the screen nor the focus changes."""
         text = text.lstrip()
@@ -1159,7 +1334,8 @@ class BrowserActions:
         first = text if "\n" in text.rstrip() else text.split(" ")[0]
         before = await self.glimpse()
         self.check_uninterrupted()
-        await self.enter_text(first)
+        number = await self.check_text_length(first, mode="dictate")
+        await self.enter_text(first, number=number)
         deadline = time.perf_counter() + REACTION_S
         changed = before is None
         while not changed and time.perf_counter() < deadline:
@@ -1171,15 +1347,22 @@ class BrowserActions:
             )
         else:
             self.check_uninterrupted()
-            await self.enter_text(text[len(first) :])
+            rest = text[len(first) :]
+            if rest:
+                number = await self.check_text_length(rest, mode="dictate")
+                await self.enter_text(rest, number=number)
+            else:
+                pass
 
     async def enter_part(self, action: dict, kept: bool) -> bool:
         """Enters more of a long text after action["typed"]. kept: the editor has had all of it so far; returns that again."""
         text = action["typed"] + action["text"]
         kept = kept and await self.holds(action["typed"])
         if kept and action["text"]:
-            await self.check_text_length(action["text"], mode="append")
-            await self.enter_text(action["text"], action["inserted"])
+            number = await self.check_text_length(action["text"], mode="append")
+            await self.enter_text(
+                action["text"], action["inserted"], number=number, mode="append"
+            )
             kept = not action["final"] or await self.holds(text)
         else:
             pass
@@ -1458,6 +1641,11 @@ class BrowserActions:
             await self.page.mouse.move(*self.pixel(action))
             async with self.button_down():
                 await asyncio.sleep(action["ms"] / 1000)
+        elif kind == "type" and not DESKTOP and not action["text"]:
+            raise PlaywrightError(
+                f"{NOT_TYPED}, empty text does not clear the field. "
+                "To clear it, select its contents and press Backspace."
+            )
         elif kind in ("type", "append"):
             if DESKTOP:
                 focused = None
@@ -1485,13 +1673,14 @@ class BrowserActions:
             else:
                 pass
             inserted = action.pop("inserted", False)
+            number = None
             if not DESKTOP:
                 # Note (shichangs): a dialog may have moved focus from its opener to the editor during the wait.
                 focused = await self.answered(self.innermost())
                 self.check_typing(page, generation)
                 if await fill_time_field(page, action["text"], focused):
                     return
-                await self.check_text_length(action["text"], mode=kind)
+                number = await self.check_text_length(action["text"], mode=kind)
                 self.check_typing(page, generation)
                 await page.keyboard.press("ControlOrMeta+a")
                 if focused is not None and not await self.answered(
@@ -1534,7 +1723,7 @@ class BrowserActions:
                     pass
             else:
                 pass
-            await self.enter_text(action["text"], inserted)
+            await self.enter_text(action["text"], inserted, number=number, mode=kind)
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
         elif kind == "select" and DESKTOP:
@@ -1663,9 +1852,16 @@ class BrowserActions:
                 pass
         elif kind == "scroll":
             if "x" in action:
-                if not all(0 <= action[axis] <= 1000 for axis in ("x", "y")):
+                # The grid includes its far edge, but a pixel at the viewport width or height is outside it.
+                limit = 1000 if DESKTOP or not self.pixel_coordinates else 999
+                if not all(0 <= action[axis] <= limit for axis in ("x", "y")):
                     raise PlaywrightError("Scroll outside the captured display")
-                self.page.mouse.move(*self.pixel(action))
+                elif DESKTOP:
+                    self.page.mouse.move(*self.pixel(action))
+                else:
+                    await self.page.mouse.move(*self.pixel(action))
+            else:
+                pass
             await self.scroll_and_wait_for_frame(action["dy"])
         elif kind == "key":
             self.page_step = await press_shortcut(self.page, action["key"])
