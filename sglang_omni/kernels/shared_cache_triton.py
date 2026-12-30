@@ -84,30 +84,86 @@ def apply_rope_offset_torch(
     offsets: torch.Tensor,
     cos_sin_cache: torch.Tensor,
     is_neox_style: bool = True,
+    rotary_dim: Optional[int] = None,
 ) -> torch.Tensor:
-    """Reference PyTorch implementation of per-token offset RoPE rotation."""
-    half_dim = x.shape[-1] // 2
+    """Reference PyTorch implementation of per-token offset RoPE rotation.
+
+    Supports both full-head RoPE and Partial RoPE (``rotary_dim < head_dim``),
+    where only ``x[..., :rotary_dim]`` is rotated and the tail passes through.
+    """
+    head_dim = x.shape[-1]
+    rdim = head_dim if rotary_dim is None else int(rotary_dim)
+    half_dim = rdim // 2
     orig_dtype = x.dtype
     max_pos = cos_sin_cache.shape[0]
     offs = offsets.to(torch.int64)
     abs_offs = offs.abs().clamp(max=max_pos - 1)
     cos = cos_sin_cache[abs_offs, :half_dim].to(torch.float32)
-    sin = cos_sin_cache[abs_offs, half_dim:].to(torch.float32)
+    sin = cos_sin_cache[abs_offs, half_dim : 2 * half_dim].to(torch.float32)
     sin = torch.where((offs < 0).unsqueeze(-1), -sin, sin)
     cos = cos.unsqueeze(1)
     sin = sin.unsqueeze(1)
 
+    x_rot = x[..., :rdim]
     if is_neox_style:
-        x1 = x[..., :half_dim].to(torch.float32)
-        x2 = x[..., half_dim:].to(torch.float32)
-        out = torch.cat([x1 * cos - x2 * sin, x2 * cos + x1 * sin], dim=-1)
+        x1 = x_rot[..., :half_dim].to(torch.float32)
+        x2 = x_rot[..., half_dim:].to(torch.float32)
+        out_rot = torch.cat([x1 * cos - x2 * sin, x2 * cos + x1 * sin], dim=-1)
     else:
-        x1 = x[..., 0::2].to(torch.float32)
-        x2 = x[..., 1::2].to(torch.float32)
+        x1 = x_rot[..., 0::2].to(torch.float32)
+        x2 = x_rot[..., 1::2].to(torch.float32)
         o1 = x1 * cos - x2 * sin
         o2 = x2 * cos + x1 * sin
-        out = torch.stack([o1, o2], dim=-1).flatten(-2)
-    return out.to(orig_dtype)
+        out_rot = torch.stack([o1, o2], dim=-1).flatten(-2)
+
+    if rdim < head_dim:
+        return torch.cat([out_rot.to(orig_dtype), x[..., rdim:]], dim=-1)
+    return out_rot.to(orig_dtype)
+
+
+def apply_mrope_offset(
+    x: torch.Tensor,
+    positions_3d: torch.Tensor,
+    inv_freq: torch.Tensor,
+    mrope_section: Tuple[int, int, int],
+    rotary_dim: Optional[int] = None,
+) -> torch.Tensor:
+    """Apply 3-axis interleaved mRoPE (Qwen3.5 multimodal) at arbitrary 3D offsets.
+
+    Args:
+        x: ``[N, num_heads, head_dim]``
+        positions_3d: ``[3, N]`` (or ``[N]`` broadcast across all 3 axes for text)
+        inv_freq: ``[rotary_dim // 2]`` float32 inverse frequencies
+        mrope_section: 3-tuple of section sizes summing to ``rotary_dim // 2``
+        rotary_dim: optional partial RoPE dimension (defaults to ``head_dim``)
+    """
+    head_dim = x.shape[-1]
+    rdim = head_dim if rotary_dim is None else int(rotary_dim)
+    half_dim = rdim // 2
+    orig_dtype = x.dtype
+
+    if positions_3d.ndim == 1:
+        pos = positions_3d.to(torch.float32).unsqueeze(0).expand(3, -1)
+    else:
+        pos = positions_3d.to(torch.float32)
+
+    freqs = torch.einsum("an,d->and", pos, inv_freq.to(torch.float32))  # [3, N, half_dim]
+    s0, s1, s2 = mrope_section
+    assert s0 + s1 + s2 == half_dim, (
+        f"mrope_section {mrope_section} must sum to {half_dim}"
+    )
+    parts = torch.split(freqs, [s0, s1, s2], dim=-1)
+    angles = torch.cat([parts[0][0], parts[1][1], parts[2][2]], dim=-1)  # [N, half_dim]
+    cos = torch.cos(angles).unsqueeze(1)  # [N, 1, half_dim]
+    sin = torch.sin(angles).unsqueeze(1)
+
+    x_rot = x[..., :rdim]
+    x1 = x_rot[..., :half_dim].to(torch.float32)
+    x2 = x_rot[..., half_dim:].to(torch.float32)
+    out_rot = torch.cat([x1 * cos - x2 * sin, x2 * cos + x1 * sin], dim=-1).to(orig_dtype)
+    if rdim < head_dim:
+        return torch.cat([out_rot, x[..., rdim:]], dim=-1)
+    return out_rot
 
 
 def apply_rope_offset(
@@ -115,22 +171,38 @@ def apply_rope_offset(
     offsets: torch.Tensor,
     cos_sin_cache: torch.Tensor,
     is_neox_style: bool = True,
+    rotary_dim: Optional[int] = None,
 ) -> torch.Tensor:
     """Apply per-token RoPE rotation using Triton with PyTorch fallback.
 
     Args:
         x: ``[N, num_heads, head_dim]``
         offsets: ``[N]`` integer offsets (positive, zero, or negative)
-        cos_sin_cache: ``[max_pos, head_dim]`` with ``[cos, sin]`` halves
+        cos_sin_cache: ``[max_pos, rotary_dim]`` with ``[cos, sin]`` halves
         is_neox_style: True for half-split (Qwen3 default), False for interleaved
+        rotary_dim: optional partial RoPE dim (rotates ``x[..., :rotary_dim]`` only)
     """
     if x.shape[0] == 0:
         return x.clone()
+    head_dim = x.shape[-1]
+    rdim = head_dim if rotary_dim is None else int(rotary_dim)
     if _DISABLE_TRITON or not is_neox_style or x.device.type == "cpu":
-        return apply_rope_offset_torch(x, offsets, cos_sin_cache, is_neox_style)
+        return apply_rope_offset_torch(
+            x, offsets, cos_sin_cache, is_neox_style=is_neox_style, rotary_dim=rdim
+        )
 
-    n_tokens, n_heads, head_dim = x.shape
-    half_dim = head_dim // 2
+    if rdim < head_dim:
+        rot_part = apply_rope_offset(
+            x[..., :rdim].contiguous(),
+            offsets,
+            cos_sin_cache,
+            is_neox_style=is_neox_style,
+            rotary_dim=None,
+        )
+        return torch.cat([rot_part, x[..., rdim:]], dim=-1)
+
+    n_tokens, n_heads, _ = x.shape
+    half_dim = rdim // 2
     block_d = triton.next_power_of_2(half_dim)
     x_c = x.contiguous()
     offsets_c = offsets.contiguous()

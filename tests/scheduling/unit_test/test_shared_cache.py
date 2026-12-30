@@ -379,3 +379,332 @@ def test_triton_fused_multi_seg_decode_equivalence():
     ).item()
     assert cos_sim > 0.99999
     assert (out_fused - out_ref).abs().max().item() <= 1e-2
+
+
+# ---------------------------------------------------------------------------
+# 3. Partial RoPE, 3D mRoPE, GDN state, append_block, sampling, chunked prefill,
+#    unified AsyncLLM forward/sample, auto graph buckets, HTTP app tests
+# ---------------------------------------------------------------------------
+
+
+def test_partial_rope_and_mrope_offset():
+    from sglang_omni.kernels.shared_cache_triton import (
+        apply_mrope_offset,
+        apply_rope_offset,
+        apply_rope_offset_torch,
+    )
+
+    dev = _get_test_device()
+    torch.manual_seed(11)
+    n, hq, d, rdim = 6, 8, 128, 64
+    half = rdim // 2
+    cos = torch.cos(torch.linspace(0, 4, 256)[:, None] * torch.linspace(0.05, 1.0, half)[None, :])
+    sin = torch.sin(torch.linspace(0, 4, 256)[:, None] * torch.linspace(0.05, 1.0, half)[None, :])
+    csc = torch.cat([cos, sin], dim=-1).to(device=dev, dtype=torch.float32)
+    x = torch.randn((n, hq, d), device=dev, dtype=torch.bfloat16)
+    offs = torch.tensor([0, 3, -5, 12, 1, -1], device=dev, dtype=torch.int32)
+
+    out_tr = apply_rope_offset(x, offs, csc, is_neox_style=True, rotary_dim=rdim)
+    out_ref = apply_rope_offset_torch(x, offs, csc, is_neox_style=True, rotary_dim=rdim)
+    assert (out_tr - out_ref).abs().max().item() <= 1e-3
+    # Unrotated tail must pass through bit-identically
+    assert torch.equal(out_tr[..., rdim:], x[..., rdim:])
+
+    # 3D interleaved mRoPE: 1D text broadcast equals uniform 3D positions
+    inv_freq = torch.linspace(0.05, 1.0, half, device=dev, dtype=torch.float32)
+    mrope_section = (12, 10, 10)
+    pos_1d = torch.tensor([0, 2, 5, 9, 10, 11], device=dev, dtype=torch.int64)
+    pos_3d_same = pos_1d.unsqueeze(0).expand(3, -1).contiguous()
+    y1 = apply_mrope_offset(x, pos_1d, inv_freq, mrope_section, rotary_dim=rdim)
+    y3 = apply_mrope_offset(x, pos_3d_same, inv_freq, mrope_section, rotary_dim=rdim)
+    assert torch.equal(y1, y3)
+    assert torch.equal(y1[..., rdim:], x[..., rdim:])
+
+    # Distinct 3D positions must rotate differently across axes
+    pos_3d_img = torch.stack([pos_1d, pos_1d + 3, pos_1d + 7], dim=0)
+    y_img = apply_mrope_offset(x, pos_3d_img, inv_freq, mrope_section, rotary_dim=rdim)
+    assert (y_img[..., :rdim] - y1[..., :rdim]).abs().max().item() > 1e-3
+
+
+def test_gdn_affine_state_algebra_and_invalidation():
+    from sglang_omni.scheduling.shared_cache_gdn import (
+        GDNStateCache,
+        GDNStateDict,
+        compose_gdn_affine,
+        fold_gdn_affine_chain,
+        gdn_step_affine,
+        merge_gdn_block_states,
+        update_rolling_conv_state,
+    )
+
+    torch.manual_seed(12)
+    h, dk, dv = 4, 8, 6
+    s0 = torch.randn((1, h, dv, dk), dtype=torch.float32)
+    s_rec = s0.clone()
+    steps = []
+    for _ in range(5):
+        k = torch.nn.functional.normalize(torch.randn((1, h, dk)), dim=-1)
+        v = torch.randn((1, h, dv))
+        beta = torch.sigmoid(torch.randn((1, h)))
+        decay = torch.exp(-torch.rand((1, h)) * 0.2)
+        a_step, b_step = gdn_step_affine(k, v, beta, decay)
+        steps.append((a_step, b_step))
+        # Direct delta-rule recurrence
+        bf = beta.unsqueeze(-1).unsqueeze(-1)
+        df = decay.unsqueeze(-1).unsqueeze(-1)
+        s_rec = df * (s_rec - bf * torch.matmul(torch.matmul(s_rec, k.unsqueeze(-1)), k.unsqueeze(-2))) + bf * (
+            v.unsqueeze(-1) * k.unsqueeze(-2)
+        )
+
+    s_folded = fold_gdn_affine_chain(steps, init_state=s0)
+    assert (s_folded - s_rec).abs().max().item() < 1e-5
+
+    left = compose_gdn_affine(compose_gdn_affine(steps[0], steps[1]), steps[2])
+    right = compose_gdn_affine(steps[3], steps[4])
+    s_assoc = fold_gdn_affine_chain([left, right], init_state=s0)
+    assert (s_assoc - s_rec).abs().max().item() < 1e-5
+
+    # Rolling conv update
+    conv = torch.arange(2 * 4, dtype=torch.float32).view(2, 4)
+    conv1 = update_rolling_conv_state(conv, torch.tensor([10.0, 20.0]))
+    assert conv1[:, -1].tolist() == [10.0, 20.0]
+    assert conv1[:, :3].equal(conv[:, 1:])
+
+    # merge_gdn_block_states & GDNStateDict invalidation
+    out_aff, out_conv = merge_gdn_block_states({0: left}, {0: conv}, {0: right}, {0: conv1})
+    assert torch.equal(out_conv[0], conv1)
+    assert (fold_gdn_affine_chain([out_aff[0]], init_state=s0) - s_rec).abs().max().item() < 1e-5
+
+    cache = GDNStateCache()
+    d = GDNStateDict(cache)
+    cache.prepared = object()
+    d[0] = left
+    assert cache.prepared is None
+
+
+def test_append_block_and_self_duplication():
+    from types import SimpleNamespace
+    from sglang_omni.scheduling.shared_cache_scheduler import SharedCacheScheduler
+
+    dev = torch.device("cpu")
+    sched = object.__new__(SharedCacheScheduler)
+    sched.device = dev
+    sched.page_size = 1
+    sched.is_neox_style = True
+    sched.head_dim = 8
+    sched.rotary_dim = 8
+    half = 4
+    cos = torch.cos(torch.linspace(0, 4, 64)[:, None] * torch.linspace(0.1, 1.0, half)[None, :])
+    sin = torch.sin(torch.linspace(0, 4, 64)[:, None] * torch.linspace(0.1, 1.0, half)[None, :])
+    sched.cos_sin_cache = torch.cat([cos, sin], dim=-1)
+
+    next_slot = [0]
+
+    def alloc(n):
+        s = list(range(next_slot[0], next_slot[0] + n))
+        next_slot[0] += n
+        return torch.tensor(s, dtype=torch.int64)
+
+    sched.kv_allocator = SimpleNamespace(alloc=alloc, free=lambda t: None, available_size=lambda: 100)
+    k_buf = torch.zeros((64, 1, 2, 8), dtype=torch.float32)
+    v_buf = torch.zeros((64, 1, 2, 8), dtype=torch.float32)
+    sched.kv_pool = SimpleNamespace(k_buffer=[k_buf], v_buffer=[v_buf])
+    sched.model = SimpleNamespace(model=SimpleNamespace(layers=[None]))
+
+    blk = sched.create_block()
+    s0 = sched._alloc_pages(3)
+    blk.append_with_pages(s0, [10, 11, 12])
+    blk.mrope_span_override = 5  # simulates compressed image span
+    raw_k = torch.randn((3, 2, 8))
+    raw_v = torch.randn((3, 2, 8))
+    k_buf[s0, 0] = raw_k
+    v_buf[s0, 0] = raw_v
+
+    # Self-duplication: append_block(blk, blk)
+    sched.append_block(blk, blk)
+    assert blk.num_tokens == 6
+    assert blk.token_ids == [10, 11, 12, 10, 11, 12]
+    assert blk.mrope_span == 10
+    assert torch.allclose(v_buf[blk.slots[3:], 0], raw_v)
+    expected_k_shifted = apply_rope_offset_torch(
+        raw_k, torch.full((3,), 3, dtype=torch.int32), sched.cos_sin_cache, is_neox_style=True
+    )
+    assert torch.allclose(k_buf[blk.slots[3:], 0], expected_k_shifted, atol=1e-5)
+
+
+def test_full_sampling_params_and_penalties():
+    from sglang_omni.scheduling.shared_cache_scheduler import (
+        SharedCacheSamplingParams,
+        SharedCacheScheduler,
+    )
+
+    logits = torch.tensor([1.0, 5.0, 4.9, 0.2, -1.0])
+    # Greedy with forbid_ids
+    assert (
+        SharedCacheScheduler.sample_logits(
+            logits, SharedCacheSamplingParams(temperature=0.0), forbid_ids=[1]
+        )
+        == 2
+    )
+    # Presence / frequency penalty pushes token 1 below token 2
+    assert (
+        SharedCacheScheduler.sample_logits(
+            logits,
+            SharedCacheSamplingParams(temperature=0.0, presence_penalty=0.5, frequency_penalty=0.5),
+            history_token_ids=[1, 1],
+        )
+        == 2
+    )
+    # Repetition penalty scales positive logit down
+    assert (
+        SharedCacheScheduler.sample_logits(
+            logits,
+            SharedCacheSamplingParams(temperature=0.0, repetition_penalty=1.5),
+            history_token_ids=[1],
+        )
+        == 2
+    )
+    # Seeded stochastic sampling is deterministic; min_p filters low-prob tail
+    sp = SharedCacheSamplingParams(temperature=0.8, min_p=0.5, seed=1234)
+    t1 = SharedCacheScheduler.sample_logits(logits, sp)
+    t2 = SharedCacheScheduler.sample_logits(logits, sp)
+    assert t1 == t2
+    assert t1 in (1, 2)
+
+
+def test_chunked_prefill_splits_by_max_prefill_tokens():
+    from collections import deque
+    from sglang_omni.scheduling.shared_cache_scheduler import SharedCacheScheduler, SimpleFuture
+
+    sched = object.__new__(SharedCacheScheduler)
+    sched.future_factory = SimpleFuture
+    sched._prefill_queue = deque()
+    sched._decode_queue = deque()
+    sched.max_prefill_tokens = 4
+
+    seen_chunks = []
+
+    def fake_exec(reqs):
+        for r in reqs:
+            seen_chunks.append((r.input_ids.tolist(), r.return_logits))
+            r.future.set_result(torch.tensor([1.0, 2.0]) if r.return_logits else None)
+
+    sched._execute_prefill_reqs = fake_exec
+    blk = SharedCacheBlock(device=torch.device("cpu"), page_size=1)
+    fut = sched.submit_prefill(list(range(10)), write_to=blk, return_logits=True)
+    sched.tick()
+    assert fut.done()
+    assert seen_chunks == [
+        ([0, 1, 2, 3], False),
+        ([4, 5, 6, 7], False),
+        ([8, 9], True),
+    ]
+
+
+def test_auto_decode_graph_bucket_rounding_and_fallback():
+    from sglang_omni.scheduling.shared_cache_scheduler import SharedCacheScheduler
+
+    sched = object.__new__(SharedCacheScheduler)
+    sched._decode_graphs = {}
+    sched._failed_decode_graph_keys = set()
+    sched._auto_decode_graphs = True
+    sched._auto_max_workers = 4
+    sched._auto_max_segments = 3
+    sched._auto_slot_buckets = (128, 512, 1024)
+
+    attempts = []
+
+    def failing_capture(buckets):
+        attempts.extend(buckets)
+        raise RuntimeError("capture unsupported")
+
+    sched.capture_decode_graphs = failing_capture
+    assert sched._find_decode_graph(2, 2, 200) is None
+    assert attempts == [(2, 2, 512)]
+    # Blacklisted key must not be retried
+    assert sched._find_decode_graph(2, 2, 200) is None
+    assert len(attempts) == 1
+    # Above max_workers falls straight back to eager without attempting
+    assert sched._find_decode_graph(8, 2, 100) is None
+    assert len(attempts) == 1
+
+
+def test_async_llm_unified_forward_and_sample():
+    from sglang_omni.scheduling.shared_cache_async_frontend import SharedCacheAsyncLLM
+
+    async def _run():
+        sched = object.__new__(SharedCacheScheduler)
+        sched.future_factory = SimpleFuture
+        sched._prefill_queue = []
+        sched._decode_queue = []
+        sched.sample_logits = SharedCacheScheduler.sample_logits
+
+        calls = []
+        llm = SharedCacheAsyncLLM(sched)
+
+        async def fake_prefill(ids, *, cache_view=None, write_to=None, return_logits=False, **kw):
+            calls.append(("prefill", torch.as_tensor(ids).tolist(), bool(cache_view), return_logits))
+            b = write_to or SharedCacheBlock(device=torch.device("cpu"))
+            from sglang_omni.scheduling.shared_cache_async_frontend import SharedCacheOutput
+
+            return SharedCacheOutput(logits=torch.tensor([0.1, 3.0, 2.0]) if return_logits else None, block=b)
+
+        async def fake_decode(ctx, input_id=None, *, forbid_ids=(), sampling_params=None, return_logits=False):
+            calls.append(("decode", input_id, return_logits))
+            ctx.next_input_id = 1
+            return (1, torch.tensor([0.1, 3.0, 2.0])) if return_logits else 1
+
+        llm.prefill_block = fake_prefill  # type: ignore[assignment]
+        llm.decode_step = fake_decode  # type: ignore[assignment]
+
+        p_out = await llm([10, 11, 12])
+        assert calls[-1] == ("prefill", [10, 11, 12], False, True)
+        tok = await llm.sample(p_out)
+        assert tok == 1
+
+        ctx = SharedCacheContext(cache_view=[p_out.block], output_block=p_out.block, next_input_id=1)
+        await llm.forward(cache_view=ctx)
+        assert calls[-1] == ("decode", None, True)
+
+        await llm.forward([7], cache_view=ctx)
+        assert calls[-1] == ("decode", 7, True)
+
+        await llm.forward([7, 8], cache_view=ctx)
+        assert calls[-1] == ("prefill", [7, 8], True, True)
+
+    asyncio.run(_run())
+
+
+def test_http_app_endpoints_optional():
+    fastapi = pytest.importorskip("fastapi")
+    testclient = pytest.importorskip("fastapi.testclient")
+    from sglang_omni.scheduling.shared_cache_stage import create_shared_cache_app
+
+    mock_sched = MagicMock()
+    mock_sched.has_work = False
+    stage = SharedCacheStageRunner(mock_sched)
+
+    async def fake_handle_concurrent(payloads):
+        out = []
+        for p in payloads:
+            d = dict(p.data)
+            d["output_ids"] = [1, 2]
+            out.append(StagePayload(request_id=p.request_id, request=p.request, data=d))
+        return out
+
+    async def fake_close_session(sid):
+        return None
+
+    stage.handle_concurrent = fake_handle_concurrent  # type: ignore[assignment]
+    stage.close_session = fake_close_session  # type: ignore[assignment]
+
+    app = create_shared_cache_app(stage)
+    client = testclient.TestClient(app)
+    assert client.get("/health").json() == {"status": "ok"}
+    resp = client.post(
+        "/v1/shared_cache/run",
+        json={"session_id": "s1", "agents": [{"agent_id": "a", "prompt_ids": [1, 2]}]},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["outputs"][0]["output_ids"] == [1, 2]
+    assert fastapi is not None

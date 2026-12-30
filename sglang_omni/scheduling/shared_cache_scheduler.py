@@ -34,6 +34,11 @@ from sglang_omni.kernels.shared_cache_triton import (
     merge_attn_states,
     segment_attn_lse,
 )
+from sglang_omni.scheduling.shared_cache_gdn import (
+    GDNStateCache,
+    GDNStateDict,
+    merge_gdn_block_states,
+)
 
 # ---------------------------------------------------------------------------
 # Minimal future (swapped for asyncio.Future by SharedCacheAsyncLLM)
@@ -113,6 +118,23 @@ class SharedCacheBlock:
         self.slots: List[int] = []
         self.token_ids: List[int] = []
         self.ref_count: int = 0
+        # Multimodal mRoPE span override (None -> equals num_tokens).
+        self.mrope_span_override: Optional[int] = None
+        # Gated DeltaNet (Qwen3.5) per-linear-layer block state.
+        self._gdn_state_cache: GDNStateCache = GDNStateCache()
+        self.linear_affine: GDNStateDict = GDNStateDict(self._gdn_state_cache)
+        self.linear_conv_state: GDNStateDict = GDNStateDict(self._gdn_state_cache)
+
+    def invalidate_gdn_state(self) -> None:
+        self._gdn_state_cache.prepared = None
+
+    @property
+    def mrope_span(self) -> int:
+        return (
+            self.num_tokens
+            if self.mrope_span_override is None
+            else self.mrope_span_override
+        )
 
     @property
     def num_tokens(self) -> int:
@@ -166,6 +188,8 @@ class SharedCacheBlock:
             remaining -= take
         self.slots.extend(assigned)
         self.token_ids.extend(int(t) for t in new_token_ids)
+        if self.mrope_span_override is not None:
+            self.mrope_span_override += n_new
         return assigned
 
     def append_slots(self, new_slots: Sequence[int], new_token_ids: Sequence[int]) -> None:
@@ -199,6 +223,10 @@ class SharedCacheBlock:
         self.page_starts.clear()
         self.slots.clear()
         self.token_ids.clear()
+        self.mrope_span_override = None
+        self.linear_affine.clear()
+        self.linear_conv_state.clear()
+        self.invalidate_gdn_state()
         return freed_pages
 
     def __repr__(self) -> str:
@@ -303,11 +331,16 @@ class SharedCacheWorkerGroup:
 
 @dataclass
 class SharedCacheSamplingParams:
-    """Lightweight per-request sampling config."""
+    """Per-request sampling configuration."""
 
     temperature: float = 0.0
     top_p: float = 1.0
     top_k: int = -1
+    min_p: float = 0.0
+    repetition_penalty: float = 1.0
+    presence_penalty: float = 0.0
+    frequency_penalty: float = 0.0
+    seed: Optional[int] = None
 
 
 @dataclass
@@ -317,6 +350,11 @@ class _PrefillRequest:
     write_to: SharedCacheBlock
     return_logits: bool
     future: Any
+    pixel_values: Optional[torch.Tensor] = None
+    image_grid_thw: Optional[torch.Tensor] = None
+    mm_token_type_ids: Optional[torch.Tensor] = None
+    mrope_rel: Optional[torch.Tensor] = None
+    input_embeds: Optional[torch.Tensor] = None
 
 
 @dataclass
@@ -363,6 +401,20 @@ class _SharedCacheStepPlan:
     # Optional pre-allocated static scratch buffers for graph capture/replay
     static_out_pad: Optional[torch.Tensor] = None
     static_lse_pad: Optional[torch.Tensor] = None
+
+
+@dataclass
+class _PrefillGraphBucket:
+    num_q_tokens: int
+    num_reqs: int
+    max_ctx_segments: int
+    max_slots: int
+    graph: Any
+    input_ids: torch.Tensor
+    positions: torch.Tensor
+    plan: _SharedCacheStepPlan
+    logits_out: torch.Tensor
+    dummy_slot: int
 
 
 @dataclass
@@ -429,7 +481,12 @@ class SharedCacheScheduler:
     optional fixed-shape-bucket NPU/CUDA Graph capture for multi-agent decode.
     """
 
-    def __init__(self, model_runner: Any) -> None:
+    def __init__(
+        self,
+        model_runner: Any,
+        *,
+        max_prefill_tokens: Optional[int] = None,
+    ) -> None:
         self.model_runner = model_runner
         self.device: torch.device = torch.device(model_runner.device)
         self.kv_pool = model_runner.token_to_kv_pool
@@ -437,6 +494,7 @@ class SharedCacheScheduler:
         self.req_to_token_pool = model_runner.req_to_token_pool
         self.model = model_runner.model
         self.page_size: int = int(getattr(self.kv_allocator, "page_size", 1) or 1)
+        self.max_prefill_tokens: Optional[int] = max_prefill_tokens
         try:
             from sglang.srt.runtime_context import get_parallel
 
@@ -458,14 +516,22 @@ class SharedCacheScheduler:
         self.num_heads = int(attn0.num_heads)
         self.scaling = float(attn0.scaling)
         self.is_neox_style = bool(getattr(attn0.rotary_emb, "is_neox_style", True))
+        self.rotary_dim = int(getattr(attn0.rotary_emb, "rotary_dim", self.head_dim))
         self.cos_sin_cache = attn0.rotary_emb.cos_sin_cache
 
         self.future_factory: Callable[[], Any] = SimpleFuture
         self._prefill_queue: Deque[_PrefillRequest] = deque()
         self._decode_queue: Deque[_DecodeRequest] = deque()
 
-        # Optional fixed-shape decode graph buckets: (W, M, max_slots) -> _DecodeGraphBucket
+        # Optional fixed-shape graph buckets
         self._decode_graphs: Dict[Tuple[int, int, int], _DecodeGraphBucket] = {}
+        self._prefill_graphs: Dict[Tuple[int, int, int, int], _PrefillGraphBucket] = {}
+        self._failed_decode_graph_keys: set[Tuple[int, int, int]] = set()
+        # Auto decode graph capture configuration
+        self._auto_decode_graphs: bool = False
+        self._auto_max_workers: int = 8
+        self._auto_max_segments: int = 4
+        self._auto_slot_buckets: Tuple[int, ...] = (256, 1024, 4096)
 
     # ------------------------------------------------------------------
     # Block lifecycle (reusing SGLang's token_to_kv_pool_allocator)
@@ -550,10 +616,79 @@ class SharedCacheScheduler:
                         shifts,
                         self.cos_sin_cache,
                         is_neox_style=self.is_neox_style,
+                        rotary_dim=self.rotary_dim,
                     )
                     k_buf[right_dst] = k_shifted
                     v_buf[right_dst] = v_buf[right_src]
+        # Merge GDN linear states and mRoPE span metadata
+        if left.linear_affine or right.linear_affine or left.linear_conv_state or right.linear_conv_state:
+            aff, conv = merge_gdn_block_states(
+                left.linear_affine, left.linear_conv_state,
+                right.linear_affine, right.linear_conv_state,
+            )
+            merged.linear_affine.update(aff)
+            merged.linear_conv_state.update(conv)
+        if left.mrope_span_override is not None or right.mrope_span_override is not None:
+            merged.mrope_span_override = left.mrope_span + right.mrope_span
         return merged
+
+    def append_block(
+        self, left: SharedCacheBlock, right: SharedCacheBlock
+    ) -> SharedCacheBlock:
+        """Append ``right``'s KV (and GDN state) onto ``left`` in place.
+
+        Supports ``append_block(x, x)`` self-duplication by snapshotting
+        ``right``'s slots/tokens before mutating ``left``.
+        """
+        n_left = left.num_tokens
+        n_right = right.num_tokens
+        if n_right == 0:
+            return left
+        # Snapshot BEFORE mutating left in case left is right
+        right_slots_snap = list(right.slots)
+        right_tokens_snap = list(right.token_ids)
+        right_affine_snap = {k: (a.clone(), b.clone()) for k, (a, b) in right.linear_affine.items()}
+        right_conv_snap = {k: c.clone() for k, c in right.linear_conv_state.items()}
+        right_span_snap = right.mrope_span
+        right_has_mrope_override = right.mrope_span_override is not None
+
+        new_pages = self._alloc_pages(left.pages_needed(n_right))
+        new_slots = left.append_with_pages(new_pages, right_tokens_snap)
+
+        right_src = torch.tensor(right_slots_snap, dtype=torch.long, device=self.device)
+        right_dst = torch.tensor(new_slots, dtype=torch.long, device=self.device)
+        shifts = torch.full((n_right,), n_left, dtype=torch.int32, device=self.device)
+
+        with torch.inference_mode():
+            for layer_id in range(len(self.model.model.layers)):
+                k_buf, v_buf = _get_kv_buffers(self.kv_pool, layer_id)
+                if n_left > 0:
+                    k_shifted = apply_rope_offset(
+                        k_buf[right_src],
+                        shifts,
+                        self.cos_sin_cache,
+                        is_neox_style=self.is_neox_style,
+                        rotary_dim=self.rotary_dim,
+                    )
+                    k_buf[right_dst] = k_shifted
+                else:
+                    k_buf[right_dst] = k_buf[right_src]
+                v_buf[right_dst] = v_buf[right_src]
+
+        if left.linear_affine or right_affine_snap or left.linear_conv_state or right_conv_snap:
+            aff, conv = merge_gdn_block_states(
+                left.linear_affine, left.linear_conv_state,
+                right_affine_snap, right_conv_snap,
+            )
+            left.linear_affine.clear()
+            left.linear_affine.update(aff)
+            left.linear_conv_state.clear()
+            left.linear_conv_state.update(conv)
+        if right_has_mrope_override:
+            # left.append_with_pages already added n_right when left had override
+            base_span = (left.mrope_span_override - n_right) if left.mrope_span_override is not None else n_left
+            left.mrope_span_override = base_span + right_span_snap
+        return left
 
     def available_kv_tokens(self) -> int:
         return int(self.kv_allocator.available_size())
@@ -569,6 +704,11 @@ class SharedCacheScheduler:
         write_to: SharedCacheBlock,
         cache_view: Optional[Union[SharedCacheView, Sequence[SharedCacheBlock]]] = None,
         return_logits: bool = False,
+        pixel_values: Optional[torch.Tensor] = None,
+        image_grid_thw: Optional[torch.Tensor] = None,
+        mm_token_type_ids: Optional[torch.Tensor] = None,
+        mrope_rel: Optional[torch.Tensor] = None,
+        input_embeds: Optional[torch.Tensor] = None,
     ) -> Any:
         ids = torch.as_tensor(token_ids, dtype=torch.int64, device="cpu").flatten()
         if ids.numel() == 0:
@@ -586,6 +726,11 @@ class SharedCacheScheduler:
                 write_to=write_to,
                 return_logits=return_logits,
                 future=fut,
+                pixel_values=pixel_values,
+                image_grid_thw=image_grid_thw,
+                mm_token_type_ids=mm_token_type_ids,
+                mrope_rel=mrope_rel,
+                input_embeds=input_embeds,
             )
         )
         return fut
@@ -877,17 +1022,24 @@ class SharedCacheScheduler:
         )
 
     def _run_model_forward(
-        self, input_ids_cpu: torch.Tensor, plan: _SharedCacheStepPlan
+        self,
+        input_ids_cpu: torch.Tensor,
+        plan: _SharedCacheStepPlan,
+        *,
+        input_embeds: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         input_ids = input_ids_cpu.to(device=self.device, dtype=torch.int64)
         positions = torch.zeros_like(input_ids)
         fb = self._make_forward_batch(input_ids, positions, plan.out_cache_loc, plan.num_q_tokens)
         with torch.inference_mode(), self._hook_qwen3_moe_attention(plan):
-            hidden_states = self.model.model(
+            kwargs: Dict[str, Any] = dict(
                 input_ids=input_ids,
                 positions=positions,
                 forward_batch=fb,
             )
+            if input_embeds is not None:
+                kwargs["input_embeds"] = input_embeds.to(device=self.device)
+            hidden_states = self.model.model(**kwargs)
             last_h = hidden_states[plan.last_indices]
             logits = self._compute_logits(last_h)
         return logits
@@ -965,6 +1117,88 @@ class SharedCacheScheduler:
                 host_slot_lens=torch.zeros((n_sub,), dtype=torch.int32),
             )
 
+    def enable_auto_decode_graphs(
+        self,
+        enabled: bool = True,
+        *,
+        max_workers: int = 8,
+        max_segments: int = 4,
+        slot_buckets: Sequence[int] = (256, 1024, 4096),
+    ) -> None:
+        """Enable/disable lazy auto-capture of decode graph buckets on first miss."""
+        self._auto_decode_graphs = bool(enabled)
+        self._auto_max_workers = int(max_workers)
+        self._auto_max_segments = int(max_segments)
+        self._auto_slot_buckets = tuple(sorted(int(s) for s in slot_buckets))
+
+    def _round_up_slot_bucket(self, total_slots: int) -> Optional[int]:
+        for s in self._auto_slot_buckets:
+            if s >= total_slots:
+                return s
+        return None
+
+    def capture_prefill_graphs(
+        self, buckets: Sequence[Tuple[int, int, int, int]]
+    ) -> None:
+        """Capture static prefill graphs for ``(num_q_tokens, num_reqs, max_ctx_segments, max_slots)``."""
+        is_npu = self.device.type == "npu"
+        graph_cls = torch.npu.NPUGraph if is_npu else torch.cuda.CUDAGraph
+        graph_ctx = torch.npu.graph if is_npu else torch.cuda.graph
+        sync = torch.npu.synchronize if is_npu else torch.cuda.synchronize
+
+        for key in buckets:
+            n_q, n_r, m_ctx, max_slots = (int(key[0]), int(key[1]), int(key[2]), int(key[3]))
+            if (n_q, n_r, m_ctx, max_slots) in self._prefill_graphs:
+                continue
+            dummy_slot = 0
+            input_ids = torch.zeros((n_q,), dtype=torch.int64, device=self.device)
+            positions = torch.zeros((n_q,), dtype=torch.int64, device=self.device)
+            n_ctx_sub = n_q * m_ctx
+            plan = _SharedCacheStepPlan(
+                out_cache_loc=torch.full((n_q,), dummy_slot, dtype=torch.long, device=self.device),
+                key_rope_pos=torch.zeros((n_q,), dtype=torch.int32, device=self.device),
+                sub_q_row=torch.arange(n_q, dtype=torch.long, device=self.device).repeat_interleave(m_ctx)
+                if m_ctx > 0
+                else torch.empty((0,), dtype=torch.long, device=self.device),
+                sub_q_rope_pos=torch.zeros((n_ctx_sub,), dtype=torch.int32, device=self.device),
+                sub_pad_slot=torch.arange(n_ctx_sub, dtype=torch.long, device=self.device),
+                slots=torch.full((max_slots,), dummy_slot, dtype=torch.int32, device=self.device),
+                slot_offsets=torch.zeros((n_ctx_sub,), dtype=torch.int32, device=self.device),
+                slot_lens=torch.zeros((n_ctx_sub,), dtype=torch.int32, device=self.device),
+                num_q_tokens=n_q,
+                max_segments=1 + m_ctx,
+                last_indices=torch.arange(n_r, dtype=torch.long, device=self.device),
+                use_causal_self=True,
+                self_req_slots=torch.full((max_slots,), dummy_slot, dtype=torch.int32, device=self.device),
+                self_req_slot_offsets=torch.zeros((n_r,), dtype=torch.int32, device=self.device),
+                self_q_req_id=torch.zeros((n_q,), dtype=torch.int32, device=self.device),
+                self_q_causal_len=torch.ones((n_q,), dtype=torch.int32, device=self.device),
+                self_q_rope_pos=torch.zeros((n_q,), dtype=torch.int32, device=self.device),
+                self_pad_slot=torch.arange(n_q, dtype=torch.long, device=self.device) * (1 + m_ctx) + m_ctx,
+            )
+            fb = self._make_forward_batch(input_ids, positions, plan.out_cache_loc, n_q)
+            with torch.inference_mode(), self._hook_qwen3_moe_attention(plan):
+                hs = self.model.model(input_ids=input_ids, positions=positions, forward_batch=fb)
+                _ = self._compute_logits(hs[plan.last_indices])
+            sync()
+            g = graph_cls()
+            with torch.inference_mode(), self._hook_qwen3_moe_attention(plan), graph_ctx(g):
+                hs = self.model.model(input_ids=input_ids, positions=positions, forward_batch=fb)
+                captured_logits = self._compute_logits(hs[plan.last_indices])
+            sync()
+            self._prefill_graphs[(n_q, n_r, m_ctx, max_slots)] = _PrefillGraphBucket(
+                num_q_tokens=n_q,
+                num_reqs=n_r,
+                max_ctx_segments=m_ctx,
+                max_slots=max_slots,
+                graph=g,
+                input_ids=input_ids,
+                positions=positions,
+                plan=plan,
+                logits_out=captured_logits,
+                dummy_slot=dummy_slot,
+            )
+
     def _find_decode_graph(
         self, n_w: int, max_seg: int, total_slots: int
     ) -> Optional[_DecodeGraphBucket]:
@@ -973,20 +1207,93 @@ class SharedCacheScheduler:
             for key, bucket in self._decode_graphs.items()
             if key[0] == n_w and key[1] >= max_seg and key[2] >= total_slots
         ]
-        if not candidates:
-            return None
-        candidates.sort(key=lambda kv: (kv[0][1], kv[0][2]))
-        return candidates[0][1]
+        if candidates:
+            candidates.sort(key=lambda kv: (kv[0][1], kv[0][2]))
+            return candidates[0][1]
+        if (
+            self._auto_decode_graphs
+            and n_w <= self._auto_max_workers
+            and max_seg <= self._auto_max_segments
+        ):
+            slot_bucket = self._round_up_slot_bucket(total_slots)
+            if slot_bucket is not None:
+                key = (n_w, max_seg, slot_bucket)
+                if key not in self._failed_decode_graph_keys:
+                    try:
+                        self.capture_decode_graphs([key])
+                        return self._decode_graphs.get(key)
+                    except Exception:
+                        self._failed_decode_graph_keys.add(key)
+        return None
 
     # ------------------------------------------------------------------
     # Prefill batch (O(S) causal self Triton kernel)
     # ------------------------------------------------------------------
 
     def _run_prefill_batch(self) -> None:
-        reqs = self._take_prefill_group()
+        raw_reqs = self._take_prefill_group()
+        # Chunked prefill / wave splitting when max_prefill_tokens is configured
+        reqs: List[_PrefillRequest] = []
+        if self.max_prefill_tokens is not None and self.max_prefill_tokens > 0:
+            limit = int(self.max_prefill_tokens)
+            for req in raw_reqs:
+                n = int(req.input_ids.numel())
+                if n <= limit:
+                    reqs.append(req)
+                else:
+                    # Run leading chunks synchronously before queuing the tail
+                    offset = 0
+                    while offset + limit < n:
+                        chunk_ids = req.input_ids[offset : offset + limit]
+                        chunk_embeds = (
+                            req.input_embeds[offset : offset + limit]
+                            if req.input_embeds is not None
+                            else None
+                        )
+                        chunk_fut = self.future_factory()
+                        self._execute_prefill_reqs(
+                            [
+                                _PrefillRequest(
+                                    input_ids=chunk_ids,
+                                    context=req.context,
+                                    write_to=req.write_to,
+                                    return_logits=False,
+                                    future=chunk_fut,
+                                    input_embeds=chunk_embeds,
+                                )
+                            ]
+                        )
+                        offset += limit
+                    tail_embeds = (
+                        req.input_embeds[offset:]
+                        if req.input_embeds is not None
+                        else None
+                    )
+                    reqs.append(
+                        _PrefillRequest(
+                            input_ids=req.input_ids[offset:],
+                            context=req.context,
+                            write_to=req.write_to,
+                            return_logits=req.return_logits,
+                            future=req.future,
+                            pixel_values=req.pixel_values,
+                            image_grid_thw=req.image_grid_thw,
+                            mm_token_type_ids=req.mm_token_type_ids,
+                            mrope_rel=req.mrope_rel,
+                            input_embeds=tail_embeds,
+                        )
+                    )
+        else:
+            reqs = raw_reqs
+        if reqs:
+            self._execute_prefill_reqs(reqs)
+
+    def _execute_prefill_reqs(self, reqs: List[_PrefillRequest]) -> None:
         snapshots: List[Tuple[SharedCacheBlock, int, int]] = []
         try:
             all_input_ids: List[torch.Tensor] = []
+            all_embeds: List[torch.Tensor] = []
+            has_embeds = any(r.input_embeds is not None for r in reqs)
             out_cache_loc: List[int] = []
             key_rope_pos: List[int] = []
 
@@ -1019,6 +1326,10 @@ class SharedCacheScheduler:
                 snapshots.append((req.write_to, old_tokens, old_pages))
 
                 all_input_ids.append(req.input_ids)
+                if has_embeds:
+                    if req.input_embeds is None:
+                        raise ValueError("Cannot mix requests with and without input_embeds in one prefill batch")
+                    all_embeds.append(req.input_embeds)
                 out_cache_loc.extend(new_slots)
                 key_rope_pos.extend(range(old_tokens, old_tokens + s_len))
 
@@ -1079,7 +1390,8 @@ class SharedCacheScheduler:
                 self_pad_slot=torch.tensor(self_pad_slot, dtype=torch.long, device=self.device),
             )
             flat_ids = torch.cat(all_input_ids, dim=0)
-            logits = self._run_model_forward(flat_ids, plan)
+            flat_embeds = torch.cat(all_embeds, dim=0) if has_embeds else None
+            logits = self._run_model_forward(flat_ids, plan, input_embeds=flat_embeds)
         except Exception as exc:
             for blk, old_t, old_p in snapshots:
                 self._free_pages(blk.truncate_to(old_t, old_p))
@@ -1252,37 +1564,99 @@ class SharedCacheScheduler:
             tok_i = int(tok)
             req.future.set_result((tok_i, raw_logits[i]) if req.return_logits else tok_i)
 
+    @staticmethod
+    def sample_logits(
+        logits: torch.Tensor,
+        params: Optional[SharedCacheSamplingParams] = None,
+        *,
+        forbid_ids: Sequence[int] = (),
+        history_token_ids: Sequence[int] = (),
+    ) -> int:
+        """Sample a single token from 1-D logits with full penalty/filter support."""
+        sp = params or _GREEDY
+        row = logits.to(torch.float32).clone()
+
+        # Repetition / presence / frequency penalties
+        if history_token_ids and (
+            sp.repetition_penalty != 1.0
+            or sp.presence_penalty != 0.0
+            or sp.frequency_penalty != 0.0
+        ):
+            counts: Dict[int, int] = {}
+            for tid in history_token_ids:
+                t = int(tid)
+                if 0 <= t < row.numel():
+                    counts[t] = counts.get(t, 0) + 1
+            if counts:
+                idx = torch.tensor(list(counts.keys()), dtype=torch.long, device=row.device)
+                if sp.repetition_penalty != 1.0:
+                    vals = row[idx]
+                    row[idx] = torch.where(
+                        vals > 0, vals / sp.repetition_penalty, vals * sp.repetition_penalty
+                    )
+                if sp.presence_penalty != 0.0:
+                    row[idx] = row[idx] - sp.presence_penalty
+                if sp.frequency_penalty != 0.0:
+                    freq = torch.tensor(
+                        list(counts.values()), dtype=torch.float32, device=row.device
+                    )
+                    row[idx] = row[idx] - sp.frequency_penalty * freq
+
+        if forbid_ids:
+            idx = torch.tensor([int(x) for x in forbid_ids], dtype=torch.long, device=row.device)
+            row[idx] = float("-inf")
+
+        if sp.temperature <= 0.0:
+            return int(row.argmax().item())
+
+        scaled = row / sp.temperature
+        if sp.top_k > 0:
+            vals, _ = torch.topk(scaled, min(sp.top_k, scaled.numel()))
+            scaled = torch.where(
+                scaled < vals[-1], torch.full_like(scaled, float("-inf")), scaled
+            )
+
+        probs = torch.softmax(scaled, dim=-1)
+        if sp.min_p > 0.0:
+            max_prob = probs.max()
+            probs = torch.where(
+                probs < max_prob * sp.min_p, torch.zeros_like(probs), probs
+            )
+            denom = probs.sum()
+            if denom > 0:
+                probs = probs / denom
+
+        if 0.0 < sp.top_p < 1.0:
+            sorted_probs, sorted_idx = torch.sort(probs, descending=True)
+            cdf = torch.cumsum(sorted_probs, dim=-1)
+            mask = (cdf - sorted_probs) > sp.top_p
+            sorted_probs = torch.where(
+                mask, torch.zeros_like(sorted_probs), sorted_probs
+            )
+            sorted_probs = sorted_probs / sorted_probs.sum()
+            gen = None
+            if sp.seed is not None:
+                gen = torch.Generator(device=sorted_probs.device)
+                gen.manual_seed(int(sp.seed))
+            choice = torch.multinomial(sorted_probs, num_samples=1, generator=gen)
+            return int(sorted_idx[choice].item())
+
+        gen = None
+        if sp.seed is not None:
+            gen = torch.Generator(device=probs.device)
+            gen.manual_seed(int(sp.seed))
+        return int(torch.multinomial(probs, num_samples=1, generator=gen).item())
+
     def _select_tokens(
         self, logits: torch.Tensor, reqs: List[_DecodeRequest]
     ) -> torch.Tensor:
-        work = logits.to(torch.float32).clone()
-        out = torch.empty(len(reqs), dtype=torch.int64, device=work.device)
+        out = torch.empty(len(reqs), dtype=torch.int64, device=logits.device)
         for i, req in enumerate(reqs):
-            row = work[i]
-            if req.forbid_ids:
-                idx = torch.tensor(req.forbid_ids, dtype=torch.long, device=row.device)
-                row[idx] = float("-inf")
-            sp = req.sampling_params
-            if sp.temperature <= 0.0:
-                out[i] = row.argmax()
-            else:
-                scaled = row / sp.temperature
-                if sp.top_k > 0:
-                    vals, _ = torch.topk(scaled, min(sp.top_k, scaled.numel()))
-                    scaled = torch.where(
-                        scaled < vals[-1], torch.full_like(scaled, float("-inf")), scaled
-                    )
-                probs = torch.softmax(scaled, dim=-1)
-                if 0.0 < sp.top_p < 1.0:
-                    sorted_probs, sorted_idx = torch.sort(probs, descending=True)
-                    cdf = torch.cumsum(sorted_probs, dim=-1)
-                    mask = (cdf - sorted_probs) > sp.top_p
-                    sorted_probs = torch.where(
-                        mask, torch.zeros_like(sorted_probs), sorted_probs
-                    )
-                    sorted_probs = sorted_probs / sorted_probs.sum()
-                    choice = torch.multinomial(sorted_probs, num_samples=1)
-                    out[i] = sorted_idx[choice]
-                else:
-                    out[i] = torch.multinomial(probs, num_samples=1)
+            tok = self.sample_logits(
+                logits[i],
+                req.sampling_params,
+                forbid_ids=req.forbid_ids,
+                history_token_ids=req.context.output_block.token_ids,
+            )
+            out[i] = tok
         return out

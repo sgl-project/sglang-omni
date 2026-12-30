@@ -142,3 +142,145 @@ class SharedCacheStageRunner:
         for sid in list(self.sessions.keys()):
             await self.close_session(sid)
         await self.llm.close()
+
+
+def create_shared_cache_app(
+    stage_runner: SharedCacheStageRunner,
+    tokenizer: object = None,
+):
+    """Create a lightweight FastAPI app exposing health, shared-cache, and OpenAI chat APIs.
+
+    FastAPI is imported lazily so importing this module never requires it unless
+    serving HTTP endpoints.
+    """
+    from fastapi import FastAPI, HTTPException, Request
+    from pydantic import BaseModel, ValidationError
+
+    from sglang_omni.proto.request import OmniRequest
+
+    class AgentSpec(BaseModel):
+        agent_id: str = "default"
+        prompt_ids: List[int]
+        view_order: Optional[List[str]] = None
+        max_new_tokens: int = 16
+        temperature: float = 0.0
+        forbid_ids: List[int] = []
+
+    class SharedCacheRunRequest(BaseModel):
+        session_id: str = "default"
+        shared_prefix_ids: Optional[List[int]] = None
+        agents: List[AgentSpec]
+        close_session: bool = True
+
+    class ChatMessage(BaseModel):
+        role: str
+        content: str
+
+    class ChatCompletionRequest(BaseModel):
+        model: str = "shared-cache"
+        messages: List[ChatMessage]
+        max_tokens: int = 32
+        temperature: float = 0.0
+
+    app = FastAPI(title="sglang-omni SharedCache Async Agent API")
+
+    @app.get("/health")
+    async def health():
+        return {"status": "ok"}
+
+    async def run_shared_cache(http_req):
+        try:
+            req = SharedCacheRunRequest.model_validate(await http_req.json())
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        if not req.agents:
+            raise HTTPException(status_code=400, detail="agents list must be non-empty")
+        payloads = [
+            StagePayload(
+                request_id=f"{req.session_id}:{a.agent_id}",
+                request=OmniRequest(inputs={}),
+                data={
+                    "session_id": req.session_id,
+                    "agent_id": a.agent_id,
+                    "shared_prefix_ids": req.shared_prefix_ids,
+                    "prompt_ids": a.prompt_ids,
+                    "view_order": a.view_order,
+                    "max_new_tokens": a.max_new_tokens,
+                    "temperature": a.temperature,
+                    "forbid_ids": a.forbid_ids,
+                },
+            )
+            for a in req.agents
+        ]
+        results = await stage_runner.handle_concurrent(payloads)
+        if req.close_session:
+            await stage_runner.close_session(req.session_id)
+        return {
+            "session_id": req.session_id,
+            "outputs": [
+                {
+                    "agent_id": r.data.get("agent_id"),
+                    "output_ids": r.data.get("output_ids", []),
+                    "text": (
+                        tokenizer.decode(r.data.get("output_ids", []))
+                        if tokenizer is not None
+                        else None
+                    ),
+                }
+                for r in results
+            ],
+        }
+
+    run_shared_cache.__annotations__ = {"http_req": Request}
+    app.post("/v1/shared_cache/run")(run_shared_cache)
+
+    async def chat_completions(http_req):
+        if tokenizer is None:
+            raise HTTPException(
+                status_code=501,
+                detail="tokenizer is required for /v1/chat/completions",
+            )
+        try:
+            req = ChatCompletionRequest.model_validate(await http_req.json())
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        prompt_text = "\n".join(f"{m.role}: {m.content}" for m in req.messages)
+        prompt_ids = tokenizer.encode(prompt_text, add_special_tokens=False)
+        session_id = f"chat-{id(req)}"
+        payload = StagePayload(
+            request_id=session_id,
+            request=OmniRequest(inputs={}),
+            data={
+                "session_id": session_id,
+                "agent_id": "assistant",
+                "prompt_ids": prompt_ids,
+                "max_new_tokens": req.max_tokens,
+                "temperature": req.temperature,
+            },
+        )
+        result = await stage_runner.handle_payload(payload)
+        await stage_runner.close_session(session_id)
+        out_ids = result.data.get("output_ids", [])
+        text = tokenizer.decode(out_ids)
+        return {
+            "id": session_id,
+            "object": "chat.completion",
+            "model": req.model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": text},
+                    "finish_reason": "length" if len(out_ids) >= req.max_tokens else "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": len(prompt_ids),
+                "completion_tokens": len(out_ids),
+                "total_tokens": len(prompt_ids) + len(out_ids),
+            },
+        }
+
+    chat_completions.__annotations__ = {"http_req": Request}
+    app.post("/v1/chat/completions")(chat_completions)
+
+    return app
