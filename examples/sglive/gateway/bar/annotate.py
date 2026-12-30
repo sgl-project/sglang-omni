@@ -142,8 +142,9 @@ def draw_annotations(
                 max(y1, y2),
             )
             if kind == "highlight":
+                # Pillow sizes the corners before rounding the edges, which can invert a short outline.
                 pen.rounded_rectangle(
-                    (left, top, right, bottom),
+                    (round(left), round(top), round(right), round(bottom)),
                     radius=round(6 * scale),
                     fill=hex_rgba(tint, 0.24),
                     outline=hex_rgba(tint, 0.80),

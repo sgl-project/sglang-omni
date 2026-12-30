@@ -24,7 +24,7 @@ from gateway.router import route_request
 from gateway.session import options, routing
 from gateway.session.gateway import Gateway
 from gateway.tool_calls import tool_action
-from patching import FakeObservation, patched, unfocused_page
+from patching import FakeObservation, patched, patched_all, unfocused_page
 from PIL import Image
 from pydantic import JsonValue
 
@@ -837,7 +837,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             agent.may_act.set()
             client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
             with (
-                patched("executor", "STYLE", "tools"),
+                patched_all("executor", STYLE="tools", NOTES=False),
                 patched("executor", "DESKTOP", False),
                 patch.object(httpx, "AsyncClient", return_value=client),
                 patch.object(agent, "screenshot", side_effect=[b"first", b"second"]),
@@ -1208,19 +1208,13 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 actions = await self.stream_actions(stream + event({}, "tool_calls"))
                 self.assertEqual(actions, [{"action": "enter"}])
 
-    async def test_return_ends_the_tool_batch_before_a_second_key(self) -> None:
-        """The next key could reach a different page after Return submitted a form."""
-        page = AsyncMock()
+    async def run_form_tools(self, page: AsyncMock, calls: str) -> None:
         page.evaluate.return_value = ["", False, False]
         page.frames = []
         agent = Executor(
             "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
         )
         agent.may_act.set()
-        calls = "".join(
-            f"<function=key><parameter=key>{name}</parameter></function>"
-            for name in ("Return", "ArrowLeft")
-        )
         streams = iter(
             [
                 event({"content": calls}, "stop"),
@@ -1231,7 +1225,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             lambda request: httpx.Response(200, text=next(streams))
         )
         with (
-            patched("executor", "STYLE", "tools"),
+            patched_all("executor", STYLE="tools", NOTES=False),
             patched("executor", "DESKTOP", False),
             patched("executor", "SETTLE_S", 0),
             patch.object(agent, "screenshot", side_effect=[b"one", b"two"]),
@@ -1240,6 +1234,33 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             async with httpx.AsyncClient(transport=transport) as client:
                 agent.http = client
                 await agent.run("Submit the form")
+
+    async def test_type_result_controls_the_next_key(self) -> None:
+        """Spaces in tool arguments could hide a failure or make successful typing look like one."""
+        for text, fails in (("A   B", True), ("A   FAILED: B", False)):
+            with self.subTest(text=text):
+                page = unfocused_page()
+                if fails:
+                    page.keyboard.type.side_effect = executor.PlaywrightError("Blocked")
+                else:
+                    pass
+                calls = (
+                    f"<function=type><parameter=text>{text}</parameter></function>"
+                    "<function=key><parameter=key>Enter</parameter></function>"
+                )
+                await self.run_form_tools(page, calls)
+                page.keyboard.type.assert_awaited_once_with(text)
+                keys = [call.args[0] for call in page.keyboard.press.await_args_list]
+                self.assertEqual(keys.count("Enter"), 0 if fails else 1)
+
+    async def test_return_ends_the_tool_batch_before_a_second_key(self) -> None:
+        """The next key could reach a different page after Return submitted a form."""
+        page = AsyncMock()
+        calls = "".join(
+            f"<function=key><parameter=key>{name}</parameter></function>"
+            for name in ("Return", "ArrowLeft")
+        )
+        await self.run_form_tools(page, calls)
         page.keyboard.press.assert_awaited_once_with("Enter")
 
     async def test_native_action_reports_final_usage(self) -> None:
@@ -1273,7 +1294,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         with (
-            patched("executor", "STYLE", "tools"),
+            patched_all("executor", STYLE="tools", NOTES=False),
             patched("executor", "DESKTOP", False),
             patch.object(httpx, "AsyncClient", return_value=client),
             patch.object(agent, "screenshot", side_effect=[b"one", b"two"]),
@@ -1485,7 +1506,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         with (
-            patched("executor", "STYLE", "tools"),
+            patched_all("executor", STYLE="tools", NOTES=False),
             patched("executor", "DESKTOP", False),
             patch.object(httpx, "AsyncClient", return_value=client),
             patch.object(agent, "screenshot", side_effect=[b"first", b"second"]),
@@ -1542,7 +1563,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             return next(replies)
 
         with (
-            patched("executor", "STYLE", "tools"),
+            patched_all("executor", STYLE="tools", NOTES=False),
             patched("executor", "DESKTOP", False),
             patched("executor", "LOST_REPLY_WAITS_S", (0, 0, 0)),
             patched("executor", "KEPT_TURNS", 3),
@@ -2302,7 +2323,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         agent.may_act.set()
         client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         with (
-            patched("executor", "STYLE", "tools"),
+            patched_all("executor", STYLE="tools", NOTES=False),
             patched("executor", "DESKTOP", True),
             patched("executor", "MACOS", True),
             patch.object(executor_browser, "SETTLE_S", 0),
@@ -2366,7 +2387,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         agent.may_act.set()
         client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         with (
-            patched("executor", "STYLE", "tools"),
+            patched_all("executor", STYLE="tools", NOTES=False),
             patched("executor", "DESKTOP", False),
             patch.object(executor_browser, "SETTLE_S", 0),
             patch.object(httpx, "AsyncClient", return_value=client),

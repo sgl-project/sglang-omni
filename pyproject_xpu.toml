@@ -135,9 +135,6 @@ fun-cosyvoice3 = [
 index-echo-s2st = [
     "pyopenjtalk==0.4.1",
 ]
-haru = [
-    "haru-speech==0.1.1",
-]
 gpt-sovits = [
     "jieba_fast==0.53",
     "pypinyin==0.55.0",

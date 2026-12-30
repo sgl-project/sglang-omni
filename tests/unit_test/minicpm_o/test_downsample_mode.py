@@ -74,6 +74,7 @@ def test_canvas_path_rejects_a_non_two_by_two_window_kernel() -> None:
         ("minicpm_o5_5_chat.yaml", MiniCPMOPipelineConfig, 1),
         ("minicpm_o5_5_chat_tp2.yaml", MiniCPMOPipelineConfig, 2),
         ("minicpm_o5_5_chat_tp2_npu.yaml", MiniCPMOPipelineConfig, 2),
+        ("minicpm_o5_5_chat_dspark.yaml", MiniCPMOPipelineConfig, 1),
         ("minicpm_o5_5_speech.yaml", MiniCPMOSpeechPipelineConfig, 1),
         ("minicpm_o5_5_speech_tp2.yaml", MiniCPMOSpeechPipelineConfig, 2),
         ("minicpm_o5_5_speech_tp2_npu.yaml", MiniCPMOSpeechPipelineConfig, 2),

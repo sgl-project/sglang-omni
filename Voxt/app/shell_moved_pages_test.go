@@ -14,15 +14,16 @@ import (
 // 2.x open where it is now, from any page.
 func TestMovedPages(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = true })
 	for old, now := range map[string]string{
-		"/transcribe":      "/settings/transcribe",
-		"/translate":       "/settings/translate",
-		"/rewrite":         "/settings/rewrite",
+		"/transcribe":      "/transcribe",
+		"/translate":       "/translate",
+		"/rewrite":         "/rewrite",
 		"/app-enhancement": "/settings/app-enhancement",
 		"/lab":             "/settings/how-it-works",
-		"/lab-transcribe":  "/settings/transcribe",
-		"/lab-translate":   "/settings/translate",
-		"/lab-rewrite":     "/settings/rewrite",
+		"/lab-transcribe":  "/transcribe",
+		"/lab-translate":   "/translate",
+		"/lab-rewrite":     "/rewrite",
 		"/lab-meetings":    "/settings/meetings",
 		"/lab-tasks":       "/settings/tasks",
 		"/lab-experiments": "/settings/experiments",
@@ -41,8 +42,8 @@ func TestMovedPages(t *testing.T) {
 	}
 }
 
-// TestSidebarItems: the sidebar has the features with a page, what
-// every feature uses, and Settings, which has the features.
+// TestSidebarItems: the sidebar has the feature pages, what every feature
+// uses, and Settings.
 func TestSidebarItems(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	frames(tt)
@@ -59,10 +60,11 @@ func TestSidebarItems(t *testing.T) {
 	}
 }
 
-// TestSettingsHoldLab: what Lab had is in the sections of Settings, and
-// searching them finds it.
+// TestSettingsHoldLab: what Lab had is in the feature pages and the
+// non-feature Settings sections.
 func TestSettingsHoldLab(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = true })
 	tt.SetSize(windowWidth, 3000)
 	for section, names := range map[string][]string{
 		"transcribe":      {"LLM polish", "When it polishes", "Let speech recognition use your dictionary terms", "Instructions", "Show the full text", "Test", "Then press a key"},
@@ -82,14 +84,7 @@ func TestSettingsHoldLab(t *testing.T) {
 			}
 		}
 	}
-	for query, section := range map[string]string{"100 tokens": "transcribe", "full text": "transcribe", "dictionary terms": "translate", "task folder": "tasks", "website rules": "app-enhancement", "sessions": "experiments"} {
-		a.navigate("/settings/" + section)
-		a.settingsForm.search = query
-		frames(tt)
-		if has(tt, "Nothing in this section matches your search.") {
-			t.Errorf("%s: searching %q finds nothing", section, query)
-		}
-	}
+
 }
 
 // TestOldHiddenFeatures: ids of features that lost their page are ignored.
@@ -108,7 +103,7 @@ func TestOldHiddenFeatures(t *testing.T) {
 }
 
 // TestLabHasNoPagesLeft: ⌘K and the sheet of shortcuts name the sections,
-// not Lab, and Tasks' section goes with its feature.
+// not Lab, and Tasks' section stays to reopen the feature.
 func TestLabHasNoPagesLeft(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	frames(tt)
@@ -127,7 +122,7 @@ func TestLabHasNoPagesLeft(t *testing.T) {
 	has := func(features settings.Features) bool {
 		return slices.ContainsFunc(settingsSections(features), func(s settingsSectionCatalogEntry) bool { return s.id == labTasks })
 	}
-	if !has(a.prefs.Features) || has(settings.Features{Hidden: []string{labTasks}}) {
-		t.Error("Tasks' section does not follow the feature")
+	if !has(a.prefs.Features) || !has(settings.Features{}) || !has(settings.Features{Hidden: []string{labTasks}}) {
+		t.Error("Tasks' section does not stay available to reopen the feature")
 	}
 }

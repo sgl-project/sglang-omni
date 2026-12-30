@@ -36,7 +36,6 @@ type navCacheKey struct {
 	approvals    int
 	current, nav string
 	settingsOpen bool
-	settingsPath string
 	notices      int
 	locale       string
 	sglive       string
@@ -76,7 +75,7 @@ func (a *app) navModel() *navViewState {
 	key := navCacheKey{
 		settings: a.settingsRevision, suggestions: len(a.suggestions), approvals: a.tasksAsking(),
 		current: section(a.router.Path()), nav: a.nav, settingsOpen: a.settingsOpen,
-		settingsPath: a.setRouter.Path(), notices: len(a.notices), locale: i18n.Locale(), sglive: a.navBadge(sglivePath),
+		notices: len(a.notices), locale: i18n.Locale(), sglive: a.navBadge(sglivePath),
 	}
 	if key != a.navViewKey {
 		badges := map[string]string{}
@@ -88,14 +87,12 @@ func (a *app) navModel() *navViewState {
 			}
 		}
 		a.navView = buildNavViewState(i18n.CurrentTranslator(), navViewStateInput{
-			Appearance:       a.prefs.Appearance,
-			Features:         a.prefs.Features,
-			Current:          section(a.router.Path()),
-			SettingsOpen:     a.settingsOpen,
-			SettingsSections: settingsSections(a.prefs.Features),
-			SettingsPath:     a.setRouter.Path(),
-			Notices:          len(a.notices),
-			Badges:           badges,
+			Appearance:   a.prefs.Appearance,
+			Features:     a.prefs.Features,
+			Current:      section(a.router.Path()),
+			SettingsOpen: a.settingsOpen,
+			Notices:      len(a.notices),
+			Badges:       badges,
 		})
 		a.navViewKey = key
 	}

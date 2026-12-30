@@ -879,6 +879,45 @@ def script_shortcut(monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str) 
         script_models(monkeypatch, reply)
 
 
+@pytest.mark.parametrize(
+    "fast,shortcut,focus,change",
+    [
+        (True, "Space", "#pay", "other.focus()"),
+        (False, "Enter", "#pay", "pay.textContent = 'Pay $2000'"),
+        (True, "Enter", "input", "pay.replaceWith(pay.cloneNode(true))"),
+    ],
+)
+def test_a_confirmed_key_cannot_activate_a_different_payment(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str, focus: str, change: str
+) -> None:
+    """Approving a payment let the key reach another button or pay a different amount."""
+    script_shortcut(monkeypatch, fast, shortcut)
+
+    async def run() -> None:
+        content = """
+        <form onsubmit="return false"><input><button id=pay>Pay $20</button></form>
+        <button id=other>Delete account</button>
+        <script>window.presses=[];document.onclick=e=>presses.push(e.target.textContent)</script>"""
+        async with session(content, answers=[True]) as (gateway, client, page):
+            await page.focus(focus)
+            send = client.send_text
+
+            async def change_before_approval(text: str) -> None:
+                if json.loads(text)["type"] == "confirm_request":
+                    await page.evaluate(change)
+                else:
+                    pass
+                await send(text)
+
+            monkeypatch.setattr(client, "send_text", change_before_approval)
+            await ask(gateway, f"Press {shortcut}")
+            assert client.of("confirm_request")[0]["action"]["target"] == "Pay $20"
+            assert await page.evaluate("presses") == []
+            assert not gateway.executor.handles
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
 @pytest.mark.parametrize(
     ("shortcut", "selection"),
@@ -2245,20 +2284,86 @@ def test_dictation_keeps_the_minus_in_number_and_text_fields() -> None:
     asyncio.run(run())
 
 
-def test_dictation_rejects_a_comma_only_in_a_number_field() -> None:
-    """Dictating 12,50 into a number field entered 1250 without reporting a failure."""
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("12。", "12"),
+        ("$12", "12"),
+        ("50%", "50"),
+        ("12 元", "12"),
+        ("￥−．５元", "-.5"),
+        ("-$12", "-12"),
+        ("1.2e−3 kg", "1.2e-3"),
+    ],
+)
+def test_dictation_keeps_the_number_in_a_number_field(text: str, value: str) -> None:
+    """A unit or final punctuation from the transcript kept the number out of the field."""
+
+    async def run() -> None:
+        async with session("<input type=number step=any>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, f"Start dictation. {text}")
+            assert await page.input_value("input") == value
+            assert client.of("action")[-1]["status"] == "succeeded"
+
+    asyncio.run(run())
+
+
+def test_dictation_does_not_join_a_decorated_number_to_other_digits() -> None:
+    """Dropping the final punctuation before an existing 50 changed the amount to 1250."""
+
+    async def run() -> None:
+        async with session("<input type=number value=50>") as (gateway, client, page):
+            await page.focus("input")
+            await page.keyboard.press("Home")
+            await ask(gateway, "Start dictation. 12。")
+            assert await page.input_value("input") == "50"
+            assert client.of("action")[-1]["status"] == "failed"
+            await page.keyboard.press("ControlOrMeta+a")
+            await ask(gateway, "$12")
+            assert await page.input_value("input") == "12"
+            await ask(gateway, "。50")
+            assert await page.input_value("input") == "12"
+            assert client.of("action")[-1]["status"] == "failed"
+            await page.keyboard.press("ControlOrMeta+a")
+            await ask(gateway, "12½")
+            assert await page.input_value("input") == "12"
+            assert client.of("action")[-1]["status"] == "failed"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", ["12,50", "12，50", "12。50", "12٫50"])
+def test_dictation_rejects_a_separator_only_in_a_number_field(text: str) -> None:
+    """A dictated separator disappeared in a number field and joined the digits."""
 
     async def run() -> None:
         content = '<iframe srcdoc="<input type=number>"></iframe><input id=note>'
         async with session(content) as (gateway, client, page):
             amount = page.frame_locator("iframe").locator("input")
             await amount.focus()
-            await ask(gateway, "Start dictation. 12,50")
+            await ask(gateway, f"Start dictation. {text}")
             assert await amount.input_value() == ""
             assert client.of("action")[-1]["status"] == "failed"
             await page.focus("#note")
-            await ask(gateway, "12,50")
-            assert await page.input_value("#note") == "12,50"
+            await ask(gateway, text)
+            assert await page.input_value("#note") == text
+
+    asyncio.run(run())
+
+
+def test_dictation_checks_the_number_after_a_page_changes_it() -> None:
+    """A page rewrote the dictated amount, but dictation reported success."""
+
+    async def run() -> None:
+        content = (
+            """<input type=number oninput="if(this.value==='12')this.value='99'">"""
+        )
+        async with session(content) as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "Start dictation. 12")
+            assert await page.input_value("input") == "99"
+            assert client.of("action")[-1]["status"] == "failed"
 
     asyncio.run(run())
 
@@ -2445,6 +2550,67 @@ def test_dictation_inserts_crlf_as_one_line_break() -> None:
             await ask(gateway, ", 10 AM\r\nTuesday, 2 PM. Stop dictation.")
             assert await page.input_value("textarea") == "Monday, 10 AM\nTuesday, 2 PM."
             assert not gateway.dictating
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("utterance", "expected", "ended"),
+    [
+        ("换行，结束听写。", "\n", True),
+        ("New line, stop dictation.", "\n", True),
+        ("这里需要换行，结束听写。", "这里需要换行，", True),
+        ("“换行”，结束听写。", "“换行”，", True),
+        ("换行？结束听写。", "换行？", True),
+        ("Undo,", "Undo,", False),
+        ("换行，", "换行，", False),
+    ],
+)
+def test_dictation_newline_before_stop(
+    utterance: str, expected: str, ended: bool
+) -> None:
+    """A comma before the stop command made the browser type the newline command literally."""
+
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, _, page):
+            await page.focus("textarea")
+            await ask(gateway, "开始听写，正文。")
+            gateway.transcribe = AsyncMock(return_value=utterance)
+            await hear(gateway)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+            assert await page.input_value("textarea") == "正文。" + expected
+            assert gateway.dictating is not ended
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("utterance", "expected", "selected"),
+    [
+        ("撤销，结束听写。", "明天见。", ""),
+        ("Undo, stop dictation.", "明天见。", ""),
+        ("全选，结束听写。", "明天见面。", "明天见面。"),
+        ("Select all, stop dictation.", "明天见面。", "明天见面。"),
+    ],
+)
+def test_dictation_edit_before_stop(
+    utterance: str, expected: str, selected: str
+) -> None:
+    """The browser typed the last edit command instead of applying it before leaving dictation."""
+
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, _, page):
+            await page.focus("textarea")
+            await ask(gateway, "开始听写，明天见。")
+            await page.keyboard.press("ArrowLeft")
+            await page.keyboard.type("面")
+            assert await page.input_value("textarea") == "明天见面。"
+            gateway.transcribe = AsyncMock(return_value=utterance)
+            await hear(gateway)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+            assert not gateway.dictating
+            assert await page.input_value("textarea") == expected
+            assert await page.evaluate("getSelection().toString()") == selected
 
     asyncio.run(run())
 
@@ -3457,7 +3623,7 @@ async def finish_talking(gateway: Gateway) -> None:
 def test_an_order_waits_until_the_user_has_been_heard(
     monkeypatch: pytest.MonkeyPatch, heard: str
 ) -> None:
-    """The words may be a stop, so nothing is sent, deleted or asked over them."""
+    """The words may be a stop, so nothing is sent, deleted or asked over them before they had the time to be heard."""
 
     async def run() -> None:
         async with session(ORDER_PAGE, [True]) as (gateway, client, page):
@@ -3477,7 +3643,7 @@ def test_an_order_waits_until_the_user_has_been_heard(
             script_models(monkeypatch, reply, {"what is for dinner": "ignore"})
             gateway.start_text("submit the order", 0)
             task = gateway.pending
-            await asyncio.wait([task], timeout=2)
+            await asyncio.wait([task], timeout=0.8)
             assert not task.done() and not client.of("confirm_request")
             await finish_talking(gateway)
             await asyncio.wait([task], timeout=10)
@@ -3545,7 +3711,7 @@ async def keep_talking(gateway: Gateway, seconds: float = 0.7) -> None:
 def test_a_slow_verdict_holds_only_what_cannot_be_undone(
     monkeypatch: pytest.MonkeyPatch, words: str
 ) -> None:
-    """A model that thinks for 20 s about each remark kept the task waiting for as long."""
+    """A model that thinks for 20 s about each remark kept the task waiting for as long. A verdict that is lost holds nothing."""
 
     async def run() -> None:
         async with session(LIST_PAGE) as (gateway, client, page):
@@ -3586,8 +3752,7 @@ def test_a_slow_verdict_holds_only_what_cannot_be_undone(
                 lambda: any(client.of(end) for end in ("done", "stopped", "error"))
             )
             await asyncio.sleep(0.5)
-            is_side_talk = words == "what is for dinner"
-            assert bool(await page.evaluate("presses")) == is_side_talk
+            assert bool(await page.evaluate("presses")) == (words != "please end it")
 
     asyncio.run(run())
 
@@ -3595,10 +3760,10 @@ def test_a_slow_verdict_holds_only_what_cannot_be_undone(
 @pytest.mark.parametrize(
     ("words", "verdict", "is_held"),
     [
-        ("the soup is hot, stop, stop", None, True),
-        ("SGLive stop. what is for dinner", None, True),
+        ("stop", None, True),
+        ("the soup is hot, stop, stop", "stop", True),
         ("please end it", "stop", True),
-        ("only the first two", "change", True),
+        ("only the first two", "change", False),
         ("what is for dinner", "ignore", False),
         ("", None, False),
         ("lost", None, False),
@@ -3636,18 +3801,20 @@ def test_words_heard_so_far_can_hold_the_task(
             gateway.start_text("check all", 0)
             await asyncio.wait_for(held.wait(), 15)
             await asyncio.sleep(1.5)
-            assert gateway.speech and await page.evaluate("presses") == []
+            # Without a verdict that holds the task, the sound alone does not keep the button from being pressed.
+            assert gateway.speech
+            assert set(await page.evaluate("presses")) == (
+                set() if is_held else {"clear"}
+            )
             assert await ticked(page) == ([1, 2] if is_held else [1, 2, 3, 4, 5])
             if is_held:
-                # What is heard later lets nothing go on: only the verdict on all the words does.
-                words_later = AsyncMock(return_value="what is for dinner")
-                gateway.transcribe = words_later
+                # More of the same part that is judged as side talk lets the task go on.
+                gateway.transcribe = AsyncMock(return_value="what is for dinner")
                 monkeypatch.setattr(
                     first_words, "judge_for_task", AsyncMock(return_value="ignore")
                 )
                 await keep_talking(gateway)
-                await asyncio.sleep(0.5)
-                assert words_later.await_count and await ticked(page) == [1, 2]
+                await until(gateway.executor.may_act.is_set)
             else:
                 pass
 
@@ -3688,10 +3855,10 @@ def test_a_verdict_on_the_first_words_outlives_a_pause_but_not_the_whole_verdict
             gateway.start_text("check all", 0)
             await until(lambda: client.of("action"))
             may_act = gateway.executor.may_act
-            assert may_act.is_set() and not may_act.understood.is_set()
+            assert may_act.is_set() and gateway.pending is not None
             if is_final_first:
                 final.set()
-                await until(may_act.understood.is_set)
+                await until(lambda: gateway.pending is None)
                 early.set()
                 await asyncio.sleep(0.1)
                 assert may_act.is_set()
@@ -3771,6 +3938,8 @@ def test_long_talk_is_not_transcribed_from_its_start_every_time(
             gateway.transcribe = transcribe
             script_models(monkeypatch, reply)
             monkeypatch.setattr(first_words, "judge_for_task", judge)
+            # The speech is not cut into parts here: each part begins anew.
+            patch_all(monkeypatch, "session", "SEGMENT_S", 60)
             gateway.start_text("check all", 0)
             await until(lambda: gateway.locked_task() is not None)
             for _ in range(12):
@@ -4081,11 +4250,12 @@ def test_a_click_on_the_windows_desktop_waits_for_the_words(
         page.foreground = Mock(return_value=1)
         runner = Executor("", "", Tabs([page]), AsyncMock(), AsyncMock())
         runner.may_act.set()
-        runner.may_act.user_speaks()
+        heard = asyncio.Event()
+        runner.hear_out = lambda sensitive: heard.wait()
         permission = asyncio.create_task(runner.allowed(action, 1))
         await asyncio.sleep(0.05)
         assert permission.done() is not waits
-        runner.may_act.set()
+        heard.set()
         assert await asyncio.wait_for(permission, 5)
 
     asyncio.run(run())
@@ -4137,10 +4307,10 @@ def test_a_task_reports_its_end_after_typed_words_are_judged(
     asyncio.run(run())
 
 
-def test_a_progress_message_waits_for_the_words_but_not_the_steps(
+def test_a_progress_message_does_not_wait_for_side_talk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Sent while the user spoke, it was never read aloud; held back, it stopped the task for the whole of side talk."""
+    """Held back while somebody spoke, it was never said during talk that went on beside the task."""
 
     async def run() -> None:
         async with session(LIST_PAGE) as (gateway, client, page):
@@ -4162,17 +4332,16 @@ def test_a_progress_message_waits_for_the_words_but_not_the_steps(
             async with asyncio.timeout(10):
                 while await ticked(page) != [1, 2, 3]:
                     await asyncio.sleep(0.02)
-            assert not client.of("assistant_message")
-            await finish_talking(gateway)
-            await until(lambda: client.of("done"))
             messages = client.of("assistant_message")
             assert [message["text"] for message in messages] == [
                 "Item 1",
                 "Item 2",
                 "Item 3",
             ]
-            kinds = [event["type"] for event in client.events]
-            assert kinds.index("done") > kinds.index("assistant_message")
+            assert gateway.speech and not client.of("done")
+            await finish_talking(gateway)
+            await until(lambda: client.of("done"))
+            assert len(client.of("assistant_message")) == 3
 
     asyncio.run(run())
 
@@ -4255,16 +4424,16 @@ def test_a_stop_over_a_button_leaves_it_unpressed(
     asyncio.run(run())
 
 
-def test_words_that_begin_right_before_a_press_hold_it() -> None:
+def test_words_are_heard_out_before_a_press_that_cannot_be_undone() -> None:
     async def run() -> None:
         async with session(LIST_PAGE) as (gateway, _, page):
-            for x, is_held in ((300, True), (100, False)):
+            for x, is_heard_out in ((300, True), (100, False)):
                 runner = Executor("", "", gateway.tabs, AsyncMock(), AsyncMock())
                 runner.may_act.set()
-                y = 600 if is_held else 300
+                runner.hear_out = AsyncMock()
+                y = 600 if is_heard_out else 300
                 assert await runner.allowed({"action": "click", "x": x, "y": y}, None)
-                runner.may_act.user_speaks()
-                assert runner.may_act.is_set() is not is_held
+                assert runner.hear_out.await_count == is_heard_out
 
     asyncio.run(run())
 
