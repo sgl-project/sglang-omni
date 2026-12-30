@@ -26,9 +26,15 @@ var risky = regexp.MustCompile(classes.Replace(
 // spaced is a label of two Chinese characters with the space that Ant Design draws between them: 支 付 for 支付 (Pay).
 var spaced = regexp.MustCompile(classes.Replace(`^S*(\p{Han})S+(\p{Han})S*$`))
 
+// editing are the whole labels in which format is an editor's word: those that FORMATS of the gateway leaves out.
+var editing = regexp.MustCompile(`(?i)^(?:(?:re)?format(?:ting)?:? +(?:cells|painter|(?:plain )?text|(?:as (?:a )?)?table|selection|document` +
+	`|code|paragraph|font|numbers|picture|shape|axis|json|marks|options)|(?:number|date|cell|conditional) format(?:ting)?)[ .]*$`)
+
 // Risky reports whether a click asks the user first: by the labels of what it
 // presses, or by element, what the model says that it aims at.
 func Risky(labels []string, element string) bool {
-	asks := func(label string) bool { return risky.MatchString(spaced.ReplaceAllString(label, "$1$2")) }
+	asks := func(label string) bool {
+		return risky.MatchString(spaced.ReplaceAllString(label, "$1$2")) && !editing.MatchString(label)
+	}
 	return asks(element) || slices.ContainsFunc(labels, asks)
 }

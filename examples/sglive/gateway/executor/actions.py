@@ -478,9 +478,17 @@ def extract_kimi_tool_lines(reply: str) -> list[str]:
     return extracted
 
 
+# Only a whole label known from editors is left out ("Format cells", "Number format"), as any other may erase a disk.
+# One that ends in … may be the start of a longer label, cut by confirmation_title.
+FORMATS = (
+    r"(?<!in)(?!(?:^|(?<=^re))format(?:ting)?:? +(?:cells|painter|(?:plain )?text|(?:as (?:a )?)?table|selection|document"
+    r"|code|paragraph|font|numbers|picture|shape|axis|json|marks|options)[ .]*\Z)"
+    r"(?!(?:(?<=^number )|(?<=^date )|(?<=^cell )|(?<=^conditional ))format(?:ting)?[ .]*\Z)format"
+)
 # Clicks on a control whose label reads like one of these pause for user confirmation.
 RISKY = re.compile(
-    r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|\bplace (?:your |the )?order|uninstall|(?<!in)format|shut ?down|发送|提交|删除|支付|付款|购买|下单|转账|卸载|关机|close window|退出应用"
+    r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|\bplace (?:your |the )?order|uninstall|shut ?down|发送|提交|删除|支付|付款|购买|下单|转账|卸载|关机|close window|退出应用"
+    rf"|{FORMATS}"
     # Note (if212): in Traditional Chinese, where Taiwan and Hong Kong have their own words for some of these: 傳送, 送出, 轉帳, 解除安裝, 結束應用, and 張貼 below.
     r"|發送|傳送|送出|刪除|購買|下單|轉賬|轉帳|卸載|解除安裝|關機|退出應用|結束應用"
     # Note (Jiaxin Deng): these only as the whole label, or links such as "Blog posts" and "发布时间" would ask too.

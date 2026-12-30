@@ -2574,6 +2574,23 @@ def test_a_confirmation_ends_at_a_whole_word() -> None:
     )
 
 
+def test_a_dictated_enter_asks_before_formatting_a_disk_with_a_long_path() -> None:
+    """The shortened title is only "Format selection…", which reads like a command of an editor."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        await page.focus("button")
+        assert not await runner.allowed(
+            {"action": "press_key", "key": "Enter"}, None, dictating=True
+        )
+
+    run_on_page(
+        "<button title=/dev/mapper/luks-12345678-1234-4123-9123-123456789abc>Format selection</button>",
+        check,
+    )
+
+
 @pytest.mark.parametrize(
     "label, count",
     [
