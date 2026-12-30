@@ -25,10 +25,20 @@ from sglang_omni.pipeline.stage_workers import (
     patched_spawn_env,
 )
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.platforms.interface import OmniPlatform
 from tests.unit_test.fixtures.pipeline_fakes import FakeMpContext, fake_factory_path
 from tests.unit_test.pipeline.helpers import stage
 
 
+@pytest.fixture
+def generic_thread_plan_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    platform = Mock(spec=OmniPlatform)
+    platform.get_process_thread_budget.return_value = None
+    platform.get_process_reserved_threads.return_value = None
+    monkeypatch.setattr("sglang_omni.pipeline.mp_runner.current_platform", platform)
+
+
+@pytest.mark.usefixtures("generic_thread_plan_platform")
 @pytest.mark.parametrize(("process_count", "threads"), [(1, 72), (8, 18)])
 def test_cpu_thread_plan_caps_threads_at_the_bound_cpus(
     monkeypatch: pytest.MonkeyPatch, process_count: int, threads: int
@@ -52,6 +62,7 @@ def test_cpu_thread_plan_caps_threads_at_the_bound_cpus(
     }
 
 
+@pytest.mark.usefixtures("generic_thread_plan_platform")
 def test_cpu_thread_plan_binds_cpu_only_processes_near_the_pipeline_gpus(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -112,11 +123,15 @@ def test_bound_process_caps_only_a_derived_thread_default(
     spec = groups[0].process_specs[0]
     spec.cpu_affinity = frozenset(range(72))
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    monkeypatch.setattr(
+        "sglang_omni.pipeline.stage_workers.current_platform", CUDAOmniPlatform()
+    )
 
     with patched_spawn_env(spec, extra_env=written if source == "process" else None):
         assert os.environ["OMP_NUM_THREADS"] == expected
 
 
+@pytest.mark.usefixtures("generic_thread_plan_platform")
 def test_cpu_thread_plan_counts_final_workers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "common/dflash_draft.h"
 #include "common/tokenizer.h"
 #include "common/transcription.h"
 #include "funasr/funasr_model.h"
@@ -32,7 +33,10 @@ struct FunAsrOptions {
 
 class FunAsrTranscriber {
 public:
-  explicit FunAsrTranscriber(const std::filesystem::path &model_directory);
+  // With a DFlash draft directory, each window's greedy decoding verifies the
+  // draft's proposals instead of taking one token per step.
+  FunAsrTranscriber(const std::filesystem::path &model_directory,
+                    const omni_common::DraftOptions &draft);
 
   omni_common::TranscriptionResult
   Transcribe(const std::vector<float> &samples, const FunAsrOptions &options,
@@ -54,6 +58,7 @@ private:
   // The prompt after the audio, embedded once.
   mlx::core::array suffix_embeddings_;
   int im_end_id_ = 0;
+  std::optional<omni_common::DFlashDraft> draft_;
 };
 
 } // namespace funasr

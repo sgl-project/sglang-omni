@@ -11,8 +11,6 @@ arrive soft-capped."""
 
 from __future__ import annotations
 
-from typing import Optional
-
 import torch
 
 _NEG_INF = float("-inf")
@@ -20,7 +18,7 @@ _NEG_INF = float("-inf")
 
 def apply_repetition_penalty(
     logits: torch.Tensor,
-    rep_token_ids: Optional[torch.Tensor],
+    rep_token_ids: torch.Tensor | None,
     penalties: torch.Tensor,
 ) -> torch.Tensor:
     """Penalize per-codebook repeats. logits (B,C,V), rep_token_ids (B,C,W),
@@ -90,7 +88,7 @@ def sample_tts(
     min_p: torch.Tensor,
     repetition_penalty: torch.Tensor,
     top_k_max: int,
-    rep_token_ids: Optional[torch.Tensor] = None,
+    rep_token_ids: torch.Tensor | None = None,
     any_top_p: bool = True,
     any_min_p: bool = True,
 ) -> torch.Tensor:

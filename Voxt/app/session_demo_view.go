@@ -24,7 +24,7 @@ func (host *meetingDemoHost) sessionDemoPlacement() sessionDemoPlacement {
 	switch host.sessionMenuKind() {
 	case sessionMenuPillThinking:
 		menu = pillMenuFrame(overlay, model.Top, len(host.sessionState.Menu.Options))
-	case sessionMenuCardThinking:
+	case sessionMenuCardThinking, sessionMenuResult:
 		menu = thinkMenuFrame(menu, model.Top, len(host.sessionState.Menu.Options))
 	default:
 		if host.sessionState.Card != nil && host.sessionState.Card.ShowThinking {

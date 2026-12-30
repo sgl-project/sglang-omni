@@ -15,9 +15,9 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from multiprocessing.context import SpawnProcess
-from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Event
 from pathlib import Path
+from queue import Queue
 from typing import Literal, Protocol, TypeAlias, TypedDict
 
 import pytest
@@ -308,7 +308,9 @@ class LoudnessDetector:
         self.last_speech_offset = 0
         self.samples_consumed = 0
 
-    def boundaries(self, pcm: bytes, *, is_turn_open: bool) -> list[tuple[str, int]]:
+    def boundaries(
+        self, pcm: bytes, *, is_turn_open: bool | None
+    ) -> list[tuple[str, int]]:
         loud = any(pcm)
         event = SPEECH_STARTED if loud else SPEECH_STOPPED
         found = [] if loud == self.is_speech else [(event, self.samples_consumed)]
@@ -320,7 +322,10 @@ class LoudnessDetector:
             pass
         return found
 
-    def reset(self) -> None:
+    def finish_utterance(self) -> None:
+        self.is_speech = False
+
+    def reset(self, *, preserve_utterance: bool = False) -> None:
         self.is_speech = False
         self.last_speech_offset = 0
         self.samples_consumed = 0
@@ -408,7 +413,9 @@ async def pipeline(
         replica_topology=topology,
         session_route=(lambda: names) if is_chained else None,
     )
-    events = ctx.Queue()
+    # note (Yanchuan): The manager holds an event before put returns. A multiprocessing.Queue leaves the write to a thread, so events of two processes could arrive in another order than they happened.
+    manager = await asyncio.to_thread(ctx.Manager)
+    events = manager.Queue()
     processes = []
     await coordinator.start()
     loop = asyncio.create_task(coordinator.run_completion_loop())
@@ -446,8 +453,9 @@ async def pipeline(
             if process.is_alive():
                 process.kill()
                 process.join()
+        await asyncio.to_thread(manager.shutdown)
+        for process in processes:
             assert process.exitcode == process.expected_exitcode
-        events.close()
 
 
 def operation_metadata(

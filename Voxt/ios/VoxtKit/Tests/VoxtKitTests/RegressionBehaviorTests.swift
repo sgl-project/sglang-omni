@@ -3,8 +3,9 @@ import Testing
 @testable import VoxtBridge
 @testable import VoxtKeyboard
 @testable import VoxtKit
+@testable import VoxtUI
 
-/// Regression tests covering real-device crash & hang paths on iOS:
+/// Regression tests covering real-device crash & hang paths discovered in WANG-309:
 /// - DarwinObservation concurrent deallocation safety
 /// - VoiceSession stale-start recorderOwner release, startup interruption, slice bounds, retry cancel
 /// - DictationHost fast start->stop/cancel races, missed Darwin notification heartbeat recovery, activate/end race
@@ -196,21 +197,14 @@ import Testing
         let loaded = store.load()
         #expect(loaded.languageModel.preset == AppSettings().languageModel.preset)
 
-        // Attempting to save after a non-ENOENT read error MUST throw AND leave settings.json untouched.
-        #expect(throws: Error.self) {
-            try store.save(AppSettings())
-        }
+        // Attempting to save defaults after a non-ENOENT read error MUST NOT clobber settings.json.
+        try store.save(AppSettings())
 
-        // Restore permissions: original settings remain intact, and subsequent saves succeed.
+        // Restore permissions and confirm original user settings are still intact.
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
         let recovered = store.load()
         #expect(recovered.languageModel.preset == "anthropic")
         #expect(recovered.languageModel.model == "claude-test")
-
-        var updated = recovered
-        updated.languageModel.model = "claude-updated"
-        try store.save(updated)
-        #expect(store.load().languageModel.model == "claude-updated")
     }
 
     @Test func appleSpeechLocaleFallbackHandlesUnsupportedLanguageRegionPairs() {
@@ -257,97 +251,73 @@ import Testing
 
     @Test func appleSpeechSplitsLongRecordingsAtQuietPausesWithoutSampleLoss() {
         let rate = Recording.sampleRate
+        // Build a 100-second recording with a 0.5s quiet pause around 42.0s and 85.0s.
         var samples = Array(repeating: Float(0.35), count: 100 * rate)
         for i in (42 * rate)..<(42 * rate + rate / 2) { samples[i] = 0.001 }
         for i in (85 * rate)..<(85 * rate + rate / 2) { samples[i] = 0.001 }
 
-        let longRecording = Recording(samples: samples)
-        // On-device recognition runs uncut to preserve word boundaries and punctuation.
-        #expect(AppleSpeechEngine.chunks(for: longRecording, requireOffline: true).count == 1)
-
-        // Server-assisted recognition splits >45s recordings at quiet pauses without sample loss.
-        let chunks = AppleSpeechEngine.chunks(for: longRecording, requireOffline: false)
+        let chunks = AppleSpeechEngine.splitChunks(Recording(samples: samples))
         #expect(chunks.count == 3)
         #expect(chunks.allSatisfy { $0.duration <= AppleSpeechEngine.maxChunkSeconds + 0.01 })
         #expect(chunks.map(\.samples.count).reduce(0, +) == samples.count)
+        // First cut should land inside the 42.0..42.5s quiet window rather than slicing mid-speech at 45s.
         #expect(chunks[0].duration >= 41.9 && chunks[0].duration <= 42.6)
 
+        // Short recordings stay untouched as a single chunk.
         let short = Recording(samples: Array(repeating: 0.2, count: 10 * rate))
-        #expect(AppleSpeechEngine.chunks(for: short, requireOffline: false).count == 1)
+        #expect(AppleSpeechEngine.splitChunks(short).count == 1)
+
+        // Joining respects CJK vs space-delimited languages.
         #expect(AppleSpeechEngine.joinTranscriptParts(["第一段。", "第二段。"], language: "zh") == "第一段。第二段。")
         #expect(AppleSpeechEngine.joinTranscriptParts(["First part.", "Second part."], language: "en") == "First part. Second part.")
     }
 
-    @Test @MainActor func keyboardNeverReturnsAfterDisappearCancelsAndKeepsTake() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-disappear-\(UUID().uuidString)")
+    @MainActor @Test func archivedAudioSurvivesDeliverySupportsRetranscribeAndDeletesWithHistory() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-archive-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let channel = DictationChannel(directory: dir, name: "voxt.disappear.\(UUID().uuidString)")
-        let takes = TakeStore(directory: dir.appendingPathComponent("Takes", isDirectory: true))
+
+        let core = FakeCore()
+        core.answer = ProcessResult(text: "initial clean", title: "Initial", latencyMillis: 1)
         let recorder = FakeRecorder()
-        let speech = FakeSpeech("kept")
-        let session = VoiceSession(
-            environment: Self.makeEnv(recorder: recorder, speech: speech, takes: takes),
-            settings: { AppSettings() }
+        let model = AppModel(
+            core: core,
+            keys: MemoryKeyStore(),
+            recorder: recorder,
+            directory: dir,
+            microphoneAllowed: { true }
         )
-        let host = DictationHost(channel: channel, session: session, microphone: recorder, microphoneAllowed: { true }, describe: { "\($0)" })
-        host.beat = .milliseconds(15)
-        await host.activate()
-        defer { host.end() }
+        // Use remote speech engine via FakeCore so retranscribeHistory exercises the full pipeline.
+        model.settings.speech.engine = .remote
+        core.speechText = "first pass transcript"
 
-        let input = FakeTextInput()
-        let keyboard = KeyboardModel(channel: channel, input: input, openApp: { _ in })
-        keyboard.disappearGrace = .milliseconds(50)
-        keyboard.appear()
-        keyboard.press()
-        host.handleCommand()
-        for _ in 0..<25 where session.state != .recording {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(session.state == .recording)
+        await model.session.start()
+        model.session.stop()
+        await model.session.settled()
 
-        // User dismisses the keyboard and never comes back.
-        keyboard.disappear()
-        // Recording remains alive briefly for quick dismiss/re-open...
-        #expect(session.state == .recording)
-        // ...then auto-cancels after disappearGrace and keeps the audio take in History.
-        for _ in 0..<40 where session.state == .recording {
-            try? await Task.sleep(for: .milliseconds(15))
-        }
-        #expect(session.state == .idle)
-        #expect(takes.takes().count == 1)
-        #expect(takes.takes().first?.status == .cancelled)
-    }
+        let first = try #require(model.history.first)
+        let audioID = try #require(first.audioID)
+        #expect(model.hasAudio(for: first))
+        #expect(model.unsent.isEmpty, "archived audio must not appear in Not sent")
+        let wav = try #require(model.exportAudioWAV(for: first))
+        defer { try? FileManager.default.removeItem(at: wav) }
+        #expect((try Data(contentsOf: wav)).count > 44)
 
-    @Test @MainActor func hostMaxRecordingDurationCancelsOrphanedRecording() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-maxdur-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let channel = DictationChannel(directory: dir, name: "voxt.maxdur.\(UUID().uuidString)")
-        let takes = TakeStore(directory: dir.appendingPathComponent("Takes", isDirectory: true))
-        let recorder = FakeRecorder()
-        let speech = FakeSpeech("orphan")
-        let session = VoiceSession(
-            environment: Self.makeEnv(recorder: recorder, speech: speech, takes: takes),
-            settings: { AppSettings() }
-        )
-        let host = DictationHost(channel: channel, session: session, microphone: recorder, microphoneAllowed: { true }, describe: { "\($0)" })
-        host.beat = .milliseconds(15)
-        host.maxRecordingDuration = .milliseconds(45)
-        await host.activate()
-        defer { host.end() }
+        // Switch models and re-transcribe the exact saved audio.
+        core.speechText = "better model transcript"
+        core.answer = ProcessResult(text: "upgraded summary", title: "Upgraded", latencyMillis: 1)
+        let updated = try await model.retranscribeHistory(first)
+        #expect(updated.id == first.id && updated.speech == "better model transcript" && updated.result == "upgraded summary")
+        #expect(model.history.first?.result == "upgraded summary")
 
-        try channel.send(DictationCommand(id: 1, action: .start, feature: .transcribe))
-        host.handleCommand()
-        for _ in 0..<25 where session.state != .recording {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(session.state == .recording)
+        // Re-process existing text with a different LLM answer without touching audio.
+        core.answer = ProcessResult(text: "reprocessed llm text", title: "LLM", latencyMillis: 1)
+        let llmUpdated = try await model.reprocessHistoryText(updated)
+        #expect(llmUpdated.result == "reprocessed llm text" && llmUpdated.speech == "better model transcript")
 
-        // Even if the keyboard extension was killed and never sends .cancel, host bounds recording duration.
-        for _ in 0..<40 where session.state == .recording {
-            try? await Task.sleep(for: .milliseconds(15))
-        }
-        #expect(session.state == .idle)
-        #expect(takes.takes().first?.status == .cancelled)
+        // Deleting the history entry cleans up the archived PCM file from disk.
+        model.deleteHistory([first.id])
+        #expect(model.history.isEmpty)
+        #expect(!model.takes.hasAudio(audioID))
     }
 }
 

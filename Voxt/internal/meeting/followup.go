@@ -232,11 +232,18 @@ func RenderFollowUpSystem(mainLanguage string, summary *Summary, transcriptConte
 }
 
 func formatFollowUpSummary(summary *Summary) string {
-	if summary == nil || (strings.TrimSpace(summary.Body) == "" && len(summary.Todos) == 0 && strings.TrimSpace(summary.Title) == "") {
+	if summary == nil || (strings.TrimSpace(summary.Body) == "" && len(summary.Takeaways) == 0 && len(summary.Todos) == 0 && strings.TrimSpace(summary.Title) == "") {
 		return "No generated summary is available yet."
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Title: %s\nBody:\n%s\n\nTODO:\n", summary.Title, summary.Body)
+	fmt.Fprintf(&b, "Title: %s\nBody:\n%s\n", summary.Title, summary.Body)
+	if len(summary.Takeaways) > 0 {
+		b.WriteString("\nTakeaways:\n")
+		for i, item := range summary.Takeaways {
+			fmt.Fprintf(&b, "%d. %s\n", i+1, item)
+		}
+	}
+	b.WriteString("\nTODO:\n")
 	if len(summary.Todos) == 0 {
 		b.WriteString("None")
 	} else {
@@ -265,7 +272,7 @@ func BuildFollowUpRequest(mainLanguage string, summary *Summary, transcriptConte
 }
 
 // AnswerFollowUp sends question against transcript context and returns the assistant reply text.
-func AnswerFollowUp(ctx context.Context, chat SummaryChat, mainLanguage, transcript string, summary *Summary, history []ChatMessage, question string) (string, error) {
+func AnswerFollowUp(ctx context.Context, chat SummaryChat, mainLanguage, transcript string, summary *Summary, history []ChatMessage, question string, onDelta func(string)) (string, error) {
 	if chat == nil {
 		return "", fmt.Errorf("meeting: no language model")
 	}
@@ -279,6 +286,7 @@ func AnswerFollowUp(ctx context.Context, chat SummaryChat, mainLanguage, transcr
 	}
 	contextText := RelevantFollowUpContext(transcript, question)
 	req := BuildFollowUpRequest(mainLanguage, summary, contextText, history, question)
+	req.OnDelta = onDelta
 	resp, err := chat.Chat(ctx, req)
 	if err != nil {
 		return "", err

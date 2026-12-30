@@ -9,8 +9,8 @@ import hashlib
 import random
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import replace
-from multiprocessing.queues import Queue
 from pathlib import Path
+from queue import Queue
 
 import pytest
 import yaml
@@ -271,8 +271,9 @@ def test_a_pipeline_declares_its_session_as_one_route_or_one_graph():
 
 @pytest.mark.asyncio
 async def test_edge_chunks_reach_their_reader_and_only_published_data_reaches_the_client(
-    tmp_path,
-):
+    tmp_path: Path,
+) -> None:
+    """Closing the output stream used to return before the graph released its nodes."""
     async with pipeline(tmp_path, names=NODES) as (coordinator, events, _):
         coordinator.session_graph = chain_graph()
         identity = await coordinator.open_session(
@@ -291,7 +292,8 @@ async def test_edge_chunks_reach_their_reader_and_only_published_data_reaches_th
         assert [item.payload["input"]["count"] for item in data] == [1, 2, 3]
         assert [item.payload["input"]["stage"] for item in data] == ["left"] * 3
         await outputs.aclose()
-        await wait_until(lambda: not coordinator.sessions and not coordinator.graphs)
+        assert not coordinator.sessions
+        assert not coordinator.graphs
         closes = [event[1] for event in event_log(events) if event[0] == "close"]
         assert closes == ["right", "left"]
 
@@ -623,8 +625,10 @@ class NodeOutputsRunner(SessionGraphRunner):
         stages=None,
         should_preempt=False,
         is_ordered=True,
+        is_returned_turn_end: bool = False,
         preempted_request_ids=(),
     ):
+        assert not is_returned_turn_end or control_type(event) == TURN_DONE
         self.controls.append(event)
         self.control_calls.append(
             (session_identity, event, should_preempt, is_ordered, preempted_request_ids)
@@ -954,12 +958,18 @@ async def test_a_report_reaches_the_client_only_from_a_node_no_node_reads():
 
 
 @pytest.mark.asyncio
-async def test_the_synthesizer_language_of_a_sentence_reaches_its_readers_but_never_the_client():
-    """reply.sentence is only for the aligner; as an ordinary control the client would get it before every sentence as an event the realtime API does not define."""
-    sentence = {"type": "reply.sentence", "language": "English"}
+@pytest.mark.parametrize(
+    "control",
+    [{"type": "reply.sentence", "language": "English"}, {"type": "reply.synthesized"}],
+    ids=["sentence", "synthesized"],
+)
+async def test_what_the_synthesizer_tells_other_nodes_reaches_its_readers_but_never_the_client(
+    control,
+):
+    """reply.sentence and reply.synthesized are only for the nodes that read the speech; as ordinary controls the client would get them as events the realtime API does not define."""
     sessions = NodeOutputsRunner(
         [
-            reply_output("session", sentence, 1),
+            reply_output("session", control, 1),
             reply_output("session", {"type": "turn.started"}, 1),
         ]
     )
@@ -968,7 +978,7 @@ async def test_the_synthesizer_language_of_a_sentence_reaches_its_readers_but_ne
     assert graph.outputs.get_nowait()[0].payload == {"type": "turn.started"}
     assert graph.outputs.empty()
     assert [chunk.payload for _, chunk, _ in graph.inboxes["aligner"].queued] == [
-        sentence,
+        control,
         {"type": "turn.started"},
     ]
 
@@ -3110,6 +3120,29 @@ async def test_an_interrupt_drops_the_turn_output_the_client_has_not_taken():
     ]
     assert graph.output_bytes == 0
     await outputs.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_paced_speakers_readers_hear_its_audio_is_whole_before_its_held_turn_done():
+    """A paced node's readers get reply.synthesized right after its audio; its turn.done leaves the pacer only once the time its 100 ms of audio takes to play has passed."""
+    runner = NodeOutputsRunner(
+        [
+            speaker_audio(1, 0),
+            reply_output("session", {"type": "reply.synthesized"}, 1),
+            reply_output("session", {"type": "turn.done"}, 1),
+        ]
+    )
+    graph, _ = output_control_runtime(runner)
+    await runner.route_graph_outputs(graph, "speaker")
+    assert [
+        control_type(chunk) or chunk.format
+        for _, chunk, _ in graph.inboxes["listener"].queued
+    ] == ["pcm16", "reply.synthesized"]
+    pacer = graph.pacers["speaker"]
+    assert [
+        [control_type(output) or output.format for output, _ in pacer.release(now)]
+        for now in (0.0, 0.099, 0.101)
+    ] == [["pcm16"], [], [TURN_DONE]]
 
 
 QUEUED_AUDIO_OF_TURN_1 = (speaker_audio(1, 0), 0, "speaker")

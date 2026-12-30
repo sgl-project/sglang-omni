@@ -5,7 +5,7 @@ import asyncio
 import logging
 import re
 from collections.abc import AsyncIterator
-from typing import Literal
+from typing import ClassVar, Literal
 
 import httpx
 import numpy as np
@@ -35,6 +35,7 @@ from sglang_omni.proto.streams import (
     PCM_F32,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
+    REPLY_SYNTHESIZED,
     REPLY_TRUNCATED,
     RESUME_OUTPUT,
     SPEECH_ERROR,
@@ -133,6 +134,10 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     stray </screen>.
     """
 
+    session_fields: ClassVar[frozenset[str]] = frozenset(
+        {"voice", "language", "sentence_pause_ms"}
+    )
+
     kind: Literal["openai_speech"] = "openai_speech"
     base_url: str = Field(pattern=r"^https?://[^/]+")
     model: str
@@ -190,6 +195,7 @@ class TurnSpeaker(Replier):
                 fields[REPLY_TRUNCATED] = True
             else:
                 pass
+            emit(control_chunk(REPLY_SYNTHESIZED, turn=turn))
             emit(control_chunk(TURN_DONE, turn=turn, **fields))
 
         async def speak_then_end(turn: int) -> None:

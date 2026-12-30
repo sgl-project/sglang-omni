@@ -7,13 +7,13 @@
     "id": "fixture",
     "account": "llm.fixture",
     "name": "Fixture service",
-    "subtitle": "远程语言模型 · 使用你的 ChatGPT 套餐",
-    "what": "识别出的文字和选中的文字会发送到下面地址的服务。",
+    "subtitle": "在线语言模型，使用你的 ChatGPT 套餐",
+    "what": "识别出的文字和选中的文字会发送到下面地址的服务",
     "has_key_url": true,
     "chatgpt": {
       "running": false,
       "signed_in": false,
-      "error": "登录超时，浏览器一直没有回到 Voxt。",
+      "error": "登录超时，浏览器一直没有回到 Voxt",
       "error_more": "chatgpt sign-in: timeout",
       "code": "timeout"
     },
@@ -37,7 +37,6 @@
         "format": "纯文本",
         "verbosity": "默认",
         "usage": true,
-        "advanced": true,
         "api": "Chat Completions"
       }
     }

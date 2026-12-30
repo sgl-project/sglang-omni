@@ -178,6 +178,12 @@ func (a *app) restoreAnswer(conversation string) {
 						break
 					}
 				}
+				// A menu can reopen an unrelated fallback translation. Only a
+				// conversation already linked to this slot belongs to it.
+				if !a.inSession(card.kind) {
+					n := a.slotIndex(slot)
+					card.temporary = n < 0 || a.slots[n].conv != conversation
+				}
 				a.setAside(false)
 				a.answer, a.followUp, a.notice = card, "", nil
 				if a.prefs.Features.SessionsOn {

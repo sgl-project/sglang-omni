@@ -1,6 +1,6 @@
 # CI Workflows and Labels
 
-SGLang-Omni CI has two parts. A few fast checks run on GitHub-hosted runners for every pull request, though one that changes only the MLX path runs just Lint among them. Maintainers select additional checks with CI labels. These include H100, Intel CPU, Intel GPU, Ascend A2, Mac and Mac Metal jobs.
+SGLang-Omni CI has two parts. A few fast checks run on GitHub-hosted runners for every pull request, though one that changes only the MLX path runs just Lint among them. Maintainers select additional checks with CI labels. These include H100, Intel CPU, Intel GPU, Ascend A2 and Mac jobs.
 
 **A fork pull request needs both stage selection and maintainer CI approval before self-hosted tests run.** A maintainer uses `/approve-ci` once for the PR, or `/tag-and-rerun-ci unit-test` to approve it and select tests together. These commands add `approved-to-run-ci`, which authorizes the PR and its future commits until removed. `/approve-ci <sha>` also checks that the current head matches the supplied SHA prefix; the resulting approval still covers future commits. Draft pull requests remain blocked.
 
@@ -8,7 +8,7 @@ Two kinds of labels combine: a stage label runs a part of the self-hosted CI, an
 
 ## PR approval
 
-`approved-to-run-ci` controls authorization for Omni CI, CPU CI, XPU CI, NPU CI, Mac CI and Mac Metal CI. The `run-*` stage and model labels only select tests and never grant approval. The approval label must come from a maintainer with write, maintain or admin access, an approver granted `can_approve_ci` in `.github/CI_PERMISSIONS.json`, or the trusted slash-command workflow. A label applied by a triage-only collaborator—including one delegated only `can_tag_run_ci_label` for test selection—is rejected unless that account also has `can_approve_ci`.
+`approved-to-run-ci` controls authorization for Omni CI, CPU CI, XPU CI, NPU CI and Mac CI. The `run-*` stage and model labels only select tests and never grant approval. The approval label must come from a maintainer with write, maintain or admin access, an approver granted `can_approve_ci` in `.github/CI_PERMISSIONS.json`, or the trusted slash-command workflow. A label applied by a triage-only collaborator—including one delegated only `can_tag_run_ci_label` for test selection—is rejected unless that account also has `can_approve_ci`.
 
 Repository variable `CI_APPROVAL_MODE` selects how commits on a fork pull request are gated:
 
@@ -24,6 +24,8 @@ Removing `approved-to-run-ci` revokes authorization and cancels the protected wo
 ## Automatic CI labels
 
 The PR labeler automatically applies classification labels such as `bug`, `enhancement`, `model support` and `documentation` for all authors. Maintainers choose every `run-*` label manually, including `run-lint-only`. The labeler clears `run-lint-only` only on a push to a PR already labeled `documentation` when the complete file list includes a path outside `docs/`, the root `README.md` and `CONTRIBUTING.md`. Both paths of a rename count.
+
+The bot recommends `run-lint-only` when a PR changes only documentation, the documentation style checker (`scripts/check_doc_style.py`), the rendered diff tool (`.github/scripts/docs_diff.py`), or their tests (`tests/unit_test/scripts/test_check_doc_style*.py` and `tests/unit_test/scripts/test_docs_diff.py`). Docs Check runs these tests on GitHub-hosted runners. Changes to these tools or tests do not qualify for the `documentation` label.
 
 On an open, non-draft PR, the suggestion bot maintains one comment with exact label names and reasons. Review the changed files and select the relevant labels from the PR sidebar. A recommendation never grants `approved-to-run-ci`. When CI approval is already in place, adding a label can start the corresponding jobs.
 
@@ -41,7 +43,6 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | The Intel CPU or Intel GPU path | `run-intel-cpu-ci` or `run-intel-xpu-ci` | PR Test and that workflow's tests, when its paths match |
 | The Ascend NPU path | `run-npu-ci` | PR Test and the Qwen3-TTS and Qwen3-ASR jobs when the NPU paths match |
 | The MLX path or the Voxt app | `run-mac-ci` | Mac CI without PR Test |
-| Real-model validation of native MLX changes | `run-mac-metal-ci` | Mac Metal CI on a self-hosted Apple GPU without PR Test |
 | Nothing that needs self-hosted CI | `run-lint-only` | No self-hosted job. The gates succeed. |
 
 ## Overview
@@ -55,7 +56,7 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | Playground Test | GitHub-hosted | The playground frontend tests | Every pull request except MLX-only ones |
 | Rust Router | GitHub-hosted | Rust router format, lint, tests and release build | Every pull request except MLX-only ones |
 | Release Docker Images Nightly (NPU) | GitHub-hosted | NPU configuration checks and an ARM64 image build | Pull requests that change its Dockerfile, installer, pyproject files or workflows |
-| Omni CI: PR Test | GitHub-hosted Linux and H100 | Eight CPU unit-test partitions on Ubuntu VMs and two H100 accelerator partitions | Any stage label except `run-mac-ci` and `run-mac-metal-ci`, or a model label |
+| Omni CI: PR Test | GitHub-hosted Linux and H100 | Eight CPU unit-test partitions on Ubuntu VMs and two H100 accelerator partitions | Any stage label except `run-mac-ci`, or a model label |
 | Omni CI: ASR | H100 | Multi-speaker transcription and diarization with MOSS-Transcribe-Diarize, SeedTTS English and Chinese word error rate and speed on ARK-ASR-3B, Fun-ASR-Nano-2512, Qwen3-ASR-1.7B or Whisper-large-v3, and realtime WebSocket transcription of SeedTTS English on Fun-ASR-Nano-2512 or Qwen3-ASR-1.7B | `run-asr-ci` for all three jobs, or an ASR model label for the jobs that test that model |
 | Omni CI: TTS | H100 | Voice cloning on SeedTTS with Higgs-TTS, MOSS-TTS, Qwen3-TTS or Fun-CosyVoice3: non-streaming and streaming speed, word error rate, speaker similarity and UTMOS, streaming consistency, first-audio latency for Qwen3-TTS, and a serving stress test on Higgs-TTS | `run-tts-ci` for every job, or a TTS model label for the jobs that test that model |
 | Omni CI: MPS | H100 | External CUDA MPS DP2 non-streaming validation, native MPS lifecycle validation, and native CUDA IPC weight-sharing lifecycle validation | `run-mps-ci` |
@@ -65,7 +66,6 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | XPU CI | Intel GPU (`intel-omni-bmg`) | Intel GPU device layer tests | `run-intel-xpu-ci` |
 | NPU CI | Ascend A2 (`linux-aarch64-a2-sglang-omni-fed-2`) | Qwen3-TTS CustomVoice and Qwen3-ASR serving tests | `run-npu-ci` |
 | Mac CI | MLX VM and GitHub macOS | MLX native runtime build and protocol, the Voxt helper's Swift tests and headless end-to-end tests | `run-mac-ci` |
-| Mac Metal CI | Self-hosted Apple Silicon | Native MLX real-model API and accuracy tests | `run-mac-metal-ci` |
 
 The Omni CI stages are the core of the project's CI: they serve the main ASR, TTS and omni models end to end on H100 and gate their accuracy and speed.
 
@@ -85,7 +85,7 @@ These workflows run on GitHub-hosted runners for every pull request, drafts incl
 
 ## The Omni CI workflow
 
-Omni CI runs the hosted CPU unit tests (`unit-test-cpu-0` through `unit-test-cpu-7`), PR Test (`unit-test-accelerator-a/b`), and the seven H100 model stages. Its preflight job waits for lint, resolves the labels and draws the models once. After preflight, the eight GitHub-hosted CPU unit-test jobs start immediately in parallel with H100 shared setup (`setup` builds the virtualenv and downloads model weights), without waiting for or occupying H100 runners. With every stage label, the H100 stages run in this order:
+Omni CI runs the hosted CPU unit tests (`unit-test-cpu-0` through `unit-test-cpu-7`, checked by `unit-test-cpu-collect` and `unit-test-cpu-coverage`), PR Test (`unit-test-accelerator-a/b`), and the seven H100 model stages. Its preflight job waits for lint, resolves the labels and draws the models once. After preflight, the eight GitHub-hosted CPU unit-test jobs and the unpartitioned collection start immediately in parallel with H100 shared setup (`setup` builds the virtualenv and downloads model weights), without waiting for or occupying H100 runners. With every stage label, the H100 stages run in this order:
 
 PR Test → ASR, TTS, MPS, Omni and Duplex side by side
 
@@ -96,10 +96,14 @@ Only PR Test and the selected stages actually run; a stage that is not selected 
 | Job | What it runs |
 | --- | --- |
 | `unit-test-cpu-0` through `unit-test-cpu-7` | Eight runtime-balanced partitions of `pytest tests/ -m "not benchmark and not accelerator"` on separate GitHub-hosted Ubuntu VMs |
+| `unit-test-cpu-collect` | An unpartitioned `pytest --collect-only` of the same selection, in the same environment and in parallel with the partitions |
+| `unit-test-cpu-coverage` | Fails unless the final attempts of the eight partitions together selected the tests of `unit-test-cpu-collect`, each as often as it was collected, and ran them |
 | `unit-test-accelerator-a` | First runtime-balanced partition of `pytest tests/ -m "accelerator and not benchmark"`, the unit tests that need a GPU |
 | `unit-test-accelerator-b` | Second runtime-balanced partition of the same accelerator unit-test suite |
 
-Each CPU VM installs the dependencies for the checked-out revision in a fresh environment, runs its partition with retries, and uploads its JUnit report and attempt logs. The CPU and accelerator partitions run as independent matrix jobs with fail-fast disabled. Files stay intact and are balanced using `.github/unit_test_durations.json` for the CPU suite and `.github/unit_test_accelerator_durations.json` for the accelerator suite; a file with both kinds of test has a weight in each. Pytest discovers new tests automatically; files without a timing entry receive a one-second estimate, and new cases in an existing file stay in that file's partition. Local pytest remains unpartitioned unless the CI plugin is explicitly loaded.
+Each CPU VM installs the dependencies for the checked-out revision in a fresh environment, runs its partition with retries, and uploads its JUnit report, attempt logs and a coverage report of the tests it selected and their outcomes. The CPU and accelerator partitions run as independent matrix jobs with fail-fast disabled. Files stay intact and are balanced using `.github/unit_test_durations.json` for the CPU suite and `.github/unit_test_accelerator_durations.json` for the accelerator suite; a file with both kinds of test has a weight in each. Pytest discovers new tests automatically; files without a timing entry receive a one-second estimate, and new cases in an existing file stay in that file's partition. The combined selections and executions from the final authoritative attempts of the partitions must match the unpartitioned collection, including test multiplicities: a test collected once is selected by exactly one partition and run there once in that partition's final attempt, and earlier retry attempts do not count. A `pytest_collection_modifyitems` hook that runs after the partition plugin, or a `pytest_collection_finish` hook that edits `session.items`, selects from each partition's own list and can drop a test from every partition, so `unit-test-cpu-coverage` compares the node IDs each partition selected with `unit-test-cpu-collect`. It fails the run on a missing, duplicated or unexpected test, on a test a partition ran more often than it selected it (for example one that a plugin reruns), on an unpartitioned collection that did not exit 0 or selected nothing, on a missing or unfinished partition report, on a partition whose latest report does not come from the last pytest attempt its job recorded, on a report or job record that is malformed, names no commit, records an invalid execution, names a partition outside the eight, or differs from another report or record of the same attempt, and on a partition whose last attempt exited with a non-zero status, or exited 0 without running all its tests or with a failed test; it runs after failed partitions too and lists each partition's outcomes in its job summary. It checks which tests ran, not how they behaved. A test that a hook marks as skipped counts as run, and a module that skips itself at import has no tests on either side. A parametrize ID that differs between processes, such as one built from an object's `repr` or `id()`, fails the check: it is missing on one side and unexpected on the other. A PR revision without `scripts/ci/utils/pytest_partition_coverage.py` runs its partitions unchecked, with a notice. Local pytest remains unpartitioned unless the CI plugin is explicitly loaded.
+
+Coverage report format 2 records one entry per execution under `executions_by_node_id`, even when a node ID repeats. Each setup starts an incomplete entry. A completed entry requires the parent's setup, its own call if setup passed, and teardown. A failed subtest fails the execution even if the parent passes. Skips, expected failures and non-strict unexpected passes count as completed. Only a boolean `finished: true` can certify the last attempt. The checker rejects older or mixed formats because format 1 cannot prove which execution completed. Re-run all jobs together at the same revision if artifacts are incompatible. Partial re-runs at that revision can reuse valid reports from jobs that were not repeated.
 
 The CPU weights are per-file p90 elapsed estimates from three successful H100 A/B runs: [41197670240](https://github.com/sgl-project/sglang-omni/actions/runs/41197670240), [41161315193](https://github.com/sgl-project/sglang-omni/actions/runs/41161315193) and [41140707601](https://github.com/sgl-project/sglang-omni/actions/runs/41140707601). Each file has three observations. The estimates aggregate timestamp intervals between completed pytest cases, excluding initial collection; they are not isolated setup/call/teardown measurements. These are PR runs with different revisions, not scheduled main-branch observations. The weights are a committed snapshot, not an automatically refreshed model.
 
@@ -172,7 +176,7 @@ Every job runs the selected model unless noted otherwise. A job named "Talker" a
 | stages 5 and 6 - MMSU, MMSU Talker | Spoken audio understanding: accuracy and speed. |
 | stages 7 and 8 - Video-MME, Video-MME Talker | Video understanding: accuracy and speed. |
 | stage 9 - Video-AMME | Video with its audio track: accuracy and speed. |
-| stage 10 - Video-AMME Talker | Video with audio and spoken answers, with the thinker sharded across two GPUs (tensor parallel size 2). |
+| stage 10 - Video-AMME Talker | Video with audio and spoken answers, with the thinker on both GPUs: tensor parallel size 2 for Qwen3-Omni and MiniCPM-o 5.5, and two data-parallel workers for MiniCPM-o 4.5. |
 | stage 11 - process replicas | A two-GPU deployment with one code2wav replica on each GPU; checks that both replicas start, register and receive requests. Runs only for Qwen3-Omni. |
 
 `run-omni-ci` runs these jobs on a model drawn at random unless a model label pins it. An Omni model label alone runs them on its model. Neither runs Duplex, whose jobs each have their own stage label (see [Duplex](#duplex)).
@@ -181,6 +185,9 @@ Every job runs the selected model unless noted otherwise. A job named "Talker" a
 | --- | --- | --- |
 | `run-qwen3-omni-30b-a3b-instruct` | `Qwen/Qwen3-Omni-30B-A3B-Instruct` | Yes |
 | `run-minicpm-o-4.5` | `openbmb/MiniCPM-o-4_5` | Yes |
+| `run-minicpm-o-5.5` | `openbmb/MiniCPM-o-5_5` | No |
+
+MiniCPM-o 4.5 runs as two one-GPU data-parallel workers behind the router. MiniCPM-o 5.5 is a 35B-A3B hybrid model that needs both H100s: one worker runs the thinker at tensor parallel size 2 with `downsample_mode` set to `4x`. MiniCPM-o 5.5 has no H100 calibration baseline yet. Its thresholds reuse the MiniCPM-o 4.5 reference numbers as uncalibrated placeholders: the stages collect metrics and reach an explicit calibration gate instead of gating on the placeholder thresholds, and only its model label selects it.
 
 ### Duplex
 
@@ -210,7 +217,7 @@ XPU CI pulls or builds the Intel GPU image from `docker/xpu.Dockerfile` and runs
 
 The stage label is `run-intel-xpu-ci`.
 
-With `run-intel-xpu-ci`, a model label also runs that model's tests on the Intel GPU when `XPU_TEST_PATH_BY_MODEL_LABEL` in `.github/scripts/resolve_ci_labels.py` lists it. `run-qwen3-asr-1.7b` runs `tests/unit_test/qwen3_asr/` and `run-whisper-large-v3` runs `tests/unit_test/whisper_asr/`, so `/tag-and-rerun-ci intel-xpu qwen3-asr` tests Qwen3-ASR on H100 with SeedTTS ASR and on the Intel GPU with its unit tests, and `/tag-and-rerun-ci intel-xpu whisper-asr` tests Whisper on H100 with SeedTTS ASR and runs its unit tests in XPU CI. Every Whisper test there is host-side: its device tests are CUDA-gated and skip on XPU, so until Whisper has XPU device tests, a green XPU check does not cover it on the Intel GPU. Both are SeedTTS ASR model labels, so a pull request carries one of them at a time, and tagging one replaces the other. A model label without `run-intel-xpu-ci` runs only its H100 jobs. A new entry also belongs in the workflow's `xpu` filter, or a pull request that changes only that model's tests skips XPU CI.
+With `run-intel-xpu-ci`, a model label also runs that model's tests on the Intel GPU when `XPU_TEST_PATH_BY_MODEL_LABEL` in `.github/scripts/resolve_ci_labels.py` lists it. `run-qwen3-asr-1.7b` runs `tests/unit_test/qwen3_asr/`, `run-ark-asr-3b` runs `tests/unit_test/arkasr/` and `run-whisper-large-v3` runs `tests/unit_test/whisper_asr/`, so `/tag-and-rerun-ci intel-xpu qwen3-asr` tests Qwen3-ASR on H100 with SeedTTS ASR and on the Intel GPU with its unit tests, `/tag-and-rerun-ci intel-xpu ark-asr` does the same for ARK-ASR, including its encoder graph tests on the Intel GPU, and `/tag-and-rerun-ci intel-xpu whisper-asr` tests Whisper on H100 with SeedTTS ASR and runs its unit tests in XPU CI. Every Whisper test there is host-side: its device tests are CUDA-gated and skip on XPU, so until Whisper has XPU device tests, a green XPU check does not cover it on the Intel GPU. All three are SeedTTS ASR model labels, so a pull request carries one of them at a time, and tagging one replaces the other. `run-qwen3-tts-12hz-1.7b-base` and `run-qwen3-tts-12hz-1.7b-customvoice` both run `tests/unit_test/qwen3_tts/`, so `/tag-and-rerun-ci intel-xpu qwen3-tts` tests Qwen3-TTS Base on H100 with the TTS model jobs and on the Intel GPU with its unit tests, and `/tag-and-rerun-ci intel-xpu qwen3-tts-custom-voice` does the same for Qwen3-TTS CustomVoice. Both are TTS model labels, so a pull request carries one of them at a time, and tagging one replaces the other. Of the Qwen3-TTS device tests, the speaker encoder and incremental codec graph tests run on the Intel GPU; the rest need CUDA or an Ascend NPU and skip on XPU. A model label without `run-intel-xpu-ci` runs only its H100 jobs. A new entry also belongs in the workflow's `xpu` filter, or a pull request that changes only that model's tests skips XPU CI.
 
 ### NPU CI
 
@@ -220,17 +227,19 @@ The stage label is `run-npu-ci`. It selects both jobs for PRs that touch NPU CI 
 
 ### Mac CI
 
-Mac CI runs the native runtime job on the MLX VM and the Voxt helper job on GitHub macOS. The native runtime job builds the MLX runtime and a stub server, then tests the protocol every native server shares on the stub server, each server's startup checks, and that the installed runtime links only the system and itself. The Voxt helper tests job builds the helper once, runs its Swift tests, and runs six headless end-to-end tests: the helper's read-only, icon and file-input checks, both text-fit checks, and a session over fake local models. For real-model API and accuracy checks, maintainers can select `run-mac-metal-ci` separately. The workflow starts when the pull request touches `sglang_omni_mlx/`, `Voxt/`, `.github/workflows/mac-ci.yaml` or `.github/workflows/voxt*.yaml`; otherwise it does not appear on the pull request at all. Unlike the other hardware gates, its gate fails without a CI label, because Omni CI does not start on an MLX-only pull request. On a pull request, the native runtime job runs only when `sglang_omni_mlx/` changes, while the Voxt helper tests job runs for any non-Markdown change under `Voxt/`; a change to the workflow itself runs both, and Voxt Nightly always runs both. A pull request that changes only Voxt documentation runs neither job and passes the gate without a label.
+Mac CI runs the native runtime job on the MLX VM and the Voxt helper job on GitHub macOS. The native runtime job builds the MLX runtime and a stub server, then tests the protocol every native server shares on the stub server, each server's startup checks, and that the installed runtime links only the system and itself. The Voxt helper tests job builds the helper once, runs its Swift tests, and runs six headless end-to-end tests: the helper's read-only, icon and file-input checks, both text-fit checks, and a session over fake local models. The workflow starts when the pull request touches `sglang_omni_mlx/`, `Voxt/`, `.github/workflows/mac-ci.yaml` or `.github/workflows/voxt*.yaml`; otherwise it does not appear on the pull request at all. Unlike the other hardware gates, its gate fails without a CI label, because Omni CI does not start on an MLX-only pull request. On a pull request, the native runtime job runs only when `sglang_omni_mlx/` changes, while the Voxt helper tests job runs for any non-Markdown change under `Voxt/`; a change to the workflow itself runs both, and Voxt Nightly always runs both. A pull request that changes only Voxt documentation runs neither job and passes the gate without a label.
+
+The scheduled Voxt Nightly run measures the wait for final text after Stop and the word and character error rates of Qwen3-ASR and MOSS-Transcribe-Diarize on a self-hosted Apple Silicon runner. Mac Metal CI reports these results in the run summary. The nightly package builds independently of this evaluation.
 
 The stage label is `run-mac-ci`. Use it for any change on the MLX path: the SGLang Omni MLX runtime in `sglang_omni_mlx/`, such as a runtime optimization or a new native server, as well as the Voxt app. It runs only this workflow, which waits for lint to pass and then starts the Mac jobs. It does not run PR Test or any other H100 job, because the Mac jobs test the MLX runtime and the Voxt helper, not the `sglang_omni` Python package that PR Test covers.
 
 ## Label rules
 
 1. A stage runs only when its stage label is on the pull request. The ASR, TTS and Omni jobs also run with a label for the model they test.
-2. No label selects every stage. For a change that really needs all of CI, add `run-asr-ci`, `run-tts-ci`, `run-mps-ci`, `run-omni-ci`, `run-native-duplex`, `run-turn-based-duplex`, `run-cascaded-duplex`, `run-intel-cpu-ci`, `run-intel-xpu-ci`, `run-npu-ci`, `run-mac-ci` and `run-mac-metal-ci`, subject to the path filters for each workflow.
+2. No label selects every stage. For a change that really needs all of CI, add `run-asr-ci`, `run-tts-ci`, `run-mps-ci`, `run-omni-ci`, `run-native-duplex`, `run-turn-based-duplex`, `run-cascaded-duplex`, `run-intel-cpu-ci`, `run-intel-xpu-ci`, `run-npu-ci` and `run-mac-ci`, subject to the path filters for each workflow.
 3. Self-hosted CI needs a stage label, a model label or `run-lint-only`. Without one, the Omni CI gate fails with `No CI label found`, and so does the Mac CI gate when Mac CI starts; CPU CI, XPU CI and NPU CI skip their tests without failing. An MLX-only pull request does not start Omni CI, so only the Mac CI gate fails.
 4. `run-lint-only` satisfies the gates and runs no self-hosted job. It does not turn off a stage label that is also present.
-5. Any stage label except `run-mac-ci` and `run-mac-metal-ci`, and any model label, also runs PR Test.
+5. Any stage label except `run-mac-ci`, and any model label, also runs PR Test.
 6. A model label picks its model for every selected stage that accepts it. When no such stage is selected, it selects the jobs that test its model (see [ASR](#asr), [TTS](#tts) and [Omni](#omni)).
 7. A model label never selects MPS. TTS and MPS both accept the Higgs and MOSS labels: alone, one of them runs its TTS jobs, and with `run-mps-ci` it pins the MPS model and adds no TTS job.
 8. A selected stage without a model label draws its model at random from that stage's pool. The draw is seeded by the workflow run ID, so re-running jobs in the same run keeps the same model, while a new push or a newly added label starts a new run and draws again.
@@ -261,6 +270,7 @@ The table is for a pull request that is not MLX-only and lists only the self-hos
 | `run-mac-ci` | Mac CI only, once lint passes. Omni CI passes its gate and skips setup and PR Test. |
 | `run-omni-ci` | PR Test, then Omni on a random model from its pool. |
 | `run-minicpm-o-4.5` | PR Test, then Omni on MiniCPM-o 4.5. Duplex does not run. |
+| `run-minicpm-o-5.5` | PR Test, then Omni on MiniCPM-o 5.5. Duplex does not run. |
 | `run-tts-ci`, `run-minicpm-o-4.5` | PR Test, then TTS on a random model and Omni on MiniCPM-o 4.5. |
 | `run-tts-ci`, `run-higgs-tts-3-4b`, `run-moss-tts-local-transformer-v1.5` | Nothing. The gate fails, because TTS and MPS accept two model labels. |
 
@@ -293,10 +303,10 @@ Maintainers with CI permissions can comment `/tag-and-rerun-ci` with one or more
 | Target | Labels it adds |
 | --- | --- |
 | `lint` | `run-lint-only` |
-| `unit-test`, `asr`, `tts`, `mps`, `omni`, `full-duplex`, `turn-based`, `cascaded`, `intel-cpu`, `intel-xpu`, `npu`, `mac`, `mac-metal` | That stage's label |
+| `unit-test`, `asr`, `tts`, `mps`, `omni`, `full-duplex`, `turn-based`, `cascaded`, `intel-cpu`, `intel-xpu`, `npu`, `mac` | That stage's label |
 | `moss-td-asr`, `ark-asr`, `fun-asr`, `qwen3-asr`, `whisper-asr` | That ASR model's label |
 | `higgs`, `moss`, `qwen3-tts`, `qwen3-tts-custom-voice`, `cosyvoice3` | That TTS model's label |
-| `qwen3-omni`, `minicpmo` | That Omni model's label |
+| `qwen3-omni`, `minicpmo`, `minicpmo5` | That Omni model's label |
 | `mps-higgs`, `mps-moss` | `run-mps-ci` and the Higgs or MOSS model label |
 
 An ASR, TTS or Omni model target adds only its model label, which runs the jobs for that model. The command needs at least one target and does not accept full label names such as `run-tts-ci`; manual dispatch still takes them through its `ci_labels` input.
@@ -317,7 +327,7 @@ It then re-runs all jobs of the newest completed run of each selected workflow o
 
 `/preview-docs` deploys the Docs Preview of the pull request's current head, for a pull request from an external contributor or one that mixes code and documentation. It needs the same permission as `/approve-ci` and a successful Docs Check run that changed `docs/`. It adds no label, so it cancels no running CI. A documentation-only pull request from a repository member, or a pull request with an authorized `approved-to-run-ci` label, gets its preview at each Docs Check run without the command.
 
-The suggestion bot uses the model mappings above and flags alternatives that need separate runs. Shared runtime changes prompt a choice of ASR, TTS or Omni. Platform-specific paths can also suggest Intel CPU, Intel XPU, Mac CI or optional real-model Mac Metal tests. When no model matches, the baseline unit suite includes H100 tests and does not establish model coverage. When the pull request changes `docs/` and has no preview comment yet, the bot also points to `/preview-docs`. The comment updates as commits and labels change.
+The suggestion bot uses the model mappings above and flags alternatives that need separate runs. Shared runtime changes prompt a choice of ASR, TTS or Omni. Platform-specific paths can also suggest Intel CPU, Intel XPU or Mac CI. When no model matches, the baseline unit suite includes H100 tests and does not establish model coverage. When the pull request changes `docs/` and has no preview comment yet, the bot also points to `/preview-docs`. The comment updates as commits and labels change.
 
 For a change to both Voxt and Python tests, select `run-mac-ci` for Voxt and `run-unit-test-ci-only` for Python unless another selected stage already runs PR Test. Changing only `.github/workflows/voxtnew-ci.yaml` needs `run-mac-ci` for the Go tests on GitHub-hosted Ubuntu. Those tests require no hardware approval.
 

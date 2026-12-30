@@ -98,6 +98,8 @@ VibeVoiceCodec::VibeVoiceCodec(const omni_common::Checkpoint &checkpoint,
                              kBlockKernel, 1, context, widest});
   decoder_layers_.push_back({LayerKind::kConvolution, "codec.decoder.head",
                              kBlockKernel, 1, context, config.base_channels});
+  encode_frame_ = Compile(encoder_layers_);
+  decode_frame_ = Compile(decoder_layers_);
 }
 
 VibeVoiceCodec::State
@@ -210,18 +212,39 @@ mx::array VibeVoiceCodec::Run(const std::vector<Layer> &layers, mx::array x,
   return mx::astype(x, mx::float32);
 }
 
+CompiledGraph VibeVoiceCodec::Compile(const std::vector<Layer> &layers) const {
+  return mx::compile([this, &layers](const std::vector<mx::array> &inputs) {
+    State state(inputs.begin() + 1, inputs.end());
+    std::vector<mx::array> outputs = {Run(layers, inputs[0], state)};
+    outputs.insert(outputs.end(), state.begin(), state.end());
+    return outputs;
+  });
+}
+
+mx::array VibeVoiceCodec::RunCompiled(const CompiledGraph &graph,
+                                      const mx::array &x, State &state) {
+  std::vector<mx::array> inputs = {x};
+  inputs.insert(inputs.end(), state.begin(), state.end());
+  const std::vector<mx::array> outputs = graph(inputs);
+  state.assign(outputs.begin() + 1, outputs.end());
+  return outputs[0];
+}
+
 mx::array VibeVoiceCodec::Encode(const mx::array &audio, State &state) const {
-  return Run(encoder_layers_,
-             mx::astype(mx::reshape(audio, {-1, 1}), state.front().dtype()),
-             state);
+  const mx::array samples =
+      mx::astype(mx::reshape(audio, {-1, 1}), state.front().dtype());
+  // Only a live frame's shape repeats; a voice reference has any length.
+  return samples.shape(0) == config_.frame_samples()
+             ? RunCompiled(encode_frame_, samples, state)
+             : Run(encoder_layers_, samples, state);
 }
 
 mx::array VibeVoiceCodec::Decode(const mx::array &latents, State &state) const {
   return mx::reshape(
-      Run(decoder_layers_,
-          mx::astype(mx::reshape(latents, {-1, latents.shape(-1)}),
-                     state.front().dtype()),
-          state),
+      RunCompiled(decode_frame_,
+                  mx::astype(mx::reshape(latents, {-1, latents.shape(-1)}),
+                             state.front().dtype()),
+                  state),
       {-1});
 }
 

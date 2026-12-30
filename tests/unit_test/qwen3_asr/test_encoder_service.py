@@ -17,6 +17,7 @@ from sglang_omni.models.qwen3_asr.encoder_service import (
     build_cache_namespace,
     expected_audio_tokens,
 )
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 
 HIDDEN_SIZE = 4
 if torch.cuda.is_available():
@@ -240,7 +241,9 @@ def test_batch_context_unwinds_inference_mode_when_stream_context_fails(
 
 def test_cache_hit_skips_reencode() -> None:
     model = StubModel()
-    service = make_service(model)
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        service = make_service(model, cache_max_entries=1)
 
     first = make_item(11, 3)
     second = make_item(11, 3)
@@ -251,6 +254,17 @@ def test_cache_hit_skips_reencode() -> None:
     assert torch.equal(first.precomputed_embeddings, second.precomputed_embeddings)
     assert second.feature is None
     assert service.stats()["hits"] == 1
+
+    service.encode_item(make_item(12, 3))
+    (counters,) = registry.cache_stats().values()
+    assert counters == {
+        "hits": 1,
+        "misses": 2,
+        "merged": 0,
+        "evictions": 1,
+        "entries": 1,
+        "bytes": service.cache.current_bytes,
+    }
 
 
 def test_lookup_cached_embedding_returns_only_valid_entries() -> None:

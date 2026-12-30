@@ -71,9 +71,11 @@ jobs:
           matrix=$(python scripts/npu/config.py --matrix)
           base_image_a3=$(python scripts/npu/config.py --get base-image-a3)
           base_image_950=$(python scripts/npu/config.py --get base-image-950)
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          echo "base_image_a3=$base_image_a3" >> "$GITHUB_OUTPUT"
-          echo "base_image_950=$base_image_950" >> "$GITHUB_OUTPUT"
+          {
+            echo "matrix=$matrix"
+            echo "base_image_a3=$base_image_a3"
+            echo "base_image_950=$base_image_950"
+          } >> "$GITHUB_OUTPUT"
 
   build_and_publish_arm64:
     needs: preprocess

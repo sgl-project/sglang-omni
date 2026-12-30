@@ -6,12 +6,13 @@ import Foundation
 /// comes to the front (Electron apps, found by their framework, and the
 /// bundle ids app.configure names: the app's Chromium browsers), once per
 /// process; browser.url sets it once more, per process, when it finds no
-/// web area, then reads again.
+/// web area, then reads again; screen.look asks once more before its first
+/// list of a process.
 ///
 /// Pure bookkeeping (the platform calls are the caller's), thread-safe.
 public final class ManualAccessibility: @unchecked Sendable {
-    /// Why the attribute is set: on activation, or by browser.url's retry.
-    public enum Reason: Sendable { case activation, retry }
+    /// Why the attribute is set: on activation, by browser.url's retry, or by screen.look.
+    public enum Reason: Sendable { case activation, retry, look }
 
     private let lock = NSLock()
     private var bundles = Set<String>() // lowercased

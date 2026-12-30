@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from queue import Queue
 from threading import Lock
-from typing import TYPE_CHECKING, Iterable, Optional, Tuple
+from typing import TYPE_CHECKING, Iterable
 
 import torch
 import torch.nn as nn
@@ -113,7 +113,7 @@ class SpkembExtractor:
         )
         return torch.tensor([embedding])
 
-    def __call__(self, waveform, **kwargs) -> Optional[torch.Tensor]:
+    def __call__(self, waveform, **kwargs) -> torch.Tensor | None:
         return self.extract_spk_embedding(waveform)
 
 
@@ -488,7 +488,7 @@ class MingOmniTalker(nn.Module):
 
     # ---- Weight loading ----
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         params_dict = dict(self.named_parameters())
         loaded: dict[str, set[str]] = {}
         full_packed: set[str] = set()

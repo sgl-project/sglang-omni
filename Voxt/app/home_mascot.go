@@ -7,7 +7,6 @@ package main
 // twice, at random.
 
 import (
-	"math"
 	"math/rand/v2"
 	"time"
 
@@ -16,11 +15,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 )
 
-const (
-	mascotSize   = 19 // the microphone's square, DIPs
-	mascotMoves  = 3
-	mascotLength = 650 * time.Millisecond
-)
+const mascotSize = 19
 
 // mascotLocal is what the mascot keeps from frame to frame: how many
 // times it was clicked, which picks the move and plays it; the outfit it
@@ -31,55 +26,6 @@ type mascotLocal struct {
 	worn      string
 	dresses   uint64
 	dressMove int
-}
-
-// mascotDressMoves are the moves it may play as it puts on an outfit:
-// the sway and the double blink.
-var mascotDressMoves = [...]int{0, 1}
-
-// mascotPose is the mascot at one moment of a move.
-type mascotPose struct {
-	tilt          float32 // degrees, around the microphone's foot
-	blink         bool
-	orange, peach float32 // the stars' scale
-}
-
-// mascotPoseAt is move's pose at progress p (0 to 1): at rest at both
-// ends.
-func mascotPoseAt(move int, p float32) mascotPose {
-	pose := mascotPose{orange: 1, peach: 1}
-	in := func(a, b float32) bool { return p >= a && p < b }
-	bump := func(a, b float32) float32 {
-		if p < a || p > b {
-			return 0
-		}
-		return float32(math.Sin(math.Pi * float64((p-a)/(b-a))))
-	}
-	switch move {
-	case 0: // a sway that dies down, blinking on the way
-		pose.tilt = -7 * float32(math.Sin(3*math.Pi*float64(p))) * (1 - p)
-		pose.blink = in(.25, .4)
-	case 1: // a double blink
-		pose.blink = in(.05, .2) || in(.35, .5)
-	case 2: // the stars twinkle in turn
-		pose.orange = 1 + .6*bump(0, .55)
-		pose.peach = 1 + .7*bump(.25, .8)
-		pose.blink = in(.4, .55)
-	}
-	return pose
-}
-
-// mascotPieces is what an outfit puts on the microphone.
-func mascotPieces(outfit string) []icons.MascotPiece {
-	switch outfit {
-	case outfitChristmas:
-		return icons.MascotChristmas
-	case outfitNewYear:
-		return icons.MascotNewYear
-	case outfitSpring:
-		return icons.MascotSpring
-	}
-	return nil
 }
 
 func homeMascot(c *ui.Context, outfit string) {

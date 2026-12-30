@@ -23,6 +23,7 @@ from sglang_omni.models.fun_asr.encoder_service import (
     build_cache_namespace,
     expected_audio_tokens,
 )
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 
 HIDDEN_SIZE = 4
 NAMESPACE = "testns"
@@ -287,7 +288,9 @@ def test_cached_npu_embedding_transfer_is_blocking(
 
 def test_cache_hit_skips_reencode() -> None:
     model = StubModel()
-    service = make_service(model)
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        service = make_service(model, cache_max_entries=1)
 
     first = make_item(11, 3)
     second = make_item(11, 3)
@@ -298,6 +301,17 @@ def test_cache_hit_skips_reencode() -> None:
     assert torch.equal(first.precomputed_embeddings, second.precomputed_embeddings)
     assert second.feature is None
     assert service.stats()["hits"] == 1
+
+    service.encode_item(make_item(12, 3))
+    (counters,) = registry.cache_stats().values()
+    assert counters == {
+        "hits": 1,
+        "misses": 2,
+        "merged": 0,
+        "evictions": 1,
+        "entries": 1,
+        "bytes": service.cache.current_bytes,
+    }
 
 
 def test_early_cache_lookup_retains_embedding_across_eviction() -> None:
@@ -382,6 +396,26 @@ def test_cache_key_prefers_full_waveform_fingerprint() -> None:
 
     assert model.encode_calls == 2
     assert len(service.cache) == 2
+
+
+def test_timed_out_requests_share_pending_audio_encode() -> None:
+    """A caller timeout let a retry enqueue the same audio before the worker finished."""
+    model = StubModel()
+    release_encoder = threading.Event()
+    model.encode_gate = release_encoder
+    service = make_service(model)
+    service.ENCODE_TIMEOUT_S = 0
+    try:
+        for _ in range(2):
+            with pytest.raises(concurrent.futures.TimeoutError):
+                service.encode_item(make_item(123, 3))
+    finally:
+        release_encoder.set()
+        service.close()
+
+    assert not service.thread.is_alive()
+    assert service.stats()["items"] == 1
+    assert not service.inflight
 
 
 def test_concurrent_identical_requests_encode_once() -> None:

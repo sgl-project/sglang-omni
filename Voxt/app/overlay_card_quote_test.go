@@ -9,12 +9,12 @@ import (
 
 // TestCardFollowUpQuote: a follow-up's selection in its bubble (#3816),
 // in English and in Chinese: a short one whole, a long one cut, Show all
-// shows it whole, Show less cuts it again; Continue's tip says the text
-// selected first goes with it.
+// shows it whole, Show less cuts it again; the microphone's tip names the
+// follow-up.
 func TestCardFollowUpQuote(t *testing.T) {
 	for _, tc := range []struct{ locale, all, less, tip string }{
-		{"en", "Show all", "Show less", "Text you select first goes with it."},
-		{"zh-Hans", "展开", "收起", "先选中的文字会一起加进对话。"},
+		{"en", "Show all", "Show less", "Ask about this"},
+		{"zh-Hans", "展开", "收起", "就此提问"},
 	} {
 		t.Run(tc.locale, func(t *testing.T) {
 			a, _, _ := newTestApp(t)

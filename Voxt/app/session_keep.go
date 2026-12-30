@@ -55,10 +55,7 @@ func (a *app) keepSessions() {
 		for _, p := range a.sessions() {
 			answer, under := p.answer, p.under
 			if p.id == a.slot && (a.answer.open || !answer.open) {
-				answer, under = a.answer, a.under
-				if answer.open && !a.inSession(answer.kind) {
-					answer, under = under, answerCard{} // a card outside the sessions: the one under it is the session's
-				}
+				answer, under = a.cardsForSlot()
 			}
 			saved.Sessions = append(saved.Sessions, savedSession{ID: p.id, Title: p.title, Name: p.name, Card: cmp.Or(answer.conv, p.conv), Under: under.conv})
 		}
@@ -171,7 +168,7 @@ func (a *app) restoreSessions(saved savedSessions, cards map[string]answerCard) 
 // card, which waits in it after a restart, or its empty card.
 func (a *app) showSession(id int) {
 	n := a.slotIndex(id)
-	if id != a.slot || n < 0 {
+	if id != a.slot || n < 0 || a.taskInFront() {
 		a.switchSession(id)
 		return
 	}
@@ -187,9 +184,8 @@ func (a *app) showSession(id int) {
 	a.overlaySync()
 }
 
-// endSessions is Clear history's part here: the other sessions' cards
-// are history too, so only the current session stays, untitled, with
-// the card on screen as before.
+// endSessions keeps only the current slot, untitled. Clear history leaves
+// its card on screen. Clear all sessions starts with a fresh slot.
 func (a *app) endSessions() {
 	if a.bgID != "" && a.bgSlot != a.slot && a.mgr != nil {
 		a.mgr.Cancel(a.bgID)

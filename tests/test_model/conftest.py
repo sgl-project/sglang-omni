@@ -161,6 +161,7 @@ OMNI_CI_QWEN_FIXTURES = {
 MINICPMO_CI_TEXT_MEM_FRACTION = "0.80"
 MINICPMO_CI_SPEECH_THINKER_MEM_FRACTION = "0.55"
 MINICPMO_CI_TALKER_MEM_FRACTION = "0.15"
+MINICPMO5_DOWNSAMPLE_MODE = "4x"
 
 
 @pytest.fixture(scope="session")
@@ -191,20 +192,48 @@ def omni_ci_server(
     max_seq_len = 32768 if "video" in module_name else 8192
     if module_name == "test_qwen3_omni_thinker_length":
         max_seq_len = 128
-    thinker_memory = (
-        MINICPMO_CI_SPEECH_THINKER_MEM_FRACTION
-        if audio_output
-        else MINICPMO_CI_TEXT_MEM_FRACTION
-    )
-    worker_args = (
-        f"--thinker.factory.max_seq_len {max_seq_len} "
-        f"--thinker.engine.mem_fraction_static {thinker_memory}"
-    )
-    if audio_output:
+    worker_args = f"--thinker.factory.max_seq_len {max_seq_len}"
+    if omni_ci_model.name == "minicpmo5":
+        # MiniCPM-o 5.5 is a 35B-A3B hybrid model (~72 GB BF16): one TP=2 worker
+        # spans both H100s instead of the two one-GPU workers used for 4.5.
+        # The flags mirror examples/configs/minicpm_o5_5_*_tp2.yaml.
+        if audio_output:
+            worker_args += (
+                " --thinker.engine.mem_fraction_static"
+                f" {MINICPMO_CI_SPEECH_THINKER_MEM_FRACTION}"
+                f" --talker.engine.mem_fraction_static"
+                f" {MINICPMO_CI_TALKER_MEM_FRACTION}"
+                " --talker.gpu 1 --code2wav.gpu 1"
+            )
+        else:
+            # The thinker runs in its own process beside the pipeline stages on
+            # GPU 0, so each stage declares its share of the card.
+            worker_args += (
+                " --thinker.gpu_memory_fraction 0.85"
+                " --preprocessing.gpu_memory_fraction 0.01"
+                " --image_encoder.gpu_memory_fraction 0.03"
+                " --audio_encoder.gpu_memory_fraction 0.01"
+            )
         worker_args += (
-            f" --talker.engine.mem_fraction_static {MINICPMO_CI_TALKER_MEM_FRACTION}"
+            " --thinker.tp_size 2"
+            ' --thinker.gpu "[0, 1]"'
+            " --thinker.process thinker"
+            f" --downsample_mode {MINICPMO5_DOWNSAMPLE_MODE}"
         )
+        num_workers = 1
+        num_gpus_per_worker = 2
     else:
+        thinker_memory = (
+            MINICPMO_CI_SPEECH_THINKER_MEM_FRACTION
+            if audio_output
+            else MINICPMO_CI_TEXT_MEM_FRACTION
+        )
+        worker_args += f" --thinker.engine.mem_fraction_static {thinker_memory}"
+        if audio_output:
+            worker_args += f" --talker.engine.mem_fraction_static {MINICPMO_CI_TALKER_MEM_FRACTION}"
+        num_workers = 2
+        num_gpus_per_worker = 1
+    if not audio_output:
         worker_args += " --text-only"
 
     with launch_managed_router(
@@ -217,8 +246,8 @@ def omni_ci_server(
         router_topology=(
             CiRouterTopology.OMNI_AUDIO if audio_output else CiRouterTopology.OMNI_TEXT
         ),
-        num_workers=2,
-        num_gpus_per_worker=1,
+        num_workers=num_workers,
+        num_gpus_per_worker=num_gpus_per_worker,
         generation_streaming=not audio_output,
     ) as router:
         yield router
@@ -274,16 +303,21 @@ def start_qwen3_omni_fp8_colocated_router(tmp_path_factory: pytest.TempPathFacto
         CiRouterTopology,
         launch_managed_router,
     )
+    from tests.utils.mps_state import isolated_mps_state_root
 
-    with launch_managed_router(
-        tmp_path_factory=tmp_path_factory,
-        model_path=QWEN3_OMNI_FP8_TEST_MODEL_PATH,
-        model_name=QWEN3_OMNI_MODEL_NAME,
-        worker_extra_args=QWEN3_OMNI_FP8_COLOCATED_VIDEO_ARGS,
-        router_topology=CiRouterTopology.OMNI_TEXT,
-        num_workers=2,
-        num_gpus_per_worker=1,
-    ) as router:
+    with (
+        isolated_mps_state_root() as mps_env,
+        launch_managed_router(
+            tmp_path_factory=tmp_path_factory,
+            model_path=QWEN3_OMNI_FP8_TEST_MODEL_PATH,
+            model_name=QWEN3_OMNI_MODEL_NAME,
+            worker_extra_args=QWEN3_OMNI_FP8_COLOCATED_VIDEO_ARGS,
+            router_topology=CiRouterTopology.OMNI_TEXT,
+            num_workers=2,
+            num_gpus_per_worker=1,
+            worker_env=mps_env,
+        ) as router,
+    ):
         yield router
 
 
@@ -298,18 +332,25 @@ def start_qwen3_omni_bf16_colocated_router(
         CiRouterTopology,
         launch_managed_router,
     )
+    from tests.utils.mps_state import isolated_mps_state_root
 
-    with launch_managed_router(
-        tmp_path_factory=tmp_path_factory,
-        model_path=QWEN3_OMNI_TEST_MODEL_PATH,
-        model_name=QWEN3_OMNI_MODEL_NAME,
-        worker_extra_args=worker_extra_args,
-        router_topology=(
-            CiRouterTopology.OMNI_AUDIO if audio_output else CiRouterTopology.OMNI_TEXT
-        ),
-        num_workers=2,
-        num_gpus_per_worker=1,
-    ) as router:
+    with (
+        isolated_mps_state_root() as mps_env,
+        launch_managed_router(
+            tmp_path_factory=tmp_path_factory,
+            model_path=QWEN3_OMNI_TEST_MODEL_PATH,
+            model_name=QWEN3_OMNI_MODEL_NAME,
+            worker_extra_args=worker_extra_args,
+            router_topology=(
+                CiRouterTopology.OMNI_AUDIO
+                if audio_output
+                else CiRouterTopology.OMNI_TEXT
+            ),
+            num_workers=2,
+            num_gpus_per_worker=1,
+            worker_env=mps_env,
+        ) as router,
+    ):
         yield router
 
 

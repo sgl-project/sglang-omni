@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -15,17 +16,25 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "common/kv_cache.h"
 #include "common/layers.h"
 #include "common/qwen3_decoder.h"
+#include "draft_test_utils.h"
 #include "mlx/mlx.h"
 #include "nlohmann/json.hpp"
 
 namespace {
 
 namespace mx = mlx::core;
+using omni_test::FormatTokens;
+using omni_test::NormWeights;
+using omni_test::RandomMatrix;
+using omni_test::Require;
+using omni_test::RequireClose;
+using omni_test::RequireTokensEqual;
 
 constexpr int kTargetLayers = 2;
 constexpr int kDraftLayers = 1;
@@ -41,111 +50,12 @@ constexpr float kRmsNormEps = 1e-6f;
 constexpr float kRopeTheta = 10000.0f;
 constexpr float kMinLogitGap = 0.02f;
 
-void Require(bool condition, std::string_view message) {
-  if (!condition) {
-    throw std::runtime_error(std::string(message));
-  } else {
-  }
-}
-
-std::string FormatTokens(const std::vector<int> &tokens) {
-  std::ostringstream out;
-  out << "[";
-  for (size_t i = 0; i < tokens.size(); ++i) {
-    if (i > 0) {
-      out << ", ";
-    } else {
-    }
-    out << tokens[i];
-  }
-  out << "]";
-  return out.str();
-}
-
-void RequireTokensEqual(const std::vector<int> &actual,
-                        const std::vector<int> &expected,
-                        std::string_view label) {
-  if (actual != expected) {
-    throw std::runtime_error(std::string(label) + ": got tokens " +
-                             FormatTokens(actual) + ", expected " +
-                             FormatTokens(expected));
-  } else {
-  }
-}
-
-void RequireClose(const mx::array &actual, const mx::array &expected,
-                  float atol, std::string_view label) {
-  if (actual.shape() != expected.shape()) {
-    throw std::runtime_error(std::string(label) + ": shape mismatch");
-  } else {
-  }
-  const mx::array diff = mx::max(mx::abs(mx::subtract(actual, expected)));
-  mx::eval(diff);
-  const float max_diff = diff.item<float>();
-  if (!(max_diff <= atol)) {
-    throw std::runtime_error(std::string(label) + ": max abs diff " +
-                             std::to_string(max_diff) + " exceeds " +
-                             std::to_string(atol));
-  } else {
-  }
-}
-
-mx::array RandomMatrix(std::mt19937 &rng, const mx::Shape &shape, float scale) {
-  std::uniform_real_distribution<float> dist(-scale, scale);
-  size_t count = 1;
-  for (int dim : shape) {
-    count *= static_cast<size_t>(dim);
-  }
-  std::vector<float> values(count);
-  for (float &v : values) {
-    v = dist(rng);
-  }
-  return mx::array(values.data(), shape, mx::float32);
-}
-
-mx::array NormWeights(std::mt19937 &rng, int size) {
-  std::uniform_real_distribution<float> dist(0.8f, 1.2f);
-  std::vector<float> values(static_cast<size_t>(size));
-  for (float &v : values) {
-    v = dist(rng);
-  }
-  return mx::array(values.data(), {size}, mx::float32);
-}
-
 void AddQwen3Layers(omni_common::WeightMap &weights, std::mt19937 &rng,
                     int num_layers, float weight_scale) {
-  for (int layer = 0; layer < num_layers; ++layer) {
-    const std::string prefix = "layers." + std::to_string(layer);
-    weights.emplace(prefix + ".input_layernorm.weight",
-                    NormWeights(rng, kHiddenSize));
-    weights.emplace(prefix + ".post_attention_layernorm.weight",
-                    NormWeights(rng, kHiddenSize));
-    weights.emplace(
-        prefix + ".self_attn.q_proj.weight",
-        RandomMatrix(rng, {kHeads * kHeadDim, kHiddenSize}, weight_scale));
-    weights.emplace(
-        prefix + ".self_attn.k_proj.weight",
-        RandomMatrix(rng, {kKvHeads * kHeadDim, kHiddenSize}, weight_scale));
-    weights.emplace(
-        prefix + ".self_attn.v_proj.weight",
-        RandomMatrix(rng, {kKvHeads * kHeadDim, kHiddenSize}, weight_scale));
-    weights.emplace(
-        prefix + ".self_attn.o_proj.weight",
-        RandomMatrix(rng, {kHiddenSize, kHeads * kHeadDim}, weight_scale));
-    weights.emplace(prefix + ".self_attn.q_norm.weight",
-                    NormWeights(rng, kHeadDim));
-    weights.emplace(prefix + ".self_attn.k_norm.weight",
-                    NormWeights(rng, kHeadDim));
-    weights.emplace(
-        prefix + ".mlp.gate_proj.weight",
-        RandomMatrix(rng, {kIntermediateSize, kHiddenSize}, weight_scale));
-    weights.emplace(
-        prefix + ".mlp.up_proj.weight",
-        RandomMatrix(rng, {kIntermediateSize, kHiddenSize}, weight_scale));
-    weights.emplace(
-        prefix + ".mlp.down_proj.weight",
-        RandomMatrix(rng, {kHiddenSize, kIntermediateSize}, weight_scale));
-  }
+  omni_test::AddQwen3Layers(weights, rng, "",
+                            {num_layers, kHiddenSize, kIntermediateSize, kHeads,
+                             kKvHeads, kHeadDim, true},
+                            weight_scale);
 }
 
 omni_common::Qwen3DecoderConfig MakeDecoderConfig(int num_layers) {
@@ -180,6 +90,8 @@ omni_common::Checkpoint MakeRepeatingTargetCheckpoint(uint32_t seed,
   constexpr int kDominantChannel = 0;
   constexpr float kDominantEmbedding = 2.5f;
   constexpr float kDominantProjection = 8.0f;
+  constexpr int kRunnerUpCount = 16;
+  constexpr float kProjectionStep = 0.2f;
 
   std::mt19937 rng(seed);
   omni_common::WeightMap weights;
@@ -200,13 +112,11 @@ omni_common::Checkpoint MakeRepeatingTargetCheckpoint(uint32_t seed,
 
   std::vector<float> proj_vals(static_cast<size_t>(kVocabSize * kHiddenSize),
                                0.0f);
-  for (int t = 0; t < kVocabSize; ++t) {
-    for (int d = 0; d < kHiddenSize; ++d) {
-      proj_vals[static_cast<size_t>(t * kHiddenSize + d)] = dist(rng) * 0.1f;
-    }
+  for (int rank = 0; rank <= kRunnerUpCount; ++rank) {
+    const int token_id = (repeat_token + rank) % kVocabSize;
+    proj_vals[token_id * kHiddenSize + kDominantChannel] =
+        kDominantProjection - rank * kProjectionStep;
   }
-  proj_vals[static_cast<size_t>(repeat_token * kHiddenSize +
-                                kDominantChannel)] = kDominantProjection;
   weights.emplace(
       "output_projection.weight",
       mx::array(proj_vals.data(), {kVocabSize, kHiddenSize}, mx::float32));
@@ -229,36 +139,11 @@ struct TargetModel {
   omni_common::Qwen3Decoder decoder;
 };
 
-class TempDir {
-public:
-  explicit TempDir(std::string_view tag) {
-    static std::atomic<int> counter{0};
-    path_ = std::filesystem::temp_directory_path() /
-            ("sglang_omni_dflash_test_" + std::string(tag) + "_" +
-             std::to_string(counter.fetch_add(1)));
-    std::filesystem::remove_all(path_);
-    std::filesystem::create_directories(path_);
-  }
-
-  ~TempDir() {
-    std::error_code ec;
-    std::filesystem::remove_all(path_, ec);
-  }
-
-  TempDir(const TempDir &) = delete;
-  TempDir &operator=(const TempDir &) = delete;
-
-  const std::filesystem::path &path() const { return path_; }
-
-private:
-  std::filesystem::path path_;
-};
-
 omni_common::DFlashDraft MakeConstantDraft(
     const omni_common::Qwen3Decoder &target, int proposed_token_id,
     int block_size, uint32_t seed,
     omni_common::DraftPolicy policy = omni_common::DraftPolicy::kFixed) {
-  TempDir dir("draft");
+  omni_test::TempDir dir("sglang_omni_dflash_test", "draft");
   const nlohmann::json config = {
       {"block_size", block_size},
       {"mask_token_id", kMaskTokenId},
@@ -311,15 +196,68 @@ mx::array PromptEmbeddings(const omni_common::Qwen3Decoder &target,
   return embeddings;
 }
 
-void RequireLogitMargin(const mx::array &logits, int step,
-                        std::string_view label) {
+float ReferenceLogit(float logit, int token_id,
+                     const std::unordered_set<int> &generated_ids,
+                     float repetition_penalty) {
+  if (!generated_ids.contains(token_id)) {
+    return logit;
+  } else {
+    return logit < 0 ? logit * repetition_penalty : logit / repetition_penalty;
+  }
+}
+
+void TestVerifyRepetitionPenalty() {
+  std::vector<int> speculative_ids = {2, 1, 2, 3};
+  for (int i = 4; i < 128; ++i) {
+    speculative_ids.push_back(i % kVocabSize);
+  }
+  for (float penalty : {1.0f, 1.5f, 0.5f}) {
+    omni_common::RepetitionPenalty repetition_penalty(penalty, kVocabSize);
+    repetition_penalty.Record(mx::array({1, 4, 1}));
+    for (int count : {0, 4, 128}) {
+      const mx::Shape shape = {count + 1, kVocabSize};
+      std::vector<float> logits;
+      std::vector<float> expected;
+      std::unordered_set<int> generated_ids = {1, 4};
+      for (int row = 0; row <= count; ++row) {
+        if (row > 0) {
+          generated_ids.insert(speculative_ids[row - 1]);
+        } else {
+        }
+        for (int token_id = 0; token_id < kVocabSize; ++token_id) {
+          const float score = (row + token_id) % 7 - 3;
+          logits.push_back(score);
+          expected.push_back(
+              ReferenceLogit(score, token_id, generated_ids, penalty));
+        }
+      }
+      const mx::array actual = repetition_penalty.Apply(
+          mx::astype(mx::array(logits.data(), shape, mx::float32), mx::float16),
+          mx::array(speculative_ids.data(), {count}, mx::int32));
+      Require(actual.dtype() == (penalty == 1.0f ? mx::float16 : mx::float32),
+              "verification must promote logits only for active penalties");
+      RequireClose(
+          actual, mx::array(expected.data(), shape, mx::float32), 1e-6f,
+          "verification vs sequential penalties, count=" +
+              std::to_string(count) + " penalty=" + std::to_string(penalty));
+    }
+  }
+}
+
+int GreedyTokenWithMargin(const mx::array &logits, int step,
+                          std::string_view label,
+                          const std::unordered_set<int> &generated_ids,
+                          float repetition_penalty) {
   mx::eval(logits);
   const float *data = logits.data<float>();
   float top1 = -INFINITY;
   float top2 = -INFINITY;
+  int token_id = -1;
   for (int i = 0; i < logits.shape(0); ++i) {
-    const float v = data[i];
+    const float v =
+        ReferenceLogit(data[i], i, generated_ids, repetition_penalty);
     if (v > top1) {
+      token_id = i;
       top2 = top1;
       top1 = v;
     } else if (v > top2) {
@@ -334,20 +272,24 @@ void RequireLogitMargin(const mx::array &logits, int step,
         std::to_string(step) + " (top-1/top-2 logit gap " +
         std::to_string(gap) + " < " + std::to_string(kMinLogitGap) + ")");
   } else {
+    return token_id;
   }
 }
 
 std::vector<int> RunPlainDecode(const omni_common::Qwen3Decoder &target,
                                 const mx::array &embeddings, int max_new_tokens,
-                                std::string_view label) {
+                                std::string_view label,
+                                float repetition_penalty = 1.0f) {
   std::vector<omni_common::KVCache> margin_caches = target.NewCaches();
   mx::array step_hidden = target.Forward(embeddings, margin_caches);
   std::vector<int> margin_tokens;
+  std::unordered_set<int> generated_ids;
   margin_tokens.reserve(static_cast<size_t>(max_new_tokens));
   for (int step = 0; step < max_new_tokens; ++step) {
     const mx::array logits = target.LastLogits(step_hidden);
-    RequireLogitMargin(logits, step, label);
-    const int token_id = static_cast<int>(mx::argmax(logits).item<uint32_t>());
+    const int token_id = GreedyTokenWithMargin(
+        logits, step, label, generated_ids, repetition_penalty);
+    generated_ids.insert(token_id);
     margin_tokens.push_back(token_id);
     if (step + 1 < max_new_tokens) {
       const mx::array tok(&token_id, {1, 1}, mx::int32);
@@ -361,8 +303,10 @@ std::vector<int> RunPlainDecode(const omni_common::Qwen3Decoder &target,
   mx::array next_token = mx::argmax(target.LastLogits(hidden));
   std::vector<int> tokens;
   const std::atomic<bool> cancel{false};
+  omni_common::RepetitionPenalty penalty(repetition_penalty,
+                                         target.config().vocab_size);
   target.DecodePlain(
-      next_token, caches, 1.0f,
+      next_token, caches, penalty,
       [&](int token_id) {
         tokens.push_back(token_id);
         return static_cast<int>(tokens.size()) >= max_new_tokens;
@@ -460,14 +404,15 @@ int PickAbsentToken(const std::vector<int> &tokens) {
   throw std::runtime_error("no absent token id found");
 }
 
-void TestRejectedRounds() {
+std::vector<int> TestRejectedRounds(float repetition_penalty) {
   const TargetModel model(106);
   const std::vector<int> prompt_ids = {1, 4, 9, 12, 7};
   const mx::array embeddings = PromptEmbeddings(model.decoder, prompt_ids);
   constexpr int kMaxNewTokens = 11;
 
-  const std::vector<int> plain = RunPlainDecode(
-      model.decoder, embeddings, kMaxNewTokens, "rejected rounds");
+  const std::vector<int> plain =
+      RunPlainDecode(model.decoder, embeddings, kMaxNewTokens,
+                     "rejected rounds", repetition_penalty);
   const int never_id = PickAbsentToken(plain);
   const omni_common::DFlashDraft draft =
       MakeConstantDraft(model.decoder, never_id, kBlockSize, 201);
@@ -482,7 +427,7 @@ void TestRejectedRounds() {
         committed.push_back(token_id);
         return static_cast<int>(committed.size()) >= kMaxNewTokens;
       },
-      cancel, caches, draft_caches);
+      cancel, caches, draft_caches, repetition_penalty);
 
   RequireTokensEqual(committed, plain, "rejected rounds");
   Require(stats.accepted_token_count == 0,
@@ -504,14 +449,15 @@ void TestRejectedRounds() {
         internal_committed.push_back(token_id);
         return static_cast<int>(internal_committed.size()) >= kMaxNewTokens;
       },
-      cancel);
+      cancel, repetition_penalty);
   RequireTokensEqual(internal_committed, plain,
                      "rejected rounds (internal caches)");
   Require(internal_stats.verify_round_count == stats.verify_round_count &&
               internal_stats.proposed_token_count ==
                   stats.proposed_token_count &&
               internal_stats.accepted_token_count == stats.accepted_token_count,
-          "7-arg Decode must match 10-arg Decode statistics");
+          "both Decode overloads must report the same statistics");
+  return plain;
 }
 
 void TestAcceptedRounds() {
@@ -739,7 +685,8 @@ void TestPrefillAndPromptGuesses() {
           committed.push_back(token_id);
           return static_cast<int>(committed.size()) >= kMaxNewTokens;
         },
-        cancel, caches, draft_caches, &accepted_guesses, &verified_guesses);
+        cancel, caches, draft_caches, 1.0f, &accepted_guesses,
+        &verified_guesses);
     Require(accepted_guesses == 0 && verified_guesses == 3,
             "all-rejected prompt guesses must report 0 accepted of 3 verified");
     RequireTokensEqual(committed, plain, "prefill + all-rejected guesses");
@@ -765,7 +712,8 @@ void TestPrefillAndPromptGuesses() {
           committed.push_back(token_id);
           return static_cast<int>(committed.size()) >= kMaxNewTokens;
         },
-        cancel, caches, draft_caches, &accepted_guesses, &verified_guesses);
+        cancel, caches, draft_caches, 1.0f, &accepted_guesses,
+        &verified_guesses);
     Require(accepted_guesses == 2 &&
                 verified_guesses == static_cast<int>(guesses.size()),
             "partially-accepted prompt guesses must report 2 accepted");
@@ -792,7 +740,8 @@ void TestPrefillAndPromptGuesses() {
           committed.push_back(token_id);
           return committed.size() == 2;
         },
-        cancel, caches, draft_caches, &accepted_guesses, &verified_guesses);
+        cancel, caches, draft_caches, 1.0f, &accepted_guesses,
+        &verified_guesses);
     Require(accepted_guesses == 2 && verified_guesses == 4,
             "stop-on-guess must report 2 accepted of 4 verified");
     Require(stats.verify_round_count == 0,
@@ -816,7 +765,8 @@ void TestPrefillAndPromptGuesses() {
           committed.push_back(token_id);
           return static_cast<int>(committed.size()) >= kMaxNewTokens;
         },
-        cancel, caches, draft_caches, &accepted_guesses, &verified_guesses);
+        cancel, caches, draft_caches, 1.0f, &accepted_guesses,
+        &verified_guesses);
     Require(accepted_guesses == 3 && verified_guesses == 3,
             "all-accepted prompt guesses must report 3 accepted of 3 verified");
     Require(stats.verify_round_count > 0,
@@ -829,20 +779,120 @@ void TestPrefillAndPromptGuesses() {
   }
 }
 
-void TestAdaptiveProbeResumes() {
-  const TargetModel model(108);
+void TestPenalizedGuesses() {
+  constexpr int kRepeatToken = 5;
+  constexpr float kPenalty = 2.0f;
+  constexpr int kBudget = 20;
+  const TargetModel model(102, kRepeatToken);
+  const mx::array embeddings = PromptEmbeddings(model.decoder, {5, 6, 7});
+  const auto plain = RunPlainDecode(model.decoder, embeddings, kBudget,
+                                    "penalized guesses", kPenalty);
+  const auto unpenalized =
+      RunPlainDecode(model.decoder, embeddings, kBudget, "unpenalized guesses");
+  Require(plain != unpenalized && plain.front() == kRepeatToken &&
+              plain.back() == kRepeatToken,
+          "penalties must change the loop without counting prompt tokens");
+  const auto draft =
+      MakeConstantDraft(model.decoder, kRepeatToken, kBlockSize, 210);
+  const std::atomic<bool> cancel{false};
+  const auto check = [&](const std::vector<int> &guesses, int budget,
+                         int expected_accepted, const std::string &label) {
+    auto caches = model.decoder.NewCaches();
+    auto draft_caches = draft.NewCaches();
+    std::vector<int> committed;
+    int accepted = -1;
+    int verified = -1;
+    const auto stats = draft.Decode(
+        model.decoder, embeddings, guesses, budget, 0,
+        [&](int token_id) {
+          committed.push_back(token_id);
+          return static_cast<int>(committed.size()) == budget;
+        },
+        cancel, caches, draft_caches, kPenalty, &accepted, &verified);
+    Require(accepted == expected_accepted &&
+                verified == static_cast<int>(guesses.size()),
+            label + ": wrong prompt guess counts");
+    RequireTokensEqual(committed,
+                       std::vector<int>(plain.begin(), plain.begin() + budget),
+                       label);
+    VerifyCaches(
+        model.decoder, draft, embeddings, committed, caches, draft_caches,
+        embeddings.shape(1) + budget - (accepted == budget ? 0 : 1), label);
+    return stats;
+  };
+  Require(check({}, 1, 0, "penalized anchor").verify_round_count == 0,
+          "a one-token budget must stop at the anchor");
+  const auto single_row = check({}, 2, 0, "penalized single-row verify");
+  Require(single_row.verify_round_count == 1 &&
+              single_row.proposed_token_count == 0 &&
+              single_row.accepted_token_count == 0,
+          "a two-token budget must verify the anchor alone");
+  const auto drafted = check({}, kBudget, 0, "penalized draft");
+  Require(drafted.verify_round_count > 0 && drafted.proposed_token_count > 0 &&
+              drafted.accepted_token_count > 0,
+          "the penalized draft must propose and accept repeated tokens");
+  Require(
+      check(plain, kBudget, kBudget, "complete guesses").verify_round_count ==
+          0,
+      "matching guesses must finish in the prompt pass");
+  auto guesses = plain;
+  guesses[2] = plain[5];
+  const auto realigned =
+      check(guesses, kBudget, 2, "rejected then realigned guesses");
+  Require(
+      realigned.verify_round_count == 2,
+      "two draft rounds must realign guesses before the rejected token wins");
+}
+
+void TestPlainGuessHandoff() {
+  constexpr float kPenalty = 2.0f;
+  constexpr int kBudget = 6;
+  const TargetModel model(102, 5);
+  const mx::array prompt = PromptEmbeddings(model.decoder, {5, 6, 7});
+  const auto plain =
+      RunPlainDecode(model.decoder, prompt, kBudget, "guess handoff", kPenalty);
+  for (int accepted_count : {0, 2, 3}) {
+    std::vector<int> guesses(plain.begin(), plain.begin() + accepted_count);
+    if (accepted_count == 2) {
+      guesses.push_back(PickAbsentToken(plain));
+    } else {
+    }
+    const std::string label = "plain continuation after " +
+                              std::to_string(accepted_count) +
+                              " accepted guesses";
+    auto caches = model.decoder.NewCaches();
+    omni_common::RepetitionPenalty penalty(kPenalty, kVocabSize);
+    std::vector<int> committed;
+    const auto commit = [&](int token_id) {
+      committed.push_back(token_id);
+      return committed.size() == kBudget - 1;
+    };
+    auto prefill = model.decoder.PrefillWithGuesses(prompt, guesses, caches,
+                                                    penalty, commit);
+    Require(prefill.accepted_guess_count == accepted_count && !prefill.finished,
+            label + ": wrong accepted guess count");
+    Require(caches[0].offset() == prompt.shape(1) + accepted_count,
+            label + ": the caches must end after the accepted guesses");
+    const std::atomic<bool> cancel{false};
+    model.decoder.DecodePlain(prefill.next_token, caches, penalty, commit,
+                              cancel);
+    committed.push_back(static_cast<int>(prefill.next_token.item<uint32_t>()));
+    RequireTokensEqual(committed, plain, label);
+  }
+}
+
+void TestAdaptiveProbe(const TargetModel &model, float repetition_penalty,
+                       bool resume) {
   const std::vector<int> prompt_ids = {1, 4, 9, 12, 7};
   const mx::array embeddings = PromptEmbeddings(model.decoder, prompt_ids);
   constexpr int kMaxNewTokens = 20;
   constexpr int kPlainProbeTokenCount = 5;
-  // note (wilsonzheng0327): with no plain timing stored the backoff probes
-  // after its ninth round, and rejected rounds commit a token each, so the
-  // probe's tokens follow the first ten. Slow commits there make plain
-  // decoding measure slower than the draft, which then resumes.
-  constexpr size_t kTokensBeforeProbe = 10;
+  constexpr int kRejectedRoundsBeforeProbe = 9;
+  constexpr size_t kTokensBeforeProbe = 1 + kRejectedRoundsBeforeProbe;
 
-  const std::vector<int> plain = RunPlainDecode(
-      model.decoder, embeddings, kMaxNewTokens, "adaptive probe");
+  const std::vector<int> plain =
+      RunPlainDecode(model.decoder, embeddings, kMaxNewTokens, "adaptive probe",
+                     repetition_penalty);
   const omni_common::DFlashDraft draft =
       MakeConstantDraft(model.decoder, PickAbsentToken(plain), kBlockSize, 208,
                         omni_common::DraftPolicy::kAdaptive);
@@ -854,33 +904,212 @@ void TestAdaptiveProbeResumes() {
       model.decoder, embeddings, {}, kMaxNewTokens, 0,
       [&](int token_id) {
         committed.push_back(token_id);
-        if (committed.size() > kTokensBeforeProbe) {
+        const size_t count = committed.size();
+        const bool in_probe =
+            count > kTokensBeforeProbe &&
+            count <= kTokensBeforeProbe + kPlainProbeTokenCount;
+        if (resume ? in_probe : count <= kTokensBeforeProbe) {
           std::this_thread::sleep_for(std::chrono::milliseconds(50));
         } else {
         }
         return static_cast<int>(committed.size()) >= kMaxNewTokens;
       },
-      cancel, caches, draft_caches);
+      cancel, caches, draft_caches, repetition_penalty);
 
   RequireTokensEqual(committed, plain, "adaptive probe");
-  Require(stats.verify_round_count == kMaxNewTokens - 1 - kPlainProbeTokenCount,
-          "the draft must resume after the probe, one round per token");
-  VerifyCaches(model.decoder, draft, embeddings, committed, caches,
-               draft_caches,
-               static_cast<int>(prompt_ids.size()) + kMaxNewTokens - 1,
-               "adaptive probe");
+  if (resume) {
+    Require(stats.verify_round_count ==
+                kMaxNewTokens - 1 - kPlainProbeTokenCount,
+            "the draft must resume after the probe, one round per token");
+    VerifyCaches(model.decoder, draft, embeddings, committed, caches,
+                 draft_caches,
+                 static_cast<int>(prompt_ids.size()) + kMaxNewTokens - 1,
+                 "adaptive probe");
+  } else {
+    Require(stats.verify_round_count == kRejectedRoundsBeforeProbe &&
+                draft_caches.empty(),
+            "a slow draft must release its caches and stop verifying");
+    Require(caches[0].offset() == embeddings.shape(1) + kMaxNewTokens,
+            "plain fallback must cache every committed token");
+  }
+}
+
+// One sequence of a batched decode: its prompt, its token budget, and the
+// committed token count its commit stops at.
+struct BatchRowCase {
+  std::vector<int> prompt_ids;
+  int max_new_tokens;
+  int stop_token_count;
+};
+
+// Requires every layer of actual to hold the first positions of expected's, all
+// of them when is_whole.
+void RequireCachePrefix(const std::vector<omni_common::KVCache> &actual,
+                        const std::vector<omni_common::KVCache> &expected,
+                        bool is_whole, const std::string &label) {
+  Require(actual.size() == expected.size(), label + ": cache count differs");
+  for (size_t layer = 0; layer < actual.size(); ++layer) {
+    const std::string layer_label = label + " layer " + std::to_string(layer);
+    const int length = actual[layer].offset();
+    Require(is_whole ? length == expected[layer].offset()
+                     : length <= expected[layer].offset(),
+            layer_label + ": holds " + std::to_string(length) + " of " +
+                std::to_string(expected[layer].offset()) + " positions");
+    const auto first = [&](const mx::array &heads) {
+      return mx::slice(
+          heads, {0, 0, 0, 0},
+          {heads.shape(0), heads.shape(1), length, heads.shape(3)});
+    };
+    const auto [actual_keys, actual_values] = actual[layer].Filled();
+    const auto [expected_keys, expected_values] = expected[layer].Filled();
+    RequireClose(actual_keys, first(expected_keys), 1e-4f,
+                 layer_label + " keys");
+    RequireClose(actual_values, first(expected_values), 1e-4f,
+                 layer_label + " values");
+  }
+}
+
+// Each row of DecodeGreedyBatch commits the tokens, reports the statistics and
+// finishes with the target caches Decode leaves for the same sequence, and the
+// first positions of its draft caches, which then go.
+void RequireBatchMatchesSerial(const TargetModel &model,
+                               const omni_common::DFlashDraft &draft,
+                               const std::vector<BatchRowCase> &cases,
+                               std::string_view label) {
+  const std::atomic<bool> cancel{false};
+  std::vector<mx::array> embeddings;
+  std::vector<std::vector<int>> serial_tokens(cases.size());
+  std::vector<omni_common::DraftStatistics> serial_statistics;
+  std::vector<std::vector<omni_common::KVCache>> serial_caches;
+  std::vector<std::vector<omni_common::KVCache>> serial_draft_caches;
+  std::vector<omni_common::DraftSequence> sequences;
+  for (size_t i = 0; i < cases.size(); ++i) {
+    embeddings.push_back(PromptEmbeddings(model.decoder, cases[i].prompt_ids));
+    auto caches = model.decoder.NewCaches();
+    auto draft_caches = draft.NewCaches();
+    serial_statistics.push_back(draft.Decode(
+        model.decoder, embeddings[i], {}, cases[i].max_new_tokens, 0,
+        [&](int token_id) {
+          serial_tokens[i].push_back(token_id);
+          return static_cast<int>(serial_tokens[i].size()) >=
+                 cases[i].stop_token_count;
+        },
+        cancel, caches, draft_caches));
+    VerifyCaches(model.decoder, draft, embeddings[i], serial_tokens[i], caches,
+                 draft_caches, caches[0].offset(),
+                 std::string(label) + " serial row " + std::to_string(i));
+    serial_caches.push_back(std::move(caches));
+    serial_draft_caches.push_back(std::move(draft_caches));
+
+    auto batch_caches = model.decoder.NewCaches();
+    auto batch_draft_caches = draft.NewCaches();
+    const mx::array first_token =
+        mx::argmax(model.decoder.LastLogits(draft.Prefill(
+            model.decoder, embeddings[i], batch_caches, batch_draft_caches)));
+    sequences.push_back(
+        {{std::move(batch_caches), embeddings[i].shape(1), first_token},
+         std::move(batch_draft_caches),
+         cases[i].max_new_tokens});
+  }
+
+  std::vector<std::vector<int>> batch_tokens(cases.size());
+  std::vector<std::optional<omni_common::DraftStatistics>> batch_statistics(
+      cases.size());
+  draft.DecodeGreedyBatch(
+      model.decoder, sequences,
+      [&](size_t i, int token_id) {
+        Require(!batch_statistics[i].has_value(),
+                std::string(label) + ": a finished row took another token");
+        batch_tokens[i].push_back(token_id);
+        return static_cast<int>(batch_tokens[i].size()) >=
+               cases[i].stop_token_count;
+      },
+      [&](size_t i, const omni_common::DraftStatistics &statistics) {
+        const std::string row_label =
+            std::string(label) + " row " + std::to_string(i);
+        Require(!batch_statistics[i].has_value(),
+                row_label + ": finished twice");
+        batch_statistics[i] = statistics;
+        RequireCachePrefix(sequences[i].target.caches, serial_caches[i], true,
+                           row_label + " target");
+        RequireCachePrefix(sequences[i].draft_caches, serial_draft_caches[i],
+                           false, row_label + " draft");
+      });
+
+  for (size_t i = 0; i < cases.size(); ++i) {
+    const std::string row_label =
+        std::string(label) + " row " + std::to_string(i);
+    Require(batch_statistics[i].has_value(), row_label + ": never finished");
+    RequireTokensEqual(batch_tokens[i], serial_tokens[i], row_label);
+    Require(batch_statistics[i]->verify_round_count ==
+                    serial_statistics[i].verify_round_count &&
+                batch_statistics[i]->proposed_token_count ==
+                    serial_statistics[i].proposed_token_count &&
+                batch_statistics[i]->accepted_token_count ==
+                    serial_statistics[i].accepted_token_count,
+            row_label + ": statistics differ from Decode's");
+    Require(sequences[i].target.caches.empty() &&
+                sequences[i].draft_caches.empty(),
+            row_label + ": caches kept after the row finished");
+  }
+}
+
+void TestBatchedRows() {
+  {
+    const TargetModel model(106);
+    const std::vector<BatchRowCase> cases = {
+        {{1, 4, 9, 12, 7}, 11, 11},
+        {{3, 8, 14, 2, 19, 5, 11}, 6, 6},
+        {{2, 6}, 9, 4},
+    };
+    std::vector<int> plain_tokens;
+    for (const BatchRowCase &row_case : cases) {
+      const std::vector<int> plain = RunPlainDecode(
+          model.decoder, PromptEmbeddings(model.decoder, row_case.prompt_ids),
+          row_case.max_new_tokens, "batched rejected rounds");
+      plain_tokens.insert(plain_tokens.end(), plain.begin(), plain.end());
+    }
+    const omni_common::DFlashDraft draft = MakeConstantDraft(
+        model.decoder, PickAbsentToken(plain_tokens), kBlockSize, 208);
+    RequireBatchMatchesSerial(model, draft, cases, "batched rejected rounds");
+  }
+  {
+    constexpr int kRepeatToken = 5;
+    const TargetModel model(102, kRepeatToken);
+    const omni_common::DFlashDraft draft =
+        MakeConstantDraft(model.decoder, kRepeatToken, kBlockSize, 209);
+    // The last row's budget leaves its one round the anchor alone.
+    RequireBatchMatchesSerial(model, draft,
+                              {
+                                  {{2, 6, 11, 15, 3}, 11, 11},
+                                  {{4, 7, 1}, 16, 3},
+                                  {{9, 1, 13, 5, 2, 8}, 2, 2},
+                              },
+                              "batched accepted rounds");
+  }
 }
 
 } // namespace
 
 int main() {
   try {
-    TestRejectedRounds();
+    TestVerifyRepetitionPenalty();
+    const std::vector<int> baseline_rejected = TestRejectedRounds(1.0f);
+    for (float penalty : {1.1f, 0.5f}) {
+      Require(TestRejectedRounds(penalty) != baseline_rejected,
+              "rejected-round penalty fixture must alter greedy tokens");
+    }
     TestAcceptedRounds();
     TestChunkedPrefill();
     TestStopTokens();
     TestPrefillAndPromptGuesses();
-    TestAdaptiveProbeResumes();
+    TestPenalizedGuesses();
+    TestPlainGuessHandoff();
+    for (bool resume : {true, false}) {
+      TestAdaptiveProbe(TargetModel(108), 1.0f, resume);
+      TestAdaptiveProbe(TargetModel(102, 5), 2.0f, resume);
+    }
+    TestBatchedRows();
   } catch (const std::exception &error) {
     std::cerr << "dflash_draft_test failed: " << error.what() << "\n";
     return 1;

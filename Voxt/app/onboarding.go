@@ -117,6 +117,9 @@ func (a *app) openOnboarding() {
 	a.ob.found = nil
 	a.ob.legacyAvailable = legacyLibrary() != ""
 	a.recheckPermissions()
+	if a.ob.step == obPermissions {
+		a.watchAccessibility()
+	}
 	if a.ob.step == obModels {
 		a.obSurvey() // onboarding_models.go
 	}
@@ -241,6 +244,7 @@ func (a *app) obGo(step int) {
 		a.ob.legacyAvailable = legacyLibrary() != ""
 	case obPermissions:
 		a.recheckPermissions()
+		a.watchAccessibility()
 	case obModels:
 		a.obSurvey() // onboarding_models.go
 	}
@@ -369,11 +373,6 @@ func (a *app) copyOnboardingResult(text string) {
 		_ = mygo.Clipboard.Write(transfer.TextData(text))
 	}
 	a.toast(i18n.T("Copied"))
-}
-
-func (a *app) onboardingOpenPrivacy(url string) {
-	a.perms.systemAudioOpened = url == privacyAudioCapture
-	openExternal(url)
 }
 
 func (a *app) completeOnboardingLegacyTodo(kind, id string) {

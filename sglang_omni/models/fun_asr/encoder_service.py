@@ -124,6 +124,9 @@ class FunASRPreLMEncoderService(
             max_size=cache_max_entries,
             max_bytes=cache_max_bytes,
             cache_device="cpu",
+            name="pre_lm_audio_embeddings",
+            counter_source=self.stats,
+            can_clear=self.can_clear_cache,
         )
         self.cache_enabled = cache_max_entries != 0 and cache_max_bytes != 0
         self.namespace = cache_namespace
@@ -240,11 +243,17 @@ class FunASRPreLMEncoderService(
             raise
         finally:
             if leader:
-                with self.lock:
-                    if self.inflight.get(key) is future:
-                        del self.inflight[key]
-                    else:
-                        pass
+                # note (shichangs): A caller timeout does not stop the encoder worker.
+                def clear_inflight(
+                    completed: concurrent.futures.Future[torch.Tensor],
+                ) -> None:
+                    with self.lock:
+                        if self.inflight.get(key) is completed:
+                            self.inflight.pop(key)
+                        else:
+                            pass
+
+                future.add_done_callback(clear_inflight)
             else:
                 pass
         if leader:

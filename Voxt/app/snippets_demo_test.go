@@ -16,7 +16,7 @@ func TestSnippetsDemoActionControls(t *testing.T) {
 		check   func(*testing.T, *meetingDemoHost)
 	}{
 		{name: "retry", fixture: "en/snippets-error", steps: historySteps("Try again"), want: []string{"loadSnippets"}},
-		{name: "import", fixture: "en/snippets-normal", steps: historySteps("Import snippets", "Choose a .json file"), want: []string{"importSnippets"}},
+		{name: "import", fixture: "en/snippets-normal", steps: append([]historyDemoStep{{label: "More actions"}, {label: "Import from a file…", menu: true}}, historySteps("Choose a .json file")...), want: []string{"importSnippets"}},
 		{name: "import format", fixture: "en/snippets-import", steps: historySteps("File format"), check: func(t *testing.T, host *meetingDemoHost) {
 			if !host.snipUI.importExample {
 				t.Fatalf("format folded %+v", host.snipUI)
@@ -27,17 +27,13 @@ func TestSnippetsDemoActionControls(t *testing.T) {
 				t.Fatalf("dialog %+v", host.snipUI)
 			}
 		}},
-		{name: "add", fixture: "en/snippets-normal", steps: historySteps("Add snippet"), check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "add", fixture: "en/snippets-normal", steps: historySteps("Add a snippet"), check: func(t *testing.T, host *meetingDemoHost) {
 			if !host.snipUI.editOpen || host.snipUI.edit.id != "" {
 				t.Fatalf("dialog %+v", host.snipUI)
 			}
 		}},
-		{name: "example", fixture: "en/snippets-empty", steps: historySteps("my work email"), check: func(t *testing.T, host *meetingDemoHost) {
-			if host.snipUI.edit.trigger != "my work email" {
-				t.Fatalf("dialog %+v", host.snipUI)
-			}
-		}},
-		{name: "open row", fixture: "en/snippets-normal", steps: historySteps("my email → name@example.com"), check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "example", fixture: "en/snippets-empty", steps: historySteps("Add “my work email”: name@company.com"), want: []string{`saveSnippet "" "my work email" "name@company.com"`}},
+		{name: "open row", fixture: "en/snippets-normal", steps: historySteps("“my email” name@example.com"), check: func(t *testing.T, host *meetingDemoHost) {
 			if host.snipUI.edit.id != "s-email" {
 				t.Fatalf("dialog %+v", host.snipUI)
 			}
@@ -58,7 +54,11 @@ func TestSnippetsDemoActionControls(t *testing.T) {
 			selectMeetingDemoFixture(t, host, test.fixture)
 			tester := newMeetingDemoTester(t, host)
 			for _, step := range test.steps {
-				if err := tester.ClickControl(step.label); err != nil {
+				act := tester.ClickControl
+				if step.menu {
+					act = func(label string) error { return tester.ChooseMenuItem(label) }
+				}
+				if err := act(step.label); err != nil {
 					t.Fatalf("%s: %v (controls %q)", step.label, err, tester.AccessLabels())
 				}
 				frames(tester)
@@ -114,7 +114,7 @@ func snippetsDemoSentinel(state meetingFixtureState) string {
 	case snippets.Error != "":
 		return snippets.Error
 	case !snippets.Ready:
-		return i18n.T("Say a trigger and Voxt types the text you saved, as it is.")
+		return i18n.T("Say a trigger, and Voxt types the text you saved")
 	case snippets.Total == 0:
 		return i18n.T("No snippets yet")
 	case len(snippets.Rows) == 0:
