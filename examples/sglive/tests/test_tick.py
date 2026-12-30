@@ -591,7 +591,8 @@ def test_a_declined_action_ends_the_task(action: str) -> None:
         replies = [f"<ANSWER>{action}</ANSWER>"] * 5
         async with session(replies, label="Send") as (gateway, client, page):
             page.frames = [page]
-            page.evaluate_handle.return_value = AsyncMock(spec=ElementHandle)
+            page.evaluate_handle.return_value = focused = AsyncMock(spec=ElementHandle)
+            focused.evaluate_handle.return_value.evaluate.return_value = ["Send", False]
             gateway.start_text("Say hello", 0.0)
             await finished(gateway)
         assert client.of("error") == []

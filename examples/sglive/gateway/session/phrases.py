@@ -25,6 +25,7 @@ def in_simplified(text: str) -> str:
 
 OWN_NAME = r"(?:s\.?[ \t]*g\.?[ \t]*live(?![a-z0-9_])|小助手)"
 OWN_NAMES = "SGLive or 小助手"
+CALLED_FIRST = re.compile(rf"^\s*{OWN_NAME}[\s,，:：!！、.。]*", re.IGNORECASE)
 # 急停, 停下来 and "stop it|now" stop like the other words, only as the whole last sentence: "不要停下来，继续玩", "让音乐停下来"
 # and "Don't stop now" are no stop here.
 STOP_WORDS = re.compile(
@@ -39,7 +40,7 @@ STOP_SENTENCE = re.compile(
     r"(?:[\s,，]+please)?|halt|停|停下|停止"
     r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下)"
     r"|(?:你们|大家|两个人?|俩人?)*(?:全部?|都|快|紧?急|赶紧|赶快|马上|立刻|立即|先)*(?:停|停下来?|停住|停止|停手|停一下)[吧啊呀]?"
-    r"|住手|(?:别|不要)[点按]了)",
+    r"|住手|(?:别|不要)[点按发]了)",
     re.IGNORECASE,
 )
 # Note (Jiaxin Deng): ASR can return "停" and "停一下" as "听" and "听一下". Only the whole utterance counts, because
@@ -154,6 +155,10 @@ def split_last_sentence(text: str) -> tuple[str, str]:
     ]
     cut = starts[-1] if starts else 0
     return text[:cut].strip(), text[cut:].strip()
+
+
+def names_sglive(text: str) -> bool:
+    return bool(re.search(OWN_NAME, in_simplified(text), re.IGNORECASE))
 
 
 def is_stop(text: str) -> bool:

@@ -32,6 +32,7 @@ from gateway.session.options import (
 )
 from gateway.session.phrases import is_stop, norm, only_vocabulary
 from gateway.session.progress import CurrentProgress, TaskProgress
+from gateway.session.speaker import Speakers
 from playwright.async_api import Error as PlaywrightError
 
 MIC_RATE = 16000
@@ -148,6 +149,8 @@ class Heard:
     is_talk: bool = False
     # Its words were not read or judged, so nobody knows whether they were a stop.
     is_lost: bool = False
+    # Someone who did not ask for the task said it, so nothing in it counts.
+    is_other_voice: bool = False
 
     @property
     def has_early_stop(self) -> bool:
@@ -173,6 +176,7 @@ class Speech:
     input_generation: int
     conversation_generation: int
     paused_change: bool
+    speakers: Speakers
 
     def notify_speech_change(self) -> None:
         self.speech_event.set()
@@ -454,7 +458,8 @@ class Speech:
         return [
             part
             for part, since in self.doubted
-            if part.is_lost or self.awaits_verdict(part) or due - since < DOUBT_S
+            if not part.is_other_voice
+            and (part.is_lost or self.awaits_verdict(part) or due - since < DOUBT_S)
         ]
 
     def hears_words(self, check: SpeechCheck) -> bool:

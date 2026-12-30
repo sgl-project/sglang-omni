@@ -41,6 +41,7 @@ from gateway.session.phrases import is_stop
 from gateway.session.progress import TaskProgress
 from gateway.session.questions import Questions
 from gateway.session.routing import Routing, WaitingRequest
+from gateway.session.speaker import Speakers
 from gateway.session.speech import (
     LISTEN_PREFILL,
     NOISE_WINDOW_CHUNKS,
@@ -353,6 +354,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.listen_ahead = ListenAhead(self) if ahead else None
         self.partials = AsrPartials(self, self.listen_ahead) if ahead else None
         self.first_words = FirstWords(self)
+        self.speakers = Speakers()
 
     def build_tts(self) -> SpeechSynthesizer | None:
         if not TTS_BASE_URL:
@@ -426,6 +428,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.other_memories.clear()
         self.conversation = None
         self.talk_before = None
+        self.speakers.forget()
 
     def record_tts_interruption(self, interrupted: InterruptedSpeech) -> None:
         self.memory.record(

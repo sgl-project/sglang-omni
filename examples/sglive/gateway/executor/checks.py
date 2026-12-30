@@ -133,6 +133,14 @@ BAR_VISITS = 400
 SUBMIT_VERB = re.compile(r"\W*(?:submit\b|(?:立即|确认|確認)?(?:提交|送出))", re.I)
 
 
+def confirmation_title(label: str) -> str:
+    title = " ".join(label.split())
+    if len(title) > 60:
+        return (title[:60].rsplit(" ", 1)[0] if " " in title[:60] else title[:59]) + "…"
+    else:
+        return title
+
+
 def is_bar_field(field: object | None, read: Callable[[object, str], object]) -> bool:
     """Whether a macOS text field is a search field, or the address bar of a browser: in a toolbar, outside the page,
     in a window that shows a page. read(element, name) reads an attribute, None when it cannot.
@@ -463,12 +471,11 @@ class PageChecks:
             # A page in the middle of a navigation cannot be read; asking is the safe answer.
             return True
         if label.strip():
-            title = " ".join(label.split())
-            if len(title) > 60:
-                title = (
-                    title[:60].rsplit(" ", 1)[0] if " " in title[:60] else title[:59]
-                ) + "…"
-            action["target"] = title
+            action["target"] = (
+                label if activates and not DESKTOP else confirmation_title(label)
+            )
+        else:
+            pass
         if disabled:
             # Note (Jiaxin Deng): pressing a disabled Send does nothing, so it must not count as sent; a pixel check
             # cannot tell, as a real send that only adds one line of text looked unchanged and was sent again.
@@ -841,6 +848,13 @@ class PageChecks:
             or await self.is_risky(action, focus)
             or risky_hit is not None
         )
+        # note (shichangs): A price can change beyond the end of the displayed title.
+        focused_key = not DESKTOP and presses_focused(action)
+        key_label = action.get("target", "") if focused_key else ""
+        if key_label:
+            action["target"] = confirmation_title(key_label)
+        else:
+            pass
         # A dictated newline bypasses the model. It is not a request to submit the focused form.
         if dictating and presses_enter(action):
             label = hit[1] if hit else str(action.get("target") or "")
@@ -956,21 +970,31 @@ class PageChecks:
                 )
             )
             self.handles.append(pressed)
-        elif sensitive and STYLE == "tick" and presses_enter(action):
-            # Enter can submit a different button while the same field keeps focus.
+        elif sensitive and focused_key:
+            # note (shichangs): Space follows focus, but Enter can also submit a different button while the field keeps focus.
             element = await self.innermost()
             if element is None:
                 raise PlaywrightError("The confirmation target changed")
             pressed = await self.answered(
                 element.evaluate_handle(
                     f"e=>{{{PRESS_TARGET_JS}"
-                    "const read=()=>{const {target:b,form}=pressTarget(e,true);"
-                    "return [form,b,t(b),b?.matches(':disabled')]};"
-                    "const first=read();return ()=>{const now=read();"
-                    "return e.matches(':focus')&&first.every((v,i)=>v===now[i])}}"
+                    f"const read=()=>{{const {{target:b,form}}=pressTarget(e,{json.dumps(presses_enter(action))});"
+                    "return [form,b,t(b),!!b&&b.matches(':disabled')]};"
+                    "const first=read();const same=()=>{const now=read();"
+                    "return e.matches(':focus')&&first.every((v,i)=>v===now[i])};"
+                    "same.target=first.slice(2);return same}"
                 )
             )
             self.handles.append(pressed)
+            captured_label, captured_disabled = await self.answered(
+                pressed.evaluate("same=>same.target")
+            )
+            if captured_label != key_label or captured_disabled != bool(
+                action.get("disabled")
+            ):
+                raise PlaywrightError("The confirmation target changed")
+            else:
+                pass
         else:
             pressed = None
         if sensitive:
@@ -988,7 +1012,9 @@ class PageChecks:
             if not (checkout or again or switch or risky_hit or back):
                 approves_all, self.approves_all = self.approves_all, True
                 try:
-                    if not await self.is_risky(action, focus):
+                    if not await self.is_risky(
+                        action.copy() if focused_key else action, focus
+                    ):
                         # --approve-all would drop this question.
                         prompt = {**prompt, "extra": True}
                     else:

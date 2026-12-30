@@ -195,6 +195,7 @@ class Questions:
             monitor.client_process_id = self.client_process_id
         try:
             text = question.strip()
+            asked_at = time.monotonic()
             self.memory.record(EventKind.QUESTION, text)
             await self.broadcast(
                 {
@@ -204,7 +205,11 @@ class Questions:
                     "id": question_id,
                 }
             )
-            return await pending
+            answer = await pending
+            # The task stood still while it waited, so the time that doubted words hold a send starts now.
+            for part in [part for part, since in self.doubted if since >= asked_at]:
+                self.doubt(part)
+            return answer
         finally:
             if self.pending_question is pending:
                 self.pending_question = None

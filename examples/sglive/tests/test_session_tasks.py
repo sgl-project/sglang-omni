@@ -879,6 +879,45 @@ def script_shortcut(monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str) 
         script_models(monkeypatch, reply)
 
 
+@pytest.mark.parametrize(
+    "fast,shortcut,focus,change",
+    [
+        (True, "Space", "#pay", "other.focus()"),
+        (False, "Enter", "#pay", "pay.textContent = 'Pay $2000'"),
+        (True, "Enter", "input", "pay.replaceWith(pay.cloneNode(true))"),
+    ],
+)
+def test_a_confirmed_key_cannot_activate_a_different_payment(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str, focus: str, change: str
+) -> None:
+    """Approving a payment let the key reach another button or pay a different amount."""
+    script_shortcut(monkeypatch, fast, shortcut)
+
+    async def run() -> None:
+        content = """
+        <form onsubmit="return false"><input><button id=pay>Pay $20</button></form>
+        <button id=other>Delete account</button>
+        <script>window.presses=[];document.onclick=e=>presses.push(e.target.textContent)</script>"""
+        async with session(content, answers=[True]) as (gateway, client, page):
+            await page.focus(focus)
+            send = client.send_text
+
+            async def change_before_approval(text: str) -> None:
+                if json.loads(text)["type"] == "confirm_request":
+                    await page.evaluate(change)
+                else:
+                    pass
+                await send(text)
+
+            monkeypatch.setattr(client, "send_text", change_before_approval)
+            await ask(gateway, f"Press {shortcut}")
+            assert client.of("confirm_request")[0]["action"]["target"] == "Pay $20"
+            assert await page.evaluate("presses") == []
+            assert not gateway.executor.handles
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
 @pytest.mark.parametrize(
     ("shortcut", "selection"),
