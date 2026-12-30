@@ -151,7 +151,7 @@ class LiveRunner(ModelRunner):
                     scores[i],
                     self.adapter.control_mask[: scores.shape[1]],
                     generated,
-                    call.spoken_ids,
+                    call.recent_words,
                     bool(call.tags.depth),
                     call.penalty,
                 )

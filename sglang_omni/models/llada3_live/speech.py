@@ -67,8 +67,8 @@ class Reply:
     drained: bool = False
     speech_error: str | None = None
 
-    def stream(self) -> Iterator[str]:
-        normalizer = SpeechTextNormalizer()
+    def stream(self, language: str = "chinese") -> Iterator[str]:
+        normalizer = SpeechTextNormalizer(chinese=language == "chinese")
         timeout = None
         while not self.stopped.is_set():
             try:
@@ -115,7 +115,9 @@ class SpeechSession:
             else:
                 offset = 0
             for seq, frame in enumerate(
-                self.synthesize(reply.stream(), language=language, instruct=instruct)
+                self.synthesize(
+                    reply.stream(language), language=language, instruct=instruct
+                )
             ):
                 # note (SolarisAdams): Bound production without blocking append. DeliveryPacer handles actual playback.
                 if not seq:
@@ -191,9 +193,18 @@ class SpeechSession:
         else:
             pass
 
-    def interrupt(self, mute: bool = False, closing: bool = False) -> None:
+    def interrupt(
+        self, mute: bool = False, closing: bool = False, turn: int | None = None
+    ) -> None:
         with self.lock:
-            self.muted = mute and (self.muted or self.current is not None)
+            # note (SolarisAdams): Stop all queued speech once. A duplicate stop for an old turn must not mute a new answer.
+            if turn is not None and turn not in self.replies:
+                return
+            else:
+                self.muted = mute and (self.muted or self.current is not None)
+            self.attributes.clear()
+            self.current = None
+            self.delegation = None
             for reply in self.replies.values():
                 reply.stopped.set()
                 if not reply.fragments.full():
@@ -205,9 +216,6 @@ class SpeechSession:
                 else:
                     pass
             self.replies.clear()
-            self.attributes.clear()
-            self.current = None
-            self.delegation = None
         if closing:
             self.worker.shutdown(wait=True, cancel_futures=True)
         else:
@@ -218,6 +226,7 @@ class SpeechSession:
     ) -> None:
         state = decision["state"]
         end = decision["turn_eos"]
+        tasks = decision["delegations"]
         if voiced:
             self.last_voice = sequence
         else:
@@ -230,10 +239,14 @@ class SpeechSession:
             return
         elif self.muted:
             self.muted = not end and state in ("response", "backchannel")
-            return
+            if not tasks:
+                return
+            else:
+                # note (SolarisAdams): A completed call needs its own response after the spoken response has been cancelled.
+                text = ""
+                end = True
         else:
             text = decision["text"] if state in ("response", "backchannel") else ""
-        tasks = decision["delegations"]
         if self.current is None and (text or tasks):
             if (
                 text
@@ -241,10 +254,12 @@ class SpeechSession:
                 and self.delegation is None
                 and state == "response"
             ):
+                # note (SolarisAdams): Style tags can precede the first word of the replacement by a full audio block.
+                attributes = self.attributes.copy()
                 self.interrupt()
+                self.attributes = attributes
             else:
                 pass
-            self.delegation = None
             self.count += 1
             self.current = Reply(self.count)
             self.replies[self.count] = self.current
@@ -252,7 +267,12 @@ class SpeechSession:
         else:
             pass
         reply = self.current
-        self.attributes.extend(decision["attributes"])
+        if state in ("response", "backchannel") and (
+            reply is None or not reply.started
+        ):
+            self.attributes.extend(decision["attributes"])
+        else:
+            pass
         if reply and text and not reply.delegated and not reply.drained:
             self.emit(
                 TimedChunk(
@@ -370,7 +390,7 @@ class SpeechHooks(SessionHooks):
         session = self.sessions[session_identity]
         kind = control_type(event)
         if kind == INTERRUPT:
-            session.interrupt(mute=True)
+            session.interrupt(mute=True, turn=event.turn)
         elif kind == TURN_DONE:
             with session.lock:
                 session.replies.pop(event.turn, None)

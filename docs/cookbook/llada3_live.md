@@ -37,7 +37,7 @@ The server warms up the prompt and audio paths before reporting readiness. Check
 1. Connect to `ws://127.0.0.1:8080/v1/realtime`. After `session.created`, send a session update and wait for `session.updated`. Set `session.instructions` to replace the entire checkpoint prompt. For a custom persona, retain the default duplex and task instructions and append your changes. A task-only prompt can make the model speak before the user finishes or even during initial silence.
 2. Send little-endian mono PCM16 at 16 kHz. Each 400 ms unit contains 6,400 samples or 12,800 bytes. Send silence during pauses so that the model can continue deciding when to answer. Set `sglang.seq` to consecutive integers starting at zero.
 3. Consume text and `response.output_audio.delta` concurrently with microphone input. Decode the audio as mono PCM16 at 24 kHz. Track `sglang.unit.done` for input progress. The server paces playback with `max_output_lead_ms`, which defaults to 400 ms.
-4. Send `response.cancel` for a manual interruption. Clear buffered audio on cancellation. The model can also yield to the user while it is speaking.
+4. Send `response.cancel` for a manual interruption. Immediately clear buffered playback and ignore in-flight audio for the cancelled response while awaiting `response.done`. Keep consuming tool calls and subsequent responses. The model can also yield to the user while it is speaking.
 
 ```json
 {"type":"session.update","event_id":"setup","session":{"output_modalities":["text","audio"],"audio":{"input":{"format":{"type":"audio/pcm","rate":16000}}}}}
@@ -67,7 +67,9 @@ Set sampling parameters in the opening session update. The default temperature i
 
 ## Return a background task result
 
-A complete delegation produces a `response.function_call_arguments.done` event for `start_task`. Parse its `arguments` JSON string to read `content`. Keep streaming audio while the application handles the task. Validate any requested action in your application. The server never runs generated commands. The spoken acknowledgement can drain independently of the task. A manual stop suppresses unfinished requests in that reply. Cancelling a dispatched job remains the client's responsibility.
+A complete delegation produces a `response.function_call_arguments.done` event for `start_task`. Parse its `arguments` JSON string to read `content`. Keep streaming audio while the application handles the task. Validate any requested action in your application. The server never runs generated commands. The spoken acknowledgement can drain independently of the task.
+
+`response.cancel` stops the current speech and discards speech already queued for playback. The Thinker continues processing audio. Results received after the stop can start a new spoken response. A task can arrive on that response before the cancellation is acknowledged. A delegation that finishes after the acknowledgement arrives in a separate response without speech. The client decides whether to run the task and handles cancellation of any dispatched job.
 
 Return one plain-text summary per call using the exact `call_id` you received. Empty results, unknown or already answered IDs and results longer than 2,048 characters are rejected. The server inserts each accepted result after the audio in a subsequent block, in arrival order. Continue sending live input or silence so the Thinker can respond.
 

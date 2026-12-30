@@ -401,14 +401,8 @@ class DuplexProtocol:
             scores.index_fill_(0, winner, 0)
             return
         elif penalty != 1:
-            recent = (
-                set(
-                    (spoken[-REPETITION_WINDOW:] + list(generated[1:]))[
-                        -REPETITION_WINDOW:
-                    ]
-                )
-                - self.special
-            )
+            prefix = [token for token in generated[1:] if token not in self.special]
+            recent = set((spoken[-REPETITION_WINDOW:] + prefix)[-REPETITION_WINDOW:])
             indices = torch.tensor(list(recent), device=scores.device, dtype=torch.long)
             values = scores.index_select(0, indices)
             scores.index_copy_(

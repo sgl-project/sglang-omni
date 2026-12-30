@@ -75,14 +75,22 @@ def test_shared_checkpoint_and_native_ports(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_bridge_uses_native_cancel() -> None:
+async def test_cancel_preserves_the_in_flight_audio_append() -> None:
+    """Preempting the Thinker dropped the pending unit and wedged the session."""
     client = AsyncMock()
     session = LiveSession(client)
     session.session_identity = SessionIdentity("call")
     await session.cancel()
-    args = client.control_session.await_args
-    assert control_type(args.args[1]) == INTERRUPT
-    assert args.kwargs["should_preempt"]
+    client.control_session.assert_not_awaited()
+    session.start_response(7)
+    await session.cancel()
+    client.control_session.assert_awaited_once_with(
+        session.session_identity,
+        TimedChunk(
+            CONTROL, 0, 0, 0, {"type": INTERRUPT}, format=SESSION_CONTROL, turn=7
+        ),
+        stages=["talker"],
+    )
 
 
 class InputStep(Protocol):
@@ -209,6 +217,28 @@ def test_interrupt_stops_waiting_reader_and_discards_old_turn(
         events.get(timeout=0.03)
 
 
+@pytest.mark.parametrize(
+    "text,spoken",
+    [
+        ("完成了🎉🎉", "完成了"),
+        ("Done 🎉", "Done 🎉"),
+        ("10086", "10086"),
+        ("ID 12345678", "ID 12345678"),
+    ],
+)
+def test_normalization_only_changes_chinese_speech(
+    call: Call, text: str, spoken: str
+) -> None:
+    """Trailing emoji produced an extra vocalization after a Chinese answer."""
+    step, events, played, _, _ = call
+    step(text, end=True)
+    assert control_type(events.get(timeout=2)) == TURN_STARTED
+    assert events.get(timeout=2).payload == {"text": text}
+    assert events.get(timeout=2).format == PCM16
+    assert control_type(events.get(timeout=2)) == TURN_DONE
+    assert played == [(spoken, "")]
+
+
 def test_mixed_length_cache_rows() -> None:
     def row(n: int) -> dict[str, torch.Tensor]:
         x = torch.full((1, 1, n, 1), float(n))
@@ -235,7 +265,14 @@ def test_mixed_length_cache_rows() -> None:
         ("比例是1/", "3。", "比例是三分之一。"),
         ("共1000", "00001次", "共一亿零一次"),
         ("编号00", "103", "编号零零一零三"),
+        ("拨打010-", "12345678。", "拨打010-12345678。"),
+        ("日期2026-", "12-30。", "日期2026-12-30。"),
         ("https://example.org/1/", "3", "https://example.org/1/3"),
+        ("好的👩🏽", "\u200d💻，走吧！", "好的，走吧！"),
+        ("第1", "\ufe0f\u20e3项，电话12", "第项，电话一二"),
+        ("符号#\ufe0f", "\u20e3和普通#号", "符号和普通#号"),
+        ("中文go🎉", "home", "中文go home"),
+        ("数字12🎉", "34。", "数字12 34。"),
     ],
 )
 def test_number_at_chunk_boundary(left: str, right: str, expected: str) -> None:

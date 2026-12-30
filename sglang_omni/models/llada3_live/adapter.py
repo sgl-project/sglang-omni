@@ -19,6 +19,7 @@ from sglang_omni.models.llada3_live.audio import AudioConfig, StreamingAudio
 from sglang_omni.models.llada3_live.config import CONTEXT_LENGTH
 from sglang_omni.models.llada3_live.protocol import (
     MAX_BLOCK_TOKENS,
+    REPETITION_WINDOW,
     DelegationStream,
     DuplexProtocol,
     session_prompt,
@@ -45,6 +46,7 @@ class Call:
     first: bool = True
     spoken_ids: list[int] = field(default_factory=list)
     spoken_text: str = ""
+    recent_words: list[int] = field(default_factory=list)
 
 
 class LiveAdapter(ARSessionAdapter):
@@ -214,7 +216,10 @@ class LiveAdapter(ARSessionAdapter):
                 call.spoken_text = ""
             else:
                 pass
-            call.spoken_ids.extend(decision["text_token_ids"])
+            if decision["state"] in ("response", "backchannel"):
+                call.spoken_ids.extend(decision["text_token_ids"])
+            else:
+                pass
             text = self.tokenizer.decode(
                 call.spoken_ids,
                 skip_special_tokens=False,
@@ -232,6 +237,17 @@ class LiveAdapter(ARSessionAdapter):
             if decision["turn_eos"]:
                 call.spoken_ids.clear()
                 call.spoken_text = ""
+            else:
+                pass
+            if (
+                decision["turn_eos"]
+                or decision["state"] == "listen"
+                or decision["protocol_errors"]
+            ):
+                call.recent_words.clear()
+            elif call.penalty != 1 and decision["state"] in ("response", "backchannel"):
+                call.recent_words.extend(decision["text_token_ids"])
+                del call.recent_words[:-REPETITION_WINDOW]
             else:
                 pass
             payload.data = dict(

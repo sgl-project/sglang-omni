@@ -28,7 +28,7 @@ def speech_tokens(
     pending = ""
     started = False
     for fragment in fragments:
-        pending += fragment.replace("#3", "，").replace("#4", "。")
+        pending += fragment
         if not pending:
             continue
         else:

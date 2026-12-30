@@ -76,7 +76,8 @@ class LLaDA3LiveAudioEncoder(nn.Module):
         """Encode padded mel chunks, restarting sinusoidal positions in each chunk."""
         x = mel.unsqueeze(1)
         x = F.gelu(self.conv3(F.gelu(self.conv2(F.gelu(self.conv1(x))))))
-        x = self.conv_out(x.permute(0, 3, 1, 2).flatten(2))
+        # note (SolarisAdams): Keep the projection input contiguous to match the trained encoder's BF16 reduction order.
+        x = self.conv_out(x.permute(0, 3, 1, 2).contiguous().flatten(2))
         steps, half = x.size(1), self.config.d_model // 2
         freq = torch.exp(
             torch.arange(half, dtype=torch.float32, device=x.device)

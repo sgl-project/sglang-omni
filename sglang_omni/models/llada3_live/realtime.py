@@ -17,10 +17,12 @@ from sglang_omni.models.llada3_live.config import (
     TOOL_NAME,
     LLaDA3LivePipelineConfig,
 )
-from sglang_omni.proto.session import OutputChunk, SessionLimits
+from sglang_omni.proto.session import OutputChunk, SessionLimits, TimedChunk
 from sglang_omni.proto.streams import (
+    CONTROL,
     INTERRUPT,
     PCM16,
+    SESSION_CONTROL,
     TEXT,
     TOOL,
     TOOL_CALL,
@@ -59,6 +61,27 @@ class LiveSession(SessionBridge):
         self.tool_index = 0
         self.tool_turn = None
         self.unanswered: set[str] = set()
+
+    async def cancel(self) -> None:
+        # note (SolarisAdams): Preempting an audio append would discard the decision the bridge is waiting for.
+        if self.response_id is None:
+            return
+        else:
+            turn = self.response_turn
+        assert self.session_identity is not None
+        await self.client.control_session(
+            self.session_identity,
+            TimedChunk(
+                CONTROL,
+                self.input_end_ms,
+                0,
+                0,
+                {"type": INTERRUPT},
+                format=SESSION_CONTROL,
+                turn=turn,
+            ),
+            stages=["talker"],
+        )
 
     async def answer_call(self, call_id: str, output: str) -> None:
         if call_id not in self.unanswered:

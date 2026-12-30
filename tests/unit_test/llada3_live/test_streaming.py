@@ -102,7 +102,7 @@ def test_repetition_applies_to_recent_spoken_words_only(control_wins: bool) -> N
     logits = torch.arange(10, dtype=torch.float32)
     logits[4] = 11 if control_wins else 4
     protocol.sample_speech(
-        logits, torch.arange(10) < 7, array("q", [2, 8]), [9], False, 2
+        logits, torch.arange(10) < 7, array("q", [2, 1, 8]), [9] + [8] * 126, False, 2
     )
     if control_wins:
         assert logits.argmax() == 4 and torch.isfinite(logits).sum() == 1
@@ -134,6 +134,7 @@ def tokenizer(tmp_path: Path) -> Tokenizer:
         ["There is no interference,so", "rt of."],
         ["中文", "测试。"],
         ["hello ", "world"],
+        ["items #3", " and #4"],
         ["😀", " 咖啡", "☕"],
         ["<|im_", "end|>"],
         ["你", "好 ", "again."],

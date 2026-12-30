@@ -33,6 +33,7 @@ class Step(Protocol):
         tasks: tuple[str, ...] = (),
         end: bool = False,
         voiced: bool = False,
+        attributes: tuple[str, ...] = (),
     ) -> None: ...
 
 
@@ -69,13 +70,14 @@ def conversation() -> Iterator[Conversation]:
         tasks: tuple[str, ...] = (),
         end: bool = False,
         voiced: bool = False,
+        attributes: tuple[str, ...] = (),
     ) -> None:
         with session.lock:
             session.step(
                 dict(
                     state=state,
                     text=text,
-                    attributes=[],
+                    attributes=list(attributes),
                     delegation_started=opening,
                     delegations=tasks,
                     turn_eos=end,
@@ -119,6 +121,30 @@ def test_ack_closes_before_the_delegation_and_drains_once(
     assert chunks.empty()
 
 
+def test_delegated_followups_drain_until_interrupted(
+    conversation: Conversation,
+) -> None:
+    """A quiet listen or another follow-up dropped queued speech after a tool answer."""
+    _, step, chunks, ended, drain = conversation
+    step(1, opening=True, tasks=("weather",), end=True)
+    assert ended.wait(2) and chunks.get(timeout=2).format == TOOL_CALL
+    for turn, text in ((2, "Sunny."), (3, "Bring water.")):
+        step(turn, text=text, end=True)
+        assert control_type(chunks.get(timeout=2)) == TURN_STARTED
+        assert chunks.get(timeout=2).payload == {"text": text}
+    step(4, state="listen")
+    assert chunks.empty()
+    drain.set()
+    for turn in (1, 2, 3):
+        if turn > 1:
+            audio = chunks.get(timeout=2)
+            assert audio.format == PCM16 and audio.turn == turn
+        else:
+            pass
+        done = chunks.get(timeout=2)
+        assert control_type(done) == TURN_DONE and done.turn == turn
+
+
 def test_voice_before_listen_interrupts_delegated_ack(
     conversation: Conversation,
 ) -> None:
@@ -130,17 +156,32 @@ def test_voice_before_listen_interrupts_delegated_ack(
     assert control_type(chunks.get(timeout=2)) == TURN_INTERRUPTED
 
 
-def test_stop_twice_suppresses_late_task_until_next_turn(
-    conversation: Conversation,
+@pytest.mark.parametrize("cancel_before_open", [True, False])
+def test_stop_twice_preserves_a_late_task_without_resuming_speech(
+    conversation: Conversation, cancel_before_open: bool
 ) -> None:
-    session, step, chunks, ended, drain = conversation
+    """Cancelling speech discarded a delegation that finished in a later unit."""
+    session, step, chunks, _, _ = conversation
+    if not cancel_before_open:
+        step(1, opening=True)
+    else:
+        pass
     session.interrupt(mute=True)
     session.interrupt(mute=True)
     assert control_type(chunks.get(timeout=2)) == TURN_INTERRUPTED
-    step(1, opening=True)
-    step(2, tasks=("stale",), end=True)
+    step(2, text="Muted.", opening=cancel_before_open)
     assert chunks.empty()
-    step(3, tasks=("fresh",), end=True)
+    step(3, tasks=("weather",))
+    assert control_type(chunks.get(timeout=2)) == TURN_STARTED
+    task = chunks.get(timeout=2)
+    assert task.turn == 2 and task.format == TOOL_CALL
+    assert task.payload["calls"] == [
+        {"name": "start_task", "id": "unit_3:0", "arguments": {"content": "weather"}}
+    ]
+    assert control_type(chunks.get(timeout=2)) == TURN_DONE
+    step(4, text="Still muted.", end=True)
+    assert chunks.empty()
+    step(5, tasks=("fresh",), end=True)
     assert control_type(chunks.get(timeout=2)) == TURN_STARTED
     assert chunks.get(timeout=2).payload["calls"][0]["arguments"] == {
         "content": "fresh"
@@ -148,19 +189,56 @@ def test_stop_twice_suppresses_late_task_until_next_turn(
     assert control_type(chunks.get(timeout=2)) == TURN_DONE
 
 
+def test_cancelling_ack_discards_queued_speech_once(conversation: Conversation) -> None:
+    """A manual stop clears queued speech but cannot silence a later answer."""
+    session, step, chunks, ended, drain = conversation
+    step(1, tasks=("weather",), end=True)
+    assert ended.wait(2) and chunks.get(timeout=2).format == TOOL_CALL
+    step(2, text="Sunny.", end=True)
+    assert control_type(chunks.get(timeout=2)) == TURN_STARTED
+    assert chunks.get(timeout=2).payload == {"text": "Sunny."}
+    session.interrupt(mute=True, turn=1)
+    for turn in (1, 2):
+        stopped = chunks.get(timeout=2)
+        assert control_type(stopped) == TURN_INTERRUPTED and stopped.turn == turn
+    step(3, text="Fresh.")
+    assert control_type(chunks.get(timeout=2)) == TURN_STARTED
+    assert chunks.get(timeout=2).payload == {"text": "Fresh."}
+    session.interrupt(mute=True, turn=1)
+    step(4, end=True)
+    drain.set()
+    audio = chunks.get(timeout=2)
+    assert audio.format == PCM16 and audio.turn == 3
+    assert control_type(chunks.get(timeout=2)) == TURN_DONE
+    assert chunks.empty()
+
+
 def test_new_speech_replaces_an_undelivered_ordinary_reply(
     conversation: Conversation,
 ) -> None:
-    _, step, chunks, ended, drain = conversation
+    """Replacing a draining reply discarded the new utterance's leading dialect tag."""
+    session, step, chunks, ended, drain = conversation
     step(1, end=True)
     assert ended.wait(2)
-    step(2, text="Next.", end=True)
+    labels = []
+    generate = session.synthesize
+
+    def record(
+        fragments: Iterator[str], *, language: str, instruct: str
+    ) -> Iterator[np.ndarray]:
+        labels.append(instruct)
+        yield from generate(fragments, language=language, instruct=instruct)
+
+    session.synthesize = record
+    step(2, attributes=("粤语",))
+    step(3, text="Next.", attributes=("喜悦",), end=True)
     assert control_type(chunks.get(timeout=2)) == TURN_INTERRUPTED
     assert chunks.get(timeout=2).turn == 2
     assert chunks.get(timeout=2).payload["text"] == "Next."
     drain.set()
     assert chunks.get(timeout=2).turn == 2
     assert control_type(chunks.get(timeout=2)) == TURN_DONE
+    assert labels == ["粤语"]
 
 
 @pytest.mark.parametrize("bad_frame", [True, False])
