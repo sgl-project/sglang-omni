@@ -11,44 +11,6 @@ namespace amphionlive {
 
 namespace {
 
-const char *kDefaultFrontendContractV5_1 = R"json({
-  "protocol": "duplex_v5_1",
-  "delegate_tool_override": {
-    "description": "Hand the user's request to the background coding agent, which works in the user's workspace and can search the web.",
-    "required": ["text"]
-  },
-  "system_prompt": "You are the voice of a coding assistant. You talk with the user; a background coding agent does the work in their workspace.\nInputs: the user's voice; [USER TEXT #n] for typed or pasted text and [USER TEXT #n SUMMARY] for a long paste; [USER IMAGE #n] for images; [USER TYPING]; and <tool_response> events from the agent: progress, or result with done, failed or stopped.\nUse an available frontend tool when it directly and fully satisfies the user's request. Use delegate for workspace tasks, and for looking things up (the web, live or recent information, specific facts, or anything the user asks to search), when the available frontend tools cannot fully handle them. Follow each tool's description and input schema.",
-  "tool_schemas": [
-    {
-      "name": "delegate",
-      "description": "Hand the user's request to the background coding agent, which works in the user's workspace and can search the web. kind is task for a request or a follow-up, interrupt to correct or replace the goal, cancel to stop the running task. text is the user's own words; typed, pasted and image input appear as [paste #n] and [image #n]. A tool call does not require a spoken acknowledgement; stay silent unless a reply is useful.",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["text", "kind"],
-        "properties": {
-          "text": {"type": "string", "minLength": 1},
-          "kind": {"type": "string", "enum": ["task", "interrupt", "cancel"]}
-        }
-      }
-    },
-    {
-      "name": "memory",
-      "description": "Save a note to the user's saved memories (op add) or remove one (op remove). Save when the user asks you to remember something, or when the user settles something they will need later, after this session (where they parked, an appointment, a promise, a deadline); do not save what is only needed right now. Wait for corrections to settle and preserve the user's meaning. Remove when the user asks you to forget something. For remove, text is the saved note exactly as listed. A tool call does not require a spoken acknowledgement; stay silent unless a reply is useful.",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["op", "text"],
-        "properties": {
-          "op": {"type": "string", "enum": ["add", "remove"]},
-          "text": {"type": "string", "minLength": 1}
-        }
-      }
-    }
-  ],
-  "qa_system_prompt": "You are a helpful voice assistant. You talk with the user by voice and answer their questions directly."
-})json";
-
 BackboneConfig ParseBackboneConfig(const nlohmann::json &cfg) {
   BackboneConfig b;
   b.model_type = cfg.at("model_type").get<std::string>();
@@ -76,70 +38,49 @@ BackboneConfig ParseBackboneConfig(const nlohmann::json &cfg) {
     b.rope_theta = cfg.value("rope_theta", 1000000.0f);
     b.partial_rotary_factor = cfg.value("partial_rotary_factor", 1.0f);
   }
-  b.tie_word_embeddings = cfg.value("tie_word_embeddings", false);
   b.attn_output_gate = cfg.value("attn_output_gate", b.is_hybrid());
-  b.has_qk_norm = true;
-
+  b.linear_layers.assign(b.num_hidden_layers, false);
   if (b.is_hybrid()) {
     b.linear_conv_kernel_dim = cfg.value("linear_conv_kernel_dim", 4);
     b.linear_key_head_dim = cfg.value("linear_key_head_dim", 128);
     b.linear_num_key_heads = cfg.value("linear_num_key_heads", 16);
     b.linear_value_head_dim = cfg.value("linear_value_head_dim", 128);
     b.linear_num_value_heads = cfg.value("linear_num_value_heads", 32);
-    if (cfg.contains("layer_types") && cfg.at("layer_types").is_array()) {
-      b.layer_types = cfg.at("layer_types").get<std::vector<std::string>>();
-    } else {
-      const int interval = cfg.value("full_attention_interval", 4);
-      b.layer_types.reserve(static_cast<size_t>(b.num_hidden_layers));
-      for (int i = 0; i < b.num_hidden_layers; ++i) {
-        b.layer_types.push_back((i + 1) % interval == 0 ? "full_attention"
-                                                        : "linear_attention");
-      }
+    const int interval = cfg.value("full_attention_interval", 4);
+    const nlohmann::json types = cfg.value("layer_types", nlohmann::json());
+    for (int layer = 0; layer < b.num_hidden_layers; ++layer) {
+      b.linear_layers[layer] = types.is_array()
+                                   ? types.at(layer) == "linear_attention"
+                                   : (layer + 1) % interval != 0;
     }
   } else {
-    b.layer_types.assign(static_cast<size_t>(b.num_hidden_layers),
-                         "full_attention");
   }
   return b;
 }
 
+template <typename T>
+void ReadIfSet(const nlohmann::json &object, const char *key, T &value) {
+  if (object.contains(key) && !object.at(key).is_null()) {
+    value = object.at(key).get<T>();
+  } else {
+  }
+}
+
 void ApplyDecodePresetOverrides(DecodePreset &preset,
-                                const nlohmann::json &obj) {
-  if (!obj.is_object()) {
-    return;
-  }
-  if (obj.contains("yield_readout") && !obj.at("yield_readout").is_null()) {
-    preset.yield_readout = obj.at("yield_readout").get<std::string>();
-  }
-  if (obj.contains("yield_threshold") && !obj.at("yield_threshold").is_null()) {
-    preset.yield_threshold = obj.at("yield_threshold").get<float>();
-  }
-  if (obj.contains("yield_window") && !obj.at("yield_window").is_null()) {
-    preset.yield_window = obj.at("yield_window").get<int>();
-  }
-  if (obj.contains("min_user_speech_frames") &&
-      !obj.at("min_user_speech_frames").is_null()) {
-    preset.min_user_speech_frames = obj.at("min_user_speech_frames").get<int>();
-  }
-  if (obj.contains("yield_speech_grace_frames") &&
-      !obj.at("yield_speech_grace_frames").is_null()) {
-    preset.yield_speech_grace_frames =
-        obj.at("yield_speech_grace_frames").get<int>();
-  }
-  if (obj.contains("start_pad_bias") && !obj.at("start_pad_bias").is_null()) {
-    preset.start_pad_bias = obj.at("start_pad_bias").get<float>();
-  }
-  if (obj.contains("bias_window") && obj.at("bias_window").is_array() &&
-      obj.at("bias_window").size() == 2) {
-    preset.bias_window_start_frames = obj.at("bias_window")[0].get<int>();
-    preset.bias_window_end_frames = obj.at("bias_window")[1].get<int>();
-  }
-  if (obj.contains("eos_threshold") && !obj.at("eos_threshold").is_null()) {
-    preset.eos_threshold = obj.at("eos_threshold").get<float>();
-  }
-  if (obj.contains("replay_barge_in") && !obj.at("replay_barge_in").is_null()) {
-    preset.replay_barge_in = obj.at("replay_barge_in").get<bool>();
-  }
+                                const nlohmann::json &overrides) {
+  ReadIfSet(overrides, "yield_readout", preset.yield_readout);
+  ReadIfSet(overrides, "yield_threshold", preset.yield_threshold);
+  ReadIfSet(overrides, "yield_window", preset.yield_window);
+  ReadIfSet(overrides, "min_user_speech_frames", preset.min_user_speech_frames);
+  ReadIfSet(overrides, "yield_speech_grace_frames",
+            preset.yield_speech_grace_frames);
+  ReadIfSet(overrides, "start_pad_bias", preset.start_pad_bias);
+  ReadIfSet(overrides, "replay_barge_in", preset.replay_barge_in);
+  std::vector<int> bias_window = {preset.bias_window_start_frames,
+                                  preset.bias_window_end_frames};
+  ReadIfSet(overrides, "bias_window", bias_window);
+  preset.bias_window_start_frames = bias_window.at(0);
+  preset.bias_window_end_frames = bias_window.at(1);
 }
 
 std::string InferPromptProfile(const BackboneConfig &b) {
@@ -159,9 +100,8 @@ std::string InferPromptProfile(const BackboneConfig &b) {
 
 AmphionLiveConfig
 AmphionLiveConfig::Load(const std::filesystem::path &model_dir,
-                        const std::filesystem::path &encoder_dir_override,
-                        const std::filesystem::path &vad_dir,
-                        const std::filesystem::path &contract_override) {
+                        const std::filesystem::path &encoder_dir,
+                        const std::filesystem::path &vad_dir) {
   AmphionLiveConfig out;
   out.model_dir = std::filesystem::weakly_canonical(model_dir);
   out.thinker_dir = std::filesystem::is_regular_file(
@@ -175,8 +115,8 @@ AmphionLiveConfig::Load(const std::filesystem::path &model_dir,
   out.backbone = ParseBackboneConfig(backbone_json);
   out.prompt_profile = InferPromptProfile(out.backbone);
 
-  if (!encoder_dir_override.empty()) {
-    out.encoder_dir = std::filesystem::weakly_canonical(encoder_dir_override);
+  if (!encoder_dir.empty()) {
+    out.encoder_dir = std::filesystem::weakly_canonical(encoder_dir);
   } else if (std::filesystem::is_directory(out.model_dir / "encoder")) {
     out.encoder_dir = out.model_dir / "encoder";
   } else {
@@ -185,20 +125,8 @@ AmphionLiveConfig::Load(const std::filesystem::path &model_dir,
         "--encoder-path");
   }
 
-  // Load frontend contract if present, else use embedded v5.1 default.
-  // Use ordered_json so tool parameter property order matches Jinja tojson
-  // byte-for-byte.
-  if (!contract_override.empty()) {
-    out.frontend_contract =
-        nlohmann::ordered_json::parse(omni_common::ReadFile(contract_override));
-  } else if (std::filesystem::is_regular_file(out.model_dir /
-                                              "frontend_contract.json")) {
-    out.frontend_contract = nlohmann::ordered_json::parse(
-        omni_common::ReadFile(out.model_dir / "frontend_contract.json"));
-  } else {
-    out.frontend_contract =
-        nlohmann::ordered_json::parse(kDefaultFrontendContractV5_1);
-  }
+  out.frontend_contract = nlohmann::ordered_json::parse(
+      omni_common::ReadFile(out.model_dir / "frontend_contract.json"));
 
   auto load_string_map = [](const std::filesystem::path &path) {
     std::map<std::string, std::string> mapping;
@@ -248,7 +176,11 @@ AmphionLiveConfig::Load(const std::filesystem::path &model_dir,
   out.fusion_window_frames = m.value("fusion_window_frames", 37);
   out.open_user_norm = m.value("open_user_norm", false);
   out.fused_call_after_reply = m.value("fused_call_after_reply", true);
-  out.header_frames = m.value("header_frames", 0);
+  if (m.value("header_frames", 0) != 0) {
+    throw std::invalid_argument(
+        "header_frames other than 0 is not supported by the MLX runtime");
+  } else {
+  }
   if (m.contains("yield_audio_config") &&
       m.at("yield_audio_config").is_object()) {
     const auto &ya = m.at("yield_audio_config");

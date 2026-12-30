@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// DuplexHeads on MLX: AudioProjector, UserChannelFusion (causal banded window
-// transformer), control_embedding/control_head, and CausalAudioYieldHead.
-// Supports both exact stateless windowed evaluation AND O(1)-token per-layer
-// Causal Banded KV-Cache (10x-14.5x FLOP reduction, mathematically identical!).
+// AmphionLive's duplex heads: the user audio projector, the fusion of user
+// audio with the Thinker's tokens, and the head that yields to the user. Both
+// window transformers keep each layer's keys and values, so a step runs only
+// its new positions.
 #pragma once
 
 #include <optional>
@@ -26,8 +26,7 @@ struct BandedWindowCache {
 
 class DuplexHeads {
 public:
-  DuplexHeads(const AmphionLiveConfig &config, const RuntimeOptions &options,
-              mlx::core::Dtype backbone_dtype);
+  DuplexHeads(const AmphionLiveConfig &config, mlx::core::Dtype backbone_dtype);
 
   // Project raw encoder frame(s) [..., encoder_dim] -> [..., hidden_size]
   // in backbone_dtype.
@@ -36,23 +35,23 @@ public:
   // Control embedding row for slot (0 = YIELD_CONTROL_SLOT): [1, 1, H]
   mlx::core::array ControlEmbedding(int slot) const;
 
-  // Create fresh empty per-session causal KV caches for fusion and yield heads.
   BandedWindowCache NewFusionCache() const;
   BandedWindowCache NewYieldCache() const;
 
-  // Cached O(T) Fusion (10x fewer FLOPs on T=1 steady-state steps!):
-  // When cache.initialized == false, automatically left-pads with
-  // fusion_history_frames() window_pad tokens and seeds all layer KV caches.
+  // The Thinker's input for text and user embeddings [1, T, H]; a closed slot
+  // (is_closed_slot [1, T]) drops its text. A new cache starts from a window
+  // of padding.
   mlx::core::array FuseCached(const mlx::core::array &text_embeddings,
                               const mlx::core::array &user_embeddings,
                               const mlx::core::array &is_closed_slot,
                               BandedWindowCache &cache) const;
 
-  // Cached O(T) FuseOpenText (no user audio).
+  // As FuseCached for open slots without user audio.
   mlx::core::array FuseOpenTextCached(const mlx::core::array &text_embeddings,
                                       BandedWindowCache &cache) const;
 
-  // Cached O(1) yield readout (14.5x fewer FLOPs per 80 ms frame!):
+  // The logit that the reply should yield to the user, from one position's
+  // hidden state and encoder frame.
   mlx::core::array
   ReadoutYieldLogitCached(const mlx::core::array &hidden_state,
                           const mlx::core::array &encoder_frame,
@@ -84,7 +83,7 @@ private:
 
   std::vector<int> fusion_lookbacks_;
   std::vector<int> yield_lookbacks_;
-  // Precomputed 1-query masks [1, H, 1, lookback+1] for cached O(1) steps!
+  // The attention masks of a single new position, [1, heads, 1, lookback + 1].
   std::vector<mlx::core::array> cached_fusion_step1_masks_;
   std::vector<mlx::core::array> cached_yield_step1_masks_;
 };

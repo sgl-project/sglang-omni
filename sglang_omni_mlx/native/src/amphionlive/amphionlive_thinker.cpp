@@ -1,960 +1,427 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "amphionlive/amphionlive_thinker.h"
-#include "amphionlive/amphionlive_kernels.h"
 
 #include <algorithm>
 #include <cmath>
-#include <filesystem>
-#include <stdexcept>
-#include <string>
-#include <vector>
+#include <utility>
 
 namespace amphionlive {
 
 namespace mx = mlx::core;
 
+using omni_common::SliceAxis;
+using omni_common::SliceLast;
+
 namespace {
 
-std::vector<mx::array>
-PreciseSwigluGraph(const std::vector<mx::array> &inputs) {
-  const mx::array gate = mx::astype(inputs[1], mx::float32);
-  const mx::array activated = mx::multiply(gate, mx::sigmoid(gate));
-  return {
-      mx::astype(mx::multiply(activated, mx::astype(inputs[2], mx::float32)),
-                 inputs[0].dtype())};
-}
+constexpr int kQuantizationBits = 4;
+constexpr int kQuantizationGroupSize = 64;
+// Longer prompts are evaluated layer by layer to bound activation memory.
+constexpr int kLayerwisePromptLength = 32;
+constexpr const char *kEmbedding = "model.embed_tokens";
+constexpr const char *kControlRows = "control_rows";
 
-mx::array PreciseSwiglu(const mx::array &ref, const mx::array &gate,
-                        const mx::array &normed) {
-  static const auto compiled = mx::compile(PreciseSwigluGraph, true);
-  return compiled({ref, gate, normed})[0];
-}
-
-std::vector<mx::array> DecayGraph(const std::vector<mx::array> &inputs) {
-  const mx::array &a_log = inputs[0];
-  const mx::array shifted = mx::add(mx::astype(inputs[1], mx::float32),
-                                    mx::astype(inputs[2], mx::float32));
-  const mx::array softplus =
-      mx::logaddexp(shifted, mx::array(0.0f, mx::float32));
-  return {mx::exp(mx::multiply(
-      mx::negative(mx::exp(mx::astype(a_log, mx::float32))), softplus))};
-}
-
-mx::array ComputeDecay(const mx::array &a_log, const mx::array &a,
-                       const mx::array &dt_bias) {
-  static const auto compiled = mx::compile(DecayGraph, true);
-  return compiled({a_log, a, dt_bias})[0];
-}
-
-mx::array SliceLast(const mx::array &x, int begin, int end) {
-  mx::Shape start(x.ndim(), 0);
-  mx::Shape stop = x.shape();
-  start.back() = begin;
-  stop.back() = end;
-  return mx::slice(x, start, stop);
-}
-
-mx::array SliceAxis(const mx::array &x, int axis, int begin, int end) {
-  mx::Shape start(x.ndim(), 0);
-  mx::Shape stop = x.shape();
-  start[axis] = begin;
-  stop[axis] = end;
-  return mx::slice(x, start, stop);
-}
-
-bool IsHeadOrExtraFile(const std::string &filename) {
-  return filename == "heads.safetensors" ||
-         filename == "audio_proj.safetensors" ||
-         filename == "duplex_heads.safetensors";
-}
-
-bool ShouldSkipBackboneWeight(const std::string &name) {
-  return name.starts_with("audio_proj.") ||
-         name.starts_with("audio_yield_head.") ||
-         name.starts_with("control_embedding.") ||
-         name.starts_with("control_head.") || name.starts_with("fusion.") ||
-         name.starts_with("mtp.") || name.starts_with("visual.");
-}
-
-struct LoadedBackbone {
-  omni_common::Checkpoint checkpoint;
-  bool has_separate_lm_head = false;
-  bool has_output_projection = false;
-  bool norm_gain_pre_added = false;
-  bool fused_qkv = false;
-  bool fused_gdn = false;
-  bool fused_mlp = false;
+// The projections of one input that run as one matrix.
+struct FusedLayer {
+  std::string module;
+  std::string fused;
+  std::vector<std::string> parts;
 };
 
-LoadedBackbone LoadThinkerBackbone(const AmphionLiveConfig &cfg,
-                                   const RuntimeOptions &options) {
-  const auto model_cfg_json =
-      omni_common::ReadJson(cfg.thinker_dir / "config.json");
-  const bool is_prequantized = model_cfg_json.contains("quantization") &&
-                               !model_cfg_json.at("quantization").is_null();
+const FusedLayer kFusedMlp = {
+    ".mlp.", "gate_up_proj", {"gate_proj", "up_proj"}};
+const FusedLayer kFusedAttention = {
+    ".self_attn.", "qkv_proj", {"q_proj", "k_proj", "v_proj"}};
+const FusedLayer kFusedGatedDelta = {
+    ".linear_attn.",
+    "in_proj_all",
+    {"in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a"}};
 
-  // Gather backbone safetensors shards (excluding heads / audio_proj files).
-  std::vector<std::filesystem::path> shard_files;
-  for (const auto &entry :
-       std::filesystem::directory_iterator(cfg.thinker_dir)) {
-    if (entry.path().extension() == ".safetensors" &&
-        !IsHeadOrExtraFile(entry.path().filename().string())) {
-      shard_files.push_back(entry.path());
+std::string LayerPrefix(int layer) {
+  return "model.layers." + std::to_string(layer);
+}
+
+// A weight's or layer's name without the multimodal wrapper's prefix.
+std::string BackboneName(const std::string &name) {
+  if (name.starts_with("language_model.")) {
+    return name.substr(std::string("language_model.").size());
+  } else if (name.starts_with("model.language_model.")) {
+    return "model." + name.substr(std::string("model.language_model.").size());
+  } else {
+    return name;
+  }
+}
+
+bool IsBackboneWeight(const std::string &name) {
+  return name.starts_with("model.layers.") ||
+         name.starts_with("model.embed_tokens.") ||
+         name.starts_with("model.norm.") || name.starts_with("lm_head.");
+}
+
+bool IsZeroCentredNorm(const std::string &name) {
+  return name == "model.norm.weight" ||
+         name.ends_with(".input_layernorm.weight") ||
+         name.ends_with(".post_attention_layernorm.weight") ||
+         name.ends_with(".self_attn.q_norm.weight") ||
+         name.ends_with(".self_attn.k_norm.weight");
+}
+
+// Joins layer's parts into its fused matrix, stored or quantized alike; parts
+// quantized differently stay apart.
+void Fuse(omni_common::WeightMap &weights, nlohmann::json &quantization,
+          const std::string &layer, const FusedLayer &fusion) {
+  const std::string module = layer + fusion.module;
+  const auto layer_quantization = [&](const std::string &part) {
+    return quantization.value(module + part, nlohmann::json());
+  };
+  const std::string &first = fusion.parts.front();
+  for (const std::string &part : fusion.parts) {
+    if (!weights.contains(module + part + ".weight") ||
+        weights.contains(module + part + ".bias") ||
+        weights.contains(module + part + ".scales") !=
+            weights.contains(module + first + ".scales") ||
+        layer_quantization(part) != layer_quantization(first)) {
+      return;
+    } else {
     }
   }
-  if (shard_files.empty()) {
-    throw std::runtime_error("No backbone .safetensors files in " +
-                             cfg.thinker_dir.string());
+  for (const char *field : {".weight", ".scales", ".biases"}) {
+    if (!weights.contains(module + first + field)) {
+      continue;
+    } else {
+    }
+    std::vector<mx::array> parts;
+    for (const std::string &part : fusion.parts) {
+      const auto stored = weights.extract(module + part + field);
+      parts.push_back(stored.mapped());
+    }
+    weights.insert_or_assign(module + fusion.fused + field,
+                             mx::concatenate(parts, 0));
   }
-  std::sort(shard_files.begin(), shard_files.end());
+  if (!layer_quantization(first).is_null()) {
+    quantization[module + fusion.fused] = layer_quantization(first);
+  } else {
+  }
+}
 
-  const bool is_hybrid = cfg.backbone.is_hybrid();
-  const bool want_quant =
-      !is_prequantized && (options.mlp_bits > 0 || options.attn_bits > 0 ||
-                           options.lm_head_bits > 0);
-  const bool can_fuse = !is_prequantized;
-  const bool can_fuse_prequant = is_prequantized;
-  // Auto-detect whether Qwen3.5 RMSNorm weights already have +1.0 baked in
-  // (mlx-lm converted checkpoints like AmphionLive-1.0-9B-MLX-4bit bake +1.0,
-  // so input_layernorm mean is ~1.0; raw HF checkpoints have mean ~0.0).
-  bool pre_add_gain = is_hybrid;
-  bool norms_already_shifted = false;
+omni_common::Checkpoint LoadBackbone(const AmphionLiveConfig &config) {
+  nlohmann::json parameters =
+      omni_common::ReadJson(config.thinker_dir / "config.json");
+  nlohmann::json quantization = nlohmann::json::object();
+  const bool is_quantized = parameters.contains("quantization") &&
+                            !parameters.at("quantization").is_null();
+  if (is_quantized) {
+    for (const auto &[name, value] : parameters.at("quantization").items()) {
+      quantization[BackboneName(name)] = value;
+    }
+  } else {
+  }
 
   omni_common::WeightMap weights;
-  nlohmann::json quant_layers = nlohmann::json::object();
-  int largest_bits = 0;
-
-  auto quantize_and_store = [&](const std::string &prefix, const mx::array &w,
-                                int bits) {
-    if (bits > 0 && w.ndim() == 2 && mx::issubdtype(w.dtype(), mx::floating) &&
-        w.shape(1) % options.group_size == 0) {
-      const auto parts = mx::quantize(w, options.group_size, bits);
-      mx::async_eval(parts);
-      weights.insert_or_assign(prefix + ".weight", parts[0]);
-      weights.insert_or_assign(prefix + ".scales", parts[1]);
-      weights.insert_or_assign(prefix + ".biases", parts[2]);
-      quant_layers[prefix] = {{"group_size", options.group_size},
-                              {"bits", bits}};
-      largest_bits = std::max(largest_bits, bits);
+  for (const auto &[stored_name, array] :
+       omni_common::LoadSafetensors(config.thinker_dir)) {
+    const std::string name = BackboneName(stored_name);
+    if (!IsBackboneWeight(name)) {
+      continue;
+    } else if (name.ends_with(".conv1d.weight") && array.shape(1) == 1) {
+      // Stored as [out, 1, kernel]; MLX convolves with [out, kernel, 1], as
+      // converted checkpoints already have it.
+      weights.insert_or_assign(name,
+                               mx::contiguous(mx::transpose(array, {0, 2, 1})));
     } else {
-      mx::async_eval(w);
-      weights.insert_or_assign(prefix + ".weight", w);
-    }
-  };
-
-  auto bits_for_weight = [&](const std::string &name) -> int {
-    if (!want_quant) {
-      return 0;
-    }
-    if (name == "lm_head.weight") {
-      return options.lm_head_bits;
-    }
-    if (name.find(".mlp.") != std::string::npos) {
-      return options.mlp_bits;
-    }
-    if (name.find(".self_attn.") != std::string::npos ||
-        name.find(".linear_attn.") != std::string::npos) {
-      return options.attn_bits;
-    }
-    return 0;
-  };
-
-  // Load shard by shard; if fusing is disabled, quantize immediately per shard
-  // so peak RAM during loading stays tiny (critical for 9B BF16 on 32 GB Mac!).
-  omni_common::WeightMap pending_fuse;
-  for (const auto &shard : shard_files) {
-    auto [loaded, meta] = mx::load_safetensors(shard.string());
-    for (auto &[raw_name, arr] : loaded) {
-      if (ShouldSkipBackboneWeight(raw_name)) {
-        continue;
-      }
-      std::string name = raw_name;
-      if (name.starts_with("language_model.")) {
-        name = name.substr(std::string("language_model.").size());
-      } else if (is_hybrid && name.starts_with("model.language_model.")) {
-        name =
-            "model." + name.substr(std::string("model.language_model.").size());
-      }
-      if (is_hybrid && name.ends_with(".linear_attn.conv1d.weight") &&
-          arr.ndim() == 3 && arr.shape(1) == 1 && arr.shape(2) > 1) {
-        // PyTorch [out, 1, kernel] -> MLX [out, kernel, 1]
-        // (MLX-LM pre-converted checkpoints already have [out, kernel, 1]!)
-        arr = mx::contiguous(mx::transpose(arr, {0, 2, 1}));
-      }
-      // Defer Qwen3.5 +1.0 norm shift until after shard loop so we can
-      // auto-detect whether mlx-lm already baked +1.0 into the checkpoint!
-
-      // Hold weights that will be concatenated for projection fusion
-      if (can_fuse && name.ends_with(".weight") &&
-          (name.ends_with(".mlp.gate_proj.weight") ||
-           name.ends_with(".mlp.up_proj.weight") ||
-           name.ends_with(".self_attn.q_proj.weight") ||
-           name.ends_with(".self_attn.k_proj.weight") ||
-           name.ends_with(".self_attn.v_proj.weight") ||
-           name.ends_with(".linear_attn.in_proj_qkv.weight") ||
-           name.ends_with(".linear_attn.in_proj_z.weight") ||
-           name.ends_with(".linear_attn.in_proj_b.weight") ||
-           name.ends_with(".linear_attn.in_proj_a.weight"))) {
-        pending_fuse.insert_or_assign(name, arr);
-        continue;
-      }
-
-      if (name.ends_with(".weight")) {
-        const int bits = bits_for_weight(name);
-        if (bits > 0) {
-          const std::string prefix = name.substr(0, name.size() - 7);
-          quantize_and_store(prefix, arr, bits);
-          continue;
-        }
-      }
-      mx::async_eval(arr);
-      weights.insert_or_assign(name, arr);
-    }
-
-    // Flush any complete fuse groups as soon as their partner weights arrive,
-    // keeping peak RAM minimal across shards!
-    if (can_fuse && !pending_fuse.empty()) {
-      for (int layer = 0; layer < cfg.backbone.num_hidden_layers; ++layer) {
-        const std::string lp = "model.layers." + std::to_string(layer);
-        // 1) Fuse MLP gate_proj + up_proj -> gate_up_proj
-        {
-          const std::string gp = lp + ".mlp.gate_proj.weight";
-          const std::string up = lp + ".mlp.up_proj.weight";
-          if (pending_fuse.count(gp) && pending_fuse.count(up) &&
-              !weights.count(lp + ".mlp.gate_proj.bias") &&
-              !weights.count(lp + ".mlp.up_proj.bias")) {
-            mx::array merged =
-                mx::concatenate({pending_fuse.at(gp), pending_fuse.at(up)}, 0);
-            pending_fuse.erase(gp);
-            pending_fuse.erase(up);
-            quantize_and_store(lp + ".mlp.gate_up_proj", merged,
-                               options.mlp_bits);
-          }
-        }
-        // 2) Fuse Full-Attn q_proj + k_proj + v_proj -> qkv_proj
-        {
-          const std::string qp = lp + ".self_attn.q_proj.weight";
-          const std::string kp = lp + ".self_attn.k_proj.weight";
-          const std::string vp = lp + ".self_attn.v_proj.weight";
-          if (pending_fuse.count(qp) && pending_fuse.count(kp) &&
-              pending_fuse.count(vp) &&
-              !weights.count(lp + ".self_attn.q_proj.bias") &&
-              !weights.count(lp + ".self_attn.k_proj.bias") &&
-              !weights.count(lp + ".self_attn.v_proj.bias")) {
-            mx::array merged = mx::concatenate(
-                {pending_fuse.at(qp), pending_fuse.at(kp), pending_fuse.at(vp)},
-                0);
-            pending_fuse.erase(qp);
-            pending_fuse.erase(kp);
-            pending_fuse.erase(vp);
-            quantize_and_store(lp + ".self_attn.qkv_proj", merged,
-                               options.attn_bits);
-          }
-        }
-        // 3) Fuse GDN in_proj_qkv + in_proj_z + in_proj_b + in_proj_a
-        {
-          const std::string p1 = lp + ".linear_attn.in_proj_qkv.weight";
-          const std::string p2 = lp + ".linear_attn.in_proj_z.weight";
-          const std::string p3 = lp + ".linear_attn.in_proj_b.weight";
-          const std::string p4 = lp + ".linear_attn.in_proj_a.weight";
-          if (pending_fuse.count(p1) && pending_fuse.count(p2) &&
-              pending_fuse.count(p3) && pending_fuse.count(p4) &&
-              !weights.count(lp + ".linear_attn.in_proj_qkv.bias") &&
-              !weights.count(lp + ".linear_attn.in_proj_z.bias") &&
-              !weights.count(lp + ".linear_attn.in_proj_b.bias") &&
-              !weights.count(lp + ".linear_attn.in_proj_a.bias")) {
-            mx::array merged =
-                mx::concatenate({pending_fuse.at(p1), pending_fuse.at(p2),
-                                 pending_fuse.at(p3), pending_fuse.at(p4)},
-                                0);
-            pending_fuse.erase(p1);
-            pending_fuse.erase(p2);
-            pending_fuse.erase(p3);
-            pending_fuse.erase(p4);
-            quantize_and_store(lp + ".linear_attn.in_proj_all", merged,
-                               options.attn_bits);
-          }
-        }
-      }
+      weights.insert_or_assign(name, array);
     }
   }
-
-  // Put back any unfused leftovers cleanly
-  for (auto &[name, arr] : pending_fuse) {
-    if (name.ends_with(".weight")) {
-      const int bits = bits_for_weight(name);
-      if (bits > 0) {
-        quantize_and_store(name.substr(0, name.size() - 7), arr, bits);
-        continue;
-      }
-    }
-    mx::async_eval(arr);
-    weights.insert_or_assign(name, arr);
-  }
-  pending_fuse.clear();
-
-  // Auto-detect Qwen3.5 RMSNorm +1.0 offset & pre-shift if needed!
-  if (is_hybrid && weights.count("model.layers.0.input_layernorm.weight")) {
-    const mx::array m = mx::mean(mx::astype(
+  if (config.backbone.is_hybrid()) {
+    // Qwen3.5 stores its norm gains minus one; a checkpoint mlx-lm converted
+    // has the one added.
+    mx::array gain = mx::mean(mx::astype(
         weights.at("model.layers.0.input_layernorm.weight"), mx::float32));
-    mx::eval(m);
-    norms_already_shifted = (m.item<float>() > 0.5f);
-    if (norms_already_shifted) {
-      pre_add_gain = true; // weights already equal (w + 1.0)!
-    } else if (pre_add_gain) {
-      std::vector<mx::array> norm_evals;
-      for (auto &[name, arr] : weights) {
-        if (name == "model.norm.weight" ||
-            name.ends_with(".input_layernorm.weight") ||
-            name.ends_with(".post_attention_layernorm.weight") ||
-            name.ends_with(".self_attn.q_norm.weight") ||
-            name.ends_with(".self_attn.k_norm.weight")) {
-          // Keep pre-added (1.0f + w) in float32 so small bf16 offsets near
-          // zero do not lose ~8 bits of mantissa precision around 1.0.
-          arr = mx::add(mx::astype(arr, mx::float32),
-                        mx::array(1.0f, mx::float32));
-          norm_evals.push_back(arr);
+    if (gain.item<float>() < 0.5f) {
+      for (auto &[name, weight] : weights) {
+        if (IsZeroCentredNorm(name)) {
+          // In float32: bfloat16 only resolves 1/128 near 1.
+          weight = mx::add(mx::astype(weight, mx::float32),
+                           mx::array(1.0f, mx::float32));
+        } else {
         }
       }
-      if (!norm_evals.empty()) {
-        mx::eval(norm_evals);
-      }
+    } else {
+    }
+  } else {
+  }
+  for (int layer = 0; layer < config.backbone.num_hidden_layers; ++layer) {
+    for (const FusedLayer *fusion :
+         {&kFusedMlp, &kFusedAttention, &kFusedGatedDelta}) {
+      Fuse(weights, quantization, LayerPrefix(layer), *fusion);
     }
   }
+  if (is_quantized) {
+    parameters["quantization"] = quantization;
+  } else if (!weights.contains("lm_head.weight")) {
+    // The tied output projection is quantized apart from the embedding table,
+    // which stays as stored.
+    weights.insert_or_assign("lm_head.weight",
+                             weights.at(std::string(kEmbedding) + ".weight"));
+  } else {
+  }
+  return omni_common::QuantizedCheckpoint(
+      std::move(weights), parameters, kQuantizationGroupSize,
+      [](const std::string &name) {
+        return name.starts_with(kEmbedding) ? 0 : kQuantizationBits;
+      });
+}
 
-  // Bit-exact load-time fusion for pre-quantized MLX checkpoints (e.g. official
-  // AmphionLive-1.0-{1.7B,9B}-MLX-4bit): concatenate (weight, scales, biases)
-  // along axis 0 (N output dim) — zero dequantization, zero precision loss!
-  if (can_fuse_prequant) {
-    auto fuse_quant_group = [&](const std::vector<std::string> &srcs,
-                                const std::string &dst) {
-      for (const auto &s : srcs) {
-        if (!weights.count(s + ".weight") || !weights.count(s + ".scales") ||
-            weights.count(s + ".bias")) {
-          return;
-        }
-      }
-      const bool all_biases =
-          std::all_of(srcs.begin(), srcs.end(), [&](const std::string &s) {
-            return weights.count(s + ".biases") > 0;
-          });
-      std::vector<mx::array> ws, ss, bs;
-      ws.reserve(srcs.size());
-      ss.reserve(srcs.size());
-      bs.reserve(srcs.size());
-      for (const auto &s : srcs) {
-        ws.push_back(weights.at(s + ".weight"));
-        ss.push_back(weights.at(s + ".scales"));
-        if (all_biases) {
-          bs.push_back(weights.at(s + ".biases"));
-        }
-      }
-      mx::array w_cat = mx::concatenate(ws, 0);
-      mx::array s_cat = mx::concatenate(ss, 0);
-      std::vector<mx::array> evals = {w_cat, s_cat};
-      std::optional<mx::array> b_cat;
-      if (all_biases) {
-        b_cat = mx::concatenate(bs, 0);
-        evals.push_back(*b_cat);
-      }
-      mx::eval(evals);
-      for (const auto &s : srcs) {
-        weights.erase(s + ".weight");
-        weights.erase(s + ".scales");
-        weights.erase(s + ".biases");
-      }
-      weights.insert_or_assign(dst + ".weight", std::move(w_cat));
-      weights.insert_or_assign(dst + ".scales", std::move(s_cat));
-      if (b_cat.has_value()) {
-        weights.insert_or_assign(dst + ".biases", std::move(*b_cat));
-      }
-    };
-
-    for (int layer = 0; layer < cfg.backbone.num_hidden_layers; ++layer) {
-      const std::string lp = "model.layers." + std::to_string(layer);
-      fuse_quant_group({lp + ".mlp.gate_proj", lp + ".mlp.up_proj"},
-                       lp + ".mlp.gate_up_proj");
-      fuse_quant_group({lp + ".self_attn.q_proj", lp + ".self_attn.k_proj",
-                        lp + ".self_attn.v_proj"},
-                       lp + ".self_attn.qkv_proj");
-      fuse_quant_group(
-          {lp + ".linear_attn.in_proj_qkv", lp + ".linear_attn.in_proj_z",
-           lp + ".linear_attn.in_proj_b", lp + ".linear_attn.in_proj_a"},
-          lp + ".linear_attn.in_proj_all");
+omni_common::Checkpoint ControlRows(const omni_common::Checkpoint &checkpoint,
+                                    const std::string &layer,
+                                    const AmphionLiveConfig &config) {
+  const mx::array ids =
+      mx::array({config.pad_token_id, config.im_start_token_id,
+                 config.tool_open_token_id});
+  omni_common::WeightMap rows;
+  for (const char *field : {".weight", ".scales", ".biases"}) {
+    if (checkpoint.Has(layer + field)) {
+      rows.insert_or_assign(std::string(kControlRows) + field,
+                            mx::take(checkpoint.Weight(layer + field), ids, 0));
+    } else {
     }
   }
-
-  const bool has_separate_lm_head = weights.count("lm_head.weight") > 0;
-  bool has_output_projection = false;
-  // For tied embeddings (Qwen3 1.7B / 4B), create a separate quantized
-  // output_projection copy if lm_head_bits > 0 while preserving lossless
-  // embed_tokens lookup (per PR #4189).
-  if (!has_separate_lm_head && !is_prequantized && options.lm_head_bits > 0 &&
-      weights.count("model.embed_tokens.weight")) {
-    quantize_and_store("output_projection",
-                       weights.at("model.embed_tokens.weight"),
-                       options.lm_head_bits);
-    has_output_projection = true;
+  nlohmann::json parameters = nlohmann::json::object();
+  if (checkpoint.Has(layer + ".scales")) {
+    const omni_common::QuantizationConfig &quantization =
+        checkpoint.Quantization(layer);
+    parameters["quantization"] = {{"group_size", quantization.group_size},
+                                  {"bits", quantization.bits},
+                                  {"mode", quantization.mode}};
+  } else {
   }
-
-  nlohmann::json final_cfg = model_cfg_json;
-  if (!is_prequantized && largest_bits > 0) {
-    quant_layers["group_size"] = options.group_size;
-    quant_layers["bits"] = largest_bits;
-    final_cfg["quantization"] = std::move(quant_layers);
-  }
-
-  bool fused_mlp = weights.count("model.layers.0.mlp.gate_up_proj.weight") > 0;
-  bool fused_qkv = false;
-  bool fused_gdn = false;
-  for (int layer = 0; layer < cfg.backbone.num_hidden_layers; ++layer) {
-    const std::string lp = "model.layers." + std::to_string(layer);
-    if (weights.count(lp + ".self_attn.qkv_proj.weight")) {
-      fused_qkv = true;
-    }
-    if (weights.count(lp + ".linear_attn.in_proj_all.weight")) {
-      fused_gdn = true;
-    }
-  }
-
-  return LoadedBackbone{omni_common::Checkpoint(std::move(weights), final_cfg),
-                        has_separate_lm_head,
-                        has_output_projection,
-                        pre_add_gain,
-                        fused_qkv,
-                        fused_gdn,
-                        fused_mlp};
+  return omni_common::Checkpoint(std::move(rows), parameters);
 }
 
 } // namespace
 
-ThinkerModel::ThinkerModel(const AmphionLiveConfig &config,
-                           const RuntimeOptions &options)
-    : config_(config),
-      checkpoint_(omni_common::WeightMap{}, nlohmann::json::object()) {
-  LoadedBackbone loaded = LoadThinkerBackbone(config, options);
-  checkpoint_ = std::move(loaded.checkpoint);
-  has_separate_lm_head_ = loaded.has_separate_lm_head;
-  has_output_projection_ = loaded.has_output_projection;
-  norm_gain_pre_added_ = loaded.norm_gain_pre_added;
-  fused_qkv_ = loaded.fused_qkv;
-  fused_gdn_ = loaded.fused_gdn;
-  fused_mlp_ = loaded.fused_mlp;
-
-  // Infer activation dtype from embed_tokens (or scales if pre-quantized)
-  if (checkpoint_.Has("model.embed_tokens.scales")) {
-    dtype_ = checkpoint_.Weight("model.embed_tokens.scales").dtype();
-  } else {
-    dtype_ = checkpoint_.Weight("model.embed_tokens.weight").dtype();
-  }
-  rotary_dims_ = static_cast<int>(config_.backbone.head_dim *
-                                  config_.backbone.partial_rotary_factor);
-  is_linear_layer_.reserve(
-      static_cast<size_t>(config_.backbone.num_hidden_layers));
-  for (const std::string &kind : config_.backbone.layer_types) {
-    is_linear_layer_.push_back(kind == "linear_attention");
-  }
-
-  // Pre-extract the 3 closed-slot control rows [pad, im_start, tool_open]
-  // from lm_head / output_projection / embed_tokens (~6 KB vs 572 MB!).
-  {
-    const std::string lm_prefix =
-        has_separate_lm_head_ ? "lm_head"
-                              : (has_output_projection_ ? "output_projection"
-                                                        : "model.embed_tokens");
-    const mx::array ctrl_ids({config_.pad_token_id, config_.im_start_token_id,
-                              config_.tool_open_token_id},
-                             {3}, mx::int32);
-    control_lm_w_ = mx::contiguous(
-        mx::take(checkpoint_.Weight(lm_prefix + ".weight"), ctrl_ids, 0));
-    std::vector<mx::array> evals = {*control_lm_w_};
-    if (checkpoint_.Has(lm_prefix + ".scales")) {
-      const auto &q = checkpoint_.Quantization(lm_prefix);
-      control_lm_bits_ = q.bits;
-      control_lm_gs_ = q.group_size;
-      control_lm_mode_ = q.mode;
-      control_lm_s_ = mx::contiguous(
-          mx::take(checkpoint_.Weight(lm_prefix + ".scales"), ctrl_ids, 0));
-      evals.push_back(*control_lm_s_);
-      if (checkpoint_.Has(lm_prefix + ".biases")) {
-        control_lm_b_ = mx::contiguous(
-            mx::take(checkpoint_.Weight(lm_prefix + ".biases"), ctrl_ids, 0));
-        evals.push_back(*control_lm_b_);
-      }
-    }
-    mx::eval(evals);
-  }
-}
+ThinkerModel::ThinkerModel(const AmphionLiveConfig &config)
+    : backbone_(config.backbone),
+      gated_delta_{
+          backbone_.linear_num_key_heads,   backbone_.linear_key_head_dim,
+          backbone_.linear_num_value_heads, backbone_.linear_value_head_dim,
+          backbone_.linear_conv_kernel_dim, backbone_.rms_norm_eps},
+      checkpoint_(LoadBackbone(config)),
+      output_layer_(checkpoint_.Has("lm_head.weight") ? "lm_head" : kEmbedding),
+      control_rows_(ControlRows(checkpoint_, output_layer_, config)),
+      dtype_(checkpoint_
+                 .Weight(std::string(kEmbedding) +
+                         (checkpoint_.Has(std::string(kEmbedding) + ".scales")
+                              ? ".scales"
+                              : ".weight"))
+                 .dtype()),
+      rotary_dims_(static_cast<int>(backbone_.head_dim *
+                                    backbone_.partial_rotary_factor)) {}
 
 std::vector<ThinkerLayerCache> ThinkerModel::NewCaches() const {
-  const auto &b = config_.backbone;
-  std::vector<ThinkerLayerCache> caches(
-      static_cast<size_t>(b.num_hidden_layers));
-  for (int layer = 0; layer < b.num_hidden_layers; ++layer) {
-    if (is_linear_layer_[layer]) {
-      caches[layer].conv_state =
-          mx::zeros({1, b.linear_conv_kernel_dim - 1, b.conv_dim()}, dtype_);
-      caches[layer].recurrent_state =
-          mx::zeros({1, b.linear_num_value_heads, b.linear_value_head_dim,
-                     b.linear_key_head_dim},
-                    mx::float32);
+  std::vector<ThinkerLayerCache> caches(backbone_.num_hidden_layers);
+  for (int layer = 0; layer < backbone_.num_hidden_layers; ++layer) {
+    if (backbone_.is_linear_layer(layer)) {
+      caches[layer].gated_delta =
+          omni_common::ZeroGatedDeltaState(gated_delta_, 1, dtype_);
+    } else {
     }
   }
   return caches;
 }
 
-mx::array ThinkerModel::EmbedTokens(const mx::array &ids) const {
-  return checkpoint_.Embed(ids, "model.embed_tokens");
-}
-
 mx::array ThinkerModel::EmbedTokenIds(const std::vector<int> &ids) const {
-  const mx::array arr(ids.data(), {1, static_cast<int>(ids.size())}, mx::int32);
-  return EmbedTokens(arr);
+  return checkpoint_.Embed(
+      mx::array(ids.data(), {1, static_cast<int>(ids.size())}, mx::int32),
+      kEmbedding);
 }
 
 mx::array ThinkerModel::RmsNorm(const mx::array &x,
                                 const std::string &prefix) const {
-  if (config_.backbone.is_hybrid()) {
-    return Qwen35Norm(x, prefix);
-  }
-  return checkpoint_.RmsNorm(x, prefix, config_.backbone.rms_norm_eps);
-}
-
-mx::array ThinkerModel::Qwen35Norm(const mx::array &x,
-                                   const std::string &prefix) const {
-  const mx::array &w = checkpoint_.Weight(prefix + ".weight");
-  if (norm_gain_pre_added_) {
-    if (w.dtype() == mx::float32 && x.dtype() != mx::float32) {
-      return mx::astype(mx::fast::rms_norm(mx::astype(x, mx::float32), w,
-                                           config_.backbone.rms_norm_eps),
-                        x.dtype());
-    }
-    return mx::fast::rms_norm(x, w, config_.backbone.rms_norm_eps);
-  }
-  const mx::array gain =
-      mx::add(mx::astype(w, mx::float32), mx::array(1.0f, mx::float32));
-  return mx::astype(mx::fast::rms_norm(mx::astype(x, mx::float32), gain,
-                                       config_.backbone.rms_norm_eps),
+  // Computed in float32 where the gain is; see LoadBackbone.
+  return mx::astype(checkpoint_.RmsNorm(x, prefix, backbone_.rms_norm_eps),
                     x.dtype());
 }
 
-mx::array
-ThinkerModel::GatedDeltaLayer(const mx::array &x, const std::string &prefix,
-                              ThinkerLayerCache &cache,
-                              ThinkerLayerCache *checkpoint1_out) const {
-  const auto &b = config_.backbone;
-  const int batch = x.shape(0);
-  const int time = x.shape(1);
-  const int key_dim = b.key_dim();
-  const int value_dim = b.value_dim();
-  const int conv_dim = b.conv_dim();
-  const int v_heads = b.linear_num_value_heads;
-  const int v_dim = b.linear_value_head_dim;
-  const int k_heads = b.linear_num_key_heads;
-  const int k_dim = b.linear_key_head_dim;
-  const int kernel = b.linear_conv_kernel_dim;
-
-  const bool can_fuse_gdn_t1 =
-      checkpoint1_out == nullptr && batch == 1 && time == 1 && fused_gdn_ &&
-      kernel == 4 && k_dim == v_dim && k_dim <= 256 && (k_dim % 32 == 0) &&
-      std::abs(b.rms_norm_eps - 1e-6f) < 1e-12f &&
-      checkpoint_.Has(prefix + ".in_proj_all.weight") &&
-      !checkpoint_.Has(prefix + ".conv1d.bias");
-  if (can_fuse_gdn_t1) {
-    const mx::array all = checkpoint_.Linear(x, prefix + ".in_proj_all");
-    const mx::array prev_conv = cache.conv_state.has_value()
-                                    ? *cache.conv_state
-                                    : mx::zeros({1, 3, conv_dim}, x.dtype());
-    const auto pre = FusedGdnPreStepT1(
-        all, prev_conv, checkpoint_.Weight(prefix + ".conv1d.weight"),
-        checkpoint_.Weight(prefix + ".A_log"),
-        checkpoint_.Weight(prefix + ".dt_bias"), k_heads, v_heads, k_dim);
-    cache.conv_state = pre.next_conv;
-    const mx::array state =
-        cache.recurrent_state.has_value()
-            ? *cache.recurrent_state
-            : mx::zeros({1, v_heads, v_dim, k_dim}, mx::float32);
-    const std::vector<mx::array> updated = mx::fast::gated_delta_update(
-        pre.q, pre.k, pre.v, pre.decay, pre.beta, state);
-    cache.recurrent_state = updated[1];
-    const mx::array post = FusedGdnPostRmsSwigluT1(
-        updated[0], all, checkpoint_.Weight(prefix + ".norm.weight"), conv_dim,
-        v_heads, v_dim, b.rms_norm_eps);
-    return checkpoint_.Linear(post, prefix + ".out_proj");
-  }
-
-  mx::array qkv = mx::zeros({1}, dtype_);
-  mx::array z = mx::zeros({1}, dtype_);
-  mx::array b_in = mx::zeros({1}, dtype_);
-  mx::array a_in = mx::zeros({1}, dtype_);
-
-  if (fused_gdn_ && checkpoint_.Has(prefix + ".in_proj_all.weight")) {
-    const mx::array all = checkpoint_.Linear(x, prefix + ".in_proj_all");
-    qkv = SliceLast(all, 0, conv_dim);
-    z = mx::reshape(SliceLast(all, conv_dim, conv_dim + value_dim),
-                    {batch, time, v_heads, v_dim});
-    b_in = SliceLast(all, conv_dim + value_dim, conv_dim + value_dim + v_heads);
-    a_in = SliceLast(all, conv_dim + value_dim + v_heads,
-                     conv_dim + value_dim + 2 * v_heads);
+std::vector<mx::array>
+ThinkerModel::Project(const mx::array &x, const std::string &module,
+                      const std::string &fused,
+                      const std::vector<std::string> &parts,
+                      const std::vector<int> &widths) const {
+  std::vector<mx::array> projections;
+  if (checkpoint_.Has(module + fused + ".weight")) {
+    const mx::array joined = checkpoint_.Linear(x, module + fused);
+    int begin = 0;
+    for (const int width : widths) {
+      projections.push_back(SliceLast(joined, begin, begin + width));
+      begin += width;
+    }
   } else {
-    qkv = checkpoint_.Linear(x, prefix + ".in_proj_qkv");
-    z = mx::reshape(checkpoint_.Linear(x, prefix + ".in_proj_z"),
-                    {batch, time, v_heads, v_dim});
-    b_in = checkpoint_.Linear(x, prefix + ".in_proj_b");
-    a_in = checkpoint_.Linear(x, prefix + ".in_proj_a");
+    for (const std::string &part : parts) {
+      projections.push_back(checkpoint_.Linear(x, module + part));
+    }
   }
-
-  const mx::array prev_conv =
-      cache.conv_state.has_value()
-          ? *cache.conv_state
-          : mx::zeros({batch, kernel - 1, conv_dim}, x.dtype());
-  const mx::array conv_input = mx::concatenate({prev_conv, qkv}, 1);
-  const int kept = kernel - 1;
-  if (checkpoint1_out != nullptr && time >= 2) {
-    checkpoint1_out->conv_state =
-        mx::contiguous(SliceAxis(conv_input, 1, 1, 1 + kept));
-  }
-  cache.conv_state = mx::contiguous(SliceAxis(
-      conv_input, 1, conv_input.shape(1) - kept, conv_input.shape(1)));
-  const mx::array convolved = omni_common::Silu(
-      checkpoint_.Conv1d(conv_input, prefix + ".conv1d", 1, 0, 1, conv_dim));
-
-  const double inv_scale = std::pow(k_dim, -0.5);
-  const float l2_eps = static_cast<float>(1e-6 * inv_scale * inv_scale);
-  mx::array q = mx::reshape(SliceLast(convolved, 0, key_dim),
-                            {batch, time, k_heads, k_dim});
-  mx::array k = mx::reshape(SliceLast(convolved, key_dim, 2 * key_dim),
-                            {batch, time, k_heads, k_dim});
-  const mx::array v = mx::reshape(SliceLast(convolved, 2 * key_dim, conv_dim),
-                                  {batch, time, v_heads, v_dim});
-  q = mx::multiply(omni_common::Scalar(inv_scale * inv_scale, q.dtype()),
-                   mx::fast::rms_norm(q, std::nullopt, l2_eps));
-  k = mx::multiply(omni_common::Scalar(inv_scale, k.dtype()),
-                   mx::fast::rms_norm(k, std::nullopt, l2_eps));
-
-  const mx::array beta = mx::sigmoid(b_in);
-  const mx::array decay =
-      ComputeDecay(checkpoint_.Weight(prefix + ".A_log"), a_in,
-                   checkpoint_.Weight(prefix + ".dt_bias"));
-  const mx::array state =
-      cache.recurrent_state.has_value()
-          ? *cache.recurrent_state
-          : mx::zeros({batch, v_heads, v_dim, k_dim}, mx::float32);
-
-  mx::array gdu_y = mx::zeros({1}, dtype_);
-  if (checkpoint1_out != nullptr && time >= 2) {
-    // Split recurrence into [0:1] -> state_at_1 and [1:T] -> state_at_T.
-    // Zero extra weight reads; works on pinned MLX 0.32.5.
-    const auto u0 = mx::fast::gated_delta_update(
-        SliceAxis(q, 1, 0, 1), SliceAxis(k, 1, 0, 1), SliceAxis(v, 1, 0, 1),
-        SliceAxis(decay, 1, 0, 1), SliceAxis(beta, 1, 0, 1), state);
-    checkpoint1_out->recurrent_state = u0[1];
-    const auto u1 = mx::fast::gated_delta_update(
-        SliceAxis(q, 1, 1, time), SliceAxis(k, 1, 1, time),
-        SliceAxis(v, 1, 1, time), SliceAxis(decay, 1, 1, time),
-        SliceAxis(beta, 1, 1, time), u0[1]);
-    cache.recurrent_state = u1[1];
-    gdu_y = mx::concatenate({u0[0], u1[0]}, 1);
-  } else {
-    const std::vector<mx::array> updated =
-        mx::fast::gated_delta_update(q, k, v, decay, beta, state);
-    cache.recurrent_state = updated[1];
-    gdu_y = updated[0];
-  }
-
-  const mx::array normed = mx::fast::rms_norm(
-      gdu_y, checkpoint_.Weight(prefix + ".norm.weight"), b.rms_norm_eps);
-  const mx::array gated = PreciseSwiglu(gdu_y, z, normed);
-  return checkpoint_.Linear(mx::reshape(gated, {batch, time, -1}),
-                            prefix + ".out_proj");
+  return projections;
 }
 
-mx::array ThinkerModel::FullAttentionLayer(const mx::array &x,
-                                           const std::string &prefix,
-                                           omni_common::KVCache &cache) const {
-  const auto &b = config_.backbone;
-  const int batch = x.shape(0);
+omni_common::GatedDeltaOutput
+ThinkerModel::GatedDeltaLayer(const mx::array &x, const std::string &prefix,
+                              const omni_common::GatedDeltaState &state,
+                              bool keep_first_state) const {
+  const std::vector<mx::array> projected =
+      Project(x, prefix + kFusedGatedDelta.module, kFusedGatedDelta.fused,
+              kFusedGatedDelta.parts,
+              {gated_delta_.convolution_dim(), gated_delta_.value_dim(),
+               gated_delta_.value_head_count, gated_delta_.value_head_count});
+  return omni_common::GatedDelta(checkpoint_, prefix + ".linear_attn",
+                                 gated_delta_,
+                                 {projected[0], projected[1], projected[2],
+                                  mx::astype(projected[3], mx::float32)},
+                                 state, keep_first_state);
+}
+
+mx::array ThinkerModel::AttentionLayer(const mx::array &x,
+                                       const std::string &prefix,
+                                       omni_common::KVCache &cache) const {
   const int time = x.shape(1);
-  const int heads = b.num_attention_heads;
-  const int kv_heads = b.num_key_value_heads;
-  const int head_dim = b.head_dim;
-  const int q_proj_out = heads * head_dim * (b.attn_output_gate ? 2 : 1);
-  const int kv_proj_out = kv_heads * head_dim;
-
-  const bool can_fuse_attn_t1 = batch == 1 && time == 1 && fused_qkv_ &&
-                                b.has_qk_norm && head_dim <= 512 &&
-                                (head_dim % 32 == 0) &&
-                                checkpoint_.Has(prefix + ".qkv_proj.weight");
-  if (can_fuse_attn_t1) {
-    const mx::array qkv = checkpoint_.Linear(x, prefix + ".qkv_proj");
-    const bool add_one = config_.backbone.is_hybrid() && !norm_gain_pre_added_;
-    const auto prep = FusedAttnPrepT1(
-        qkv, checkpoint_.Weight(prefix + ".q_norm.weight"),
-        checkpoint_.Weight(prefix + ".k_norm.weight"), heads, kv_heads,
-        head_dim, rotary_dims_, b.rope_theta, cache.offset(), b.rms_norm_eps,
-        b.attn_output_gate, add_one);
-    const auto [cached_k, cached_v] = cache.UpdateAndFetch(prep.k, prep.v);
-    const float scale =
-        static_cast<float>(std::pow(static_cast<double>(head_dim), -0.5));
-    const mx::array attended = mx::fast::scaled_dot_product_attention(
-        prep.q, cached_k, cached_v, scale, /*window_size=*/-1, "");
-    mx::array output = b.attn_output_gate
-                           ? FusedAttnOutputGateT1(attended, prep.gate)
-                           : mx::reshape(attended, {1, 1, heads * head_dim});
-    return checkpoint_.Linear(output, prefix + ".o_proj");
-  }
-
-  mx::array q_raw = mx::zeros({1}, dtype_);
-  mx::array k_raw = mx::zeros({1}, dtype_);
-  mx::array v_raw = mx::zeros({1}, dtype_);
-
-  if (fused_qkv_ && checkpoint_.Has(prefix + ".qkv_proj.weight")) {
-    const mx::array qkv = checkpoint_.Linear(x, prefix + ".qkv_proj");
-    q_raw = SliceLast(qkv, 0, q_proj_out);
-    k_raw = SliceLast(qkv, q_proj_out, q_proj_out + kv_proj_out);
-    v_raw =
-        SliceLast(qkv, q_proj_out + kv_proj_out, q_proj_out + 2 * kv_proj_out);
-  } else {
-    q_raw = checkpoint_.Linear(x, prefix + ".q_proj");
-    k_raw = checkpoint_.Linear(x, prefix + ".k_proj");
-    v_raw = checkpoint_.Linear(x, prefix + ".v_proj");
-  }
-
-  mx::array queries = mx::zeros({1}, dtype_);
-  std::optional<mx::array> gate;
-  if (b.attn_output_gate) {
-    const mx::array q_reshaped =
-        mx::reshape(q_raw, {batch, time, heads, 2 * head_dim});
-    queries = SliceLast(q_reshaped, 0, head_dim);
-    gate = mx::reshape(SliceLast(q_reshaped, head_dim, 2 * head_dim),
-                       {batch, time, -1});
-  } else {
-    queries = mx::reshape(q_raw, {batch, time, heads, head_dim});
-  }
-  mx::array keys = mx::reshape(k_raw, {batch, time, kv_heads, head_dim});
-  const mx::array values = mx::transpose(
-      mx::reshape(v_raw, {batch, time, kv_heads, head_dim}), {0, 2, 1, 3});
-
-  if (b.has_qk_norm) {
-    queries = RmsNorm(queries, prefix + ".q_norm");
-    keys = RmsNorm(keys, prefix + ".k_norm");
-  }
-  queries = mx::transpose(queries, {0, 2, 1, 3});
-  keys = mx::transpose(keys, {0, 2, 1, 3});
-
-  queries = mx::fast::rope(queries, rotary_dims_, false, b.rope_theta, 1.0f,
-                           cache.offset());
-  keys = mx::fast::rope(keys, rotary_dims_, false, b.rope_theta, 1.0f,
-                        cache.offset());
-  const auto [cached_k, cached_v] = cache.UpdateAndFetch(keys, values);
-
-  const float scale =
-      static_cast<float>(std::pow(static_cast<double>(head_dim), -0.5));
-  const mx::array attended = mx::fast::scaled_dot_product_attention(
-      queries, cached_k, cached_v, scale, /*window_size=*/-1,
-      time > 1 ? "causal" : "");
+  const int heads = backbone_.num_attention_heads;
+  const int key_value_heads = backbone_.num_key_value_heads;
+  const int head_dim = backbone_.head_dim;
+  // Qwen3.5's queries carry an output gate beside each head.
+  const int query_dim = backbone_.attn_output_gate ? 2 * head_dim : head_dim;
+  const std::string attention = prefix + ".self_attn";
+  const std::vector<mx::array> projected =
+      Project(x, prefix + kFusedAttention.module, kFusedAttention.fused,
+              kFusedAttention.parts,
+              {heads * query_dim, key_value_heads * head_dim,
+               key_value_heads * head_dim});
+  const mx::array query_and_gate =
+      mx::reshape(projected[0], {1, time, heads, query_dim});
+  const auto rotate = [&](const mx::array &normed) {
+    return mx::fast::rope(mx::transpose(normed, {0, 2, 1, 3}), rotary_dims_,
+                          false, backbone_.rope_theta, 1.0f, cache.offset());
+  };
+  const mx::array queries = rotate(
+      RmsNorm(SliceLast(query_and_gate, 0, head_dim), attention + ".q_norm"));
+  const mx::array keys = rotate(
+      RmsNorm(mx::reshape(projected[1], {1, time, key_value_heads, head_dim}),
+              attention + ".k_norm"));
+  const mx::array values =
+      omni_common::SplitHeads(projected[2], key_value_heads);
+  const auto [cached_keys, cached_values] = cache.UpdateAndFetch(keys, values);
   mx::array output =
-      mx::reshape(mx::transpose(attended, {0, 2, 1, 3}), {batch, time, -1});
-  if (gate.has_value()) {
-    output = mx::multiply(output, mx::sigmoid(*gate));
+      omni_common::MergeHeads(mx::fast::scaled_dot_product_attention(
+          queries, cached_keys, cached_values,
+          static_cast<float>(std::pow(static_cast<double>(head_dim), -0.5)),
+          /*window_size=*/-1, time > 1 ? "causal" : ""));
+  if (backbone_.attn_output_gate) {
+    const mx::array gate =
+        mx::reshape(SliceLast(query_and_gate, head_dim, 2 * head_dim),
+                    {1, time, heads * head_dim});
+    output = mx::multiply(output, mx::sigmoid(gate));
+  } else {
   }
-  return checkpoint_.Linear(output, prefix + ".o_proj");
+  return checkpoint_.Linear(output, attention + ".o_proj");
 }
 
 mx::array ThinkerModel::MlpLayer(const mx::array &x,
                                  const std::string &prefix) const {
-  if (fused_mlp_ && checkpoint_.Has(prefix + ".gate_up_proj.weight")) {
-    const mx::array gu = checkpoint_.Linear(x, prefix + ".gate_up_proj");
-    return checkpoint_.Linear(FusedSwigluSplit(gu), prefix + ".down_proj");
-  }
-  const mx::array gate = checkpoint_.Linear(x, prefix + ".gate_proj");
-  const mx::array up = checkpoint_.Linear(x, prefix + ".up_proj");
-  return checkpoint_.Linear(omni_common::Swiglu(gate, up),
-                            prefix + ".down_proj");
+  const std::vector<mx::array> projected =
+      Project(x, prefix + kFusedMlp.module, kFusedMlp.fused, kFusedMlp.parts,
+              {backbone_.intermediate_size, backbone_.intermediate_size});
+  return checkpoint_.Linear(omni_common::Swiglu(projected[0], projected[1]),
+                            prefix + ".mlp.down_proj");
 }
 
-mx::array ThinkerModel::Logits(const mx::array &normed_hidden) const {
-  mx::array raw = mx::zeros({1}, dtype_);
-  if (has_separate_lm_head_) {
-    raw = checkpoint_.Linear(normed_hidden, "lm_head");
-  } else if (has_output_projection_) {
-    raw = checkpoint_.Linear(normed_hidden, "output_projection");
-  } else {
-    raw = checkpoint_.TiedProjection(normed_hidden, "model.embed_tokens");
-  }
-  return mx::reshape(mx::astype(raw, mx::float32),
-                     {config_.backbone.vocab_size});
-}
-
-mx::array ThinkerModel::ArgmaxLogits(const mx::array &normed_hidden,
-                                     int bias_idx, float bias_val) const {
-  const std::string lm_prefix =
-      has_separate_lm_head_ ? "lm_head"
-                            : (has_output_projection_ ? "output_projection"
-                                                      : "model.embed_tokens");
-  if (normed_hidden.shape(-1) % 256 == 0 &&
-      checkpoint_.Has(lm_prefix + ".scales") &&
-      checkpoint_.Has(lm_prefix + ".biases") &&
-      !checkpoint_.Has(lm_prefix + ".bias")) {
-    const auto &q = checkpoint_.Quantization(lm_prefix);
-    if (q.bits == 4 && q.group_size == 64 && q.mode == "affine") {
-      return FusedQ4LmHeadArgmax(
-          normed_hidden, checkpoint_.Weight(lm_prefix + ".weight"),
-          checkpoint_.Weight(lm_prefix + ".scales"),
-          checkpoint_.Weight(lm_prefix + ".biases"), bias_idx, bias_val);
+mx::array ThinkerModel::RunLayers(
+    const mx::array &embeddings, std::vector<ThinkerLayerCache> &caches,
+    std::vector<std::optional<omni_common::GatedDeltaState>> *first_states)
+    const {
+  mx::array hidden = mx::astype(embeddings, dtype_);
+  for (int layer = 0; layer < backbone_.num_hidden_layers; ++layer) {
+    const std::string prefix = LayerPrefix(layer);
+    const mx::array normed = RmsNorm(hidden, prefix + ".input_layernorm");
+    mx::array mixed = normed;
+    if (backbone_.is_linear_layer(layer)) {
+      omni_common::GatedDeltaOutput output = GatedDeltaLayer(
+          normed, prefix, *caches[layer].gated_delta, first_states != nullptr);
+      caches[layer].gated_delta = output.state;
+      if (first_states != nullptr) {
+        (*first_states)[layer] = output.first_state;
+      } else {
+      }
+      mixed = output.hidden;
+    } else {
+      mixed = AttentionLayer(normed, prefix, caches[layer].attention);
+    }
+    const mx::array residual = mx::add(hidden, mixed);
+    hidden = mx::add(
+        residual,
+        MlpLayer(RmsNorm(residual, prefix + ".post_attention_layernorm"),
+                 prefix));
+    if (embeddings.shape(1) > kLayerwisePromptLength) {
+      mx::eval(hidden);
+    } else {
     }
   }
-  mx::array logits = Logits(normed_hidden);
-  if (bias_idx >= 0 && bias_val != 0.0f) {
-    const mx::array idx = mx::array({bias_idx}, {1}, mx::int32);
-    const mx::array updated =
-        (std::isinf(bias_val) && bias_val < 0.0f)
-            ? mx::array({-std::numeric_limits<float>::infinity()}, {1},
-                        mx::float32)
-            : mx::add(mx::take(logits, idx, 0),
-                      mx::array({bias_val}, {1}, mx::float32));
-    logits = mx::put_along_axis(logits, idx, updated, 0);
-  }
-  return mx::argmax(logits, -1);
+  return hidden;
 }
 
-mx::array ThinkerModel::ControlLogits(const mx::array &normed_hidden) const {
-  mx::array raw = mx::zeros({1}, dtype_);
-  if (control_lm_bits_ > 0 && control_lm_s_.has_value()) {
-    raw = mx::quantized_matmul(
-        normed_hidden, *control_lm_w_, *control_lm_s_, control_lm_b_,
-        /*transpose=*/true, control_lm_gs_, control_lm_bits_, control_lm_mode_);
-  } else {
-    raw = mx::matmul(normed_hidden, mx::transpose(*control_lm_w_));
-  }
-  return mx::reshape(mx::astype(raw, mx::float32), {3});
-}
-
-ThinkerForwardResult
+mx::array
 ThinkerModel::ForwardLast(const mx::array &embeddings,
-                          std::vector<ThinkerLayerCache> &caches,
-                          bool compute_logits) const {
-  const int layers = config_.backbone.num_hidden_layers;
-  const int seq_len = embeddings.shape(1);
-  const bool is_long_prefill = seq_len > 32;
-  mx::array hidden = mx::astype(embeddings, dtype_);
-
-  // Ultra-low-dispatch T=1 decode path: fuses every (residual_add + rms_norm)
-  // pair across layers AND final norm into 1 Metal kernel per sublayer!
-  const bool use_fused_add_norm =
-      embeddings.shape(0) == 1 && seq_len == 1 &&
-      std::abs(config_.backbone.rms_norm_eps - 1e-6f) < 1e-12f &&
-      (!config_.backbone.is_hybrid() || norm_gain_pre_added_);
-  if (use_fused_add_norm) {
-    const float eps = config_.backbone.rms_norm_eps;
-    mx::array normed = RmsNorm(hidden, "model.layers.0.input_layernorm");
-    for (int layer = 0; layer < layers; ++layer) {
-      const std::string prefix = "model.layers." + std::to_string(layer);
-      const mx::array mixed =
-          is_linear_layer_[layer]
-              ? GatedDeltaLayer(normed, prefix + ".linear_attn", caches[layer])
-              : FullAttentionLayer(normed, prefix + ".self_attn",
-                                   caches[layer].attention);
-      const auto post = FusedAddRmsNormT1(
-          hidden, mixed,
-          checkpoint_.Weight(prefix + ".post_attention_layernorm.weight"), eps);
-      const mx::array mlp_out = MlpLayer(post.normed, prefix + ".mlp");
-      const std::string next_norm_key =
-          (layer + 1 < layers) ? ("model.layers." + std::to_string(layer + 1) +
-                                  ".input_layernorm.weight")
-                               : "model.norm.weight";
-      const auto next = FusedAddRmsNormT1(
-          post.residual, mlp_out, checkpoint_.Weight(next_norm_key), eps);
-      hidden = next.residual;
-      normed = next.normed;
-    }
-    const mx::array last_normed = mx::reshape(normed, {1, hidden.shape(2)});
-    const mx::array last_logits =
-        compute_logits ? Logits(last_normed) : mx::zeros({0}, mx::float32);
-    return {last_normed, last_logits};
-  }
-
-  for (int layer = 0; layer < layers; ++layer) {
-    const std::string prefix = "model.layers." + std::to_string(layer);
-    const mx::array layer_in = hidden;
-    const mx::array normed = RmsNorm(hidden, prefix + ".input_layernorm");
-    const mx::array mixed =
-        is_linear_layer_[layer]
-            ? GatedDeltaLayer(normed, prefix + ".linear_attn", caches[layer])
-            : FullAttentionLayer(normed, prefix + ".self_attn",
-                                 caches[layer].attention);
-    const mx::array residual = mx::add(hidden, mixed);
-    hidden = mx::add(
-        residual,
-        MlpLayer(RmsNorm(residual, prefix + ".post_attention_layernorm"),
-                 prefix + ".mlp"));
-    // Cut graph per layer during long prefills to bound peak activation memory
-    if (is_long_prefill) {
-      mx::async_eval(hidden);
-      mx::eval(layer_in);
-    }
-  }
-  // Only apply final RMSNorm & lm_head to the last token!
-  const mx::array last_raw =
-      mx::slice(hidden, {0, seq_len - 1, 0}, {1, seq_len, hidden.shape(2)});
-  const mx::array last_normed =
-      mx::reshape(RmsNorm(last_raw, "model.norm"), {1, hidden.shape(2)});
-  const mx::array last_logits =
-      compute_logits ? Logits(last_normed) : mx::zeros({0}, mx::float32);
-  return {last_normed, last_logits};
+                          std::vector<ThinkerLayerCache> &caches) const {
+  const mx::array hidden = RunLayers(embeddings, caches, nullptr);
+  const int length = hidden.shape(1);
+  return mx::squeeze(
+      RmsNorm(SliceAxis(hidden, 1, length - 1, length), "model.norm"), 1);
 }
 
-ThinkerCheckpoint1Result ThinkerModel::ForwardWithCheckpoint1(
-    const mx::array &embeddings, std::vector<ThinkerLayerCache> &caches) const {
-  const int layers = config_.backbone.num_hidden_layers;
-  const int seq_len = embeddings.shape(1);
-  mx::array hidden = mx::astype(embeddings, dtype_);
-  std::vector<ThinkerLayerCache> gdn_ckpt1(static_cast<size_t>(layers));
-
-  for (int layer = 0; layer < layers; ++layer) {
-    const std::string prefix = "model.layers." + std::to_string(layer);
-    const mx::array normed = RmsNorm(hidden, prefix + ".input_layernorm");
-    const mx::array mixed =
-        is_linear_layer_[layer]
-            ? GatedDeltaLayer(normed, prefix + ".linear_attn", caches[layer],
-                              &gdn_ckpt1[layer])
-            : FullAttentionLayer(normed, prefix + ".self_attn",
-                                 caches[layer].attention);
-    const mx::array residual = mx::add(hidden, mixed);
-    hidden = mx::add(
-        residual,
-        MlpLayer(RmsNorm(residual, prefix + ".post_attention_layernorm"),
-                 prefix + ".mlp"));
-  }
-
-  const mx::array first_raw =
-      mx::slice(hidden, {0, 0, 0}, {1, 1, hidden.shape(2)});
-  const mx::array last_raw =
-      mx::slice(hidden, {0, seq_len - 1, 0}, {1, seq_len, hidden.shape(2)});
-  const mx::array both_normed =
-      RmsNorm(mx::concatenate({first_raw, last_raw}, 1), "model.norm");
-  const mx::array first_normed =
-      mx::reshape(mx::slice(both_normed, {0, 0, 0}, {1, 1, hidden.shape(2)}),
-                  {1, hidden.shape(2)});
-  const mx::array last_normed =
-      mx::reshape(mx::slice(both_normed, {0, 1, 0}, {1, 2, hidden.shape(2)}),
-                  {1, hidden.shape(2)});
-  return {first_normed, last_normed, std::move(gdn_ckpt1)};
+ThinkerSpeculation
+ThinkerModel::ForwardSpeculative(const mx::array &embeddings,
+                                 std::vector<ThinkerLayerCache> &caches) const {
+  std::vector<std::optional<omni_common::GatedDeltaState>> first_states(
+      backbone_.num_hidden_layers);
+  const mx::array hidden = RunLayers(embeddings, caches, &first_states);
+  const int length = hidden.shape(1);
+  const mx::array normed =
+      RmsNorm(mx::concatenate({SliceAxis(hidden, 1, 0, 1),
+                               SliceAxis(hidden, 1, length - 1, length)},
+                              1),
+              "model.norm");
+  return {mx::squeeze(SliceAxis(normed, 1, 0, 1), 1),
+          mx::squeeze(SliceAxis(normed, 1, 1, 2), 1), std::move(first_states),
+          length};
 }
 
-void ThinkerModel::RollbackToCheckpoint1(
-    std::vector<ThinkerLayerCache> &caches,
-    std::vector<ThinkerLayerCache> &&gdn_checkpoint1, int total_tokens) const {
-  const int layers = config_.backbone.num_hidden_layers;
-  for (int layer = 0; layer < layers; ++layer) {
-    if (is_linear_layer_[layer]) {
-      caches[layer].conv_state = std::move(gdn_checkpoint1[layer].conv_state);
-      caches[layer].recurrent_state =
-          std::move(gdn_checkpoint1[layer].recurrent_state);
-    } else if (total_tokens > 1) {
-      caches[layer].attention.Trim(total_tokens - 1);
+void ThinkerModel::RollbackToFirst(
+    const ThinkerSpeculation &speculation,
+    std::vector<ThinkerLayerCache> &caches) const {
+  for (int layer = 0; layer < backbone_.num_hidden_layers; ++layer) {
+    if (backbone_.is_linear_layer(layer)) {
+      caches[layer].gated_delta = speculation.first_states[layer];
+    } else {
+      caches[layer].attention.Trim(speculation.length - 1);
     }
   }
+}
+
+mx::array ThinkerModel::NextToken(const mx::array &hidden, int biased_token,
+                                  float bias) const {
+  mx::array logits = mx::reshape(
+      mx::astype(checkpoint_.Linear(hidden, output_layer_), mx::float32), {-1});
+  if (biased_token >= 0) {
+    const mx::array token = mx::array({biased_token});
+    logits = mx::put_along_axis(
+        logits, token,
+        mx::add(mx::take(logits, token, 0), mx::array(bias, mx::float32)), 0);
+  } else {
+  }
+  return mx::argmax(logits);
+}
+
+mx::array ThinkerModel::ControlLogits(const mx::array &hidden) const {
+  return mx::reshape(
+      mx::astype(control_rows_.Linear(hidden, kControlRows), mx::float32), {3});
 }
 
 } // namespace amphionlive

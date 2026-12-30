@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Stage 0 Streaming Perception for AmphionLive-1.0 on MLX:
-// - Streaming log-mel extractor (exact NeMo/PyTorch parity)
-// - Nemotron-3.5-ASR-Streaming-0.6B FastConformer encoder with stateful
-//   CausalConv2d subsampling, sliding-window K/V cache, and 76-frame silence
-//   priming snapshot
-// - Per-block RMS + optional Silero VAD v6 speech activity detection
+// AmphionLive's hearing: the streaming Nemotron ASR encoder, and speech
+// activity per block from the level and an optional Silero VAD.
 #pragma once
 
 #include <deque>
@@ -70,36 +66,27 @@ struct PerceptionSessionState {
 
 class PerceptionEngine {
 public:
-  PerceptionEngine(const AmphionLiveConfig &config,
-                   const RuntimeOptions &options);
+  explicit PerceptionEngine(const AmphionLiveConfig &config);
 
-  // Create a new session state initialized from the pre-computed 76-frame
-  // silence prime snapshot + user_frame_lag silence samples.
+  // A state that has already heard the priming silence.
   PerceptionSessionState NewSession() const;
 
-  // Push one 80 ms block (1280 float32 samples @ 16 kHz) and pop the next
-  // ready 1024-dim encoder frame (if available).
-  PerceptionOutput StepBlock(PerceptionSessionState &state,
-                             const float *samples, int sample_count) const;
-
-  // Early-trigger streaming perception (for 10-20 ms sub-block audio delivery):
-  // appends PCM samples and immediately launches Nemotron async_eval as soon as
-  // RequiredChunkSamples() is met (typically at 16 ms into an even 80 ms block,
-  // 64 ms BEFORE the Thinker boundary!). Does NOT run VAD or pop ready_frames.
-  // Returns {mel_ms, encoder_ms} spent launching (0 if not yet triggered).
+  // Hears part of a block, starting the encoder as soon as its next chunk is
+  // complete, which can be well before the block ends. Returns the
+  // milliseconds spent on mel features and on starting the encoder.
   std::pair<double, double> FeedAudioSubBlock(PerceptionSessionState &state,
                                               const float *samples,
                                               int sample_count) const;
   bool WillSubBlockTriggerEncoder(const PerceptionSessionState &state,
                                   int sample_count) const;
 
-  // Finalize an 80 ms block whose audio was already fed via FeedAudioSubBlock:
-  // runs Silero VAD on the full 80 ms block and pops the already-encoded frame!
+  // Ends a block FeedAudioSubBlock has heard: finds its speech activity and
+  // returns the next encoder frame, if one is ready.
   PerceptionOutput FinalizeBufferedBlock(PerceptionSessionState &state,
                                          const float *block_samples,
                                          int block_sample_count) const;
 
-  // Drain one remaining buffered frame at EOS (if any).
+  // The next buffered encoder frame once the audio has ended, if any.
   PerceptionOutput DrainEos(PerceptionSessionState &state) const;
 
   int encoder_dim() const { return hidden_size_; }
@@ -153,9 +140,8 @@ private:
   int first_mel_frames_ = 9;
   int subsequent_mel_frames_ = 16;
 
-  // Precomputed relative positional table and projected steady-state pos_k
-  // ([1, heads, head_dim, 2*(history+chunk)-1]) per layer. Eliminates 24
-  // constant [115, 1024] @ [1024, 1024] GEMMs on every streaming chunk!
+  // A full chunk's relative positions, and each layer's projection of them,
+  // [1, heads, head_dim, 2 * (history + chunk) - 1].
   mlx::core::array steady_pos_emb_;
   std::vector<mlx::core::array> steady_pos_k_;
   bool fused_qkv_ = false;

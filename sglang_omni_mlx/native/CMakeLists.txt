@@ -752,7 +752,6 @@ add_library(amphionlive STATIC
   src/amphionlive/amphionlive_config.cpp
   src/amphionlive/amphionlive_perception.cpp
   src/amphionlive/amphionlive_heads.cpp
-  src/amphionlive/amphionlive_kernels.cpp
   src/amphionlive/amphionlive_thinker.cpp
   src/amphionlive/amphionlive_session.cpp
   src/amphionlive/amphionlive_realtime.cpp)
@@ -876,7 +875,7 @@ target_compile_options(firered_tts3_model_test PRIVATE ${OMNI_WARNINGS})
 set_target_properties(firered_tts3_model_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
 
-# AmphionLive XML tool-call parser and custom Metal kernel parity tests;
+# AmphionLive prompt, tool-call, protocol and GPU scheduling tests;
 # checkpoint-free, built only on request and run by mac-ci's native job.
 add_executable(amphionlive_test EXCLUDE_FROM_ALL tests/amphionlive_test.cpp)
 target_link_libraries(amphionlive_test PRIVATE amphionlive)

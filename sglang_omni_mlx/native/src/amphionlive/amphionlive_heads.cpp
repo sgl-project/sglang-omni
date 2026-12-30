@@ -81,17 +81,7 @@ mx::array BuildBandedBiasMask(const mx::array &relative_bias, int seq_len,
   return bias;
 }
 
-struct ScopedLoadTimeQuantization {
-  bool prev;
-  explicit ScopedLoadTimeQuantization(bool enable)
-      : prev(omni_common::LoadTimeQuantization()) {
-    omni_common::SetLoadTimeQuantization(enable);
-  }
-  ~ScopedLoadTimeQuantization() { omni_common::SetLoadTimeQuantization(prev); }
-};
-
 omni_common::Checkpoint LoadDuplexHeadsCheckpoint(const AmphionLiveConfig &cfg,
-                                                  const RuntimeOptions &options,
                                                   mx::Dtype target_dtype) {
   omni_common::WeightMap weights;
   const auto merged_path = cfg.model_dir / "duplex_heads.safetensors";
@@ -106,8 +96,6 @@ omni_common::Checkpoint LoadDuplexHeadsCheckpoint(const AmphionLiveConfig &cfg,
 
   std::vector<mx::array> eval_list;
   for (auto &[k, v] : weights) {
-    // Keep text_rms and tiny scalar parameters in float32 if stored as fp32,
-    // cast weights to target_dtype (matching PyTorch autocast bf16 behavior).
     if (k == "fusion.text_rms") {
       v = mx::astype(v, mx::float32);
     } else if (mx::issubdtype(v.dtype(), mx::floating) &&
@@ -117,44 +105,18 @@ omni_common::Checkpoint LoadDuplexHeadsCheckpoint(const AmphionLiveConfig &cfg,
     eval_list.push_back(v);
   }
   mx::eval(eval_list);
-  nlohmann::json ckpt_cfg = nlohmann::json::object();
-  if (options.heads_bits > 0) {
-    const int bits = options.heads_bits;
-    ScopedLoadTimeQuantization guard(true);
-    return omni_common::QuantizedCheckpoint(
-        std::move(weights), ckpt_cfg, options.group_size,
-        [bits](const std::string &name) -> int {
-          // Quantize large 2D linear layers in window transformers &
-          // projectors, keeping control_head / control_embedding / readout.3 /
-          // norms lossless.
-          if (name.starts_with("fusion.window_transformer.") ||
-              name.starts_with("audio_yield_head.layers.") ||
-              name.starts_with("audio_proj.fc") ||
-              name == "fusion.carrier_proj.weight" ||
-              name == "fusion.user_proj.weight" ||
-              name == "fusion.up_proj.weight" ||
-              name == "audio_yield_head.audio_proj.1.weight" ||
-              name == "audio_yield_head.thinker_proj.1.weight" ||
-              name == "audio_yield_head.readout.1.weight") {
-            return bits;
-          }
-          return 0;
-        });
-  }
-  return omni_common::Checkpoint(std::move(weights), ckpt_cfg);
+  return omni_common::Checkpoint(std::move(weights), nlohmann::json::object());
 }
 
 } // namespace
 
 DuplexHeads::DuplexHeads(const AmphionLiveConfig &config,
-                         const RuntimeOptions &options,
                          mx::Dtype backbone_dtype)
     : config_(config), dtype_(backbone_dtype),
-      checkpoint_(LoadDuplexHeadsCheckpoint(config, options, backbone_dtype)) {
+      checkpoint_(LoadDuplexHeadsCheckpoint(config, backbone_dtype)) {
   fusion_lookbacks_ = DistributeLookbacks(
       std::max(0, config_.fusion_window_frames - 1), kFusionLayers);
 
-  // Precompute steady-state 1-token fusion masks for O(1) cached steps.
   for (size_t i = 0; i < fusion_lookbacks_.size(); ++i) {
     const std::string prefix = "fusion.window_transformer." + std::to_string(i);
     const mx::array &rb = checkpoint_.Weight(prefix + ".relative_bias");
@@ -166,18 +128,20 @@ DuplexHeads::DuplexHeads(const AmphionLiveConfig &config,
 
   if (config_.yield_audio.has_value()) {
     const auto &ya = *config_.yield_audio;
+    if (!ya.banded) {
+      throw std::invalid_argument(
+          "yield_audio_banded false is not supported by the MLX runtime");
+    } else {
+    }
     yield_lookbacks_ =
         DistributeLookbacks(std::max(0, ya.window_frames - 1), ya.num_layers);
-    if (ya.banded) {
-      for (size_t i = 0; i < yield_lookbacks_.size(); ++i) {
-        const std::string prefix =
-            "audio_yield_head.layers." + std::to_string(i);
-        const mx::array &rb = checkpoint_.Weight(prefix + ".relative_bias");
-        mx::array step1 = BuildBandedBiasMask(rb, yield_lookbacks_[i] + 1, 1, 0,
-                                              yield_lookbacks_[i], dtype_);
-        mx::eval(step1);
-        cached_yield_step1_masks_.push_back(std::move(step1));
-      }
+    for (size_t i = 0; i < yield_lookbacks_.size(); ++i) {
+      const std::string prefix = "audio_yield_head.layers." + std::to_string(i);
+      const mx::array &rb = checkpoint_.Weight(prefix + ".relative_bias");
+      mx::array step1 = BuildBandedBiasMask(rb, yield_lookbacks_[i] + 1, 1, 0,
+                                            yield_lookbacks_[i], dtype_);
+      mx::eval(step1);
+      cached_yield_step1_masks_.push_back(std::move(step1));
     }
   }
 }
@@ -406,10 +370,6 @@ DuplexHeads::ReadoutYieldLogitCached(const mx::array &hidden_state,
                             kLayerNormEps),
       "audio_yield_head.audio_proj.1");
 
-  if (!ya.banded) {
-    throw std::runtime_error(
-        "Non-banded CausalAudioYieldHead is not yet implemented");
-  }
   for (size_t i = 0; i < yield_lookbacks_.size(); ++i) {
     const std::string prefix = "audio_yield_head.layers." + std::to_string(i);
     states = RunBandedLayerCached(

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Configuration, manifest loading, and runtime optimization options for
-// AmphionLive-1.0 native MLX serving (supports Qwen3.5 9B hybrid and Qwen3
-// 1.7B/4B dense backbones).
+// An AmphionLive bundle's configuration, and the server's options.
 #pragma once
 
 #include <filesystem>
@@ -42,12 +40,11 @@ struct DecodePreset {
   float start_pad_bias = -1.5f;
   int bias_window_start_frames = 10;
   int bias_window_end_frames = 38;
-  float eos_threshold = 0.8f;
   bool replay_barge_in = true;
 };
 
 struct BackboneConfig {
-  // "qwen3_5_text" (hybrid 24 GDN + 8 full-attn) or "qwen3" (dense)
+  // "qwen3_5_text" (Gated DeltaNet and full attention) or "qwen3" (dense).
   std::string model_type;
   int hidden_size = 0;
   int intermediate_size = 0;
@@ -59,12 +56,10 @@ struct BackboneConfig {
   float rms_norm_eps = 1e-6f;
   float rope_theta = 1000000.0f;
   float partial_rotary_factor = 1.0f;
-  bool tie_word_embeddings = false;
   bool attn_output_gate = false;
-  bool has_qk_norm = true;
 
-  // Hybrid Qwen3.5 linear attention (Gated DeltaNet) fields:
-  std::vector<std::string> layer_types;
+  // The Gated DeltaNet layers; every other layer attends in full.
+  std::vector<bool> linear_layers;
   int linear_conv_kernel_dim = 4;
   int linear_key_head_dim = 128;
   int linear_num_key_heads = 16;
@@ -74,30 +69,14 @@ struct BackboneConfig {
   bool is_hybrid() const {
     return model_type == "qwen3_5_text" || model_type == "qwen3_5";
   }
-  int key_dim() const { return linear_num_key_heads * linear_key_head_dim; }
-  int value_dim() const {
-    return linear_num_value_heads * linear_value_head_dim;
-  }
-  int conv_dim() const { return 2 * key_dim() + value_dim(); }
+  bool is_linear_layer(int layer) const { return linear_layers.at(layer); }
 };
 
 struct RuntimeOptions {
-  // Load-time affine quantization bit widths (0 = keep checkpoint dtype,
-  // typically 4/6/8). Ignored if checkpoint is already pre-quantized.
-  int mlp_bits = 0;
-  int attn_bits = 0;
-  int lm_head_bits = 0;
-  int group_size = 64;
-
-  // Perception encoder precision: "fp32", "fp16", or "bf16", plus optional
-  // 8-bit quantization on encoder FFN/attention linears; DuplexHeads defaults
-  // to unquantized precision (heads_bits = 0) to preserve boundary tool calls.
-  std::string encoder_dtype = "fp16";
-  int encoder_bits = 8;
-  int heads_bits = 0;
-
-  // Runtime behavior:
+  // Stops running the Thinker after a few seconds of silence.
   bool idle_pause = false;
+  // A session ends once its context holds this many tokens; nothing is
+  // dropped from the context before that.
   int max_context_tokens = 16384;
   std::string default_mode = "qa";     // "qa" or "delegation"
   std::string default_language = "en"; // "en" or "zh"
@@ -130,26 +109,22 @@ struct AmphionLiveConfig {
   bool open_user_norm = false;
   std::optional<YieldAudioConfig> yield_audio;
   bool fused_call_after_reply = true;
-  int header_frames = 0;
   DecodePreset decode_preset;
 
-  // Prompt profile ("training" vs "9b_reproduction") and contract JSON
-  // (ordered_json preserves exact tool property key order for chat_template
-  // parity).
+  // "training" or "9b_reproduction"; see prompt_profiles.py.
   std::string prompt_profile = "9b_reproduction";
+  // Ordered, so tool schemas render with their keys as the model was trained.
   nlohmann::ordered_json frontend_contract;
-  // Optional per-checkpoint prompt overrides shipped beside amphionlive.json
-  // (serving_delegation_prompts_v5_1.json, system_prompts_zh.json).
+  // serving_delegation_prompts_v5_1.json: a delegation prompt per language.
   std::map<std::string, std::string> delegation_prompts_v5_1;
+  // system_prompts_zh.json: the contract's English prompts to Chinese ones.
   std::map<std::string, std::string> chinese_system_prompts;
 
-  // Loads from either an exported bundle (amphionlive.json) or a raw HF
-  // AmphionLive Thinker directory (+ separate encoder_dir).
-  static AmphionLiveConfig
-  Load(const std::filesystem::path &model_dir,
-       const std::filesystem::path &encoder_dir_override = {},
-       const std::filesystem::path &vad_dir = {},
-       const std::filesystem::path &contract_override = {});
+  // Reads a published MLX bundle or one scripts/export_amphionlive.py wrote.
+  // An empty encoder_dir means the bundle's own.
+  static AmphionLiveConfig Load(const std::filesystem::path &model_dir,
+                                const std::filesystem::path &encoder_dir = {},
+                                const std::filesystem::path &vad_dir = {});
 };
 
 } // namespace amphionlive

@@ -22,16 +22,8 @@ constexpr float kSpeechProbThreshold = 0.5f;
 constexpr float kListeningRmsThreshold = 0.01f;
 constexpr float kTalkingOverRmsThreshold = 0.02f;
 
-mx::Dtype ResolveComputeDtype(const std::string &name) {
-  if (name == "fp32" || name == "float32") {
-    return mx::float32;
-  } else if (name == "fp16" || name == "float16") {
-    return mx::float16;
-  } else if (name == "bf16" || name == "bfloat16") {
-    return mx::bfloat16;
-  }
-  throw std::invalid_argument("Unsupported encoder_dtype: " + name);
-}
+constexpr int kEncoderQuantizationBits = 8;
+constexpr int kEncoderQuantizationGroupSize = 64;
 
 mx::array Relu(const mx::array &x) {
   return mx::maximum(x, omni_common::Scalar(0.0f, x));
@@ -42,42 +34,40 @@ mx::array Glu(const mx::array &x) {
   return mx::multiply(halves[0], mx::sigmoid(halves[1]));
 }
 
-struct ScopedLoadTimeQuantization {
-  bool prev;
-  explicit ScopedLoadTimeQuantization(bool enable)
-      : prev(omni_common::LoadTimeQuantization()) {
-    omni_common::SetLoadTimeQuantization(enable);
-  }
-  ~ScopedLoadTimeQuantization() { omni_common::SetLoadTimeQuantization(prev); }
-};
-
 omni_common::Checkpoint
 LoadEncoderCheckpoint(const std::filesystem::path &encoder_dir,
-                      mx::Dtype compute_dtype, int encoder_bits,
-                      int group_size) {
+                      mx::Dtype compute_dtype) {
   const auto cfg = omni_common::ReadJson(encoder_dir / "config.json");
   omni_common::WeightMap raw = omni_common::LoadSafetensors(encoder_dir);
 
   omni_common::WeightMap weights;
   std::vector<mx::array> to_eval;
-  for (auto &[name, arr] : raw) {
-    if (!name.starts_with("encoder.")) {
+  // A published MLX bundle holds the encoder alone, in MLX's layouts and with
+  // names of its own; anything else is NVIDIA's checkpoint.
+  const bool is_mlx = raw.contains("subsampling.linear.weight");
+  for (const auto &[raw_name, array] : raw) {
+    std::string name = raw_name;
+    mx::array w = array;
+    if (is_mlx) {
+      name = "encoder." + name;
+      if (name.ends_with("conv_weight") || name.ends_with("conv1_weight") ||
+          name.ends_with("conv2_weight")) {
+        name.replace(name.rfind('_'), 1, ".");
+      } else {
+      }
+    } else if (!name.starts_with("encoder.")) {
       continue;
-    }
-    mx::array w = arr;
-    // PyTorch Conv2d [out, in/g, kh, kw] -> MLX [out, kh, kw, in/g]
-    if (w.ndim() == 4 && name.ends_with(".weight")) {
+    } else if (w.ndim() == 4 && name.ends_with(".weight")) {
       w = mx::contiguous(mx::transpose(w, {0, 2, 3, 1}));
     } else if (w.ndim() == 3 && name.ends_with(".weight")) {
-      // Pointwise Conv1d [out, in, 1] -> squeeze to 2D linear [out, in]
-      if (w.shape(2) == 1 &&
-          (name.find("pointwise_conv1") != std::string::npos ||
-           name.find("pointwise_conv2") != std::string::npos)) {
-        w = mx::contiguous(mx::squeeze(w, 2));
-      } else {
-        // Depthwise Conv1d [out, 1, k] -> MLX [out, k, 1]
-        w = mx::contiguous(mx::transpose(w, {0, 2, 1}));
-      }
+      w = mx::contiguous(mx::transpose(w, {0, 2, 1}));
+    } else {
+    }
+    // A pointwise convolution [out, 1, in] runs as a linear layer.
+    if (name.ends_with(".pointwise_conv1.weight") ||
+        name.ends_with(".pointwise_conv2.weight")) {
+      w = mx::squeeze(w, 1);
+    } else {
     }
     if (w.dtype() != compute_dtype && mx::issubdtype(w.dtype(), mx::floating)) {
       w = mx::astype(w, compute_dtype);
@@ -86,7 +76,7 @@ LoadEncoderCheckpoint(const std::filesystem::path &encoder_dir,
     weights.insert_or_assign(name, std::move(w));
   }
 
-  // Fuse self_attn.{q_proj,k_proj,v_proj} -> self_attn.qkv_proj before quant!
+  // The attention projections run as one matrix.
   {
     const auto &enc =
         cfg.contains("encoder_config") ? cfg.at("encoder_config") : cfg;
@@ -111,26 +101,18 @@ LoadEncoderCheckpoint(const std::filesystem::path &encoder_dir,
   }
   mx::eval(to_eval);
 
-  nlohmann::json ckpt_cfg = nlohmann::json::object();
-  if (encoder_bits > 0) {
-    ScopedLoadTimeQuantization guard(true);
-    return omni_common::QuantizedCheckpoint(
-        std::move(weights), ckpt_cfg, group_size,
-        [encoder_bits](const std::string &name) -> int {
-          // Quantize 2D conformer projections (FFN, attention, pointwise conv)
-          // while leaving subsampling convs, norms, and relative_k_proj (which
-          // is precomputed into steady_pos_k_ anyway) untouched.
-          if (name.starts_with("encoder.layers.") &&
-              name.find(".relative_k_proj") == std::string::npos &&
-              (name.find(".feed_forward") != std::string::npos ||
-               name.find(".self_attn.") != std::string::npos ||
-               name.find(".pointwise_conv") != std::string::npos)) {
-            return encoder_bits;
-          }
-          return 0;
-        });
-  }
-  return omni_common::Checkpoint(std::move(weights), ckpt_cfg);
+  return omni_common::QuantizedCheckpoint(
+      std::move(weights), nlohmann::json::object(),
+      kEncoderQuantizationGroupSize, [](const std::string &name) {
+        // The relative keys are projected once, at load.
+        const bool is_projection =
+            name.starts_with("encoder.layers.") &&
+            name.find(".relative_k_proj") == std::string::npos &&
+            (name.find(".feed_forward") != std::string::npos ||
+             name.find(".self_attn.") != std::string::npos ||
+             name.find(".pointwise_conv") != std::string::npos);
+        return is_projection ? kEncoderQuantizationBits : 0;
+      });
 }
 
 double ElapsedMs(std::chrono::steady_clock::time_point start) {
@@ -141,14 +123,12 @@ double ElapsedMs(std::chrono::steady_clock::time_point start) {
 
 } // namespace
 
-PerceptionEngine::PerceptionEngine(const AmphionLiveConfig &config,
-                                   const RuntimeOptions &options)
+PerceptionEngine::PerceptionEngine(const AmphionLiveConfig &config)
     : config_(config),
-      compute_dtype_(ResolveComputeDtype(options.encoder_dtype)),
+      compute_dtype_(omni_common::LoadTimeQuantization() ? mx::float16
+                                                         : mx::float32),
       steady_pos_emb_(mx::zeros({1}, mx::float32)),
-      checkpoint_(LoadEncoderCheckpoint(config.encoder_dir, compute_dtype_,
-                                        options.encoder_bits,
-                                        options.group_size)) {
+      checkpoint_(LoadEncoderCheckpoint(config.encoder_dir, compute_dtype_)) {
   const auto cfg = omni_common::ReadJson(config.encoder_dir / "config.json");
   const auto &enc =
       cfg.contains("encoder_config") ? cfg.at("encoder_config") : cfg;
@@ -188,7 +168,6 @@ PerceptionEngine::PerceptionEngine(const AmphionLiveConfig &config,
   first_mel_frames_ = 1 + subsampling_factor_ * num_lookahead_tokens_;
   subsequent_mel_frames_ = subsampling_factor_ * chunk_encoder_frames_;
 
-  // Reuse shared NeMo log-mel frontend (matches PyTorch / NeMo bit-for-bit).
   omni_common::NemoProcessorConfig mel_cfg;
   mel_cfg.feature_size = num_mel_bins_;
   mel_cfg.sampling_rate = kInputSampleRate;
@@ -198,8 +177,8 @@ PerceptionEngine::PerceptionEngine(const AmphionLiveConfig &config,
   mel_cfg.preemphasis = preemphasis_;
   mel_extractor_ = std::make_unique<omni_common::NemoFeatureExtractor>(mel_cfg);
 
-  // Precompute steady-state relative position table AND its projected
-  // per-layer pos_k ([1, heads, head_dim, P]) once at load time!
+  // Every full chunk has the same relative positions, so their table and its
+  // projection in each layer are computed once.
   fused_qkv_ = checkpoint_.Has("encoder.layers.0.self_attn.qkv_proj.weight");
   steady_pos_emb_ =
       mx::astype(omni_common::RelativePositionTable(
@@ -220,7 +199,6 @@ PerceptionEngine::PerceptionEngine(const AmphionLiveConfig &config,
   }
   mx::eval(init_eval);
 
-  // Optional Silero VAD v6 (fail fast if explicitly configured path is missing)
   if (!config.vad_dir.empty()) {
     if (!std::filesystem::is_directory(config.vad_dir)) {
       throw std::invalid_argument("--vad-path is not a directory: " +
@@ -418,7 +396,7 @@ mx::array PerceptionEngine::RunConformerLayer(
     hidden = mx::add(hidden, out);
   }
 
-  // 3. Causal Conformer Convolution module (with 2D linear pointwise convs!)
+  // 3. Causal convolution
   {
     const std::string conv_prefix = prefix + ".conv";
     const mx::array norm_in =
@@ -518,8 +496,7 @@ PerceptionEngine::BuildSilencePrime(int prime_frames) const {
                              std::to_string(produced));
   }
 
-  // Materialize all cache arrays once so per-session copy is instant and
-  // zero-graph.
+  // Evaluated here, so every session starts from the same arrays.
   std::vector<mx::array> cache_arrays;
   cache_arrays.insert(cache_arrays.end(),
                       state.encoder_cache.subsampling_conv_states.begin(),
@@ -687,16 +664,6 @@ PerceptionEngine::FinalizeBufferedBlock(PerceptionSessionState &state,
     state.ready_frames.pop_front();
     out.frame_index = state.emitted_frame_count++;
   }
-  return out;
-}
-
-PerceptionOutput PerceptionEngine::StepBlock(PerceptionSessionState &state,
-                                             const float *samples,
-                                             int sample_count) const {
-  auto [mel_ms, enc_ms] = FeedAudioSubBlock(state, samples, sample_count);
-  PerceptionOutput out = FinalizeBufferedBlock(state, samples, sample_count);
-  out.mel_ms = mel_ms;
-  out.encoder_ms = enc_ms;
   return out;
 }
 
